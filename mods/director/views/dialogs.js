@@ -4,7 +4,7 @@ import { h_flex, v_flex, InputState, Input, TextareaState, Textarea } from "gpui
 import { theme, props, machines, knownAgents, closeOverlay, run, exec, settings, appHome, pickFolder } from "herdr";
 import { chip, pill, button, muted, glyph } from "../lib/ui.js";
 import { openRepos } from "../lib/nav.js";
-import { S, cfg, projectKey, sessionList, setStatus, statusColor, toastError, refreshNow, loadConfig, configured, machineName, repoEntries, repoPaths, projectsFolder, setProjectsFolder, tildify, expandPath, setEditor, agentInstructions } from "../lib/store.js";
+import { S, cfg, projectKey, sessionList, setStatus, statusColor, toastError, refreshNow, loadConfig, configured, loadRepoIssues, machineName, repoEntries, repoPaths, projectsFolder, setProjectsFolder, tildify, expandPath, setEditor, agentInstructions } from "../lib/store.js";
 
 const label = (text) => div().text_size(11).font_semibold().text_color(theme().muted).child(text.toUpperCase());
 const choice = (id, text, on, onClick, opts = {}) => {
@@ -47,7 +47,7 @@ export const newSession = {
     const n = this.ns, c = cfg();
     n.issue = num;
     const proj = c.projects.find((x) => x.repo === n.repo);
-    const it = proj ? S.projects[projectKey(proj)]?.items.find((x) => x.number === num) : null;
+    const it = proj ? S.projects[projectKey(proj)]?.items.find((x) => x.number === num) : (S.repoIssues[n.repo] ?? []).find((x) => x.number === num);
     this.task.set_value(it ? `Work on ${it.type ?? "issue"} #${it.number}: ${it.title}. Read it with \`gh issue view ${it.number} -R ${n.repo}\` and plan before you change code.` : "");
   },
   render(cx) {
@@ -65,13 +65,22 @@ export const newSession = {
     }
     const proj = c.projects.find((x) => x.repo === n.repo) ?? null;
     const data = proj ? S.projects[projectKey(proj)] : null;
+    // No project attached: fall back to the repository's own open issues.
+    if (n.repo && !proj && S.repoIssues[n.repo] === undefined && n.issuesFor !== n.repo) {
+      n.issuesFor = n.repo;
+      const repo = n.repo;
+      cx.spawn(async (cx) => {
+        try { await loadRepoIssues(repo); } catch (e) { S.repoIssues[repo] = []; n.error = `Couldn't list issues: ${e?.message ?? e}`; }
+        cx.notify();
+      });
+    }
     const paths = n.repo ? repoPaths(n.repo, n.machine) : null;
     const notSetUp = Boolean(n.repo && !paths); // a hint only: the session can still start in the folder below
     const q = this.find.value().trim().toLowerCase();
-    const open = (data?.items ?? []).filter((it) => it.state === "OPEN" && it.type !== c.types.question && !c.statuses.done.includes(it.status))
+    const open = (data?.items ?? (proj ? [] : S.repoIssues[n.repo] ?? [])).filter((it) => it.state === "OPEN" && it.type !== c.types.question && !c.statuses.done.includes(it.status))
       .filter((it) => !q || `#${it.number} ${it.title}`.toLowerCase().includes(q))
       .sort((a, b) => (c.statuses.work.indexOf(a.status) - c.statuses.work.indexOf(b.status)) || a.number - b.number).slice(0, 40);
-    const issue = data?.items.find((it) => it.number === n.issue) ?? null;
+    const issue = (data?.items ?? (proj ? [] : S.repoIssues[n.repo] ?? [])).find((it) => it.number === n.issue) ?? null;
     const branch = issue ? `${issue.number}-${slug(issue.title)}` : null;
     const agent = (n.agents ?? []).find((a) => a.key === n.agent) ?? null;
 
@@ -94,7 +103,7 @@ export const newSession = {
             name: issue ? `#${issue.number} ${issue.title}`.slice(0, 60) : undefined,
             folder, machine: n.machine ?? "", argv: agent.run, task: this.task.value().trim() || undefined,
           });
-          if (issue && n.moveStatus && issue.status !== "In Progress" && c.statuses.wip[0]) {
+          if (issue && data && n.moveStatus && issue.status !== "In Progress" && c.statuses.wip[0]) {
             setStatus({ ...issue, project: data }, c.statuses.wip[0]).catch((e) => toastError("Session started, but the status didn't change", e));
           }
           close();
@@ -132,7 +141,8 @@ export const newSession = {
               .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(it.title))
               .when(Boolean(it.status), (e2) => e2.child(pill(it.status, statusColor(data, it.status), true)))))
             .when(!data && Boolean(proj), (e2) => e2.child(div().p(8).text_size(12).text_color(t.dim).child("Loading issues…")))
-            .when(!proj, (e2) => e2.child(div().p(8).text_size(12).text_color(t.dim).child("This repository has no GitHub project yet; choose one in Repositories."))))))
+            .when(!proj && S.repoIssues[n.repo] === undefined, (e2) => e2.child(div().p(8).text_size(12).text_color(t.dim).child("Loading issues…")))
+            .when(!proj && S.repoIssues[n.repo]?.length === 0, (e2) => e2.child(div().p(8).text_size(12).text_color(t.dim).child("No open issues in this repository."))))))
         .child(v_flex().gap(8).child(label("Agent"))
           .child(n.agents === null ? muted("Checking what's installed…")
             : n.agents.length ? h_flex().gap(6).flex_wrap().children(n.agents.map((a) => choice(`na-${a.key}`, a.name, a.key === n.agent, (_e, cx) => { n.agent = a.key; cx.notify(); })))
@@ -146,8 +156,8 @@ export const newSession = {
           .when(Boolean(issue), (el) => el
             .child(h_flex().id("ns-wt").gap(8).items_center().cursor_pointer().on_click((_e, cx) => { n.worktree = !n.worktree; cx.notify(); })
               .child(check(n.worktree)).child(div().text_size(12.5).truncate().child(`New worktree on branch ${branch}${paths?.worktrees ? ` in ${paths.worktrees}` : ""}`)))
-            .child(h_flex().id("ns-st").gap(8).items_center().cursor_pointer().on_click((_e, cx) => { n.moveStatus = !n.moveStatus; cx.notify(); })
-              .child(check(n.moveStatus)).child(div().text_size(12.5).child(`Move the issue to ${c.statuses.wip[0] ?? "In Progress"}`)))))
+            .when(Boolean(data), (e3) => e3.child(h_flex().id("ns-st").gap(8).items_center().cursor_pointer().on_click((_e, cx) => { n.moveStatus = !n.moveStatus; cx.notify(); })
+              .child(check(n.moveStatus)).child(div().text_size(12.5).child(`Move the issue to ${c.statuses.wip[0] ?? "In Progress"}`))))))
         .child(v_flex().gap(8).child(label("First message"))
           .child(div().p(8).rounded(7).bg(t.canvas).border(1).border_color(t.input).text_size(12.5).child(Textarea.new(this.task)))))
       .child(h_flex().h(60).px(20).gap(10).items_center().border_t(1).border_color(t.border)

@@ -8,7 +8,7 @@ import { buildWanted, refreshBuilt } from "./models.js";
 
 export const S = {
   config: null, configText: null, configError: null,
-  projects: {}, projectErrors: {}, deps: {}, depErrors: {},
+  projects: {}, projectErrors: {}, deps: {}, depErrors: {}, repoIssues: {},
   repoOf: {}, prs: {}, typeColors: {}, specs: {}, ctx: {}, usage: [], machineStats: {}, snapshots: {},
   last: {}, busy: {}, rev: 0,
 };
@@ -449,6 +449,26 @@ async function fetchIssueTypes(repo) {
 const TYPE_COLOR_DEFAULTS = { Task: "YELLOW", Bug: "RED", Feature: "BLUE", Requirement: "GREEN", Question: "PURPLE" };
 /** An issue type's GitHub color name (GRAY, BLUE, GREEN, YELLOW, ORANGE, RED, PINK, PURPLE). */
 export const typeColor = (repo, type) => (type ? S.typeColors[repo]?.[type] ?? cfg().typeColors?.[type] ?? TYPE_COLOR_DEFAULTS[type] ?? "GRAY" : "GRAY");
+
+/** Open issues of a repository, for repos with no GitHub project attached (cached in S.repoIssues). */
+export async function loadRepoIssues(repo) {
+  const [owner, name] = repo.split("/");
+  const items = [];
+  let cursor = null, page = 0;
+  do {
+    const data = await graphql(`query($owner: String!, $name: String!, $cursor: String) { repository(owner: $owner, name: $name) {
+      issues(states: OPEN, first: 100, after: $cursor, orderBy: { field: CREATED_AT, direction: DESC }) {
+        pageInfo { hasNextPage endCursor }
+        nodes { number title url state issueType { name } } } } }`, { owner, name, cursor });
+    const iss = data.repository.issues;
+    for (const n of iss.nodes) items.push({ number: n.number, title: n.title, url: n.url, state: n.state, repo, type: n.issueType?.name ?? null, status: null });
+    cursor = iss.pageInfo.hasNextPage ? iss.pageInfo.endCursor : null;
+    page += 1;
+  } while (cursor && page < 5);
+  S.repoIssues[repo] = items;
+  bump();
+  return items;
+}
 
 export const projectFor = (repo) => cfg().projects.find((p) => p.repo === repo) ?? null;
 export const projectData = (p) => (p ? S.projects[projectKey(p)] ?? null : null);
