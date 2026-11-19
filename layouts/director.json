@@ -133,91 +133,13 @@
                 },
                 {
                   "id": "session-body",
-                  "type": "row",
+                  "type": "stack",
+                  "active": "agents",
                   "padding": 8,
-                  "gap": 8,
                   "children": [
                     {
-                      "id": "session-panel",
-                      "type": "stack",
-                      "active": "plan",
-                      "hidden": true,
-                      "size": {
-                        "weight": 3
-                      },
-                      "min": 320,
-                      "radius": 10,
-                      "background": "surface",
-                      "border": {
-                        "width": 1,
-                        "color": "border"
-                      },
-                      "children": [
-                        {
-                          "id": "plan",
-                          "type": "block",
-                          "content": {
-                            "mod": "director",
-                            "props": {
-                              "view": "plan"
-                            }
-                          }
-                        },
-                        {
-                          "id": "spec",
-                          "type": "block",
-                          "content": {
-                            "mod": "director",
-                            "props": {
-                              "view": "spec"
-                            }
-                          }
-                        },
-                        {
-                          "id": "worktree",
-                          "type": "block",
-                          "content": {
-                            "mod": "director",
-                            "props": {
-                              "view": "worktree"
-                            }
-                          }
-                        },
-                        {
-                          "id": "changes",
-                          "type": "block",
-                          "content": {
-                            "mod": "changes"
-                          }
-                        },
-                        {
-                          "id": "servers",
-                          "type": "block",
-                          "content": {
-                            "mod": "director",
-                            "props": {
-                              "view": "servers"
-                            }
-                          }
-                        },
-                        {
-                          "id": "pr",
-                          "type": "block",
-                          "content": {
-                            "mod": "director",
-                            "props": {
-                              "view": "pr"
-                            }
-                          }
-                        }
-                      ]
-                    },
-                    {
-                      "id": "session-work",
+                      "id": "agents",
                       "type": "column",
-                      "size": {
-                        "weight": 2
-                      },
                       "children": [
                         {
                           "id": "agent-tabs",
@@ -230,6 +152,24 @@
                           },
                           "size": {
                             "px": 38
+                          }
+                        },
+                        {
+                          "id": "agent-request",
+                          "type": "block",
+                          "hidden": true,
+                          "size": {
+                            "px": 172
+                          },
+                          "padding": [
+                            6,
+                            0
+                          ],
+                          "content": {
+                            "mod": "director",
+                            "props": {
+                              "view": "agent-request"
+                            }
                           }
                         },
                         {
@@ -260,8 +200,161 @@
                               }
                             }
                           }
+                        },
+                        {
+                          "id": "term-bar",
+                          "type": "block",
+                          "size": {
+                            "px": 34
+                          },
+                          "border": {
+                            "width": 1,
+                            "color": "border"
+                          },
+                          "radius": 8,
+                          "background": "surface",
+                          "content": {
+                            "mod": "director",
+                            "props": {
+                              "view": "term-bar"
+                            }
+                          }
+                        }
+                      ],
+                      "gap": 6
+                    },
+                    {
+                      "id": "plan",
+                      "type": "block",
+                      "content": {
+                        "mod": "director",
+                        "props": {
+                          "view": "plan"
+                        }
+                      },
+                      "radius": 10,
+                      "background": "surface",
+                      "border": {
+                        "width": 1,
+                        "color": "border"
+                      }
+                    },
+                    {
+                      "id": "spec",
+                      "type": "block",
+                      "content": {
+                        "mod": "director",
+                        "props": {
+                          "view": "spec"
+                        }
+                      },
+                      "radius": 10,
+                      "background": "surface",
+                      "border": {
+                        "width": 1,
+                        "color": "border"
+                      }
+                    },
+                    {
+                      "id": "worktree",
+                      "type": "row",
+                      "gap": 8,
+                      "children": [
+                        {
+                          "id": "worktree-tree",
+                          "type": "block",
+                          "content": {
+                            "mod": "director",
+                            "props": {
+                              "view": "worktree"
+                            }
+                          },
+                          "size": {
+                            "px": 340
+                          },
+                          "min": 240,
+                          "radius": 10,
+                          "background": "surface",
+                          "border": {
+                            "width": 1,
+                            "color": "border"
+                          }
+                        },
+                        {
+                          "id": "worktree-main",
+                          "type": "block",
+                          "content": {
+                            "tab": "active",
+                            "pane": {
+                              "gap": 8,
+                              "radius": 10,
+                              "background": "background",
+                              "lone": true,
+                              "border": {
+                                "width": 1,
+                                "color": "border"
+                              },
+                              "focus": {
+                                "width": 1,
+                                "color": "accent"
+                              },
+                              "header": {
+                                "content": {
+                                  "mod": "pane"
+                                },
+                                "height": 30,
+                                "position": "top",
+                                "reveal": "always"
+                              }
+                            }
+                          }
                         }
                       ]
+                    },
+                    {
+                      "id": "changes",
+                      "type": "block",
+                      "content": {
+                        "mod": "changes"
+                      },
+                      "radius": 10,
+                      "background": "surface",
+                      "border": {
+                        "width": 1,
+                        "color": "border"
+                      }
+                    },
+                    {
+                      "id": "servers",
+                      "type": "block",
+                      "content": {
+                        "mod": "director",
+                        "props": {
+                          "view": "servers"
+                        }
+                      },
+                      "radius": 10,
+                      "background": "surface",
+                      "border": {
+                        "width": 1,
+                        "color": "border"
+                      }
+                    },
+                    {
+                      "id": "pr",
+                      "type": "block",
+                      "content": {
+                        "mod": "director",
+                        "props": {
+                          "view": "pr"
+                        }
+                      },
+                      "radius": 10,
+                      "background": "surface",
+                      "border": {
+                        "width": 1,
+                        "color": "border"
+                      }
                     }
                   ]
                 }

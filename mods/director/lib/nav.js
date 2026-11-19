@@ -17,13 +17,10 @@ export function go(view) {
 
 export const currentMode = () => shared("director.mode") ?? "agents";
 
+// The session bar switches the whole session area: Agents (the agent's terminal) or one panel.
 export function setMode(mode) {
   setShared("director.mode", mode);
-  if (mode === "agents") run("layout.hide", { id: "session-panel" });
-  else {
-    run("layout.select", { stack: "session-panel", child: mode });
-    run("layout.show", { id: "session-panel" });
-  }
+  run("layout.select", { stack: "session-body", child: mode || "agents" });
 }
 
 export function openSession(id, mode) {

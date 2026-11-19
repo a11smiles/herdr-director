@@ -1,0 +1,37 @@
+#!/bin/sh
+# director-session: start an agent as its own session in the Herdr app (a new space in the
+# sessions sidebar), not as a sub-agent of the agent that runs this and not in the herdr TUI.
+#
+#   director-session [--cwd DIR] [--name NAME] [--on MACHINE] [--] [COMMAND ...]
+#
+# COMMAND defaults to `claude`. DIR defaults to the current folder. Prints the new terminal.
+# How: herdr-core terminals labelled herdr.space=<id> / herdr.tab=<id> show up in the app, and
+# an id the app doesn't know yet becomes a new space and tab.
+set -e
+cwd=$PWD; name=; on=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --cwd) cwd=$2; shift 2 ;;
+    --cwd=*) cwd=${1#--cwd=}; shift ;;
+    --name) name=$2; shift 2 ;;
+    --name=*) name=${1#--name=}; shift ;;
+    --on) on=$2; shift 2 ;;
+    --on=*) on=${1#--on=}; shift ;;
+    -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+[ $# -eq 0 ] && set -- claude
+command -v hc >/dev/null 2>&1 || { echo "director-session: hc (herdr-core) isn't on PATH" >&2; exit 1; }
+
+id="d$(date +%s)$$"
+help=$(hc run --help 2>&1 || true)
+has() { [ "$1" = -- ] && shift; printf '%s' "$help" | grep -q -- "$1"; }
+
+set -- --keep --cwd "$cwd" --label "herdr.space=$id" --label "herdr.tab=$id" -- "$@"
+[ -n "$on" ] && set -- --on "$on" "$@"
+[ -n "$name" ] && has -- --name && set -- --name "$name" "$@"
+# Started from inside an agent, hc records it as that agent's child; don't let it end with it.
+has --outlive-parent && set -- --outlive-parent "$@"
+exec hc run "$@"

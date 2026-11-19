@@ -27,12 +27,12 @@ export const questions = {
     const groups = [...iters.map((i) => [i, shown.filter((it) => it.iteration?.title === i.title)]), [null, shown.filter((it) => !it.iteration)]].filter(([, l]) => l.length);
     const selKey = pick("q.sel", null);
 
-    const send = () => {
+    const send = (_e, hcx) => {
       const it = list.find((x) => `${x.repo}#${x.number}` === selKey);
       const text = this.answer.value().trim();
       if (!it || !text || this.sending) return;
       this.sending = true;
-      cx.spawn(async (cx) => {
+      hcx.spawn(async (cx) => {
         try { await answerQuestion(it, text); this.answer.set_value(""); }
         catch (e) { toastError("Couldn't answer", e); }
         this.sending = false; cx.notify();

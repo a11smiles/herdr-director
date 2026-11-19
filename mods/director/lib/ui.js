@@ -127,12 +127,26 @@ export const monthLabel = (ms, withYear) => { const d = new Date(ms); return wit
 export const clock = (ms) => { const d = new Date(ms), h = d.getHours(); return `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`; };
 
 /** "resets in 2h 14m", or "resets Nov 21" when it's days away. */
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+/** "resets in 3h 20m" today, "resets Mon 12:00 PM" this week, "resets Nov 30" later. */
 export const resetText = (ms) => {
   if (!ms) return "";
   const left = ms - Date.now();
   if (left <= 0) return "reset due";
-  return left < 2 * 86400000 ? `resets in ${duration(left)}` : `resets ${shortDate(ms)}`;
+  if (left < 86400000) return `resets in ${duration(left)}`;
+  if (left < 7 * 86400000) return `resets ${DAYS[new Date(ms).getDay()]} ${clock(ms)}`;
+  return `resets ${shortDate(ms)}`;
 };
+/** A short reset label for tight spaces: "3h", "Mon", "Nov 30". */
+export const resetShort = (ms) => {
+  if (!ms) return "";
+  const left = ms - Date.now();
+  if (left <= 0) return "now";
+  if (left < 86400000) return duration(left).split(" ")[0];
+  return left < 7 * 86400000 ? DAYS[new Date(ms).getDay()] : shortDate(ms);
+};
+/** What a usage window is called: "5-hour", "weekly", or its own name. */
+export const windowName = (w) => ({ "5h": "5-hour", "7d": "weekly" })[w] ?? w ?? "";
 
 export const pctColor = (p) => (p >= 85 ? "#F2705F" : p >= 70 ? "#E8A33D" : "#3FBFA0");
 
@@ -174,4 +188,12 @@ export function dropdownCatcher(openKey) {
   return Boolean(shared(`director.${openKey}`))
     ? div().id(`${openKey}-catch`).absolute().top(0).left(0).size_full().on_click(() => setShared(`director.${openKey}`, false))
     : null;
+}
+
+// "12% of 40 cores" (usage is clock-weighted, as macmon reports it).
+export function gpuDetail(st) {
+  const pct = `${Math.round(st.gpu)}%`;
+  if (st.gpuInfo?.cores) return `${pct} of ${st.gpuInfo.cores} cores`;
+  if (st.gpuInfo?.count > 1) return `${pct} of ${st.gpuInfo.count} GPUs`;
+  return pct;
 }

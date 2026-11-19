@@ -5,11 +5,11 @@
 // or { step: "project", repo } to choose its project.
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { theme, props, closeOverlay, machines } from "herdr";
+import { theme, props, closeOverlay, machines, pickFolder } from "herdr";
 import { chip, button, muted, glyph, ago, icon } from "../lib/ui.js";
 import {
   S, projectKey, repoEntries, repoEntry, saveRepo, removeRepo, forgetRepoMachine, listGithubRepos, findGithubRepo,
-  repoProjects, findGithubProject, inspectFolder, cloneRepo, excludeWorktrees, machineName, toastError,
+  repoProjects, findGithubProject, inspectFolder, cloneRepo, excludeWorktrees, machineName, toastError, projectsFolder, tildify,
 } from "../lib/store.js";
 
 const close = () => { const id = props()?.overlay; if (id) closeOverlay(id); };
@@ -69,7 +69,7 @@ export const reposView = {
     const w = this.w, have = repoEntry(w.repo)?.machines ?? {};
     const mine = have[w.machine ?? ""];
     const other = Object.values(have)[0];
-    const clone = mine?.clone ?? other?.clone ?? `~/code/${repoName(w.repo)}`;
+    const clone = mine?.clone ?? (other?.clone && !w.machine ? other.clone : null) ?? `${projectsFolder(w.machine)}/${repoName(w.repo)}`;
     this.cloneIn.set_value(clone);
     this.wtIn.set_value(mine?.worktrees ?? `${clone.replace(/\/$/, "")}/.worktrees`);
     w.wtEdited = Boolean(mine?.worktrees && mine.worktrees !== `${clone.replace(/\/$/, "")}/.worktrees`);
@@ -112,7 +112,7 @@ export const reposView = {
     if (!this.w) return; // the wizard closed before this click landed
     const w = this.w;
     w.projects = null; w.projectsError = null;
-    w.project = repoEntry(w.repo)?.project ?? undefined;
+    w.project = repoEntry(w.repo)?.project ?? null; // a project is optional: "No project" until you pick one
     cx.spawn(async (cx) => {
       try { w.projects = await repoProjects(w.repo); } catch (e) { w.projects = []; w.projectsError = String(e?.message ?? e); }
       cx.notify();
@@ -256,7 +256,13 @@ export const reposView = {
             .child(machineName(m.name));
         }))))
       .child(v_flex().gap(6).child(label("Clone"))
-        .child(h_flex().gap(8).child(field(this.cloneIn)).child(button("rf-check", "Check", (_e, cx) => this.check(cx), null, { h: 30 })))
+        .child(h_flex().gap(8).child(field(this.cloneIn))
+          .when(!w.machine, (el) => el.child(button("rf-browse", "Browse…", (_e, cx) => cx.spawn(async (cx) => {
+            const p = await pickFolder({ prompt: "Use this folder" }).catch(() => null);
+            if (p && this.w === w) { this.cloneIn.set_value(tildify(p)); if (!w.wtEdited) this.wtIn.set_value(`${tildify(p).replace(/\/$/, "")}/.worktrees`); this.check(cx); }
+          }), null, { h: 30 })))
+          .child(button("rf-check", "Check", (_e, cx) => this.check(cx), null, { h: 30 })))
+        .child(div().text_size(11.5).text_color(t.dim).child(`Pick an existing clone, or a new folder to clone into. New repos default to your projects folder on this machine (${projectsFolder(w.machine)}), set in Director settings.`))
         .when(Boolean(status), (el) => el.child(div().text_size(12).text_color(status[0]).child(status[1]))))
       .child(v_flex().gap(6).child(label("Worktrees"))
         .child(field(this.wtIn))
@@ -289,7 +295,7 @@ export const reposView = {
             .bg(sel === null ? t.selected : t.popover).hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => { w.project = null; cx.notify(); })
             .child(div().w(14).flex_none().child(sel === null ? icon("check", 14, t.accent) : div()))
-            .child(div().text_size(13).text_color(t.muted).child("No project for now")))
+            .child(div().text_size(13).text_color(t.muted).child("No project (you can choose one later)")))
           .when(w.projects.length === 0, (el) => el.child(div().p(8).text_size(12).text_color(t.dim).child("No project is linked to this repository. Link one in GitHub, or find it by owner and number below."))))
       .child(h_flex().gap(8).items_center()
         .child(div().text_size(12).text_color(t.dim).child("Not listed? By owner and number:"))
@@ -297,6 +303,6 @@ export const reposView = {
         .child(button("rpj-find", "Find", (_e, cx) => this.findProject(cx), null, { h: 30 })))
       .when(Boolean(w.error), (el) => el.child(div().text_size(12.5).text_color("#F2705F").child(w.error)))
       .child(h_flex().gap(8)
-        .child(button("rpj-save", w.busy ?? "Save", (_e, cx) => cx.spawn(async (cx) => this.finishProject(cx)), "primary", { disabled: sel === undefined || Boolean(w.busy) })));
+        .child(button("rpj-save", w.busy ?? "Save", (_e, cx) => cx.spawn(async (cx) => this.finishProject(cx)), "primary", { disabled: Boolean(w.busy) })));
   },
 };

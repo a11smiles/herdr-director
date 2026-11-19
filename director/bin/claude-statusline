@@ -40,23 +40,45 @@ def from_transcript(path):
         pass
     return used
 
+def heartbeat(d, pct, wins, error=None):
+    """What the last run saw, so Director can say why a meter is empty. Key names only, no content."""
+    try:
+        write(os.path.join(home, "director", "usage", "claude-statusline.json"), {
+            "at": int(time.time() * 1000), "in_herdr": bool(os.environ.get("HC_TERMINAL_ID")),
+            "context": pct is not None, "rate_limits": bool(wins), "version": d.get("version"),
+            "keys": sorted(d.keys())[:40], "error": error,
+        })
+    except Exception:
+        pass
+
 def main():
     try:
         d = json.load(sys.stdin)
     except ValueError:
         d = {}
+    try:
+        run(d)
+    except Exception as e:  # never break Claude Code's status bar
+        heartbeat(d, None, [], f"{type(e).__name__}: {e}")
+        print("Claude")
+
+def run(d):
     model = d.get("model") or {}
     cw = d.get("context_window") or {}
     pct = cw.get("used_percentage")
-    if pct is None:
-        used = from_transcript(d.get("transcript_path") or "")
-        if used is not None:
-            size = cw.get("context_window_size") or (1_000_000 if "1m" in f"{model.get('id', '')}{model.get('display_name', '')}".lower() else 200_000)
-            pct = used / size * 100
+    size = cw.get("context_window_size") or (1_000_000 if "1m" in f"{model.get('id', '')}{model.get('display_name', '')}".lower() else 200_000)
+    cu = cw.get("current_usage") or {}
+    used = sum(cu.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")) if cu else None
+    if pct is None or not used:
+        t = from_transcript(d.get("transcript_path") or "")
+        if t is not None:
+            used = used or t
+            if pct is None: pct = t / size * 100
+    if used is None and pct is not None: used = round(float(pct) / 100 * size)
     term = os.environ.get("HC_TERMINAL_ID")
     now = int(time.time() * 1000)
     if term and pct is not None:
-        write(os.path.join(home, "director", "context", term.replace("/", "__") + ".json"), {"pct": round(float(pct), 1), "at": now, "source": "claude-code"})
+        write(os.path.join(home, "director", "context", term.replace("/", "__") + ".json"), {"pct": round(float(pct), 1), "at": now, "source": "claude-code", "tokens": used, "window": size, "session": d.get("session_id")})
     # Pro/Max plans only: Claude Code adds rate_limits after the session's first reply.
     rl = d.get("rate_limits") or {}
     wins = [{"name": label, "used_pct": w["used_percentage"], "resets_at": w.get("resets_at")}
@@ -64,6 +86,7 @@ def main():
             for w in [rl.get(key) or {}] if w.get("used_percentage") is not None]
     if wins:
         write(os.path.join(home, "director", "usage", "claude.json"), {"windows": wins, "at": now})
+    heartbeat(d, pct, wins)
     parts = [model.get("display_name") or "Claude"]
     if pct is not None:
         parts.append(f"ctx {round(float(pct))}%")

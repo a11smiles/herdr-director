@@ -137,7 +137,7 @@ function graphs(self, data, M) {
       V.length ? plot("velocity", max, V.map((x) => x.iter.title.replace(/^Iteration\s*/i, "It ")), [
         bars("vel", V.map((x) => ({ bars: [{ v: val(x), color: x.iter.tag === "Current" ? `${PALETTE[0]}80` : PALETTE[0], tip: `${x.iter.title}: ${fmtNum(val(x))} ${unit}`, onClick: drill(`Finished in ${x.iter.title}`, x.items) }] })), max),
       ]) : muted("No iterations yet."),
-      past.length ? `Average of finished iterations: ${fmtNum(past.reduce((a, x) => a + val(x), 0) / past.length)} ${unit}. The current one is lighter.` : null));
+      `${past.length ? `Average of finished iterations: ${fmtNum(past.reduce((a, x) => a + val(x), 0) / past.length)} ${unit}. The current one is lighter. ` : ""}Only finished items assigned to an iteration count here; Throughput counts all of them.`));
   }
 
   // Cycle time (most recent 120 dots)
@@ -156,7 +156,7 @@ function graphs(self, data, M) {
     charts.push(frame("g-throughput", "Throughput", "Items finished per week, last 12 weeks", null,
       plot("throughput", max, [short(T.weeks[0].start), short(T.weeks[6].start), "this week"], [
         bars("thr", T.weeks.map((w) => ({ bars: [{ v: w.items.length, color: PALETTE[2], tip: `Week of ${short(w.start)}: ${w.items.length}`, onClick: drill(`Finished week of ${short(w.start)}`, w.items) }] })), max),
-      ]), `${fmtNum(T.median)} per week (median).`));
+      ]), `${fmtNum(T.median)} per week (median${T.weeksCounted && T.weeksCounted < 12 ? ` of the last ${T.weeksCounted} weeks, since items started finishing` : ""}). Counts every finished item; Velocity counts only those in an iteration.`));
   }
 
   // Bugs
@@ -199,7 +199,7 @@ function graphs(self, data, M) {
   }
 
   const rows = [];
-  for (let i = 0; i < charts.length; i += 2) rows.push(h_flex().gap(14).flex_wrap().items_start().child(charts[i]).when(Boolean(charts[i + 1]), (el) => el.child(charts[i + 1])));
+  for (let i = 0; i < charts.length; i += 2) rows.push(h_flex().gap(14).flex_wrap().items_stretch().child(charts[i]).when(Boolean(charts[i + 1]), (el) => el.child(charts[i + 1])));
 
   const drillPanel = drillState ? panel("drill", null,
     h_flex().items_center().gap(10).child(div().font_semibold().child(drillState.title)).child(div().text_size(12).text_color(t.dim).child(`${drillState.total} item(s)`))
@@ -231,7 +231,7 @@ function seg(id, label, on, onClick) {
 // Iterations are lanes, left to right in date order. Inside a lane, work blocked by nothing in
 // that lane starts at the left and its dependents follow to the right. Three lanes show at a time.
 
-const LANES_SHOWN = 3;
+const LANES_SHOWN = 3, ROWS_SHOWN = 50;
 
 function dependencies(self, data, Mall) {
   const t = theme();
@@ -249,11 +249,18 @@ function dependencies(self, data, Mall) {
   const visibleLane = new Set(shown.map((l) => M.lanes.indexOf(l)));
   const offset = shown[0].x;
   const width = shown[shown.length - 1].x + shown[shown.length - 1].width - offset;
-  const HEAD = 52, height = HEAD + Math.max(...shown.map((l) => l.height)) + 16;
-  const { W, H, info } = M;
+  const { W, H, GY = 10, info } = M;
+  // Each column of a lane draws its first ROWS_SHOWN cards; "Show all" draws the rest (to keep the
+  // page inside herdr's render budget, big lanes start folded).
+  const capOf = (li) => (pick(`dep.all.${li}`, false) ? Infinity : ROWS_SHOWN);
+  const rowsOf = (l) => Math.min(l.rows, capOf(M.lanes.indexOf(l)));
+  const laneH = (l) => Math.max(H, rowsOf(l) * (H + GY) - GY);
+  const folded = (n) => n.hidden || n.row >= capOf(n.lane);
+  const foldedIn = (li) => { let c = 0; for (const n of Object.values(info)) if (n.lane === li && folded(n)) c++; return c; };
+  const HEAD = 52, height = HEAD + Math.max(...shown.map(laneH)) + 16;
   const sel = pick("dep.sel", null);
   const selInfo = sel ? info[sel] : null;
-  const visible = (k) => { const n = info[k]; return n && visibleLane.has(n.lane) && !n.hidden; };
+  const visible = (k) => { const n = info[k]; return n && visibleLane.has(n.lane) && !folded(n); };
   const laneName = (k) => M.lanes[info[k]?.lane]?.title ?? "";
   const label = (k) => `#${info[k]?.it.number ?? k.split("#")[1]}`;
 
@@ -274,21 +281,24 @@ function dependencies(self, data, Mall) {
 
   const laneBands = shown.map((l) => {
     const li = M.lanes.indexOf(l);
-    const it = l.iter;
+    const it = l.iter, more = foldedIn(li), all = capOf(li) === Infinity;
     return v_flex().id(`lane-${li}`).absolute().left(l.x - offset).top(0).w(l.width).h(height).rounded(12)
       .bg(l.tag === "Current" ? t.selected : t.surface).border(1).border_color(l.tag === "Current" ? t.input : t.border)
       .child(v_flex().px(LANE_PAD_V).pt(10).gap(2)
         .child(h_flex().gap(8).items_center()
           .child(div().text_size(13).font_semibold().child(l.title))
           .when(Boolean(l.tag), (el) => el.child(chip(l.tag, { h: 18 }))))
-        .child(div().text_size(11.5).text_color(t.dim).child(`${it ? `${fmtRange(it)} · ` : ""}${l.count} open · ${l.blocked} blocked${l.hidden ? ` · ${l.hidden} not drawn` : ""}`)));
+        .child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim)
+          .child(`${it ? `${fmtRange(it)} · ` : ""}${l.count} open · ${l.blocked} blocked`)
+          .when(more > 0 || all, (el) => el.child(div().id(`lane-more-${li}`).cursor_pointer().text_color(t.accent).hover((st) => st.text_color(t.foreground))
+            .on_click(() => setPick(`dep.all.${li}`, !all)).child(all ? "· Show fewer" : `· Show ${more} more`)))));
   });
 
   const cards = [];
   for (const l of shown) {
     const li = M.lanes.indexOf(l);
     for (const n of Object.values(info)) {
-      if (n.lane !== li || n.hidden) continue;
+      if (n.lane !== li || folded(n)) continue;
       const it = n.it, on = n.k === sel;
       const conflict = n.inc.some((b) => info[b] && !info[b].it.outside && info[b].lane > n.lane);
       const offIn = n.inc.filter((b) => !visible(b)), offOut = n.out.filter((d) => !visible(d));
@@ -378,8 +388,8 @@ const MENU_W = 240, MENU_LEFT = 96 + 8 + 84 + 8;
 
 function roadmap(self, data, M) {
   const t = theme(), c = cfg();
-  const zoom = pick("rm.zoom", "month"), showTasks = Boolean(pick("rm.tasks", false));
-  const R = showTasks ? M.withTasks : M.withoutTasks;
+  const zoom = pick("rm.zoom", "month"), showTasks = Boolean(pick("rm.tasks", false)), showDone = Boolean(pick("rm.done", false));
+  const R = (showTasks ? (showDone ? M.withTasksDone : M.withTasks) : (showDone ? M.withoutTasksDone : M.withoutTasks)) ?? M.withoutTasks;
   const controls = h_flex().gap(8).items_center()
     .child(div().text_size(12).text_color(t.dim).child("Zoom"))
     .child(seg("z-it", "Iteration", zoom === "iteration", () => setPick("rm.zoom", "iteration")))
@@ -387,9 +397,15 @@ function roadmap(self, data, M) {
     .child(seg("z-q", "Quarter", zoom === "quarter", () => setPick("rm.zoom", "quarter")))
     .child(div().w(12))
     .child(seg("rm-tasks", showTasks ? "Hide tasks" : "Show tasks", showTasks, () => setPick("rm.tasks", !showTasks)))
+    .child(seg("rm-done", showDone ? "Hide done" : "Show done", showDone, () => setPick("rm.done", !showDone)))
     .child(div().flex_1())
     .child(div().text_size(12).text_color(t.dim).child(`Bars use ${c.fields.start} → ${c.fields.target}, or the item's iteration.`));
-  if (!R.placed) return [controls, panel("rm-none", null, muted(`No item has ${c.fields.start}, ${c.fields.target} or an iteration yet.`))];
+  // What the bar colors mean: each item's Status, in its GitHub color.
+  const key = h_flex().gap(14).flex_wrap().items_center().text_size(11.5).text_color(t.muted)
+    .child(div().text_color(t.dim).child("Bar color = Status:"))
+    .children((R.statuses ?? []).map((st) => h_flex().gap(6).items_center()
+      .child(div().w(14).h(8).rounded(2).bg(`${ghColor(statusColor(data, st))}66`).border(1).border_color(`${ghColor(statusColor(data, st))}CC`)).child(st)));
+  if (!R.placed) return [controls, panel("rm-none", null, muted(showDone ? `No item has ${c.fields.start}, ${c.fields.target} or an iteration yet.` : "No open item is scheduled. Show done to see finished work."))];
   const PX = { iteration: 26, month: 9, quarter: 3.2 }[zoom] ?? 9;
   const { min, max, rows } = R;
   const width = Math.ceil(((max - min) / DAY) * PX);
@@ -437,6 +453,7 @@ function roadmap(self, data, M) {
 
   return [
     controls,
+    key,
     h_flex().w_full().rounded(12).bg(t.surface).border(1).border_color(t.border).overflow_hidden().child(labelCol).child(timeline),
     R.total > rows.length ? muted(`Showing the first ${rows.length} of ${R.total} rows.${showTasks ? " Hide tasks to see more of the plan." : ""}`) : null,
   ];

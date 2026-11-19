@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""agent-context: how full each Codex and Copilot CLI session's context window is, by herdr terminal.
+
+Claude Code tells Director through its status line; Codex and Copilot CLI have no such hook, but
+both log every model call to disk. This finds each running codex / copilot process, reads which
+herdr terminal it runs in (HC_TERMINAL_ID in its environment), finds its session log and prints
+  {"<terminal>": {"pct": 42.1, "at": <ms>, "source": "codex", "tokens": 80000, "window": 258400}, ...}
+
+Codex:   ~/.codex/sessions/**/rollout-*.jsonl, `token_count` events (last_token_usage against
+         model_context_window, with the same 12k baseline Codex's own "context left" uses).
+Copilot: ~/.copilot/session-state/<id>/events.jsonl, found by its inuse.<pid>.lock;
+         `session.usage_record` events (input + output tokens against maxPromptTokens).
+"""
+import glob, json, os, re, subprocess, sys, time
+from datetime import datetime
+
+HOME = os.path.expanduser("~")
+CODEX = os.path.join(os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex"), "sessions")
+COPILOT = os.path.join(os.environ.get("COPILOT_HOME") or os.path.join(HOME, ".copilot"), "session-state")
+
+def run(*args):
+    try: return subprocess.run(args, capture_output=True, text=True, timeout=5).stdout
+    except Exception: return ""
+
+def ms(ts):
+    try: return int(datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp() * 1000)
+    except Exception: return None
+
+def tail_lines(path, size=3_000_000):
+    with open(path, "rb") as f:
+        f.seek(0, 2); f.seek(max(0, f.tell() - size))
+        return f.read().decode("utf-8", "replace").splitlines()
+
+def terminal_of(pid):
+    m = re.search(r"(?:^|\s)HC_TERMINAL_ID=(\S+)", run("ps", "eww", "-o", "command=", "-p", str(pid)))
+    return m.group(1) if m else None
+
+def proc_cwd(pid):
+    for line in run("lsof", "-a", "-d", "cwd", "-p", str(pid), "-Fn").splitlines():
+        if line.startswith("n"): return line[1:]
+    return None
+
+def proc_start(pid):
+    # "lstart" is the local start time, e.g. "Wed Nov 18 22:04:14 2026"
+    try: return time.mktime(time.strptime(run("ps", "-o", "lstart=", "-p", str(pid)).strip(), "%a %b %d %H:%M:%S %Y"))
+    except Exception: return 0
+
+# ---------- Codex ----------
+
+def codex_file(pid):
+    for line in run("lsof", "-p", str(pid), "-Fn").splitlines():
+        if line.startswith("n") and re.search(r"/rollout-[^/]*\.jsonl$", line): return line[1:]
+    # Not held open: the newest rollout for this folder since the process started.
+    cwd, start = proc_cwd(pid), proc_start(pid)
+    files = sorted(glob.glob(os.path.join(CODEX, "*", "*", "*", "rollout-*.jsonl")), key=os.path.getmtime, reverse=True)[:30]
+    for path in files:
+        if os.path.getmtime(path) < start - 5: break
+        try:
+            with open(path, "rb") as f: first = json.loads(f.readline() or b"{}")
+        except Exception: continue
+        if cwd and (first.get("payload") or {}).get("cwd") == cwd: return path
+    return None
+
+def codex_ctx(path):
+    found = None
+    for line in tail_lines(path):
+        if '"token_count"' not in line or '"model_context_window"' not in line: continue
+        try: ev = json.loads(line)
+        except ValueError: continue
+        info = (ev.get("payload") or {}).get("info") or {}
+        if info.get("model_context_window") and info.get("last_token_usage"): found = (ev, info)
+    if not found: return None
+    ev, info = found
+    window, tokens = info["model_context_window"], info["last_token_usage"].get("total_tokens") or 0
+    base = 12_000  # what Codex counts as fixed overhead when it shows "% context left"
+    pct = 100.0 if window <= base else min(100.0, max(0.0, (tokens - base) / (window - base) * 100))
+    m = re.search(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$", path)
+    return {"pct": round(pct, 1), "at": ms(ev.get("timestamp", "")) or int(os.path.getmtime(path) * 1000),
+            "source": "codex", "tokens": tokens, "window": window, "session": m.group(1) if m else None}
+
+# ---------- Copilot CLI ----------
+
+def copilot_ctx(path):
+    found = None
+    for line in tail_lines(path):
+        if '"session.usage_record"' not in line and '"session.usage_info"' not in line: continue
+        try: ev = json.loads(line)
+        except ValueError: continue
+        d = ev.get("data") or {}
+        if ev.get("type") == "session.usage_info" and d.get("tokenLimit"):
+            found = (ev, d.get("currentTokens") or 0, d["tokenLimit"])
+            continue
+        u = d.get("usage") or {}
+        if not u.get("maxPromptTokens") or not str(u.get("interactionType", "")).startswith("conversation"): continue
+        found = (ev, (u.get("inputTokens") or 0) + (u.get("outputTokens") or 0), u["maxPromptTokens"])
+    if not found: return None
+    ev, tokens, window = found
+    return {"pct": round(min(100.0, tokens / window * 100), 1), "at": ms(ev.get("timestamp", "")) or int(os.path.getmtime(path) * 1000),
+            "source": "copilot", "tokens": tokens, "window": window, "session": os.path.basename(os.path.dirname(path))}
+
+# ---------- the running agents ----------
+
+out = {}
+def add(term, ctx):
+    if term and ctx and (term not in out or ctx["at"] > out[term]["at"]): out[term] = ctx
+
+# Copilot CLI marks each live session with inuse.<pid>.lock, naming the process that holds it
+# (often a child of the `copilot` command you ran), so start from the locks.
+for lock in glob.glob(os.path.join(COPILOT, "*", "inuse.*.lock")):
+    m = re.search(r"inuse\.(\d+)\.lock$", lock)
+    if not m: continue
+    pid = int(m.group(1))
+    try: os.kill(pid, 0)
+    except ProcessLookupError: continue
+    except PermissionError: pass
+    path = os.path.join(os.path.dirname(lock), "events.jsonl")
+    try: add(terminal_of(pid), os.path.exists(path) and copilot_ctx(path))
+    except Exception: pass
+
+for line in run("ps", "-axww", "-o", "pid=,comm=,command=").splitlines():
+    m = re.match(r"\s*(\d+)\s+(\S+)\s+(.*)", line)
+    if not m: continue
+    pid, comm, cmd = int(m.group(1)), os.path.basename(m.group(2)), m.group(3)
+    if not (comm == "codex" or re.search(r"(^|/)codex(\.js)?(\s|$)", cmd)): continue
+    term = terminal_of(pid)
+    if not term: continue
+    try:
+        path = codex_file(pid)
+        add(term, path and codex_ctx(path))
+    except Exception:
+        pass
+print(json.dumps(out))

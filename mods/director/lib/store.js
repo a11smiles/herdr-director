@@ -2,7 +2,7 @@
 // plan records, usage, machine stats and daily snapshots for the charts.
 // One copy (the status bar) runs the refresh loops; every copy reads this module's state,
 // and bump() re-renders them all through a tiny shared counter.
-import { exec, hc, spaces, agents, terminals, machines, appHome, readTextFile, writeTextFile, setShared, checking, notify } from "herdr";
+import { exec, hc, run, home, spaces, agents, terminals, machines, appHome, readTextFile, writeTextFile, setShared, checking, notify } from "herdr";
 import * as fs from "fs/promises";
 import { buildWanted, refreshBuilt } from "./models.js";
 
@@ -35,6 +35,7 @@ const DEFAULTS = {
   resume: { claude: ["claude", "--continue"], codex: ["codex", "resume", "--last"], copilot: ["copilot", "--continue"] },
   usage: [{"name": "Copilot", "provider": "github-copilot-billing", "_budget": "Optional. Director reads your Copilot budget from your GitHub orgs and enterprises. Set \"budget\": <dollars> here only to override it."}, {"name": "Claude", "provider": "command", "command": ["sh", "-c", "cat ~/.config/herdr-app/director/usage/claude.json 2>/dev/null"], "hint": "Waiting for Claude Code. Set director/bin/claude-statusline as its status line; numbers appear after the next reply (Pro and Max plans)."}, {"name": "Codex", "provider": "command", "command": ["sh", "-c", "~/.config/herdr-app/director/bin/codex-usage"], "hint": "No Codex session found yet. Numbers appear after your next Codex reply."}],
   refreshSeconds: { github: 120, machines: 15, usage: 300 },
+  projectsFolder: {},
   machineAliases: {},
 };
 
@@ -78,7 +79,7 @@ export async function loadConfig() {
   if (text === null) { S.config = null; S.configError = "missing"; return; }
   if (text === S.configText) return;
   try {
-    const c = merge(DEFAULTS, normalize(JSON.parse(text)));
+    const c = merge(DEFAULTS, normalize(JSON.parse(text.replaceAll("hq/bin/", "director/bin/"))));
     // The GitHub projects to sync: one per repository that has one.
     c.projects = c.repos.filter((r) => r.repo && r.project?.owner && r.project?.number).map((r) => ({ repo: r.repo, project: r.project }));
     S.config = c;
@@ -108,6 +109,60 @@ async function editConfig(change) {
 
 const mkey = (machine) => machine ?? "";
 export const repoEntries = () => cfg().repos ?? [];
+
+/** Where you keep your code on a machine: new clones default to <this>/<repo name>, and plain
+ *  sessions start here. Set per machine in Director settings (projectsFolder in config.json). */
+export const projectsFolder = (machine) => cfg().projectsFolder?.[mkey(machine)] || "~/code";
+export async function setProjectsFolder(machine, path) {
+  const value = String(path ?? "").trim().replace(/\/$/, "");
+  await editConfig((c) => {
+    const map = { ...(c.projectsFolder ?? {}) };
+    if (value) map[mkey(machine)] = value; else delete map[mkey(machine)];
+    c.projectsFolder = map;
+  });
+}
+/** The editor files open in, as a command line ("micro", "nvim", "code --wait"). */
+// ---------- agents' global instructions ----------
+
+// The block Director keeps in each agent's own global instructions (between the markers), so
+// "start a new session in herdr" means the app's sidebar. Same text as director/agent-instructions.md.
+export const AGENT_INSTRUCTIONS = "<!-- director:sessions -->\n## Starting agent sessions in herdr\n\nWhen I ask you to start, launch or open a new session or agent (Claude, Codex, Copilot or any\nother) \"in herdr\", I mean the Herdr app, as its own session in the app's sessions sidebar. Run:\n\n    ~/.config/herdr-app/director/bin/director-session --cwd <folder> [--name <name>] -- <command>\n\nfor example `director-session --cwd ~/projects/herdr-director -- codex`. The command defaults\nto `claude` and the folder to the current one. It prints the new terminal's address, so you can\nstill `hc send` / `hc read` it.\n\n- Don't use `herdr`, `herdr server` or the herdr TUI for this unless I name the TUI.\n- Use plain `hc run` only for sub-agents you start to help with your own task; those belong\n  to your session (I see them as tabs in it and open them in a peek).\n<!-- /director:sessions -->";
+
+// Claude Code: ~/.claude/CLAUDE.md, Codex: $CODEX_HOME/AGENTS.md, Copilot CLI: ~/.copilot/copilot-instructions.md.
+// An agent whose folder doesn't exist on that machine is "none". The first change keeps a
+// <file>.director-bak; edits replace only the marked block.
+const AGENT_INSTR_SH = `block=$1; action=$2
+for spec in "claude|$HOME/.claude|CLAUDE.md" "codex|\${CODEX_HOME:-$HOME/.codex}|AGENTS.md" "copilot|$HOME/.copilot|copilot-instructions.md"; do
+  name=\${spec%%|*}; rest=\${spec#*|}; dir=\${rest%%|*}; file="$dir/\${rest#*|}"
+  if [ ! -d "$dir" ]; then echo "$name|none"; continue; fi
+  has=no; [ -f "$file" ] && grep -q '<!-- director:sessions -->' "$file" && has=yes
+  if [ "$action" = check ]; then echo "$name|$has"; continue; fi
+  if [ "$action" = remove ] && [ $has = no ]; then echo "$name|no"; continue; fi
+  [ -f "$file" ] && [ ! -e "$file.director-bak" ] && cp "$file" "$file.director-bak"
+  tmp="$file.director-tmp"
+  if [ -f "$file" ]; then
+    awk '/<!-- director:sessions -->/{skip=1} !skip{ if ($0 == "") n++; else { while (n > 0) { print ""; n-- } print } } /<!-- \\/director:sessions -->/{skip=0}' "$file" > "$tmp"
+  else : > "$tmp"; fi
+  if [ "$action" = install ]; then [ -s "$tmp" ] && printf '\\n' >> "$tmp"; printf '%s\\n' "$block" >> "$tmp"; fi
+  cat "$tmp" > "$file" && rm -f "$tmp"
+  if [ "$action" = install ]; then echo "$name|yes"; else echo "$name|no"; fi
+done`;
+
+/** {claude, codex, copilot} → "yes" | "no" | "none" on that machine, after doing `action`. */
+export async function agentInstructions(machine, action = "check") {
+  const r = await exec("sh", ["-c", AGENT_INSTR_SH, "director", AGENT_INSTRUCTIONS, action], { on: machine, timeout: 15000 });
+  if (r.code !== 0) throw new Error((r.stderr || "couldn't reach that machine").trim().split("\n").pop());
+  const out = {};
+  for (const line of r.stdout.trim().split("\n")) { const [k, v] = line.split("|"); if (k && v) out[k] = v; }
+  return out;
+}
+
+export async function setEditor(line) {
+  const argv = String(line ?? "").trim().split(/\s+/).filter(Boolean);
+  await editConfig((c) => { if (argv.length) c.editor = argv; else delete c.editor; });
+}
+/** Shows a path with the home folder as "~" (pickFolder answers absolute paths). */
+export const tildify = (p) => { const h = home(); return p && h && (p === h || p.startsWith(`${h}/`)) ? `~${p.slice(h.length)}` : p; };
 export const repoEntry = (repo) => repoEntries().find((r) => r.repo === repo) ?? null;
 /** Where a repo lives on a machine: { clone, worktrees }, or null if it isn't set up there. */
 export const repoPaths = (repo, machine) => repoEntry(repo)?.machines?.[mkey(machine)] ?? null;
@@ -170,6 +225,13 @@ export async function repoProjects(nameWithOwner) {
 
 // Shell helpers run on the chosen machine: "~" means that machine's home.
 const EXPAND = 'x() { case "$1" in "~") printf %s "$HOME";; "~/"*) printf %s "$HOME/${1#\\~/}";; *) printf %s "$1";; esac; }';
+
+/** A path with "~" spelled out for that machine (herdr gets absolute folders). */
+export async function expandPath(machine, path) {
+  if (!path || !path.startsWith("~")) return path;
+  const r = await exec("sh", ["-c", `${EXPAND}; x "$1"`, "expand", path], { on: machine ?? undefined, timeout: 15000 });
+  return r.code === 0 && r.stdout.trim() ? r.stdout.trim() : path;
+}
 
 /** What's at a folder on a machine: missing, empty, a clone (and of which remote), or something else. */
 export async function inspectFolder(machine, path, repo) {
@@ -453,7 +515,26 @@ function parseRemote(url) {
   return m ? `${m[1]}/${m[2]}` : null;
 }
 
+/** The repo whose clone or worktrees hold this folder (from Repositories), with no git call:
+ *  a new session groups under its repo at once. "~" is resolved for this computer only. */
+export function repoForFolder(machine, folder) {
+  if (!folder) return null;
+  const f = folder.replace(/\/$/, ""), h = machine ? null : home();
+  const abs = (p) => (p && p.startsWith("~") ? (h ? h + p.slice(1) : null) : p)?.replace(/\/$/, "");
+  for (const r of repoEntries()) {
+    const m = r.machines?.[mkey(machine)];
+    if (!m) continue;
+    for (const base of [abs(m.worktrees), abs(m.clone)]) if (base && (f === base || f.startsWith(`${base}/`) || f === m.clone || f.startsWith(`${m.clone}/`))) return r.repo;
+  }
+  return null;
+}
+
 export async function resolveRepos() {
+  if (S.busy.repos) return;
+  S.busy.repos = true;
+  try { await resolveReposNow(); } finally { S.busy.repos = false; }
+}
+async function resolveReposNow() {
   for (const sp of spaces()) {
     const known = S.repoOf[sp.id];
     if (known && (known.repo || Date.now() - known.at < 300000)) continue;
@@ -483,14 +564,16 @@ export async function setMachineAlias(name, alias) {
 export const agentName = (a) => a.pane_name || a.program?.name || a.app || a.address;
 
 export function sessionList() {
-  const ag = agents(), ts = terminals();
+  const ag = agents(), ts = terminals(), placed = new Set(ag.map((a) => a.address));
   return spaces().map((sp) => {
-    const repo = S.repoOf[sp.id]?.repo ?? null;
+    const repo = S.repoOf[sp.id]?.repo ?? repoForFolder(sp.machine, sp.folder);
     const issue = issueNumber(sp.branch);
     const item = repo && issue ? findIssue(repo, issue) : null;
     const own = ag.filter((a) => a.space === sp.id);
     const addrs = new Set(own.map((a) => a.address));
-    const kids = ts.filter((t) => t.state === "live" && t.parent && addrs.has(t.parent) && !addrs.has(t.address))
+    // Sub-agents: started by one of this session's agents and given no place of their own. One an
+    // agent started as a new session (director-session: herdr.space labels) is its own session.
+    const kids = ts.filter((t) => t.state === "live" && t.parent && addrs.has(t.parent) && !placed.has(t.address) && !JSON.stringify(t.labels ?? "").includes("herdr.space"))
       .map((t) => ({ address: t.address, name: t.name || t.program?.name || t.address, program: t.program, status: kidStatus(t), parent: t.parent }));
     return {
       id: sp.id, space: sp, repo, group: repo ? repo.split("/")[1] : machineName(sp.machine),
@@ -501,6 +584,14 @@ export function sessionList() {
     };
   });
 }
+
+/** A space with no agent and no issue: just a shell (herdr opens one by default). Hidden from
+ *  the sessions list and counts unless you ask to see terminals. */
+export const isPlainTerminal = (s) => s.agents.length === 0 && s.kids.length === 0 && !s.issue;
+export const workSessions = () => sessionList().filter((s) => !isPlainTerminal(s));
+
+/** How a session reads in lists: "#412 Fix login" for an issue, else its name (repo or folder). */
+export const sessionLabel = (s) => (s.issue ? `#${s.issue} ${s.title}` : s.title || s.space?.name || "Session");
 
 export const activeSession = () => sessionList().find((s) => s.space.active) ?? null;
 
@@ -534,6 +625,84 @@ export const readScreen = async (address, lines = 14) => {
   return r.code === 0 ? r.stdout : "";
 };
 
+// ---------- history: agents Director saw finish ----------
+// herdr-core forgets a terminal once its pane closes, and an agent that quits back to its shell is
+// still a live terminal, so Director keeps its own record: every agent it sees, written to
+// director/history.json once it stops being an agent (quit, exited, closed), with its last screen.
+
+const histPath = () => `${dirHome()}/history.json`;
+export async function loadHistory() {
+  if (S.history) return S.history;
+  let text = null;
+  try { text = await readTextFile(histPath()); } catch { /* none yet */ }
+  S.histText = text ?? null;
+  try { S.history = text ? JSON.parse(text).items ?? [] : []; } catch { S.history = []; }
+  return S.history;
+}
+
+async function trackHistory() {
+  await loadHistory();
+  const ts = new Map(terminals().map((t) => [t.address, t]));
+  const down = new Set(machines().filter((m) => m.layout === "unavailable").map((m) => m.name ?? ""));
+  const sessions = sessionList(), live = new Set();
+  S.watch ??= {};
+  for (const a of agents()) {
+    live.add(a.address);
+    const t = ts.get(a.address) ?? {}, sess = sessions.find((x) => x.space.id === a.space);
+    const w = (S.watch[a.address] ??= { address: a.address, started: t.started_ms ?? Date.now() });
+    const c = ctxOf(a.address);
+    Object.assign(w, {
+      name: agentName(a), program: a.program?.name ?? a.app ?? null, key: a.program?.key ?? a.app ?? null, app: a.app ?? null,
+      argv: t.argv ?? w.argv ?? null, cwd: t.cwd ?? sess?.folder ?? w.cwd ?? null, machine: sess?.machine ?? null,
+      space: a.space, title: sess ? sessionLabel(sess) : a.space_name, repo: sess?.repo ?? null, issue: sess?.issue ?? null,
+      branch: sess?.branch ?? null, msg: t.report?.msg ?? w.msg ?? null, seen: Date.now(), missed: 0,
+      session: c?.session ?? w.session ?? null, harness: c?.source ?? w.harness ?? null,
+    });
+  }
+  const ended = [];
+  for (const w of Object.values(S.watch)) {
+    if (live.has(w.address) || down.has(w.machine ?? "")) continue;
+    if (++w.missed < 2) continue; // gone two passes in a row, not a blip
+    delete S.watch[w.address];
+    const t = ts.get(w.address);
+    let screen = null;
+    try { screen = (await readScreen(w.address, 60)) || null; } catch { /* already gone */ }
+    const { missed, seen, ...rec } = w;
+    ended.push({ ...rec, id: `${w.address}-${w.started}`, ended: t?.finished_ms ?? seen ?? Date.now(), exit: t?.exit_code ?? null, screen });
+  }
+  if (!ended.length) return;
+  S.history = [...ended, ...S.history.filter((h) => !ended.some((e) => e.id === h.id))].slice(0, 300);
+  const text = JSON.stringify({ items: S.history });
+  try { await writeTextFile(histPath(), text, S.histText); S.histText = text; }
+  catch { S.histText = (await readTextFile(histPath()).catch(() => null)) ?? null; }
+  bump();
+}
+
+/** Past agents, newest first: Director's own record plus anything herdr-core still lists as ended. */
+export function historyList() {
+  const own = S.history ?? [];
+  const core = terminals().filter((x) => x.state && x.state !== "live" && (x.program?.agent || x.report))
+    .filter((x) => !own.some((h) => h.address === x.address && Math.abs((h.ended ?? 0) - (x.finished_ms ?? 0)) < 120000))
+    .map((x) => ({ id: `${x.address}-${x.started_ms ?? 0}`, address: x.address, name: x.name || x.program?.name || x.argv?.[0] || x.address,
+      program: x.program?.name ?? null, key: x.program?.key ?? null, app: x.report?.app ?? null, argv: x.argv ?? null, cwd: x.cwd ?? null,
+      machine: x.machine ?? null, space: x.labels?.["herdr.space"] ?? null, started: x.started_ms ?? null, ended: x.finished_ms ?? Date.now(),
+      exit: x.exit_code ?? null, msg: x.report?.msg ?? null, core: true }));
+  return [...own, ...core].sort((a, b) => (b.ended ?? 0) - (a.ended ?? 0));
+}
+
+/** How to pick a past agent back up: its own session when we know it, else the config's resume line. */
+export function resumeArgv(h) {
+  const k = `${h.key ?? ""} ${h.app ?? ""} ${h.harness ?? ""} ${(h.argv ?? []).join(" ")}`.toLowerCase();
+  if (h.session) {
+    if (k.includes("claude")) return ["claude", "--resume", h.session];
+    if (k.includes("codex")) return ["codex", "resume", h.session];
+    if (k.includes("copilot")) return ["copilot", "--resume", h.session];
+  }
+  const r = cfg().resume ?? {};
+  const hit = Object.keys(r).find((name) => k.includes(name));
+  return hit ? r[hit] : null;
+}
+
 // ---------- plan steps: OSC 7501 child records "plan/N" ----------
 
 export function planOf(address) {
@@ -546,12 +715,30 @@ export function planOf(address) {
 
 // ---------- context: files written by per-harness helpers ----------
 
-export const ctxOf = (address) => S.ctx[address] ?? null;
+// Keys are herdr terminal IDs; an agent on another machine has that ID after its machine prefix.
+export const ctxOf = (address) => S.ctx[address] ?? S.ctx[String(address).split(/[:/]/).pop()] ?? null;
+
+// Codex and Copilot CLI don't have a status-line hook: agent-context finds their running sessions
+// and reads each one's session log on that machine.
+const ctxAgent = (a) => !/claude/i.test(`${a.app ?? ""} ${a.program?.key ?? ""} ${a.program?.name ?? ""}`);
+async function harnessContext() {
+  const own = agents().filter(ctxAgent);
+  if (!own.length) return {};
+  const out = {};
+  for (const m of machines()) {
+    if (m.layout === "unavailable") continue;
+    try {
+      const r = await exec("sh", ["-c", '"$HOME/.config/herdr-app/director/bin/agent-context"'], { on: m.name, timeout: 15000 });
+      if (r.code === 0) Object.assign(out, JSON.parse(r.stdout.trim() || "{}"));
+    } catch { /* helper missing on that machine */ }
+  }
+  return out;
+}
 
 export async function refreshContext() {
   const dir = `${dirHome()}/context`;
   let names = [];
-  try { names = await fs.readdir(dir); } catch { return; }
+  try { names = await fs.readdir(dir); } catch { names = []; }
   const next = {};
   for (const name of names.filter((n) => n.endsWith(".json"))) {
     try {
@@ -559,10 +746,16 @@ export async function refreshContext() {
       if (v && typeof v.pct === "number" && Date.now() - (v.at ?? 0) < 6 * 3600000) next[name.slice(0, -5).replaceAll("__", "/")] = v;
     } catch { /* a helper mid-write */ }
   }
+  try {
+    for (const [term, v] of Object.entries(await harnessContext())) if (!next[term] || (v.at ?? 0) > (next[term].at ?? 0)) next[term] = v;
+  } catch { /* keep what the files say */ }
   S.ctx = next;
 }
 
 // ---------- usage (plans, budgets) ----------
+
+// 11137.69 → "11,137" (no toLocaleString: it's slow in the mod runtime)
+const fmtNum = (n) => String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
 let ghLogin = null;
 const login = async () => (ghLogin ??= (await gh(["api", "user", "--jq", ".login"])).trim());
@@ -599,7 +792,7 @@ async function copilotQuota() {
   if (q.unlimited) return { label, pct: 0, unlimited: true, resetAt, detail: "unlimited on your plan" };
   const pctLeft = typeof q.percent_remaining === "number" ? q.percent_remaining : q.entitlement ? (q.remaining / q.entitlement) * 100 : null;
   if (pctLeft === null) return null;
-  const detail = q.entitlement ? `${Math.max(0, Math.round(q.entitlement - (q.remaining ?? 0)))} of ${q.entitlement} used${q.overage_count ? ` · ${q.overage_count} over` : ""}` : null;
+  const detail = q.entitlement ? `${fmtNum(Math.max(0, Math.round(q.entitlement - (q.remaining ?? 0))))} of ${fmtNum(q.entitlement)} used${q.overage_count ? ` · ${fmtNum(q.overage_count)} over` : ""}` : null;
   return { label, pct: Math.max(0, 100 - pctLeft), unlimited: false, resetAt, detail };
 }
 
@@ -634,12 +827,30 @@ async function copilotBudget() {
   return budgetCache.value;
 }
 
+// Why the Claude meter is empty, from what claude-statusline saw on its last run.
+async function claudeDiagnosis() {
+  let hb = null;
+  try { hb = JSON.parse((await readTextFile(`${dirHome()}/usage/claude-statusline.json`)) ?? "null"); } catch { /* none */ }
+  if (!hb) return "Claude Code hasn't run Director's status line yet. Point statusLine in ~/.claude/settings.json at ~/.config/herdr-app/director/bin/claude-statusline, start a new Claude session and send a message.";
+  const d = new Date(hb.at), when = `${d.toDateString().slice(4, 10)} at ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  if (hb.error) return `The status line failed on its last run (${when}): ${hb.error}`;
+  if (!hb.rate_limits) return `Claude Code last ran the status line ${when}${hb.version ? ` (v${hb.version})` : ""} but sent no plan usage. It only sends it for claude.ai Pro and Max sign-ins, after the first reply in a session; not for API keys or enterprise gateways.`;
+  return null;
+}
+
 const toMs = (x) => (x === null || x === undefined || x === "" ? null : typeof x === "number" ? (x < 1e12 ? x * 1000 : x) : Date.parse(x) || null);
 
-export async function refreshUsage() {
+// Command meters (Claude, Codex) read local files, so they refresh every 30 s; GitHub billing
+// calls the API, so it refreshes on refreshSeconds.usage (5 min). Pass billing=false to keep
+// the last billing rows.
+export async function refreshUsage(billing = true) {
   const next = [];
   for (const u of cfg().usage ?? []) {
     try {
+      if (u.provider === "github-copilot-billing" && !billing) {
+        next.push(...S.usage.filter((x) => x.name === u.name));
+        continue;
+      }
       if (u.provider === "github-copilot-billing") {
         const quota = await copilotQuota().catch(() => null);
         if (quota && !(Number(u.budget) > 0)) {
@@ -659,12 +870,17 @@ export async function refreshUsage() {
         // {windows: [{name, used_pct, resets_at}]} from the director/bin helpers, or one {used_pct, reset, window}.
         const wins = (Array.isArray(v?.windows) ? v.windows : v && typeof v.used_pct === "number" ? [{ name: v.window ?? null, used_pct: v.used_pct, resets_at: v.reset ?? null }] : [])
           .filter((w) => typeof w.used_pct === "number");
-        if (!wins.length) next.push({ name: u.name, missing: true, hint: u.hint ?? null });
+        if (!wins.length) next.push({ name: u.name, missing: true, hint: (/claude/i.test(u.name) ? await claudeDiagnosis() : null) ?? u.hint ?? null });
+        // Credits beyond the plan (Codex reports them alongside its windows).
+        const cr = v?.credits;
+        const bal = Number(cr?.balance);
+        const credits = cr?.unlimited ? "unlimited credits" : cr?.has ? (Number.isFinite(bal) ? `${fmtNum(Math.floor(bal))} credits left` : "using credits") : null;
         for (const w of wins) {
-          // The figures are from the agent's last reply. A window that has reset since then
-          // has had no use from that agent, so it's back to 0.
+          // The figures are from the agent's last reply on this computer. Once a window has reset
+          // since, they say nothing about now: the agent may have been used elsewhere (web, IDE,
+          // another machine). Show that it's unknown rather than guessing 0%.
           const resetAt = toMs(w.resets_at), reset = resetAt !== null && resetAt <= Date.now();
-          next.push({ name: u.name, window: w.name ?? null, pct: reset ? 0 : w.used_pct, resetAt: reset ? null : resetAt, wasReset: reset, at: v.at ?? null });
+          next.push({ name: u.name, window: w.name ?? null, pct: w.used_pct, resetAt: reset ? null : resetAt, stale: reset, at: v.at ?? null, detail: credits, reached: v.reached ?? null });
         }
       }
     } catch (e) { next.push({ name: u.name, error: String(e?.message ?? e) }); }
@@ -680,6 +896,10 @@ t=$(awk '/MemTotal/{print $2}' /proc/meminfo); a=$(awk '/MemAvailable/{print $2}
 d=$(df -Pk "$HOME" | awk 'NR==2{print $5}')
 echo "linux $n $l $((t*1024)) $(((t-a)*1024)) $d"
 hostname 2>/dev/null || cat /etc/hostname
+# GPU (NVIDIA only on Linux): "gpu|<util %>|<cores>|<name>|<count>"
+if command -v nvidia-smi >/dev/null 2>&1; then
+  nvidia-smi --query-gpu=name,utilization.gpu --format=csv,noheader,nounits 2>/dev/null | awk -F', ' '{n++; u+=$2; nm=$1} END{if(n) printf "gpu|%d||%s|%d\n", u/n, nm, n}'
+fi
 else
 n=$(sysctl -n hw.ncpu); l=$(sysctl -n vm.loadavg | awk '{print $2}'); t=$(sysctl -n hw.memsize)
 p=$(sysctl -n hw.pagesize 2>/dev/null || echo 16384)
@@ -687,19 +907,54 @@ u=$(vm_stat | awk -v ps="$p" '/Pages active/{a=$3}/Pages wired/{w=$4}/occupied b
 d=$(df -Pk "$HOME" | awk 'NR==2{print $5}')
 echo "darwin $n $l $t $u $d"
 scutil --get ComputerName 2>/dev/null || hostname -s
+# GPU: how hard it's working, from its power-state residency weighted by clock (Director's
+# gpu-usage helper reads IOReport like macmon, no sudo). Falls back to macmon if it's installed,
+# then to the IOAccelerator's "Device Utilization %", which only says whether cores are engaged.
+# Cores and model come from system_profiler, which is slow, so only when asked ($1 = "full").
+g=; ga=; gm=
+h="$HOME/.config/herdr-app/director/bin/gpu-usage"
+if [ -x "$h" ] && command -v python3 >/dev/null 2>&1; then
+  j=$("$h" 400 2>/dev/null)
+  g=$(printf '%s' "$j" | sed -n 's/.*"usage": *\\([0-9.]*\\).*/\\1/p'); ga=$(printf '%s' "$j" | sed -n 's/.*"active": *\\([0-9.]*\\).*/\\1/p'); gm=$(printf '%s' "$j" | sed -n 's/.*"mhz": *\\([0-9]*\\).*/\\1/p')
+fi
+if [ -z "$g" ] && command -v macmon >/dev/null 2>&1; then
+  j=$(macmon pipe -s 1 -i 400 2>/dev/null | head -1)
+  g=$(printf '%s' "$j" | sed -n 's/.*"gpu_usage": *\\[ *\\([0-9.]*\\) *, *\\([0-9.eE-]*\\).*/\\2/p' | awk '{if($1!="") printf "%.1f", $1*100}')
+  gm=$(printf '%s' "$j" | sed -n 's/.*"gpu_usage": *\\[ *\\([0-9.]*\\).*/\\1/p' | awk '{if($1!="") printf "%d", $1}')
+fi
+[ -z "$g" ] && g=$(ioreg -r -d 1 -w 0 -c IOAccelerator 2>/dev/null | grep -o '"Device Utilization %"=[0-9]*' | head -1 | cut -d= -f2)
+if [ "$1" = full ]; then
+  sp=$(system_profiler SPDisplaysDataType 2>/dev/null)
+  c=$(printf '%s\n' "$sp" | awk -F': ' '/Total Number of Cores/{print $2; exit}')
+  nm=$(printf '%s\n' "$sp" | awk -F': ' '/Chipset Model/{print $2; exit}')
+fi
+[ -n "$g$c" ] && echo "gpu|$g|$c|$nm|1|$ga|$gm"
 fi`;
 
 export async function refreshMachines() {
   for (const m of machines()) {
     if (m.layout === "unavailable") { S.machineStats[m.name ?? ""] = { offline: true }; continue; }
     try {
-      const r = await exec("sh", ["-c", STATS], { on: m.name, timeout: 10000 });
-      const [line, host] = r.stdout.trim().split("\n");
+      const key = m.name ?? "", prev = S.machineStats[key] ?? {};
+      // GPU cores and model only change with the hardware: read them once per machine.
+      const full = !prev.gpuInfo;
+      const r = await exec("sh", ["-c", STATS, "stats", full ? "full" : "quick"], { on: m.name, timeout: full ? 30000 : 10000 });
+      const lines = r.stdout.trim().split("\n");
+      const [line, host] = lines;
+      const gl = lines.find((l) => l.startsWith("gpu|"));
+      let gpu = null, gpuActive = null, gpuMhz = null, gpuInfo = prev.gpuInfo ?? null;
+      if (gl) {
+        const [, util, cores, name, count, active, mhz] = gl.split("|");
+        if (full || !gpuInfo) gpuInfo = { cores: Number(cores) || null, name: name || null, count: Number(count) || 1 };
+        gpu = util === "" ? null : Number(util);
+        gpuActive = active ? Number(active) : null; gpuMhz = mhz ? Number(mhz) : null;
+      } else if (full) gpuInfo = { cores: null, name: null, count: 0, none: true };
       const [os, n, load, total, used, disk] = (line ?? "").trim().split(/\s+/);
       if (r.code !== 0 || !["linux", "darwin"].includes(os) || !Number(total)) throw new Error((r.stderr || "couldn't read this machine's stats").trim().split("\n").pop());
       const cpus = Number(n) || 1;
       S.machineStats[m.name ?? ""] = { os, cpus, load: Number(load), cpu: Math.min(100, (Number(load) / cpus) * 100),
-        host: (host ?? "").trim() || null, memTotal: Number(total), memUsed: Number(used), mem: (Number(used) / Number(total)) * 100, disk: Number(String(disk).replace("%", "")) || null, at: Date.now() };
+        host: (host ?? "").trim() || null, memTotal: Number(total), memUsed: Number(used), mem: (Number(used) / Number(total)) * 100, disk: Number(String(disk).replace("%", "")) || null,
+        gpu, gpuActive, gpuMhz, gpuInfo, at: Date.now() };
     } catch (e) { S.machineStats[m.name ?? ""] = { error: String(e?.message ?? e) }; }
   }
 }
@@ -784,9 +1039,10 @@ export function startLoops(cx) {
     const r = cfg().refreshSeconds;
     const jobs = [];
     if (due("repos", 30)) { S.last.repos = Date.now(); jobs.push(resolveRepos()); }
-    if (due("ctx", 10)) { S.last.ctx = Date.now(); jobs.push(refreshContext()); }
+    if (due("ctx", 5)) { S.last.ctx = Date.now(); jobs.push(refreshContext().then(() => trackHistory()).catch(() => {})); }
     if (due("machines", r.machines)) { S.last.machines = Date.now(); jobs.push(refreshMachines()); }
-    if (due("usage", r.usage)) { S.last.usage = Date.now(); jobs.push(refreshUsage()); }
+    if (due("usage", r.usage)) { S.last.usage = Date.now(); S.last.usageLocal = Date.now(); jobs.push(refreshUsage(true)); }
+    else if (due("usageLocal", 30)) { S.last.usageLocal = Date.now(); jobs.push(refreshUsage(false)); }
     if (due("github", r.github)) jobs.push(refreshGithub());
     await Promise.allSettled(jobs);
     bump();
@@ -795,6 +1051,14 @@ export function startLoops(cx) {
   cx.timer.every(5000, tick);
   // Heavy view models (charts, dependencies, roadmap, board) are built here, outside render.
   cx.timer.every(250, () => { buildWanted(); });
+  // The request card above the agent's terminal takes room only while that session's agent waits on you.
+  cx.timer.every(700, (cx) => {
+    // A new space gets its repo looked up within a second, not on the next 30-second pass.
+    if (!S.busy.repos && spaces().some((sp) => !S.repoOf[sp.id])) cx.spawn(async () => { await resolveRepos(); bump(); });
+    const s = activeSession();
+    const show = Boolean(s && requests().some((r) => r.session.id === s.id));
+    if (show !== S.reqShown) { S.reqShown = show; run(show ? "layout.show" : "layout.hide", { id: "agent-request" }); }
+  });
 }
 
 export async function refreshNow() {

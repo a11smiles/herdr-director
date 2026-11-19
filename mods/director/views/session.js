@@ -2,9 +2,9 @@
 // Changes, Servers, PR), the agent tabs above its terminals, and the panel views.
 import { div } from "gpui-kit";
 import { h_flex, v_flex, TextView, InputState, Input } from "gpui-base";
-import { theme, run, exec, terminals, focused } from "herdr";
+import { theme, run, exec, terminals, focused, notify, panes } from "herdr";
 import { glyph, icon, chip, pill, button, panel, empty, bar, pctColor, STATUS_LABEL, duration, page, muted } from "../lib/ui.js";
-import { S, cfg, activeSession, requests, planOf, ctxOf, loadPr, prOf, loadSpec, specOf, sendText, statusColor, toastError, machineName } from "../lib/store.js";
+import { S, cfg, activeSession, requests, answerKeysFor, sendKeys, bump, planOf, ctxOf, loadPr, prOf, loadSpec, specOf, sendText, statusColor, toastError, machineName, sessionLabel } from "../lib/store.js";
 import { currentMode, setMode, go, setPick } from "../lib/nav.js";
 
 const noSession = () => empty("Pick a session in the list, or start one with New session.");
@@ -20,7 +20,7 @@ export const sessionHeader = {
     return v_flex().size_full().justify_center().px(16).bg(t.surface).border_b(1).border_color(t.border)
       .child(h_flex().gap(10).items_center().min_w(0)
         .child(glyph(s.status))
-        .child(div().text_size(14).font_semibold().truncate().child(s.issue ? `#${s.issue} ${s.title}` : s.title))
+        .child(div().text_size(14).font_semibold().truncate().child(sessionLabel(s)))
         .when(Boolean(typeLine(s)), (el) => el.child(chip(typeLine(s))))
         .when(Boolean(s.item?.status), (el) => el.child(pill(s.item.status, statusColor(s.item.project, s.item.status), true)))
         .child(chip(STATUS_LABEL[s.status] ?? s.status))
@@ -70,11 +70,12 @@ export const sessionBar = {
 
 function ctxMeter(address) {
   const t = theme(), c = ctxOf(address);
-  if (!c) return div().id(`ctx-${address}`).font_family("JetBrains Mono").text_size(11).text_color(t.dim).child("ctx —").tooltip("This harness doesn't report context to herdr");
-  return h_flex().id(`ctx-${address}`).gap(5).items_center().tooltip(`Context used: ${Math.round(c.pct)}%${c.source ? ` · from ${c.source}` : ""}`)
+  if (!c) return div().id(`ctx-${address}`).font_family("JetBrains Mono").text_size(11).text_color(t.dim).child("ctx —").tooltip("No context reading for this agent yet. Claude Code, Codex and Copilot CLI report after their next reply.");
+  return h_flex().id(`ctx-${address}`).gap(5).items_center().tooltip(`Context used: ${Math.round(c.pct)}%${c.tokens && c.window ? ` (${kTok(c.tokens)} of ${kTok(c.window)} tokens)` : ""}${c.source ? ` · from ${c.source}` : ""}`)
     .child(div().w(28).child(bar(c.pct, pctColor(c.pct), 4)))
     .child(div().font_family("JetBrains Mono").text_size(11).text_color(c.pct >= 70 ? pctColor(c.pct) : t.muted).child(`${Math.round(c.pct)}%`));
 }
+const kTok = (n) => n >= 1e6 ? `${+(n / 1e6).toFixed(n % 1e6 ? 1 : 0)}M` : `${Math.round(n / 1000)}k`;
 
 export const agentTabs = {
   render() {
@@ -173,7 +174,18 @@ export const worktree = {
       if (!w.entries.has(rel)) cx.spawn(async (cx) => { try { w.entries.set(rel, await listDir(`${w.root}/${rel}`, s.machine)); } catch { w.entries.set(rel, []); } cx.notify(); });
       cx.notify();
     };
-    const openFile = (rel) => () => run("pane.split", { direction: "right", argv: [...cfg().editor, `${w.root}/${rel}`] });
+    // Files open in the editor (micro by default) as a terminal beside the agent, on the session's
+    // machine. Check it's installed there first: a missing program only shows as a failed split.
+    const openFile = (rel) => (_e, hcx) => hcx.spawn(async () => {
+      const ed = cfg().editor;
+      const r = await exec("sh", ["-c", 'command -v "$1" >/dev/null 2>&1', "check", ed[0]], { on: s.machine ?? undefined, timeout: 10000 }).catch(() => ({ code: 1 }));
+      if (r.code !== 0) {
+        notify({ title: `${ed[0]} isn't installed on ${machineName(s.machine)}`, level: "warning",
+          body: ed[0] === "micro" ? "Install it with `brew install micro` (macOS) or your package manager, or pick another editor in Director settings → Editor." : `Install ${ed[0]}, or pick another editor in Director settings → Editor.` });
+        return;
+      }
+      run("pane.split", { direction: "right", argv: [...ed, `${w.root}/${rel}`] });
+    });
     const rows = [];
     const walk = (rel, depth) => {
       for (const e of w.entries.get(rel) ?? []) {
@@ -297,5 +309,83 @@ export const pr = {
         .child(div().text_size(13).child(c.body))
         .child(div().child(button(`send-${c.id}`, "Send to primary", ask(`Review comment on ${c.path}:${c.line ?? ""} from @${c.user?.login}: ${c.body}`), null, { h: 26, disabled: !primary }))))
         : muted("No review comments yet.")));
+  },
+};
+
+// ---------- Request card: above the agent's terminal while it waits on you ----------
+// Shown and hidden by the status bar's timer (layout block "agent-request"), so it only takes
+// room while an agent in the shown session is blocked.
+
+export const agentRequest = {
+  init() {
+    this.reply = InputState.new({ placeholder: "Or type a reply and press Enter" });
+    this.reply.on("submit", (_e, cx) => this.sendReply?.(cx));
+  },
+  render() {
+    const t = theme(), s = activeSession();
+    const r = s ? requests().find((x) => x.session.id === s.id) : null;
+    if (!r) return div();
+    const keys = answerKeysFor(r.program), L = keys?.labels ?? {};
+    const press = (k) => () => sendKeys(r.address, [k]).then(() => bump()).catch((e) => toastError("Couldn't answer", e));
+    this.sendReply = () => {
+      const text = this.reply.value().trim();
+      if (!text) return;
+      sendText(r.address, text).then(() => { this.reply.set_value(""); bump(); }).catch((e) => toastError("Couldn't send", e));
+    };
+    const kind = r.kind === "permission" ? "Permission" : r.kind === "question" ? "Question" : r.kind === "auth" ? "Sign-in" : "Waiting on you";
+    return v_flex().size_full().gap(8).p(14).rounded(10).bg("#15130D").border(1).border_color("#5C4719").overflow_hidden()
+      .child(h_flex().gap(8).items_center()
+        .child(glyph("blocked"))
+        .child(chip(kind, { color: t.blocked, border: "#5C4719" }))
+        .child(div().text_size(12).text_color(t.dim).child(r.agent))
+        .child(div().flex_1())
+        .child(div().id("req-alerts").text_size(12).text_color(t.dim).cursor_pointer().hover((st) => st.text_color(t.foreground))
+          .on_click(() => { setPick("alert", r.id); go("alerts"); }).child("Open in Alerts →")))
+      .child(div().text_size(14).font_semibold().truncate().child(r.title || `${r.agent} is waiting on you`))
+      .when(Boolean(r.msg), (el) => el.child(div().text_size(12.5).text_color(t.muted).truncate().child(r.msg)))
+      .child(h_flex().gap(8).items_center()
+        .when(Boolean(keys?.once), (el) => el.child(button("rq-once", `${L.once ?? "Allow once"}  [${keys.once}]`, press(keys.once), "primary", { h: 28 })))
+        .when(Boolean(keys?.session), (el) => el.child(button("rq-session", `${L.session ?? "Allow for this session"}  [${keys.session}]`, press(keys.session), null, { h: 28 })))
+        .when(Boolean(keys?.deny), (el) => el.child(button("rq-deny", `${L.deny ?? "Deny"}  [${keys.deny}]`, press(keys.deny), "danger", { h: 28 })))
+        .child(div().flex_1().min_w(160).h(28).px(10).flex().items_center().rounded(7).bg(t.canvas).border(1).border_color(t.input).text_size(12.5).child(Input.new(this.reply)))
+        .child(button("rq-send", "Send", (_e, cx) => this.sendReply(cx), null, { h: 28 })));
+  },
+};
+
+// ---------- Terminal bar: a shell under the agent, only when you open one ----------
+// The shell is a real herdr pane split below the agent in the session's tab. "Hide" zooms the
+// agent's pane (the shell keeps running); "Show" unzooms; "Close" ends the shell.
+
+function sessionPanes(s) {
+  const all = panes();
+  const primary = s?.agents[0];
+  const agentPane = primary ? all.find((p) => p.terminal === primary.address) : null;
+  const tab = agentPane?.tab ?? null;
+  const shell = tab ? all.find((p) => p.tab === tab && p.terminal && p.terminal !== primary.address && p.program?.shell) : null;
+  return { agentPane, shell };
+}
+
+export const termBar = {
+  render() {
+    const t = theme(), s = activeSession();
+    const { agentPane, shell } = sessionPanes(s);
+    const open = Boolean(shell) && !agentPane?.zoomed;
+    const folder = shell?.cwd ?? s?.folder ?? "";
+    return h_flex().size_full().px(10).gap(8).items_center().text_size(12).text_color(t.muted)
+      .child(div().id("tb-toggle").h(26).px(10).gap(8).flex().items_center().rounded(6).cursor_pointer()
+        .text_color(open ? t.foreground : t.muted).hover((st) => st.bg(t.hover).text_color(t.foreground))
+        .when(!agentPane, (el) => el.opacity(0.45))
+        .on_click(() => {
+          if (!agentPane) return;
+          if (!shell) run("pane.split", { direction: "down", pane: agentPane.pane });
+          else run("pane.zoom", { pane: agentPane.pane }); // zoomed agent = terminal hidden; again = shown
+        })
+        .child(icon(open ? "chevron-down" : "chevron-right", 13))
+        .child(div().font_semibold().child("Terminal"))
+        .when(Boolean(folder), (el) => el.child(div().font_family("JetBrains Mono").text_size(11.5).text_color(t.dim).truncate().child(folder))))
+      .child(div().flex_1())
+      .when(Boolean(shell), (el) => el.child(div().id("tb-close").h(24).px(8).flex().items_center().rounded(6).cursor_pointer().text_color(t.dim)
+        .hover((st) => st.bg(t.hover).text_color(t.foreground)).on_click(() => run("terminal.kill", { terminal: shell.terminal })).child("Close")))
+      .when(!agentPane && Boolean(s), (el) => el.child(div().text_size(11.5).text_color(t.dim).child("Start an agent to open a terminal beside it")));
   },
 };

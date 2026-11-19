@@ -2,8 +2,8 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, agents, machines } from "herdr";
-import { glyph, panel, pill, bar, page, ghColor, pctColor, STATUS_LABEL, chip, shortDate, clock, resetText } from "../lib/ui.js";
-import { S, cfg, sessionList, requests, allItems, ctxOf, statusColor, machineName, machineRealName } from "../lib/store.js";
+import { glyph, panel, pill, bar, page, ghColor, pctColor, STATUS_LABEL, chip, shortDate, clock, resetText, ago, gpuDetail } from "../lib/ui.js";
+import { S, cfg, sessionList, requests, allItems, ctxOf, statusColor, machineName, machineRealName, workSessions, sessionLabel } from "../lib/store.js";
 import { go, openSession, setPick } from "../lib/nav.js";
 
 const GiB = 1024 ** 3;
@@ -41,12 +41,12 @@ const fmtRange = (i) => {
 };
 export { fmtRange };
 
-const USAGE_WINDOW = { "5h": "5-hour window", "7d": "weekly window" };
+const USAGE_WINDOW = { "5h": "5-hour window", "7d": "weekly window" }; // the rows say what the window is; the reset says when
 
 export const dashboard = {
   render() {
     const t = theme();
-    const ss = sessionList(), ag = agents(), reqs = requests();
+    const ss = workSessions(), ag = agents(), reqs = requests();
     const count = (st) => ss.filter((s) => s.status === st).length;
     const ms = machines();
     const qt = cfg().types.question, qs = cfg().statuses.question;
@@ -76,6 +76,7 @@ export const dashboard = {
         .when(Boolean(st.cpus), (el) => el
           .child(meter("Load", st.cpu, `${st.load?.toFixed(2)} on ${st.cpus}`))
           .child(meter("RAM", st.mem, `${(st.memUsed / GiB).toFixed(1)} / ${(st.memTotal / GiB).toFixed(0)} GB`))
+          .when(st.gpu != null, (e2) => e2.child(meter("GPU", st.gpu, gpuDetail(st))))
           .when(st.disk != null, (e2) => e2.child(meter("Disk", st.disk, `${st.disk}% of home`))))
         .when(Boolean(st.error) || m.layout === "unavailable", (el) => el.child(div().text_size(12).text_color(t.muted).child(m.layout === "unavailable" ? "Not reachable right now" : st.error)));
     })));
@@ -87,7 +88,7 @@ export const dashboard = {
         .hover((s) => s.border_color(t.input)).on_click(() => { setPick("alert", r.id); go("alerts"); })
         .child(glyph("blocked"))
         .child(v_flex().flex_1().min_w(0).gap(2).child(div().truncate().child(r.title || `${r.agent} needs you`))
-          .child(div().text_size(12).text_color(t.dim).truncate().child(`${r.kind ?? "blocked"} · ${r.session.group} #${r.session.issue ?? "?"} · ${r.agent}`)))
+          .child(div().text_size(12).text_color(t.dim).truncate().child(`${r.kind ?? "blocked"} · ${sessionLabel(r.session)} · ${r.agent}`)))
         .child(chip("Respond"))) : div().text_size(12.5).text_color(t.muted).child("No agent is waiting on you."));
 
     // At most 15: Asked before Answered, the current iteration before the next, then the
@@ -134,6 +135,10 @@ export const dashboard = {
     const ctxRows = ss.flatMap((s) => s.agents.map((a) => ({ s, a, c: ctxOf(a.address) }))).filter((x) => x.c).sort((a, b) => b.c.pct - a.c.pct).slice(0, 4);
     const usagePanel = panel("p-usage", "Plan usage",
       S.usage.length ? S.usage.map((u) => u.error ? div().text_size(12).text_color(t.muted).child(`${u.name}: ${u.error}`) :
+        u.stale ? v_flex().gap(2).child(h_flex().gap(8).items_center().child(div().font_semibold().child(u.name))
+            .child(div().text_size(12).text_color(t.dim).child(USAGE_WINDOW[u.window] ?? u.window ?? "")).child(div().flex_1())
+            .child(div().font_family("JetBrains Mono").text_color(t.dim).child("unknown")))
+          .child(div().text_size(12).text_color(t.dim).child(`Last seen on this computer ${ago(u.at)} (${Math.round(u.pct)}% used then); that window has reset since. Use elsewhere (web, IDE, other machines) doesn't show here.${u.detail ? ` · ${u.detail}` : ""}`)) :
         u.missing ? v_flex().gap(2).child(div().font_semibold().child(u.name))
           .child(div().text_size(12).text_color(t.dim).child(u.hint ?? "No usage data yet. See the README's \"Usage meters\" section.")) :
         v_flex().gap(6)
@@ -143,13 +148,13 @@ export const dashboard = {
             .child(div().font_family("JetBrains Mono").text_color(u.pct >= 85 ? "#F2705F" : t.foreground)
               .child(u.metered ? `$${u.spend.toFixed(2)}${u.budget ? ` / $${u.budget}` : " this month"}` : u.unlimited ? "unlimited" : `${Math.round(100 - u.pct)}% left`)))
           .when((!u.metered || Boolean(u.budget)) && !u.unlimited, (el) => el.child(bar(u.pct, pctColor(u.pct), 8)))
-          .child(div().text_size(12).text_color(t.dim).child(u.metered ? (u.budget ? `${Math.round(u.pct)}% of budget · ${u.budgetFrom}` : u.budgetNote) : [u.unlimited ? null : `${Math.round(u.pct)}% used`, u.detail, u.resetAt ? resetText(u.resetAt) : u.wasReset ? "window reset since the last reply" : null].filter(Boolean).join(" · "))))
+          .child(div().text_size(12).text_color(t.dim).child(u.metered ? (u.budget ? `${Math.round(u.pct)}% of budget · ${u.budgetFrom}` : u.budgetNote) : [u.unlimited ? null : `${Math.round(u.pct)}% used`, u.detail, u.resetAt ? resetText(u.resetAt) : null].filter(Boolean).join(" · "))))
         : div().text_size(12.5).text_color(t.muted).child("Add usage sources in Director settings."),
       ctxRows.length ? v_flex().gap(6).pt(8).border_t(1).border_color(t.border)
         .child(div().text_size(11).font_semibold().text_color(t.muted).child("HIGHEST CONTEXT USE"))
         .children(ctxRows.map(({ s, a, c }) => h_flex().id(`ctx-${a.address}`).gap(10).items_center().text_size(12.5).cursor_pointer()
           .on_click(() => openSession(s.id))
-          .child(div().flex_1().truncate().child(`#${s.issue ?? "?"} ${a.name}`))
+          .child(div().flex_1().truncate().child(`${sessionLabel(s)} · ${a.name}`))
           .child(div().w(80).child(bar(c.pct, pctColor(c.pct))))
           .child(div().w(40).text_right().font_family("JetBrains Mono").child(`${Math.round(c.pct)}%`)))) : null);
 
@@ -158,7 +163,7 @@ export const dashboard = {
       .on_click(() => openSession(s.id))
       .child(div().w(52).flex_none().font_family("JetBrains Mono").text_color(t.dim).child(clock(at)))
       .child(glyph(s.status, 9))
-      .child(div().truncate().child(`#${s.issue ?? "?"} ${s.title} · ${STATUS_LABEL[s.status] ?? s.status}`))),
+      .child(div().truncate().child(`${sessionLabel(s)} · ${STATUS_LABEL[s.status] ?? s.status}`))),
       recent.length ? null : div().text_size(12.5).text_color(t.muted).child("Nothing yet."));
 
     const row = (...kids) => h_flex().gap(12).flex_wrap().items_start().children(kids.map((k) => div().flex_1().min_w(380).child(k)));

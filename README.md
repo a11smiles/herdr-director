@@ -27,8 +27,9 @@ director/bin/                helpers for agents (context meter, plan steps, Code
 3. Switch to the layout: `herdr-app do layout.switch --name director` (or pick **director** in the layout menu).
 4. Add your repositories: Board → **Repositories** (also Director settings → Repositories…).
    - **Pick the repository** from the ones `gh` can see, or type `owner/name`.
-   - **Say where it lives** on each machine: the clone folder (Director clones it there with `gh`, or `git` over https, if it isn't cloned yet) and the worktree folder (default `<clone>/.worktrees`, kept out of git with `.git/info/exclude`). Set it up on other machines from the same dialog.
-   - **Choose its GitHub project** from the projects linked to the repository, or by owner and number.
+   - **Say where it lives** on each machine (new clones default to your projects folder, set per machine in Director settings; **Browse…** picks a folder on this computer): the clone folder (Director clones it there with `gh`, or `git` over https, if it isn't cloned yet) and the worktree folder (default `<clone>/.worktrees`, kept out of git with `.git/info/exclude`). Set it up on other machines from the same dialog.
+   - **Choose its GitHub project** (optional) from the projects linked to the repository, or by owner and number.
+   - None of this is needed to start a session: **New session** works with no repository, issue or project, starting in the folder you pick (your projects folder by default).
    - `gh auth status` must show a login with the `project` scope: `gh auth refresh -s project`.
 5. Coming from "herdr HQ"? Director copies `~/.config/herdr-app/hq/config.json` to `director/config.json` on first run and turns its projects into repositories (set up their clones in Repositories). Then remove `mods/hq`, `layouts/hq.json`, `themes/hq.json` and `hq/`, and point Claude Code's `statusLine` at `director/bin/claude-statusline`.
 

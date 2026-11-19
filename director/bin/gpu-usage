@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""How hard an Apple Silicon GPU is working, the way macmon and Activity Monitor see it.
+
+Reads the GPU's power-state residency from IOReport (the "GPU Stats" / "GPU Performance
+States" / "GPUPH" channel) over a short window, and the GPU's frequency table from the
+power manager's "voltage-states9" property. No sudo, no extra installs.
+
+  active  share of the window the GPU spent in any running state (what "engaged" means)
+  usage   active share scaled by the clock it ran at, against its top clock; this is the
+          number macmon reports as GPU usage and the one Director shows
+  mhz     average clock while running
+
+Prints one JSON line: {"usage": 12.3, "active": 40.1, "mhz": 620, "max_mhz": 1398}
+Usage: gpu-usage [window-ms]   (default 500)
+"""
+import ctypes, ctypes.util, json, plistlib, subprocess, sys, time
+
+def fail(msg):
+    print(json.dumps({"error": msg}))
+    sys.exit(1)
+
+if sys.platform != "darwin":
+    fail("macOS only")
+
+window = 0.5
+if len(sys.argv) > 1:
+    try: window = max(0.1, min(5.0, float(sys.argv[1]) / 1000))
+    except ValueError: pass
+
+# ---------- GPU clock table from the power manager ----------
+
+def find_key(node, key):
+    if isinstance(node, dict):
+        if key in node: return node[key]
+        for v in node.values():
+            r = find_key(v, key)
+            if r is not None: return r
+    elif isinstance(node, list):
+        for v in node:
+            r = find_key(v, key)
+            if r is not None: return r
+    return None
+
+def gpu_freqs():
+    try:
+        out = subprocess.run(["ioreg", "-a", "-r", "-n", "pmgr", "-d", "1"], capture_output=True, timeout=5).stdout
+        data = find_key(plistlib.loads(out), "voltage-states9") if out else None
+    except Exception:
+        data = None
+    if not isinstance(data, (bytes, bytearray)): return []
+    # (frequency Hz, voltage) pairs, 4 bytes little-endian each; the first entry is the off state.
+    freqs = [int.from_bytes(data[i:i + 4], "little") // 1_000_000 for i in range(0, len(data) - 7, 8)]
+    return [f for f in freqs[1:] if f > 0]
+
+# ---------- IOReport residency ----------
+
+cf = ctypes.CDLL(ctypes.util.find_library("CoreFoundation"))
+try:
+    ior = ctypes.CDLL("/usr/lib/libIOReport.dylib")
+except OSError:
+    fail("IOReport isn't available on this Mac")
+
+vp, i64 = ctypes.c_void_p, ctypes.c_int64
+cf.CFStringCreateWithCString.restype = vp
+cf.CFStringCreateWithCString.argtypes = [vp, ctypes.c_char_p, ctypes.c_uint32]
+cf.CFStringGetCString.restype = ctypes.c_bool
+cf.CFStringGetCString.argtypes = [vp, ctypes.c_char_p, i64, ctypes.c_uint32]
+cf.CFDictionaryGetValue.restype = vp
+cf.CFDictionaryGetValue.argtypes = [vp, vp]
+cf.CFArrayGetCount.restype = i64
+cf.CFArrayGetCount.argtypes = [vp]
+cf.CFArrayGetValueAtIndex.restype = vp
+cf.CFArrayGetValueAtIndex.argtypes = [vp, i64]
+cf.CFRelease.argtypes = [vp]
+
+ior.IOReportCopyChannelsInGroup.restype = vp
+ior.IOReportCopyChannelsInGroup.argtypes = [vp, vp, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64]
+ior.IOReportCreateSubscription.restype = vp
+ior.IOReportCreateSubscription.argtypes = [vp, vp, ctypes.POINTER(vp), ctypes.c_uint64, vp]
+ior.IOReportCreateSamples.restype = vp
+ior.IOReportCreateSamples.argtypes = [vp, vp, vp]
+ior.IOReportCreateSamplesDelta.restype = vp
+ior.IOReportCreateSamplesDelta.argtypes = [vp, vp, vp]
+for name in ("IOReportChannelGetGroup", "IOReportChannelGetSubGroup", "IOReportChannelGetChannelName"):
+    getattr(ior, name).restype = vp
+    getattr(ior, name).argtypes = [vp]
+ior.IOReportStateGetCount.restype = ctypes.c_int32
+ior.IOReportStateGetCount.argtypes = [vp]
+ior.IOReportStateGetNameForIndex.restype = vp
+ior.IOReportStateGetNameForIndex.argtypes = [vp, ctypes.c_int32]
+ior.IOReportStateGetResidency.restype = i64
+ior.IOReportStateGetResidency.argtypes = [vp, ctypes.c_int32]
+
+UTF8 = 0x08000100
+def cfstr(s): return cf.CFStringCreateWithCString(None, s.encode(), UTF8)
+def pystr(ref):
+    if not ref: return ""
+    buf = ctypes.create_string_buffer(256)
+    return buf.value.decode() if cf.CFStringGetCString(ref, buf, 256, UTF8) else ""
+
+group, subgroup = cfstr("GPU Stats"), cfstr("GPU Performance States")
+chans = ior.IOReportCopyChannelsInGroup(group, subgroup, 0, 0, 0)
+if not chans: fail("no GPU performance-state channel on this Mac")
+subbed = vp()
+sub = ior.IOReportCreateSubscription(None, chans, ctypes.byref(subbed), 0, None)
+if not sub: fail("couldn't subscribe to GPU stats")
+
+a = ior.IOReportCreateSamples(sub, subbed, None)
+time.sleep(window)
+b = ior.IOReportCreateSamples(sub, subbed, None)
+if not a or not b: fail("couldn't sample GPU stats")
+delta = ior.IOReportCreateSamplesDelta(a, b, None)
+if not delta: fail("couldn't read GPU stats")
+
+items = []
+key = cfstr("IOReportChannels")
+arr = cf.CFDictionaryGetValue(delta, key)
+for i in range(cf.CFArrayGetCount(arr) if arr else 0):
+    ch = cf.CFArrayGetValueAtIndex(arr, i)
+    if pystr(ior.IOReportChannelGetChannelName(ch)) != "GPUPH": continue
+    for s in range(ior.IOReportStateGetCount(ch)):
+        items.append((pystr(ior.IOReportStateGetNameForIndex(ch, s)), ior.IOReportStateGetResidency(ch, s)))
+    break
+
+for ref in (delta, b, a, sub, chans, key, group, subgroup):
+    if ref: cf.CFRelease(ref)
+
+if not items: fail("the GPU reported no performance states")
+
+# ---------- the same arithmetic as macmon ----------
+
+offset = next((i for i, (n, _) in enumerate(items) if n not in ("OFF", "IDLE", "DOWN")), None)
+if offset is None: fail("the GPU reported no running states")
+total = sum(r for _, r in items)
+running = items[offset:]
+active_res = sum(r for _, r in running)
+active = active_res / total if total else 0.0
+
+freqs = gpu_freqs()
+if freqs and len(running) >= len(freqs):
+    running = running[:len(freqs)]  # macmon counts only the states it has clocks for
+    active_res = sum(r for _, r in running)
+    active = active_res / total if total else 0.0
+out = {"active": round(active * 100, 1)}
+if freqs and len(running) >= len(freqs):
+    avg = sum(running[i][1] * freqs[i] for i in range(len(freqs))) / active_res if active_res else 0.0
+    usage = max(avg, freqs[0]) * active / freqs[-1]
+    out.update(usage=round(min(1.0, usage) * 100, 1), mhz=round(avg), max_mhz=freqs[-1])
+else:
+    out["usage"] = out["active"]  # no clock table: fall back to time running
+print(json.dumps(out))

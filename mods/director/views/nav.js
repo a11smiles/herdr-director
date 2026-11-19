@@ -3,7 +3,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, shared, machines, terminals } from "herdr";
 import { glyph, rollUp, pill, icon, STATUS_LABEL, ago } from "../lib/ui.js";
-import { S, cfg, sessionList, requests, allItems, projectKey, statusColor, machineName } from "../lib/store.js";
+import { S, cfg, sessionList, requests, allItems, projectKey, statusColor, machineName, isPlainTerminal, sessionLabel, historyList } from "../lib/store.js";
 import { currentView, openSession, pick, setPick, openRepos } from "../lib/nav.js";
 
 function header(title, right) {
@@ -37,17 +37,19 @@ const filterPill = (id, label, on, onClick) => {
 function sessionsNav(self) {
   const t = theme();
   const filter = pick("nav.filter", "all"), q = (shared("director.query") ?? "").toLowerCase();
-  let list = sessionList();
+  const all = sessionList(), terms = all.filter(isPlainTerminal).length, showTerms = Boolean(pick("nav.terms", false));
+  let list = showTerms ? all : all.filter((s) => !isPlainTerminal(s));
   const blocked = list.filter((s) => s.status === "blocked").length;
   if (filter === "blocked") list = list.filter((s) => s.status === "blocked");
   if (q) list = list.filter((s) => `#${s.issue} ${s.title} ${s.space.name}`.toLowerCase().includes(q));
   const groups = [...new Set(list.map((s) => s.group))];
   self.folded ??= new Set();
   return v_flex().size_full()
-    .child(header("Sessions", `${sessionList().length} live`))
+    .child(header("Sessions", `${all.length - terms} live`))
     .child(h_flex().px(14).pb(10).gap(6)
       .child(filterPill("f-all", "All", filter === "all", () => setPick("nav.filter", "all")))
-      .child(filterPill("f-blocked", `Blocked · ${blocked}`, filter === "blocked", () => setPick("nav.filter", "blocked"))))
+      .child(filterPill("f-blocked", `Blocked · ${blocked}`, filter === "blocked", () => setPick("nav.filter", "blocked")))
+      .when(terms > 0, (el) => el.child(filterPill("f-terms", `Terminals · ${terms}`, showTerms, () => setPick("nav.terms", !showTerms)))))
     .child(v_flex().id("sessions-scroll").flex_1().min_h(0).overflow_y_scrollbar().px(8).pb(12).gap(2)
       .children(groups.map((g) => {
         const items = list.filter((s) => s.group === g), open = !self.folded.has(g);
@@ -61,7 +63,7 @@ function sessionsNav(self) {
             .child(div().text_size(11).text_color(t.dim).child(String(items.length))))
           .when(open, (el) => el.children(items.map((s) => row(`s-${s.id}`, s.space.active, () => openSession(s.id),
             div().mt(4).child(glyph(s.status)),
-            lines(s.issue ? `#${s.issue} ${s.title}` : s.title,
+            lines(sessionLabel(s),
               `${[...new Set(s.agents.map((a) => a.program?.name))].join(", ") || "no agent"} · ${machineName(s.machine)} · ${s.agents.length + s.kids.length} agent${s.agents.length + s.kids.length === 1 ? "" : "s"}`,
               s.status === "blocked" ? div().text_size(11.5).text_color(t.blocked).child("Waiting on you") : STATUS_LABEL[s.status])))));
       }))
@@ -108,7 +110,7 @@ function alertsNav() {
       .children(list.map((r) => row(`a-${r.id}`, selected?.id === r.id, () => setPick("alert", r.id),
         div().mt(4).child(glyph("blocked")),
         lines(r.title || (r.kind === "permission" ? "Permission needed" : r.kind === "question" ? "Question" : "Waiting on you"),
-          `${r.kind ?? "blocked"} · #${r.session.issue ?? "?"} ${r.agent}`))))
+          `${r.kind ?? "blocked"} · ${sessionLabel(r.session)} · ${r.agent}`))))
       .when(list.length === 0, (el) => el.child(div().p(10).text_size(12.5).text_color(t.muted).child("No agent is waiting on you."))));
 }
 
@@ -126,17 +128,17 @@ function machinesNav() {
 
 function historyNav() {
   const t = theme(), sel = pick("history", null);
-  const list = terminals().filter((x) => x.state === "finished" && (x.program?.agent || x.report)).sort((a, b) => (b.finished_ms ?? 0) - (a.finished_ms ?? 0)).slice(0, 60);
+  const list = historyList().slice(0, 80);
   const day = (ms) => { const d = new Date(ms), n = new Date(); const diff = Math.floor((n.setHours(0, 0, 0, 0) - d.setHours(0, 0, 0, 0)) / 86400000); return diff <= 0 ? "Today" : diff === 1 ? "Yesterday" : "Earlier"; };
-  const groups = ["Today", "Yesterday", "Earlier"].map((g) => [g, list.filter((x) => day(x.finished_ms ?? 0) === g)]).filter(([, l]) => l.length);
+  const groups = ["Today", "Yesterday", "Earlier"].map((g) => [g, list.filter((x) => day(x.ended ?? 0) === g)]).filter(([, l]) => l.length);
   return v_flex().size_full().child(header("History", `${list.length} past agents`))
     .child(v_flex().id("hist-scroll").flex_1().min_h(0).overflow_y_scrollbar().px(8).gap(2)
       .children(groups.map(([g, l]) => v_flex().gap(2)
         .child(div().px(6).pt(8).pb(2).text_size(12).font_semibold().text_color(t.foreground).child(g))
-        .children(l.map((x) => row(`h-${x.address}`, sel === x.address, () => setPick("history", x.address),
-          div().mt(4).child(glyph(x.exit_code ? "blocked" : "idle")),
-          lines(x.name || x.program?.name || x.argv?.[0] || x.address, `${x.cwd?.split("/").slice(-2).join("/") ?? ""}`, ago(x.finished_ms)))))))
-      .when(list.length === 0, (el) => el.child(div().p(10).text_size(12.5).text_color(t.muted).child("Finished agents show up here while herdr-core keeps them."))));
+        .children(l.map((x) => row(`h-${x.id}`, sel === x.id, () => setPick("history", x.id),
+          div().mt(4).child(glyph(x.exit ? "blocked" : "idle")),
+          lines(x.title || x.name || x.address, [x.program, x.cwd?.split("/").slice(-2).join("/")].filter(Boolean).join(" · "), ago(x.ended)))))))
+      .when(list.length === 0, (el) => el.child(div().p(10).text_size(12.5).text_color(t.muted).child("Agents show up here once they finish: quit, exit or close."))));
 }
 
 export const nav = {

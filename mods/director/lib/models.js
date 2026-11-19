@@ -161,7 +161,9 @@ function buildCharts(data, pkey) {
   {
     const weeks = Array.from({ length: 12 }, (_, i) => ({ start: weekStart + i * 7 * DAY, items: [] }));
     for (const w of work) { const i = week(w.done); if (i >= 0 && i < 12) weeks[i].items.push(w.it); }
-    out.throughput = { weeks, median: median(weeks.map((x) => x.items.length)) };
+    // Median over the weeks since work started being finished, so quiet weeks before then don't drag it to 0.
+    const first = weeks.findIndex((x) => x.items.length > 0);
+    out.throughput = { weeks, median: first < 0 ? 0 : median(weeks.slice(first).map((x) => x.items.length)), weeksCounted: first < 0 ? 0 : 12 - first };
   }
   {
     const weeks = Array.from({ length: 12 }, (_, i) => ({ start: weekStart + i * 7 * DAY, opened: [], closed: [] })).slice(-8);
@@ -212,7 +214,7 @@ function buildCharts(data, pkey) {
 // depth: work blocked by nothing in its own lane (nothing at all, or only earlier lanes) sits in
 // column 0, and each item sits one column right of its deepest same-lane blocker. A blocker in a
 // later lane than the work it blocks is a scheduling conflict, flagged on the link.
-const DEP_W = 200, DEP_H = 58, DEP_GX = 40, DEP_GY = 10, LANE_PAD = 16, LANE_GAP = 24, LANE_ROWS_CAP = 50;
+const DEP_W = 200, DEP_H = 58, DEP_GX = 40, DEP_GY = 10, LANE_PAD = 16, LANE_GAP = 24, LANE_ROWS_CAP = 400;
 
 function buildDeps(data) {
   return { all: layoutDeps(data, false), linked: layoutDeps(data, true) };
@@ -301,9 +303,9 @@ function layoutDeps(data, linkedOnly) {
   // Blockers outside the project aren't scheduled here, so they never count.
   const edges = edgesRaw.map(([a, b]) => ({ a, b, conflict: !node.get(a).it.outside && node.get(a).lane > node.get(b).lane, cross: node.get(a).lane !== node.get(b).lane }));
   const info = {};
-  for (const n of nodes) info[n.k] = { k: n.k, it: n.it, lane: n.lane, x: n.x, y: n.y, hidden: Boolean(n.hidden), inc: n.inc, out: n.out };
+  for (const n of nodes) info[n.k] = { k: n.k, it: n.it, lane: n.lane, x: n.x, y: n.y, row: n.row ?? 0, hidden: Boolean(n.hidden), inc: n.inc, out: n.out };
   const current = laneInfo.findIndex((l) => l.tag === "Current");
-  return { W: DEP_W, H: DEP_H, lanes: laneInfo, info, edges, conflicts: edges.filter((e) => e.conflict).length,
+  return { W: DEP_W, H: DEP_H, GY: DEP_GY, lanes: laneInfo, info, edges, conflicts: edges.filter((e) => e.conflict).length,
     current: current >= 0 ? current : 0, linked: edgesRaw.length };
 }
 
@@ -321,10 +323,13 @@ function buildRoadmap(data) {
     return s === null || Number.isNaN(s) ? null : { s, e };
   };
   const byNumber = new Map(data.items.map((it) => [it.number, it]));
-  const build = (withTasks) => {
+  const doneSet = new Set(c.statuses.done);
+  const isDone = (it) => it.state === "CLOSED" || doneSet.has(it.status);
+  const build = (withTasks, withDone) => {
     const placed = [];
     for (const it of data.items) {
       if (it.type === c.types.question || (!withTasks && it.type === c.types.task)) continue;
+      if (!withDone && isDone(it)) continue;
       const sp = span(it);
       if (sp) placed.push({ it, s: sp.s, e: sp.e });
     }
@@ -340,9 +345,11 @@ function buildRoadmap(data) {
     }
     const min = placed.length ? Math.min(Date.now(), ...placed.map((p) => p.s)) : Date.now();
     const max = placed.length ? Math.max(Date.now(), ...placed.map((p) => p.e)) : Date.now();
-    return { rows: rows.slice(0, ROW_CAP), total: rows.length, placed: placed.length, min: dayStart(min) - 7 * DAY, max: max + 14 * DAY };
+    const statuses = [...new Set(placed.map((p) => p.it.status).filter(Boolean))];
+    return { rows: rows.slice(0, ROW_CAP), total: rows.length, placed: placed.length, statuses, min: dayStart(min) - 7 * DAY, max: max + 14 * DAY };
   };
-  return { withTasks: build(true), withoutTasks: build(false), iterations: iterationsOf(data.items) };
+  // Open work by default; done (closed, or a done status) only when asked for.
+  return { withTasks: build(true, false), withoutTasks: build(false, false), withTasksDone: build(true, true), withoutTasksDone: build(false, true), iterations: iterationsOf(data.items) };
 }
 
 // ---------- board ----------

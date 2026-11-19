@@ -2,8 +2,8 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { theme, window, agents, machines, openOverlay, setShared, shared } from "herdr";
-import { icon, glyph, button, ghColor } from "../lib/ui.js";
-import { S, requests, sessionList, allItems, cfg, machineName } from "../lib/store.js";
+import { icon, glyph, button, ghColor, windowName, resetShort } from "../lib/ui.js";
+import { S, requests, sessionList, allItems, cfg, machineName, workSessions } from "../lib/store.js";
 import { VIEWS, currentView, go, openSession } from "../lib/nav.js";
 
 const askedCount = () => allItems().filter((it) => it.type === cfg().types.question && it.status === cfg().statuses.question.asked).length;
@@ -30,7 +30,7 @@ export const rail = {
       .child(div().flex_1())
       .child(div().id("rail-settings").size(44).flex().items_center().justify_center().rounded(10).cursor_pointer()
         .tooltip("Director settings").text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_click(() => openOverlay({ mod: "director", props: { view: "settings" }, kind: "dialog", width: 620, height: 560 }))
+        .on_click(() => openOverlay({ mod: "director", props: { view: "settings" }, kind: "dialog", width: 860, height: 780 }))
         .child(icon("settings", 20)));
   },
 };
@@ -70,9 +70,9 @@ export const status = {
   render() {
     const t = theme();
     const ms = machines(), up = ms.filter((m) => m.layout !== "unavailable").length;
-    const ss = sessionList(), ag = agents();
+    const ss = workSessions(), ag = agents();
     const blocked = requests().length;
-    const usage = S.usage.filter((u) => !u.error && !u.missing).slice(0, 4);
+    const usage = S.usage.filter((u) => !u.error && !u.missing && !u.stale).slice(0, 4);
     const synced = S.last.github ? Math.round((Date.now() - S.last.github) / 60000) : null;
     const err = Object.values(S.projectErrors).find(Boolean);
     const item = (...kids) => h_flex().gap(6).items_center().flex_none().children(kids.filter(Boolean));
@@ -82,10 +82,11 @@ export const status = {
       .child(item(`${ss.length} sessions · ${ag.length} agents`))
       .when(blocked > 0, (el) => el.child(item(glyph("blocked", 8), div().text_color(t.blocked).child(`${blocked} blocked on you`))))
       .child(div().flex_1())
-      .children(usage.map((u) => item(
-        div().child(u.window && !u.quota ? `${u.name} ${u.window}` : u.name),
+      // One provider after another, split by a thin bar in the meter-track gray.
+      .children(usage.flatMap((u, i) => [i > 0 ? div().flex_none().text_color(t.input).child("|") : null, item(
+        div().child(u.window && !u.quota ? `${u.name} ${windowName(u.window)}` : u.name),
         (u.metered && !u.budget) || u.unlimited ? null : div().w(40).h(4).rounded(2).bg(t.input).child(div().h_full().rounded(2).w(`${Math.min(100, Math.round(u.pct))}%`).bg(u.pct >= 85 ? "#F2705F" : u.pct >= 70 ? t.blocked : t.working)),
-        div().font_family("JetBrains Mono").child(u.metered ? `$${u.spend.toFixed(2)}${u.budget ? ` / $${u.budget}` : " this month"}` : u.unlimited ? "unlimited" : `${Math.round(100 - u.pct)}% left`))))
+        div().font_family("JetBrains Mono").child(u.metered ? `$${u.spend.toFixed(2)}${u.budget ? ` / $${u.budget}` : " this month"}` : u.unlimited ? "unlimited" : `${Math.round(100 - u.pct)}% left${u.resetAt ? ` · resets ${resetShort(u.resetAt)}` : ""}`))]).filter(Boolean))
       .child(item(err ? div().text_color("#F2705F").child("GitHub error") : synced === null ? "GitHub not synced" : `GitHub synced ${synced}m ago`));
   },
 };
