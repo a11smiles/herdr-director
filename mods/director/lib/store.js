@@ -358,7 +358,7 @@ const DEPS_QUERY = `query($owner: String!, $name: String!, $cursor: String) {
   repository(owner: $owner, name: $name) {
     issues(states: OPEN, first: 100, after: $cursor) {
       pageInfo { hasNextPage endCursor }
-      nodes { number blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } } }
+      nodes { number blockedBy(first: 100) { nodes { number state repository { nameWithOwner } } } }
     }
   }
 }`;
@@ -405,6 +405,11 @@ async function fetchProject(p) {
   return { ...proj, repoName: p.repo, items, fetchedAt: Date.now() };
 }
 
+// 100 issues a page, oldest first (GitHub's default order). Dependencies are read per issue, so
+// the newest issues past this cap would show up in the graph with no links at all, in the first
+// column of their lane. 100 pages covers 10,000 open issues.
+const DEPS_MAX_PAGES = 100;
+
 async function fetchDeps(repo) {
   const [owner, name] = repo.split("/");
   let cursor = null, page = 0;
@@ -417,7 +422,7 @@ async function fetchDeps(repo) {
     }
     cursor = iss.pageInfo.hasNextPage ? iss.pageInfo.endCursor : null;
     page += 1;
-  } while (cursor && page < 10);
+  } while (cursor && page < DEPS_MAX_PAGES);
   return edges;
 }
 
