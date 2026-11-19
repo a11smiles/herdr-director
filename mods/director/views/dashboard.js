@@ -1,0 +1,171 @@
+// The dashboard: counts, system, who's waiting on you, open questions, status, usage.
+import { div } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+import { theme, agents, machines } from "herdr";
+import { glyph, panel, pill, bar, page, ghColor, pctColor, STATUS_LABEL, chip, shortDate, clock, resetText } from "../lib/ui.js";
+import { S, cfg, sessionList, requests, allItems, ctxOf, statusColor, machineName, machineRealName } from "../lib/store.js";
+import { go, openSession, setPick } from "../lib/nav.js";
+
+const GiB = 1024 ** 3;
+
+function tile(id, label, big, sub, accent) {
+  const t = theme();
+  return v_flex().id(id).flex_1().min_w(200).gap(8).p(16).rounded(12).bg(t.surface).border(1).border_color(accent ? "#4A3A18" : t.border)
+    .child(div().text_size(11).font_semibold().text_color(accent ? t.blocked : t.muted).child(label.toUpperCase()))
+    .child(div().font_family("JetBrains Mono").text_size(30).text_color(accent ? t.blocked : t.foreground).child(String(big)))
+    .child(sub);
+}
+
+function meter(label, pct, value) {
+  const t = theme();
+  return h_flex().gap(10).items_center().text_size(12)
+    .child(div().w(44).flex_none().text_color(t.muted).child(label))
+    .child(div().flex_1().child(bar(pct, pctColor(pct))))
+    .child(div().w(130).flex_none().font_family("JetBrains Mono").text_color(pct >= 85 ? "#F2705F" : t.foreground).text_right().child(value));
+}
+
+function iterationsOf(items) {
+  const order = [];
+  for (const it of items) if (it.iteration && !order.find((o) => o.title === it.iteration.title)) order.push(it.iteration);
+  const now = Date.now();
+  const rank = (i) => { const s = Date.parse(i.startDate), e = s + i.duration * 86400000; return now >= s && now < e ? 0 : s > now ? 1 : 2; };
+  return order.sort((a, b) => rank(a) - rank(b) || (rank(a) === 2 ? Date.parse(b.startDate) - Date.parse(a.startDate) : Date.parse(a.startDate) - Date.parse(b.startDate)))
+    .map((i) => ({ ...i, tag: ["Current", "Next", "Previous"][rank(i)] }));
+}
+export { iterationsOf };
+
+const fmtRange = (i) => {
+  const s = new Date(Date.parse(i.startDate)), e = new Date(Date.parse(i.startDate) + (i.duration - 1) * 86400000);
+  const f = (d) => shortDate(d.getTime());
+  return `${f(s)} – ${f(e)}`;
+};
+export { fmtRange };
+
+const USAGE_WINDOW = { "5h": "5-hour window", "7d": "weekly window" };
+
+export const dashboard = {
+  render() {
+    const t = theme();
+    const ss = sessionList(), ag = agents(), reqs = requests();
+    const count = (st) => ss.filter((s) => s.status === st).length;
+    const ms = machines();
+    const qt = cfg().types.question, qs = cfg().statuses.question;
+    const openQ = allItems().filter((it) => it.type === qt && it.state === "OPEN" && it.status !== qs.resolved);
+
+    const tiles = h_flex().gap(12).flex_wrap()
+      .child(tile("t-sessions", "Sessions", ss.length, h_flex().gap(10).flex_wrap().text_size(12).text_color(t.muted)
+        .children(["working", "blocked", "idle", "done"].map((st) => h_flex().gap(5).items_center().child(glyph(st, 9)).child(`${count(st)} ${st}`)))))
+      .child(tile("t-agents", "Agents", ag.length + ss.reduce((n, s) => n + s.kids.length, 0), div().text_size(12).text_color(t.muted).child("Primary and sub-agents across all sessions")))
+      .child(tile("t-requests", "Blocked on you", reqs.length, div().text_size(12).text_color(t.muted).child(
+        reqs.length ? [...new Set(reqs.map((r) => r.kind ?? "unspecified"))].map((k) => `${reqs.filter((r) => (r.kind ?? "unspecified") === k).length} ${k}`).join(" · ") : "Nothing waiting"), true))
+      .child(tile("t-machines", "Machines", `${ms.filter((m) => m.layout !== "unavailable").length}/${ms.length}`, div().text_size(12).text_color(t.muted).child("connected")));
+
+    // Machine cards: half the panel each on a wide window, full width on a narrow one.
+    const inner = (this.dashW ?? 1200) - 56 - 34;
+    const cardW = inner >= 700 ? Math.floor((inner - 12) / 2) : null;
+    const system = panel("p-system", "System", h_flex().gap(12).flex_wrap().children(ms.map((m) => {
+      const st = S.machineStats[m.name ?? ""] ?? {};
+      const n = ss.filter((s) => (s.machine ?? null) === (m.name ?? null)).length;
+      return v_flex().when(cardW !== null, (el) => el.flex_none().w(cardW)).when(cardW === null, (el) => el.w_full()).gap(8).p(14).rounded(10).bg(t.canvas).border(1).border_color(t.border)
+        .child(h_flex().gap(8).items_center()
+          .child(div().font_family("JetBrains Mono").font_semibold().child(machineName(m.name)))
+          .when(machineName(m.name) !== machineRealName(m.name), (el) => el.child(div().text_size(12).text_color(t.dim).child(machineRealName(m.name))))
+          .child(div().text_size(12).text_color(t.dim).child(st.os ? `${st.os} · ${st.cpus} CPUs` : m.layout))
+          .child(div().flex_1())
+          .child(div().text_size(12).text_color(t.dim).child(`${n} session${n === 1 ? "" : "s"}`)))
+        .when(Boolean(st.cpus), (el) => el
+          .child(meter("Load", st.cpu, `${st.load?.toFixed(2)} on ${st.cpus}`))
+          .child(meter("RAM", st.mem, `${(st.memUsed / GiB).toFixed(1)} / ${(st.memTotal / GiB).toFixed(0)} GB`))
+          .when(st.disk != null, (e2) => e2.child(meter("Disk", st.disk, `${st.disk}% of home`))))
+        .when(Boolean(st.error) || m.layout === "unavailable", (el) => el.child(div().text_size(12).text_color(t.muted).child(m.layout === "unavailable" ? "Not reachable right now" : st.error)));
+    })));
+
+    const waiting = panel("p-waiting", null,
+      h_flex().justify_between().items_center().child(div().text_size(11).font_semibold().text_color(t.muted).child("AGENTS WAITING ON YOU"))
+        .child(div().id("all-alerts").text_size(12).text_color(t.dim).cursor_pointer().on_click(() => go("alerts")).child("All alerts →")),
+      reqs.length ? reqs.slice(0, 6).map((r) => h_flex().id(`w-${r.id}`).gap(12).items_center().p(10).rounded(9).bg(t.raised).border(1).border_color(t.border).cursor_pointer()
+        .hover((s) => s.border_color(t.input)).on_click(() => { setPick("alert", r.id); go("alerts"); })
+        .child(glyph("blocked"))
+        .child(v_flex().flex_1().min_w(0).gap(2).child(div().truncate().child(r.title || `${r.agent} needs you`))
+          .child(div().text_size(12).text_color(t.dim).truncate().child(`${r.kind ?? "blocked"} · ${r.session.group} #${r.session.issue ?? "?"} · ${r.agent}`)))
+        .child(chip("Respond"))) : div().text_size(12.5).text_color(t.muted).child("No agent is waiting on you."));
+
+    // At most 15: Asked before Answered, the current iteration before the next, then the
+    // previous ones, then none; oldest first within each. Shown grouped by iteration.
+    const QCAP = 15;
+    const iterList = iterationsOf(openQ);
+    const iterRank = new Map(iterList.map((i) => [i.title, i.tag === "Current" ? 0 : i.tag === "Next" ? 1 : 2]));
+    const qRank = (q) => (q.status === qs.asked ? 0 : 1) * 10 + (q.iteration ? iterRank.get(q.iteration.title) ?? 3 : 3);
+    const shownQ = [...openQ].sort((a, b) => qRank(a) - qRank(b) || a.createdAt - b.createdAt).slice(0, QCAP);
+    const groups = iterList.map((it) => [it, shownQ.filter((q) => q.iteration?.title === it.title)]).filter(([, l]) => l.length);
+    const noIter = shownQ.filter((q) => !q.iteration);
+    const askedN = openQ.filter((q) => q.status === qs.asked).length;
+    const questions = panel("p-questions", null,
+      h_flex().justify_between().items_center().child(div().text_size(11).font_semibold().text_color(t.muted).child("OPEN QUESTIONS"))
+        .child(div().id("all-q").text_size(12).text_color(t.dim).cursor_pointer().on_click(() => go("questions")).child("All questions →")),
+      [...groups, ...(noIter.length ? [[{ title: "No iteration", tag: "" }, noIter]] : [])].map(([it, list]) => v_flex().gap(6)
+        .child(h_flex().gap(8).items_center()
+          .child(div().text_size(12).font_semibold().text_color(t.foreground).child(it.title))
+          .child(div().text_size(12).text_color(t.dim).child(it.startDate ? `${fmtRange(it)} · ${it.tag}` : ""))
+          .child(div().flex_1()).child(div().text_size(11).text_color(t.dim).child(String(list.length))))
+        .children(list.map((q) => h_flex().id(`q-${q.itemId}`).gap(10).items_center().p(9).rounded(9).bg(t.raised).border(1).border_color(t.border).cursor_pointer()
+          .on_click(() => { setPick("q.sel", `${q.repo}#${q.number}`); go("questions"); })
+          .child(pill(q.status, statusColor(q.project, q.status), true))
+          .child(v_flex().flex_1().min_w(0).gap(2).child(div().truncate().child(q.title))
+            .child(div().text_size(12).text_color(t.dim).child(`${q.repo.split("/")[1]}#${q.number}`)))))),
+      openQ.length > shownQ.length ? div().id("more-q").text_size(12).text_color(t.dim).cursor_pointer().on_click(() => go("questions"))
+        .child(`${openQ.length - shownQ.length} more open (${askedN} ${qs.asked.toLowerCase()} in all) → All questions`) : null,
+      openQ.length ? null : div().text_size(12.5).text_color(t.muted).child("No open questions."));
+
+    const work = cfg().statuses.work;
+    const inflight = ss.map((s) => s.item?.status).filter(Boolean);
+    const maxN = Math.max(1, ...work.map((w) => inflight.filter((x) => x === w).length));
+    const statusPanel = panel("p-status", "In-flight issues by status",
+      work.filter((w) => inflight.includes(w)).map((w) => {
+        const n = inflight.filter((x) => x === w).length;
+        const proj = ss.find((s) => s.item?.status === w)?.item?.project;
+        return h_flex().gap(10).items_center().text_size(12.5)
+          .child(div().w(120).flex_none().child(pill(w, statusColor(proj, w), true)))
+          .child(div().flex_1().child(bar((n / maxN) * 100, ghColor(statusColor(proj, w)), 10)))
+          .child(div().w(24).text_right().font_family("JetBrains Mono").child(String(n)));
+      }),
+      inflight.length ? null : div().text_size(12.5).text_color(t.muted).child("No session is on a tracked issue yet."));
+
+    const ctxRows = ss.flatMap((s) => s.agents.map((a) => ({ s, a, c: ctxOf(a.address) }))).filter((x) => x.c).sort((a, b) => b.c.pct - a.c.pct).slice(0, 4);
+    const usagePanel = panel("p-usage", "Plan usage",
+      S.usage.length ? S.usage.map((u) => u.error ? div().text_size(12).text_color(t.muted).child(`${u.name}: ${u.error}`) :
+        u.missing ? v_flex().gap(2).child(div().font_semibold().child(u.name))
+          .child(div().text_size(12).text_color(t.dim).child(u.hint ?? "No usage data yet. See the README's \"Usage meters\" section.")) :
+        v_flex().gap(6)
+          .child(h_flex().gap(8).items_center().child(div().font_semibold().child(u.name))
+            .child(div().text_size(12).text_color(t.dim).child(u.metered ? (u.budget ? "metered · monthly budget" : "metered") : USAGE_WINDOW[u.window] ?? u.window ?? ""))
+            .child(div().flex_1())
+            .child(div().font_family("JetBrains Mono").text_color(u.pct >= 85 ? "#F2705F" : t.foreground)
+              .child(u.metered ? `$${u.spend.toFixed(2)}${u.budget ? ` / $${u.budget}` : " this month"}` : u.unlimited ? "unlimited" : `${Math.round(100 - u.pct)}% left`)))
+          .when((!u.metered || Boolean(u.budget)) && !u.unlimited, (el) => el.child(bar(u.pct, pctColor(u.pct), 8)))
+          .child(div().text_size(12).text_color(t.dim).child(u.metered ? (u.budget ? `${Math.round(u.pct)}% of budget · ${u.budgetFrom}` : u.budgetNote) : [u.unlimited ? null : `${Math.round(u.pct)}% used`, u.detail, u.resetAt ? resetText(u.resetAt) : u.wasReset ? "window reset since the last reply" : null].filter(Boolean).join(" · "))))
+        : div().text_size(12.5).text_color(t.muted).child("Add usage sources in Director settings."),
+      ctxRows.length ? v_flex().gap(6).pt(8).border_t(1).border_color(t.border)
+        .child(div().text_size(11).font_semibold().text_color(t.muted).child("HIGHEST CONTEXT USE"))
+        .children(ctxRows.map(({ s, a, c }) => h_flex().id(`ctx-${a.address}`).gap(10).items_center().text_size(12.5).cursor_pointer()
+          .on_click(() => openSession(s.id))
+          .child(div().flex_1().truncate().child(`#${s.issue ?? "?"} ${a.name}`))
+          .child(div().w(80).child(bar(c.pct, pctColor(c.pct))))
+          .child(div().w(40).text_right().font_family("JetBrains Mono").child(`${Math.round(c.pct)}%`)))) : null);
+
+    const recent = ss.map((s) => ({ s, at: Math.max(...s.space.tabs.map((tb) => tb.changed_at ?? 0)) })).filter((x) => x.at > 0).sort((a, b) => b.at - a.at).slice(0, 7);
+    const activity = panel("p-activity", "Recent activity", recent.map(({ s, at }) => h_flex().id(`act-${s.id}`).gap(10).items_center().text_size(12.5).cursor_pointer()
+      .on_click(() => openSession(s.id))
+      .child(div().w(52).flex_none().font_family("JetBrains Mono").text_color(t.dim).child(clock(at)))
+      .child(glyph(s.status, 9))
+      .child(div().truncate().child(`#${s.issue ?? "?"} ${s.title} · ${STATUS_LABEL[s.status] ?? s.status}`))),
+      recent.length ? null : div().text_size(12.5).text_color(t.muted).child("Nothing yet."));
+
+    const row = (...kids) => h_flex().gap(12).flex_wrap().items_start().children(kids.map((k) => div().flex_1().min_w(380).child(k)));
+    return page("dashboard",
+      v_flex().gap(4).child(div().text_size(22).font_semibold().child("Herd overview"))
+        .child(div().text_size(13).text_color(t.muted).child("Everything your agents are doing, across every connected machine.")),
+      tiles, system, row(waiting, questions), row(statusPanel, usagePanel, activity))
+      .on_size_change((size, cx) => { if (Math.abs((this.dashW ?? 0) - size.width) > 4) { this.dashW = size.width; cx.notify(); } });
+  },
+};

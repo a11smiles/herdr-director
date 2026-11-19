@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""director-plan: report an agent's plan steps to herdr as OSC 7501 child records (plan/1, plan/2, ...).
+
+Director's Plan view reads them from herdr-core; nothing is stored anywhere else.
+
+  director-plan step N STATE TITLE   one step; STATE is idle (to do), working or done
+  director-plan clear                remove every plan step
+  director-plan claude-todos         Claude Code PostToolUse hook: reads the hook JSON on stdin
+                               and reports TodoWrite's list as the plan
+
+The report is written to /dev/tty, the terminal the agent runs in, so it works from hooks.
+Outside herdr (no HC_TERMINAL_ID) it does nothing.
+"""
+import base64, json, os, sys
+
+def b64(s):
+    return base64.b64encode(s.encode()).decode()
+
+def emit(fields):
+    if not os.environ.get("HC_TERMINAL_ID"):
+        return
+    seq = "\x1b]7501;" + ":".join(f"{k}={v}" for k, v in fields if v != "") + "\x1b\\"
+    try:
+        with open("/dev/tty", "w") as tty:
+            tty.write(seq)
+    except OSError:
+        pass
+
+def step(n, state, title):
+    emit([("state", state), ("id", f"plan/{n}"), ("title", b64(title))])
+
+def clear():
+    emit([("state", "clear"), ("id", "plan")])
+
+def claude_todos():
+    try:
+        data = json.load(sys.stdin)
+    except ValueError:
+        return
+    if data.get("tool_name") != "TodoWrite":
+        return
+    todos = (data.get("tool_input") or {}).get("todos") or []
+    clear()
+    states = {"completed": "done", "in_progress": "working"}
+    for i, t in enumerate(todos[:200], 1):
+        step(i, states.get(t.get("status"), "idle"), t.get("content") or t.get("activeForm") or f"Step {i}")
+
+def main(argv):
+    if len(argv) >= 4 and argv[0] == "step":
+        state = argv[2] if argv[2] in ("idle", "working", "done") else "idle"
+        step(int(argv[1]), state, " ".join(argv[3:]))
+    elif argv[:1] == ["clear"]:
+        clear()
+    elif argv[:1] == ["claude-todos"]:
+        claude_todos()
+    else:
+        sys.stderr.write(__doc__)
+        return 2
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

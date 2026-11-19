@@ -1,0 +1,131 @@
+{
+  "_about": "Director settings. Edit by hand or ask your agent. Reloaded every minute.",
+  "repos": [],
+  "fields": {
+    "status": "Status",
+    "iteration": "Iteration",
+    "estimate": "Estimate",
+    "start": "Start date",
+    "target": "Target date"
+  },
+  "types": {
+    "question": "Question",
+    "bug": "Bug",
+    "feature": "Feature",
+    "requirement": "Requirement",
+    "task": "Task"
+  },
+  "statuses": {
+    "work": [
+      "Todo",
+      "Planned",
+      "In Progress",
+      "Complete",
+      "Ready",
+      "Not Ready",
+      "Needs Review",
+      "Merged",
+      "Done"
+    ],
+    "wip": [
+      "In Progress",
+      "Complete",
+      "Needs Review",
+      "Ready",
+      "Not Ready"
+    ],
+    "done": [
+      "Merged",
+      "Done"
+    ],
+    "question": {
+      "asked": "Asked",
+      "answered": "Answered",
+      "resolved": "Resolved"
+    }
+  },
+  "branchIssuePattern": "(?:^|[/_-])(\\d+)(?:[-_]|$)",
+  "editor": [
+    "micro"
+  ],
+  "answerKeys": {
+    "copilot": {
+      "once": "y",
+      "session": "!",
+      "deny": "n",
+      "labels": {
+        "once": "Allow once",
+        "session": "Allow for this session",
+        "deny": "Deny"
+      }
+    },
+    "claude": {
+      "once": "1",
+      "session": "2",
+      "deny": "esc",
+      "labels": {
+        "once": "Yes",
+        "session": "Yes, don't ask again",
+        "deny": "No"
+      }
+    },
+    "codex": {
+      "once": "y",
+      "session": "a",
+      "deny": "n",
+      "labels": {
+        "once": "Yes",
+        "session": "Always",
+        "deny": "No"
+      }
+    }
+  },
+  "resume": {
+    "claude": [
+      "claude",
+      "--continue"
+    ],
+    "codex": [
+      "codex",
+      "resume",
+      "--last"
+    ],
+    "copilot": [
+      "copilot",
+      "--continue"
+    ]
+  },
+  "usage": [
+    {
+      "name": "Copilot",
+      "provider": "github-copilot-billing",
+      "_budget": "Optional. Director reads your Copilot budget from your GitHub orgs and enterprises. Set \"budget\": <dollars> here only to override it."
+    },
+    {
+      "name": "Claude",
+      "provider": "command",
+      "command": [
+        "sh",
+        "-c",
+        "cat ~/.config/herdr-app/director/usage/claude.json 2>/dev/null"
+      ],
+      "hint": "Waiting for Claude Code. Set director/bin/claude-statusline as its status line; numbers appear after the next reply (Pro and Max plans)."
+    },
+    {
+      "name": "Codex",
+      "provider": "command",
+      "command": [
+        "sh",
+        "-c",
+        "~/.config/herdr-app/director/bin/codex-usage"
+      ],
+      "hint": "No Codex session found yet. Numbers appear after your next Codex reply."
+    }
+  ],
+  "refreshSeconds": {
+    "github": 120,
+    "machines": 15,
+    "usage": 300
+  },
+  "_repos": "Add repositories from Director (Board \u2192 Repositories). Each: {\"repo\": \"owner/name\", \"project\": {\"owner\", \"number\"} | null, \"machines\": {\"<machine, or \\\"\\\" for this computer>\": {\"clone\": \"~/code/name\", \"worktrees\": \"~/code/name/.worktrees\"}}}"
+}

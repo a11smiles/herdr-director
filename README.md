@@ -1,0 +1,101 @@
+# Director
+
+A layout, a theme and one mod for herdr-app. Together they turn the window into the Director design:
+- a rail, a navigation panel and a content area;
+- sessions (one herdr space each) with agent tabs, Plan, Spec, Worktree, Changes, Servers and PR;
+- a GitHub Projects board, Questions, Project management (graphs, dependencies, roadmap), Alerts, Machines and History.
+
+Everything runs on herdr-app and herdr-core. GitHub goes through your own `gh` login.
+
+```
+layouts/director.json        the layout (rail · nav · content stack · status bar)
+themes/director.json         the Director theme (picked automatically by the layout)
+mods/director/               the mod: one copy per block, props.view picks what it draws
+  main.js              view router
+  lib/store.js         data: config, gh queries, sessions, alerts, plan records, usage, snapshots
+  lib/ui.js, lib/nav.js
+  views/*.js           chrome, nav, dashboard, session, board, questions, pm, more, dialogs
+  icons/*.svg
+director/config.json         your settings (projects, statuses, editor, answer keys, usage meters)
+director/bin/                helpers for agents (context meter, plan steps, Codex usage)
+```
+
+## Install
+
+1. Copy the four folders into `~/.config/herdr-app/`, keeping their paths: `layouts/director.json`, `themes/director.json`, `mods/director/` and `director/`.
+2. Check the mod: `herdr-app check ~/.config/herdr-app/mods/director`
+3. Switch to the layout: `herdr-app do layout.switch --name director` (or pick **director** in the layout menu).
+4. Add your repositories: Board → **Repositories** (also Director settings → Repositories…).
+   - **Pick the repository** from the ones `gh` can see, or type `owner/name`.
+   - **Say where it lives** on each machine: the clone folder (Director clones it there with `gh`, or `git` over https, if it isn't cloned yet) and the worktree folder (default `<clone>/.worktrees`, kept out of git with `.git/info/exclude`). Set it up on other machines from the same dialog.
+   - **Choose its GitHub project** from the projects linked to the repository, or by owner and number.
+   - `gh auth status` must show a login with the `project` scope: `gh auth refresh -s project`.
+5. Coming from "herdr HQ"? Director copies `~/.config/herdr-app/hq/config.json` to `director/config.json` on first run and turns its projects into repositories (set up their clones in Repositories). Then remove `mods/hq`, `layouts/hq.json`, `themes/hq.json` and `hq/`, and point Claude Code's `statusLine` at `director/bin/claude-statusline`.
+
+Director writes `director/config.json` itself as you add repositories. Everything else in it (statuses, editor, answer keys, usage meters) has working defaults; `director/config.example.json` shows every setting, and Director settings → Edit config opens yours.
+
+Fonts: the layout asks for JetBrains Mono (terminals) and Geist (UI). herdr falls back to its defaults if either font is missing.
+
+## Wiring agents in (optional)
+
+**Context meter (Claude Code).** In `~/.claude/settings.json`:
+
+```json
+{ "statusLine": { "type": "command", "command": "~/.config/herdr-app/director/bin/claude-statusline" } }
+```
+
+- It writes `director/context/<terminal>.json` for the terminal Claude runs in.
+- On Pro and Max plans, it also writes `director/usage/claude.json` with your 5-hour and weekly usage, which the Claude usage meter reads.
+- Other harnesses show `ctx —` until something writes that file. The format is `{"pct": 42, "at": <ms>}`.
+- Only agents on this computer get a meter, because the file is written on the machine the agent runs on.
+
+**Plan steps.** `director-plan` reports steps to herdr as OSC 7501 child records (`plan/1`, `plan/2`, …). The Plan view reads them from herdr-core.
+
+- For Claude Code's todo list, add a PostToolUse hook:
+
+  ```json
+  { "hooks": { "PostToolUse": [ { "matcher": "TodoWrite", "hooks": [ { "type": "command", "command": "~/.config/herdr-app/director/bin/director-plan claude-todos" } ] } ] } }
+  ```
+
+- From any script or agent: `director-plan step 2 working "Write the migration"` and `director-plan clear`.
+
+Both helpers need `python3` and do nothing outside herdr (no `HC_TERMINAL_ID`).
+
+## Usage meters
+
+The dashboard's Plan usage panel and the status bar show what `usage` in director/config.json lists.
+
+- **Copilot** (metered): spend is this month's Copilot usage on your account. The budget comes from GitHub's budgets API. That API only exists for organizations and enterprises, so Director looks in each org and enterprise you belong to. It uses a budget scoped to you if there is one, else the org's or enterprise's Copilot budget. Reading budgets needs admin or billing-manager access there, and enterprise budgets need a `gh` token with `manage_billing:enterprise`. When none is visible, Director shows spend alone and says why. A `"budget"` in config.json overrides the lookup.
+- **Claude** (Pro or Max): set `director/bin/claude-statusline` as Claude Code's status line (above). After your next Claude reply, it writes your 5-hour and weekly usage to `director/usage/claude.json`. Claude Code only sends these figures to Pro and Max plans, not API-key use.
+- **Codex**: `director/bin/codex-usage` reads the 5-hour and weekly limits from Codex's own session files in `~/.codex/sessions`. There's nothing to set up: numbers appear after your next Codex reply. Codex records them when you sign in with a ChatGPT plan; with an API key there may be none.
+
+Until a source has data, its row says what it's waiting for.
+
+## What to check on first run
+
+- **Answer keys.** The `answerKeys` in config.json are the keys Alerts sends for Allow once, Allow for session and Deny. They are set for Copilot CLI (`y` / `!` / `n`), Claude Code (`1` / `2` / `esc`) and Codex (`y` / `a` / `n`). Harness prompts change between versions, so try one prompt per harness before relying on the buttons. The reply box always works: it types straight into the agent.
+- **Copilot spend and budget.** Spend reads your account's billing usage; the budget reads org and enterprise budgets. If either is missing, `gh auth refresh -s user,read:org,manage_billing:enterprise` grants what Director asks for.
+- **Charts.**
+  - Burn up, burn down, velocity, throughput and bugs are rebuilt from created and closed dates, so they work on day one.
+  - Cumulative flow and the "started" side of cycle time come from a daily snapshot that Director writes to `director/snapshots/` while it runs. GitHub keeps no status history.
+
+## How it maps onto herdr
+
+| Director | herdr |
+|---|---|
+| Session | a space; its branch's number links it to an issue |
+| Agent states | herdr's four: working, blocked, idle, done |
+| Alerts | blocked agents, with OSC 7501 `kind` / `title` / `msg`; answers via `hc keys` / `hc send` |
+| Plan | OSC 7501 child records `plan/*` |
+| Sub-agents | terminals whose `parent` is an agent |
+| Servers | the space's other live terminals, plus localhost links read from their screens |
+| Worktree editor | `pane.split` running `micro` (set `editor` in config) |
+| Changes | herdr's own `changes` mod |
+| New session | `git worktree add` on the chosen machine, then `space.new` with the agent and first message |
+| Machines | `hc` machines, with stats read over `exec … { on }` |
+
+## Testing done here
+
+- Every view was rendered against stubs of gpui-kit, gpui-base and herdr. The stubs reject element methods gpui-kit doesn't have, empty children, `.on_click` or `.tooltip` without `.id()`, NaN sizes and malformed paths.
+- Every click and input handler was fired once, with full data, empty data and no config: 462 renders, no problems.
+- None of this ran inside herdr-app itself, so run `herdr-app check` first. If it reports anything, paste its output to me.

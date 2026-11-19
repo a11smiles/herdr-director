@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""claude-statusline: a Claude Code status line that also tells Director how full the context is.
+
+Claude Code pipes its status JSON on stdin. This writes
+  ~/.config/herdr-app/director/context/<terminal>.json   {"pct": 42.1, "at": <ms>, "source": "claude-code"}
+for the terminal it runs in (HC_TERMINAL_ID), and, when Claude Code includes rate limits,
+  ~/.config/herdr-app/director/usage/claude.json          {"windows": [{"name": "5h", "used_pct": 23.5, "resets_at": <s>}, ...]}
+It prints a short line for Claude Code's own status bar.
+
+Context: Claude Code's context_window figures when present, else the last assistant turn's
+input tokens in the transcript over the model's window (1M for "[1m]" models, else 200k).
+Only agents on this computer get a meter: the file lands where Director reads it.
+"""
+import json, os, sys, time
+
+home = os.environ.get("HERDR_APP_HOME") or os.path.expanduser("~/.config/herdr-app")
+
+def write(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f)
+    os.replace(tmp, path)
+
+def from_transcript(path):
+    used = None
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 400_000))
+            for line in f.read().decode("utf-8", "replace").splitlines():
+                try:
+                    msg = json.loads(line).get("message") or {}
+                except ValueError:
+                    continue
+                u = msg.get("usage") if isinstance(msg, dict) else None
+                if u and msg.get("role") == "assistant":
+                    used = (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0)
+    except OSError:
+        pass
+    return used
+
+def main():
+    try:
+        d = json.load(sys.stdin)
+    except ValueError:
+        d = {}
+    model = d.get("model") or {}
+    cw = d.get("context_window") or {}
+    pct = cw.get("used_percentage")
+    if pct is None:
+        used = from_transcript(d.get("transcript_path") or "")
+        if used is not None:
+            size = cw.get("context_window_size") or (1_000_000 if "1m" in f"{model.get('id', '')}{model.get('display_name', '')}".lower() else 200_000)
+            pct = used / size * 100
+    term = os.environ.get("HC_TERMINAL_ID")
+    now = int(time.time() * 1000)
+    if term and pct is not None:
+        write(os.path.join(home, "director", "context", term.replace("/", "__") + ".json"), {"pct": round(float(pct), 1), "at": now, "source": "claude-code"})
+    # Pro/Max plans only: Claude Code adds rate_limits after the session's first reply.
+    rl = d.get("rate_limits") or {}
+    wins = [{"name": label, "used_pct": w["used_percentage"], "resets_at": w.get("resets_at")}
+            for key, label in (("five_hour", "5h"), ("seven_day", "7d"))
+            for w in [rl.get(key) or {}] if w.get("used_percentage") is not None]
+    if wins:
+        write(os.path.join(home, "director", "usage", "claude.json"), {"windows": wins, "at": now})
+    parts = [model.get("display_name") or "Claude"]
+    if pct is not None:
+        parts.append(f"ctx {round(float(pct))}%")
+    print(" · ".join(parts))
+
+if __name__ == "__main__":
+    main()
