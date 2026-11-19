@@ -3,7 +3,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { theme, terminals, agents, machines, run, openOverlay } from "herdr";
 import { glyph, chip, pill, button, panel, page, empty, muted, bar, pctColor, ago, duration, STATUS_LABEL, gpuDetail } from "../lib/ui.js";
-import { S, cfg, sessionList, requests, answerKeysFor, sendKeys, sendText, readScreen, historyList, loadHistory, resumeArgv, toastError, refreshMachines, bump, machineName, machineRealName, setMachineAlias, sessionLabel } from "../lib/store.js";
+import { S, cfg, sessionList, requests, answerOptions, sendKeys, sendText, readScreen, historyList, loadHistory, resumeArgv, toastError, refreshMachines, bump, machineName, machineRealName, setMachineAlias, sessionLabel } from "../lib/store.js";
 import { pick, setPick, openSession } from "../lib/nav.js";
 
 const screenBox = (text) => {
@@ -77,9 +77,8 @@ export const alerts = {
     if (!r) return empty("No agent is waiting on you.");
     const loadScreen = (c) => c.spawn(async (cx) => { this.al.screen = await readScreen(r.address, 18).catch(() => ""); cx.notify(); });
     if (this.al.key !== r.id) { this.al = { key: r.id, screen: "Reading the agent's screen…" }; loadScreen(cx); }
-    const keys = answerKeysFor(r.program);
-    const L = keys?.labels ?? {};
-    const press = (k) => () => sendKeys(r.address, [k]).then(() => bump()).catch((e) => toastError("Couldn't answer", e));
+    const opts = answerOptions(r);
+    const press = (k) => () => sendKeys(r.address, k).then(() => bump()).catch((e) => toastError("Couldn't answer", e));
     this.sendReply = () => {
       const text = this.reply.value().trim();
       if (!text) return;
@@ -98,16 +97,13 @@ export const alerts = {
           .child(button("al-reload", "Refresh", (_e, hcx) => loadScreen(hcx), null, { icon: "refresh", h: 26 })),
         screenBox(this.al.screen)),
       panel("al-answer", "Answer",
-        keys
-          ? h_flex().gap(8).flex_wrap()
-            .when(Boolean(keys.once), (el) => el.child(button("al-once", `${L.once ?? "Allow once"}  [${keys.once}]`, press(keys.once), "primary")))
-            .when(Boolean(keys.session), (el) => el.child(button("al-session", `${L.session ?? "Allow for this session"}  [${keys.session}]`, press(keys.session))))
-            .when(Boolean(keys.deny), (el) => el.child(button("al-deny", `${L.deny ?? "Deny"}  [${keys.deny}]`, press(keys.deny), "danger")))
-          : muted(`No answer keys set for ${r.program?.name ?? "this harness"}. Add them under answerKeys in director/config.json, or reply below.`),
-        h_flex().gap(8).items_center()
+        opts.length
+          ? h_flex().gap(8).flex_wrap().children(opts.map((o) => button(`al-${o.id}`, o.label, press(o.keys), o.kind)))
+          : muted(`Director can't read ${r.program?.name ?? "this agent"}'s prompt, so it won't guess. Answer it in the agent's terminal ("Go to the agent" below).`),
+        opts.length ? h_flex().gap(8).items_center()
           .child(div().flex_1().h(32).px(10).flex().items_center().rounded(7).bg(t.canvas).border(1).border_color(t.input).text_size(13).child(Input.new(this.reply)))
-          .child(button("al-send", "Send", () => this.sendReply(), null)),
-        div().text_size(11.5).text_color(t.dim).child("Keys and text go straight to the agent's terminal, as if typed there.")),
+          .child(button("al-send", "Send", () => this.sendReply(), null)) : null,
+        opts.length ? div().text_size(11.5).text_color(t.dim).child("Keys and text go straight to the agent's terminal, as if typed there.") : null),
       h_flex().gap(8)
         .child(button("al-open", "Open the session", () => openSession(s.id), null, { icon: "sessions" }))
         .child(button("al-focus", "Go to the agent", () => { openSession(s.id); run("pane.focus", { terminal: r.address }); }, null)),

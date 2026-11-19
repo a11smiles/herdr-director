@@ -645,6 +645,71 @@ export const readScreen = async (address, lines = 14) => {
   return r.code === 0 ? r.stdout : "";
 };
 
+/** Reads the choices off a harness prompt's screen: numbered ("1. Yes") or a plain list with a
+ *  marker on the highlighted line ("❯ No, exit"). Each choice carries the keys that pick it:
+ *  its number, or arrows to move the marker and then enter. Null when no prompt is found. */
+export function parseChoices(screen) {
+  const lines = String(screen ?? "").split("\n").map((l) => l.replace(/\s*[│┃]\s*$/, "").replace(/^(\s*)[│┃]/, "$1 ").replace(/\s+$/, ""));
+  const mark = /^(\s*)([❯›❱▸▶>])\s+(\S.*)$/;
+  const num = /^(\s*)(?:[❯›❱▸▶>]\s*)?(\d{1,2})[.)]\s+(\S.*)$/;
+  const tone = (label) => (/^(yes|allow|trust|approve|accept|continue|ok)\b/i.test(label) ? "yes" : /^(no|deny|reject|cancel|decline|exit)\b/i.test(label) ? "no" : "other");
+  let last = -1;
+  for (let i = lines.length - 1; i >= 0 && last < 0; i--) if (num.test(lines[i]) || mark.test(lines[i])) last = i;
+  if (last < 0) return null;
+  const tail = lines.slice(Math.max(0, last - 12)).join("\n");
+  const cancel = /esc(?:ape)?\s+to\s+(?:cancel|exit|go back|dismiss)/i.test(tail) ? "esc" : null;
+  // Numbered list: take the run of numbered lines that ends at the last one.
+  if (num.test(lines[last])) {
+    const opts = [];
+    for (let i = last; i >= 0; i--) {
+      const m = num.exec(lines[i]);
+      if (m) opts.unshift({ label: m[3].trim(), keys: [m[2]], tone: tone(m[3].trim()) });
+      else if (lines[i].trim() === "" || /^\s{4,}\S/.test(lines[i])) continue; // wrapped text or a gap
+      else break;
+    }
+    return opts.length ? { options: opts, cancel } : null;
+  }
+  // Marked list: the marker line and the lines lined up with it.
+  let cur = -1;
+  for (let i = last; i >= 0 && cur < 0; i--) if (mark.test(lines[i])) cur = i;
+  const m0 = mark.exec(lines[cur]);
+  const col = m0[1].length + m0[2].length + 1; // where the label text starts
+  const rows = [];
+  const lined = (l) => l.trim() !== "" && l.search(/\S/) === col && !/^\s*(enter|esc|press|use|↑|↓)/i.test(l.trim());
+  for (let i = cur - 1; i >= 0 && lined(lines[i]); i--) rows.unshift(lines[i].trim());
+  const at = rows.length;
+  rows.push(m0[3].trim());
+  for (let i = cur + 1; i < lines.length && lined(lines[i]); i++) rows.push(lines[i].trim());
+  if (rows.length < 2) return null;
+  const opts = rows.map((label, i) => ({ label, tone: tone(label),
+    keys: [...Array(Math.abs(i - at)).fill(i > at ? "down" : "up"), "enter"] }));
+  return { options: opts, cancel };
+}
+
+/** What to offer for a waiting agent: only the choices actually on its screen. Never guessed from
+ *  configured keys: a key sent to a prompt that isn't the one expected could approve the wrong thing. */
+export function answerOptions(r) {
+  const parsed = parseChoices(S.reqScreen?.[r.address]);
+  if (!parsed) return [];
+  const out = parsed.options.map((o, i) => ({ id: `c${i}`, label: o.label, keys: o.keys, kind: o.tone === "yes" ? "primary" : o.tone === "no" ? "danger" : null }));
+  if (parsed.cancel && !out.some((o) => o.kind === "danger")) out.push({ id: "cancel", label: "Cancel", keys: [parsed.cancel], kind: "danger" });
+  return out;
+}
+
+/** Keeps a copy of each blocked agent's screen, so its prompt can be shown as buttons that work. */
+export async function refreshRequestScreens() {
+  S.reqScreen ??= {};
+  const rs = requests();
+  let changed = false;
+  for (const r of rs) {
+    const text = await readScreen(r.address, 40).catch(() => "");
+    if (text !== S.reqScreen[r.address]) { S.reqScreen[r.address] = text; changed = true; }
+  }
+  for (const a of Object.keys(S.reqScreen)) if (!rs.some((r) => r.address === a)) { delete S.reqScreen[a]; changed = true; }
+  if (changed) bump();
+}
+
+
 // ---------- history: agents Director saw finish ----------
 // herdr-core forgets a terminal once its pane closes, and an agent that quits back to its shell is
 // still a live terminal, so Director keeps its own record: every agent it sees, written to
@@ -1075,6 +1140,7 @@ export function startLoops(cx) {
   cx.timer.every(700, (cx) => {
     // A new space gets its repo looked up within a second, not on the next 30-second pass.
     if (!S.busy.repos && spaces().some((sp) => !S.repoOf[sp.id])) cx.spawn(async () => { await resolveRepos(); bump(); });
+    if (!S.busy.reqScreens) { S.busy.reqScreens = true; cx.spawn(async () => { try { await refreshRequestScreens(); } finally { S.busy.reqScreens = false; } }); }
     const s = activeSession();
     const show = Boolean(s && requests().some((r) => r.session.id === s.id));
     if (show !== S.reqShown) { S.reqShown = show; run(show ? "layout.show" : "layout.hide", { id: "agent-request" }); }
