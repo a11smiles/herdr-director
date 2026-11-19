@@ -4,7 +4,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, TextView, InputState, Input } from "gpui-base";
 import { theme, run, exec, terminals, focused, notify, panes } from "herdr";
 import { glyph, icon, chip, pill, button, panel, empty, bar, pctColor, STATUS_LABEL, duration, page, muted } from "../lib/ui.js";
-import { S, cfg, activeSession, requests, answerKeysFor, sendKeys, bump, planOf, ctxOf, loadPr, prOf, loadSpec, specOf, sendText, statusColor, toastError, machineName, sessionLabel } from "../lib/store.js";
+import { S, cfg, activeSession, requests, answerOptions, sendKeys, bump, planOf, ctxOf, loadPr, prOf, loadSpec, specOf, sendText, statusColor, toastError, machineName, sessionLabel } from "../lib/store.js";
 import { currentMode, setMode, go, setPick } from "../lib/nav.js";
 
 const noSession = () => empty("Pick a session in the list, or start one with New session.");
@@ -325,8 +325,8 @@ export const agentRequest = {
     const t = theme(), s = activeSession();
     const r = s ? requests().find((x) => x.session.id === s.id) : null;
     if (!r) return div();
-    const keys = answerKeysFor(r.program), L = keys?.labels ?? {};
-    const press = (k) => () => sendKeys(r.address, [k]).then(() => bump()).catch((e) => toastError("Couldn't answer", e));
+    const opts = answerOptions(r);
+    const press = (k) => () => sendKeys(r.address, k).then(() => bump()).catch((e) => toastError("Couldn't answer", e));
     this.sendReply = () => {
       const text = this.reply.value().trim();
       if (!text) return;
@@ -343,12 +343,12 @@ export const agentRequest = {
           .on_click(() => { setPick("alert", r.id); go("alerts"); }).child("Open in Alerts →")))
       .child(div().text_size(14).font_semibold().truncate().child(r.title || `${r.agent} is waiting on you`))
       .when(Boolean(r.msg), (el) => el.child(div().text_size(12.5).text_color(t.muted).truncate().child(r.msg)))
-      .child(h_flex().gap(8).items_center()
-        .when(Boolean(keys?.once), (el) => el.child(button("rq-once", `${L.once ?? "Allow once"}  [${keys.once}]`, press(keys.once), "primary", { h: 28 })))
-        .when(Boolean(keys?.session), (el) => el.child(button("rq-session", `${L.session ?? "Allow for this session"}  [${keys.session}]`, press(keys.session), null, { h: 28 })))
-        .when(Boolean(keys?.deny), (el) => el.child(button("rq-deny", `${L.deny ?? "Deny"}  [${keys.deny}]`, press(keys.deny), "danger", { h: 28 })))
-        .child(div().flex_1().min_w(160).h(28).px(10).flex().items_center().rounded(7).bg(t.canvas).border(1).border_color(t.input).text_size(12.5).child(Input.new(this.reply)))
-        .child(button("rq-send", "Send", (_e, cx) => this.sendReply(cx), null, { h: 28 })));
+      .child(opts.length
+        ? h_flex().gap(8).items_center()
+          .children(opts.map((o) => button(`rq-${o.id}`, o.label, press(o.keys), o.kind, { h: 28 })))
+          .child(div().flex_1().min_w(160).h(28).px(10).flex().items_center().rounded(7).bg(t.canvas).border(1).border_color(t.input).text_size(12.5).child(Input.new(this.reply)))
+          .child(button("rq-send", "Send", (_e, cx) => this.sendReply(cx), null, { h: 28 }))
+        : div().text_size(12.5).text_color(t.muted).child("Director can't read this prompt, so it won't guess. Answer it in the terminal below."));
   },
 };
 
