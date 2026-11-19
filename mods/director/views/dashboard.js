@@ -60,13 +60,14 @@ export const dashboard = {
         reqs.length ? [...new Set(reqs.map((r) => r.kind ?? "unspecified"))].map((k) => `${reqs.filter((r) => (r.kind ?? "unspecified") === k).length} ${k}`).join(" · ") : "Nothing waiting"), true))
       .child(tile("t-machines", "Machines", `${ms.filter((m) => m.layout !== "unavailable").length}/${ms.length}`, div().text_size(12).text_color(t.muted).child("connected")));
 
-    // Machine cards: half the panel each on a wide window, full width on a narrow one.
+    // Two equal columns on a wide window, machines stacked in the left one and the right one empty;
+    // a single full-width column on a narrow window.
     const inner = (this.dashW ?? 1200) - 56 - 34;
-    const cardW = inner >= 700 ? Math.floor((inner - 12) / 2) : null;
-    const system = panel("p-system", "System", h_flex().gap(12).flex_wrap().children(ms.map((m) => {
+    const wide = inner >= 700;
+    const card = (m) => {
       const st = S.machineStats[m.name ?? ""] ?? {};
       const n = ss.filter((s) => (s.machine ?? null) === (m.name ?? null)).length;
-      return v_flex().when(cardW !== null, (el) => el.flex_none().w(cardW)).when(cardW === null, (el) => el.w_full()).gap(8).p(14).rounded(10).bg(t.canvas).border(1).border_color(t.border)
+      return v_flex().w_full().gap(8).p(14).rounded(10).bg(t.canvas).border(1).border_color(t.border)
         .child(h_flex().gap(8).items_center()
           .child(div().font_family("JetBrains Mono").font_semibold().child(machineName(m.name)))
           .when(machineName(m.name) !== machineRealName(m.name), (el) => el.child(div().text_size(12).text_color(t.dim).child(machineRealName(m.name))))
@@ -79,7 +80,11 @@ export const dashboard = {
           .when(st.gpu != null, (e2) => e2.child(meter("GPU", st.gpu, gpuDetail(st))))
           .when(st.disk != null, (e2) => e2.child(meter("Disk", st.disk, `${st.disk}% of home`))))
         .when(Boolean(st.error) || m.layout === "unavailable", (el) => el.child(div().text_size(12).text_color(t.muted).child(m.layout === "unavailable" ? "Not reachable right now" : st.error)));
-    })));
+    };
+    const machineCards = v_flex().w_full().gap(12).children(ms.map(card));
+    // The same wrappers the rows below use (flex_1 divs, 12px gap), so the columns line up with them.
+    const system = panel("p-system", "System",
+      wide ? h_flex().gap(12).items_start().child(div().flex_1().min_w(0).child(machineCards)).child(div().flex_1().min_w(0)) : machineCards);
 
     const waiting = panel("p-waiting", null,
       h_flex().justify_between().items_center().child(div().text_size(11).font_semibold().text_color(t.muted).child("AGENTS WAITING ON YOU"))
