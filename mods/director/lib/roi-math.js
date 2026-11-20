@@ -1,0 +1,564 @@
+// The arithmetic of the ROI view, after "Economics of Agent Value" (§4, §5). Pure functions only:
+// no herdr or gpui imports, so `node mods/director/lib/roi-math.test.mjs` can check it against the
+// paper's worked examples. lib/roi.js loads the data; views/roi.js draws what buildRoi() returns.
+//
+// Notation (§4.1): P period, O attempts, R first-pass acceptance, A = O × R accepted outcomes,
+// TCAD = C_tok + C_hum + C_cmp + C_lic + C_ena, U = TCAD ÷ A, N = A × (U₀ − U₁) (cost avoidance).
+
+export const DAY = 86400000;
+export const MONTH_DAYS = 365.25 / 12; // 30.4375: a monthly figure apportioned to a period of days
+
+// ---------- §4.3–4.8: the core equations ----------
+
+/** TCAD = C_tok + C_hum + C_cmp + C_lic + C_ena. Missing parts count as 0. */
+export const tcad = (c) => (c.tok || 0) + (c.hum || 0) + (c.cmp || 0) + (c.lic || 0) + (c.ena || 0);
+
+/** A = O × R. */
+export const accepted = (O, R) => O * R;
+
+/** U = TCAD ÷ A, or null when nothing was accepted (U is undefined, not infinite, on the page). */
+export const unitCost = (total, A) => (A > 0 ? total / A : null);
+
+/** N = A × (U₀ − U₁): baseline-relative contribution, a cost-avoidance figure (not cash). */
+export const netContribution = (A, U0, U1) => (U0 == null || U1 == null ? null : A * (U0 - U1));
+
+/** V = A × U₀. */
+export const grossValue = (A, U0) => (U0 == null ? null : A * U0);
+
+/** §4.8: ΔN between two periods = volume + rate + interaction. */
+export function deltaN(A1, U1, A2, U2, U0) {
+  if ([A1, U1, A2, U2, U0].some((x) => x == null || !Number.isFinite(x))) return null;
+  const volume = (A2 - A1) * (U0 - U1);
+  const rate = A1 * (U1 - U2);
+  const interaction = (A2 - A1) * (U1 - U2);
+  return { volume, rate, interaction, total: volume + rate + interaction };
+}
+
+/** §4.6: R_rolled = R₁ × R₂ × … × Rₙ, over the stages that have a rate. */
+export const rolled = (rates) => {
+  const known = rates.filter((r) => r != null && Number.isFinite(r));
+  return known.length ? known.reduce((a, r) => a * r, 1) : null;
+};
+
+/** §4.7: U₂ < U₁ ⟺ C₂ ÷ C₁ < R₂ ÷ R₁, with the ceiling 1 ÷ R₁ on any justifiable cost multiple. */
+export function escalation(C1, R1, C2, R2) {
+  if (!(C1 > 0) || !(R1 > 0) || C2 == null || R2 == null) return null;
+  const cRatio = C2 / C1, rRatio = R2 / R1;
+  return { cRatio, rRatio, passes: cRatio < rRatio, ceiling: 1 / R1 };
+}
+
+/** §5.2: cost per attempt = TCAD ÷ O; for a loop, U = cost per run ÷ R. */
+export const costPerAttempt = (total, O) => (O > 0 ? total / O : null);
+
+// ---------- §4.9: time rules ----------
+
+/** A monthly amount apportioned to a period of days. */
+export const apportion = (monthly, days) => (Number(monthly) || 0) * (days / MONTH_DAYS);
+
+/** The share of a cost spent at `startMs` and amortized straight-line over lifeDays that falls in [pStart, pEnd). */
+export function amortize(cost, startMs, lifeDays, pStart, pEnd) {
+  if (!(cost > 0) || !(lifeDays > 0) || !Number.isFinite(startMs)) return 0;
+  const end = startMs + lifeDays * DAY;
+  const overlap = Math.max(0, Math.min(end, pEnd) - Math.max(startMs, pStart));
+  return cost * (overlap / (lifeDays * DAY));
+}
+
+// ---------- token prices (API-equivalent shadow figures; never part of TCAD) ----------
+
+/** Dollars for a token count at per-million prices {input, cachedInput, output}. Cache writes are
+ *  priced as input and reasoning as output; a missing cachedInput price falls back to input. */
+export function tokenPrice(tokens, price) {
+  if (!price) return null;
+  const pin = Number(price.input) || 0, pout = Number(price.output) || 0;
+  const pcache = price.cachedInput == null ? pin : Number(price.cachedInput) || 0;
+  const t = tokens ?? {};
+  return ((t.input || 0) * pin + (t.cacheWrite || 0) * pin + (t.cachedInput || 0) * pcache + ((t.output || 0) + (t.reasoning || 0)) * pout) / 1e6;
+}
+
+/** Finds a price for a model key: exact, then case-insensitive, then the longest table key the model starts with. */
+export function priceFor(table, model) {
+  if (!table || !model) return null;
+  if (table[model]) return table[model];
+  const m = String(model).toLowerCase();
+  let best = null;
+  for (const [k, v] of Object.entries(table)) {
+    const kl = k.toLowerCase();
+    if (kl === m) return v;
+    if (m.startsWith(kl) && (!best || kl.length > best[0].length)) best = [kl, v];
+  }
+  return best ? best[1] : null;
+}
+
+// ---------- local inference: estimated API-equivalent cost avoided (CONTRACT §7) ----------
+
+/**
+ * Estimated savings from local models. lines: §7 inference lines (any period); the caller filters.
+ * conf: { apiEquivalent, localDisplaces, localDefaultDisplaces, localCost, sampleMinutes }.
+ * days: the ISO days to report, in order. Returns per-day and per-model figures:
+ *   gross  = Σ promptTokens × input price + outputTokens × output price of the displaced paid model
+ *   power  = watts ÷ 1000 × hours a server on that machine was up × kwhPrice
+ *   hardware = hardware ÷ lifeMonths, apportioned per day, from the machine's first sample day
+ *   net    = gross − power − hardware
+ * Local running cost is shared among a machine-day's models by their tokens.
+ */
+export function localSavings(lines, conf, days) {
+  const prices = conf.apiEquivalent ?? {};
+  const displaces = conf.localDisplaces ?? {};
+  const sampleH = (conf.sampleMinutes ?? 5) / 60;
+  const daySet = new Set(days);
+  const byDay = Object.fromEntries(days.map((d) => [d, { prompt: 0, output: 0, gross: 0, power: 0, hardware: 0, upHours: 0, models: {} }]));
+  const models = {}; // model -> { prompt, output, gross, cost, displaced, priced }
+  const slots = {}; // machine|day -> Set of up sample slots
+  const mdTokens = {}; // machine|day -> { model: tokens }
+  const firstDay = {}; // machine -> first day seen
+  const unpriced = new Set();
+  for (const l of lines) {
+    const day = String(l.at ?? "").slice(0, 10);
+    const machine = l.machine ?? "unknown";
+    if (!firstDay[machine] || day < firstDay[machine]) firstDay[machine] = day;
+    if (!daySet.has(day)) continue;
+    const model = l.model ?? "unknown";
+    const displaced = displaces[model] ?? conf.localDefaultDisplaces ?? null;
+    const price = displaced ? priceFor(prices, displaced) : null;
+    const p = Number(l.promptTokens) || 0, o = Number(l.outputTokens) || 0;
+    const m = (models[model] ??= { model, prompt: 0, output: 0, gross: 0, cost: 0, displaced, priced: Boolean(price) });
+    m.prompt += p; m.output += o;
+    const g = price ? (p * (Number(price.input) || 0) + o * (Number(price.output) || 0)) / 1e6 : 0;
+    if (!price && p + o > 0) unpriced.add(model);
+    m.gross += g;
+    const d = byDay[day];
+    d.prompt += p; d.output += o; d.gross += g;
+    const dm = (d.models[model] ??= { prompt: 0, output: 0, gross: 0 });
+    dm.prompt += p; dm.output += o; dm.gross += g;
+    const key = `${machine}|${day}`;
+    if (l.up !== false) {
+      const t = Date.parse(l.at);
+      if (Number.isFinite(t)) (slots[key] ??= new Set()).add(Math.floor(t / (sampleH * 3600000)));
+    }
+    const mt = (mdTokens[key] ??= {});
+    mt[model] = (mt[model] ?? 0) + p + o;
+  }
+  // Running cost per machine-day, shared among that day's models by tokens.
+  const costs = conf.localCost ?? {};
+  const machinesSeen = Object.keys(firstDay);
+  for (const machine of machinesSeen) {
+    const lc = costs[machine] ?? null;
+    for (const day of days) {
+      if (day < firstDay[machine]) continue;
+      const key = `${machine}|${day}`;
+      const upH = (slots[key]?.size ?? 0) * sampleH;
+      byDay[day].upHours += upH;
+      if (!lc) continue;
+      const power = ((Number(lc.watts) || 0) / 1000) * upH * (Number(lc.kwhPrice) || 0);
+      const hardware = Number(lc.lifeMonths) > 0 ? (Number(lc.hardware) || 0) / Number(lc.lifeMonths) / MONTH_DAYS : 0;
+      byDay[day].power += power; byDay[day].hardware += hardware;
+      const mt = mdTokens[key] ?? {};
+      const tot = Object.values(mt).reduce((a, b) => a + b, 0);
+      for (const [model, n] of Object.entries(mt)) if (tot > 0 && models[model]) models[model].cost += (power + hardware) * (n / tot);
+    }
+  }
+  let cum = 0;
+  const series = days.map((day) => {
+    const d = byDay[day];
+    const net = d.gross - d.power - d.hardware;
+    cum += net;
+    return { day, ...d, net, cumulative: cum };
+  });
+  const total = series.reduce((a, d) => ({ prompt: a.prompt + d.prompt, output: a.output + d.output, gross: a.gross + d.gross, power: a.power + d.power, hardware: a.hardware + d.hardware, upHours: a.upHours + d.upHours }),
+    { prompt: 0, output: 0, gross: 0, power: 0, hardware: 0, upHours: 0 });
+  total.net = total.gross - total.power - total.hardware;
+  for (const m of Object.values(models)) m.net = m.gross - m.cost;
+  return { series, models: Object.values(models).sort((a, b) => (b.prompt + b.output) - (a.prompt + a.output)), total, unpriced: [...unpriced], costed: machinesSeen.filter((m) => costs[m]), uncosted: machinesSeen.filter((m) => !costs[m]) };
+}
+
+// ---------- metadata blocks in PR descriptions (CONTRACT §3, §4, §5) ----------
+
+/** The JSON of `<!-- <name>:\n{...}\n-->` (the last one in the text), or null. */
+export function parseBlock(body, name) {
+  if (!body) return null;
+  const re = new RegExp(`<!--\\s*${name}:\\s*([\\s\\S]*?)-->`, "g");
+  let m, last = null;
+  while ((m = re.exec(body))) last = m[1];
+  if (last == null) return null;
+  try { return JSON.parse(last.trim()); } catch { return null; }
+}
+
+/** Review verdicts in comment bodies: markers first (§5); without any, "Not Ready" / "Ready" comments (best effort). */
+export function parseVerdicts(comments) {
+  const markers = [];
+  const loose = [];
+  for (const c of comments ?? []) {
+    const body = c.body ?? "";
+    const re = /<!--\s*review-verdict\s+head=([0-9a-f]{7,40})\s+verdict=(Ready|Not Ready)\s+at=(\S+)\s*-->/g;
+    let m, any = false;
+    while ((m = re.exec(body))) { any = true; markers.push({ verdict: m[2], at: Date.parse(m[3]) || Date.parse(c.createdAt) || null, source: "marker" }); }
+    if (any) continue;
+    const at = Date.parse(c.createdAt) || null;
+    if (/\bnot ready\b/i.test(body)) loose.push({ verdict: "Not Ready", at, source: "comment" });
+    else if (/^\s*(\*\*)?ready\b/i.test(body) || /\bverdict:?\s*\**ready\b/i.test(body)) loose.push({ verdict: "Ready", at, source: "comment" });
+  }
+  const list = markers.length ? markers : loose;
+  return list.sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+}
+
+/** Issue and PR numbers a body refers to in its own repo: "#123" and github.com/<repo>/(issues|pull)/123. */
+export function referencedNumbers(body, repo) {
+  const out = new Set();
+  if (!body) return out;
+  for (const m of body.matchAll(/(?:^|[^\w/&])#(\d+)\b/g)) out.add(Number(m[1]));
+  if (repo) {
+    const esc = repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    for (const m of body.matchAll(new RegExp(`github\\.com/${esc}/(?:issues|pull)/(\\d+)`, "gi"))) out.add(Number(m[1]));
+  }
+  return out;
+}
+
+// ---------- task types ----------
+
+export const TASK_TYPES = ["documentation", "bug", "feature", "tooling/chore", "other"];
+
+/** documentation, bug, feature, tooling/chore or other, from the closing issue's type and labels (then the PR's labels). */
+export function taskType(pr, enablementLabels = []) {
+  const labels = new Set([...(pr.labels ?? []), ...(pr.closing ?? []).flatMap((c) => c.labels ?? [])].map((l) => String(l).toLowerCase()));
+  const types = new Set((pr.closing ?? []).map((c) => String(c.type ?? "").toLowerCase()).filter(Boolean));
+  const has = (...xs) => xs.some((x) => labels.has(x));
+  if (has("documentation", "docs", "doc")) return "documentation";
+  if (types.has("bug") || has("bug", "defect", "regression")) return "bug";
+  if (has("tooling", "chore", "stream:tools", "ci", "build", "dependencies", ...enablementLabels.map((l) => l.toLowerCase()))) return "tooling/chore";
+  if (types.has("feature") || types.has("requirement") || types.has("task") || has("feature", "enhancement")) return "feature";
+  return "other";
+}
+
+// ---------- §4.2: acceptance ----------
+
+/**
+ * Settles one task PR. pr: { number, createdAt, mergedAt, closedAt, state, verdicts, changesRequested,
+ * closing:[{number}] }. trains: the train PRs listing it. bugs: Bug issues of its repo
+ * ({ createdAt, refs:Set }). Returns { outcome, mergedAt, corrective, reasons, via }.
+ * outcome: "open" | "rejected" | "pending" | "regressed" | "corrected" | "accepted".
+ */
+export function settle(pr, trains, bugs, now, stabilizationDays) {
+  const mergedTrain = trains.filter((t) => t.mergedAt).sort((a, b) => a.mergedAt - b.mergedAt)[0] ?? null;
+  const mergedAt = pr.mergedAt ?? mergedTrain?.mergedAt ?? null;
+  const via = pr.mergedAt ? "direct" : mergedTrain ? "train" : null;
+  const reasons = [];
+  const before = (x) => x.at == null || mergedAt == null || x.at <= mergedAt;
+  if ((pr.verdicts ?? []).some((v) => v.verdict === "Not Ready" && before(v))) reasons.push("Not Ready verdict");
+  if ((pr.changesRequested ?? []).some((at) => mergedAt == null || at == null || at <= mergedAt)) reasons.push("changes requested");
+  if (trains.some((t) => !t.mergedAt && t.state === "CLOSED")) reasons.push("dropped from a train");
+  const corrective = reasons.length > 0;
+  if (!mergedAt) return { outcome: pr.state === "OPEN" ? "open" : "rejected", mergedAt: null, corrective, reasons, via };
+  const windowEnd = mergedAt + stabilizationDays * DAY;
+  const refs = new Set([pr.number, ...(pr.closing ?? []).map((c) => c.number)]);
+  const bug = bugs.find((b) => b.createdAt >= mergedAt && b.createdAt <= Math.min(windowEnd, now) && [...refs].some((n) => b.refs.has(n)));
+  if (bug) return { outcome: "regressed", mergedAt, corrective, reasons: [...reasons, `bug #${bug.number}`], via };
+  if (now < windowEnd) return { outcome: "pending", mergedAt, corrective, reasons, via };
+  return { outcome: corrective ? "corrected" : "accepted", mergedAt, corrective, reasons, via };
+}
+
+/** O, R and A for a set of settled attempts. R counts only decided attempts (not open, not pending). */
+export function acceptance(settled) {
+  const n = (k) => settled.filter((s) => s.outcome === k).length;
+  const counts = { open: n("open"), pending: n("pending"), rejected: n("rejected"), regressed: n("regressed"), corrected: n("corrected"), accepted: n("accepted") };
+  const O = settled.length;
+  const decided = counts.rejected + counts.regressed + counts.corrected + counts.accepted;
+  const R = decided > 0 ? counts.accepted / decided : null;
+  return { O, decided, R, A: R == null ? null : accepted(O, R), counts };
+}
+
+// ---------- the whole view ----------
+
+const sum = (xs, f = (x) => x) => xs.reduce((a, x) => a + (Number(f(x)) || 0), 0);
+const tokTotal = (t) => (t ? (t.input || 0) + (t.cachedInput || 0) + (t.cacheWrite || 0) + (t.output || 0) + (t.reasoning || 0) : 0);
+export const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
+const daysBetween = (startMs, endMs) => { const out = []; for (let t = Date.parse(isoDay(startMs)); t < endMs; t += DAY) out.push(isoDay(t)); return out; };
+
+/** A PR's agent work, from its pr-metadata (agents[]). */
+function metaWork(meta) {
+  const agents = Array.isArray(meta?.agents) ? meta.agents : [];
+  return { active: sum(agents, (a) => a.activeSeconds), tokens: sum(agents, (a) => tokTotal(a.tokens)), agents };
+}
+
+/** "<harness> · <model>" of the agent that did a PR's work: its developer (most active), else whoever was most active. */
+export function agentKey(meta, ledgerSessions) {
+  const agents = Array.isArray(meta?.agents) ? meta.agents : [];
+  const devs = agents.filter((a) => a.role === "developer");
+  const pool = devs.length ? devs : agents;
+  const top = [...pool].sort((a, b) => (b.activeSeconds || 0) - (a.activeSeconds || 0))[0];
+  if (top) return `${top.harness ?? "unknown"} · ${top.model ?? "unknown"}`;
+  const s = [...(ledgerSessions ?? [])].sort((a, b) => (b.activeSeconds || 0) - (a.activeSeconds || 0))[0];
+  if (s) return `${s.harness ?? "unknown"} · ${topModel(s) ?? "unknown"}`;
+  return null;
+}
+const topModel = (line) => [...(line.models ?? [])].sort((a, b) => (b.calls || 0) - (a.calls || 0))[0]?.model ?? null;
+
+/** Splits a ledger line's tokens across its models by calls. */
+function tokensByModel(line) {
+  const ms = (line.models ?? []).filter((m) => m?.model);
+  const total = tokTotal(line.tokens);
+  if (!ms.length) return [{ model: "unknown", share: 1, total, tokens: line.tokens ?? {} }];
+  const calls = sum(ms, (m) => m.calls);
+  return ms.map((m) => {
+    const share = calls > 0 ? (m.calls || 0) / calls : 1 / ms.length;
+    const t = {};
+    for (const [k, v] of Object.entries(line.tokens ?? {})) t[k] = (Number(v) || 0) * share;
+    return { model: m.model, share, total: total * share, tokens: t };
+  });
+}
+
+/** The period's cost components before enablement is moved out (accrual), from config. */
+function directCosts(conf, pStart, pEnd, O, ledgerLines) {
+  const days = (pEnd - pStart) / DAY;
+  const notes = [];
+  const lic = sum(conf.licenses ?? [], (l) => apportion(l.monthly, days));
+  const cmp = apportion(conf.computeMonthly, days);
+  let tok = 0;
+  if (typeof conf.overages === "number") tok = apportion(conf.overages, days);
+  else if (Array.isArray(conf.overages)) tok = sum(conf.overages.filter((o) => { const t = Date.parse(o.date); return t >= pStart && t < pEnd; }), (o) => o.amount);
+  let hum = 0, humBasis = null;
+  if (conf.loadedRate > 0 && conf.humanHoursMonthly > 0) { hum = conf.loadedRate * apportion(conf.humanHoursMonthly, days); humBasis = "monthly"; }
+  else if (conf.loadedRate > 0 && conf.humanHoursPerOutcome > 0) { hum = conf.loadedRate * conf.humanHoursPerOutcome * O; humBasis = "perOutcome"; }
+  else notes.push("hum");
+  return { tok, hum, cmp, lic, humBasis, notes, premiumRequests: sum(ledgerLines, (l) => l.cost?.premiumRequests), credits: sum(ledgerLines, (l) => l.cost?.credits) };
+}
+
+/**
+ * Everything for one period [pStart, pEnd). data: { prs (task PRs), trains, bugs (by repo), ledger }.
+ * Returns figures plus the per-PR rows the charts use.
+ */
+export function periodFigures(data, conf, pStart, pEnd, now) {
+  const days = (pEnd - pStart) / DAY;
+  const inP = (t) => t != null && t >= pStart && t < pEnd;
+  const trainsOf = data.trainsOf ?? (() => []);
+  const prs = data.prs.filter((p) => inP(p.createdAt));
+  const ledger = data.ledger.filter((l) => { const t = Date.parse(l.day); return t >= pStart - DAY / 2 && t < pEnd; });
+  const settled = prs.map((p) => ({ pr: p, ...settle(p, trainsOf(p), data.bugs[p.repo] ?? [], now, conf.stabilizationDays) }));
+  const acc = acceptance(settled);
+
+  // Cost: direct components from config, then enablement moved out and amortized (§4.9 matching).
+  const direct = directCosts(conf, pStart, pEnd, acc.O, ledger);
+  const directTotal = direct.tok + direct.hum + direct.cmp + direct.lic;
+  const ledgerActive = sum(ledger, (l) => l.activeSeconds);
+  const metaActive = sum(prs, (p) => metaWork(p.meta).active);
+  const activeBasis = ledgerActive > 0 ? "ledger" : metaActive > 0 ? "pr-metadata" : null;
+  const perActiveSecond = activeBasis ? directTotal / (ledgerActive || metaActive) : null;
+  const ena = { items: [], inP: 0, uncosted: 0 };
+  const isEna = (p) => (p.labels ?? []).some((l) => conf.enablementLabels.includes(String(l).toLowerCase()));
+  const lifeDays = conf.enablementLifeDays;
+  for (const p of data.allPrs ?? data.prs) {
+    if (!isEna(p)) continue;
+    const s = settle(p, trainsOf(p), [], now, 0);
+    if (!s.mergedAt || s.mergedAt >= pEnd || s.mergedAt < pStart - lifeDays * DAY) continue;
+    const active = metaWork(p.meta).active;
+    if (!(active > 0) || perActiveSecond == null) { ena.uncosted += 1; continue; }
+    const cost = active * perActiveSecond;
+    if (inP(s.mergedAt)) ena.inP += cost;
+    ena.items.push({ name: `#${p.number} ${p.title}`, repo: p.repo, cost, at: s.mergedAt, lifeDays, share: amortize(cost, s.mergedAt, lifeDays, pStart, pEnd), source: "pr" });
+  }
+  for (const e of conf.enablement ?? []) {
+    const at = Date.parse(e.date);
+    const life = Number(e.lifeDays) || lifeDays;
+    if (!Number.isFinite(at) || at >= pEnd) continue;
+    ena.items.push({ name: e.name ?? "Enablement", cost: Number(e.cost) || 0, at, lifeDays: life, share: amortize(Number(e.cost) || 0, at, life, pStart, pEnd), source: "register" });
+  }
+  // The enablement PRs' own cost in P is capitalized: taken out of the direct lines in proportion.
+  const keep = directTotal > 0 ? Math.max(0, 1 - ena.inP / directTotal) : 1;
+  const costs = { tok: direct.tok * keep, hum: direct.hum * keep, cmp: direct.cmp * keep, lic: direct.lic * keep, ena: sum(ena.items, (i) => i.share) };
+  const total = tcad(costs);
+  const U = acc.A != null ? unitCost(total, acc.A) : null;
+
+  // API-equivalent shadow figure from ledger tokens (never part of TCAD).
+  let apiEq = null;
+  const unpricedModels = new Set();
+  if (conf.apiEquivalent && Object.keys(conf.apiEquivalent).length) {
+    apiEq = 0;
+    for (const l of ledger) for (const m of tokensByModel(l)) {
+      const price = priceFor(conf.apiEquivalent, m.model);
+      if (price) apiEq += tokenPrice(m.tokens, price); else if (m.total > 0) unpricedModels.add(m.model);
+    }
+  }
+
+  return { pStart, pEnd, days, prs, settled, ...acc, direct, directTotal, costs, total, U, ena, keep, activeBasis, perActiveSecond,
+    ledger, ledgerActive, tokens: sum(ledger, (l) => tokTotal(l.tokens)), apiEq, unpricedModels: [...unpricedModels] };
+}
+
+/** Stage pass rates for the rolled acceptance funnel (§4.6). */
+export function funnel(settled, trainsOf, checks) {
+  const stage = (label, reached, passed, note) => ({ label, reached, passed, rate: reached > 0 ? passed / reached : null, note });
+  const firstTrain = (p) => [...trainsOf(p)].sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))[0] ?? null;
+  const checkOk = (t, re) => {
+    const cs = (t?.checks ?? []).filter((c) => re.test(c.name));
+    if (!cs.length) return null;
+    return cs.every((c) => c.ok);
+  };
+  const buildRe = new RegExp(checks?.build ?? "build", "i"), matrixRe = new RegExp(checks?.matrix ?? "matrix", "i");
+  let r1 = 0, p1 = 0, r2 = 0, p2 = 0, r3 = 0, p3 = 0, r4 = 0, p4 = 0;
+  const pass1 = [];
+  for (const s of settled) {
+    const pr = s.pr;
+    const verdicts = pr.verdicts ?? [];
+    const reviewed = verdicts.length > 0 || s.mergedAt != null || s.outcome === "rejected";
+    if (!reviewed) continue;
+    r1 += 1;
+    const firstPass = !verdicts.some((v) => v.verdict === "Not Ready" && (!verdicts.find((x) => x.verdict === "Ready") || v.at <= verdicts.find((x) => x.verdict === "Ready").at))
+      && !(pr.changesRequested ?? []).length && (verdicts.some((v) => v.verdict === "Ready") || s.mergedAt != null);
+    if (firstPass) { p1 += 1; pass1.push(s); }
+  }
+  const pass2 = [];
+  for (const s of pass1) {
+    const t = firstTrain(s.pr);
+    if (!t) continue;
+    const ok = checkOk(t, buildRe);
+    if (ok == null) continue;
+    r2 += 1; if (ok) { p2 += 1; pass2.push(s); }
+  }
+  for (const s of pass2) {
+    const t = firstTrain(s.pr);
+    const ok = checkOk(t, matrixRe);
+    if (ok == null) continue;
+    r3 += 1; if (ok && !s.reasons.includes("dropped from a train")) p3 += 1;
+  }
+  for (const s of settled) {
+    if (!["accepted", "corrected", "regressed"].includes(s.outcome)) continue;
+    r4 += 1; if (s.outcome !== "regressed") p4 += 1;
+  }
+  const stages = [
+    stage("Reviewer Ready, first pass", r1, p1, "of attempts that reached review"),
+    stage("Train build", r2, p2, "first train's build checks, of first-pass PRs that rode a train"),
+    stage("Train matrix", r3, p3, "first train's matrix checks, of those that built"),
+    stage("Stabilization", r4, p4, "no Bug referencing it within the window, of merges whose window closed"),
+  ];
+  return { stages, rolled: rolled(stages.map((s) => s.rate)) };
+}
+
+/** §4.7 by harness and model: attempts, R, cost per attempt (TCAD shared by `basis`), U, and pairwise tests. */
+export function byAgent(fig, ledgerBySession, basis = "active") {
+  const groups = {};
+  for (const s of fig.settled) {
+    const sessions = ledgerBySession(s.pr);
+    const key = agentKey(s.pr.meta, sessions) ?? "unattributed";
+    const w = metaWork(s.pr.meta);
+    let weight = basis === "tokens" ? w.tokens : w.active;
+    if (!(weight > 0)) weight = basis === "tokens" ? sum(sessions, (l) => tokTotal(l.tokens)) : sum(sessions, (l) => l.activeSeconds);
+    const g = (groups[key] ??= { key, settled: [], weight: 0 });
+    g.settled.push(s); g.weight += weight || 0;
+  }
+  const totalW = sum(Object.values(groups), (g) => g.weight);
+  const rows = Object.values(groups).map((g) => {
+    const a = acceptance(g.settled);
+    const cost = totalW > 0 ? fig.total * (g.weight / totalW) : null;
+    return { key: g.key, attempts: a.O, decided: a.decided, R: a.R, A: a.A, weight: g.weight, cost, perAttempt: cost == null ? null : costPerAttempt(cost, a.O), U: cost == null || a.A == null ? null : unitCost(cost, a.A) };
+  }).sort((a, b) => b.attempts - a.attempts);
+  const comparable = rows.filter((r) => r.perAttempt > 0 && r.R > 0 && r.key !== "unattributed").sort((a, b) => a.perAttempt - b.perAttempt);
+  const pairs = [];
+  for (let i = 1; i < comparable.length; i++) {
+    const lo = comparable[i - 1], hi = comparable[i];
+    pairs.push({ from: lo.key, to: hi.key, ...escalation(lo.perAttempt, lo.R, hi.perAttempt, hi.R) });
+  }
+  return { rows, pairs, basis, weighted: totalW > 0 };
+}
+
+/** Buckets for time charts: daily up to 31 days, weekly beyond. */
+export function buckets(pStart, pEnd) {
+  const days = (pEnd - pStart) / DAY;
+  const size = days <= 31 ? 1 : 7;
+  const out = [];
+  for (let t = pStart; t < pEnd; t += size * DAY) out.push({ start: t, end: Math.min(pEnd, t + size * DAY), size });
+  return out;
+}
+
+/**
+ * The model the ROI view draws. input: { now, periodDays, conf (resolved roi config),
+ * prs (task PRs, all fetched), trains, bugs: {repo: [...]}, ledger, inference, earliest }.
+ */
+export function buildRoi(input) {
+  const { now, periodDays, conf } = input;
+  const pEnd = now, pStart = now - periodDays * DAY;
+  const trainIndex = new Map();
+  for (const t of input.trains ?? []) for (const x of t.meta?.prs ?? []) {
+    const k = `${t.repo}#${x.pr}`;
+    if (!trainIndex.has(k)) trainIndex.set(k, []);
+    trainIndex.get(k).push(t);
+  }
+  const trainsOf = (p) => trainIndex.get(`${p.repo}#${p.number}`) ?? [];
+  const sessionIndex = new Map();
+  for (const l of input.ledger ?? []) if (l.repo && l.branch) {
+    const k = `${l.repo}@${l.branch}`;
+    if (!sessionIndex.has(k)) sessionIndex.set(k, []);
+    sessionIndex.get(k).push(l);
+  }
+  const ledgerBySession = (p) => sessionIndex.get(`${p.repo}@${p.headRefName}`) ?? [];
+  const data = { prs: input.prs ?? [], allPrs: input.prs ?? [], trains: input.trains ?? [], bugs: input.bugs ?? {}, ledger: input.ledger ?? [], trainsOf };
+
+  const cur = periodFigures(data, conf, pStart, pEnd, now);
+  const prev = periodFigures(data, conf, pStart - periodDays * DAY, pStart, now);
+  const U0 = conf.baselineUnitCost > 0 && conf.baselineNote ? Number(conf.baselineUnitCost) : null;
+  const N = U0 != null && cur.A != null && cur.U != null ? netContribution(cur.A, U0, cur.U) : null;
+  const Nprev = U0 != null && prev.A != null && prev.U != null ? netContribution(prev.A, U0, prev.U) : null;
+  const dN = U0 != null ? deltaN(prev.A, prev.U, cur.A, cur.U, U0) : null;
+
+  // Task types.
+  const types = Object.fromEntries(TASK_TYPES.map((k) => [k, []]));
+  for (const s of cur.settled) types[taskType(s.pr, conf.enablementLabels)].push(s);
+  const byType = TASK_TYPES.map((k) => ({ type: k, ...acceptance(types[k]) })).filter((x) => x.O > 0);
+
+  // Tokens by harness · model over time; active hours by role.
+  const bks = buckets(pStart, pEnd);
+  const tokSeries = {};
+  const roleHours = {};
+  for (const l of cur.ledger) {
+    const t = Date.parse(l.day);
+    const bi = Math.min(bks.length - 1, Math.max(0, Math.floor((t - pStart) / (bks[0].size * DAY))));
+    for (const m of tokensByModel(l)) {
+      const key = `${l.harness ?? "unknown"} · ${m.model}`;
+      (tokSeries[key] ??= { key, total: 0, values: bks.map(() => 0) });
+      tokSeries[key].total += m.total; tokSeries[key].values[bi] += m.total;
+    }
+    const role = l.role ?? "unknown";
+    roleHours[role] = (roleHours[role] ?? 0) + (Number(l.activeSeconds) || 0) / 3600;
+  }
+
+  // Agent-authored share of retained lines, over task PRs merged in P with pr-metadata.
+  const retained = { agentLines: 0, humanLines: 0, unattributedLines: 0, totalLines: 0, withMeta: 0, merged: 0, bands: {} };
+  for (const s of cur.settled) {
+    if (!s.mergedAt) continue;
+    retained.merged += 1;
+    const r = s.pr.meta?.attribution?.retained;
+    const band = s.pr.meta?.attribution?.contributionBand ?? "no metadata";
+    retained.bands[band] = (retained.bands[band] ?? 0) + 1;
+    if (!r) continue;
+    retained.withMeta += 1;
+    for (const k of ["agentLines", "humanLines", "unattributedLines", "totalLines"]) retained[k] += Number(r[k]) || 0;
+  }
+
+  // Local models (CONTRACT §7) and the local vs paid token share.
+  const pDays = daysBetween(pStart, pEnd);
+  const inference = (input.inference ?? []).filter((l) => String(l.at ?? "").slice(0, 10) >= pDays[0]);
+  const local = localSavings(inference, conf, pDays);
+  const paidByDay = Object.fromEntries(pDays.map((d) => [d, 0]));
+  for (const l of cur.ledger) if (paidByDay[l.day] != null) paidByDay[l.day] += tokTotal(l.tokens);
+  const share = local.series.map((d) => ({ day: d.day, local: d.prompt + d.output, paid: paidByDay[d.day] ?? 0 }));
+  const localModels = local.models.map((m) => m.model);
+  const localDaily = local.series.map((d) => ({ day: d.day, models: d.models }));
+
+  // Warnings (§4.9).
+  const warnings = [];
+  const span = input.earliest ? (now - input.earliest) / DAY : 0;
+  if (!input.earliest) warnings.push({ kind: "month", text: "No session ledger or inference samples on any machine yet (~/.process/state), so token volume, active time and cost sharing by agent are empty. Unit cost needs at least one month of data once they start." });
+  else if (span < 30) warnings.push({ kind: "month", text: `Unit cost needs at least one month of data; Director has ${Math.max(0, Math.floor(span))} day${Math.floor(span) === 1 ? "" : "s"} so far. Treat U as provisional.` });
+  else if (span < periodDays) warnings.push({ kind: "span", text: `The data starts ${Math.floor(span)} days ago, so this ${periodDays}-day period is only partly covered.` });
+  if (periodDays < 90) warnings.push({ kind: "maturation", text: `Comparing ${periodDays} days with the ${periodDays} before them is not a maturation claim: that needs at least two quarters (pick 90 or 180 days).` });
+  const recentEna = cur.ena.items.filter((i) => now - i.at < 56 * DAY);
+  if (recentEna.length) warnings.push({ kind: "jcurve", text: `Enablement landed in the last 8 weeks (${recentEna.length} item${recentEna.length === 1 ? "" : "s"}). Expect U to rise for 4–8 weeks before acceptance improves (the J-curve); one period alone will look like a loss.` });
+  if (cur.counts.pending > 0) warnings.push({ kind: "pending", text: `${cur.counts.pending} merged PR${cur.counts.pending === 1 ? " is" : "s are"} inside the ${conf.stabilizationDays}-day stabilization window: shown as pending and left out of R.` });
+
+  return {
+    now, periodDays, pStart, pEnd, conf, cur, prev, U0, N, Nprev, dN,
+    funnel: funnel(cur.settled, trainsOf, conf.trainChecks),
+    agents: byAgent(cur, ledgerBySession, conf.costAttribution),
+    byType, buckets: bks, tokSeries: Object.values(tokSeries).sort((a, b) => b.total - a.total),
+    roleHours: Object.entries(roleHours).map(([role, hours]) => ({ role, hours })).sort((a, b) => b.hours - a.hours),
+    retained, local, share, localModels, localDaily, warnings,
+    sources: { prs: (input.prs ?? []).length, trains: (input.trains ?? []).length, ledger: (input.ledger ?? []).length, inference: (input.inference ?? []).length },
+  };
+}

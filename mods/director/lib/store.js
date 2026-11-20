@@ -7,6 +7,7 @@ import * as fs from "fs/promises";
 import { buildWanted, refreshBuilt } from "./models.js";
 import { automationOfSpace, automationOfTerminal, refreshAutomations } from "./automations.js";
 import { refreshInference } from "./inference.js";
+import { roiTick } from "./roi.js";
 
 export const S = {
   config: null, configText: null, configError: null,
@@ -395,7 +396,7 @@ async function gh(args, opts = {}) {
   return r.stdout;
 }
 
-async function graphql(query, vars = {}) {
+export async function graphql(query, vars = {}) {
   const args = ["api", "graphql", "-f", `query=${query}`];
   for (const [k, v] of Object.entries(vars)) {
     if (v === null || v === undefined) continue;
@@ -1253,6 +1254,8 @@ export function startLoops(cx) {
   cx.timer.every(5000, tick);
   // Heavy view models (charts, dependencies, roadmap, board) are built here, outside render.
   cx.timer.every(250, () => { buildWanted(); });
+  // The ROI view's data and model (lib/roi.js), once that view has been opened.
+  cx.timer.every(1000, (cx) => { roiTick(cx); });
   // The request card above the agent's terminal takes room only while that session's agent waits on you.
   cx.timer.every(700, (cx) => {
     // A new space gets its repo looked up within a second, not on the next 30-second pass.
