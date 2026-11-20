@@ -43,6 +43,31 @@ def from_transcript(path):
 # Sessions Director starts for a repository with an alternate Claude identity set this, so that
 # account's usage lands in its own files instead of the default account's.
 ident = os.environ.get("DIRECTOR_IDENTITY")
+
+def identity_from_config_dir():
+    """A Claude started outside Director (or by an older Director) still has CLAUDE_CONFIG_DIR:
+    match it against the identities in Director's config so its usage isn't filed as the default's."""
+    cd = os.environ.get("CLAUDE_CONFIG_DIR")
+    if not cd:
+        return None
+    real = lambda p: os.path.realpath(os.path.expanduser(p)).rstrip("/")
+    if real(cd) == real("~/.claude"):
+        return None
+    try:
+        with open(os.path.join(home, "director", "config.json")) as f:
+            ids = json.load(f).get("identities") or []
+    except (OSError, ValueError):
+        return None
+    for i in ids:
+        if i.get("key") and i.get("configDir") and real(i["configDir"]) == real(cd):
+            return i["key"]
+    return None
+
+if not ident:
+    try:
+        ident = identity_from_config_dir()
+    except Exception:
+        ident = None
 suffix = "-" + ident if ident else ""
 
 def heartbeat(d, pct, wins, error=None):
