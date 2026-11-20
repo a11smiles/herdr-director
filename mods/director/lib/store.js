@@ -9,7 +9,7 @@ import { automationOfSpace, automationOfTerminal, refreshAutomations } from "./a
 
 export const S = {
   config: null, configText: null, configError: null,
-  projects: {}, projectErrors: {}, deps: {}, depErrors: {}, repoIssues: {},
+  projects: {}, projectErrors: {}, deps: {}, depErrors: {}, repoIssues: {}, mergedPRs: {},
   repoOf: {}, prs: {}, typeColors: {}, specs: {}, ctx: {}, usage: [], machineStats: {}, snapshots: {},
   last: {}, busy: {}, rev: 0,
 };
@@ -513,6 +513,28 @@ async function fetchDeps(repo) {
   return edges;
 }
 
+// Pull requests merged in the last 13 weeks, for Throughput. Search caps at 1,000 results.
+async function fetchMergedPRs(repo) {
+  const since = new Date(Date.now() - 91 * 86400000).toISOString().slice(0, 10);
+  const q = `repo:${repo} is:pr is:merged merged:>=${since}`;
+  let cursor = null, page = 0;
+  const out = [];
+  do {
+    const data = await graphql(`query($q: String!, $cursor: String) { search(query: $q, type: ISSUE, first: 100, after: $cursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes { ... on PullRequest { number title url mergedAt repository { nameWithOwner } } } } }`, { q, cursor });
+    for (const n of data.search.nodes) if (n?.mergedAt) out.push({ kind: "pr", number: n.number, title: n.title, url: n.url, repo: n.repository?.nameWithOwner ?? repo, mergedAt: Date.parse(n.mergedAt), type: null, status: null });
+    cursor = data.search.pageInfo.hasNextPage ? data.search.pageInfo.endCursor : null;
+    page += 1;
+  } while (cursor && page < 10);
+  return out;
+}
+/** A merged PR from the Throughput fetch, for the graphs' drill-down. */
+export function findPR(repo, num) {
+  for (const l of Object.values(S.mergedPRs)) { const pr = l.find((x) => x.repo === repo && x.number === num); if (pr) return pr; }
+  return null;
+}
+
 export async function refreshGithub() {
   if (S.busy.github || !configured()) return;
   S.busy.github = true;
@@ -524,6 +546,7 @@ export async function refreshGithub() {
       try { S.typeColors[p.repo] = await fetchIssueTypes(p.repo); } catch { /* keep the last ones, or the defaults */ }
       try { S.deps[p.repo] = await fetchDeps(p.repo); S.depErrors[p.repo] = null; }
       catch (e) { S.depErrors[p.repo] = String(e?.message ?? e); }
+      try { S.mergedPRs[p.repo] = await fetchMergedPRs(p.repo); } catch { /* keep the last ones */ }
       bump();
     }
   } finally { S.busy.github = false; S.last.github = Date.now(); refreshBuilt(); }
