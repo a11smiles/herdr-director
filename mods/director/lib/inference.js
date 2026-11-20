@@ -37,8 +37,12 @@ export const PRESETS = [
       ctx: 65536, parallel: 2, extraArgs: ["-fa", "on"], hours: { start: "21:00", end: "08:00", timeZone: "America/New_York" }, idleGraceMinutes: 45, tiers: ["local", "local-strong"] } },
 ];
 
+// This computer runs the helper from Director's own home (HERDR_APP_HOME may move it); other machines
+// from their default home, where Set up helpers copies it.
+const helperPath = (machine) => (machine ? HELPER : JSON.stringify(`${appHome()}/director/bin/inference-server`));
+
 async function helper(machine, args, timeout = 30000) {
-  const r = await exec("sh", ["-c", `${HELPER} "$@"`, "inference-server", ...args], { on: onOf(machine), timeout });
+  const r = await exec("sh", ["-c", `${helperPath(machine)} "$@"`, "inference-server", ...args], { on: onOf(machine), timeout });
   if (r.code === 127 || /No such file/.test(r.stderr)) throw new Error("inference-server isn't on that machine yet: use Set up helpers");
   if (r.code !== 0) throw new Error((r.stderr || r.stdout || `exit ${r.code}`).trim().split("\n").pop());
   return r.stdout.trim();
