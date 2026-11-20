@@ -6,6 +6,7 @@ import { exec, hc, run, home, spaces, agents, terminals, machines, appHome, read
 import * as fs from "fs/promises";
 import { buildWanted, refreshBuilt } from "./models.js";
 import { automationOfSpace, automationOfTerminal, refreshAutomations } from "./automations.js";
+import { refreshInference } from "./inference.js";
 
 export const S = {
   config: null, configText: null, configError: null,
@@ -92,7 +93,7 @@ export async function loadConfig() {
 // ---------- editing director/config.json from the UI ----------
 
 /** Rewrites config.json with a change to its parsed contents, keeping everything else. */
-async function editConfig(change) {
+export async function editConfig(change) {
   const path = `${dirHome()}/config.json`;
   const current = await readTextFile(path);
   let obj;
@@ -1244,6 +1245,7 @@ export function startLoops(cx) {
     if (due("usage", r.usage)) { S.last.usage = Date.now(); S.last.usageLocal = Date.now(); jobs.push(refreshUsage(true)); }
     else if (due("usageLocal", 30)) { S.last.usageLocal = Date.now(); jobs.push(refreshUsage(false)); }
     if (due("github", r.github)) jobs.push(refreshGithub());
+    if (cfg().inference?.servers?.length) jobs.push(refreshInference().catch(() => {}));
     await Promise.allSettled(jobs);
     bump();
   });

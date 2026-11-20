@@ -7,7 +7,8 @@
   inference-server stop <id>             stop now; inside its hours it stays down until the next boundary
   inference-server status                every server: running, health, model, slots, speed (JSON)
   inference-server key <id>              print the server's API key (Director copies it to agent machines)
-  inference-server reconcile             start or stop each server with hours (launchd runs this every 5 min)
+  inference-server reconcile             start or stop each server with hours, then sample (launchd runs this every 5 min)
+  inference-server sample                append each server's tokens since the last sample to the usage log
   inference-server doctor                llama-server, tailscale and GPU memory checks (JSON)
 
 A spec (JSON):
@@ -21,6 +22,8 @@ Files, all on this machine:
   ~/.process/inference/state.json        manual start/stop overrides and when they end
   ~/.process/inference/logs/<id>.log     llama-server's output
   ~/.process/keys/<id>.key               the API key, mode 0600, made on first apply
+  ~/.process/state/inference/<day>.jsonl usage: each server's prompt and output tokens per 5-minute sample
+  ~/.process/inference/counters.json     the counters last sampled (llama-server's totals reset on restart)
 A server without hours is a LaunchAgent that starts at login and restarts if it crashes. A server with
 hours keeps its job file outside LaunchAgents, so login doesn't start it; reconcile loads and unloads it.
 Outside its hours a busy server (a slot processing) is left running for up to idleGraceMinutes.
@@ -40,6 +43,8 @@ INF = os.path.join(ROOT, "inference")
 KEYS = os.path.join(ROOT, "keys")
 SPECS = os.path.join(INF, "servers.json")
 STATE = os.path.join(INF, "state.json")
+COUNTERS = os.path.join(INF, "counters.json")
+USAGE = os.path.join(ROOT, "state", "inference")
 LOGS = os.path.join(INF, "logs")
 JOBS = os.path.join(INF, "launchd")
 AGENTS = os.path.expanduser("~/Library/LaunchAgents")
@@ -254,7 +259,7 @@ def stop_job(sid):
 
 def ensure_reconcile():
     import plistlib
-    want = any(s.get("hours") for s in specs())
+    want = bool(specs())  # every machine with a server samples its usage, windowed or not
     p = os.path.join(AGENTS, f"{RECONCILE}.plist")
     if not want:
         sh(["launchctl", "bootout", f"{DOM}/{RECONCILE}"])
@@ -436,7 +441,55 @@ def cmd_reconcile():
             except SystemExit as e:
                 out[s["id"]] = f"error: {e}"
     write_json(STATE, state)
+    try:
+        cmd_sample(quiet=True)
+    except Exception as e:  # sampling never stops reconcile
+        out["_sample"] = f"error: {e}"
     print(f"{datetime.now().isoformat(timespec='seconds')} {json.dumps(out)}")
+    return 0
+
+
+def machine_name():
+    code, out, _ = sh(["scutil", "--get", "ComputerName"])
+    if code == 0 and out.strip():
+        return out.strip()
+    import socket
+    return socket.gethostname().split(".")[0]
+
+
+def cmd_sample(quiet=False):
+    prev = read_json(COUNTERS, {})
+    from datetime import timezone
+    utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    day = utc[:10]
+    lines, host = [], machine_name()
+    for s in specs():
+        st = server_status(s)
+        sp = st.get("speed") or {}
+        p, o = sp.get("promptTokensTotal"), sp.get("tokensTotal")
+        up = st.get("health") == "ok" and p is not None and o is not None
+        dp = do = 0
+        if up:
+            last = prev.get(s["id"]) or {}
+            lp, lo = last.get("prompt"), last.get("output")
+            # A lower counter means llama-server restarted: count from zero.
+            dp = int(p - lp) if lp is not None and p >= lp else int(p)
+            do = int(o - lo) if lo is not None and o >= lo else int(o)
+            prev[s["id"]] = {"prompt": p, "output": o, "at": utc}
+        else:
+            prev.pop(s["id"], None)
+        model = s.get("model") or {}
+        lines.append({"schemaVersion": 1, "at": utc, "machine": host, "server": s["id"], "model": s.get("alias") or s["id"],
+                      "modelRef": model.get("hf") or model.get("path"), "tiers": s.get("tiers") or ["local"],
+                      "promptTokens": max(0, dp), "outputTokens": max(0, do), "busySamples": 1 if st.get("busy") else 0, "up": up})
+    write_json(COUNTERS, prev)
+    if lines:
+        os.makedirs(USAGE, exist_ok=True)
+        with open(os.path.join(USAGE, f"{day}.jsonl"), "a") as f:
+            for l in lines:
+                f.write(json.dumps(l) + "\n")
+    if not quiet:
+        print(json.dumps({"sampled": len(lines), "at": utc}))
     return 0
 
 
@@ -481,6 +534,8 @@ def main(argv):
         return cmd_reconcile()
     if cmd == "doctor" and not rest:
         return cmd_doctor()
+    if cmd == "sample" and not rest:
+        return cmd_sample()
     print(__doc__, file=sys.stderr)
     return 1
 
