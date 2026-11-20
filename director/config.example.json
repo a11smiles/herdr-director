@@ -127,5 +127,60 @@
     "machines": 15,
     "usage": 300
   },
-  "_repos": "Add repositories from Director (Board \u2192 Repositories). Each: {\"repo\": \"owner/name\", \"project\": {\"owner\", \"number\"} | null, \"machines\": {\"<machine, or \\\"\\\" for this computer>\": {\"clone\": \"~/code/name\", \"worktrees\": \"~/code/name/.worktrees\"}}}"
+  "_repos": "Add repositories from Director (Board \u2192 Repositories). Each: {\"repo\": \"owner/name\", \"project\": {\"owner\", \"number\"} | null, \"machines\": {\"<machine, or \\\"\\\" for this computer>\": {\"clone\": \"~/code/name\", \"worktrees\": \"~/code/name/.worktrees\"}}}",
+  "inference": {
+    "_about": "Local models (Machines \u2192 Local inference). machine: a herdr machine name, or \"\" for this computer. The rest is passed to director/bin/inference-server.",
+    "servers": [
+      {
+        "machine": "mini",
+        "id": "mini-fast",
+        "model": {
+          "hf": "unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M"
+        },
+        "alias": "qwen3-4b",
+        "host": "tailscale",
+        "port": 8080,
+        "ctx": 16384,
+        "parallel": 2,
+        "extraArgs": [
+          "-fa",
+          "on",
+          "-ctk",
+          "q8_0",
+          "-ctv",
+          "q8_0"
+        ],
+        "hours": null,
+        "tiers": [
+          "local"
+        ]
+      },
+      {
+        "machine": "",
+        "id": "studio-night",
+        "model": {
+          "hf": "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF:Q4_K_M"
+        },
+        "alias": "qwen3-coder-30b-a3b",
+        "host": "tailscale",
+        "port": 8081,
+        "ctx": 65536,
+        "parallel": 2,
+        "extraArgs": [
+          "-fa",
+          "on"
+        ],
+        "hours": {
+          "start": "21:00",
+          "end": "08:00",
+          "timeZone": "America/New_York"
+        },
+        "idleGraceMinutes": 45,
+        "tiers": [
+          "local",
+          "local-strong"
+        ]
+      }
+    ]
+  }
 }
