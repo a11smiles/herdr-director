@@ -6,6 +6,8 @@ import { exec, hc, run, home, spaces, agents, terminals, machines, appHome, read
 import * as fs from "fs/promises";
 import { buildWanted, refreshBuilt } from "./models.js";
 import { automationOfSpace, automationOfTerminal, refreshAutomations } from "./automations.js";
+import { refreshInference } from "./inference.js";
+import { roiTick } from "./roi.js";
 
 export const S = {
   config: null, configText: null, configError: null,
@@ -92,7 +94,7 @@ export async function loadConfig() {
 // ---------- editing director/config.json from the UI ----------
 
 /** Rewrites config.json with a change to its parsed contents, keeping everything else. */
-async function editConfig(change) {
+export async function editConfig(change) {
   const path = `${dirHome()}/config.json`;
   const current = await readTextFile(path);
   let obj;
@@ -394,7 +396,7 @@ async function gh(args, opts = {}) {
   return r.stdout;
 }
 
-async function graphql(query, vars = {}) {
+export async function graphql(query, vars = {}) {
   const args = ["api", "graphql", "-f", `query=${query}`];
   for (const [k, v] of Object.entries(vars)) {
     if (v === null || v === undefined) continue;
@@ -1267,6 +1269,7 @@ export function startLoops(cx) {
     if (due("usage", r.usage)) { S.last.usage = Date.now(); S.last.usageLocal = Date.now(); jobs.push(refreshUsage(true)); }
     else if (due("usageLocal", 30)) { S.last.usageLocal = Date.now(); jobs.push(refreshUsage(false)); }
     if (due("github", r.github)) jobs.push(refreshGithub());
+    if (cfg().inference?.servers?.length) jobs.push(refreshInference().catch(() => {}));
     await Promise.allSettled(jobs);
     bump();
   });
@@ -1274,6 +1277,8 @@ export function startLoops(cx) {
   cx.timer.every(5000, tick);
   // Heavy view models (charts, dependencies, roadmap, board) are built here, outside render.
   cx.timer.every(250, () => { buildWanted(); });
+  // The ROI view's data and model (lib/roi.js), once that view has been opened.
+  cx.timer.every(1000, (cx) => { roiTick(cx); });
   // The request card above the agent's terminal takes room only while that session's agent waits on you.
   cx.timer.every(700, (cx) => {
     // A new space gets its repo looked up within a second, not on the next 30-second pass.

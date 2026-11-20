@@ -127,5 +127,100 @@
     "machines": 15,
     "usage": 300
   },
-  "_repos": "Add repositories from Director (Board \u2192 Repositories). Each: {\"repo\": \"owner/name\", \"project\": {\"owner\", \"number\"} | null, \"machines\": {\"<machine, or \\\"\\\" for this computer>\": {\"clone\": \"~/code/name\", \"worktrees\": \"~/code/name/.worktrees\"}}}"
+  "_repos": "Add repositories from Director (Board → Repositories). Each: {\"repo\": \"owner/name\", \"project\": {\"owner\", \"number\"} | null, \"machines\": {\"<machine, or \\\"\\\" for this computer>\": {\"clone\": \"~/code/name\", \"worktrees\": \"~/code/name/.worktrees\"}}}",
+  "inference": {
+    "_about": "Local models (Machines → Local inference). machine: a herdr machine name, or \"\" for this computer. The rest is passed to director/bin/inference-server.",
+    "servers": [
+      {
+        "machine": "mini",
+        "id": "mini-fast",
+        "model": {
+          "hf": "unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M"
+        },
+        "alias": "qwen3-4b",
+        "host": "tailscale",
+        "port": 8080,
+        "ctx": 16384,
+        "parallel": 2,
+        "extraArgs": [
+          "-fa",
+          "on",
+          "-ctk",
+          "q8_0",
+          "-ctv",
+          "q8_0"
+        ],
+        "hours": null,
+        "tiers": [
+          "local"
+        ]
+      },
+      {
+        "machine": "",
+        "id": "studio-night",
+        "model": {
+          "hf": "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF:Q4_K_M"
+        },
+        "alias": "qwen3-coder-30b-a3b",
+        "host": "tailscale",
+        "port": 8081,
+        "ctx": 65536,
+        "parallel": 2,
+        "extraArgs": [
+          "-fa",
+          "on"
+        ],
+        "hours": {
+          "start": "21:00",
+          "end": "08:00",
+          "timeZone": "America/New_York"
+        },
+        "idleGraceMinutes": 45,
+        "tiers": [
+          "local",
+          "local-strong"
+        ]
+      }
+    ]
+  },
+  "roi": {
+    "_about": "ROI view settings, after \"Economics of Agent Value\". Edit here or in ROI → Cost inputs. Monthly amounts are apportioned to the period picked in the view (30, 90 or 180 days). Nothing here is required: missing costs show as missing.",
+    "stabilizationDays": 28,
+    "_stabilizationDays": "A merged PR counts as accepted only if no Bug issue referencing it (or its closing issue) is created within this many days. PRs merged more recently are pending and left out of R.",
+    "licenses": [],
+    "_licenses": "Seats and subscriptions, e.g. [{\"name\": \"Claude Max\", \"monthly\": 200}]. C_lic.",
+    "overages": 0,
+    "_overages": "Cash for usage beyond plans (C_tok): dollars a month, or a dated list [{\"date\": \"2026-11-03\", \"amount\": 40}]. On subscriptions tokens are volume, not cash.",
+    "computeMonthly": 0,
+    "_computeMonthly": "CI minutes, runners, re-runs, dollars a month. C_cmp.",
+    "loadedRate": null,
+    "humanHoursMonthly": null,
+    "humanHoursPerOutcome": null,
+    "humanHoursNote": "",
+    "_human": "C_hum = loadedRate ($/hour) × sampled human hours: humanHoursMonthly, or else humanHoursPerOutcome × attempts. Sample review and correction time; humanHoursNote says how.",
+    "enablementLabels": [
+      "tooling",
+      "stream:tools"
+    ],
+    "enablementLifeDays": 182,
+    "enablement": [],
+    "_enablement": "PRs with any enablementLabels are enablement: costed at the period's cost per agent-active second, taken out of the period's direct costs and amortized over enablementLifeDays (C_ena). enablement is a register of other items: [{\"name\": \"eval suite\", \"cost\": 3000, \"date\": \"2026-10-01\", \"lifeDays\": 182}].",
+    "baselineUnitCost": null,
+    "baselineNote": "",
+    "_baseline": "U₀: the pre-adoption cost per accepted outcome on the same cost scope. N = A × (U₀ − U) (cost avoidance, not cash) shows only when both are set; baselineNote says how U₀ was derived.",
+    "costAttribution": "active",
+    "_costAttribution": "How TCAD is shared among harness · model groups for the escalation table: \"active\" (agent active time) or \"tokens\".",
+    "trainChecks": {
+      "build": null,
+      "matrix": null
+    },
+    "_trainChecks": "Optional regular expressions (case-insensitive) naming a train PR's build and matrix check runs. Unset (the default), the funnel derives them from the train: build = the PR was included rather than left out for a failure (train-metadata, else the train PR's Included PRs table and Left out list); matrix = that train merged rather than closed.",
+    "apiEquivalent": {},
+    "_apiEquivalent": "Prices per million tokens by model, e.g. {\"claude-opus-5-5\": {\"input\": 15, \"cachedInput\": 1.5, \"output\": 75}}. A key matches any model name starting with it. Gives a labeled API-equivalent token cost (never in TCAD) and prices local-model savings.",
+    "localDisplaces": {},
+    "localDefaultDisplaces": null,
+    "_localDisplaces": "Which paid model each local model stands in for: {\"qwen3-coder-30b-a3b\": \"claude-sonnet-5-5\"}; others use localDefaultDisplaces. Needed for estimated savings.",
+    "localCost": {},
+    "_localCost": "Local running cost per machine (as the inference samples name it): {\"mac-studio\": {\"watts\": 120, \"kwhPrice\": 0.15, \"hardware\": 4000, \"lifeMonths\": 36}}. Power counts for hours a server was up; hardware is spread over its life. Savings are estimated API-equivalent cost avoided: never cash, never in TCAD or N."
+  }
 }

@@ -6,6 +6,7 @@ import { glyph, chip, pill, button, panel, page, empty, muted, bar, pctColor, ag
 import { S, cfg, sessionList, requests, answerOptions, sendKeys, sendText, readScreen, identityArgv, historyList, loadHistory, resumeArgv, toastError, refreshMachines, bump, machineName, machineRealName, setMachineAlias, sessionLabel } from "../lib/store.js";
 import { pick, setPick, openSession, go } from "../lib/nav.js";
 import { failures, markSeen } from "../lib/automations.js";
+import { inferencePanel } from "./inference.js";
 
 const screenBox = (text) => {
   const t = theme();
@@ -192,6 +193,7 @@ export const machinesView = {
           div().text_size(11.5).text_color(t.dim).child(`Read ${ago(st.at)} over herdr's machine connection.`),
         ] : muted("Reading…"))
         : panel("m-off", null, muted("herdr can't reach this machine's core. Check that it's on and `hc machine ls` lists it.")),
+      inferencePanel(m, cx),
       panel("m-sessions", `Sessions on ${machineName(m.name)}`,
         here.length ? here.map((s) => h_flex().id(`ms-${s.id}`).gap(10).items_center().py(6).cursor_pointer().on_click(() => openSession(s.id))
           .child(glyph(s.status))

@@ -4,6 +4,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { theme, agents, machines } from "herdr";
 import { glyph, panel, pill, bar, page, ghColor, pctColor, STATUS_LABEL, chip, shortDate, clock, resetText, ago, gpuDetail } from "../lib/ui.js";
 import { S, cfg, sessionList, requests, allItems, ctxOf, statusColor, machineName, machineRealName, workSessions, sessionLabel } from "../lib/store.js";
+import { serversOn, statusOf } from "../lib/inference.js";
 import { go, openSession, setPick } from "../lib/nav.js";
 
 const GiB = 1024 ** 3;
@@ -60,6 +61,15 @@ export function machineCard(m, ss = workSessions()) {
       .child(meter("RAM", st.mem, `${(st.memUsed / GiB).toFixed(1)} / ${(st.memTotal / GiB).toFixed(0)} GB`))
       .when(st.gpu != null, (e2) => e2.child(meter("GPU", st.gpu, gpuDetail(st))))
       .when(st.disk != null, (e2) => e2.child(meter("Disk", st.disk, `${st.disk}% of home`))))
+    .when(serversOn(m.name ?? null).length > 0, (el) => el.child(h_flex().gap(6).flex_wrap().items_center()
+      .child(div().w(44).flex_none().text_size(12).text_color(t.muted).child("Models"))
+      .children(serversOn(m.name ?? null).map((s) => {
+        const x = statusOf(s);
+        const word = !x ? "not applied" : !x.loaded ? (x.inHours ? "stopped" : "off hours") : x.health === "ok" ? (x.busy ? `busy ${x.busy}/${x.slots}` : "ready") : x.health ?? "down";
+        const color = x?.health === "ok" ? "#3FBFA0" : x?.loaded ? "#E8A33D" : t.dim;
+        return h_flex().gap(5).items_center().px(7).h(20).rounded(5).bg(t.raised).text_size(11.5)
+          .child(div().size(6).rounded_full().bg(color)).child(div().child(`${s.alias ?? s.id} · ${word}`));
+      }))))
     .when(Boolean(st.error) || m.layout === "unavailable", (el) => el.child(div().text_size(12).text_color(t.muted).child(m.layout === "unavailable" ? "Not reachable right now" : st.error)));
 }
 

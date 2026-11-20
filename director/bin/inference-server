@@ -1,0 +1,548 @@
+#!/usr/bin/env python3
+"""inference-server: runs llama.cpp's llama-server on this machine as launchd jobs, for Director.
+
+  inference-server apply '<json spec>'   add or update a server and start or stop it per its hours
+  inference-server remove <id>           stop it and forget it (its key and downloaded model stay)
+  inference-server start <id>            start now; outside its hours it stays up until the next boundary
+  inference-server stop <id>             stop now; inside its hours it stays down until the next boundary
+  inference-server status                every server: running, health, model, slots, speed (JSON)
+  inference-server key <id>              print the server's API key (Director copies it to agent machines)
+  inference-server reconcile             start or stop each server with hours, then sample (launchd runs this every 5 min)
+  inference-server sample                append each server's tokens since the last sample to the usage log
+  inference-server doctor                llama-server, tailscale and GPU memory checks (JSON)
+
+A spec (JSON):
+  {"id": "mini-fast", "model": {"hf": "<repo>:<quant>"} | {"path": "/abs/model.gguf"}, "alias": "qwen3-4b",
+   "host": "tailscale" | "0.0.0.0" | "127.0.0.1", "port": 8080, "ctx": 32768, "parallel": 2,
+   "extraArgs": [], "hours": null | {"start": "21:00", "end": "08:00", "timeZone": "America/New_York"},
+   "idleGraceMinutes": 30}
+
+Files, all on this machine:
+  ~/.process/inference/servers.json      the specs (only this writes it)
+  ~/.process/inference/state.json        manual start/stop overrides and when they end
+  ~/.process/inference/logs/<id>.log     llama-server's output
+  ~/.process/keys/<id>.key               the API key, mode 0600, made on first apply
+  ~/.process/state/inference/<day>.jsonl usage: each server's prompt and output tokens per 5-minute sample
+  ~/.process/inference/counters.json     the counters last sampled (llama-server's totals reset on restart)
+A server without hours is a LaunchAgent that starts at login and restarts if it crashes. A server with
+hours keeps its job file outside LaunchAgents, so login doesn't start it; reconcile loads and unloads it.
+Outside its hours a busy server (a slot processing) is left running for up to idleGraceMinutes.
+
+Exit codes: 0 done; 1 bad arguments or spec; 2 the job couldn't be started or stopped; 3 llama-server missing.
+"""
+import json, os, re, secrets, shutil, subprocess, sys, time, urllib.request
+from datetime import datetime, timedelta
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:  # Python < 3.9
+    ZoneInfo = None
+
+ROOT = os.path.expanduser("~/.process")
+INF = os.path.join(ROOT, "inference")
+KEYS = os.path.join(ROOT, "keys")
+SPECS = os.path.join(INF, "servers.json")
+STATE = os.path.join(INF, "state.json")
+COUNTERS = os.path.join(INF, "counters.json")
+USAGE = os.path.join(ROOT, "state", "inference")
+LOGS = os.path.join(INF, "logs")
+JOBS = os.path.join(INF, "launchd")
+AGENTS = os.path.expanduser("~/Library/LaunchAgents")
+PREFIX = "dev.herdr.director.llama"
+RECONCILE = f"{PREFIX}-reconcile"
+EXTRA_PATH = ["/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin", "/usr/bin", "/bin"]
+ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+DOM = f"gui/{os.getuid()}"
+
+
+def sh(argv, timeout=20):
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 127, "", str(e)
+
+
+def read_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, data, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def find(name, extra=()):
+    path = os.pathsep.join([os.environ.get("PATH", "")] + [os.path.expanduser(p) for p in EXTRA_PATH])
+    return shutil.which(name, path=path) or next((p for p in extra if os.path.exists(p)), None)
+
+
+def llama():
+    return find("llama-server")
+
+
+def tailscale_ip():
+    ts = find("tailscale", ["/Applications/Tailscale.app/Contents/MacOS/Tailscale"])
+    if not ts:
+        return None
+    code, out, _ = sh([ts, "ip", "-4"], timeout=10)
+    ip = out.strip().splitlines()[0] if code == 0 and out.strip() else ""
+    return ip or None
+
+
+def specs():
+    return read_json(SPECS, {"servers": []}).get("servers", [])
+
+
+def spec(sid):
+    s = next((x for x in specs() if x.get("id") == sid), None)
+    if not s:
+        raise SystemExit(f"inference-server: no server called {sid!r}")
+    return s
+
+
+def key_path(sid):
+    return os.path.join(KEYS, f"{sid}.key")
+
+
+def ensure_key(sid):
+    p = key_path(sid)
+    if not os.path.exists(p):
+        os.makedirs(KEYS, mode=0o700, exist_ok=True)
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(secrets.token_urlsafe(32) + "\n")
+    return p
+
+
+def read_key(sid):
+    try:
+        with open(key_path(sid)) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+# ---------- hours ----------
+
+def parse_hm(s):
+    m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", str(s or ""))
+    if not m:
+        raise ValueError(f"bad time {s!r} (use HH:MM)")
+    return int(m.group(1)), int(m.group(2))
+
+
+def zone(h):
+    if ZoneInfo and h.get("timeZone"):
+        try:
+            return ZoneInfo(h["timeZone"])
+        except Exception:
+            pass
+    return None
+
+
+def in_hours(h, now=None):
+    """True inside the window [start, end), which may cross midnight."""
+    if not h:
+        return True
+    tz = zone(h)
+    now = now or datetime.now(tz)
+    (sh_, sm), (eh, em) = parse_hm(h["start"]), parse_hm(h["end"])
+    cur, a, b = now.hour * 60 + now.minute, sh_ * 60 + sm, eh * 60 + em
+    return a <= cur < b if a < b else (cur >= a or cur < b)
+
+
+def next_boundary(h, now=None):
+    """Epoch seconds of the window's next start or end."""
+    tz = zone(h)
+    now = now or datetime.now(tz)
+    cands = []
+    for hm in (h["start"], h["end"]):
+        hh, mm = parse_hm(hm)
+        t = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if t <= now:
+            t += timedelta(days=1)
+        cands.append(t)
+    return min(cands).timestamp()
+
+
+# ---------- launchd ----------
+
+def label(sid):
+    return f"{PREFIX}.{sid}"
+
+
+def job_path(s):
+    folder = JOBS if s.get("hours") else AGENTS
+    return os.path.join(folder, f"{label(s['id'])}.plist")
+
+
+def argv_for(s):
+    exe = llama()
+    if not exe:
+        raise SystemExit("inference-server: llama-server isn't installed (brew install llama.cpp)")
+    host = s.get("host") or "tailscale"
+    if host == "tailscale":
+        host = tailscale_ip() or "0.0.0.0"
+    a = [exe, "--host", host, "--port", str(int(s.get("port") or 8080)),
+         "-c", str(int(s.get("ctx") or 16384)), "-np", str(int(s.get("parallel") or 1)),
+         "--metrics", "--jinja", "--api-key-file", ensure_key(s["id"])]
+    if s.get("alias"):
+        a += ["--alias", s["alias"]]
+    model = s.get("model") or {}
+    if model.get("hf"):
+        a += ["-hf", model["hf"]]
+    elif model.get("path"):
+        a += ["-m", os.path.expanduser(model["path"])]
+    else:
+        raise SystemExit("inference-server: the spec needs model.hf or model.path")
+    return a + [str(x) for x in s.get("extraArgs") or []]
+
+
+def write_job(s):
+    import plistlib
+    os.makedirs(LOGS, exist_ok=True)
+    log = os.path.join(LOGS, f"{s['id']}.log")
+    p = job_path(s)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    path = os.pathsep.join(dict.fromkeys([os.path.expanduser(x) for x in os.environ.get("PATH", "").split(os.pathsep) + EXTRA_PATH if x]))
+    with open(p, "wb") as f:
+        plistlib.dump({"Label": label(s["id"]), "ProgramArguments": argv_for(s), "RunAtLoad": True,
+                       "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 30, "ProcessType": "Interactive",
+                       "StandardOutPath": log, "StandardErrorPath": log,
+                       "EnvironmentVariables": {"PATH": path, "HOME": os.path.expanduser("~")}}, f)
+    # A server whose hours were removed (or added) leaves its old job file in the other folder.
+    other = os.path.join(AGENTS if s.get("hours") else JOBS, f"{label(s['id'])}.plist")
+    if os.path.exists(other):
+        os.remove(other)
+    return p
+
+
+def loaded(sid, lbl=None):
+    code, out, _ = sh(["launchctl", "print", f"{DOM}/{lbl or label(sid)}"])
+    if code != 0:
+        return False, None
+    m = re.search(r"^\s*pid = (\d+)", out, re.M)
+    return True, int(m.group(1)) if m else None
+
+
+def wait_unloaded(sid, seconds=15):
+    """launchctl bootout returns before the job is gone; wait until it is."""
+    end = time.time() + seconds
+    while loaded(sid)[0] and time.time() < end:
+        time.sleep(0.25)
+    return not loaded(sid)[0]
+
+
+def start_job(s):
+    stop_job(s["id"])
+    code, _, err = sh(["launchctl", "bootstrap", DOM, job_path(s)])
+    if code != 0 and "already" not in err.lower():
+        raise SystemExit(f"inference-server: couldn't start {s['id']}: {err.strip()}")
+
+
+def stop_job(sid):
+    if loaded(sid)[0]:
+        sh(["launchctl", "bootout", f"{DOM}/{label(sid)}"])
+        if not wait_unloaded(sid):
+            raise SystemExit(f"inference-server: {sid} didn't stop within 15 seconds")
+
+
+def ensure_reconcile():
+    import plistlib
+    want = bool(specs())  # every machine with a server samples its usage, windowed or not
+    p = os.path.join(AGENTS, f"{RECONCILE}.plist")
+    if not want:
+        sh(["launchctl", "bootout", f"{DOM}/{RECONCILE}"])
+        if os.path.exists(p):
+            os.remove(p)
+        return
+    os.makedirs(AGENTS, exist_ok=True)
+    log = os.path.join(LOGS, "reconcile.log")
+    os.makedirs(LOGS, exist_ok=True)
+    with open(p, "wb") as f:
+        plistlib.dump({"Label": RECONCILE, "ProgramArguments": [sys.executable, os.path.abspath(__file__), "reconcile"],
+                       "StartInterval": 300, "RunAtLoad": True, "StandardOutPath": log, "StandardErrorPath": log}, f)
+    sh(["launchctl", "bootout", f"{DOM}/{RECONCILE}"])
+    sh(["launchctl", "bootstrap", DOM, p])
+
+
+# ---------- talking to llama-server ----------
+
+def url_of(s):
+    host = s.get("host") or "tailscale"
+    if host in ("tailscale", "0.0.0.0"):
+        host = "127.0.0.1"
+    return f"http://{host}:{int(s.get('port') or 8080)}"
+
+
+def get(s, path, timeout=3):
+    req = urllib.request.Request(url_of(s) + path)
+    k = read_key(s["id"])
+    if k:
+        req.add_header("Authorization", f"Bearer {k}")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", "replace")
+    except Exception as e:  # refused, timeout
+        return None, str(e)
+
+
+def metrics(text):
+    out = {}
+    for line in text.splitlines():
+        m = re.match(r"^llamacpp:([a-z_]+)\s+([0-9.eE+-]+)$", line.strip())
+        if m:
+            out[m.group(1)] = float(m.group(2))
+    return out
+
+
+def server_status(s):
+    is_loaded, pid = loaded(s["id"])
+    st = {"id": s["id"], "alias": s.get("alias"), "model": s.get("model"), "port": int(s.get("port") or 8080),
+          "host": s.get("host") or "tailscale", "hours": s.get("hours"), "inHours": in_hours(s.get("hours")),
+          "loaded": is_loaded, "pid": pid, "health": None, "slots": None, "busy": None, "speed": None, "error": None}
+    if not is_loaded:
+        return st
+    code, body = get(s, "/health")
+    st["health"] = "ok" if code == 200 else "loading" if code == 503 else "down"
+    if code != 200:
+        st["error"] = None if code == 503 else body.strip()[:200]
+        return st
+    code, body = get(s, "/slots")
+    if code == 200:
+        try:
+            slots = json.loads(body)
+            st["slots"], st["busy"] = len(slots), sum(1 for x in slots if x.get("is_processing"))
+        except ValueError:
+            pass
+    code, body = get(s, "/metrics")
+    if code == 200:
+        m = metrics(body)
+        st["speed"] = {"promptTokensPerSecond": m.get("prompt_tokens_seconds"), "tokensPerSecond": m.get("predicted_tokens_seconds"),
+                       "promptTokensTotal": m.get("prompt_tokens_total"), "tokensTotal": m.get("tokens_predicted_total"),
+                       "requestsProcessing": m.get("requests_processing"), "requestsDeferred": m.get("requests_deferred")}
+    code, body = get(s, "/v1/models")
+    if code == 200:
+        try:
+            st["served"] = [x.get("id") for x in json.loads(body).get("data", [])]
+        except ValueError:
+            pass
+    return st
+
+
+# ---------- commands ----------
+
+def validate(s):
+    if not isinstance(s, dict) or not ID.match(str(s.get("id", ""))):
+        raise SystemExit("inference-server: the spec needs an id of a-z, 0-9 and - (at most 32)")
+    if not (s.get("model") or {}).get("hf") and not (s.get("model") or {}).get("path"):
+        raise SystemExit("inference-server: the spec needs model.hf or model.path")
+    if s.get("hours"):
+        parse_hm(s["hours"].get("start")); parse_hm(s["hours"].get("end"))
+    port = int(s.get("port") or 8080)
+    if not 1024 <= port <= 65535:
+        raise SystemExit("inference-server: port must be 1024-65535")
+    for other in specs():
+        if other.get("id") != s["id"] and int(other.get("port") or 8080) == port:
+            raise SystemExit(f"inference-server: port {port} is already {other['id']}'s")
+
+
+def cmd_apply(raw):
+    try:
+        s = json.loads(raw)
+    except ValueError as e:
+        raise SystemExit(f"inference-server: the spec isn't JSON: {e}")
+    validate(s)
+    if not llama():
+        print(json.dumps({"error": "llama-server isn't installed (brew install llama.cpp)"}))
+        return 3
+    allspecs = [x for x in specs() if x.get("id") != s["id"]] + [s]
+    write_json(SPECS, {"servers": allspecs})
+    write_job(s)
+    ensure_reconcile()
+    state = read_json(STATE, {})
+    state.pop(s["id"], None)
+    write_json(STATE, state)
+    reconcile_one(s, state, force_restart=True)
+    print(json.dumps(server_status(s)))
+    return 0
+
+
+def cmd_remove(sid):
+    stop_job(sid)
+    for folder in (AGENTS, JOBS):
+        p = os.path.join(folder, f"{label(sid)}.plist")
+        if os.path.exists(p):
+            os.remove(p)
+    write_json(SPECS, {"servers": [x for x in specs() if x.get("id") != sid]})
+    ensure_reconcile()
+    print(json.dumps({"removed": sid}))
+    return 0
+
+
+def override(sid, want):
+    s = spec(sid)
+    state = read_json(STATE, {})
+    if s.get("hours"):
+        state[sid] = {"want": want, "until": next_boundary(s["hours"])}
+    write_json(STATE, state)
+    if want:
+        write_job(s)
+        start_job(s)
+    else:
+        stop_job(sid)
+    print(json.dumps(server_status(s)))
+    return 0
+
+
+def reconcile_one(s, state, force_restart=False):
+    sid = s["id"]
+    o = state.get(sid)
+    if o and o.get("until", 0) <= time.time():
+        state.pop(sid, None); o = None
+    want = o["want"] if o else in_hours(s.get("hours"))
+    is_loaded, _ = loaded(sid)
+    if want and (force_restart or not is_loaded):
+        start_job(s)
+    elif not want and is_loaded:
+        st = server_status(s)
+        grace = int(s.get("idleGraceMinutes") or 30) * 60
+        since = state.setdefault("_busySince", {}).get(sid)
+        if st.get("busy"):
+            if since is None:
+                state["_busySince"][sid] = time.time()
+            if since is None or time.time() - since < grace:
+                return "kept (busy)"
+        state["_busySince"].pop(sid, None)
+        stop_job(sid)
+        return "stopped"
+    return "running" if want else "stopped"
+
+
+def cmd_reconcile():
+    state = read_json(STATE, {})
+    out = {}
+    for s in specs():
+        if s.get("hours") or state.get(s["id"]):
+            try:
+                out[s["id"]] = reconcile_one(s, state)
+            except SystemExit as e:
+                out[s["id"]] = f"error: {e}"
+    write_json(STATE, state)
+    try:
+        cmd_sample(quiet=True)
+    except Exception as e:  # sampling never stops reconcile
+        out["_sample"] = f"error: {e}"
+    print(f"{datetime.now().isoformat(timespec='seconds')} {json.dumps(out)}")
+    return 0
+
+
+def machine_name():
+    code, out, _ = sh(["scutil", "--get", "ComputerName"])
+    if code == 0 and out.strip():
+        return out.strip()
+    import socket
+    return socket.gethostname().split(".")[0]
+
+
+def cmd_sample(quiet=False):
+    prev = read_json(COUNTERS, {})
+    from datetime import timezone
+    utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    day = utc[:10]
+    lines, host = [], machine_name()
+    for s in specs():
+        st = server_status(s)
+        sp = st.get("speed") or {}
+        p, o = sp.get("promptTokensTotal"), sp.get("tokensTotal")
+        up = st.get("health") == "ok" and p is not None and o is not None
+        dp = do = 0
+        if up:
+            last = prev.get(s["id"]) or {}
+            lp, lo = last.get("prompt"), last.get("output")
+            # A lower counter means llama-server restarted: count from zero.
+            dp = int(p - lp) if lp is not None and p >= lp else int(p)
+            do = int(o - lo) if lo is not None and o >= lo else int(o)
+            prev[s["id"]] = {"prompt": p, "output": o, "at": utc}
+        else:
+            prev.pop(s["id"], None)
+        model = s.get("model") or {}
+        lines.append({"schemaVersion": 1, "at": utc, "machine": host, "server": s["id"], "model": s.get("alias") or s["id"],
+                      "modelRef": model.get("hf") or model.get("path"), "tiers": s.get("tiers") or ["local"],
+                      "promptTokens": max(0, dp), "outputTokens": max(0, do), "busySamples": 1 if st.get("busy") else 0, "up": up})
+    write_json(COUNTERS, prev)
+    if lines:
+        os.makedirs(USAGE, exist_ok=True)
+        with open(os.path.join(USAGE, f"{day}.jsonl"), "a") as f:
+            for l in lines:
+                f.write(json.dumps(l) + "\n")
+    if not quiet:
+        print(json.dumps({"sampled": len(lines), "at": utc}))
+    return 0
+
+
+def cmd_doctor():
+    exe = llama()
+    ver = None
+    if exe:
+        code, out, err = sh([exe, "--version"], timeout=10)
+        ver = (out + err).strip().splitlines()[0] if (out + err).strip() else None
+    code, out, _ = sh(["sysctl", "-n", "iogpu.wired_limit_mb", "hw.memsize"])
+    vals = out.split()
+    print(json.dumps({"llamaServer": exe, "version": ver, "tailscaleIp": tailscale_ip(),
+                      "gpuWiredLimitMb": int(vals[0]) if len(vals) > 0 and vals[0].isdigit() else None,
+                      "memoryBytes": int(vals[1]) if len(vals) > 1 and vals[1].isdigit() else None,
+                      "python": sys.version.split()[0], "servers": [s["id"] for s in specs()]}))
+    return 0
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0 if argv else 1
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "apply" and len(rest) == 1:
+        return cmd_apply(rest[0])
+    if cmd in ("remove", "start", "stop", "key") and len(rest) == 1:
+        sid = rest[0]
+        if cmd == "remove":
+            return cmd_remove(sid)
+        if cmd == "key":
+            spec(sid)
+            k = read_key(sid)
+            if not k:
+                raise SystemExit(f"inference-server: {sid} has no key yet")
+            print(k)
+            return 0
+        return override(sid, cmd == "start")
+    if cmd == "status" and not rest:
+        print(json.dumps({"servers": [server_status(s) for s in specs()], "at": int(time.time() * 1000)}))
+        return 0
+    if cmd == "reconcile" and not rest:
+        return cmd_reconcile()
+    if cmd == "doctor" and not rest:
+        return cmd_doctor()
+    if cmd == "sample" and not rest:
+        return cmd_sample()
+    print(__doc__, file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except ValueError as e:
+        print(f"inference-server: {e}", file=sys.stderr)
+        sys.exit(1)

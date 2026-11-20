@@ -86,6 +86,26 @@ Automations run an agent prompt or a bash script on a schedule, in one of your r
 - **The scheduler**: herdr has none, so Director installs one job that runs `director/bin/director-automation tick` every minute: launchd on macOS (`~/Library/LaunchAgents/dev.herdr.director.automations.plist`), cron on Linux, Task Scheduler on Windows (`Director Automations`). It starts whatever is due, with the app open or not. A run missed while the computer was asleep or off runs once when it's back (within a day). If an automation's last run is still going, the next one is skipped. The job is removed when you delete your last automation.
 - Automations run on this computer only, and need `python3`.
 
+## Local inference
+
+Machines → a machine → **Local inference** runs llama.cpp's `llama-server` on that machine, for the
+process kit's `delegate` command (bounded reading work handed to local models; see the kit's
+`workflows/delegation.md`).
+
+1. On the machine: `brew install llama.cpp`, Remote Login on, Tailscale signed in, and `hc machine add <name>`
+   from this computer. A headless Mac needs automatic login, because the servers are LaunchAgents.
+2. **Set up helpers** copies `director/bin` there (the inference server and the meter helpers).
+3. **Add a model**: the presets are Qwen3 4B and Qwen3 8B for a 16GB mini (8-bit KV cache, so both fit the
+   default GPU memory) and Qwen3 Coder 30B-A3B for the Studio, 9pm to 8am only. The first start downloads the
+   model. Other models: add a server to `inference.servers` in config.json and press Apply.
+4. **Share endpoints with agents** writes `~/.process/machine.json` and each server's key to every reachable
+   machine, so agents there can call the servers over Tailscale.
+
+Each machine runs `director/bin/inference-server` itself: one launchd job per server (with an API key), and
+one job every 5 minutes that keeps local hours (a busy server gets up to `idleGraceMinutes` past its window)
+and appends each server's token use to `~/.process/state/inference/<day>.jsonl`, which the ROI view reads.
+Hours keep working when Director is closed. `inference-server --help` lists its commands.
+
 ## Claude identities
 
 For when you bill Claude to different customers. An identity is an extra Claude account, kept in its own config folder.
