@@ -5,7 +5,7 @@ import { div, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme } from "herdr";
 import { pill, chip, button, panel, muted, ghColor, icon, shortDate, monthLabel, dropdown, dropdownCatcher } from "../lib/ui.js";
-import { S, cfg, projectKey, statusColor, findIssue, typeColor } from "../lib/store.js";
+import { S, cfg, projectKey, statusColor, findIssue, findPR, typeColor } from "../lib/store.js";
 import { model, isStale } from "../lib/models.js";
 import { pick, setPick } from "../lib/nav.js";
 import { fmtRange } from "./dashboard.js";
@@ -13,6 +13,7 @@ import { selectedProject, notReady } from "./board.js";
 
 const DAY = 86400000;
 const PALETTE = ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c"];
+const PR_COLOR = "#8a63d2";
 const niceMax = (v) => { if (v <= 0) return 1; const p = 10 ** Math.floor(Math.log10(v)); return [1, 2, 2.5, 5, 10].map((m) => m * p).find((x) => x >= v); };
 const pct = (v) => `${Math.max(0, Math.min(100, v)).toFixed(3)}%`;
 
@@ -97,7 +98,7 @@ function graphs(self, data, M) {
   // The drill-down list lives in shared state (title + issue keys), so herdr redraws on a click.
   const drill = (title, items) => () => setPick("pm.drill", { title, total: items.length, keys: items.slice(0, 40).map((it) => `${it.repo}#${it.number}`) });
   const drillState = pick("pm.drill", null);
-  const drillItems = drillState ? drillState.keys.map((k) => { const [r, n] = k.split("#"); return findIssue(r, Number(n)); }).filter(Boolean) : [];
+  const drillItems = drillState ? drillState.keys.map((k) => { const [r, n] = k.split("#"); return findIssue(r, Number(n)) ?? findPR(r, Number(n)); }).filter(Boolean) : [];
   const charts = [];
   const short = shortDate;
 
@@ -150,18 +151,25 @@ function graphs(self, data, M) {
       ]), C.points.length ? `Median ${fmtNum(C.median)} days across ${C.points.length} items${C.points.length > pts.length ? ` (the latest ${pts.length} drawn)` : ""}. Start times come from Director's daily snapshots, so older items count from creation.` : "Nothing finished in the last 60 days."));
   }
 
-  // Throughput
+  // Throughput: finished items and merged PRs side by side, each with its own average line.
   {
-    const T = M.throughput, max = niceMax(Math.max(1, T.average ?? 0, ...T.weeks.map((w) => w.items.length)));
-    const avgColor = `${PALETTE[1]}A6`;
-    // The average spans the weeks it's taken over: from the project's first week to this one.
-    const avgLine = T.weeksCounted ? layer(PathBuilder.stroke(2).dash_array([6, 5])
-      .move_to(pct((T.first / 12) * 100), pct(yAt(T.average, max))).line_to("100%", pct(yAt(T.average, max))).build(), avgColor) : null;
-    charts.push(frame("g-throughput", "Throughput", "Items finished per week, last 12 weeks", T.weeksCounted ? [["Average", avgColor, "dash"]] : null,
+    const T = M.throughput, prs = (w) => w.prs ?? [];
+    const max = niceMax(Math.max(1, T.average ?? 0, T.prAverage ?? 0, ...T.weeks.flatMap((w) => [w.items.length, prs(w).length])));
+    const avgColor = `${PALETTE[2]}80`, prAvgColor = `${PR_COLOR}80`;
+    // Each average spans the weeks it's taken over: from the project's first week to this one.
+    const avgLine = (v, color) => (T.weeksCounted ? layer(PathBuilder.stroke(2).dash_array([6, 5])
+      .move_to(pct((T.first / 12) * 100), pct(yAt(v ?? 0, max))).line_to("100%", pct(yAt(v ?? 0, max))).build(), color) : null);
+    const span = T.weeksCounted && T.weeksCounted < 12 ? ` over the ${T.weeksCounted} week${T.weeksCounted === 1 ? "" : "s"} since the project started` : "";
+    charts.push(frame("g-throughput", "Throughput", "Items finished and PRs merged per week, last 12 weeks",
+      [["Items", PALETTE[2], "box"], ["PRs", PR_COLOR, "box"], ...(T.weeksCounted ? [["Items avg", avgColor, "dash"], ["PRs avg", prAvgColor, "dash"]] : [])],
       plot("throughput", max, [short(T.weeks[0].start), short(T.weeks[6].start), "this week"], [
-        bars("thr", T.weeks.map((w) => ({ bars: [{ v: w.items.length, color: PALETTE[2], tip: `Week of ${short(w.start)}: ${w.items.length}`, onClick: drill(`Finished week of ${short(w.start)}`, w.items) }] })), max),
-        avgLine,
-      ]), `Average ${fmtNum(T.average ?? 0)} per week${T.weeksCounted && T.weeksCounted < 12 ? ` over the ${T.weeksCounted} week${T.weeksCounted === 1 ? "" : "s"} since the project started` : ""}. Counts every finished item; Velocity counts only those in an iteration.`));
+        bars("thr", T.weeks.map((w) => ({ bars: [
+          { v: w.items.length, color: PALETTE[2], tip: `Items finished week of ${short(w.start)}: ${w.items.length}`, onClick: drill(`Finished week of ${short(w.start)}`, w.items) },
+          { v: prs(w).length, color: PR_COLOR, tip: `PRs merged week of ${short(w.start)}: ${prs(w).length}`, onClick: drill(`PRs merged week of ${short(w.start)}`, prs(w)) },
+        ] })), max),
+        avgLine(T.average, avgColor),
+        avgLine(T.prAverage, prAvgColor),
+      ]), `Average ${fmtNum(T.average ?? 0)} items and ${fmtNum(T.prAverage ?? 0)} merged PRs per week${span}. Counts every finished item; Velocity counts only those in an iteration.`));
   }
 
   // Bugs
@@ -212,6 +220,7 @@ function graphs(self, data, M) {
     drillItems.map((it) => h_flex().id(`dr-${it.repo}-${it.number}`).gap(10).items_center().py(4).cursor_pointer().on_click((_e, cx) => cx.open_url(it.url))
       .child(div().font_family("JetBrains Mono").text_size(12).text_color(t.dim).w(60).child(`#${it.number}`))
       .child(div().flex_1().min_w(0).truncate().text_size(13).child(it.title))
+      .when(it.kind === "pr", (el) => el.child(pill("PR", "PURPLE", true)))
       .when(Boolean(it.type), (el) => el.child(pill(it.type, typeColor(it.repo, it.type), true)))
       .when(Boolean(it.status), (el) => el.child(pill(it.status, statusColor(data, it.status), true)))),
     drillState.total > drillItems.length ? muted(`and ${drillState.total - drillItems.length} more`) : null) : null;
