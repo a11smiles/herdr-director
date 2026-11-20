@@ -3,7 +3,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { theme, terminals, agents, machines, run, openOverlay } from "herdr";
 import { glyph, chip, pill, button, panel, page, empty, muted, bar, pctColor, ago, duration, STATUS_LABEL, gpuDetail } from "../lib/ui.js";
-import { S, cfg, sessionList, requests, answerOptions, sendKeys, sendText, readScreen, historyList, loadHistory, resumeArgv, toastError, refreshMachines, bump, machineName, machineRealName, setMachineAlias, sessionLabel } from "../lib/store.js";
+import { S, cfg, sessionList, requests, answerOptions, sendKeys, sendText, readScreen, identityArgv, historyList, loadHistory, resumeArgv, toastError, refreshMachines, bump, machineName, machineRealName, setMachineAlias, sessionLabel } from "../lib/store.js";
 import { pick, setPick, openSession } from "../lib/nav.js";
 
 const screenBox = (text) => {
@@ -40,6 +40,8 @@ export const history = {
       h_flex().gap(8)
         .child(button("h-resume", resume ? `Resume (${resume.join(" ")})` : "Resume", () => {
           if (!resume) return;
+          // A repository's Claude identity applies to a resumed Claude session too.
+          identityArgv(resume, sel.key ?? sel.app, sel.repo, sel.machine).catch(() => resume).then((resume) => {
           // Back where it was: an agent that quit to its shell is resumed in that same terminal, so the
           // session keeps one tab (a second tab you aren't looking at would finish as "done").
           const term = terminals().find((x) => x.address === sel.address && x.state === "live");
@@ -55,6 +57,7 @@ export const history = {
             run("tab.new", { space: space.space.id, folder: sel.cwd ?? undefined, argv: resume });
             openSession(space.id);
           } else run("space.new", { folder: sel.cwd ?? undefined, machine: sel.machine ?? "", argv: resume });
+          });
         }, "primary", { disabled: !resume }))
         .when(Boolean(space), (el) => el.child(button("h-space", "Open its session", () => openSession(space.id))))
         .when(!sel.screen || sel.core, (el) => el.child(button("h-peek", "Show terminal", () => run("terminal.peek", { terminal: sel.address })))),

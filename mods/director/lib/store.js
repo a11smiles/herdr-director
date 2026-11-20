@@ -20,6 +20,7 @@ export function bump() {
 
 const DEFAULTS = {
   repos: [],
+  identities: [], // alternate Claude accounts: { key, name, configDir }
   projects: [], // derived from repos when the config loads
   fields: { status: "Status", iteration: "Iteration", estimate: "Estimate", start: "Start date", target: "Target date" },
   types: { question: "Question", bug: "Bug", feature: "Feature", requirement: "Requirement", task: "Task" },
@@ -188,6 +189,91 @@ export async function removeRepo(repo) {
   await editConfig((c) => { c.repos = c.repos.filter((x) => x.repo !== repo); });
   if (r?.project) { const k = projectKey(r); delete S.projects[k]; delete S.projectErrors[k]; }
   bump();
+}
+
+// ---------- Claude identities ----------
+// An alternate Claude account is its own config folder (CLAUDE_CONFIG_DIR), signed in once with
+// `CLAUDE_CONFIG_DIR=<folder> claude`. A repository can pick one; sessions Director starts for it
+// run Claude with that folder, so the usage lands on that account.
+
+export const identities = () => cfg().identities ?? [];
+export const identityFor = (repo) => { const k = repoEntry(repo)?.identity; return k ? identities().find((i) => i.key === k) ?? null : null; };
+
+export async function addIdentity(name, configDir) {
+  name = String(name ?? "").trim(); configDir = String(configDir ?? "").trim().replace(/\/$/, "");
+  if (!name || !configDir) throw new Error("Give the identity a name and its Claude config folder");
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "identity";
+  await editConfig((c) => {
+    c.identities ??= [];
+    if (c.identities.some((i) => i.name.toLowerCase() === name.toLowerCase())) throw new Error(`There is already an identity named ${name}`);
+    let key = base, n = 2;
+    while (c.identities.some((i) => i.key === key)) key = `${base}-${n++}`;
+    c.identities.push({ key, name, configDir });
+  });
+  S.last.usage = 0; // read its usage on the next tick
+  return setupIdentity({ name, configDir });
+}
+
+const STATUSLINE = "~/.config/herdr-app/director/bin/claude-statusline";
+const PLAN_HOOK = "~/.config/herdr-app/director/bin/director-plan claude-todos";
+
+/** Sets an identity's Claude settings up for Director: the status line (its usage on the dashboard)
+ *  and the TodoWrite hook (Claude's todo list as the session's plan). Merges into
+ *  <folder>/settings.json; never replaces a status line already set to something else, and never
+ *  duplicates the hook. Returns a sentence saying what happened. */
+export async function setupIdentity(i) {
+  const dir = await expandPath(null, i.configDir);
+  const path = `${dir}/settings.json`;
+  const text = await readTextFile(path).catch(() => null);
+  let obj = {};
+  if (text && text.trim()) {
+    try { obj = JSON.parse(text); } catch { return `${path} isn't valid JSON, so Director left it alone. Add statusLine and the TodoWrite hook to it by hand.`; }
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return `${path} isn't a JSON object, so Director left it alone.`;
+  const did = [], notes = [];
+
+  const cur = obj.statusLine?.command;
+  if (typeof cur === "string" && cur.includes("claude-statusline")) { /* already set */ }
+  else if (obj.statusLine) notes.push(`it already has a different statusLine, left as is (point it at ${STATUSLINE} to get usage)`);
+  else { obj.statusLine = { type: "command", command: STATUSLINE }; did.push("status line"); }
+
+  const post = obj.hooks?.PostToolUse;
+  if (post !== undefined && !Array.isArray(post)) notes.push("hooks.PostToolUse isn't a list, so the plan hook was not added");
+  else if (!(post ?? []).some((h) => (h?.hooks ?? []).some((x) => String(x?.command ?? "").includes("director-plan")))) {
+    obj.hooks = obj.hooks && typeof obj.hooks === "object" ? obj.hooks : {};
+    obj.hooks.PostToolUse = [...(post ?? []), { matcher: "TodoWrite", hooks: [{ type: "command", command: PLAN_HOOK }] }];
+    did.push("TodoWrite plan hook");
+  }
+
+  if (did.length) {
+    try { await fs.mkdir(dir, { recursive: true }); } catch { /* exists */ }
+    await writeTextFile(path, `${JSON.stringify(obj, null, 2)}\n`, text);
+  }
+  const head = did.length ? `Added the ${did.join(" and ")} in ${path}.` : "Already set up.";
+  return notes.length ? `${head} Note: ${notes.join("; ")}.` : head;
+}
+
+export async function removeIdentity(key) {
+  await editConfig((c) => {
+    c.identities = (c.identities ?? []).filter((i) => i.key !== key);
+    for (const r of c.repos) if (r.identity === key) delete r.identity;
+  });
+  S.usage = S.usage.filter((u) => u.identity !== key);
+  bump();
+}
+
+/** Picks the identity a repository runs Claude as (null: the default account). */
+export async function setRepoIdentity(repo, key) {
+  await editConfig((c) => { const r = c.repos.find((x) => x.repo === repo); if (r) { if (key) r.identity = key; else delete r.identity; } });
+}
+
+/** An agent's command with the repository's Claude identity applied. Only Claude changes; the rest
+ *  of the harnesses, and repositories without an identity, come back as given. */
+export async function identityArgv(argv, agentKey, repo, machine) {
+  const id = repo && /claude/i.test(`${agentKey ?? ""} ${argv?.[0] ?? ""}`) ? identityFor(repo) : null;
+  if (!id) return argv;
+  const dir = await expandPath(machine ?? null, id.configDir);
+  return ["env", `CLAUDE_CONFIG_DIR=${dir}`, `DIRECTOR_IDENTITY=${id.key}`, ...argv];
 }
 
 const REPOS_QUERY = `query {
@@ -918,9 +1004,10 @@ async function copilotBudget() {
 }
 
 // Why the Claude meter is empty, from what claude-statusline saw on its last run.
-async function claudeDiagnosis() {
+async function claudeDiagnosis(u = {}) {
   let hb = null;
-  try { hb = JSON.parse((await readTextFile(`${dirHome()}/usage/claude-statusline.json`)) ?? "null"); } catch { /* none */ }
+  try { hb = JSON.parse((await readTextFile(`${dirHome()}/usage/claude-statusline${u.identity ? `-${u.identity}` : ""}.json`)) ?? "null"); } catch { /* none */ }
+  if (!hb && u.identity) return `Claude hasn't run Director's status line for this identity yet. Press "Set up Claude" for it in Director settings (or add statusLine to ${u.configDir}/settings.json, pointing at ~/.config/herdr-app/director/bin/claude-statusline), then start a session for one of its repositories and send a message.`;
   if (!hb) return "Claude Code hasn't run Director's status line yet. Point statusLine in ~/.claude/settings.json at ~/.config/herdr-app/director/bin/claude-statusline, start a new Claude session and send a message.";
   const d = new Date(hb.at), when = `${d.toDateString().slice(4, 10)} at ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   if (hb.error) return `The status line failed on its last run (${when}): ${hb.error}`;
@@ -935,7 +1022,10 @@ const toMs = (x) => (x === null || x === undefined || x === "" ? null : typeof x
 // the last billing rows.
 export async function refreshUsage(billing = true) {
   const next = [];
-  for (const u of cfg().usage ?? []) {
+  // Each alternate Claude identity gets a meter of its own, read from the file its status line writes.
+  const mine = identities().map((i) => ({ name: `Claude · ${i.name}`, provider: "command", identity: i.key, configDir: i.configDir,
+    command: ["sh", "-c", `cat "$HOME/.config/herdr-app/director/usage/claude-${i.key}.json" 2>/dev/null`] }));
+  for (const u of [...(cfg().usage ?? []), ...mine]) {
     try {
       if (u.provider === "github-copilot-billing" && !billing) {
         next.push(...S.usage.filter((x) => x.name === u.name));
@@ -960,7 +1050,7 @@ export async function refreshUsage(billing = true) {
         // {windows: [{name, used_pct, resets_at}]} from the director/bin helpers, or one {used_pct, reset, window}.
         const wins = (Array.isArray(v?.windows) ? v.windows : v && typeof v.used_pct === "number" ? [{ name: v.window ?? null, used_pct: v.used_pct, resets_at: v.reset ?? null }] : [])
           .filter((w) => typeof w.used_pct === "number");
-        if (!wins.length) next.push({ name: u.name, missing: true, hint: (/claude/i.test(u.name) ? await claudeDiagnosis() : null) ?? u.hint ?? null });
+        if (!wins.length) next.push({ name: u.name, identity: u.identity, missing: true, hint: (/claude/i.test(u.name) ? await claudeDiagnosis(u) : null) ?? u.hint ?? null });
         // Credits beyond the plan (Codex reports them alongside its windows).
         const cr = v?.credits;
         const bal = Number(cr?.balance);
@@ -970,10 +1060,10 @@ export async function refreshUsage(billing = true) {
           // since, they say nothing about now: the agent may have been used elsewhere (web, IDE,
           // another machine). Show that it's unknown rather than guessing 0%.
           const resetAt = toMs(w.resets_at), reset = resetAt !== null && resetAt <= Date.now();
-          next.push({ name: u.name, window: w.name ?? null, pct: w.used_pct, resetAt: reset ? null : resetAt, stale: reset, at: v.at ?? null, detail: credits, reached: v.reached ?? null });
+          next.push({ name: u.name, identity: u.identity, window: w.name ?? null, pct: w.used_pct, resetAt: reset ? null : resetAt, stale: reset, at: v.at ?? null, detail: credits, reached: v.reached ?? null });
         }
       }
-    } catch (e) { next.push({ name: u.name, error: String(e?.message ?? e) }); }
+    } catch (e) { next.push({ name: u.name, identity: u.identity, error: String(e?.message ?? e) }); }
   }
   S.usage = next;
 }

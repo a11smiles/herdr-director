@@ -1,10 +1,10 @@
 // Dialogs opened as overlays: New session, Director settings.
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { theme, props, machines, knownAgents, closeOverlay, run, exec, settings, appHome, pickFolder } from "herdr";
+import { theme, props, machines, knownAgents, closeOverlay, run, exec, settings, appHome, pickFolder, notify } from "herdr";
 import { chip, pill, button, muted, glyph } from "../lib/ui.js";
 import { openRepos } from "../lib/nav.js";
-import { S, cfg, projectKey, sessionList, setStatus, statusColor, toastError, refreshNow, loadConfig, configured, loadRepoIssues, machineName, repoEntries, repoPaths, projectsFolder, setProjectsFolder, tildify, expandPath, setEditor, agentInstructions } from "../lib/store.js";
+import { S, cfg, projectKey, sessionList, setStatus, statusColor, toastError, refreshNow, loadConfig, configured, loadRepoIssues, machineName, repoEntries, repoPaths, projectsFolder, setProjectsFolder, tildify, expandPath, setEditor, agentInstructions, identities, identityFor, identityArgv, addIdentity, removeIdentity, setupIdentity } from "../lib/store.js";
 
 const label = (text) => div().text_size(11).font_semibold().text_color(theme().muted).child(text.toUpperCase());
 const choice = (id, text, on, onClick, opts = {}) => {
@@ -101,7 +101,7 @@ export const newSession = {
           }
           run("space.new", {
             name: issue ? `#${issue.number} ${issue.title}`.slice(0, 60) : undefined,
-            folder, machine: n.machine ?? "", argv: agent.run, task: this.task.value().trim() || undefined,
+            folder, machine: n.machine ?? "", argv: await identityArgv(agent.run, agent.key, n.repo, n.machine), task: this.task.value().trim() || undefined,
           });
           if (issue && data && n.moveStatus && issue.status !== "In Progress" && c.statuses.wip[0]) {
             setStatus({ ...issue, project: data }, c.statuses.wip[0]).catch((e) => toastError("Session started, but the status didn't change", e));
@@ -161,7 +161,7 @@ export const newSession = {
         .child(v_flex().gap(8).child(label("First message"))
           .child(div().p(8).rounded(7).bg(t.canvas).border(1).border_color(t.input).text_size(12.5).child(Textarea.new(this.task)))))
       .child(h_flex().h(60).px(20).gap(10).items_center().border_t(1).border_color(t.border)
-        .child(div().flex_1().text_size(12).text_color(n.error ? "#F2705F" : t.dim).child(n.error ?? (agent ? `${agent.name} on ${machineName(n.machine)}` : "")))
+        .child(div().flex_1().text_size(12).text_color(n.error ? "#F2705F" : t.dim).child(n.error ?? (agent ? `${agent.name} on ${machineName(n.machine)}${/claude/i.test(agent.key ?? "") && n.repo && identityFor(n.repo) ? ` · as ${identityFor(n.repo).name}` : ""}` : "")))
         .child(button("ns-cancel", "Cancel", () => close()))
         .child(button("ns-go", n.busy ? "Starting…" : "Start session", create, "primary", { disabled: n.busy || !agent })));
   },
@@ -186,6 +186,17 @@ export const settingsView = {
       this.folderIn[k].on("submit", (_e, cx) => this.saveFolder(m.name ?? null, cx));
     }
     this.ai = {};
+    this.idName = InputState.new({ placeholder: "Name, e.g. Acme" });
+    this.idDir = InputState.new({ placeholder: "~/.claude-acme" });
+    this.idDir.on("submit", (_e, cx) => this.addId(cx));
+  },
+  addId(cx) {
+    const name = this.idName.value(), dir = this.idDir.value();
+    cx.spawn(async (cx) => {
+      try { const msg = await addIdentity(name, dir); this.idName.set_value(""); this.idDir.set_value(""); notify({ title: `Added ${name.trim()}`, body: msg, level: "info" }); }
+      catch (e) { toastError("Couldn't add it", e); }
+      cx.notify();
+    });
   },
   // Which agents on a machine have Director's instructions: checked once per machine per opening.
   aiState(m, cx) {
@@ -251,6 +262,17 @@ export const settingsView = {
             .child(button("set-editor", "Save", (_e, cx) => cx.spawn(async () => { try { await setEditor(this.editorIn.value()); } catch (e) { toastError("Couldn't save it", e); } }), null, { h: 26 })))
           .child(div().text_size(11.5).text_color(t.dim).child("Worktree files open in this, in a terminal beside the agent. It must be installed on the session's machine (micro: brew install micro)."))))
         .child(row("Answer keys", Object.keys(c.answerKeys ?? {}).join(", ") || "none"))
+        .child(row("Claude identities", v_flex().gap(8)
+          .child(div().text_size(11.5).text_color(t.dim).child("Extra Claude accounts, one per customer you bill. Each is its own config folder: sign in once with CLAUDE_CONFIG_DIR=<folder> claude. Director adds its status line (the account's usage on the dashboard) and its TodoWrite hook (Claude's todo list as the plan) to <folder>/settings.json. It won't replace a status line you already set. Choose an identity per repository in Repositories; its Claude sessions then run as that account. Everything else uses your default Claude."))
+          .children(identities().map((i) => h_flex().id(`id-${i.key}`).gap(8).items_center().text_size(12.5)
+            .child(div().w(110).flex_none().truncate().child(i.name))
+            .child(div().flex_1().min_w(0).truncate().font_family("JetBrains Mono").text_size(11.5).text_color(t.dim).child(i.configDir))
+            .child(button(`id-su-${i.key}`, "Set up Claude", (_e, cx) => cx.spawn(async () => { try { notify({ title: i.name, body: await setupIdentity(i), level: "info" }); } catch (e) { toastError("Couldn't set it up", e); } }), null, { h: 24 }))
+            .child(button(`id-rm-${i.key}`, "Remove", (_e, cx) => cx.spawn(async (cx) => { try { await removeIdentity(i.key); } catch (e) { toastError("Couldn't remove it", e); } cx.notify(); }), "danger", { h: 24 }))))
+          .child(h_flex().gap(8).items_center()
+            .child(div().w(110).flex_none().h(28).px(8).flex().items_center().rounded(6).bg(t.canvas).border(1).border_color(t.input).text_size(12).child(Input.new(this.idName)))
+            .child(div().flex_1().min_w(0).h(28).px(8).flex().items_center().rounded(6).bg(t.canvas).border(1).border_color(t.input).font_family("JetBrains Mono").text_size(12).child(Input.new(this.idDir)))
+            .child(button("id-add", "Add", (_e, cx) => this.addId(cx), null, { h: 28 })))))
         .child(row("Usage meters", (c.usage ?? []).map((u) => u.name).join(", ") || "none"))
         .child(div().h(1).bg(t.border))
         .child(div().text_size(13).font_semibold().child("Agent instructions"))

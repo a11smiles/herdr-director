@@ -40,10 +40,15 @@ def from_transcript(path):
         pass
     return used
 
+# Sessions Director starts for a repository with an alternate Claude identity set this, so that
+# account's usage lands in its own files instead of the default account's.
+ident = os.environ.get("DIRECTOR_IDENTITY")
+suffix = "-" + ident if ident else ""
+
 def heartbeat(d, pct, wins, error=None):
     """What the last run saw, so Director can say why a meter is empty. Key names only, no content."""
     try:
-        write(os.path.join(home, "director", "usage", "claude-statusline.json"), {
+        write(os.path.join(home, "director", "usage", "claude-statusline%s.json" % suffix), {
             "at": int(time.time() * 1000), "in_herdr": bool(os.environ.get("HC_TERMINAL_ID")),
             "context": pct is not None, "rate_limits": bool(wins), "version": d.get("version"),
             "keys": sorted(d.keys())[:40], "error": error,
@@ -85,7 +90,7 @@ def run(d):
             for key, label in (("five_hour", "5h"), ("seven_day", "7d"))
             for w in [rl.get(key) or {}] if w.get("used_percentage") is not None]
     if wins:
-        write(os.path.join(home, "director", "usage", "claude.json"), {"windows": wins, "at": now})
+        write(os.path.join(home, "director", "usage", "claude%s.json" % suffix), {"windows": wins, "at": now})
     heartbeat(d, pct, wins)
     parts = [model.get("display_name") or "Claude"]
     if pct is not None:

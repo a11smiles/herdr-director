@@ -72,6 +72,17 @@ The dashboard's Plan usage panel and the status bar show what `usage` in directo
 
 Until a source has data, its row says what it's waiting for.
 
+## Claude identities
+
+For when you bill Claude to different customers. An identity is an extra Claude account, kept in its own config folder.
+
+1. Sign it in once: `CLAUDE_CONFIG_DIR=~/.claude-acme claude`, then `/login`.
+2. Add it in Director settings → Claude identities (a name and the folder). Director stores it as `identities` in config.json.
+3. When you add the identity (or press "Set up Claude"), Director merges two things into that folder's `settings.json`: `statusLine` pointing at `director/bin/claude-statusline` (usage), and the `TodoWrite` PostToolUse hook from the Plan section above (todo list as the plan). It keeps everything else in the file, won't replace a status line you already set (call the helper from yours instead), and won't add the hook twice.
+4. Pick it per repository in Repositories (Claude: Default or an identity). Repositories without one use your default Claude.
+
+New sessions and resumed Claude sessions for a repository with an identity run `claude` with `CLAUDE_CONFIG_DIR` set to its folder. Other agents are unchanged. Each identity gets its own meter on the dashboard ("Claude · Acme"); the status bar keeps showing only your default account.
+
 ## What to check on first run
 
 - **Answer keys.** The `answerKeys` in config.json are the keys Alerts sends for Allow once, Allow for session and Deny. They are set for Copilot CLI (`y` / `!` / `n`), Claude Code (`1` / `2` / `esc`) and Codex (`y` / `a` / `n`). Harness prompts change between versions, so try one prompt per harness before relying on the buttons. The reply box always works: it types straight into the agent.

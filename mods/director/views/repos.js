@@ -9,7 +9,7 @@ import { theme, props, closeOverlay, machines, pickFolder } from "herdr";
 import { chip, button, muted, glyph, ago, icon } from "../lib/ui.js";
 import {
   S, projectKey, repoEntries, repoEntry, saveRepo, removeRepo, forgetRepoMachine, listGithubRepos, findGithubRepo,
-  repoProjects, findGithubProject, inspectFolder, cloneRepo, excludeWorktrees, machineName, toastError, projectsFolder, tildify,
+  repoProjects, findGithubProject, identities, setRepoIdentity, inspectFolder, cloneRepo, excludeWorktrees, machineName, toastError, projectsFolder, tildify,
 } from "../lib/store.js";
 
 const close = () => { const id = props()?.overlay; if (id) closeOverlay(id); };
@@ -182,6 +182,14 @@ export const reposView = {
                 .when(Boolean(err), (el) => el.child(div().truncate().text_color("#F2705F").child(err)))
               : div().flex_1().text_color(t.dim).child("None yet"))
             .child(button(`rp-proj-${r.repo}`, r.project ? "Change" : "Choose", (_e, cx) => this.open("project", cx, r.repo), null, { h: 24 })))
+          .when(identities().length > 0, (el) => el.child(h_flex().gap(8).items_center().text_size(12.5)
+            .child(div().w(70).flex_none().text_color(t.dim).child("Claude"))
+            .child(h_flex().flex_1().min_w(0).gap(6).flex_wrap().children([{ key: null, name: "Default" }, ...identities()].map((i) => {
+              const on = (r.identity ?? null) === i.key;
+              return h_flex().id(`rp-id-${r.repo}-${i.key ?? "default"}`).h(24).px(10).items_center().rounded(7).text_size(12).cursor_pointer()
+                .bg(on ? t.selected : t.popover).border(1).border_color(on ? t.accent : t.border).text_color(on ? t.foreground : t.muted)
+                .on_click(() => setRepoIdentity(r.repo, i.key).catch((e) => toastError("Couldn't change it", e))).child(i.name);
+            })))))
           .children(ms.map((m) => {
             const p = r.machines?.[m.name ?? ""];
             return h_flex().gap(8).items_center().text_size(12.5)

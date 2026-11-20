@@ -72,7 +72,7 @@ export const status = {
     const ms = machines(), up = ms.filter((m) => m.layout !== "unavailable").length;
     const ss = workSessions(), ag = agents();
     const blocked = requests().length;
-    const usage = S.usage.filter((u) => !u.error && !u.missing && !u.stale).slice(0, 4);
+    const usage = S.usage.filter((u) => !u.identity && !u.error && !u.missing && !u.stale).slice(0, 4);
     const synced = S.last.github ? Math.round((Date.now() - S.last.github) / 60000) : null;
     const err = Object.values(S.projectErrors).find(Boolean);
     const item = (...kids) => h_flex().gap(6).items_center().flex_none().children(kids.filter(Boolean));
