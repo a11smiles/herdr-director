@@ -51,7 +51,7 @@ export async function saveRoiConf(patch) {
 }
 
 export const PERIODS = [30, 90, 180];
-export const periodDays = () => { const p = Number(pick("roi.period", 30)); return PERIODS.includes(p) ? p : 30; };
+export const periodDays = () => { const p = Number(pick("roi.period", 90)); return PERIODS.includes(p) ? p : 90; };
 
 export const R = {
   wanted: false, ver: 0, builtKey: null, model: null, buildError: null, builtAt: 0,
