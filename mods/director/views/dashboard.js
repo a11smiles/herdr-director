@@ -96,16 +96,17 @@ export const dashboard = {
           .child(div().text_size(12).text_color(t.dim).truncate().child(`${r.kind ?? "blocked"} · ${sessionLabel(r.session)} · ${r.agent}`)))
         .child(chip("Respond"))) : div().text_size(12.5).text_color(t.muted).child("No agent is waiting on you."));
 
-    // At most 15: Asked before Answered, the current iteration before the next, then the
-    // previous ones, then none; oldest first within each. Shown grouped by iteration.
+    // Only Asked questions (the Questions page has the Answered ones too), at most 15: the oldest
+    // iteration first, oldest question first within it, then those in no iteration. Filling
+    // the 15 in that order means an iteration with more than 15 shows only its first 15.
     const QCAP = 15;
-    const iterList = iterationsOf(openQ);
-    const iterRank = new Map(iterList.map((i) => [i.title, i.tag === "Current" ? 0 : i.tag === "Next" ? 1 : 2]));
-    const qRank = (q) => (q.status === qs.asked ? 0 : 1) * 10 + (q.iteration ? iterRank.get(q.iteration.title) ?? 3 : 3);
-    const shownQ = [...openQ].sort((a, b) => qRank(a) - qRank(b) || a.createdAt - b.createdAt).slice(0, QCAP);
+    const askedQ = openQ.filter((q) => q.status === qs.asked);
+    const iterStart = (q) => (q.iteration ? Date.parse(q.iteration.startDate) || 0 : Infinity);
+    const shownQ = [...askedQ].sort((a, b) => iterStart(a) - iterStart(b) || (a.iteration?.title ?? "").localeCompare(b.iteration?.title ?? "")
+      || a.createdAt - b.createdAt || a.number - b.number).slice(0, QCAP);
+    const iterList = iterationsOf(shownQ).sort((a, b) => Date.parse(a.startDate) - Date.parse(b.startDate));
     const groups = iterList.map((it) => [it, shownQ.filter((q) => q.iteration?.title === it.title)]).filter(([, l]) => l.length);
     const noIter = shownQ.filter((q) => !q.iteration);
-    const askedN = openQ.filter((q) => q.status === qs.asked).length;
     const questions = panel("p-questions", null,
       h_flex().justify_between().items_center().child(div().text_size(11).font_semibold().text_color(t.muted).child("OPEN QUESTIONS"))
         .child(div().id("all-q").text_size(12).text_color(t.dim).cursor_pointer().on_click(() => go("questions")).child("All questions →")),
@@ -119,9 +120,9 @@ export const dashboard = {
           .child(pill(q.status, statusColor(q.project, q.status), true))
           .child(v_flex().flex_1().min_w(0).gap(2).child(div().truncate().child(q.title))
             .child(div().text_size(12).text_color(t.dim).child(`${q.repo.split("/")[1]}#${q.number}`)))))),
-      openQ.length > shownQ.length ? div().id("more-q").text_size(12).text_color(t.dim).cursor_pointer().on_click(() => go("questions"))
-        .child(`${openQ.length - shownQ.length} more open (${askedN} ${qs.asked.toLowerCase()} in all) → All questions`) : null,
-      openQ.length ? null : div().text_size(12.5).text_color(t.muted).child("No open questions."));
+      askedQ.length > shownQ.length ? div().id("more-q").text_size(12).text_color(t.dim).cursor_pointer().on_click(() => go("questions"))
+        .child(`${askedQ.length - shownQ.length} more ${qs.asked.toLowerCase()} (${askedQ.length} in all) → All questions`) : null,
+      askedQ.length ? null : div().text_size(12.5).text_color(t.muted).child(`No ${qs.asked.toLowerCase()} questions.`));
 
     const work = cfg().statuses.work;
     const inflight = ss.map((s) => s.item?.status).filter(Boolean);
