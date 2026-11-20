@@ -152,11 +152,16 @@ function graphs(self, data, M) {
 
   // Throughput
   {
-    const T = M.throughput, max = niceMax(Math.max(1, ...T.weeks.map((w) => w.items.length)));
-    charts.push(frame("g-throughput", "Throughput", "Items finished per week, last 12 weeks", null,
+    const T = M.throughput, max = niceMax(Math.max(1, T.average ?? 0, ...T.weeks.map((w) => w.items.length)));
+    const avgColor = `${PALETTE[1]}A6`;
+    // The average spans the weeks it's taken over: from the project's first week to this one.
+    const avgLine = T.weeksCounted ? layer(PathBuilder.stroke(2).dash_array([6, 5])
+      .move_to(pct((T.first / 12) * 100), pct(yAt(T.average, max))).line_to("100%", pct(yAt(T.average, max))).build(), avgColor) : null;
+    charts.push(frame("g-throughput", "Throughput", "Items finished per week, last 12 weeks", T.weeksCounted ? [["Average", avgColor, "dash"]] : null,
       plot("throughput", max, [short(T.weeks[0].start), short(T.weeks[6].start), "this week"], [
         bars("thr", T.weeks.map((w) => ({ bars: [{ v: w.items.length, color: PALETTE[2], tip: `Week of ${short(w.start)}: ${w.items.length}`, onClick: drill(`Finished week of ${short(w.start)}`, w.items) }] })), max),
-      ]), `${fmtNum(T.median)} per week (median${T.weeksCounted && T.weeksCounted < 12 ? ` of the last ${T.weeksCounted} weeks, since items started finishing` : ""}). Counts every finished item; Velocity counts only those in an iteration.`));
+        avgLine,
+      ]), `Average ${fmtNum(T.average ?? 0)} per week${T.weeksCounted && T.weeksCounted < 12 ? ` over the ${T.weeksCounted} week${T.weeksCounted === 1 ? "" : "s"} since the project started` : ""}. Counts every finished item; Velocity counts only those in an iteration.`));
   }
 
   // Bugs
