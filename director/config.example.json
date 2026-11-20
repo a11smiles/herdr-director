@@ -155,10 +155,10 @@
     "costAttribution": "active",
     "_costAttribution": "How TCAD is shared among harness · model groups for the escalation table: \"active\" (agent active time) or \"tokens\".",
     "trainChecks": {
-      "build": "build",
-      "matrix": "matrix"
+      "build": null,
+      "matrix": null
     },
-    "_trainChecks": "Regular expressions (case-insensitive) naming a train PR's build and matrix checks, for the rolled-acceptance funnel.",
+    "_trainChecks": "Optional regular expressions (case-insensitive) naming a train PR's build and matrix check runs. Unset (the default), the funnel derives them from the train: build = the PR was included rather than left out for a failure (train-metadata, else the train PR's Included PRs table and Left out list); matrix = that train merged rather than closed.",
     "apiEquivalent": {},
     "_apiEquivalent": "Prices per million tokens by model, e.g. {\"claude-opus-5-5\": {\"input\": 15, \"cachedInput\": 1.5, \"output\": 75}}. A key matches any model name starting with it. Gives a labeled API-equivalent token cost (never in TCAD) and prices local-model savings.",
     "localDisplaces": {},
