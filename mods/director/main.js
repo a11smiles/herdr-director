@@ -6,6 +6,7 @@ import { startLoops } from "./lib/store.js";
 import { rail, topbar, status } from "./views/chrome.js";
 import { nav } from "./views/nav.js";
 import { dashboard } from "./views/dashboard.js";
+import { control, controlMachines, controlUsage } from "./views/control.js";
 import { sessionHeader, sessionBar, agentTabs, plan, spec, worktree, servers, pr, agentRequest, termBar } from "./views/session.js";
 import { board } from "./views/board.js";
 import { questions } from "./views/questions.js";
@@ -17,6 +18,7 @@ import { menuView } from "./views/menu.js";
 
 const VIEWS = {
   rail, topbar, status, nav, dashboard,
+  control, "control-machines": controlMachines, "control-usage": controlUsage,
   "session-header": sessionHeader, "session-bar": sessionBar, "agent-tabs": agentTabs, "agent-request": agentRequest, "term-bar": termBar,
   plan, spec, worktree, servers, pr,
   board, questions, pm, history, alerts, machines: machinesView,

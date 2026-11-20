@@ -3,6 +3,7 @@
 A layout, a theme and one mod for herdr-app. Together they turn the window into the Director design:
 - a rail, a navigation panel and a content area;
 - sessions (one herdr space each) with agent tabs, Plan, Spec, Worktree, Changes, Servers and PR;
+- a Control panel: a stat per session, grouped by project, with a bar per agent for its context use (green to 50%, yellow to 65%, red above), beside the machine and plan usage meters;
 - a GitHub Projects board, Questions, Project management (graphs, dependencies, roadmap), Alerts, Machines and History.
 
 Everything runs on herdr-app and herdr-core. GitHub goes through your own `gh` login.
@@ -14,7 +15,7 @@ mods/director/               the mod: one copy per block, props.view picks what 
   main.js              view router
   lib/store.js         data: config, gh queries, sessions, alerts, plan records, usage, snapshots
   lib/ui.js, lib/nav.js
-  views/*.js           chrome, nav, dashboard, session, board, questions, pm, more, dialogs
+  views/*.js           chrome, nav, dashboard, control, session, board, questions, pm, more, dialogs
   icons/*.svg
 director/config.json         your settings (projects, statuses, editor, answer keys, usage meters)
 director/bin/                helpers for agents (context meter, plan steps, Codex usage)

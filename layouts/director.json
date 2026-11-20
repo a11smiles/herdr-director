@@ -92,6 +92,70 @@
               }
             },
             {
+              "id": "control",
+              "type": "row",
+              "divider": {
+                "width": 1,
+                "color": "border"
+              },
+              "children": [
+                {
+                  "id": "control-activity",
+                  "type": "block",
+                  "size": {
+                    "weight": 4
+                  },
+                  "content": {
+                    "mod": "director",
+                    "props": {
+                      "view": "control"
+                    }
+                  }
+                },
+                {
+                  "id": "control-meters",
+                  "type": "column",
+                  "size": {
+                    "weight": 1
+                  },
+                  "min": 260,
+                  "background": "surface",
+                  "divider": {
+                    "width": 1,
+                    "color": "border"
+                  },
+                  "children": [
+                    {
+                      "id": "control-machines",
+                      "type": "block",
+                      "size": {
+                        "weight": 1
+                      },
+                      "content": {
+                        "mod": "director",
+                        "props": {
+                          "view": "control-machines"
+                        }
+                      }
+                    },
+                    {
+                      "id": "control-usage",
+                      "type": "block",
+                      "size": {
+                        "weight": 1
+                      },
+                      "content": {
+                        "mod": "director",
+                        "props": {
+                          "view": "control-usage"
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
               "id": "pm",
               "type": "block",
               "content": {
