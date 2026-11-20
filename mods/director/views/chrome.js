@@ -1,10 +1,11 @@
 // The window chrome: the left rail, the top bar and the status bar.
 import { div } from "gpui-kit";
-import { h_flex, v_flex, InputState, Input } from "gpui-base";
+import { h_flex, v_flex, InputState, Input, Popup } from "gpui-base";
 import { theme, window, agents, machines, openOverlay, setShared, shared } from "herdr";
 import { icon, glyph, button, ghColor, windowName, resetShort } from "../lib/ui.js";
-import { S, requests, sessionList, allItems, cfg, machineName, workSessions } from "../lib/store.js";
-import { VIEWS, currentView, go, openSession } from "../lib/nav.js";
+import { S, requests, allItems, cfg, workSessions } from "../lib/store.js";
+import { VIEWS, currentView, go } from "../lib/nav.js";
+import { jumpResults, JUMP_MIN } from "../lib/jump.js";
 
 const askedCount = () => allItems().filter((it) => it.type === cfg().types.question && it.status === cfg().statuses.question.asked).length;
 
@@ -38,13 +39,42 @@ export const rail = {
 export const topbar = {
   init() {
     this.search = InputState.new({ placeholder: "Jump to a session, issue or machine" });
-    this.search.on("change", () => setShared("director.query", this.search.value()));
-    this.search.on("submit", () => {
-      const q = this.search.value().trim().toLowerCase();
-      if (!q) return;
-      const hit = sessionList().find((s) => `#${s.issue} ${s.title} ${s.space.name} ${machineName(s.machine)}`.toLowerCase().includes(q));
-      if (hit) { openSession(hit.id); this.search.set_value(""); setShared("director.query", ""); }
+    this.open = false; this.sel = 0;
+    this.search.on("change", (_e, cx) => {
+      setShared("director.query", this.search.value());
+      this.open = this.search.value().trim().length >= JUMP_MIN; this.sel = 0; cx.notify();
     });
+    this.search.on("focus", (_e, cx) => { this.open = this.search.value().trim().length >= JUMP_MIN; cx.notify(); });
+    this.search.on("submit", (_e, cx) => { const r = jumpResults(this.search.value())[this.sel] ?? null; if (r) this.jump(r, cx); });
+  },
+  jump(r, cx) {
+    this.open = false; this.sel = 0;
+    this.search.set_value(""); setShared("director.query", "");
+    r.open();
+    cx?.notify();
+  },
+  // Up and Down move through the results; Escape closes them.
+  key(e, cx) {
+    if (!this.open) return;
+    const n = jumpResults(this.search.value()).length;
+    if (e.keystroke === "down" && n) { this.sel = (this.sel + 1) % n; cx.stop_propagation(); cx.notify(); }
+    else if (e.keystroke === "up" && n) { this.sel = (this.sel - 1 + n) % n; cx.stop_propagation(); cx.notify(); }
+    else if (e.keystroke === "escape") { this.open = false; cx.stop_propagation(); cx.notify(); }
+  },
+  results() {
+    const t = theme(), q = this.search.value().trim();
+    const list = jumpResults(q), sel = Math.min(this.sel, Math.max(0, list.length - 1));
+    // Drawn by a Popup, in a layer above the window, so the 46px top bar doesn't clip it.
+    return v_flex().id("jump-list").w(520).mt(4).p(6).gap(2).rounded(10).bg(t.popover).border(1).border_color(t.input).shadow_lg()
+      .on_mouse_down_out((_e, cx) => { this.open = false; cx.notify(); })
+      .children(list.length ? list.map((r, i) => h_flex().id(`jump-${i}`).gap(10).items_center().px(8).py(6).rounded(6).cursor_pointer()
+        .bg(i === sel ? t.selected : t.popover).hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => this.jump(r, cx))
+        .child(div().w(64).flex_none().text_size(11).text_color(t.dim).child(r.kind))
+        .child(v_flex().flex_1().min_w(0).gap(1)
+          .child(div().text_size(13).text_color(t.foreground).truncate().child(r.label))
+          .when(Boolean(r.sub), (el) => el.child(div().text_size(11.5).text_color(t.dim).truncate().child(r.sub)))))
+        : [div().px(8).py(6).text_size(12.5).text_color(t.muted).child(`Nothing matches "${q}".`)]);
   },
   render() {
     const t = theme(), w = window();
@@ -58,10 +88,14 @@ export const topbar = {
           .child(div().size(7).rounded_full().bg(t.accent)))
         .child(div().font_family("JetBrains Mono").text_size(15).font_semibold().text_color(t.foreground).child("herdr")))
       .child(h_flex().flex_1().justify_center().min_w(0)
-        .child(h_flex().id("search").w_full().max_w(520).h(30).px(10).gap(8).items_center().rounded(8)
-          .bg(t.surface).border(1).border_color(t.border).text_color(t.dim).on_mouse_down("left", stop)
+        .child(Popup.new("jump", h_flex().id("search").w_full().max_w(520).h(30).px(10).gap(8).items_center().rounded(8)
+          .bg(t.surface).border(1).border_color(this.open ? t.accent : t.border).text_color(t.dim).on_mouse_down("left", stop)
+          .on_click((_e, cx) => { if (!this.open && this.search.value().trim().length >= JUMP_MIN) { this.open = true; cx.notify(); } })
+          .on_key_down((e, cx) => this.key(e, cx))
           .child(icon("search", 14))
-          .child(div().flex_1().min_w(0).text_size(12.5).child(Input.new(this.search)))))
+          .child(div().flex_1().min_w(0).text_size(12.5).child(Input.new(this.search))))
+          .w_full().max_w(520).anchor("top_left")
+          .when(this.open, (el) => el.content(this.results()))))
       .child(button("new-session", "New session", () => openOverlay({ mod: "director", props: { view: "new-session" }, kind: "dialog", width: 560, height: 600 }), "primary", { icon: "plus" }));
   },
 };
