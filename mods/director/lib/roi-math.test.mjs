@@ -65,18 +65,105 @@ test("§4.6 rolled: four stages at 0.95 → 0.81, at 0.90 → 0.66", () => {
 
 // ---------- acceptance rules (§4.2) ----------
 const now = Date.parse("2026-11-20T00:00:00Z"), D = M.DAY;
-const pr = (o) => ({ repo: "o/r", number: 1, createdAt: now - 60 * D, mergedAt: now - 40 * D, state: "MERGED", verdicts: [], changesRequested: [], closing: [{ number: 9 }], labels: [], ...o });
+const pr = (o) => ({ repo: "o/r", number: 1, createdAt: now - 60 * D, mergedAt: now - 40 * D, state: "MERGED", verdicts: [], changesRequested: [], closing: [{ number: 9 }], labels: [],
+  mergeSha: "1dd65eddc152be81411cb1255ecf36005a258f85", headSha: "97d552c487eb2d37c87d23a424b89f8d501f78cc", ...o });
+const ev = (kind, o) => M.evidenceOf({ kind, number: 50, createdAt: now - 30 * D, url: "https://example/50", labels: [], ...o }, "o/r");
 test("settle: merged, window closed, no corrective cycle, no bug → accepted", () => assert.equal(M.settle(pr(), [], [], now, 28).outcome, "accepted"));
 test("settle: Not Ready before merge → corrected (not first pass)", () => assert.equal(M.settle(pr({ verdicts: [{ verdict: "Not Ready", at: now - 45 * D }] }), [], [], now, 28).outcome, "corrected"));
-test("settle: Bug referencing the closing issue inside the window → regressed", () =>
-  assert.equal(M.settle(pr(), [], [{ number: 50, createdAt: now - 30 * D, refs: new Set([9]) }], now, 28).outcome, "regressed"));
-test("settle: Bug after the window doesn't count", () =>
-  assert.equal(M.settle(pr(), [], [{ number: 50, createdAt: now - 5 * D, refs: new Set([9]) }], now, 28).outcome, "accepted"));
+// The stabilization rule: only reverts, attributed causes and regression-labeled links count.
+const outcome = (evs) => M.settle(pr(), [], evs, now, 28);
+test("regression: a Bug that merely mentions #1 (a baseline Bug citing many PRs) → still accepted", () => {
+  assert.equal(outcome([ev("bug", { title: "Baseline: gate timeout", body: "Seen on trains with #1, #2, #3 and issue #9. Fails on main a9edfb5203c18305137fff1a6789b7a507951ab6." })]).outcome, "accepted");
+});
+test("regression: a Bug that says 'caused by #1' → regressed, with the evidence", () => {
+  const s = outcome([ev("bug", { title: "Checkout totals wrong", body: "Repro below.\nCaused by #1 (rounding change)." })]);
+  assert.equal(s.outcome, "regressed"); assert.equal(s.evidence[0].rule, "cause"); assert.match(s.evidence[0].text, /Bug #50.*Caused by #1/); assert.equal(s.evidence[0].url, "https://example/50");
+});
+test("regression: 'introduced by', 'regression from', 'broke', 'culprit' with #n, URL or SHA", () => {
+  for (const body of ["Introduced by o/r#1.", "Regression from https://github.com/o/r/pull/1", "This broke after 1dd65ed landed", "Culprit: #1", "regression in 97d552c4 (head)"])
+    assert.equal(outcome([ev("bug", { title: "x", body })]).outcome, "regressed", body);
+});
+test("regression: negated or unrelated attribution doesn't count", () => {
+  for (const body of ["Not caused by #1; same failure on main.", "This wasn't introduced by #1.", "Caused by #2.", "Introduced by this PR. See https://github.com/o/r/issues/1999#issuecomment-1", "Caused by a flaky runner. See #1 for context"])
+    assert.equal(outcome([ev("bug", { title: "x", body })]).outcome, "accepted", body);
+});
+test("regression: the closing issue's number isn't the PR's", () => assert.equal(outcome([ev("bug", { body: "Caused by #9" })]).outcome, "accepted"));
+test("regression: a revert PR naming the PR → regressed", () => {
+  const s = outcome([ev("pr", { number: 60, title: 'Revert "Round totals (#1)"', body: "Reverts o/r#1" })]);
+  assert.equal(s.outcome, "regressed"); assert.equal(s.evidence[0].rule, "revert"); assert.match(s.evidence[0].text, /Reverted by PR #60/);
+});
+test("regression: a revert commit naming the merge SHA → regressed", () => {
+  const s = outcome([ev("commit", { number: null, sha: "abcdef0123456789abcdef0123456789abcdef01", title: 'Revert "Round totals"', body: 'Revert "Round totals"\n\nThis reverts commit 1dd65eddc152be81411cb1255ecf36005a258f85.' })]);
+  assert.equal(s.outcome, "regressed"); assert.match(s.evidence[0].text, /commit abcdef0/);
+});
+test("regression: a PR that mentions #1 without 'Revert' first, or reverts another PR → accepted", () => {
+  assert.equal(outcome([ev("pr", { number: 61, title: "Don't revert #1; adjust docs", body: "" })]).outcome, "accepted");
+  assert.equal(outcome([ev("pr", { number: 62, title: 'Revert "Other (#7)"', body: "Reverts o/r#7. Related: #1" })]).outcome, "accepted");
+});
+test("regression: a hotfix PR whose body attributes cause → regressed", () =>
+  assert.equal(outcome([ev("pr", { number: 63, title: "Fix totals", body: "Fixes #70. Regression from #1." })]).outcome, "regressed"));
+test("regression: a Bug labeled regression that links the PR → regressed; linking only its issue → accepted", () => {
+  assert.equal(outcome([ev("bug", { labels: ["regression"], title: "Totals off", body: "After https://github.com/o/r/pull/1 merged" })]).outcome, "regressed");
+  assert.equal(outcome([ev("bug", { labels: ["regression"], title: "Totals off", body: "Related to #9" })]).outcome, "accepted");
+});
+test("regression: evidence outside the window, or before the merge, doesn't count", () => {
+  assert.equal(outcome([ev("bug", { body: "Caused by #1", createdAt: now - 5 * D })]).outcome, "accepted");
+  assert.equal(outcome([ev("bug", { body: "Caused by #1", createdAt: now - 45 * D })]).outcome, "accepted");
+});
+test("regression: a PR is never its own evidence", () =>
+  assert.equal(outcome([ev("pr", { number: 1, title: "Revert old approach (#1)", body: "Regression from #1" })]).outcome, "accepted"));
 test("settle: merged 10 days ago → pending stabilization", () => assert.equal(M.settle(pr({ mergedAt: now - 10 * D }), [], [], now, 28).outcome, "pending"));
-test("settle: merged via a train; dropped from an earlier train → corrected", () => {
+test("settle: merged via a train; dropped with an earlier closed train → corrected", () => {
   const p = pr({ mergedAt: null, state: "CLOSED" });
-  const s = M.settle(p, [{ state: "CLOSED", mergedAt: null }, { state: "MERGED", mergedAt: now - 35 * D }], [], now, 28);
+  const s = M.settle(p, [{ t: { number: 7, state: "CLOSED", mergedAt: null }, role: "included" }, { t: { number: 8, state: "MERGED", mergedAt: now - 35 * D }, role: "included" }], [], now, 28);
   assert.equal(s.via, "train"); assert.equal(s.outcome, "corrected");
+});
+test("settle: left out of a train for a failure → corrected; for an administrative reason → not", () => {
+  const t = { number: 7, state: "MERGED", mergedAt: now - 50 * D };
+  assert.equal(M.settle(pr(), [{ t, role: "left", reason: "new failure uniquely introduced by this PR", failure: true }], [], now, 28).outcome, "corrected");
+  assert.equal(M.settle(pr(), [{ t, role: "left", reason: "head changed after Ready", failure: false }], [], now, 28).outcome, "accepted");
+});
+
+// ---------- train PR bodies (the multipli format, until train-metadata exists) ----------
+const TRAIN_BODY = `Promotion run: \`train/2026-11-17-1330\`.
+
+Included PRs, in creation order:
+
+| PR | Pinned head | Closing issue |
+| --- | --- | --- |
+| #2059 | \`97d552c\` | #1761 |
+| #2062 | \`095068a\` | #1838 |
+
+Left out:
+
+- #2055, #2058, #2065: head changed after Ready.
+- #2056: closing issue was already Not Ready.
+- #2069: New QA-slot barrier failure, reproduced at original and prefix13; uniquely introduced by this PR. [Recorded finding](https://github.com/o/r/issues/1999#issuecomment-6958131199).
+
+Confirmed culprits: #2069 — \`gate\`.
+
+| Row | Start UTC | End UTC | Wall seconds | Result |
+| --- | --- | --- | ---: | --- |
+| gate | 19:29:30 | 19:36:46 | 436.09 | BASELINE |`;
+test("parseTrainBody: included table and left-out list with reasons", () => {
+  const b = M.parseTrainBody(TRAIN_BODY);
+  assert.deepEqual(b.included, [2059, 2062]);
+  assert.deepEqual(b.leftOut.map((x) => [x.pr, x.failure]), [[2055, false], [2058, false], [2065, false], [2056, false], [2069, true]]);
+});
+test("funnel: train stages derived from the train (no matching checks)", () => {
+  const body = M.parseTrainBody(TRAIN_BODY);
+  const train = { repo: "o/r", number: 2185, createdAt: now - 50 * D, mergedAt: now - 49 * D, state: "MERGED", checks: [{ name: "CodeQL", ok: true }], body, meta: null };
+  const closed = { repo: "o/r", number: 2153, createdAt: now - 52 * D, mergedAt: null, state: "CLOSED", checks: [], body: { included: [2062], leftOut: [] }, meta: null };
+  const mk = (number) => ({ ...pr({ number, mergedAt: now - 49 * D }), verdicts: [{ verdict: "Ready", at: now - 51 * D, source: "marker" }] });
+  const m = M.buildRoi({ now, periodDays: 90, conf: { stabilizationDays: 28, enablementLabels: [], enablementLifeDays: 182, trainChecks: { build: null, matrix: null } }, prs: [mk(2059), mk(2062), mk(2069)], trains: [train, closed], evidence: {}, ledger: [], inference: [], earliest: now - 100 * D });
+  const [, build, matrix] = m.funnel.stages;
+  // build: 2059 included, 2062's first train (2153) included it, 2069 left out for a failure → 2/3
+  assert.equal(build.reached, 3); assert.equal(build.passed, 2);
+  // matrix: 2059's train merged, 2062's first train closed → 1/2
+  assert.equal(matrix.reached, 2); assert.equal(matrix.passed, 1);
+  assert.match(build.note, /included in the first train/);
+  // 2062 was dropped with a closed train and 2069 left out for a failure: corrective cycles.
+  assert.deepEqual(m.cur.settled.map((s) => s.outcome), ["accepted", "corrected", "corrected"]);
 });
 test("settle: closed unmerged → rejected; open → open", () => {
   assert.equal(M.settle(pr({ mergedAt: null, state: "CLOSED" }), [], [], now, 28).outcome, "rejected");
@@ -100,9 +187,9 @@ test("parseVerdicts: markers win over loose comments", () => {
   const loose = M.parseVerdicts([{ body: "Not Ready: tests fail", createdAt: "2026-11-01T00:00:00Z" }]);
   assert.equal(loose[0].verdict, "Not Ready"); assert.equal(loose[0].source, "comment");
 });
-test("referencedNumbers: #n and same-repo URLs", () => {
-  const r = M.referencedNumbers("Fixes #12, see https://github.com/o/r/pull/34 and o/x#5 and &#39;", "o/r");
-  assert.ok(r.has(12) && r.has(34) && !r.has(39));
+test("referencedNumbers: #n, same-repo URLs and owner/repo#n", () => {
+  const r = M.referencedNumbers("Fixes #12, see https://github.com/o/r/pull/34 and o/x#5 and o/r#77 and &#39;", "o/r");
+  assert.ok(r.has(12) && r.has(34) && r.has(77) && !r.has(5) && !r.has(39));
 });
 test("taskType", () => {
   assert.equal(M.taskType({ labels: ["documentation"] }), "documentation");
@@ -148,7 +235,7 @@ test("localSavings: no prices → tokens only, model listed as unpriced", () => 
 const conf = { stabilizationDays: 28, enablementLabels: ["tooling", "stream:tools"], enablementLifeDays: 182, licenses: [{ name: "Max", monthly: 200 }],
   computeMonthly: 0, loadedRate: 100, humanHoursMonthly: 10, trainChecks: { build: "build", matrix: "matrix" }, costAttribution: "active" };
 test("buildRoi: no data at all", () => {
-  const m = M.buildRoi({ now, periodDays: 30, conf, prs: [], trains: [], bugs: {}, ledger: [], inference: [] });
+  const m = M.buildRoi({ now, periodDays: 30, conf, prs: [], trains: [], evidence: {}, ledger: [], inference: [] });
   assert.equal(m.cur.O, 0); assert.equal(m.cur.U, null); assert.ok(m.warnings.some((w) => w.kind === "month"));
 });
 test("buildRoi: some data", () => {
@@ -161,7 +248,7 @@ test("buildRoi: some data", () => {
     pr({ number: 4, createdAt: now - 85 * D, mergedAt: now - 80 * D, labels: ["tooling"], meta }),
   ];
   const ledger = [{ day: "2026-10-01", harness: "claude-code", role: "developer", activeSeconds: 7200, models: [{ model: "claude-opus-5-5", calls: 3 }], tokens: { input: 1000, output: 100 } }];
-  const m = M.buildRoi({ now, periodDays: 90, conf: { ...conf, baselineUnitCost: 500, baselineNote: "test" }, prs, trains: [], bugs: {}, ledger, inference: [], earliest: now - 200 * D });
+  const m = M.buildRoi({ now, periodDays: 90, conf: { ...conf, baselineUnitCost: 500, baselineNote: "test" }, prs, trains: [], evidence: {}, ledger, inference: [], earliest: now - 200 * D });
   assert.equal(m.cur.O, 4); assert.equal(m.cur.counts.pending, 1); assert.equal(m.cur.counts.accepted, 2); assert.equal(m.cur.counts.corrected, 1);
   near(m.cur.R, 2 / 3, 1e-9); near(m.cur.A, 4 * 2 / 3, 1e-9);
   assert.ok(m.cur.total > 0 && m.cur.U > 0); assert.ok(m.cur.costs.ena > 0, "enablement amortized");

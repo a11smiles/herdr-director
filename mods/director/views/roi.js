@@ -9,7 +9,7 @@ import { theme, openOverlay } from "herdr";
 import { panel, muted, button, chip, shortDate, ago, icon } from "../lib/ui.js";
 import { cfg } from "../lib/store.js";
 import { pick, setPick, openRepos } from "../lib/nav.js";
-import { R, wantRoi, roiModel, periodDays, PERIODS, sourceStatus, refreshRoi } from "../lib/roi.js";
+import { R, wantRoi, roiModel, periodDays, PERIODS, sourceStatus, refreshRoi, githubCovers } from "../lib/roi.js";
 import { DAY } from "../lib/roi-math.js";
 
 // The categorical palette pm.js uses (validated for the dark surface); hues follow the entity.
@@ -201,8 +201,30 @@ function outcomes(M) {
   const parts = OUTCOME.map(([k, label, color]) => ({ key: k, label, v: c.counts[k], color }));
   return panel("roi-outcomes", `Outcomes · O = ${c.O} task PRs opened in the last ${M.periodDays} days`,
     c.O ? stackBar("roi-out-bar", parts, (v) => String(v)) : muted("No task PRs opened in this period in your repositories (train PRs, titled [train], are not attempts)."),
-    div().text_size(12).text_color(t.dim).line_height(1.45).child(`R is first-pass acceptance: merged (directly or by a train) with no corrective cycle (no Not Ready verdict before merge, no changes requested, never dropped from a train), and no Bug referencing the PR or its closing issue within ${M.conf.stabilizationDays} days of merge. PRs merged less than ${M.conf.stabilizationDays} days ago are pending and left out of R; so are open ones. A = O × R applies R to every attempt.`),
-    verdictNote(c));
+    div().text_size(12).text_color(t.dim).line_height(1.45).child(`R is first-pass acceptance: merged (directly or by a train) with no corrective cycle (no Not Ready verdict before merge, no changes requested, never left out of a train for a failure or dropped with a closed train), and still standing ${M.conf.stabilizationDays} days after merge: not reverted (a revert PR or commit naming its number or SHA), no Bug or fix attributing cause to it ("caused by", "introduced by", "regression from", "broke", "culprit" followed by its number or SHA), and no Bug labeled regression linking it. A Bug that only mentions it doesn't count. PRs merged less than ${M.conf.stabilizationDays} days ago are pending and left out of R; so are open ones. A = O × R applies R to every attempt.`),
+    verdictNote(c),
+    evidenceList(c),
+    R.gh.notes?.length ? dimLine(R.gh.notes.join(" · ")) : null);
+}
+
+/** The evidence behind each regressed PR, so the owner can audit it. */
+function evidenceList(c) {
+  const t = theme();
+  const reg = c.settled.filter((s) => s.outcome === "regressed");
+  if (!reg.length) return null;
+  const open = Boolean(pick("roi.evidence", false));
+  return v_flex().gap(6)
+    .child(h_flex().id("roi-ev-toggle").gap(6).items_center().cursor_pointer().text_size(12.5).text_color(t.muted).hover((s) => s.text_color(t.foreground))
+      .on_click(() => setPick("roi.evidence", !open))
+      .child(icon(open ? "chevron-down" : "chevron-right", 14)).child(`Why ${plural(reg.length, "PR")} regressed`))
+    .when(open, (el) => el.children(reg.slice(0, 60).map((s, i) => v_flex().id(`roi-ev-${i}`).gap(2).pl(20).py(3)
+      .child(h_flex().id(`roi-ev-pr-${i}`).gap(8).items_center().cursor_pointer().on_click((_e, cx) => cx.open_url(s.pr.url))
+        .child(div().font_family("JetBrains Mono").text_size(12).text_color(t.dim).child(`#${s.pr.number}`))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(s.pr.title ?? "")))
+      .children(s.evidence.slice(0, 3).map((e, j) => div().id(`roi-ev-${i}-${j}`).pl(4).text_size(11.5).text_color(t.dim).truncate()
+        .when(Boolean(e.url), (el2) => el2.cursor_pointer().hover((st) => st.text_color(t.foreground)).on_click((_e, cx) => cx.open_url(e.url)))
+        .tooltip(e.text).child(`${shortDate(e.at)} · ${e.text}`)))))
+      .when(reg.length > 60, (el2) => el2.child(dimLine(`and ${reg.length - 60} more`))));
 }
 
 function verdictNote(c) {
@@ -262,7 +284,7 @@ function funnelPanel(M) {
   const colors = ["#3FBFA0", "#3987e5", "#199e70", "#c98500"];
   return panel("roi-funnel", `Rolled acceptance · R_rolled ${rate(F.rolled)} · last ${M.periodDays} days`,
     v_flex().gap(8).children(F.stages.map((s, i) => hbar(`roi-f-${i}`, s.label, s.rate ?? 0, 1, colors[i], s.rate == null ? "no data" : `${rate(s.rate)} · ${s.passed}/${s.reached}`, s.note))),
-    dimLine("Stage pass rates multiply: four stages at 95% roll up to 81% (§4.6). A stage with no data (no trains yet, no checks named build or matrix: roi.trainChecks) is left out of the product."));
+    dimLine("Stage pass rates multiply: four stages at 95% roll up to 81% (§4.6). Trains are read from train-metadata, else from the train PR's Included PRs table and Left out list; set roi.trainChecks to use check runs instead. A stage with no data is left out of the product."));
 }
 
 function agentsPanel(M) {
@@ -415,6 +437,12 @@ export const roiView = {
     let body;
     if (!repos) body = [panel("roi-norepo", null, muted("Director counts outcomes from your repositories' pull requests. Add one first."), h_flex().child(button("roi-addrepo", "Add a repository", () => openRepos(), "primary")))];
     else if (!M || M.periodDays !== P) body = [muted(R.gh.loading ? "Reading PRs from GitHub…" : "Preparing…")];
+    else if (!githubCovers()) body = [
+      panel("roi-ghwait", null, R.gh.error && !R.gh.loading
+        ? v_flex().gap(10).child(div().text_size(12.5).text_color("#F2705F").child(`GitHub didn't answer: ${R.gh.error}`)).child(h_flex().child(button("roi-retry", "Try again", () => refreshRoi(), null, { h: 28 })))
+        : muted(`Reading PRs, trains and Bugs from GitHub for the last ${2 * P} days (this period and the one before it)…`)),
+      ...localSection(M),
+    ];
     else body = [
       warnings(M),
       headline(M),

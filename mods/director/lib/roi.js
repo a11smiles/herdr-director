@@ -2,9 +2,9 @@
 // every 15 minutes), the session ledger and local-inference samples from every machine
 // (CONTRACT §1 and §7, read with readTextFile on each machine). The status bar's timer calls
 // roiTick(), which loads what's due and rebuilds the model with lib/roi-math.js; the view only reads.
-import { readTextFile, machines, home, appHome } from "herdr";
+import { readTextFile, machines, home, appHome, exec } from "herdr";
 import { S, cfg, bump, graphql, expandPath, editConfig } from "./store.js";
-import { buildRoi, parseBlock, parseVerdicts, referencedNumbers, isoDay, DAY } from "./roi-math.js";
+import { buildRoi, parseBlock, parseVerdicts, parseTrainBody, evidenceOf, isoDay, DAY } from "./roi-math.js";
 import { pick } from "./nav.js";
 
 export const ROI_DEFAULTS = {
@@ -22,7 +22,7 @@ export const ROI_DEFAULTS = {
   apiEquivalent: {},
   baselineUnitCost: null,
   baselineNote: "",
-  trainChecks: { build: "build", matrix: "matrix" },
+  trainChecks: { build: null, matrix: null },
   costAttribution: "active",
   localDisplaces: {},
   localDefaultDisplaces: null,
@@ -55,7 +55,7 @@ export const periodDays = () => { const p = Number(pick("roi.period", 90)); retu
 
 export const R = {
   wanted: false, ver: 0, builtKey: null, model: null, buildError: null, builtAt: 0,
-  gh: { at: 0, since: null, loading: false, error: null, repos: {}, prs: [], trains: [], bugs: {} },
+  gh: { at: 0, since: null, loading: false, error: null, repos: {}, prs: [], trains: [], evidence: {}, notes: [] },
   files: { ledger: {}, inference: {} }, // kind -> machineKey -> { home, days: { day: { at, lines } }, error, loading }
   filesAt: { ledger: 0, inference: 0 }, filesBusy: { ledger: false, inference: false },
 };
@@ -68,13 +68,13 @@ const GH_EVERY = 15 * 60000, FILES_EVERY = 5 * 60000;
 
 // ---------- GitHub ----------
 
-const PR_FIELDS = `number title url state createdAt mergedAt closedAt headRefName body
+const PR_FIELDS = `number title url state createdAt mergedAt closedAt headRefName headRefOid mergeCommit { oid } body
   labels(first: 20) { nodes { name } }
   reviews(first: 20, states: [CHANGES_REQUESTED]) { nodes { submittedAt } }
   comments(last: 20) { nodes { body createdAt } }
   closingIssuesReferences(first: 5) { nodes { number issueType { name } labels(first: 20) { nodes { name } } comments(last: 20) { nodes { body createdAt } } } }
   commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 60) { nodes { __typename ... on CheckRun { name conclusion } ... on StatusContext { context state } } } } } } }`;
-const BUG_FIELDS = "number createdAt body issueType { name } labels(first: 20) { nodes { name } }";
+const BUG_FIELDS = "number title url createdAt body issueType { name } labels(first: 20) { nodes { name } }";
 const q = (s) => JSON.stringify(s);
 
 function normPr(repo, n) {
@@ -91,7 +91,9 @@ function normPr(repo, n) {
   return {
     repo, number: n.number, title: n.title, url: n.url, state: n.state,
     createdAt: Date.parse(n.createdAt) || null, mergedAt: Date.parse(n.mergedAt) || null, closedAt: Date.parse(n.closedAt) || null,
-    headRefName: n.headRefName, labels: (n.labels?.nodes ?? []).map((l) => l.name.toLowerCase()), isTrain,
+    headRefName: n.headRefName, headSha: n.headRefOid ?? null, mergeSha: n.mergeCommit?.oid ?? null,
+    labels: (n.labels?.nodes ?? []).map((l) => l.name.toLowerCase()), isTrain,
+    body: isTrain ? parseTrainBody(n.body) : null,
     meta: parseBlock(n.body, isTrain ? "train-metadata" : "pr-metadata"),
     changesRequested: (n.reviews?.nodes ?? []).map((r) => Date.parse(r.submittedAt) || null),
     verdicts: parseVerdicts([...(n.comments?.nodes ?? []), ...closing.flatMap((c) => c.comments)]),
@@ -109,10 +111,11 @@ async function fetchGithub(since) {
     jobs.push({ alias: `p${i}`, repo, kind: "pr", query: `repo:${repo} is:pr created:>=${day}`, first: 25, fields: `... on PullRequest { ${PR_FIELDS} }` });
     jobs.push({ alias: `b${i}`, repo, kind: "bug", query: `repo:${repo} is:issue label:bug created:>=${day}`, first: 50, fields: `... on Issue { ${BUG_FIELDS} }` });
     jobs.push({ alias: `t${i}`, repo, kind: "bug", query: `repo:${repo} is:issue type:${q(bugType)} created:>=${day}`, first: 50, fields: `... on Issue { ${BUG_FIELDS} }` });
+    jobs.push({ alias: `g${i}`, repo, kind: "bug", query: `repo:${repo} is:issue label:regression created:>=${day}`, first: 50, fields: `... on Issue { ${BUG_FIELDS} }` });
   });
-  const out = { prs: [], trains: [], bugs: {}, repos: {} };
+  const out = { prs: [], trains: [], evidence: {}, repos: {}, notes: [] };
   const seenBug = new Set();
-  for (const r of repos) { out.bugs[r] = []; out.repos[r] = { prs: 0, bugs: 0 }; }
+  for (const r of repos) { out.evidence[r] = []; out.repos[r] = { prs: 0, bugs: 0, reverts: 0 }; }
   let pending = jobs.map((j) => ({ ...j, cursor: null, pages: 0 }));
   while (pending.length) {
     const body = pending.map((j) => `${j.alias}: search(type: ISSUE, first: ${j.first}, query: ${q(j.query)}${j.cursor ? `, after: ${q(j.cursor)}` : ""}) { pageInfo { hasNextPage endCursor } nodes { ${j.fields} } }`).join("\n");
@@ -125,12 +128,14 @@ async function fetchGithub(since) {
         if (j.kind === "pr") {
           const p = normPr(j.repo, n);
           (p.isTrain ? out.trains : out.prs).push(p);
+          // Any non-train PR may be a revert or a fix that names its cause.
+          if (!p.isTrain) out.evidence[j.repo].push(evidenceOf({ kind: "pr", number: n.number, title: n.title, body: n.body, labels: p.labels, createdAt: p.createdAt, url: n.url }, j.repo));
           out.repos[j.repo].prs += 1;
         } else {
           const k = `${j.repo}#${n.number}`;
           if (seenBug.has(k)) continue;
           seenBug.add(k);
-          out.bugs[j.repo].push({ number: n.number, createdAt: Date.parse(n.createdAt) || 0, refs: referencedNumbers(n.body, j.repo) });
+          out.evidence[j.repo].push(evidenceOf({ kind: "bug", number: n.number, title: n.title, body: n.body, labels: (n.labels?.nodes ?? []).map((l) => l.name), createdAt: Date.parse(n.createdAt) || 0, url: n.url }, j.repo));
           out.repos[j.repo].bugs += 1;
         }
       }
@@ -138,6 +143,18 @@ async function fetchGithub(since) {
       if (res?.pageInfo?.hasNextPage && j.pages < 40) next.push({ ...j, cursor: res.pageInfo.endCursor });
     }
     pending = next;
+  }
+  // Revert commits pushed straight to a branch (no PR): GitHub's commit search, one call per repo.
+  for (const repo of repos) {
+    try {
+      const r = await exec("gh", ["api", "-X", "GET", "search/commits", "-f", `q=repo:${repo} revert committer-date:>=${day}`, "-f", "per_page=100"], { timeout: 60000 });
+      if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim().split("\n").pop());
+      for (const c of JSON.parse(r.stdout).items ?? []) {
+        const msg = c.commit?.message ?? "";
+        const ev = evidenceOf({ kind: "commit", sha: c.sha, title: msg.split("\n")[0], body: msg, createdAt: Date.parse(c.commit?.committer?.date) || 0, url: c.html_url }, repo);
+        if (ev.revert) { out.evidence[repo].push(ev); out.repos[repo].reverts += 1; }
+      }
+    } catch (e) { out.notes.push(`${repo}: revert commits not read (${String(e?.message ?? e)})`); }
   }
   return out;
 }
@@ -240,7 +257,7 @@ export function roiTick(cx) {
     const ledger = allLines("ledger", since);
     const inference = allLines("inference", since);
     const earliestDay = [...ledger.map((l) => l.day), ...inference.map((l) => String(l.at ?? "").slice(0, 10))].filter(Boolean).sort()[0];
-    R.model = buildRoi({ now: Date.now(), periodDays: P, conf: roiConf(), prs: g.prs, trains: g.trains, bugs: g.bugs, ledger, inference,
+    R.model = buildRoi({ now: Date.now(), periodDays: P, conf: roiConf(), prs: g.prs, trains: g.trains, evidence: g.evidence, ledger, inference,
       earliest: earliestDay ? Date.parse(earliestDay) : null });
     R.buildError = null; R.builtAt = Date.now();
   } catch (e) { R.buildError = String(e?.message ?? e); }
@@ -248,6 +265,13 @@ export function roiTick(cx) {
 }
 
 const hash = (s) => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return h; };
+
+/** True once GitHub has been read back far enough for the period picked (so empty means empty). */
+export function githubCovers() {
+  const g = R.gh;
+  if (!g.at || !g.since) return false;
+  return g.since <= Date.now() - 2 * periodDays() * DAY + DAY;
+}
 
 /** Forces a GitHub and file reload on the next tick. */
 export function refreshRoi() { R.gh.at = 0; R.gh.error = null; R.filesAt.ledger = 0; R.filesAt.inference = 0; R.builtKey = null; }

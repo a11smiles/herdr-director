@@ -209,8 +209,117 @@ export function referencedNumbers(body, repo) {
   if (repo) {
     const esc = repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     for (const m of body.matchAll(new RegExp(`github\\.com/${esc}/(?:issues|pull)/(\\d+)`, "gi"))) out.add(Number(m[1]));
+    for (const m of body.matchAll(new RegExp(`(?:^|[^\\w/.-])${esc}#(\\d+)\\b`, "gi"))) out.add(Number(m[1]));
   }
   return out;
+}
+
+/** Commit SHAs (7–40 hex, with at least one digit and one letter) a text names. */
+export function referencedShas(text) {
+  const out = [];
+  if (!text) return out;
+  for (const m of text.matchAll(/(?:^|[^0-9a-z])([0-9a-f]{7,40})(?![0-9a-z])/gi)) {
+    const h = m[1].toLowerCase();
+    if (/[0-9]/.test(h) && /[a-f]/.test(h)) out.push(h);
+  }
+  return out;
+}
+
+// ---------- durability evidence (§4.2, §7.2): reverts, attributed bugs and hotfixes ----------
+
+const CAUSE = /(caused by|introduced (?:by|in)|regression (?:from|in|of|by)|regressed (?:by|in)|broken by|broke|culprit(?:s)?(?: is| was| were|:)?)/gi;
+const NEGATED = /(?:\bnot|n't|\bnever|\bno longer)\s+(?:\w+\s+)?$/i;
+
+/** References that follow a cause phrase ("caused by #12", "regression from abc1234"), skipping negated ones. */
+export function causeRefs(text, repo) {
+  const nums = new Set(), shas = [], phrases = [];
+  if (!text) return { nums, shas, phrases };
+  for (const m of text.matchAll(CAUSE)) {
+    const before = text.slice(Math.max(0, m.index - 24), m.index);
+    if (NEGATED.test(before)) continue;
+    let tail = text.slice(m.index + m[0].length, m.index + m[0].length + 100);
+    const cut = tail.search(/[;\n]|\.\s|\.$/);
+    if (cut >= 0) tail = tail.slice(0, cut);
+    const n = referencedNumbers(` ${tail}`, repo), h = referencedShas(tail);
+    if (!n.size && !h.length) continue;
+    for (const x of n) nums.add(x);
+    shas.push(...h);
+    phrases.push(`${m[0]}${tail}`.trim().slice(0, 120));
+  }
+  return { nums, shas, phrases };
+}
+
+/**
+ * One piece of evidence that could show a change didn't stand: a revert (PR or commit), a Bug,
+ * or a PR that says what it fixes. src: { kind: "pr"|"commit"|"bug", number?, sha?, title, body, labels, createdAt, url }.
+ */
+export function evidenceOf(src, repo) {
+  const title = src.title ?? "", body = src.body ?? "";
+  const text = `${title}\n${body}`;
+  const firstLine = (src.kind === "commit" ? body.split("\n")[0] : title) ?? "";
+  const revert = /^\s*revert\b/i.test(firstLine) || /^\s*revert\b/i.test(title);
+  const labels = (src.labels ?? []).map((l) => String(l).toLowerCase());
+  return {
+    kind: src.kind, number: src.number ?? null, sha: src.sha ?? null, url: src.url ?? null,
+    title: (title || firstLine).slice(0, 140), createdAt: src.createdAt,
+    revert, revertRefs: revert ? revertTargets(title, body, repo) : null,
+    cause: causeRefs(text, repo),
+    regressionLabel: labels.includes("regression"),
+    refs: { nums: referencedNumbers(text, repo), shas: referencedShas(text) },
+  };
+}
+
+/** What a revert names: its title and its "Reverts …" / "This reverts commit …" lines, not every mention. */
+function revertTargets(title, body, repo) {
+  const lines = [title, ...String(body ?? "").split("\n").filter((l) => /^\s*(this\s+)?reverts?\b/i.test(l)).map((l) => l.split(/\.\s/)[0])].join("\n");
+  return { nums: referencedNumbers(lines, repo), shas: referencedShas(lines) };
+}
+
+const shaHit = (shas, pr) => {
+  const full = [pr.mergeSha, pr.headSha].filter(Boolean).map((x) => x.toLowerCase());
+  return shas.some((h) => full.some((f) => f.startsWith(h)));
+};
+
+/** Why an evidence item says this PR didn't stand, or null. */
+export function evidenceAgainst(pr, ev) {
+  if (ev.kind === "pr" && ev.number === pr.number) return null;
+  if (ev.kind === "commit" && ev.sha && [pr.mergeSha, pr.headSha].includes(ev.sha)) return null;
+  const names = (r) => r && (r.nums.has(pr.number) || shaHit(r.shas, pr));
+  const what = ev.kind === "commit" ? `commit ${String(ev.sha ?? "").slice(0, 7)}` : ev.kind === "bug" ? `Bug #${ev.number}` : `PR #${ev.number}`;
+  if (ev.revert && names(ev.revertRefs)) return { rule: "revert", text: `Reverted by ${what}: ${ev.title}`, url: ev.url, at: ev.createdAt };
+  if (names(ev.cause)) return { rule: "cause", text: `${what} attributes cause: "${ev.cause.phrases[0] ?? ""}"`, url: ev.url, at: ev.createdAt };
+  if (ev.regressionLabel && names(ev.refs)) return { rule: "regression-label", text: `${what} is labeled regression and links it: ${ev.title}`, url: ev.url, at: ev.createdAt };
+  return null;
+}
+
+// ---------- train PR bodies (until train-metadata, CONTRACT §4, is written) ----------
+
+const ADMIN = /head changed|not ready|already|stale|superseded|conflict-free|withdrawn|out of scope|draft|no longer ready/i;
+const FAILURE = /fail|introduced|culprit|regress|broke|break|error|timeout|crash/i;
+
+/** Included PRs (the "| #n |" table rows) and left-out PRs ("- #a, #b: reason") from a train PR's description. */
+export function parseTrainBody(body) {
+  const included = [], leftOut = [];
+  if (!body) return { included, leftOut };
+  let section = null;
+  for (const raw of body.split("\n")) {
+    const line = raw.trim();
+    if (/^(\*\*)?included prs?\b/i.test(line)) { section = "in"; continue; }
+    if (/^(\*\*)?left out\b/i.test(line)) { section = "out"; continue; }
+    if (/^<details|^#+\s/.test(line)) section = section === "in" || section === "out" ? null : section;
+    if (section === "in") {
+      const m = /^\|\s*#(\d+)\s*\|/.exec(line);
+      if (m) { const pr = Number(m[1]); if (!included.includes(pr)) included.push(pr); }
+      else if (line && !line.startsWith("|")) section = null;
+    } else if (section === "out") {
+      if (line.startsWith("-") || line.startsWith("*")) {
+        const i = line.indexOf(":");
+        const head = i >= 0 ? line.slice(0, i) : line, reason = i >= 0 ? line.slice(i + 1).trim() : "";
+        for (const m of head.matchAll(/#(\d+)/g)) leftOut.push({ pr: Number(m[1]), reason: reason.slice(0, 200), failure: FAILURE.test(reason) && !ADMIN.test(reason) });
+      } else if (line) section = null;
+    }
+  }
+  return { included, leftOut };
 }
 
 // ---------- task types ----------
@@ -232,28 +341,37 @@ export function taskType(pr, enablementLabels = []) {
 // ---------- §4.2: acceptance ----------
 
 /**
- * Settles one task PR. pr: { number, createdAt, mergedAt, closedAt, state, verdicts, changesRequested,
- * closing:[{number}] }. trains: the train PRs listing it. bugs: Bug issues of its repo
- * ({ createdAt, refs:Set }). Returns { outcome, mergedAt, corrective, reasons, via }.
+ * Settles one task PR. pr: { number, createdAt, mergedAt, state, verdicts, changesRequested, mergeSha, headSha }.
+ * trains: its train memberships [{ t, role: "included" | "left", reason, failure }]. evidence: the repo's
+ * evidenceOf() items. A PR regressed only when, inside the window after merge, a revert names it, a Bug or
+ * PR attributes cause to it (#n or its merge/head SHA after "caused by", "introduced by", "regression
+ * from", "broke", "culprit"), or a Bug labeled regression links it. A Bug that merely mentions it doesn't count.
+ * Returns { outcome, mergedAt, corrective, reasons, via, evidence }.
  * outcome: "open" | "rejected" | "pending" | "regressed" | "corrected" | "accepted".
  */
-export function settle(pr, trains, bugs, now, stabilizationDays) {
-  const mergedTrain = trains.filter((t) => t.mergedAt).sort((a, b) => a.mergedAt - b.mergedAt)[0] ?? null;
+export function settle(pr, trains, evidence, now, stabilizationDays) {
+  const included = trains.filter((m) => m.role !== "left");
+  const mergedTrain = included.map((m) => m.t).filter((t) => t.mergedAt).sort((a, b) => a.mergedAt - b.mergedAt)[0] ?? null;
   const mergedAt = pr.mergedAt ?? mergedTrain?.mergedAt ?? null;
   const via = pr.mergedAt ? "direct" : mergedTrain ? "train" : null;
   const reasons = [];
   const before = (x) => x.at == null || mergedAt == null || x.at <= mergedAt;
   if ((pr.verdicts ?? []).some((v) => v.verdict === "Not Ready" && before(v))) reasons.push("Not Ready verdict");
   if ((pr.changesRequested ?? []).some((at) => mergedAt == null || at == null || at <= mergedAt)) reasons.push("changes requested");
-  if (trains.some((t) => !t.mergedAt && t.state === "CLOSED")) reasons.push("dropped from a train");
+  const dropped = trains.find((m) => (m.role === "left" && m.failure) || (m.role !== "left" && !m.t.mergedAt && m.t.state === "CLOSED"));
+  if (dropped) reasons.push(dropped.role === "left" ? `left out of train #${dropped.t.number}: ${dropped.reason}` : `dropped: train #${dropped.t.number} closed`);
   const corrective = reasons.length > 0;
-  if (!mergedAt) return { outcome: pr.state === "OPEN" ? "open" : "rejected", mergedAt: null, corrective, reasons, via };
+  if (!mergedAt) return { outcome: pr.state === "OPEN" ? "open" : "rejected", mergedAt: null, corrective, reasons, via, evidence: [] };
   const windowEnd = mergedAt + stabilizationDays * DAY;
-  const refs = new Set([pr.number, ...(pr.closing ?? []).map((c) => c.number)]);
-  const bug = bugs.find((b) => b.createdAt >= mergedAt && b.createdAt <= Math.min(windowEnd, now) && [...refs].some((n) => b.refs.has(n)));
-  if (bug) return { outcome: "regressed", mergedAt, corrective, reasons: [...reasons, `bug #${bug.number}`], via };
-  if (now < windowEnd) return { outcome: "pending", mergedAt, corrective, reasons, via };
-  return { outcome: corrective ? "corrected" : "accepted", mergedAt, corrective, reasons, via };
+  const found = [];
+  for (const ev of evidence ?? []) {
+    if (!(ev.createdAt >= mergedAt && ev.createdAt <= Math.min(windowEnd, now))) continue;
+    const hit = evidenceAgainst(pr, ev);
+    if (hit) found.push(hit);
+  }
+  if (found.length) return { outcome: "regressed", mergedAt, corrective, reasons: [...reasons, found[0].rule], via, evidence: found };
+  if (now < windowEnd) return { outcome: "pending", mergedAt, corrective, reasons, via, evidence: [] };
+  return { outcome: corrective ? "corrected" : "accepted", mergedAt, corrective, reasons, via, evidence: [] };
 }
 
 /** O, R and A for a set of settled attempts. R counts only decided attempts (not open, not pending). */
@@ -323,7 +441,7 @@ function directCosts(conf, pStart, pEnd, O, ledgerLines) {
 }
 
 /**
- * Everything for one period [pStart, pEnd). data: { prs (task PRs), trains, bugs (by repo), ledger }.
+ * Everything for one period [pStart, pEnd). data: { prs (task PRs), trains, evidence (by repo), ledger }.
  * Returns figures plus the per-PR rows the charts use.
  */
 export function periodFigures(data, conf, pStart, pEnd, now) {
@@ -332,7 +450,7 @@ export function periodFigures(data, conf, pStart, pEnd, now) {
   const trainsOf = data.trainsOf ?? (() => []);
   const prs = data.prs.filter((p) => inP(p.createdAt));
   const ledger = data.ledger.filter((l) => { const t = Date.parse(l.day); return t >= pStart - DAY / 2 && t < pEnd; });
-  const settled = prs.map((p) => ({ pr: p, ...settle(p, trainsOf(p), data.bugs[p.repo] ?? [], now, conf.stabilizationDays) }));
+  const settled = prs.map((p) => ({ pr: p, ...settle(p, trainsOf(p), data.evidence[p.repo] ?? [], now, conf.stabilizationDays) }));
   const acc = acceptance(settled);
 
   // Cost: direct components from config, then enablement moved out and amortized (§4.9 matching).
@@ -382,17 +500,24 @@ export function periodFigures(data, conf, pStart, pEnd, now) {
     ledger, ledgerActive, tokens: sum(ledger, (l) => tokTotal(l.tokens)), apiEq, unpricedModels: [...unpricedModels] };
 }
 
-/** Stage pass rates for the rolled acceptance funnel (§4.6). */
+/**
+ * Stage pass rates for the rolled acceptance funnel (§4.6). Train stages use the PR's first train
+ * (ignoring trains that left it out for an administrative reason, such as its head changing):
+ * with roi.trainChecks set and matching check runs on that train, its checks; otherwise derived from
+ * the train itself: build = included in the train rather than left out for a failure; matrix = of
+ * those included, the train merged rather than closed (still-open trains don't count yet).
+ */
 export function funnel(settled, trainsOf, checks) {
   const stage = (label, reached, passed, note) => ({ label, reached, passed, rate: reached > 0 ? passed / reached : null, note });
-  const firstTrain = (p) => [...trainsOf(p)].sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))[0] ?? null;
-  const checkOk = (t, re) => {
+  const firstTrain = (p) => [...trainsOf(p)].filter((m) => m.role !== "left" || m.failure).sort((a, b) => (a.t.createdAt ?? 0) - (b.t.createdAt ?? 0))[0] ?? null;
+  const checkOk = (t, pattern) => {
+    if (!pattern) return null;
+    const re = new RegExp(pattern, "i");
     const cs = (t?.checks ?? []).filter((c) => re.test(c.name));
-    if (!cs.length) return null;
-    return cs.every((c) => c.ok);
+    return cs.length ? cs.every((c) => c.ok) : null;
   };
-  const buildRe = new RegExp(checks?.build ?? "build", "i"), matrixRe = new RegExp(checks?.matrix ?? "matrix", "i");
   let r1 = 0, p1 = 0, r2 = 0, p2 = 0, r3 = 0, p3 = 0, r4 = 0, p4 = 0;
+  const method = { build: new Set(), matrix: new Set() };
   const pass1 = [];
   for (const s of settled) {
     const pr = s.pr;
@@ -400,33 +525,37 @@ export function funnel(settled, trainsOf, checks) {
     const reviewed = verdicts.length > 0 || s.mergedAt != null || s.outcome === "rejected";
     if (!reviewed) continue;
     r1 += 1;
-    const firstPass = !verdicts.some((v) => v.verdict === "Not Ready" && (!verdicts.find((x) => x.verdict === "Ready") || v.at <= verdicts.find((x) => x.verdict === "Ready").at))
-      && !(pr.changesRequested ?? []).length && (verdicts.some((v) => v.verdict === "Ready") || s.mergedAt != null);
+    const firstReady = verdicts.find((x) => x.verdict === "Ready");
+    const firstPass = !verdicts.some((v) => v.verdict === "Not Ready" && (!firstReady || v.at <= firstReady.at))
+      && !(pr.changesRequested ?? []).length && (Boolean(firstReady) || s.mergedAt != null);
     if (firstPass) { p1 += 1; pass1.push(s); }
   }
   const pass2 = [];
   for (const s of pass1) {
-    const t = firstTrain(s.pr);
-    if (!t) continue;
-    const ok = checkOk(t, buildRe);
-    if (ok == null) continue;
-    r2 += 1; if (ok) { p2 += 1; pass2.push(s); }
+    const m = firstTrain(s.pr);
+    if (!m) continue;
+    let ok = checkOk(m.t, checks?.build);
+    if (ok == null) { ok = m.role !== "left"; method.build.add("derived"); } else method.build.add("checks");
+    r2 += 1; if (ok) { p2 += 1; pass2.push({ s, m }); }
   }
-  for (const s of pass2) {
-    const t = firstTrain(s.pr);
-    const ok = checkOk(t, matrixRe);
-    if (ok == null) continue;
-    r3 += 1; if (ok && !s.reasons.includes("dropped from a train")) p3 += 1;
+  for (const { m } of pass2) {
+    let ok = checkOk(m.t, checks?.matrix);
+    if (ok == null) {
+      if (!m.t.mergedAt && m.t.state !== "CLOSED") continue;
+      ok = Boolean(m.t.mergedAt); method.matrix.add("derived");
+    } else method.matrix.add("checks");
+    r3 += 1; if (ok) p3 += 1;
   }
   for (const s of settled) {
     if (!["accepted", "corrected", "regressed"].includes(s.outcome)) continue;
     r4 += 1; if (s.outcome !== "regressed") p4 += 1;
   }
+  const how = (set, checksText, derivedText) => (set.has("checks") && set.has("derived") ? `${checksText} where they exist, else ${derivedText}` : set.has("checks") ? checksText : derivedText);
   const stages = [
     stage("Reviewer Ready, first pass", r1, p1, "of attempts that reached review"),
-    stage("Train build", r2, p2, "first train's build checks, of first-pass PRs that rode a train"),
-    stage("Train matrix", r3, p3, "first train's matrix checks, of those that built"),
-    stage("Stabilization", r4, p4, "no Bug referencing it within the window, of merges whose window closed"),
+    stage("Train build", r2, p2, `of first-pass PRs that rode a train: ${how(method.build, "the first train's build checks", "included in the first train rather than left out for a failure")}`),
+    stage("Train matrix", r3, p3, `of those: ${how(method.matrix, "the first train's matrix checks", "that train merged rather than closed")}`),
+    stage("Stabilization", r4, p4, "of merges whose window closed: not reverted, and no Bug or fix attributing cause to it within the window"),
   ];
   return { stages, rolled: rolled(stages.map((s) => s.rate)) };
 }
@@ -469,16 +598,20 @@ export function buckets(pStart, pEnd) {
 
 /**
  * The model the ROI view draws. input: { now, periodDays, conf (resolved roi config),
- * prs (task PRs, all fetched), trains, bugs: {repo: [...]}, ledger, inference, earliest }.
+ * prs (task PRs, all fetched), trains (with body: parseTrainBody()), evidence: {repo: [evidenceOf()]}, ledger, inference, earliest }.
  */
 export function buildRoi(input) {
   const { now, periodDays, conf } = input;
   const pEnd = now, pStart = now - periodDays * DAY;
   const trainIndex = new Map();
-  for (const t of input.trains ?? []) for (const x of t.meta?.prs ?? []) {
-    const k = `${t.repo}#${x.pr}`;
-    if (!trainIndex.has(k)) trainIndex.set(k, []);
-    trainIndex.get(k).push(t);
+  const member = (t, pr, m) => { const k = `${t.repo}#${pr}`; if (!trainIndex.has(k)) trainIndex.set(k, []); trainIndex.get(k).push({ t, ...m }); };
+  for (const t of input.trains ?? []) {
+    // train-metadata (§4) lists what rode the train; until it exists, the train body's tables do.
+    const metaPrs = (t.meta?.prs ?? []).map((x) => Number(x.pr)).filter(Boolean);
+    const included = metaPrs.length ? metaPrs : t.body?.included ?? [];
+    const left = new Set();
+    for (const x of t.body?.leftOut ?? []) { if (included.includes(x.pr) || left.has(x.pr)) continue; left.add(x.pr); member(t, x.pr, { role: "left", reason: x.reason, failure: x.failure }); }
+    for (const pr of included) member(t, pr, { role: "included" });
   }
   const trainsOf = (p) => trainIndex.get(`${p.repo}#${p.number}`) ?? [];
   const sessionIndex = new Map();
@@ -488,7 +621,7 @@ export function buildRoi(input) {
     sessionIndex.get(k).push(l);
   }
   const ledgerBySession = (p) => sessionIndex.get(`${p.repo}@${p.headRefName}`) ?? [];
-  const data = { prs: input.prs ?? [], allPrs: input.prs ?? [], trains: input.trains ?? [], bugs: input.bugs ?? {}, ledger: input.ledger ?? [], trainsOf };
+  const data = { prs: input.prs ?? [], allPrs: input.prs ?? [], trains: input.trains ?? [], evidence: input.evidence ?? {}, ledger: input.ledger ?? [], trainsOf };
 
   const cur = periodFigures(data, conf, pStart, pEnd, now);
   const prev = periodFigures(data, conf, pStart - periodDays * DAY, pStart, now);
