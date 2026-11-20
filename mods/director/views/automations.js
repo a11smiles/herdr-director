@@ -48,21 +48,29 @@ export const automationsView = {
   init() {
     this.af = null; // the form, while adding or editing
     this.del = null;
+    // herdr only lets a view make input state in init() or an event handler, so the form's inputs
+    // are made once here and refilled for each automation.
+    const inp = (placeholder) => InputState.new({ placeholder });
+    const area = (placeholder, rows) => TextareaState.new({ placeholder, rows });
+    this.inputs = {
+      name: inp("Nightly dependency check"),
+      prompt: area("What the agent should do. It runs with no one watching, so say what done looks like.", 5),
+      script: area("#!/bin/bash\nnpm ci && npm test", 5),
+      n: inp("15"), time: inp("09:00"), cron: inp("*/30 9-17 * * 1-5"), date: inp("2026-12-01"),
+    };
   },
 
   // ---------- the form ----------
+  // Call from an event handler or a spawned task, never from render.
   startForm(a) {
-    const s = fromSchedule(a?.schedule);
-    const inp = (placeholder, value) => { const st = InputState.new({ placeholder }); if (value != null) st.set_value(String(value)); return st; };
-    const area = (placeholder, value, rows) => { const st = TextareaState.new({ placeholder, rows }); if (value) st.set_value(value); return st; };
+    const s = fromSchedule(a?.schedule), i = this.inputs;
+    const fill = (st, v) => st.set_value(v == null ? "" : String(v));
+    fill(i.name, a?.name); fill(i.prompt, a?.prompt); fill(i.script, a?.script);
+    fill(i.n, s.n); fill(i.time, s.time); fill(i.cron, s.cron); fill(i.date, s.date);
     this.af = {
       for: a?.id ?? "new", id: a?.id ?? null, error: null, busy: false,
       repo: a?.repo ?? repoEntries()[0]?.repo ?? null, kind: a?.kind ?? "agent", agent: a?.agent ?? "claude", bypass: a?.bypass ?? true,
-      preset: s.preset, day: s.day,
-      name: inp("Nightly dependency check", a?.name),
-      prompt: area("What the agent should do. It runs with no one watching, so say what done looks like.", a?.prompt, 5),
-      script: area("#!/bin/bash\nnpm ci && npm test", a?.script, 5),
-      n: inp("15", s.n), time: inp("09:00", s.time), cron: inp("*/30 9-17 * * 1-5", s.cron), date: inp("2026-12-01", s.date),
+      preset: s.preset, day: s.day, ...i,
     };
   },
 
@@ -194,7 +202,15 @@ export const automationsView = {
   render(cx) {
     const t = theme();
     const sel = pick("auto.sel", null);
-    if (sel === "new") { if (this.af?.for !== "new") this.startForm(null); return this.form(cx); }
+    if (sel === "new") {
+      // "New automation" is clicked in the list panel, a different view, so the form is set up
+      // here: in a spawned task, right after this render.
+      if (this.af?.for !== "new" && !this.opening) {
+        this.opening = true;
+        cx.spawn(async (cx) => { this.startForm(null); this.opening = false; cx.notify(); });
+      }
+      return this.af?.for === "new" ? this.form(cx) : empty("Opening the form…");
+    }
     const a = automation(sel) ?? automations()[0] ?? null;
     if (!a) { this.af = null; return empty("No automations yet. Add one with New automation."); }
     if (this.af?.for === a.id) return this.form(cx);
