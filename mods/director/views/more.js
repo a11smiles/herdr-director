@@ -165,7 +165,7 @@ export const machinesView = {
         .child(button("m-new", "New session here", () => openOverlay({ mod: "director", props: { view: "new-session", machine: m.name ?? "" }, kind: "dialog", width: 560, height: 600 }), "primary", { icon: "plus", disabled: !up })),
       up ? panel("m-stats", "Now",
         st.error ? muted(st.error) : st.cpus ? [
-          meter("CPU", st.cpu, `${Math.round(st.cpu)}% busy across ${st.cpus} CPUs · load average ${st.load.toFixed(2)}`),
+          meter("CPU", st.cpu, `${Math.round(st.cpu)}% of ${st.cpus} cores`),
           meter("Memory", st.mem, `${(st.memUsed / GiB).toFixed(1)} of ${(st.memTotal / GiB).toFixed(0)} GiB`),
           st.gpu != null ? meter("GPU", st.gpu, gpuDetail(st)) : null,
           st.gpuInfo?.name ? div().text_size(11.5).text_color(t.dim).child(`GPU: ${st.gpuInfo.name}${st.gpuInfo.cores ? `, ${st.gpuInfo.cores} cores` : ""}${st.gpuInfo.count > 1 ? `, ${st.gpuInfo.count} GPUs` : ""}`) : null,
