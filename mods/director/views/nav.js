@@ -3,7 +3,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, shared, machines, terminals } from "herdr";
 import { glyph, rollUp, pill, icon, STATUS_LABEL, ago } from "../lib/ui.js";
-import { S, cfg, sessionList, requests, allItems, projectKey, statusColor, machineName, isPlainTerminal, sessionLabel, historyList } from "../lib/store.js";
+import { S, cfg, sessionList, requests, allItems, projectKey, statusColor, machineName, isPlainTerminal, sessionLabel, sessionMeta, historyList } from "../lib/store.js";
 import { currentView, openSession, pick, setPick, openRepos } from "../lib/nav.js";
 
 function header(title, right) {
@@ -20,7 +20,7 @@ function row(id, on, onClick, ...kids) {
     .on_click(onClick).children(kids.flat(Infinity).filter(Boolean));
 }
 
-const lines = (title, ...subs) => {
+export const lines = (title, ...subs) => {
   const t = theme();
   return v_flex().flex_1().min_w(0).gap(2)
     .child(div().text_size(13).text_color(t.foreground).truncate().child(title))
@@ -64,7 +64,7 @@ function sessionsNav(self) {
           .when(open, (el) => el.children(items.map((s) => row(`s-${s.id}`, s.space.active, () => openSession(s.id),
             div().mt(4).child(glyph(s.status)),
             lines(sessionLabel(s),
-              `${[...new Set(s.agents.map((a) => a.program?.name))].join(", ") || "no agent"} · ${machineName(s.machine)} · ${s.agents.length + s.kids.length} agent${s.agents.length + s.kids.length === 1 ? "" : "s"}`,
+              sessionMeta(s),
               s.status === "blocked" ? div().text_size(11.5).text_color(t.blocked).child("Waiting on you") : STATUS_LABEL[s.status])))));
       }))
       .when(list.length === 0, (el) => el.child(div().p(10).text_size(12.5).text_color(t.muted).child(filter === "blocked" ? "No session is blocked." : "No sessions. Start one from New session."))));
