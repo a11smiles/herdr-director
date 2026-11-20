@@ -20,7 +20,7 @@ function versionOf(pkey) {
   const d = S.projects[pkey];
   if (!d) return null;
   const snaps = snapshotsOf(pkey);
-  return `${d.fetchedAt}:${d.ver ?? 0}:${snaps?.days?.length ?? 0}:${new Date().toDateString()}:${(S.deps[d.repoName] ?? []).length}`;
+  return `${d.fetchedAt}:${d.ver ?? 0}:${snaps?.days?.length ?? 0}:${new Date().toDateString()}:${(S.deps[d.repoName] ?? []).length}:${(S.mergedPRs[d.repoName] ?? []).length}`;
 }
 
 /** The model if it's current; otherwise null, and it's queued for the next build pass. */
@@ -165,15 +165,17 @@ function buildCharts(data, pkey) {
   const weekStart = today + DAY - 12 * 7 * DAY;
   const week = (ms) => (ms === null || ms < weekStart ? -1 : Math.floor((ms - weekStart) / (7 * DAY)));
   {
-    const weeks = Array.from({ length: 12 }, (_, i) => ({ start: weekStart + i * 7 * DAY, items: [] }));
+    const weeks = Array.from({ length: 12 }, (_, i) => ({ start: weekStart + i * 7 * DAY, items: [], prs: [] }));
     for (const w of work) { const i = week(w.done); if (i >= 0 && i < 12) weeks[i].items.push(w.it); }
+    for (const pr of S.mergedPRs[data.repoName] ?? []) { const i = week(pr.mergedAt); if (i >= 0 && i < 12) weeks[i].prs.push(pr); }
     // Average over the weeks since the project's oldest working date (its first item), so weeks
     // before the project existed don't drag it down; quiet weeks after that do count.
     const born = Math.min(...work.map((w) => w.it.createdAt).filter(Number.isFinite));
     const first = Number.isFinite(born) ? Math.max(0, week(born)) : 12;
     const counted = weeks.slice(first);
     out.throughput = { weeks, first, weeksCounted: counted.length,
-      average: counted.length ? counted.reduce((a, x) => a + x.items.length, 0) / counted.length : 0 };
+      average: counted.length ? counted.reduce((a, x) => a + x.items.length, 0) / counted.length : 0,
+      prAverage: counted.length ? counted.reduce((a, x) => a + x.prs.length, 0) / counted.length : 0 };
   }
   {
     const weeks = Array.from({ length: 12 }, (_, i) => ({ start: weekStart + i * 7 * DAY, opened: [], closed: [] })).slice(-8);
