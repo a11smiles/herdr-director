@@ -5,6 +5,7 @@
 import { exec, hc, run, home, spaces, agents, terminals, machines, appHome, readTextFile, writeTextFile, setShared, checking, notify } from "herdr";
 import * as fs from "fs/promises";
 import { buildWanted, refreshBuilt } from "./models.js";
+import { automationOfSpace, automationOfTerminal, refreshAutomations } from "./automations.js";
 
 export const S = {
   config: null, configText: null, configError: null,
@@ -689,7 +690,7 @@ export function sessionList() {
     return {
       id: sp.id, space: sp, repo, group: repo ? repo.split("/")[1] : machineName(sp.machine),
       issue, item, title: item?.title ?? sp.name, status: sp.status ?? "idle", machine: sp.machine,
-      branch: sp.branch, folder: sp.folder,
+      branch: sp.branch, folder: sp.folder, automation: automationOfSpace(sp.id),
       agents: own.map((a) => ({ address: a.address, name: agentName(a), program: a.program, status: a.status, primary: true, focused: a.focused })),
       kids,
     };
@@ -828,6 +829,8 @@ async function trackHistory() {
   const sessions = sessionList(), live = new Set();
   S.watch ??= {};
   for (const a of agents()) {
+    // Automation runs keep their own record (Automations), not History.
+    if (automationOfTerminal(ts.get(a.address))) continue;
     live.add(a.address);
     const t = ts.get(a.address) ?? {}, sess = sessions.find((x) => x.space.id === a.space);
     const w = (S.watch[a.address] ??= { address: a.address, started: t.started_ms ?? Date.now() });
@@ -862,7 +865,7 @@ async function trackHistory() {
 /** Past agents, newest first: Director's own record plus anything herdr-core still lists as ended. */
 export function historyList() {
   const own = S.history ?? [];
-  const core = terminals().filter((x) => x.state && x.state !== "live" && (x.program?.agent || x.report))
+  const core = terminals().filter((x) => x.state && x.state !== "live" && (x.program?.agent || x.report) && !automationOfTerminal(x))
     .filter((x) => !own.some((h) => h.address === x.address && Math.abs((h.ended ?? 0) - (x.finished_ms ?? 0)) < 120000))
     .map((x) => ({ id: `${x.address}-${x.started_ms ?? 0}`, address: x.address, name: x.name || x.program?.name || x.argv?.[0] || x.address,
       program: x.program?.name ?? null, key: x.program?.key ?? null, app: x.report?.app ?? null, argv: x.argv ?? null, cwd: x.cwd ?? null,
@@ -1236,6 +1239,7 @@ export function startLoops(cx) {
     const jobs = [];
     if (due("repos", 30)) { S.last.repos = Date.now(); jobs.push(resolveRepos()); }
     if (due("ctx", 5)) { S.last.ctx = Date.now(); jobs.push(refreshContext().then(() => trackHistory()).catch(() => {})); }
+    if (due("automations", 5)) { S.last.automations = Date.now(); jobs.push(refreshAutomations().catch(() => {})); }
     if (due("machines", r.machines)) { S.last.machines = Date.now(); jobs.push(refreshMachines()); }
     if (due("usage", r.usage)) { S.last.usage = Date.now(); S.last.usageLocal = Date.now(); jobs.push(refreshUsage(true)); }
     else if (due("usageLocal", 30)) { S.last.usageLocal = Date.now(); jobs.push(refreshUsage(false)); }

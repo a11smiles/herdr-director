@@ -4,6 +4,7 @@ A layout, a theme and one mod for herdr-app. Together they turn the window into 
 - a rail, a navigation panel and a content area;
 - sessions (one herdr space each) with agent tabs, Plan, Spec, Worktree, Changes, Servers and PR;
 - a Control panel: a stat per session, grouped by project, with a bar per agent for its context use (green to 50%, yellow to 65%, red above), beside the machine and plan usage meters;
+- Automations: agent prompts or scripts that run on a schedule, each in a fresh worktree;
 - a GitHub Projects board, Questions, Project management (graphs, dependencies, roadmap), Alerts, Machines and History.
 
 Everything runs on herdr-app and herdr-core. GitHub goes through your own `gh` login.
@@ -18,7 +19,7 @@ mods/director/               the mod: one copy per block, props.view picks what 
   views/*.js           chrome, nav, dashboard, control, session, board, questions, pm, more, dialogs
   icons/*.svg
 director/config.json         your settings (projects, statuses, editor, answer keys, usage meters)
-director/bin/                helpers for agents (context meter, plan steps, Codex usage)
+director/bin/                helpers for agents (context meter, plan steps, Codex usage) and the automation runner
 ```
 
 ## Install
@@ -72,6 +73,18 @@ The dashboard's Plan usage panel and the status bar show what `usage` in directo
 - **Codex**: `director/bin/codex-usage` reads the 5-hour and weekly limits from Codex's own session files in `~/.codex/sessions`. There's nothing to set up: numbers appear after your next Codex reply. Codex records them when you sign in with a ChatGPT plan; with an API key there may be none.
 
 Until a source has data, its row says what it's waiting for.
+
+## Automations
+
+Automations run an agent prompt or a bash script on a schedule, in one of your repositories.
+
+- **Add one** in Automations → **New automation**: a name, the repository, what it runs (Claude Code, Codex or Copilot CLI with a prompt, or a script), permissions, and a schedule (every N minutes or hours, daily, weekdays, weekly, a cron expression, or once). **Save and activate** turns it on; **Save** keeps it paused.
+- **Each run** is a herdr session in a fresh worktree on its own branch (`auto/<name>-<time>`), from the repository's default branch. The agent runs once (`claude -p`, `codex exec`, `copilot -p`) and the session ends with it. Claude runs use the repository's Claude identity.
+- **Permissions**: *Skip prompts* (the default) runs the agent with `--dangerously-skip-permissions` (Codex: `--dangerously-bypass-approvals-and-sandbox`, Copilot: `--allow-all`), since no one is there to approve anything. The worktree keeps its edits off your checkout, but not its commands. *Normal* keeps the agent's own permissions, so anything that needs approval is refused.
+- **When it ends**, Director archives the run: its last screen, exit code and the agent's session. The session closes and the worktree is removed unless the run changed something. The branch stays, so **Resume where it left off** puts the worktree back and resumes the agent there. Each automation keeps its last 20 runs. Runs don't appear in History.
+- **A failed run** (non-zero exit) shows in Alerts and badges Automations until you open it.
+- **The scheduler**: herdr has none, so Director installs one job that runs `director/bin/director-automation tick` every minute: launchd on macOS (`~/Library/LaunchAgents/dev.herdr.director.automations.plist`), cron on Linux, Task Scheduler on Windows (`Director Automations`). It starts whatever is due, with the app open or not. A run missed while the computer was asleep or off runs once when it's back (within a day). If an automation's last run is still going, the next one is skipped. The job is removed when you delete your last automation.
+- Automations run on this computer only, and need `python3`.
 
 ## Claude identities
 

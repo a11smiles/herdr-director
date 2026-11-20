@@ -2,9 +2,12 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, shared, machines, terminals } from "herdr";
-import { glyph, rollUp, pill, icon, STATUS_LABEL, ago } from "../lib/ui.js";
+import { glyph, rollUp, pill, icon, STATUS_LABEL, ago, duration, button, chip } from "../lib/ui.js";
 import { S, cfg, sessionList, requests, allItems, projectKey, statusColor, machineName, isPlainTerminal, sessionLabel, sessionMeta, historyList } from "../lib/store.js";
 import { currentView, openSession, pick, setPick, openRepos } from "../lib/nav.js";
+import { automations, failures } from "../lib/automations.js";
+import { autoStatus, autoGlyph, nextRun } from "./automations.js";
+import { describe } from "../lib/cron.js";
 
 function header(title, right) {
   const t = theme();
@@ -63,7 +66,7 @@ function sessionsNav(self) {
             .child(div().text_size(11).text_color(t.dim).child(String(items.length))))
           .when(open, (el) => el.children(items.map((s) => row(`s-${s.id}`, s.space.active, () => openSession(s.id),
             div().mt(4).child(glyph(s.status)),
-            lines(sessionLabel(s),
+            lines(s.automation ? h_flex().gap(6).items_center().child(div().flex_1().min_w(0).truncate().child(sessionLabel(s))).child(chip("automation", { h: 18 })) : sessionLabel(s),
               sessionMeta(s),
               s.status === "blocked" ? div().text_size(11.5).text_color(t.blocked).child("Waiting on you") : STATUS_LABEL[s.status])))));
       }))
@@ -103,15 +106,44 @@ function questionsNav() {
 }
 
 function alertsNav() {
-  const t = theme(), list = requests(), sel = pick("alert", null);
-  const selected = list.find((r) => r.id === sel) ?? list[0];
-  return v_flex().size_full().child(header("Alerts", `${list.length} waiting on you`))
+  const t = theme(), list = requests(), sel = pick("alert", null), fails = failures();
+  const selected = String(sel ?? "").startsWith("auto:") ? null : list.find((r) => r.id === sel) ?? list[0];
+  return v_flex().size_full().child(header("Alerts", `${list.length + fails.length} waiting on you`))
     .child(v_flex().id("alerts-scroll").flex_1().min_h(0).overflow_y_scrollbar().px(8).gap(2)
       .children(list.map((r) => row(`a-${r.id}`, selected?.id === r.id, () => setPick("alert", r.id),
         div().mt(4).child(glyph("blocked")),
         lines(r.title || (r.kind === "permission" ? "Permission needed" : r.kind === "question" ? "Question" : "Waiting on you"),
           `${r.kind ?? "blocked"} · ${sessionLabel(r.session)} · ${r.agent}`))))
-      .when(list.length === 0, (el) => el.child(div().p(10).text_size(12.5).text_color(t.muted).child("No agent is waiting on you."))));
+      .children(fails.length ? [div().px(6).pt(10).pb(2).text_size(12).font_semibold().text_color(t.foreground).child("Failed automation runs")] : [])
+      .children(fails.map(({ a, r }) => row(`a-auto-${r.id}`, sel === `auto:${r.id}`, () => setPick("alert", `auto:${r.id}`),
+        div().mt(4).child(glyph("blocked")),
+        lines(a.name, `${r.error ? r.error : `exit ${r.exit ?? "?"}`} · ${ago(r.ended ?? r.started)}`))))
+      .when(list.length === 0 && fails.length === 0, (el) => el.child(div().p(10).text_size(12.5).text_color(t.muted).child("No agent is waiting on you."))));
+}
+
+function automationsNav() {
+  const t = theme(), all = automations(), sel = pick("auto.sel", null) ?? all[0]?.id ?? null;
+  const groups = [...new Set(all.map((a) => a.repo))].sort();
+  return v_flex().size_full()
+    .child(header("Automations", `${all.filter((a) => a.active).length} active`))
+    .child(h_flex().px(14).pb(10).child(button("auto-new", "New automation", () => { setPick("auto.sel", "new"); setPick("auto.run", null); }, "primary", { icon: "plus", h: 28 })))
+    .child(v_flex().id("auto-scroll").flex_1().min_h(0).overflow_y_scrollbar().px(8).pb(12).gap(2)
+      .children(groups.map((g) => {
+        const items = all.filter((a) => a.repo === g);
+        return v_flex().gap(1)
+          .child(h_flex().h(30).px(6).gap(6).items_center()
+            .child(div().font_family("JetBrains Mono").text_size(12).font_semibold().text_color(t.foreground).child(String(g).split("/")[1] ?? g))
+            .child(div().flex_1())
+            .child(div().text_size(11).text_color(t.dim).child(String(items.length))))
+          .children(items.map((a) => {
+            const [st] = autoStatus(a), nx = nextRun(a);
+            return row(`au-${a.id}`, sel === a.id, () => { setPick("auto.sel", a.id); setPick("auto.run", null); },
+              div().mt(4).child(glyph(autoGlyph(a))),
+              lines(a.name, `${a.kind === "script" ? "script" : a.agent} · ${describe(a.schedule)}`,
+                st === "Last run failed" ? div().text_size(11.5).text_color(t.blocked).child(st) : nx ? `${st} · next in ${duration(nx - Date.now())}` : st));
+          }));
+      }))
+      .when(all.length === 0, (el) => el.child(div().p(10).text_size(12.5).text_color(t.muted).child("No automations yet."))));
 }
 
 function machinesNav() {
@@ -150,6 +182,7 @@ export const nav = {
     if (view === "questions") return questionsNav();
     if (view === "alerts") return alertsNav();
     if (view === "machines") return machinesNav();
+    if (view === "automations") return automationsNav();
     if (view === "history") return historyNav();
     return div();
   },

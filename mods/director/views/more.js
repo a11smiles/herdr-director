@@ -4,7 +4,8 @@ import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { theme, terminals, agents, machines, run, openOverlay } from "herdr";
 import { glyph, chip, pill, button, panel, page, empty, muted, bar, pctColor, ago, duration, STATUS_LABEL, gpuDetail } from "../lib/ui.js";
 import { S, cfg, sessionList, requests, answerOptions, sendKeys, sendText, readScreen, identityArgv, historyList, loadHistory, resumeArgv, toastError, refreshMachines, bump, machineName, machineRealName, setMachineAlias, sessionLabel } from "../lib/store.js";
-import { pick, setPick, openSession } from "../lib/nav.js";
+import { pick, setPick, openSession, go } from "../lib/nav.js";
+import { failures, markSeen } from "../lib/automations.js";
 
 const screenBox = (text) => {
   const t = theme();
@@ -68,6 +69,22 @@ export const history = {
 // ---------- Alerts ----------
 
 export const alerts = {
+  // A failed automation run waits here until you open it (here or in Automations).
+  failure({ a, r }) {
+    const t = theme();
+    const open = () => { setPick("auto.sel", a.id); setPick("auto.run", r.id); go("automations"); };
+    return page("alerts-page",
+      h_flex().gap(10).items_center().flex_wrap()
+        .child(glyph("blocked")).child(pill("Automation failed", "RED"))
+        .child(div().text_size(18).font_semibold().child(a.name)),
+      muted([a.repo, r.exit != null ? `exit ${r.exit}` : null, r.ended ? `ended ${ago(r.ended)}` : null, r.branch].filter(Boolean).join(" · ")),
+      r.error ? panel("al-err", "What went wrong", div().text_size(13).child(r.error)) : null,
+      r.screen ? panel("al-screen", "Its last screen", screenBox(r.screen.split("\n").slice(-40).join("\n"))) : null,
+      h_flex().gap(8)
+        .child(button("al-open-auto", "Open the automation", open, "primary"))
+        .child(button("al-dismiss", "Dismiss", () => markSeen([r.id]).catch((e) => toastError("Couldn't dismiss it", e)))),
+      div().text_size(11.5).text_color(t.dim).child("Opening or dismissing it clears it from Alerts."));
+  },
   init() {
     this.reply = InputState.new({ placeholder: "Type a reply and press Enter" });
     this.reply.on("submit", () => this.sendReply?.());
@@ -75,8 +92,10 @@ export const alerts = {
   },
   render(cx) {
     const t = theme();
-    const list = requests();
-    const r = list.find((x) => x.id === pick("alert", null)) ?? list[0];
+    const list = requests(), fails = failures(), sel = pick("alert", null);
+    const fail = fails.find((f) => `auto:${f.r.id}` === sel) ?? (list.length ? null : fails[0]);
+    if (fail) return this.failure(fail);
+    const r = list.find((x) => x.id === sel) ?? list[0];
     if (!r) return empty("No agent is waiting on you.");
     const loadScreen = (c) => c.spawn(async (cx) => { this.al.screen = await readScreen(r.address, 18).catch(() => ""); cx.notify(); });
     if (this.al.key !== r.id) { this.al = { key: r.id, screen: "Reading the agent's screen…" }; loadScreen(cx); }

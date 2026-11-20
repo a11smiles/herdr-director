@@ -6,13 +6,15 @@ import { icon, glyph, button, ghColor, windowName, resetShort } from "../lib/ui.
 import { S, requests, allItems, cfg, workSessions } from "../lib/store.js";
 import { VIEWS, currentView, go } from "../lib/nav.js";
 import { jumpResults, JUMP_MIN } from "../lib/jump.js";
+import { failures } from "../lib/automations.js";
 
 const askedCount = () => allItems().filter((it) => it.type === cfg().types.question && it.status === cfg().statuses.question.asked).length;
 
 export const rail = {
   render() {
     const t = theme(), view = currentView();
-    const badges = { alerts: requests().length, questions: askedCount() };
+    const fails = failures();
+    const badges = { alerts: requests().length + fails.length, questions: askedCount(), automations: new Set(fails.map((f) => f.a.id)).size };
     const item = (id, label) => {
       const on = view === id, n = badges[id] ?? 0;
       return div().id(`rail-${id}`).relative().size(44).flex().items_center().justify_center().rounded(10)
@@ -23,7 +25,7 @@ export const rail = {
         .child(icon(id, 20))
         .when(on, (el) => el.child(div().absolute().left(3).top(19).w(3).h(6).rounded(2).bg(t.accent)))
         .when(n > 0, (el) => el.child(div().absolute().top(5).right(4).min_w(16).h(16).px(4).rounded(8)
-          .bg(id === "alerts" ? t.blocked : ghColor("YELLOW")).text_color("#1A1300").text_size(10).font_semibold()
+          .bg(id === "alerts" ? t.blocked : id === "automations" ? "#F2705F" : ghColor("YELLOW")).text_color("#1A1300").text_size(10).font_semibold()
           .flex().items_center().justify_center().child(String(n))));
     };
     return v_flex().size_full().items_center().gap(6).py(10)
