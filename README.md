@@ -3,7 +3,7 @@
 A layout, a theme and one mod for herdr-app. Together they turn the window into the Director design:
 - a rail, a navigation panel and a content area;
 - sessions (one herdr space each) with agent tabs, Plan, Spec, Worktree, Changes, Servers and PR;
-- a Control panel: a stat per session, grouped by project, with a bar per agent for its context use (green to 50%, yellow to 65%, red above), beside the machine and plan usage meters;
+- a Control panel: a stat per session, grouped by project, with a bar per agent for its context use (green under 45%, yellow from 45% to under 60%, red from 60%), beside the machine and plan usage meters;
 - Automations: agent prompts or scripts that run on a schedule, each in a fresh worktree;
 - a GitHub Projects board, Questions, Project management (graphs, dependencies, roadmap), Alerts, Machines and History.
 

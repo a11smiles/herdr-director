@@ -12,15 +12,17 @@ import { machineCard, usageRows } from "./dashboard.js";
 
 const STAT_W = 280, STAT_H = 172, GAP = 12, GROUP_PAD = 12;
 
-// Context is usually compacted somewhere between 60% and 80%, so yellow starts well before that.
+// Context is usually compacted somewhere between 60% and 80%, so red starts at 60%.
+// Each range runs up to its upper bound, not including it: under 45 green, 45 to under 60 yellow, 60 and up red.
 const CTX = { green: "#3FB950", yellow: "#D29922", red: "#F85149" };
-export const ctxColor = (pct) => (pct <= 50 ? CTX.green : pct <= 65 ? CTX.yellow : CTX.red);
+export const ctxColor = (pct) => (pct < 45 ? CTX.green : pct < 60 ? CTX.yellow : CTX.red);
 
 /** One agent's bar: filled to its context use, its name and % at the foot. No reading yet: an empty stub. */
 function ctxBar(id, a) {
   const t = theme();
   const c = ctxOf(a.address), pct = c ? Math.max(0, Math.min(100, Math.round(c.pct))) : null;
-  const color = pct == null ? t.input : ctxColor(pct);
+  // The color comes from the exact reading: 44.6% is still green though it shows as 45%.
+  const color = pct == null ? t.input : ctxColor(Number(c.pct));
   return v_flex().id(id).flex_1().min_w(0).h_full()
     .tooltip(`${a.name}: ${pct == null ? "no context reading yet" : `${pct}% of context used`}`)
     .child(div().relative().flex_1().min_h(0).w_full().child(pct == null
@@ -77,7 +79,7 @@ export const control = {
           .child(div().text_size(13).text_color(t.muted).child("Every session by project, with each agent's context use behind it.")))
         .child(div().flex_1())
         .child(h_flex().gap(12).text_size(11.5).text_color(t.muted)
-          .children([["0–50%", CTX.green], ["51–65%", CTX.yellow], ["66%+", CTX.red]].map(([l, c]) =>
+          .children([["Under 45%", CTX.green], ["45–60%", CTX.yellow], ["60%+", CTX.red]].map(([l, c]) =>
             h_flex().gap(5).items_center().child(div().w(8).h(10).rounded(2).bg(`${c}55`).border_t(2).border_color(c)).child(l)))))
       .child(ss.length
         ? h_flex().flex_wrap().gap(16).items_start().children(groups.map(box))
