@@ -4,7 +4,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, machines } from "herdr";
-import { glyph, rollUp, heading, STATUS_LABEL } from "../lib/ui.js";
+import { glyph, rollUp, heading, chip, STATUS_LABEL } from "../lib/ui.js";
 import { workSessions, ctxOf, sessionLabel, sessionMeta } from "../lib/store.js";
 import { openSession } from "../lib/nav.js";
 import { lines } from "./nav.js";
@@ -44,7 +44,7 @@ function stat(s) {
     .child(v_flex().relative().size_full().p(12).gap(6)
       .child(h_flex().gap(10).items_start()
         .child(div().mt(4).child(glyph(s.status)))
-        .child(lines(sessionLabel(s), sessionMeta(s),
+        .child(lines(s.automation ? h_flex().gap(6).items_center().child(div().flex_1().min_w(0).truncate().child(sessionLabel(s))).child(chip("automation", { h: 18 })) : sessionLabel(s), sessionMeta(s),
           s.status === "blocked" ? div().text_size(11.5).text_color(t.blocked).child("Waiting on you") : STATUS_LABEL[s.status])))
       .child(h_flex().gap(6).items_end().pl(20)
         .child(div().font_family("JetBrains Mono").text_size(34).font_semibold().text_color(t.foreground).child(String(all.length)))

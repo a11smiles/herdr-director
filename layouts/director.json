@@ -465,6 +465,16 @@
               }
             },
             {
+              "id": "automations",
+              "type": "block",
+              "content": {
+                "mod": "director",
+                "props": {
+                  "view": "automations"
+                }
+              }
+            },
+            {
               "id": "machines",
               "type": "block",
               "content": {

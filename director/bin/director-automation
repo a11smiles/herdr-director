@@ -1,0 +1,486 @@
+#!/usr/bin/env python3
+"""director-automation: runs Director's automations (herdr has no scheduler of its own).
+
+  director-automation tick         start what's due, archive runs that ended (the scheduler runs this every minute)
+  director-automation run <id>     start one automation now (skipped if its last run is still live)
+  director-automation archive      archive runs whose session ended
+  director-automation install      add the every-minute job to this computer's scheduler
+  director-automation uninstall    remove it
+  director-automation status       is the job installed? (prints JSON)
+
+Files, in ~/.config/herdr-app/director (HERDR_APP_HOME moves it):
+  automations.json                 the automations (Director writes it; this only reads it)
+  automations/runs/<id>.json       each automation's runs, newest first (only this writes them)
+  automations/state.json           when each automation was last checked, which once-runs ran
+  automations/scheduler.log        what the scheduler's runs printed
+
+A run is a herdr session (an hc terminal labelled herdr.space, so the app shows it) in a fresh
+worktree of the automation's repository. When its program ends, the run is archived: its last
+screen, exit code and agent session are kept, the terminal is removed (so the session goes away),
+and the worktree is removed unless the run changed something. Its branch stays, so the run can be
+resumed in the same folder later. The newest 20 runs are kept.
+"""
+import json, os, re, shutil, subprocess, sys, time, uuid
+from datetime import datetime, timedelta
+
+HOME = os.environ.get("HERDR_APP_HOME") or os.path.expanduser("~/.config/herdr-app")
+DIR = os.path.join(HOME, "director")
+AUTO = os.path.join(DIR, "automations")
+RUNS = os.path.join(AUTO, "runs")
+KEEP = 20
+LOOKBACK = 24 * 3600  # missed runs (asleep, off) are caught up once, if they fell in the last day
+WINDOWS = os.name == "nt"
+EXTRA_PATH = ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "~/.cargo/bin", "/usr/bin", "/bin"]
+
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def read_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.tmp{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, path)
+
+
+def which(name):
+    path = os.pathsep.join([os.environ.get("PATH", "")] + [os.path.expanduser(p) for p in EXTRA_PATH])
+    return shutil.which(name, path=path)
+
+
+def sh(args, cwd=None, timeout=120):
+    try:
+        r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 127, "", str(e)
+
+
+def hc(*args, timeout=60):
+    exe = which("hc")
+    if not exe:
+        return 127, "", "hc (herdr-core) isn't on PATH"
+    return sh([exe, *args], timeout=timeout)
+
+
+def expand(p):
+    return os.path.expanduser(p) if p else p
+
+
+# ---------- one lock for everything that writes runs ----------
+
+class Lock:
+    def __init__(self):
+        self.path = os.path.join(AUTO, ".lock")
+
+    def __enter__(self):
+        os.makedirs(AUTO, exist_ok=True)
+        for _ in range(100):
+            try:
+                os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - os.path.getmtime(self.path) > 300:  # a run that died holding it
+                        os.remove(self.path)
+                        continue
+                except OSError:
+                    pass
+                time.sleep(0.2)
+        raise SystemExit("director-automation: another run holds the lock")
+
+    def __exit__(self, *exc):
+        try:
+            os.remove(self.path)
+        except OSError:
+            pass
+
+
+# ---------- cron: minute hour day-of-month month day-of-week ----------
+
+def cron_field(text, lo, hi):
+    out = set()
+    for part in text.split(","):
+        step = 1
+        if "/" in part:
+            part, s = part.split("/", 1)
+            step = int(s)
+        if part in ("*", ""):
+            a, b = lo, hi
+        elif "-" in part:
+            a, b = (int(x) for x in part.split("-", 1))
+        else:
+            a = int(part)
+            b = hi if step > 1 else a
+        if a < lo or b > hi or a > b or step < 1:
+            raise ValueError(f"{text} is out of range {lo}-{hi}")
+        out.update(range(a, b + 1, step))
+    return out
+
+
+def cron_parse(expr):
+    f = expr.split()
+    if len(f) != 5:
+        raise ValueError("a cron expression has 5 fields")
+    dow = cron_field(f[4], 0, 7)
+    if 7 in dow:
+        dow = (dow - {7}) | {0}
+    return (cron_field(f[0], 0, 59), cron_field(f[1], 0, 23), cron_field(f[2], 1, 31), cron_field(f[3], 1, 12), dow,
+            f[2] != "*", f[4] != "*")
+
+
+def cron_match(c, d):
+    mi, ho, dom, mon, dow, dom_set, dow_set = c
+    if d.minute not in mi or d.hour not in ho or d.month not in mon:
+        return False
+    day, wd = d.day in dom, (d.isoweekday() % 7) in dow
+    return (day or wd) if (dom_set and dow_set) else (day and wd)
+
+
+def due(a, state):
+    """Did the automation come due since it was last checked? Missed times count once."""
+    now = now_ms()
+    sch = a.get("schedule") or {}
+    if sch.get("once") is not None:
+        at = int(sch["once"])
+        return at <= now and state.get("once", {}).get(a["id"]) != at and now - at < LOOKBACK * 1000
+    if not sch.get("cron"):
+        return False
+    try:
+        c = cron_parse(sch["cron"])
+    except (ValueError, TypeError):
+        return False
+    since = max(state.get("checked", {}).get(a["id"], 0), a.get("activeSince", 0), now - LOOKBACK * 1000)
+    d = datetime.fromtimestamp(since / 1000).replace(second=0, microsecond=0) + timedelta(minutes=1)
+    end = datetime.fromtimestamp(now / 1000)
+    while d <= end:
+        if cron_match(c, d):
+            return True
+        d += timedelta(minutes=1)
+    return False
+
+
+# ---------- runs ----------
+
+def runs_path(aid):
+    return os.path.join(RUNS, f"{aid}.json")
+
+
+def load_runs(aid):
+    return read_json(runs_path(aid), {"runs": []}).get("runs", [])
+
+
+def save_runs(aid, runs):
+    write_json(runs_path(aid), {"runs": runs})
+
+
+def automations():
+    return read_json(os.path.join(DIR, "automations.json"), {"items": []}).get("items", [])
+
+
+def slug(s):
+    return (re.sub(r"[^a-z0-9]+", "-", (s or "").lower()).strip("-") or "run")[:24].strip("-")
+
+
+def login_shell():
+    if WINDOWS:
+        return None
+    try:
+        import pwd
+        s = pwd.getpwuid(os.getuid()).pw_shell
+    except (ImportError, KeyError):
+        s = os.environ.get("SHELL")
+    return s if s and os.path.basename(s) in ("sh", "bash", "zsh", "dash", "ksh") and os.path.exists(s) else "/bin/sh"
+
+
+def command(a, session_id, identity_dir, identity_key):
+    """The argv for a run: the agent's one-shot form, or the script; through a login shell so the
+    agent CLIs are on PATH the way they are in your terminal."""
+    bypass = a.get("bypass", True)
+    if a.get("kind") == "script":
+        script = a.get("script") or "true"
+        return ["bash", "-c", script] if WINDOWS else [login_shell(), "-lc", script]
+    agent, prompt = a.get("agent") or "claude", a.get("prompt") or ""
+    if agent == "codex":
+        argv = ["codex", "exec", *(["--dangerously-bypass-approvals-and-sandbox"] if bypass else []), prompt]
+    elif agent == "copilot":
+        argv = ["copilot", "-p", prompt, *(["--allow-all"] if bypass else [])]
+    else:
+        argv = ["claude", "-p", prompt, "--session-id", session_id, *(["--dangerously-skip-permissions"] if bypass else [])]
+        if identity_dir:
+            argv = ["env", f"CLAUDE_CONFIG_DIR={identity_dir}", f"DIRECTOR_IDENTITY={identity_key}", *argv]
+    return argv if WINDOWS else [login_shell(), "-lc", 'exec "$@"', "director-automation", *argv]
+
+
+def start(a, manual=False):
+    """Starts one run, or records a skip when the last one is still live. Call under the lock."""
+    runs = load_runs(a["id"])
+    archive_one(a["id"], runs)
+    if any(r.get("state") == "live" for r in runs):
+        if runs and runs[0].get("state") == "skipped":
+            runs[0]["count"] = runs[0].get("count", 1) + 1
+            runs[0]["at"] = now_ms()
+        else:
+            runs.insert(0, {"id": f"skip-{now_ms()}", "state": "skipped", "at": now_ms(), "count": 1, "manual": manual})
+        save_runs(a["id"], runs)
+        return None
+    stamp = datetime.now().strftime("%Y%m%dt%H%M%S")
+    name = slug(a.get("name"))
+    run = {"id": f"{a['id']}-{stamp}", "state": "live", "started": now_ms(), "manual": manual,
+           "kind": a.get("kind", "agent"), "agent": a.get("agent") if a.get("kind") != "script" else None,
+           "repo": a.get("repo"), "branch": f"auto/{name}-{stamp}"}
+    try:
+        cfg = read_json(os.path.join(DIR, "config.json"), {})
+        repo = next((r for r in cfg.get("repos", []) if r.get("repo") == a.get("repo")), None)
+        paths = (repo or {}).get("machines", {}).get("")
+        if not paths or not paths.get("clone"):
+            raise RuntimeError(f"{a.get('repo')} isn't set up on this computer (Repositories)")
+        clone = expand(paths["clone"])
+        wts = expand(paths.get("worktrees") or os.path.join(clone, ".worktrees"))
+        wt = os.path.join(wts, f"auto-{name}-{stamp}")
+        sh(["git", "-C", clone, "fetch", "-q", "origin"], timeout=60)
+        code, out, _ = sh(["git", "-C", clone, "rev-parse", "--abbrev-ref", "origin/HEAD"])
+        base_ref = out.strip() if code == 0 and out.strip() else "HEAD"
+        code, out, err = sh(["git", "-C", clone, "rev-parse", base_ref])
+        if code != 0:
+            raise RuntimeError(f"can't find {base_ref} in {clone}: {err.strip()}")
+        run["base"] = out.strip()
+        os.makedirs(wts, exist_ok=True)
+        code, _, err = sh(["git", "-C", clone, "worktree", "add", "-q", "-b", run["branch"], wt, run["base"]], timeout=120)
+        if code != 0:
+            raise RuntimeError(f"git worktree add failed: {err.strip()}")
+        run["worktree"], run["clone"] = wt, clone
+        ident = None
+        if a.get("kind") != "script" and (a.get("agent") or "claude") == "claude" and repo and repo.get("identity"):
+            ident = next((i for i in cfg.get("identities", []) if i.get("key") == repo["identity"]), None)
+        if a.get("kind") != "script" and (a.get("agent") or "claude") == "claude":
+            run["session"] = str(uuid.uuid4())
+        argv = command(a, run.get("session"), expand(ident["configDir"]) if ident else None, ident["key"] if ident else None)
+        space = f"auto{a['id']}{stamp.replace('t', '')}"[:40]
+        term = f"auto-{name}"[:24] + "-" + stamp[-6:]
+        code, out, err = hc("run", "--bg", "--json", "--no-parent", "--name", term, "--cwd", wt,
+                            "--label", f"herdr.space={space}", "--label", f"herdr.tab={space}",
+                            "--label", f"director.automation={a['id']}", "--label", f"director.run={run['id']}",
+                            "--", *argv)
+        if code != 0:
+            raise RuntimeError(f"hc run failed: {(err or out).strip()}")
+        run["address"], run["space"] = json.loads(out)["address"], space
+    except Exception as e:  # recorded as a failed run, so it shows in Director
+        run.update(state="failed", ended=now_ms(), error=str(e), exit=None)
+    runs.insert(0, run)
+    save_runs(a["id"], prune(runs))
+    return run
+
+
+def codex_session(wt, since):
+    """Codex names its session in ~/.codex/sessions; find the one that ran in this worktree."""
+    root = os.path.expanduser("~/.codex/sessions")
+    best = None
+    for dirpath, _, files in os.walk(root):
+        for f in files:
+            if not f.endswith(".jsonl"):
+                continue
+            p = os.path.join(dirpath, f)
+            try:
+                if os.path.getmtime(p) * 1000 < since - 60000:
+                    continue
+                with open(p, encoding="utf-8") as fh:
+                    meta = json.loads(fh.readline()).get("payload", {})
+                if meta.get("cwd") == wt:
+                    best = meta.get("id") or meta.get("session_id")
+            except (OSError, ValueError):
+                continue
+    return best
+
+
+def worktree_changed(r):
+    wt = r.get("worktree")
+    if not wt or not os.path.isdir(wt):
+        return False
+    code, out, _ = sh(["git", "-C", wt, "status", "--porcelain"])
+    if code != 0 or out.strip():
+        return True
+    code, out, _ = sh(["git", "-C", wt, "rev-list", "--count", f"{r.get('base')}..HEAD"])
+    return code != 0 or out.strip() != "0"
+
+
+def archive_one(aid, runs):
+    changed = False
+    for r in runs:
+        if r.get("state") != "live" or not r.get("address"):
+            continue
+        code, out, _ = hc("get", r["address"], "--json")
+        info = {}
+        if code == 0:
+            try:
+                info = json.loads(out)
+            except ValueError:
+                info = {}
+            if info.get("state") == "live":
+                continue
+        code, screen, _ = hc("read", r["address"], timeout=30)
+        r["screen"] = "\n".join(screen.rstrip().split("\n")[-300:]) if code == 0 else r.get("screen")
+        r["exit"] = info.get("exit_code")
+        r["ended"] = info.get("finished_ms") or now_ms()
+        r["state"] = "failed" if (r["exit"] not in (0, None)) else "done"
+        if r.get("agent") == "codex" and r.get("worktree"):
+            r["session"] = codex_session(r["worktree"], r.get("started", 0))
+        hc("rm", r["address"])
+        r["kept"] = worktree_changed(r)
+        if not r["kept"] and r.get("worktree") and r.get("clone"):
+            sh(["git", "-C", r["clone"], "worktree", "remove", "--force", r["worktree"]])
+        changed = True
+    return changed
+
+
+def prune(runs):
+    for r in runs[KEEP:]:
+        if r.get("branch") and r.get("clone") and not r.get("kept") and r.get("state") != "live":
+            sh(["git", "-C", r["clone"], "branch", "-D", r["branch"]])
+    return runs[:KEEP]
+
+
+def archive_all():
+    if not os.path.isdir(RUNS):
+        return
+    for f in os.listdir(RUNS):
+        if f.endswith(".json"):
+            aid = f[:-5]
+            runs = load_runs(aid)
+            if archive_one(aid, runs):
+                save_runs(aid, prune(runs))
+
+
+def tick():
+    with Lock():
+        archive_all()
+        state = read_json(os.path.join(AUTO, "state.json"), {})
+        state.setdefault("checked", {})
+        state.setdefault("once", {})
+        for a in automations():
+            if not a.get("active"):
+                continue
+            if due(a, state):
+                start(a)
+                if (a.get("schedule") or {}).get("once") is not None:
+                    state["once"][a["id"]] = int(a["schedule"]["once"])
+            state["checked"][a["id"]] = now_ms()
+        state["tick"] = now_ms()
+        write_json(os.path.join(AUTO, "state.json"), state)
+
+
+def run_now(aid):
+    a = next((x for x in automations() if x.get("id") == aid), None)
+    if not a:
+        raise SystemExit(f"director-automation: no automation {aid}")
+    with Lock():
+        r = start(a, manual=True)
+    print(json.dumps(r or {"skipped": True}))
+
+
+# ---------- the scheduler job: one, every minute ----------
+
+LABEL = "dev.herdr.director.automations"
+
+
+def plist_path():
+    return os.path.expanduser(f"~/Library/LaunchAgents/{LABEL}.plist")
+
+
+def install():
+    me, py = os.path.abspath(__file__), sys.executable
+    log = os.path.join(AUTO, "scheduler.log")
+    os.makedirs(AUTO, exist_ok=True)
+    path = os.pathsep.join(dict.fromkeys([os.path.expanduser(p) for p in os.environ.get("PATH", "").split(os.pathsep) + EXTRA_PATH if p]))
+    if sys.platform == "darwin":
+        import plistlib
+        p = plist_path()
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            plistlib.dump({"Label": LABEL, "ProgramArguments": [py, me, "tick"], "StartInterval": 60, "RunAtLoad": True,
+                           "AbandonProcessGroup": True, "StandardOutPath": log, "StandardErrorPath": log,
+                           "EnvironmentVariables": {"PATH": path, "HERDR_APP_HOME": HOME}}, f)
+        dom = f"gui/{os.getuid()}"
+        sh(["launchctl", "bootout", dom, p])
+        code, _, err = sh(["launchctl", "bootstrap", dom, p])
+        if code != 0:
+            raise SystemExit(f"launchctl bootstrap failed: {err.strip()}")
+    elif WINDOWS:
+        pyw = os.path.join(os.path.dirname(py), "pythonw.exe")
+        exe = pyw if os.path.exists(pyw) else py
+        code, _, err = sh(["schtasks", "/Create", "/F", "/SC", "MINUTE", "/MO", "1", "/TN", "Director Automations",
+                           "/TR", f'"{exe}" "{me}" tick'])
+        if code != 0:
+            raise SystemExit(f"schtasks failed: {err.strip()}")
+    else:
+        line = f"* * * * * PATH='{path}' HERDR_APP_HOME='{HOME}' '{py}' '{me}' tick >>'{log}' 2>&1 # {LABEL}"
+        _, cur, _ = sh(["crontab", "-l"])
+        keep = [l for l in cur.splitlines() if LABEL not in l]
+        r = subprocess.run(["crontab", "-"], input="\n".join(keep + [line]) + "\n", text=True, capture_output=True)
+        if r.returncode != 0:
+            raise SystemExit(f"crontab failed: {r.stderr.strip()}")
+    print(json.dumps(status()))
+
+
+def uninstall():
+    if sys.platform == "darwin":
+        sh(["launchctl", "bootout", f"gui/{os.getuid()}", plist_path()])
+        try:
+            os.remove(plist_path())
+        except OSError:
+            pass
+    elif WINDOWS:
+        sh(["schtasks", "/Delete", "/F", "/TN", "Director Automations"])
+    else:
+        _, cur, _ = sh(["crontab", "-l"])
+        keep = [l for l in cur.splitlines() if LABEL not in l]
+        subprocess.run(["crontab", "-"], input="\n".join(keep) + ("\n" if keep else ""), text=True, capture_output=True)
+    print(json.dumps(status()))
+
+
+def status():
+    state = read_json(os.path.join(AUTO, "state.json"), {})
+    if sys.platform == "darwin":
+        code, _, _ = sh(["launchctl", "print", f"gui/{os.getuid()}/{LABEL}"])
+        on, how = code == 0, "launchd"
+    elif WINDOWS:
+        code, _, _ = sh(["schtasks", "/Query", "/TN", "Director Automations"])
+        on, how = code == 0, "Task Scheduler"
+    else:
+        _, cur, _ = sh(["crontab", "-l"])
+        on, how = LABEL in cur, "cron"
+    return {"installed": on, "scheduler": how, "tick": state.get("tick")}
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "tick"
+    if cmd == "tick":
+        tick()
+    elif cmd == "run" and len(sys.argv) > 2:
+        run_now(sys.argv[2])
+    elif cmd == "archive":
+        with Lock():
+            archive_all()
+    elif cmd == "install":
+        install()
+    elif cmd == "uninstall":
+        uninstall()
+    elif cmd == "status":
+        print(json.dumps(status()))
+    else:
+        print(__doc__.strip())
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

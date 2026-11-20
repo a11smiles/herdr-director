@@ -6,14 +6,14 @@ import { chip, pill, button, muted, glyph } from "../lib/ui.js";
 import { openRepos } from "../lib/nav.js";
 import { S, cfg, projectKey, sessionList, setStatus, statusColor, toastError, refreshNow, loadConfig, configured, loadRepoIssues, machineName, repoEntries, repoPaths, projectsFolder, setProjectsFolder, tildify, expandPath, setEditor, agentInstructions, identities, identityFor, identityArgv, addIdentity, removeIdentity, setupIdentity } from "../lib/store.js";
 
-const label = (text) => div().text_size(11).font_semibold().text_color(theme().muted).child(text.toUpperCase());
-const choice = (id, text, on, onClick, opts = {}) => {
+export const label = (text) => div().text_size(11).font_semibold().text_color(theme().muted).child(text.toUpperCase());
+export const choice = (id, text, on, onClick, opts = {}) => {
   const t = theme();
   return h_flex().id(id).h(28).px(10).gap(6).items_center().rounded(7).cursor_pointer().text_size(12.5).flex_none()
     .bg(on ? t.selected : t.raised).border(1).border_color(on ? t.accent : t.border).text_color(on ? t.foreground : t.muted)
     .when(Boolean(opts.off), (el) => el.opacity(0.45)).on_click(onClick).child(text);
 };
-const field = (state, h = 32) => {
+export const field = (state, h = 32) => {
   const t = theme();
   return div().w_full().h(h).px(10).flex().items_center().rounded(7).bg(t.canvas).border(1).border_color(t.input).text_size(13).child(Input.new(state));
 };

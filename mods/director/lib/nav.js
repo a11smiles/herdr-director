@@ -4,7 +4,7 @@ import { run, shared, setShared, openOverlay } from "herdr";
 
 export const VIEWS = [
   ["dashboard", "Dashboard"], ["control", "Control panel"], ["pm", "Project management"], ["sessions", "Sessions"], ["history", "History"],
-  ["board", "Board"], ["questions", "Questions"], ["alerts", "Alerts"], ["machines", "Machines"],
+  ["board", "Board"], ["questions", "Questions"], ["alerts", "Alerts"], ["automations", "Automations"], ["machines", "Machines"],
 ];
 
 // Views that use the whole width: no navigation panel beside them.
