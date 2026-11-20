@@ -964,11 +964,15 @@ async function copilotQuota() {
   const q = key ? snaps[key] : null;
   if (!q) return null;
   const resetAt = toMs(r.quota_reset_date_utc ?? r.quota_reset_date ?? null);
-  const label = /credit/i.test(key) ? "AI credits" : key === "premium_interactions" ? "premium requests" : key.replaceAll("_", " ");
+  // Copilot moved from premium requests to AI credits, but the quota kept its old key: it's
+  // credits when the key says so or GitHub marks the account (or quota) as token-based billing.
+  const credits = /credit/i.test(key) || Boolean(q.token_based_billing ?? r.token_based_billing) || typeof q.credits_used === "number";
+  const label = credits ? "AI credits" : key === "premium_interactions" ? "premium requests" : key.replaceAll("_", " ");
   if (q.unlimited) return { label, pct: 0, unlimited: true, resetAt, detail: "unlimited on your plan" };
   const pctLeft = typeof q.percent_remaining === "number" ? q.percent_remaining : q.entitlement ? (q.remaining / q.entitlement) * 100 : null;
   if (pctLeft === null) return null;
-  const detail = q.entitlement ? `${fmtNum(Math.max(0, Math.round(q.entitlement - (q.remaining ?? 0))))} of ${fmtNum(q.entitlement)} used${q.overage_count ? ` · ${fmtNum(q.overage_count)} over` : ""}` : null;
+  const used = typeof q.credits_used === "number" ? q.credits_used : q.entitlement - (q.remaining ?? 0);
+  const detail = q.entitlement ? `${fmtNum(Math.max(0, Math.round(used)))} of ${fmtNum(q.entitlement)}${credits ? " credits" : ""} used${q.overage_count ? ` · ${fmtNum(q.overage_count)} over` : ""}` : null;
   return { label, pct: Math.max(0, 100 - pctLeft), unlimited: false, resetAt, detail };
 }
 
