@@ -3,12 +3,13 @@
 import { run, shared, setShared, openOverlay } from "herdr";
 
 export const VIEWS = [
-  ["dashboard", "Dashboard"], ["control", "Control panel"], ["pm", "Project management"], ["sessions", "Sessions"], ["history", "History"],
-  ["board", "Board"], ["questions", "Questions"], ["alerts", "Alerts"], ["automations", "Automations"], ["machines", "Machines"],
+  ["dashboard", "Dashboard"], ["control", "Control panel"], ["sessions", "Sessions"], ["history", "History"],
+  ["pm", "Project management"], ["board", "Board"], ["roi", "ROI"], ["questions", "Questions"], ["alerts", "Alerts"],
+  ["automations", "Automations"], ["machines", "Machines"],
 ];
 
 // Views that use the whole width: no navigation panel beside them.
-const FULL_WIDTH = new Set(["dashboard", "control"]);
+const FULL_WIDTH = new Set(["dashboard", "control", "roi"]);
 
 export const currentView = () => shared("director.view") ?? "dashboard";
 

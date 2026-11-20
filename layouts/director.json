@@ -445,6 +445,16 @@
               }
             },
             {
+              "id": "roi",
+              "type": "block",
+              "content": {
+                "mod": "director",
+                "props": {
+                  "view": "roi"
+                }
+              }
+            },
+            {
               "id": "questions",
               "type": "block",
               "content": {
