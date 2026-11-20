@@ -1074,7 +1074,11 @@ const STATS = `if [ -r /proc/meminfo ]; then
 n=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1); l=$(cut -d' ' -f1 /proc/loadavg)
 t=$(awk '/MemTotal/{print $2}' /proc/meminfo); a=$(awk '/MemAvailable/{print $2}' /proc/meminfo)
 d=$(df -Pk "$HOME" | awk 'NR==2{print $5}')
-echo "linux $n $l $((t*1024)) $(((t-a)*1024)) $d"
+# CPU busy %: the share of non-idle time across all cores over half a second.
+s1=$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8+$9, $5+$6}' /proc/stat); sleep 0.5
+s2=$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8+$9, $5+$6}' /proc/stat)
+c=$(echo "$s1 $s2" | awk '{dt=$3-$1; di=$4-$2; if (dt>0) printf "%.1f", 100*(dt-di)/dt; else print 0}')
+echo "linux $n $l $((t*1024)) $(((t-a)*1024)) $d $c"
 hostname 2>/dev/null || cat /etc/hostname
 # GPU (NVIDIA only on Linux): "gpu|<util %>|<cores>|<name>|<count>"
 if command -v nvidia-smi >/dev/null 2>&1; then
@@ -1085,7 +1089,10 @@ n=$(sysctl -n hw.ncpu); l=$(sysctl -n vm.loadavg | awk '{print $2}'); t=$(sysctl
 p=$(sysctl -n hw.pagesize 2>/dev/null || echo 16384)
 u=$(vm_stat | awk -v ps="$p" '/Pages active/{a=$3}/Pages wired/{w=$4}/occupied by compressor/{c=$5} END{gsub(/[.]/,"",a);gsub(/[.]/,"",w);gsub(/[.]/,"",c);print (a+w+c)*ps}')
 d=$(df -Pk "$HOME" | awk 'NR==2{print $5}')
-echo "darwin $n $l $t $u $d"
+# CPU busy %: every process's recent CPU share, summed and spread over the cores. (The load
+# average isn't this: macOS counts waiting threads too, so it often runs at 2-3x the core count.)
+c=$(ps -A -o %cpu= | awk -v n="$n" '{s+=$1} END{if (n>0) printf "%.1f", s/n; else print 0}')
+echo "darwin $n $l $t $u $d $c"
 scutil --get ComputerName 2>/dev/null || hostname -s
 # GPU: how hard it's working, from its power-state residency weighted by clock (Director's
 # gpu-usage helper reads IOReport like macmon, no sudo). Falls back to macmon if it's installed,
@@ -1129,10 +1136,10 @@ export async function refreshMachines() {
         gpu = util === "" ? null : Number(util);
         gpuActive = active ? Number(active) : null; gpuMhz = mhz ? Number(mhz) : null;
       } else if (full) gpuInfo = { cores: null, name: null, count: 0, none: true };
-      const [os, n, load, total, used, disk] = (line ?? "").trim().split(/\s+/);
+      const [os, n, load, total, used, disk, busy] = (line ?? "").trim().split(/\s+/);
       if (r.code !== 0 || !["linux", "darwin"].includes(os) || !Number(total)) throw new Error((r.stderr || "couldn't read this machine's stats").trim().split("\n").pop());
       const cpus = Number(n) || 1;
-      S.machineStats[m.name ?? ""] = { os, cpus, load: Number(load), cpu: Math.min(100, (Number(load) / cpus) * 100),
+      S.machineStats[m.name ?? ""] = { os, cpus, load: Number(load), cpu: Math.min(100, Math.max(0, Number(busy) || 0)),
         host: (host ?? "").trim() || null, memTotal: Number(total), memUsed: Number(used), mem: (Number(used) / Number(total)) * 100, disk: Number(String(disk).replace("%", "")) || null,
         gpu, gpuActive, gpuMhz, gpuInfo, at: Date.now() };
     } catch (e) { S.machineStats[m.name ?? ""] = { error: String(e?.message ?? e) }; }

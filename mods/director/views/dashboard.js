@@ -75,7 +75,7 @@ export const dashboard = {
           .child(div().flex_1())
           .child(div().text_size(12).text_color(t.dim).child(`${n} session${n === 1 ? "" : "s"}`)))
         .when(Boolean(st.cpus), (el) => el
-          .child(meter("Load", st.cpu, `${st.load?.toFixed(2)} on ${st.cpus}`))
+          .child(meter("CPU", st.cpu, `${Math.round(st.cpu)}% · load ${st.load?.toFixed(1)}`))
           .child(meter("RAM", st.mem, `${(st.memUsed / GiB).toFixed(1)} / ${(st.memTotal / GiB).toFixed(0)} GB`))
           .when(st.gpu != null, (e2) => e2.child(meter("GPU", st.gpu, gpuDetail(st))))
           .when(st.disk != null, (e2) => e2.child(meter("Disk", st.disk, `${st.disk}% of home`))))
