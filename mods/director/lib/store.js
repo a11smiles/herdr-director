@@ -421,7 +421,7 @@ const PROJECT_QUERY = `query($owner: String!, $number: Int!, $cursor: String) {
           nodes { id
             fieldValues(first: 30) { nodes {
               __typename
-              ... on ProjectV2ItemFieldSingleSelectValue { name optionId field { ... on ProjectV2FieldCommon { name } } }
+              ... on ProjectV2ItemFieldSingleSelectValue { name optionId updatedAt field { ... on ProjectV2FieldCommon { name } } }
               ... on ProjectV2ItemFieldIterationValue { title startDate duration iterationId field { ... on ProjectV2FieldCommon { name } } }
               ... on ProjectV2ItemFieldNumberValue { number field { ... on ProjectV2FieldCommon { name } } }
               ... on ProjectV2ItemFieldDateValue { date field { ... on ProjectV2FieldCommon { name } } }
@@ -473,11 +473,11 @@ async function fetchProject(p) {
         repo: c.repository?.nameWithOwner, type: c.issueType?.name ?? null,
         parent: c.parent ? { number: c.parent.number, title: c.parent.title, type: c.parent.issueType?.name ?? null } : null,
         labels: (c.labels?.nodes ?? []).map((l) => ({ name: l.name, color: l.color })),
-        status: null, iteration: null, estimate: null, start: null, target: null };
+        status: null, statusAt: null, iteration: null, estimate: null, start: null, target: null };
       for (const v of n.fieldValues.nodes) {
         const name = v?.field?.name;
         if (!name) continue;
-        if (name === f.status) it.status = v.name;
+        if (name === f.status) { it.status = v.name; it.statusAt = Date.parse(v.updatedAt) || null; } // when the status was last set
         else if (name === f.iteration) it.iteration = { id: v.iterationId, title: v.title, startDate: v.startDate, duration: v.duration };
         else if (name === f.estimate) it.estimate = v.number ?? null;
         else if (name === f.start) it.start = v.date ?? null;

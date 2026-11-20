@@ -63,18 +63,24 @@ export function refreshBuilt() {
 function facts(data, pkey) {
   const c = cfg();
   const snaps = snapshotsOf(pkey) ?? { days: [], firstSeen: {} };
-  const doneSet = new Set(c.statuses.done);
+  const doneSet = new Set(c.statuses.done), wipSet = new Set(c.statuses.wip);
+  // A status first seen on the first snapshot day was already set before Director started
+  // recording, so that time says nothing about when the item got there.
+  const recordedFrom = snaps.days.length ? Date.parse(snaps.days[0].date) + DAY : Infinity;
   const work = [];
   for (const it of data.items) {
     if (it.type === c.types.question) continue;
-    const seen = snaps.firstSeen[it.itemId] ?? {};
-    let start = null;
-    for (const n of c.statuses.wip) if (seen[n] && (start === null || seen[n] < start)) start = seen[n];
+    const raw = snaps.firstSeen[it.itemId] ?? {};
+    const seen = (n) => (raw[n] && raw[n] >= recordedFrom ? raw[n] : null);
+    // GitHub records when the status was last set; the snapshots fill in earlier statuses.
+    const setAt = it.statusAt ?? seen(it.status);
+    let start = wipSet.has(it.status) ? setAt : null;
+    for (const n of c.statuses.wip) { const t = seen(n); if (t && (start === null || t < start)) start = t; }
     work.push({
       it, pts: it.estimate ?? 0,
-      done: it.closedAt ?? (doneSet.has(it.status) ? seen[it.status] ?? it.updatedAt : null),
+      done: it.closedAt ?? (doneSet.has(it.status) ? setAt ?? it.updatedAt : null),
       start: start ?? it.createdAt,
-      since: seen[it.status] ?? it.updatedAt,
+      since: setAt ?? it.updatedAt,
     });
   }
   return { c, snaps, work };
@@ -161,9 +167,13 @@ function buildCharts(data, pkey) {
   {
     const weeks = Array.from({ length: 12 }, (_, i) => ({ start: weekStart + i * 7 * DAY, items: [] }));
     for (const w of work) { const i = week(w.done); if (i >= 0 && i < 12) weeks[i].items.push(w.it); }
-    // Median over the weeks since work started being finished, so quiet weeks before then don't drag it to 0.
-    const first = weeks.findIndex((x) => x.items.length > 0);
-    out.throughput = { weeks, median: first < 0 ? 0 : median(weeks.slice(first).map((x) => x.items.length)), weeksCounted: first < 0 ? 0 : 12 - first };
+    // Average over the weeks since the project's oldest working date (its first item), so weeks
+    // before the project existed don't drag it down; quiet weeks after that do count.
+    const born = Math.min(...work.map((w) => w.it.createdAt).filter(Number.isFinite));
+    const first = Number.isFinite(born) ? Math.max(0, week(born)) : 12;
+    const counted = weeks.slice(first);
+    out.throughput = { weeks, first, weeksCounted: counted.length,
+      average: counted.length ? counted.reduce((a, x) => a + x.items.length, 0) / counted.length : 0 };
   }
   {
     const weeks = Array.from({ length: 12 }, (_, i) => ({ start: weekStart + i * 7 * DAY, opened: [], closed: [] })).slice(-8);
