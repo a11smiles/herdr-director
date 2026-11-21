@@ -1,5 +1,6 @@
 // One session = one herdr space. Its header, its session bar (Agents, Plan, Spec, Worktree,
 // Changes, Servers, PR), the agent tabs above its terminals, and the panel views.
+import { agentTabLabel } from "../lib/agent-label.js";
 import { div } from "gpui-kit";
 import { h_flex, v_flex, TextView, InputState, Input } from "gpui-base";
 import { theme, run, exec, terminals, focused, notify, panes } from "herdr";
@@ -82,7 +83,7 @@ export const agentTabs = {
     const t = theme(), s = activeSession();
     if (!s) return div();
     const f = focused();
-    const tabs = [...s.agents.map((a, i) => ({ ...a, label: i === 0 ? `primary · ${a.program?.name ?? ""}` : a.name })), ...s.kids.map((k) => ({ ...k, label: k.name, sub: true }))];
+    const tabs = [...s.agents.map((a, i) => ({ ...a, label: agentTabLabel(a, i) })), ...s.kids.map((k) => ({ ...k, label: k.name, sub: true }))];
     return h_flex().size_full().gap(2).items_end().overflow_x_scrollbar().border_b(1).border_color(t.border)
       .children(tabs.map((a) => {
         const on = f?.terminal === a.address;
@@ -101,7 +102,7 @@ export const plan = {
   render() {
     const t = theme(), s = activeSession();
     if (!s) return noSession();
-    const all = [...s.agents.map((a, i) => ({ ...a, label: i === 0 ? `primary · ${a.program?.name ?? ""}` : a.name })), ...s.kids.map((k) => ({ ...k, label: k.name }))];
+    const all = [...s.agents.map((a, i) => ({ ...a, label: agentTabLabel(a, i) })), ...s.kids.map((k) => ({ ...k, label: k.name }))];
     return page("plan",
       muted("Each agent's steps, as it reports them to herdr in status records (plan/1, plan/2, …)."),
       all.map((a) => {
