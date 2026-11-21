@@ -1,8 +1,8 @@
-// node mods/director/lib/roi-math.test.mjs
+// node tests/unit/roi-math.test.mjs
 // Reproduces "Economics of Agent Value" §5.1 and §5.2 exactly, plus hand-computed checks of the
 // acceptance rules, amortization and the local-model savings estimate.
 import assert from "node:assert/strict";
-import * as M from "./roi-math.js";
+import * as M from "../../mods/director/lib/roi-math.js";
 
 let failed = 0, passed = 0;
 const test = (name, fn) => { try { fn(); passed += 1; console.log(`ok   ${name}`); } catch (e) { failed += 1; console.log(`FAIL ${name}\n     ${e.message}`); } };
@@ -165,13 +165,90 @@ test("funnel: train stages derived from the train (no matching checks)", () => {
   // 2062 was dropped with a closed train and 2069 left out for a failure: corrective cycles.
   assert.deepEqual(m.cur.settled.map((s) => s.outcome), ["accepted", "corrected", "corrected"]);
 });
+test("funnel: stabilization counts merges still inside their window as passing for now, so the rolled rate isn't 0", () => {
+  const mk = (number, daysAgo) => ({ ...pr({ number, mergedAt: now - daysAgo * D, createdAt: now - (daysAgo + 1) * D }), verdicts: [{ verdict: "Ready", at: now - (daysAgo + 1) * D, source: "marker" }] });
+  const m = M.buildRoi({ now, periodDays: 90, conf: { stabilizationDays: 28, enablementLabels: [], enablementLifeDays: 182, trainChecks: { build: null, matrix: null } },
+    prs: [mk(1, 60), mk(2, 10), mk(3, 5)], trains: [], evidence: {}, ledger: [], inference: [], earliest: now - 100 * D });
+  const stab = m.funnel.stages[3];
+  assert.equal(stab.reached, 3); assert.equal(stab.passed, 3); assert.equal(stab.provisional, 2);
+  assert.ok(m.funnel.rolled > 0);
+});
+test("GitHub's billed cost is a TCAD line: inside the period, watched repos and org-wide lines, raising U", () => {
+  const conf = { stabilizationDays: 28, enablementLabels: [], enablementLifeDays: 182, trainChecks: {} };
+  const prs = [pr({ number: 1, createdAt: now - 20 * D, mergedAt: now - 19 * D }), pr({ number: 2, createdAt: now - 10 * D, mergedAt: now - 9 * D })];
+  const github = { repos: ["r"], owners: [{ owner: "o", kind: "org" }], items: [
+    { at: now - 5 * D, product: "actions", repo: "r", net: 30 },
+    { at: now - 6 * D, product: "ghas", repo: "", net: 20 },
+    { at: now - 6 * D, product: "actions", repo: "not-watched", net: 500 },
+    { at: now - 200 * D, product: "actions", repo: "r", net: 900 },
+  ] };
+  const base = M.buildRoi({ now, periodDays: 30, conf, prs, trains: [], evidence: {}, ledger: [], inference: [], earliest: now - 100 * D });
+  const m = M.buildRoi({ now, periodDays: 30, conf, prs, trains: [], evidence: {}, ledger: [], inference: [], earliest: now - 100 * D, github });
+  assert.equal(m.cur.costs.gh, 50);
+  assert.deepEqual(m.cur.direct.ghByProduct, { Actions: 30, "Advanced Security": 20 });
+  assert.equal(m.cur.total - base.cur.total, 50);
+  assert.ok(m.cur.U > (base.cur.U ?? 0));
+  assert.equal(m.trend.reduce((a, b) => a + (b.costs?.gh || 0), 0), 50, "the trend's buckets carry it too");
+});
+test("CI: billed Actions dollars shared by runner minutes; each PR and train gets its own, and its harness pays it", () => {
+  const conf = { stabilizationDays: 28, enablementLabels: [], enablementLifeDays: 182, trainChecks: {}, costAttribution: "active" };
+  const meta = (harness, model, active) => ({ agents: [{ role: "developer", harness, model, activeSeconds: active }] });
+  const prs = [pr({ number: 1, repo: "o/r", createdAt: now - 20 * D, mergedAt: now - 19 * D, meta: meta("codex", "gpt-6-astra", 100) }),
+    pr({ number: 2, repo: "o/r", createdAt: now - 10 * D, mergedAt: now - 9 * D, meta: meta("claude-code", "claude-opus-5-5", 100) })];
+  const trains = [{ repo: "o/r", number: 50, createdAt: now - 8 * D, mergedAt: now - 7 * D, state: "MERGED", checks: [], body: { included: [2], leftOut: [] }, meta: null }];
+  const github = { repos: ["r"], owners: [], items: [{ at: now - 5 * D, product: "actions", repo: "r", net: 100 }] };
+  const ci = { from: now - 400 * D, runs: [
+    { repo: "o/r", at: now - 19.5 * D, pr: 1, minutes: 60, weighted: 60 },
+    { repo: "o/r", at: now - 9.5 * D, pr: 2, minutes: 20, weighted: 20 },
+    { repo: "o/r", at: now - 7.5 * D, pr: 50, minutes: 10, weighted: 10 },
+    { repo: "o/r", at: now - 3 * D, pr: null, minutes: 10, weighted: 10 },
+    { repo: "o/r", at: now - 300 * D, pr: 1, minutes: 999, weighted: 999 },
+  ] };
+  const m = M.buildRoi({ now, periodDays: 30, conf, prs, trains, evidence: {}, ledger: [], inference: [], earliest: now - 100 * D, github, ci });
+  const c = m.cur.ci;
+  assert.equal(c.minutes, 100);
+  assert.equal(c.byKind.task.minutes, 80); assert.equal(c.byKind.train.minutes, 10); assert.equal(c.byKind.other.minutes, 10);
+  assert.equal(c.perPr.get("o/r#1").cost, 60); assert.equal(c.perPr.get("o/r#50").cost, 10);
+  assert.ok(c.covered);
+  // Same active time, so the shared rest splits evenly; codex's PR used 3× the CI.
+  const codex = m.agents.rows.find((r) => r.key.startsWith("codex")), claude = m.agents.rows.find((r) => r.key.startsWith("claude"));
+  assert.ok(Math.abs((codex.cost - claude.cost) - (60 - 20)) < 1e-9, "the difference is their own CI");
+  assert.ok(Math.abs(codex.cost + claude.cost - m.cur.total) < 1e-9, "nothing lost or counted twice");
+  assert.equal(m.trend.reduce((a, b) => a + b.ci.task, 0), 80);
+});
+const isoDayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
+test("your time: oversight starts at the first PR; merges in an automated batch aren't yours; cash leaves your time out", () => {
+  const conf = { stabilizationDays: 28, enablementLabels: [], enablementLifeDays: 182, trainChecks: {}, loadedRate: 100, oversightHoursWeekly: 7,
+    humanMinutes: { question: 0, merge: 6, train: 0, alert: 0 }, licenses: [{ name: "Plan", monthly: 300 }] };
+  const t0 = now - 14 * D; // the first PR, two weeks ago, in a 90-day period
+  const batch = [0, 1, 2].map((i) => pr({ number: 10 + i, createdAt: t0 + i * 3600000, mergedAt: now - 5 * D + i * 60000 }));
+  const byHand = [pr({ number: 20, createdAt: t0, mergedAt: now - 3 * D }), pr({ number: 21, createdAt: t0, mergedAt: now - 2 * D })];
+  const m = M.buildRoi({ now, periodDays: 90, conf, prs: [...batch, ...byHand], trains: [], evidence: {}, ledger: [], inference: [], earliest: null });
+  const c = m.cur;
+  assert.equal(c.events.merge, 2); assert.equal(c.events.mergeAutomated, 3);
+  assert.ok(Math.abs(c.direct.human.oversightDays - 14) < 1e-6, "oversight from the first PR, not the whole 90 days");
+  assert.ok(Math.abs(c.costs.hum - (2 * 6 / 60 + 14) * 100) < 1e-6);
+  assert.ok(Math.abs(c.cash - c.costs.lic) < 1e-9, "cash: the plan only");
+  assert.equal(c.Ucash, c.cash / c.A);
+  const m2 = M.buildRoi({ now, periodDays: 90, conf: { ...conf, oversightFrom: isoDayOf(now - 30 * D) }, prs: [...batch, ...byHand], trains: [], evidence: {}, ledger: [], inference: [], earliest: null });
+  assert.ok(Math.abs(m2.cur.direct.human.oversightDays - 30) < 1e-6, "roi.oversightFrom overrides");
+});
 test("settle: closed unmerged → rejected; open → open", () => {
   assert.equal(M.settle(pr({ mergedAt: null, state: "CLOSED" }), [], [], now, 28).outcome, "rejected");
   assert.equal(M.settle(pr({ mergedAt: null, state: "OPEN" }), [], [], now, 28).outcome, "open");
 });
-test("acceptance: R over decided only; A = O × R", () => {
-  const a = M.acceptance([{ outcome: "accepted" }, { outcome: "accepted" }, { outcome: "corrected" }, { outcome: "rejected" }, { outcome: "pending" }, { outcome: "open" }]);
-  assert.equal(a.O, 6); assert.equal(a.decided, 4); assert.equal(a.R, 0.5); assert.equal(a.A, 3);
+test("acceptance: merged-first-time PRs inside the window count, provisionally; A = O × R", () => {
+  const a = M.acceptance([{ outcome: "accepted" }, { outcome: "accepted" }, { outcome: "corrected" }, { outcome: "rejected" },
+    { outcome: "pending", corrective: false }, { outcome: "pending", corrective: true }, { outcome: "open" }]);
+  // decided = 2 accepted + corrected + rejected + 2 pending = 6; accepted 2 + 1 provisional = 3
+  assert.equal(a.O, 7); assert.equal(a.decided, 6); assert.equal(a.counts.provisional, 1); assert.equal(a.R, 0.5); assert.equal(a.A, 3.5);
+});
+test("parseTrainBody reads the trains' own format: '## Included PRs' and '- #n — sha — …' lines", () => {
+  const body = "Train: `train/2026-11-20-1330`\n\n## Included PRs\n\n- #2123 — `b8c4ff7ba19648489e5f5472d0f958b99c8eb5ac` — closing issue #1998; Ready.\n- #2124 — `015231d8` — closing issue #1774.\n\nLeft out: none. Culprit PRs: none confirmed.\n\n## Matrix timing\n\n| Row | Start |\n";
+  const t = M.parseTrainBody(body);
+  assert.deepEqual(t.included, [2123, 2124]); assert.deepEqual(t.leftOut, []);
+  const t2 = M.parseTrainBody("**Included PRs**\n| #5 | abc |\n\nLeft out:\n- #7: conflicts with #5 in shared/x.ts\n");
+  assert.deepEqual(t2.included, [5]); assert.equal(t2.leftOut[0].pr, 7);
 });
 
 // ---------- parsing ----------
@@ -250,10 +327,64 @@ test("buildRoi: some data", () => {
   const ledger = [{ day: "2026-10-01", harness: "claude-code", role: "developer", activeSeconds: 7200, models: [{ model: "claude-opus-5-5", calls: 3 }], tokens: { input: 1000, output: 100 } }];
   const m = M.buildRoi({ now, periodDays: 90, conf: { ...conf, baselineUnitCost: 500, baselineNote: "test" }, prs, trains: [], evidence: {}, ledger, inference: [], earliest: now - 200 * D });
   assert.equal(m.cur.O, 4); assert.equal(m.cur.counts.pending, 1); assert.equal(m.cur.counts.accepted, 2); assert.equal(m.cur.counts.corrected, 1);
-  near(m.cur.R, 2 / 3, 1e-9); near(m.cur.A, 4 * 2 / 3, 1e-9);
+  // The pending PR merged with no corrective cycle, so it counts provisionally: 3 of 4 decided.
+  assert.equal(m.cur.counts.provisional, 1); near(m.cur.R, 3 / 4, 1e-9); near(m.cur.A, 4 * 3 / 4, 1e-9);
   assert.ok(m.cur.total > 0 && m.cur.U > 0); assert.ok(m.cur.costs.ena > 0, "enablement amortized");
   near(m.cur.total, m.cur.directTotal - m.cur.ena.inP + m.cur.costs.ena, 1e-6, "accrual");
   assert.equal(m.retained.agentLines, 360); assert.equal(m.agents.rows[0].key, "Claude Code · claude-opus-5-5");
+});
+
+// ---------- cost inputs: dated overages, the owner's time, flow ----------
+test("overages: a month's amount counts only for the days of that month inside P", () => {
+  const P0 = Date.UTC(2026, 10, 16), P1 = Date.UTC(2026, 11, 16); // Nov 16 – Dec 16 2026
+  const o = M.overagesInPeriod([{ month: "2026-11", provider: "Claude", amount: 30 }, { month: "2026-12", provider: "Codex", amount: 31 }, { month: "2026-09", provider: "Claude", amount: 99 }], P0, P1);
+  assert.ok(Math.abs(o.byProvider.Claude - 15) < 1e-9, String(o.byProvider.Claude)); // 15 of 30 November days
+  assert.ok(Math.abs(o.byProvider.Codex - 15) < 1e-9, String(o.byProvider.Codex)); // 15 of 31 December days × 31
+  assert.ok(Math.abs(o.total - 30) < 1e-9);
+  assert.equal(M.overagesInPeriod(0, P0, P1).total, 0);
+  assert.ok(Math.abs(M.overagesInPeriod(100, P0, P0 + 30 * M.DAY).total - M.apportion(100, 30)) < 1e-6);
+});
+test("human cost: events × minutes plus weekly oversight, at the loaded rate; agent time is never counted", () => {
+  const h = M.humanCost({ loadedRate: 120, humanMinutes: { question: 12 }, oversightHoursWeekly: 2 }, { question: 10, merge: 6, train: 4, alert: 30 }, 14);
+  // 10×12 + 6×5 + 4×0 + 30×2 = 210 minutes = 3.5 h; + 2 h × 2 weeks = 7.5 h; × $120 = $900
+  assert.ok(Math.abs(h.hours - 7.5) < 1e-9, String(h.hours)); assert.ok(Math.abs(h.cost - 900) < 1e-9);
+});
+test("flow: opened→merged and Complete→merged hours, median and p90", () => {
+  const H = 3600000, t0 = Date.UTC(2026, 10, 1);
+  const s = [1, 2, 3, 4].map((i) => ({ mergedAt: t0 + 10 * i * H, pr: { createdAt: t0, completeAt: i % 2 ? t0 + 2 * H : null } }));
+  const f = M.flowTimes(s, t0, t0 + 100 * H);
+  assert.equal(f.merged, 4); assert.equal(f.lead.median, 30); assert.equal(f.lead.p90, 40);
+  assert.equal(f.queue.n, 2); assert.equal(f.toComplete.median, 2);
+});
+
+// ---------- performance and equivalence at real scale (the app's engine is far slower than node) ----------
+function bigFixture(nPr = 600, nEv = 800) {
+  const now = Date.UTC(2026, 10, 20), D = M.DAY;
+  const hex = (i) => (i * 2654435761 >>> 0).toString(16).padStart(8, "a") + "0".repeat(32);
+  const prs = Array.from({ length: nPr }, (_, i) => ({ repo: "o/r", number: 1000 + i, createdAt: now - (i % 170) * D, mergedAt: i % 4 ? now - (i % 170 - 1) * D : null,
+    state: i % 4 ? "MERGED" : "OPEN", verdicts: [], changesRequested: [], closing: [{ number: 5000 + i }], labels: i % 7 ? [] : ["tooling"], isTrain: false,
+    mergeSha: hex(i).slice(0, 40), headSha: hex(i + 7).slice(0, 40), headRefName: `issue-${i}`, meta: null }));
+  const evidence = { "o/r": Array.from({ length: nEv }, (_, j) => M.evidenceOf({ kind: j % 3 ? "bug" : "pr", number: 9000 + j, createdAt: now - (j % 120) * D,
+    title: j % 50 ? `Baseline: gate timeout on #${1000 + (j % nPr)} and #${1000 + ((j * 7) % nPr)}` : `Revert "x (#${1000 + (j % nPr)})"`,
+    body: j % 9 ? `Seen with #${1000 + ((j * 3) % nPr)}.` : `Caused by #${1000 + ((j * 11) % nPr)}.`, labels: [], url: "u" }, "o/r")) };
+  return { now, prs, evidence };
+}
+test("indexed evidence settles every PR exactly as the full scan does", () => {
+  const { now, prs, evidence } = bigFixture(200, 300);
+  const idx = M.indexEvidence(evidence["o/r"]);
+  for (const p of prs) {
+    const a = M.settle(p, [], evidence["o/r"], now, 28), b = M.settle(p, [], idx(p), now, 28);
+    assert.equal(b.outcome, a.outcome, `PR ${p.number}`); assert.equal(b.evidence.length, a.evidence.length, `PR ${p.number} evidence`);
+  }
+});
+test("buildRoi at real scale (600 PRs, 800 evidence, 180 days) is fast", () => {
+  const { now, prs, evidence } = bigFixture(600, 800);
+  const conf = { stabilizationDays: 28, enablementLabels: ["tooling"], enablementLifeDays: 182, licenses: [{ name: "Max", monthly: 200 }], computeMonthly: 0, overages: [], loadedRate: 100, apiEquivalent: {}, trainChecks: {} };
+  const t = performance.now();
+  const m = M.buildRoi({ now, periodDays: 180, conf, prs, trains: [], evidence, ledger: [], inference: [], questions: [], alerts: [] });
+  const ms = performance.now() - t;
+  assert.ok(m.cur.O > 0, "O"); assert.equal(m.trend.length, 26);
+  assert.ok(ms < 60, `buildRoi took ${ms.toFixed(0)} ms in node; the app's engine is many times slower`);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

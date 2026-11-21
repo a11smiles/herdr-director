@@ -1,5 +1,5 @@
 // The arithmetic of the ROI view, after "Economics of Agent Value" (§4, §5). Pure functions only:
-// no herdr or gpui imports, so `node mods/director/lib/roi-math.test.mjs` can check it against the
+// no herdr or gpui imports, so `node tests/unit/roi-math.test.mjs` can check it against the
 // paper's worked examples. lib/roi.js loads the data; views/roi.js draws what buildRoi() returns.
 //
 // Notation (§4.1): P period, O attempts, R first-pass acceptance, A = O × R accepted outcomes,
@@ -8,10 +8,13 @@
 export const DAY = 86400000;
 export const MONTH_DAYS = 365.25 / 12; // 30.4375: a monthly figure apportioned to a period of days
 
+import { githubCost } from "./ghbilling.js";
+
 // ---------- §4.3–4.8: the core equations ----------
 
-/** TCAD = C_tok + C_hum + C_cmp + C_lic + C_ena. Missing parts count as 0. */
-export const tcad = (c) => (c.tok || 0) + (c.hum || 0) + (c.cmp || 0) + (c.lic || 0) + (c.ena || 0);
+/** TCAD = C_tok + C_hum + C_cmp + C_lic + C_ena, with GitHub's billed platform cost (gh: Actions minutes,
+ *  Code Quality AI credits, its and Advanced Security's licenses) as its own line. Missing parts count as 0. */
+export const tcad = (c) => (c.tok || 0) + (c.hum || 0) + (c.cmp || 0) + (c.lic || 0) + (c.gh || 0) + (c.ena || 0);
 
 /** A = O × R. */
 export const accepted = (O, R) => O * R;
@@ -280,6 +283,24 @@ const shaHit = (shas, pr) => {
   return shas.some((h) => full.some((f) => f.startsWith(h)));
 };
 
+/**
+ * An index of evidence by what its text names: PR/issue numbers, and SHA prefixes (7 characters). Every rule in
+ * evidenceAgainst() needs the evidence to name the PR's number or one of its SHAs, and refs holds every name in
+ * the text, so looking candidates up here gives the same answers as scanning all evidence, without the scan.
+ */
+export function indexEvidence(list) {
+  const byNum = new Map(), bySha = new Map();
+  for (const ev of list ?? []) {
+    for (const n of ev.refs?.nums ?? []) { if (!byNum.has(n)) byNum.set(n, []); byNum.get(n).push(ev); }
+    for (const h of ev.refs?.shas ?? []) { const k = h.slice(0, 7); if (!bySha.has(k)) bySha.set(k, []); bySha.get(k).push(ev); }
+  }
+  return (pr) => {
+    const out = new Set(byNum.get(pr.number) ?? []);
+    for (const sha of [pr.mergeSha, pr.headSha]) for (const ev of bySha.get(String(sha ?? "").slice(0, 7).toLowerCase()) ?? []) out.add(ev);
+    return [...out];
+  };
+}
+
 /** Why an evidence item says this PR didn't stand, or null. */
 export function evidenceAgainst(pr, ev) {
   if (ev.kind === "pr" && ev.number === pr.number) return null;
@@ -302,21 +323,27 @@ export function parseTrainBody(body) {
   const included = [], leftOut = [];
   if (!body) return { included, leftOut };
   let section = null;
+  const addOut = (text) => {
+    const i = text.indexOf(":");
+    const head = i >= 0 ? text.slice(0, i) : text, reason = i >= 0 ? text.slice(i + 1).trim() : "";
+    for (const m of head.matchAll(/#(\d+)/g)) leftOut.push({ pr: Number(m[1]), reason: reason.slice(0, 200), failure: FAILURE.test(reason) && !ADMIN.test(reason) });
+  };
   for (const raw of body.split("\n")) {
     const line = raw.trim();
-    if (/^(\*\*)?included prs?\b/i.test(line)) { section = "in"; continue; }
-    if (/^(\*\*)?left out\b/i.test(line)) { section = "out"; continue; }
-    if (/^<details|^#+\s/.test(line)) section = section === "in" || section === "out" ? null : section;
+    // Section labels as a heading ("## Included PRs"), bold ("**Included PRs**") or plain text.
+    const label = line.replace(/^#+\s*/, "").replace(/^\*\*/, "");
+    if (/^included prs?\b/i.test(label)) { section = "in"; continue; }
+    const out = /^left out\b:?\s*(.*)$/i.exec(label);
+    if (out) { section = "out"; if (out[1] && !/^none\b/i.test(out[1])) addOut(out[1]); continue; }
+    if (/^<details|^#+\s/.test(line)) { section = null; continue; }
     if (section === "in") {
-      const m = /^\|\s*#(\d+)\s*\|/.exec(line);
+      // A table row "| #n | ..." or a list item "- #n — sha — ...": the first number is the PR.
+      const m = /^\|\s*#(\d+)\s*\|/.exec(line) ?? /^[-*]\s*#(\d+)\b/.exec(line);
       if (m) { const pr = Number(m[1]); if (!included.includes(pr)) included.push(pr); }
       else if (line && !line.startsWith("|")) section = null;
     } else if (section === "out") {
-      if (line.startsWith("-") || line.startsWith("*")) {
-        const i = line.indexOf(":");
-        const head = i >= 0 ? line.slice(0, i) : line, reason = i >= 0 ? line.slice(i + 1).trim() : "";
-        for (const m of head.matchAll(/#(\d+)/g)) leftOut.push({ pr: Number(m[1]), reason: reason.slice(0, 200), failure: FAILURE.test(reason) && !ADMIN.test(reason) });
-      } else if (line) section = null;
+      if (line.startsWith("-") || line.startsWith("*")) addOut(line.replace(/^[-*]\s*/, ""));
+      else if (line) section = null;
     }
   }
   return { included, leftOut };
@@ -378,9 +405,12 @@ export function settle(pr, trains, evidence, now, stabilizationDays) {
 export function acceptance(settled) {
   const n = (k) => settled.filter((s) => s.outcome === k).length;
   const counts = { open: n("open"), pending: n("pending"), rejected: n("rejected"), regressed: n("regressed"), corrected: n("corrected"), accepted: n("accepted") };
+  // Merged with no corrective cycle and nothing against it yet: accepted provisionally. The stabilization
+  // window can still take it back (a revert or a bug blaming it), so it's counted, and shown as provisional.
+  counts.provisional = settled.filter((s) => s.outcome === "pending" && !s.corrective).length;
   const O = settled.length;
-  const decided = counts.rejected + counts.regressed + counts.corrected + counts.accepted;
-  const R = decided > 0 ? counts.accepted / decided : null;
+  const decided = counts.rejected + counts.regressed + counts.corrected + counts.accepted + counts.pending;
+  const R = decided > 0 ? (counts.accepted + counts.provisional) / decided : null;
   return { O, decided, R, A: R == null ? null : accepted(O, R), counts };
 }
 
@@ -424,20 +454,133 @@ function tokensByModel(line) {
   });
 }
 
+/**
+ * Overages (C_tok cash) in [pStart, pEnd). A number is a flat monthly figure, apportioned. A list holds dated
+ * entries, {month: "YYYY-MM", provider, amount} (or {date, amount}): each month's amount is spread over that
+ * month's days and counted for the days that fall in the period. Returns { total, byProvider }.
+ */
+export function overagesInPeriod(overages, pStart, pEnd) {
+  const days = (pEnd - pStart) / DAY;
+  if (typeof overages === "number") return { total: apportion(overages, days), byProvider: overages ? { all: apportion(overages, days) } : {} };
+  const byProvider = {};
+  let total = 0;
+  for (const o of Array.isArray(overages) ? overages : []) {
+    const amount = Number(o.amount) || 0;
+    if (!amount) continue;
+    let start, end;
+    const m = /^(\d{4})-(\d{2})$/.exec(String(o.month ?? ""));
+    if (m) { start = Date.UTC(+m[1], +m[2] - 1, 1); end = Date.UTC(+m[1], +m[2], 1); }
+    else { const t = Date.parse(o.date); if (!Number.isFinite(t)) continue; start = t; end = t + DAY; }
+    const overlap = Math.max(0, Math.min(end, pEnd) - Math.max(start, pStart));
+    const part = amount * overlap / (end - start);
+    if (part <= 0) continue;
+    total += part;
+    const k = o.provider || "other";
+    byProvider[k] = (byProvider[k] ?? 0) + part;
+  }
+  return { total, byProvider };
+}
+
+/** Default minutes of the owner's time per event, for C_hum (activity-based, §2.1 and §7.3). */
+export const HUMAN_MINUTES = { question: 10, merge: 5, train: 0, alert: 2 };
+
+/**
+ * The owner's time in the period, at the loaded rate: counted events × minutes each, plus a fixed weekly
+ * figure for oversight that leaves no event (directing agents, reading reports). events: { question, merge,
+ * train, alert } counts. Agent runtime is never human time: it's in tokens and licenses.
+ */
+export function humanCost(conf, events, days, oversightDays = days) {
+  const per = { ...HUMAN_MINUTES, ...(conf.humanMinutes ?? {}) };
+  const rows = Object.keys(per).map((k) => ({ kind: k, count: events?.[k] ?? null, minutes: Number(per[k]) || 0,
+    hours: ((events?.[k] ?? 0) * (Number(per[k]) || 0)) / 60 }));
+  const weekly = Number(conf.oversightHoursWeekly) || 0;
+  const hours = sum(rows, (r) => r.hours) + weekly * oversightDays / 7;
+  const rate = Number(conf.loadedRate) || 0;
+  return { hours, cost: rate * hours, rate, rows, weeklyHours: weekly * oversightDays / 7, oversightDays };
+}
+
 /** The period's cost components before enablement is moved out (accrual), from config. */
-function directCosts(conf, pStart, pEnd, O, ledgerLines) {
+function directCosts(conf, pStart, pEnd, O, ledgerLines, events, github, activityFrom) {
   const days = (pEnd - pStart) / DAY;
   const notes = [];
   const lic = sum(conf.licenses ?? [], (l) => apportion(l.monthly, days));
   const cmp = apportion(conf.computeMonthly, days);
-  let tok = 0;
-  if (typeof conf.overages === "number") tok = apportion(conf.overages, days);
-  else if (Array.isArray(conf.overages)) tok = sum(conf.overages.filter((o) => { const t = Date.parse(o.date); return t >= pStart && t < pEnd; }), (o) => o.amount);
-  let hum = 0, humBasis = null;
+  const over = overagesInPeriod(conf.overages, pStart, pEnd);
+  const tok = over.total;
+  let hum = 0, humBasis = null, human = null;
   if (conf.loadedRate > 0 && conf.humanHoursMonthly > 0) { hum = conf.loadedRate * apportion(conf.humanHoursMonthly, days); humBasis = "monthly"; }
-  else if (conf.loadedRate > 0 && conf.humanHoursPerOutcome > 0) { hum = conf.loadedRate * conf.humanHoursPerOutcome * O; humBasis = "perOutcome"; }
+  else if (conf.loadedRate > 0) {
+    // Oversight is time spent on agent work, so it starts when the work does (the first PR, or roi.oversightFrom).
+    const from = Math.max(pStart, activityFrom ?? pStart);
+    human = humanCost(conf, events, days, Math.max(0, (pEnd - from) / DAY)); hum = human.cost; humBasis = "events";
+  }
   else notes.push("hum");
-  return { tok, hum, cmp, lic, humBasis, notes, premiumRequests: sum(ledgerLines, (l) => l.cost?.premiumRequests), credits: sum(ledgerLines, (l) => l.cost?.credits) };
+  const ghc = githubCost(github?.items, github?.repos ?? [], pStart, pEnd);
+  return { tok, hum, cmp, lic, gh: ghc.total, ghByProduct: ghc.byProduct, humBasis, human, overages: over, notes, premiumRequests: sum(ledgerLines, (l) => l.cost?.premiumRequests), credits: sum(ledgerLines, (l) => l.cost?.credits) };
+}
+
+/**
+ * CI in [pStart, pEnd): each workflow run's billable minutes (jobs rounded up, self-hosted free), and its share
+ * of the Actions dollars GitHub billed in the period, by minutes weighted for the runner's price. A run belongs
+ * to a task PR, a train, or neither (main, Dependabot, the wiki). runs: [{ repo, at, pr, minutes, weighted }].
+ */
+export function ciFigures(runs, actionsCost, isTrain, isTask, pStart, pEnd) {
+  const inP = runsBetween(runs, pStart, pEnd).filter((r) => r.minutes != null);
+  const totalW = sum(inP, (r) => r.weighted);
+  const byKind = { task: { minutes: 0, cost: 0, runs: 0 }, train: { minutes: 0, cost: 0, runs: 0 }, other: { minutes: 0, cost: 0, runs: 0 } };
+  const perPr = new Map();
+  for (const r of inP) {
+    const cost = totalW > 0 ? (actionsCost || 0) * r.weighted / totalW : 0;
+    const key = r.pr != null ? `${r.repo}#${r.pr}` : null;
+    const kind = key && isTrain(key) ? "train" : key && isTask(key) ? "task" : "other";
+    const k = byKind[kind];
+    k.minutes += r.minutes; k.cost += cost; k.runs += 1;
+    if (kind !== "other") { const x = perPr.get(key) ?? { minutes: 0, cost: 0, runs: 0 }; x.minutes += r.minutes; x.cost += cost; x.runs += 1; perPr.set(key, x); }
+  }
+  return { runs: inP.length, minutes: sum(inP, (r) => r.minutes), byKind, perPr, actionsCost: actionsCost || 0 };
+}
+
+/** The runs in [pStart, pEnd) of a list sorted by `at` (buildRoi sorts it once), by binary search. */
+export function runsBetween(sorted, pStart, pEnd) {
+  if (!sorted?.length) return [];
+  const first = (t) => { let lo = 0, hi = sorted.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (sorted[mid].at < t) lo = mid + 1; else hi = mid; } return lo; };
+  return sorted.slice(first(pStart), first(pEnd));
+}
+
+/** Minutes within which merges count as one automated batch. */
+export const MERGE_BATCH_MINUTES = 5;
+/** Returns t => true when another merge in `times` lies within MERGE_BATCH_MINUTES of t (an automated batch). */
+export function batchMerges(times) {
+  const sorted = times.filter(Number.isFinite).sort((a, b) => a - b);
+  const w = MERGE_BATCH_MINUTES * 60000;
+  return (t) => {
+    let lo = 0, hi = sorted.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (sorted[mid] < t) lo = mid + 1; else hi = mid; }
+    // sorted[lo] is t itself (or the next one); look at the merges either side of it.
+    let n = 0;
+    for (let i = Math.max(0, lo - 1); i < Math.min(sorted.length, lo + 2); i++) if (Math.abs(sorted[i] - t) <= w) n += 1;
+    return n >= 2;
+  };
+}
+
+/** Median and 90th percentile of a list of numbers (null when empty). */
+export function spread(xs) {
+  const v = xs.filter(Number.isFinite).sort((a, b) => a - b);
+  if (!v.length) return { n: 0, median: null, p90: null };
+  const q = (f) => v[Math.min(v.length - 1, Math.floor(f * (v.length - 1) + 0.5))];
+  return { n: v.length, median: q(0.5), p90: q(0.9) };
+}
+
+/**
+ * Flow (time, not cost): for task PRs merged in the period, hours from opened to merged and, where Director
+ * recorded when the task reached Complete, from Complete to merged. Waiting time is never charged as effort.
+ */
+export function flowTimes(settled, pStart, pEnd) {
+  const merged = settled.filter((s) => s.mergedAt != null && s.mergedAt >= pStart && s.mergedAt < pEnd);
+  const lead = merged.map((s) => (s.mergedAt - s.pr.createdAt) / 3600000);
+  const queue = merged.filter((s) => s.pr.completeAt != null && s.pr.completeAt <= s.mergedAt).map((s) => (s.mergedAt - s.pr.completeAt) / 3600000);
+  const build = merged.filter((s) => s.pr.completeAt != null && s.pr.completeAt >= s.pr.createdAt).map((s) => (s.pr.completeAt - s.pr.createdAt) / 3600000);
+  return { merged: merged.length, lead: spread(lead), queue: spread(queue), toComplete: spread(build) };
 }
 
 /**
@@ -450,12 +593,26 @@ export function periodFigures(data, conf, pStart, pEnd, now) {
   const trainsOf = data.trainsOf ?? (() => []);
   const prs = data.prs.filter((p) => inP(p.createdAt));
   const ledger = data.ledger.filter((l) => { const t = Date.parse(l.day); return t >= pStart - DAY / 2 && t < pEnd; });
-  const settled = prs.map((p) => ({ pr: p, ...settle(p, trainsOf(p), data.evidence[p.repo] ?? [], now, conf.stabilizationDays) }));
+  const settled = prs.map((p) => (data.settleOf ? data.settleOf(p) : { pr: p, ...settle(p, trainsOf(p), data.evidence[p.repo] ?? [], now, conf.stabilizationDays) }));
   const acc = acceptance(settled);
 
   // Cost: direct components from config, then enablement moved out and amortized (§4.9 matching).
-  const direct = directCosts(conf, pStart, pEnd, acc.O, ledger);
-  const directTotal = direct.tok + direct.hum + direct.cmp + direct.lic;
+  // The owner's events in P: answered Questions, task PRs they merged directly, trains merged, alerts answered.
+  const inPm = (t) => t != null && t >= pStart && t < pEnd;
+  const events = {
+    question: (data.questions ?? []).filter((q) => inPm(q.closedAt)).length,
+    merge: 0, mergeAutomated: 0,
+    train: (data.trains ?? []).filter((t) => inPm(t.mergedAt)).length,
+    alert: (data.alerts ?? []).filter((a) => inPm(a.at)).length,
+  };
+  // A direct merge (not carried by a train) is your time only when it's made by hand: merges that come within
+  // MERGE_BATCH_MINUTES of another merge are an automated loop working through a batch, and cost nothing here.
+  for (const p of data.allPrs) {
+    if (!inPm(p.mergedAt) || p.isTrain || trainsOf(p).some((m) => m.role !== "left" && m.t.mergedAt)) continue;
+    if (data.batchMerge?.(p.mergedAt)) events.mergeAutomated += 1; else events.merge += 1;
+  }
+  const direct = directCosts(conf, pStart, pEnd, acc.O, ledger, events, data.github, data.activityFrom);
+  const directTotal = direct.tok + direct.hum + direct.cmp + direct.lic + direct.gh;
   const ledgerActive = sum(ledger, (l) => l.activeSeconds);
   const metaActive = sum(prs, (p) => metaWork(p.meta).active);
   const activeBasis = ledgerActive > 0 ? "ledger" : metaActive > 0 ? "pr-metadata" : null;
@@ -481,9 +638,21 @@ export function periodFigures(data, conf, pStart, pEnd, now) {
   }
   // The enablement PRs' own cost in P is capitalized: taken out of the direct lines in proportion.
   const keep = directTotal > 0 ? Math.max(0, 1 - ena.inP / directTotal) : 1;
-  const costs = { tok: direct.tok * keep, hum: direct.hum * keep, cmp: direct.cmp * keep, lic: direct.lic * keep, ena: sum(ena.items, (i) => i.share) };
+  const costs = { tok: direct.tok * keep, hum: direct.hum * keep, cmp: direct.cmp * keep, lic: direct.lic * keep, gh: direct.gh * keep, ena: sum(ena.items, (i) => i.share) };
   const total = tcad(costs);
   const U = acc.A != null ? unitCost(total, acc.A) : null;
+  // Cash: what was paid out (plans, overages, GitHub, compute), without your time or enablement's spread.
+  const cash = (costs.lic || 0) + (costs.tok || 0) + (costs.gh || 0) + (costs.cmp || 0);
+  const Ucash = acc.A != null ? unitCost(cash, acc.A) : null;
+  const aiPaid = (costs.lic || 0) + (costs.tok || 0); // what the agents' plans and overages cost: the API comparison's other side
+
+  // CI per PR and train, from the measured runs and the period's billed Actions dollars.
+  const prKey = (p) => `${p.repo}#${p.number}`;
+  const taskKeys = new Set((data.allPrs ?? data.prs).map(prKey)), trainKeys = new Set((data.trains ?? []).map(prKey));
+  const ci = ciFigures(data.ci?.runs, direct.ghByProduct?.Actions ?? 0, (k) => trainKeys.has(k), (k) => taskKeys.has(k), pStart, pEnd);
+  const perTask = settled.map((s) => ci.perPr.get(prKey(s.pr))).filter(Boolean);
+  ci.perTask = { minutes: spread(perTask.map((x) => x.minutes)), cost: perTask.length ? sum(perTask, (x) => x.cost) / perTask.length : null, n: perTask.length };
+  ci.covered = data.ci?.from != null && data.ci.from <= pStart + DAY;
 
   // API-equivalent shadow figure from ledger tokens (never part of TCAD).
   let apiEq = null;
@@ -496,7 +665,7 @@ export function periodFigures(data, conf, pStart, pEnd, now) {
     }
   }
 
-  return { pStart, pEnd, days, prs, settled, ...acc, direct, directTotal, costs, total, U, ena, keep, activeBasis, perActiveSecond,
+  return { pStart, pEnd, days, prs, settled, ...acc, events, flow: flowTimes(settled, pStart, pEnd), direct, directTotal, costs, total, U, cash, Ucash, aiPaid, ci, ena, keep, activeBasis, perActiveSecond,
     ledger, ledgerActive, tokens: sum(ledger, (l) => tokTotal(l.tokens)), apiEq, unpricedModels: [...unpricedModels] };
 }
 
@@ -546,7 +715,11 @@ export function funnel(settled, trainsOf, checks) {
     } else method.matrix.add("checks");
     r3 += 1; if (ok) p3 += 1;
   }
+  // Merges still inside their window pass for now (provisionally, as in acceptance()): nothing has been
+  // found against them yet, and the window can still take them back.
+  let prov4 = 0;
   for (const s of settled) {
+    if (s.outcome === "pending" && s.mergedAt != null) { r4 += 1; p4 += 1; prov4 += 1; continue; }
     if (!["accepted", "corrected", "regressed"].includes(s.outcome)) continue;
     r4 += 1; if (s.outcome !== "regressed") p4 += 1;
   }
@@ -555,7 +728,7 @@ export function funnel(settled, trainsOf, checks) {
     stage("Reviewer Ready, first pass", r1, p1, "of attempts that reached review"),
     stage("Train build", r2, p2, `of first-pass PRs that rode a train: ${how(method.build, "the first train's build checks", "included in the first train rather than left out for a failure")}`),
     stage("Train matrix", r3, p3, `of those: ${how(method.matrix, "the first train's matrix checks", "that train merged rather than closed")}`),
-    stage("Stabilization", r4, p4, "of merges whose window closed: not reverted, and no Bug or fix attributing cause to it within the window"),
+    { ...stage("Stabilization", r4, p4, "of merges: not reverted, and no Bug or fix attributing cause to it within the window"), provisional: prov4 },
   ];
   return { stages, rolled: rolled(stages.map((s) => s.rate)) };
 }
@@ -569,13 +742,17 @@ export function byAgent(fig, ledgerBySession, basis = "active") {
     const w = metaWork(s.pr.meta);
     let weight = basis === "tokens" ? w.tokens : w.active;
     if (!(weight > 0)) weight = basis === "tokens" ? sum(sessions, (l) => tokTotal(l.tokens)) : sum(sessions, (l) => l.activeSeconds);
-    const g = (groups[key] ??= { key, settled: [], weight: 0 });
+    const g = (groups[key] ??= { key, settled: [], weight: 0, ci: 0 });
     g.settled.push(s); g.weight += weight || 0;
+    g.ci += fig.ci?.perPr.get(`${s.pr.repo}#${s.pr.number}`)?.cost ?? 0;
   }
   const totalW = sum(Object.values(groups), (g) => g.weight);
+  // Each group pays its own PRs' CI; the rest of TCAD (trains' and main's CI included) is shared by `basis`.
+  const charged = sum(Object.values(groups), (g) => g.ci);
+  const shared = Math.max(0, fig.total - charged);
   const rows = Object.values(groups).map((g) => {
     const a = acceptance(g.settled);
-    const cost = totalW > 0 ? fig.total * (g.weight / totalW) : null;
+    const cost = totalW > 0 ? shared * (g.weight / totalW) + g.ci : null;
     return { key: g.key, attempts: a.O, decided: a.decided, R: a.R, A: a.A, weight: g.weight, cost, perAttempt: cost == null ? null : costPerAttempt(cost, a.O), U: cost == null || a.A == null ? null : unitCost(cost, a.A) };
   }).sort((a, b) => b.attempts - a.attempts);
   const comparable = rows.filter((r) => r.perAttempt > 0 && r.R > 0 && r.key !== "unattributed").sort((a, b) => a.perAttempt - b.perAttempt);
@@ -621,9 +798,28 @@ export function buildRoi(input) {
     sessionIndex.get(k).push(l);
   }
   const ledgerBySession = (p) => sessionIndex.get(`${p.repo}@${p.headRefName}`) ?? [];
-  const data = { prs: input.prs ?? [], allPrs: input.prs ?? [], trains: input.trains ?? [], evidence: input.evidence ?? {}, ledger: input.ledger ?? [], trainsOf };
+  const data = { prs: input.prs ?? [], allPrs: input.prs ?? [], trains: input.trains ?? [], evidence: input.evidence ?? {}, ledger: input.ledger ?? [], trainsOf,
+    questions: input.questions ?? [], alerts: input.alerts ?? [], github: input.github ?? null,
+    ci: input.ci ? { ...input.ci, runs: [...(input.ci.runs ?? [])].sort((a, b) => a.at - b.at) } : null };
+  const starts = [...(input.prs ?? []), ...(input.trains ?? [])].map((p) => p.createdAt).filter(Number.isFinite);
+  const oversightFrom = Date.parse(conf.oversightFrom ?? "");
+  data.activityFrom = Number.isFinite(oversightFrom) ? oversightFrom : starts.length ? Math.min(...starts) : null;
+  data.batchMerge = batchMerges([...(input.prs ?? []), ...(input.trains ?? [])].map((p) => p.mergedAt));
+  // Each PR is settled once and reused by the period, the previous period and every trend bucket.
+  const evFor = Object.fromEntries(Object.entries(input.evidence ?? {}).map(([repo, list]) => [repo, indexEvidence(list)]));
+  const settledCache = new Map();
+  data.settleOf = (p) => {
+    const k = `${p.repo}#${p.number}`;
+    if (!settledCache.has(k)) settledCache.set(k, { pr: p, ...settle(p, trainsOf(p), evFor[p.repo]?.(p) ?? [], now, conf.stabilizationDays) });
+    return settledCache.get(k);
+  };
 
   const cur = periodFigures(data, conf, pStart, pEnd, now);
+  // The trend: the same figures per bucket (day or week), for the charts.
+  const trend = buckets(pStart, pEnd).map((b) => {
+    const f = periodFigures(data, conf, b.start, b.end, now);
+    return { start: b.start, size: b.size, U: f.U, R: f.R, A: f.A, O: f.O, costs: f.costs, total: f.total, cash: f.cash, aiPaid: f.aiPaid, apiEq: f.apiEq, ci: { task: f.ci.byKind.task.minutes, train: f.ci.byKind.train.minutes, other: f.ci.byKind.other.minutes, covered: f.ci.covered }, lead: f.flow.lead.median };
+  });
   const prev = periodFigures(data, conf, pStart - periodDays * DAY, pStart, now);
   const U0 = conf.baselineUnitCost > 0 && conf.baselineNote ? Number(conf.baselineUnitCost) : null;
   const N = U0 != null && cur.A != null && cur.U != null ? netContribution(cur.A, U0, cur.U) : null;
@@ -683,12 +879,14 @@ export function buildRoi(input) {
   if (periodDays < 90) warnings.push({ kind: "maturation", text: `Comparing ${periodDays} days with the ${periodDays} before them is not a maturation claim: that needs at least two quarters (pick 90 or 180 days).` });
   const recentEna = cur.ena.items.filter((i) => now - i.at < 56 * DAY);
   if (recentEna.length) warnings.push({ kind: "jcurve", text: `Enablement landed in the last 8 weeks (${recentEna.length} item${recentEna.length === 1 ? "" : "s"}). Expect U to rise for 4–8 weeks before acceptance improves (the J-curve); one period alone will look like a loss.` });
-  if (cur.counts.pending > 0) warnings.push({ kind: "pending", text: `${cur.counts.pending} merged PR${cur.counts.pending === 1 ? " is" : "s are"} inside the ${conf.stabilizationDays}-day stabilization window: shown as pending and left out of R.` });
+  if (cur.counts.pending > 0) warnings.push({ kind: "pending", text: `${cur.counts.pending} merged PR${cur.counts.pending === 1 ? " is" : "s are"} under ${conf.stabilizationDays} days old: counted as accepted provisionally until a revert or bug says otherwise.` });
 
-  return {
+  return { trend,
     now, periodDays, pStart, pEnd, conf, cur, prev, U0, N, Nprev, dN,
     funnel: funnel(cur.settled, trainsOf, conf.trainChecks),
     agents: byAgent(cur, ledgerBySession, conf.costAttribution),
+    githubOwners: input.github?.owners ?? [],
+    trainNumbers: new Set((input.trains ?? []).map((t) => `${t.repo}#${t.number}`)),
     byType, buckets: bks, tokSeries: Object.values(tokSeries).sort((a, b) => b.total - a.total),
     roleHours: Object.entries(roleHours).map(([role, hours]) => ({ role, hours })).sort((a, b) => b.hours - a.hours),
     retained, local, share, localModels, localDaily, warnings,

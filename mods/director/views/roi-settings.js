@@ -37,6 +37,21 @@ const parsePrices = (s) => Object.fromEntries(lines(s).map((l) => {
   const v = cachedInput != null ? { input: input ?? 0, cachedInput, output: output ?? 0 } : { input: input ?? 0, output: output ?? 0 };
   return [l.slice(0, i).trim(), v];
 }));
+// Overages: "YYYY-MM provider = amount", one per line.
+const fmtOverages = (o) => (Array.isArray(o) ? o : []).map((x) => `${x.month ?? String(x.date ?? "").slice(0, 7)} ${x.provider ?? ""} = ${x.amount}`.replace(/  +/g, " ")).join("\n");
+const parseOverages = (s) => lines(s).map((l) => {
+  const m = /^(\d{4}-\d{2})\s+(.*?)\s*=\s*\$?([\d.,]+)$/.exec(l);
+  if (!m) throw new Error(`Overages: "${l}" needs "YYYY-MM provider = amount", e.g. "2026-11 Claude = 45"`);
+  return { month: m[1], provider: m[2].trim() || "other", amount: numOrNull(m[3], `Overages: ${l}`) ?? 0 };
+});
+const fmtMinutes = (m) => ["question", "merge", "train", "alert"].map((k) => `${k} = ${m?.[k] ?? ""}`).join("\n");
+const parseMinutes = (s) => Object.fromEntries(lines(s).map((l) => {
+  const i = l.indexOf("=");
+  const k = l.slice(0, i).trim().toLowerCase();
+  if (i < 0 || !["question", "merge", "train", "alert"].includes(k)) throw new Error(`Minutes per event: "${l}" needs "question|merge|train|alert = minutes"`);
+  return [k, numOrNull(l.slice(i + 1), `Minutes per event: ${k}`) ?? 0];
+}));
+
 const fmtMap = (m) => Object.entries(m ?? {}).map(([k, v]) => `${k} = ${v}`).join("\n");
 const parseMap = (s, what) => Object.fromEntries(lines(s).map((l) => {
   const i = l.indexOf("=");
@@ -56,24 +71,17 @@ export const roiSettings = {
     const c = roiConf();
     const inp = (placeholder, value) => InputState.new({ placeholder, value: value == null ? "" : String(value) });
     const area = (placeholder, value, rows = 3) => { const a = TextareaState.new({ placeholder, rows }); a.set_value(value ?? ""); return a; };
-    this.rs = { busy: false, error: null, attribution: c.costAttribution === "tokens" ? "tokens" : "active", overageText: typeof c.overages === "number" ? String(c.overages || "") : "" };
+    this.rs = { busy: false, error: null, advanced: false, attribution: c.costAttribution === "tokens" ? "tokens" : "active", overageText: typeof c.overages === "number" ? String(c.overages || "") : "" };
     this.f = {
       licenses: area("Claude Max = 200\nCopilot Business = 19", fmtLicenses(c.licenses)),
-      overages: inp("0", this.rs.overageText),
+      overages: area("2026-11 Claude = 45\n2026-11 Codex credits = 20", Array.isArray(c.overages) ? fmtOverages(c.overages) : (c.overages ? `${new Date().toISOString().slice(0, 7)} other = ${c.overages}` : "")),
       computeMonthly: inp("0", c.computeMonthly),
       loadedRate: inp("100", c.loadedRate),
-      humanHoursMonthly: inp("e.g. 40", c.humanHoursMonthly),
-      humanHoursPerOutcome: inp("e.g. 0.5", c.humanHoursPerOutcome),
-      humanHoursNote: inp("How the hours were sampled, e.g. two-week review log, Oct 2026", c.humanHoursNote),
+      humanMinutes: area("question = 10\nmerge = 5\ntrain = 0\nalert = 2", fmtMinutes(c.humanMinutes), 4),
+      oversightHoursWeekly: inp("e.g. 5", c.oversightHoursWeekly || ""),
       stabilizationDays: inp("28", (cfg().roi ?? {}).stabilizationDays),
       enablementLifeDays: inp("182", (cfg().roi ?? {}).enablementLifeDays),
       enablementLabels: inp("tooling, stream:tools", c.enablementLabels.join(", ")),
-      baselineUnitCost: inp("e.g. 1400", c.baselineUnitCost),
-      baselineNote: inp("How U₀ was derived: scope, period, method", c.baselineNote),
-      apiEquivalent: area("claude-opus-5-5 = 15 / 1.5 / 75\nclaude-haiku-5-5 = 1 / 0.1 / 5", fmtPrices(c.apiEquivalent), 4),
-      localDefaultDisplaces: inp("claude-haiku-5-5", c.localDefaultDisplaces),
-      localDisplaces: area("qwen3-coder-30b-a3b = claude-sonnet-5-5", fmtMap(c.localDisplaces)),
-      localCost: area("mac-studio = 120 / 0.15 / 4000 / 36", fmtLocalCost(c.localCost)),
     };
   },
 
@@ -85,32 +93,29 @@ export const roiSettings = {
       licenses: parseLicenses(v("licenses")),
       computeMonthly: numOrNull(v("computeMonthly"), "Compute") ?? 0,
       loadedRate: numOrNull(v("loadedRate"), "Loaded rate"),
-      humanHoursMonthly: numOrNull(v("humanHoursMonthly"), "Human hours a month"),
-      humanHoursPerOutcome: numOrNull(v("humanHoursPerOutcome"), "Human hours per attempt"),
-      humanHoursNote: v("humanHoursNote").trim(),
+      humanMinutes: parseMinutes(v("humanMinutes")),
+      oversightHoursWeekly: numOrNull(v("oversightHoursWeekly"), "Oversight hours a week") ?? 0,
+      // The sampled-hours inputs are retired: the owner's time is counted from events now.
+      humanHoursMonthly: null, humanHoursPerOutcome: null, humanHoursNote: "",
+      overages: parseOverages(v("overages")),
       stabilizationDays: numOrNull(v("stabilizationDays"), "Stabilization days") ?? undefined,
       enablementLifeDays: numOrNull(v("enablementLifeDays"), "Enablement life") ?? undefined,
       enablementLabels: labels.length ? labels : undefined,
-      baselineUnitCost: numOrNull(v("baselineUnitCost"), "Baseline U₀"),
-      baselineNote: v("baselineNote").trim(),
-      apiEquivalent: parsePrices(v("apiEquivalent")),
-      localDefaultDisplaces: v("localDefaultDisplaces").trim() || null,
-      localDisplaces: parseMap(v("localDisplaces"), "Local displaces"),
-      localCost: parseLocalCost(v("localCost")),
       costAttribution: this.rs.attribution,
     };
-    // A list of dated overages (hand-edited) is kept unless a monthly figure is typed here.
-    const ov = v("overages").trim();
-    if (ov || !Array.isArray(cfg().roi?.overages)) patch.overages = numOrNull(ov, "Overages") ?? 0;
-    if (patch.baselineUnitCost != null && !patch.baselineNote) throw new Error("Say how the baseline U₀ was derived (its scope and period): N isn't shown without it.");
     return patch;
   },
 
   render() {
     const t = theme(), rs = this.rs, f = this.f;
-    const sect = (title, text) => v_flex().gap(4).pt(6).child(div().text_size(13).font_semibold().child(title)).when(Boolean(text), (el) => el.child(muted(text, 12)));
-    const one = (lbl, key, hint, w) => v_flex().gap(6).flex_1().min_w(w ?? 150).child(label(lbl)).child(field(f[key], 30)).when(Boolean(hint), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(hint)));
-    const many = (lbl, key, hint) => v_flex().gap(6).child(label(lbl))
+    const sect = (title, text) => v_flex().gap(4).pt(10).child(div().text_size(13.5).font_semibold().child(title)).when(Boolean(text), (el) => el.child(muted(text, 12)));
+    // A field title with a (?) whose tooltip explains the input in plain words.
+    const head = (lbl, help) => h_flex().gap(6).items_center().child(label(lbl))
+      .when(Boolean(help), (el) => el.child(div().id(`rs-help-${lbl.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`).size(16).flex().items_center().justify_center()
+        .rounded_full().border(1).border_color(t.input).text_size(10).font_semibold().text_color(t.dim).cursor_pointer().tooltip(help)
+        .hover((st) => st.text_color(t.foreground).border_color(t.accent)).child("?")));
+    const one = (lbl, key, hint, w, help) => v_flex().gap(6).flex_1().min_w(w ?? 150).child(head(lbl, help)).child(field(f[key], 30)).when(Boolean(hint), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(hint)));
+    const many = (lbl, key, hint, help) => v_flex().gap(6).child(head(lbl, help))
       .child(div().p(8).rounded(7).bg(t.canvas).border(1).border_color(t.input).text_size(12.5).font_family("JetBrains Mono").child(Textarea.new(f[key])))
       .when(Boolean(hint), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(hint)));
     const save = (_e, hcx) => {
@@ -129,37 +134,29 @@ export const roiSettings = {
         .child(div().flex_1().text_size(15).font_semibold().child("ROI cost inputs"))
         .child(div().id("rs-x").cursor_pointer().text_color(t.dim).on_click(() => close()).child("✕")))
       .child(v_flex().id("rs-body").flex_1().min_h(0).overflow_y_scrollbar().px(24).py(16).gap(12)
-        .child(muted("Monthly amounts are apportioned to the period you pick. Saved under \"roi\" in director/config.json; anything not here (an enablement register, dated overages, train check names) is edited there."))
-        .child(sect("Licenses and compute · C_lic, C_cmp, C_tok", null))
-        .child(many("Licenses, one per line: name = monthly dollars", "licenses", "Seats and subscriptions. On subscriptions, tokens are volume; their cash is here and in overages."))
-        .child(h_flex().gap(12).flex_wrap()
-          .child(one("Overages, $ a month", "overages", Array.isArray(cfg().roi?.overages) ? "A dated list is set in config.json; typing a figure here replaces it." : "Usage billed beyond plans (C_tok cash)."))
-          .child(one("Compute, $ a month", "computeMonthly", "CI minutes, runners, re-runs.")))
-        .child(sect("Human time · C_hum", "Sampled, not timesheets (§7): a periodic sample of review and correction time."))
-        .child(h_flex().gap(12).flex_wrap()
-          .child(one("Loaded rate, $ an hour", "loadedRate"))
-          .child(one("Sampled hours a month", "humanHoursMonthly", "Used when set."))
-          .child(one("Or hours per attempt", "humanHoursPerOutcome", "× O in the period.")))
-        .child(one("How it was sampled", "humanHoursNote"))
-        .child(sect("Acceptance and enablement · R, C_ena", null))
-        .child(h_flex().gap(12).flex_wrap()
-          .child(one("Stabilization window, days", "stabilizationDays", "Default 28."))
-          .child(one("Enablement life, days", "enablementLifeDays", "Default 182 (two quarters).")))
-        .child(one("Enablement labels", "enablementLabels", "PRs with any of these labels are enablement: costed, capitalized and amortized."))
-        .child(v_flex().gap(6).child(label("Share cost among harness · model groups by"))
-          .child(h_flex().gap(6)
-            .child(choice("rs-at-active", "Agent active time", rs.attribution === "active", (_e, cx) => { rs.attribution = "active"; cx.notify(); }))
-            .child(choice("rs-at-tokens", "Tokens", rs.attribution === "tokens", (_e, cx) => { rs.attribution = "tokens"; cx.notify(); }))))
-        .child(sect("Baseline · U₀ for N", "N = A × (U₀ − U) is cost avoidance, not cash. U₀ must be on the same cost scope as U."))
-        .child(h_flex().gap(12).flex_wrap()
-          .child(one("Baseline U₀, $ per accepted outcome", "baselineUnitCost", null, 220))
-          .child(one("How it was derived", "baselineNote", null, 280)))
-        .child(sect("API-equivalent prices", "Per million tokens. Used for the shadow token cost (never in TCAD) and for local-model savings."))
-        .child(many("model = input / cachedInput / output", "apiEquivalent", "Model keys match the ledger's model names (a key matches any model that starts with it)."))
-        .child(sect("Local models", "Estimated API-equivalent cost avoided; never cash, never in TCAD or N."))
-        .child(one("Displaces by default", "localDefaultDisplaces", "The paid model a local model stands in for when it isn't listed below."))
-        .child(many("Local model = paid model it displaces", "localDisplaces", null))
-        .child(many("Running cost: machine = watts / kWh price / hardware $ / life months", "localCost", "Power counts for hours a server was up; hardware is spread over its life. Machine names as the inference samples record them.")))
+        .child(muted("Four things drive the numbers: what you pay for plans, any overages, compute, and your hourly rate. Hover a (?) for details.", 12.5))
+        .child(sect("What you pay", null))
+        .child(many("Plans and seats: name = $ a month", "licenses", "e.g. Claude Max = 200", "C_lic. Each subscription or seat you pay for, one per line, with its monthly price. Used for every month, spread over the period. On subscriptions your token use costs nothing extra, so this is where most of the cash is."))
+        .child(many("Overages: YYYY-MM provider = $", "overages", "Only months you were billed extra; leave other months out.", "C_tok cash. Anything billed beyond your plans, entered for the month it was billed, e.g. \"2026-11 Claude = 45\" or \"2026-11 Codex credits = 20\". A month counts only for the days of it that fall in the period, so a month with no line costs $0."))
+        .child(one("Compute, $ a month", "computeMonthly", "GitHub Actions minutes, runners, re-runs.", null, "C_cmp. What CI and other build compute costs you each month. Leave 0 if it's free or covered elsewhere. Local model hardware and power go under Local models below, not here."))
+        .child(sect("Your time", "Counted from what you do (Questions, merges, prompts), never from agent runtime."))
+        .child(h_flex().gap(12).flex_wrap().items_start()
+          .child(one("Your loaded rate, $ an hour", "loadedRate", "Salary or billing rate plus overhead.", null, "What an hour of your time is worth to the business: salary or billing rate plus overhead. Every minute below is charged at this rate."))
+          .child(one("Oversight hours a week", "oversightHoursWeekly", "Time that leaves no event.", null, "Hours a week you spend directing agents that Director can't see as an event: reading reports, planning, steering sessions. A rough weekly figure is fine; it's added for every week of the period.")))
+        .child(h_flex().id("rs-adv").gap(6).items_center().pt(8).cursor_pointer().text_size(12.5).text_color(t.muted)
+          .on_click((_e, cx) => { rs.advanced = !rs.advanced; cx.notify(); })
+          .child(rs.advanced ? "▾" : "▸").child("Advanced: minutes per event, acceptance window, enablement"))
+        .when(rs.advanced, (el) => el
+          .child(many("Minutes per event: kind = minutes", "humanMinutes", "question · merge · train · alert", "Director counts your events in the period and charges these minutes for each. question = Question issues closed; merge = task PRs you merged by hand (merges within 5 minutes of another merge are an automated batch and aren't counted); train = merge-train PRs merged (0 if the train merges itself); alert = agent prompts you answered (counted from now on)."))
+          .child(h_flex().gap(12).flex_wrap().items_start()
+            .child(one("Acceptance window, days", "stabilizationDays", "Default 28.", null, "How long a merged PR must stand before it counts as accepted: no revert and no bug blaming it in this many days."))
+            .child(one("Enablement life, days", "enablementLifeDays", "Default 182.", null, "Tooling and process work is an investment: its cost is spread over this many days instead of landing in one period.")))
+          .child(one("Enablement labels", "enablementLabels", "Comma separated.", null, "PRs with any of these labels count as enablement (tooling) rather than delivery."))
+          .child(v_flex().gap(6).child(head("Split cost between models by", "For the by-model table: how total cost is shared among Claude, Codex, Copilot and each model."))
+            .child(h_flex().gap(6)
+              .child(choice("rs-at-active", "Agent active time", rs.attribution === "active", (_e, cx) => { rs.attribution = "active"; cx.notify(); }))
+              .child(choice("rs-at-tokens", "Tokens", rs.attribution === "tokens", (_e, cx) => { rs.attribution = "tokens"; cx.notify(); })))))
+        .child(muted("API prices for Claude and OpenAI models are built in (for the value-for-money figures). To override one, add it under \"roi.apiEquivalent\" in config.json.", 11.5)))
       .child(h_flex().h(60).px(20).gap(10).items_center().border_t(1).border_color(t.border)
         .when(Boolean(rs.error), (el) => el.child(div().flex_1().min_w(0).text_size(12).text_color("#F2705F").child(rs.error)))
         .when(!rs.error, (el) => el.child(div().flex_1()))

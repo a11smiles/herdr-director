@@ -20,6 +20,7 @@ mods/director/               the mod: one copy per block, props.view picks what 
   icons/*.svg
 director/config.json         your settings (projects, statuses, editor, answer keys, usage meters)
 director/bin/                helpers for agents (context meter, plan steps, Codex usage) and the automation runner
+tests/                       unit tests and the ROI render test: node tests/run.mjs (not part of the mod; not installed)
 ```
 
 ## Install

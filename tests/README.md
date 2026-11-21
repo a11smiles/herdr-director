@@ -1,0 +1,26 @@
+# Tests
+
+Director's tests. None of this is part of the mod: it lives outside `mods/`, so installing Director never
+copies it into herdr-app. Run everything from the repository:
+
+```sh
+node tests/run.mjs        # every unit test, then the ROI render test; exits 1 if any fails
+```
+
+```
+tests/run.mjs                runs them all and prints one line each
+tests/unit/*.test.mjs        unit tests for mods/director/lib (one file per library; each runs on its own:
+                             node tests/unit/roi-math.test.mjs)
+tests/unit/stubs/            stand-ins for the app, for tests that load modules importing "herdr" or the
+                             store (roi.test.mjs runs with --import ./tests/unit/stubs/register.mjs)
+tests/roi-render/            draws the ROI view and its Cost inputs dialog in about 20 situations; see its README
+```
+
+| Test | Covers |
+|---|---|
+| `unit/roi-math.test.mjs` | the ROI arithmetic: the paper's worked examples, acceptance, stabilization, trains, costs (overages, your time, GitHub, CI), flow, speed |
+| `unit/roi.test.mjs` | ROI's loading: built when data changes (not when the view opens), slices for the engine's task limit, retry of a cancelled read |
+| `unit/ghsync.test.mjs` | the shared GitHub snapshot: backfill, incremental syncs, gaps after days closed, restarts, compaction |
+| `unit/ghbilling.test.mjs` | GitHub billing per organization: months read, refresh, personal accounts skipped, errors, restarts |
+| `unit/ghruns.test.mjs` | runner minutes per workflow run: listing by day, measuring once, paging, call budget |
+| `roi-render/` | the ROI views drawn without errors the app would reject |
