@@ -151,7 +151,7 @@ function stackedBars(id, cols, fmt = compact) {
 }
 
 /** One labeled horizontal bar row. */
-function hbar(id, label, value, max, color, text, tip) {
+function hbar(id, label, value, max, color, text, tip, valueW) {
   const t = theme();
   const v = Math.max(0, Math.min(value, max)), rest = Math.max(0, max - v);
   // All flex: the columns share the row by flex_grow, and the fill and the empty track grow in
@@ -161,7 +161,15 @@ function hbar(id, label, value, max, color, text, tip) {
     .child(h_flex().flex_basis(0).flex_grow(3).min_w(40).h(14)
       .child(div().h_full().flex_basis(0).flex_grow(v).min_w(v > 0 ? 2 : 0).rounded_r(4).bg(color))
       .child(div().h_full().flex_basis(0).flex_grow(rest || (v ? 0 : 1))))
-    .child(div().flex_none().text_right().font_family("JetBrains Mono").text_size(12).child(text));
+    .child(div().flex_none().when(valueW != null, (el) => el.w(valueW)).text_right().font_family("JetBrains Mono").text_size(12).child(text));
+}
+
+/** Bar rows that line up: every row's number column is as wide as the longest number (12 px JetBrains Mono
+ *  advances 0.6 em a character), so the labels and bars start and end at the same place in each row.
+ *  rows: hbar's arguments without valueW. */
+function bars(rows) {
+  const w = Math.ceil(Math.max(0, ...rows.map((r) => String(r[5] ?? "").length)) * 7.2) + 2;
+  return v_flex().gap(8).children(rows.map((r) => hbar(...r.slice(0, 7), w)));
 }
 
 /** A single horizontal stacked bar with a legend under it. parts: [{ key, label, v, color }]. */
@@ -337,7 +345,7 @@ function funnelPanel(M) {
   const t = theme(), F = M.funnel;
   const colors = ["#3FBFA0", "#3987e5", "#199e70", "#c98500"];
   return panel("roi-funnel", `Where PRs fall out · ${rate(F.rolled)} make it through`,
-    v_flex().gap(8).children(F.stages.map((s, i) => hbar(`roi-f-${i}`, s.label, s.rate ?? 0, 1, colors[i], s.rate == null ? "no data" : `${rate(s.rate)} · ${s.passed}/${s.reached}`, s.provisional ? `${s.note} (${s.provisional} still inside their window, counted as passing for now)` : s.note))),
+    bars(F.stages.map((s, i) => [`roi-f-${i}`, s.label, s.rate ?? 0, 1, colors[i], s.rate == null ? "no data" : `${rate(s.rate)} · ${s.passed}/${s.reached}`, s.provisional ? `${s.note} (${s.provisional} still inside their window, counted as passing for now)` : s.note])),
     dimLine("Stage pass rates multiply: four stages at 95% roll up to 81% (§4.6). Trains are read from train-metadata, else from the train PR's Included PRs table and Left out list; set roi.trainChecks to use check runs instead. A stage with no data is left out of the product."));
 }
 
@@ -360,7 +368,7 @@ function agentsPanel(M) {
 function typesPanel(M) {
   const rows = M.byType;
   return panel("roi-types", "Acceptance by kind of work",
-    rows.length ? v_flex().gap(8).children(rows.map((r, i) => hbar(`roi-ty-${i}`, `${r.type} (${r.O})`, r.R ?? 0, 1, PALETTE[i % PALETTE.length], r.R == null ? `no decided · ${r.O} open/pending` : `${rate(r.R)} · ${r.counts.accepted + r.counts.provisional}/${r.decided}`))) : muted("No task PRs in this period."),
+    rows.length ? bars(rows.map((r, i) => [`roi-ty-${i}`, `${r.type} (${r.O})`, r.R ?? 0, 1, PALETTE[i % PALETTE.length], r.R == null ? `no decided · ${r.O} open/pending` : `${rate(r.R)} · ${r.counts.accepted + r.counts.provisional}/${r.decided}`])) : muted("No task PRs in this period."),
     dimLine("From the closing issue's type and labels, then the PR's labels: documentation, bug, feature (Feature, Requirement, Task), tooling/chore (tooling, chore, ci, the enablement labels)."));
 }
 
@@ -378,7 +386,7 @@ function rolesChart(M) {
   const rows = M.roleHours;
   const max = Math.max(0, ...rows.map((r) => r.hours));
   return frame("roi-roles", "Agent active hours by role", `Last ${M.periodDays} days (session ledger activeSeconds)`, null,
-    rows.length ? v_flex().gap(8).children(rows.slice(0, 10).map((r, i) => hbar(`roi-rl-${i}`, r.role, r.hours, max, PALETTE[0], `${compact(r.hours)} h`))) : muted("No session ledger lines in this period."));
+    rows.length ? bars(rows.slice(0, 10).map((r, i) => [`roi-rl-${i}`, r.role, r.hours, max, PALETTE[0], `${compact(r.hours)} h`])) : muted("No session ledger lines in this period."));
 }
 
 function retainedChart(M) {
