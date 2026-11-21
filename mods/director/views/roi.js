@@ -18,10 +18,14 @@ const OTHER = "#8A9199";
 const ASSIGNED = new Map();
 const colorFor = (key) => { if (!ASSIGNED.has(key)) ASSIGNED.set(key, PALETTE[ASSIGNED.size % PALETTE.length]); return ASSIGNED.get(key); };
 // Outcome colors (status meaning): accepted good, corrected warning, regressed/rejected serious, pending/open neutral.
+// Outcome groups for the bar: provisional acceptances join accepted, and merged-in-window PRs that needed a fix
+// join corrected, so the bar matches the acceptance rate. Each entry: [key, label, color, count from counts].
 const OUTCOME = [
-  ["accepted", "Accepted first pass", "#3FBFA0"], ["corrected", "Merged after a corrective cycle", "#E8A33D"],
-  ["regressed", "Regressed (Bug in window)", "#F2705F"], ["rejected", "Closed unmerged", "#B5524A"],
-  ["pending", "Pending stabilization", "#6B7480"], ["open", "Still open", "#3A424B"],
+  ["accepted", "Accepted first time", "#3FBFA0", (c) => c.accepted + (c.provisional ?? 0)],
+  ["corrected", "Merged after a fix", "#E8A33D", (c) => c.corrected + (c.pending - (c.provisional ?? 0))],
+  ["regressed", "Reverted or blamed", "#F2705F", (c) => c.regressed],
+  ["rejected", "Closed unmerged", "#B5524A", (c) => c.rejected],
+  ["open", "Still open", "#3A424B", (c) => c.open],
 ];
 const COST = [["tok", "C_tok · tokens (cash: overages)", PALETTE[0]], ["hum", "C_hum · human time", PALETTE[1]], ["cmp", "C_cmp · compute", PALETTE[2]], ["lic", "C_lic · licenses", PALETTE[3]], ["ena", "C_ena · enablement", PALETTE[4]]];
 
@@ -161,7 +165,7 @@ function stackBar(id, parts, fmt) {
       .children(shown.map((p, i) => div().id(`${id}-${p.key}`).h_full().w(pct((p.v / (total || 1)) * 100)).bg(p.color)
         .when(i > 0, (el) => el.border_l(2).border_color(t.surface)).tooltip(`${p.label}: ${fmt(p.v)} (${Math.round((p.v / (total || 1)) * 100)}%)`))))
     .child(h_flex().gap(14).flex_wrap().children(parts.map((p) => h_flex().gap(6).items_center().text_size(11.5).text_color(t.muted)
-      .child(div().size(9).rounded(2).bg(p.color)).child(`${p.label} ${fmt(p.v)}`))));
+      .child(div().size(9).rounded(2).bg(p.color)).child(`${p.label}: ${fmt(p.v)}`))));
 }
 
 function seg(id, label, on, onClick) {
@@ -260,9 +264,9 @@ function costByLineChart(M) {
 
 function outcomeBar(M) {
   const c = M.cur;
-  const parts = OUTCOME.map(([k, label, color]) => ({ key: k, label, v: c.counts[k], color }));
+  const parts = OUTCOME.map(([k, label, color, count]) => ({ key: k, label, v: count(c.counts), color }));
   return frame("roi-out", `${c.O} task PRs opened`, null, null,
-    c.O ? stackBar("roi-out-bar", parts, (v) => String(v)) : muted("No task PRs in this period."), null,
+    c.O ? v_flex().gap(10).child(stackBar("roi-out-bar", parts, (v) => String(v))).children([evidenceList(c)].filter(Boolean)) : muted("No task PRs in this period."), null,
     `Accepted first time: merged with no Not Ready verdict and still standing after ${M.conf.stabilizationDays} days. Corrected: merged after a Not Ready or a train drop. Regressed: reverted, or a bug blames it. Pending: merged too recently to judge.`);
 }
 
@@ -276,30 +280,7 @@ function flowChart(M) {
 }
 
 
-function headline(M) {
-  const c = M.cur, P = `P = ${M.periodDays} days`;
-  const noCost = c.total <= 0;
-  return h_flex().gap(14).flex_wrap()
-    .child(tile("roi-u", "Unit cost · U", c.U == null ? "—" : money(c.U),
-      c.U == null ? (c.decided ? "No attempt was accepted, so U is undefined." : `No decided attempts in ${P} yet.`) : `TCAD ÷ A per accepted outcome, ${P}. Previous ${M.periodDays} days: ${money(M.prev.U)}.`,
-      noCost ? "TCAD is $0: set cost inputs." : null))
-    .child(tile("roi-n", "Net contribution · N", M.N == null ? "—" : money(M.N),
-      M.U0 == null ? "Needs a baseline unit cost U₀ and how it was derived (Cost inputs)." : `Cost avoidance (not cash): A × (U₀ ${money(M.U0)} − U), ${P}.`))
-    .child(tile("roi-a", "Accepted outcomes · A", c.A == null ? "—" : compact(c.A),
-      `A = O × R = ${c.O} × ${rate(c.R)}, ${P}. ${c.counts.accepted} accepted so far; R covers ${plural(c.decided, "decided attempt")}.`))
-    .child(tile("roi-t", "Total cost · TCAD", money(c.total), `C_tok + C_hum + C_cmp + C_lic + C_ena, ${P}.${M.cur.apiEq != null ? ` API-equivalent tokens: ${money(M.cur.apiEq)} (not in TCAD).` : ""}`));
-}
 
-function outcomes(M) {
-  const t = theme(), c = M.cur;
-  const parts = OUTCOME.map(([k, label, color]) => ({ key: k, label, v: c.counts[k], color }));
-  return panel("roi-outcomes", `Outcomes · O = ${c.O} task PRs opened in the last ${M.periodDays} days`,
-    c.O ? stackBar("roi-out-bar", parts, (v) => String(v)) : muted("No task PRs opened in this period in your repositories (train PRs, titled [train], are not attempts)."),
-    div().text_size(12).text_color(t.dim).line_height(1.45).child(`R is first-pass acceptance: merged (directly or by a train) with no corrective cycle (no Not Ready verdict before merge, no changes requested, never left out of a train for a failure or dropped with a closed train), and still standing ${M.conf.stabilizationDays} days after merge: not reverted (a revert PR or commit naming its number or SHA), no Bug or fix attributing cause to it ("caused by", "introduced by", "regression from", "broke", "culprit" followed by its number or SHA), and no Bug labeled regression linking it. A Bug that only mentions it doesn't count. PRs merged less than ${M.conf.stabilizationDays} days ago are pending and left out of R; so are open ones. A = O × R applies R to every attempt.`),
-    verdictNote(c),
-    evidenceList(c),
-    R.gh.notes?.length ? dimLine(R.gh.notes.join(" · ")) : null);
-}
 
 /** The evidence behind each regressed PR, so the owner can audit it. */
 function evidenceList(c) {
@@ -321,65 +302,11 @@ function evidenceList(c) {
       .when(reg.length > 60, (el2) => el2.child(dimLine(`and ${reg.length - 60} more`))));
 }
 
-function verdictNote(c) {
-  const marker = c.prs.some((p) => (p.verdicts ?? []).some((v) => v.source === "marker"));
-  const loose = c.prs.some((p) => (p.verdicts ?? []).some((v) => v.source === "comment"));
-  if (!loose) return marker ? null : c.O ? dimLine("No review verdicts found yet; corrective cycles come from changes-requested reviews and trains only.") : null;
-  return dimLine(`Some verdicts are best effort: read from "Not Ready" / "Ready" comments because those issues have no review-verdict markers yet.`);
-}
 // Explanations live behind a small "(?) Details" tooltip instead of paragraphs under each panel.
 let DIM = 0;
 const dimLine = (text) => h_flex().gap(6).items_center().text_size(11.5).text_color(theme().dim).child(help(`roi-d-${DIM++}`, text)).child("Details");
 
-function costs(M) {
-  const t = theme(), c = M.cur, conf = M.conf;
-  const parts = COST.map(([k, label, color]) => ({ key: k, label, v: c.costs[k], color }));
-  const notes = [];
-  if (!conf.licenses?.length) notes.push("no licenses set");
-  if (c.direct.humBasis == null) notes.push("C_hum needs your loaded rate");
-  if (!(conf.computeMonthly > 0)) notes.push("no compute cost set");
-  const h = c.direct.human;
-  const KIND = { question: "Questions answered", merge: "task PRs merged", train: "trains merged", alert: "prompts answered" };
-  const hum = c.direct.humBasis === "monthly" ? `${conf.humanHoursMonthly} hours a month × ${money(conf.loadedRate)}/h (an older sampled setting; clear it in config.json to count events)`
-    : h ? `${h.hours.toFixed(1)} h × ${money(h.rate)}/h: ${h.rows.filter((r) => r.count).map((r) => `${r.count} ${KIND[r.kind] ?? r.kind} × ${r.minutes} min`).join(", ") || "no events yet"}${h.weeklyHours ? `, + ${h.weeklyHours.toFixed(1)} h oversight` : ""}` : "not set";
-  const ov = c.direct.overages ?? { byProvider: {} };
-  const ovText = Object.keys(ov.byProvider).length ? `overages in P: ${Object.entries(ov.byProvider).map(([k, v]) => `${k} ${money(v)}`).join(", ")}` : "no overages in P";
-  const rows = [
-    ["C_tok", money(c.costs.tok), `${ovText}; tokens on subscriptions are volume: ${compact(c.tokens)} tokens in P`],
-    ["C_hum", money(c.costs.hum), hum],
-    ["C_cmp", money(c.costs.cmp), `${money(conf.computeMonthly ?? 0)}/month apportioned`],
-    ["C_lic", money(c.costs.lic), (conf.licenses ?? []).map((l) => `${l.name} ${money(Number(l.monthly))}/mo`).join(", ") || "none"],
-    ["C_ena", money(c.costs.ena), `${plural(c.ena.items.length, "item")} amortized over ${conf.enablementLifeDays} days${c.ena.uncosted ? `; ${c.ena.uncosted} enablement PR(s) without active time can't be costed` : ""}`],
-  ];
-  return panel("roi-costs", `Cost breakdown · TCAD ${money(c.total)}, last ${M.periodDays} days`,
-    c.total > 0 ? stackBar("roi-cost-bar", parts, money) : muted("Nothing to add up yet. Set your plans, overages, compute and loaded rate in Cost inputs."),
-    v_flex().children(rows.map(([k, v, note], i) => h_flex().id(`roi-cr-${i}`).gap(10).py(4).items_start().text_size(12.5)
-      .child(div().w(60).flex_none().font_family("JetBrains Mono").text_color(t.muted).child(k))
-      .child(div().w(100).flex_none().text_right().font_family("JetBrains Mono").child(v))
-      .child(div().flex_1().min_w(0).text_size(12).text_color(t.dim).child(note)))),
-    dimLine(`Enablement PRs (labels ${conf.enablementLabels.join(", ")}) are costed at the period's cost per agent-active second (${c.activeBasis ?? "no active time yet"}), taken out of the lines they were spent in and amortized over ${conf.enablementLifeDays} days (accrual, §4.9). Register entries (roi.enablement) amortize the same way.`),
-    c.apiEq != null ? dimLine(`API-equivalent token cost: ${money(c.apiEq)} at roi.apiEquivalent prices. A shadow figure for comparison, never added to TCAD.${c.unpricedModels.length ? ` No price for: ${c.unpricedModels.slice(0, 4).join(", ")}.` : ""}`) : dimLine("Set roi.apiEquivalent (prices per million tokens) to see what these tokens would cost at API rates."),
-    c.direct.premiumRequests ? dimLine(`Copilot premium requests in P: ${compact(c.direct.premiumRequests)} (volume; cash shows only as overages).`) : null,
-    notes.length ? div().text_size(12).text_color(t.blocked).child(`Missing: ${notes.join("; ")}.`) : null);
-}
 
-// Flow: elapsed time, not effort. Waiting in a queue costs nobody hours, so it never enters TCAD.
-function flowPanel(M) {
-  const t = theme(), f = M.cur.flow;
-  const fmtH = (h) => (h == null ? "—" : h < 48 ? `${h.toFixed(h < 10 ? 1 : 0)} h` : `${(h / 24).toFixed(1)} d`);
-  const row = (id, label, sp, note) => h_flex().id(id).gap(10).py(5).items_center().text_size(12.5)
-    .child(div().flex_1().min_w(0).child(label))
-    .child(div().w(90).flex_none().text_right().font_family("JetBrains Mono").child(fmtH(sp.median)))
-    .child(div().w(90).flex_none().text_right().font_family("JetBrains Mono").text_color(t.dim).child(fmtH(sp.p90)))
-    .child(div().w(70).flex_none().text_right().text_size(11.5).text_color(t.dim).child(sp.n ? `${sp.n} PRs` : note ?? "none"));
-  return panel("roi-flow", `Flow · ${f.merged} task PRs merged, last ${M.periodDays} days`,
-    h_flex().gap(10).text_size(11).font_semibold().text_color(t.muted)
-      .child(div().flex_1()).child(div().w(90).text_right().child("MEDIAN")).child(div().w(90).text_right().child("90TH PCT")).child(div().w(70)),
-    row("roi-fl-1", "Opened → Complete (building and QA)", f.toComplete, "recording"),
-    row("roi-fl-2", "Complete → merged (waiting for review and the train)", f.queue, "recording"),
-    row("roi-fl-3", "Opened → merged (lead time)", f.lead),
-    dimLine("Elapsed time, not effort: an agent waiting on review or the train costs no one hours, so flow never enters TCAD. Complete times come from Director noticing each task reach Complete (recorded from today; GitHub keeps no history of the Status field), so the first two rows fill in as new work moves."));
-}
 
 function contribution(M) {
   const t = theme();
