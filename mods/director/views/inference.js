@@ -7,6 +7,7 @@ import { button, panel, muted, chip, pill, ago, glyph } from "../lib/ui.js";
 import { toastError, machineName } from "../lib/store.js";
 import { I, PRESETS, serversOn, statusOf, machineInference, doctor, setUpHelpers, addServer, applyServer, startStop, removeServer, shareEndpoints } from "../lib/inference.js";
 
+// cx is the click handler's own (each callback gets its own; one kept from drawing the panel does nothing).
 const act = (cx, title, f) => cx.spawn(async (cx) => { try { await f(); } catch (e) { toastError(title, e); } cx.notify(); });
 const fmt = (n, d = 0) => (n == null ? "—" : Number(n).toFixed(d));
 
@@ -24,7 +25,7 @@ function stateOf(s, st) {
   return ["blocked", st.error ? `Not answering: ${st.error}` : "Not answering"];
 }
 
-function serverRow(s, cx) {
+function serverRow(s) {
   const t = theme(), st = statusOf(s), [g, label] = stateOf(s, st);
   const running = Boolean(st?.loaded);
   return v_flex().id(`inf-${s.id}`).gap(6).py(8).border_t(1).border_color(t.border)
@@ -34,9 +35,9 @@ function serverRow(s, cx) {
       .child(chip(`${s.id} · :${s.port ?? 8080}`, { mono: true }))
       .children((s.tiers ?? ["local"]).map((x) => pill(x, "BLUE", true)))
       .child(div().flex_1())
-      .child(button(`inf-${s.id}-toggle`, running ? "Stop" : "Start", () => act(cx, running ? "Couldn't stop it" : "Couldn't start it", () => startStop(s, !running)), null, { h: 26, disabled: Boolean(I.busy[s.id]) || !st }))
-      .child(button(`inf-${s.id}-apply`, "Apply", () => act(cx, "Couldn't apply it", () => applyServer(s)), null, { h: 26, disabled: Boolean(I.busy[s.id]) }))
-      .child(button(`inf-${s.id}-rm`, "Remove", () => act(cx, "Couldn't remove it", () => removeServer(s)), "danger", { h: 26, disabled: Boolean(I.busy[s.id]) })))
+      .child(button(`inf-${s.id}-toggle`, running ? "Stop" : "Start", (_e, hcx) => act(hcx, running ? "Couldn't stop it" : "Couldn't start it", () => startStop(s, !running)), null, { h: 26, disabled: Boolean(I.busy[s.id]) || !st }))
+      .child(button(`inf-${s.id}-apply`, "Apply", (_e, hcx) => act(hcx, "Couldn't apply it", () => applyServer(s)), null, { h: 26, disabled: Boolean(I.busy[s.id]) }))
+      .child(button(`inf-${s.id}-rm`, "Remove", (_e, hcx) => act(hcx, "Couldn't remove it", () => removeServer(s)), "danger", { h: 26, disabled: Boolean(I.busy[s.id]) })))
     .child(div().text_size(12.5).text_color(t.muted).child(label))
     .child(h_flex().gap(14).flex_wrap().text_size(12).text_color(t.dim)
       .child(div().child(hoursText(s.hours)))
@@ -47,8 +48,8 @@ function serverRow(s, cx) {
         .child(div().child(`${fmt(st.speed.tokensTotal)} tokens written since start`))));
 }
 
-/** The panel for machine m (a machines() entry). Call with the view as `this`. */
-export function inferencePanel(m, cx) {
+/** The panel for machine m (a machines() entry). */
+export function inferencePanel(m) {
   const t = theme(), machine = m.name ?? null, key = m.name ?? "";
   const list = serversOn(machine), mi = machineInference(machine), dr = I.doctor[key];
   const up = m.layout === "ready";
@@ -56,10 +57,10 @@ export function inferencePanel(m, cx) {
   const doc = dr && !dr.loading && !dr.error ? dr : null;
   return panel("m-inference", "Local inference",
     h_flex().gap(8).items_center().flex_wrap()
-      .child(button("inf-setup", "Set up helpers", () => act(cx, "Couldn't copy the helpers", () => setUpHelpers(machine)), null, { h: 28, disabled: !up }))
-      .child(button("inf-doctor", "Check machine", () => act(cx, "Couldn't check it", () => doctor(machine)), null, { h: 28, disabled: !up }))
+      .child(button("inf-setup", "Set up helpers", (_e, hcx) => act(hcx, "Couldn't copy the helpers", () => setUpHelpers(machine)), null, { h: 28, disabled: !up }))
+      .child(button("inf-doctor", "Check machine", (_e, hcx) => act(hcx, "Couldn't check it", () => doctor(machine)), null, { h: 28, disabled: !up }))
       .child(div().flex_1())
-      .child(button("inf-share", I.busy.share ? "Sharing…" : "Share endpoints with agents", () => act(cx, "Couldn't share the endpoints", () => shareEndpoints()), "primary", { h: 28, disabled: Boolean(I.busy.share) })),
+      .child(button("inf-share", I.busy.share ? "Sharing…" : "Share endpoints with agents", (_e, hcx) => act(hcx, "Couldn't share the endpoints", () => shareEndpoints()), "primary", { h: 28, disabled: Boolean(I.busy.share) })),
     dr?.loading ? muted("Checking…") : dr?.error ? muted(dr.error) : doc ? div().text_size(12).text_color(t.dim).child(
       `llama-server: ${doc.version ?? "not installed (brew install llama.cpp)"} · Tailscale ${doc.tailscaleIp ?? "not found"} · `
       + `GPU memory limit ${doc.gpuWiredLimitMb ? `${doc.gpuWiredLimitMb} MB` : "macOS default (about two-thirds of RAM)"} · `
@@ -67,11 +68,11 @@ export function inferencePanel(m, cx) {
     I.shared ? div().text_size(12).text_color(t.dim).child(`Shared ${I.shared.endpoints} endpoint${I.shared.endpoints === 1 ? "" : "s"} ${ago(I.shared.at)} with ${I.shared.done.map((x) => machineName(x || null)).join(", ") || "no machine"}`
       + (I.shared.failed.length ? `; failed on ${I.shared.failed.map((x) => machineName(x || null)).join(", ")}` : "") + ". Agents read ~/.process/machine.json.") : null,
     mi?.error ? muted(`Couldn't read this machine's servers: ${mi.error}`) : null,
-    list.length ? list.map((s) => serverRow(s, cx)) : muted(`No models on ${machineName(machine)} yet. Add one below; the first start downloads it.`),
+    list.length ? list.map((s) => serverRow(s)) : muted(`No models on ${machineName(machine)} yet. Add one below; the first start downloads it.`),
     presets.length ? v_flex().gap(6).pt(4)
       .child(div().text_size(11).font_semibold().text_color(t.muted).child("ADD A MODEL"))
       .children(presets.map((p) => h_flex().gap(10).items_center()
-        .child(button(`inf-add-${p.key}`, p.label, () => act(cx, "Couldn't add it", () => addServer(machine, p.spec)), null, { h: 26, icon: "plus", disabled: !up }))
+        .child(button(`inf-add-${p.key}`, p.label, (_e, hcx) => act(hcx, "Couldn't add it", () => addServer(machine, p.spec)), null, { h: 26, icon: "plus", disabled: !up }))
         .child(div().text_size(12).text_color(t.dim).child(p.note)))) : null,
     div().text_size(11.5).text_color(t.dim).child("Other models: add a server to \"inference.servers\" in config.json (Director settings → Edit config), then Apply. Each machine keeps its own local hours, even when Director is closed."));
 }

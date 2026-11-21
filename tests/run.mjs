@@ -10,7 +10,7 @@ const needsStubs = new Set(["roi.test.mjs"]);
 const runs = [
   ...readdirSync(here("./unit")).filter((f) => f.endsWith(".test.mjs")).sort().map((f) => ({
     name: `unit/${f}`, args: [...(needsStubs.has(f) ? ["--import", here("./unit/stubs/register.mjs")] : []), here(`./unit/${f}`)] })),
-  { name: "roi-render", args: [here("./roi-render/run.mjs")] },
+  { name: "render", args: [here("./render/run.mjs")] },
 ];
 let failed = 0;
 for (const r of runs) {
