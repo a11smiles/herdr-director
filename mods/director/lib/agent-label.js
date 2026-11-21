@@ -12,13 +12,22 @@ export function agentTabLabel(a, i) {
   return `primary · ${own ? a.name : program}`;
 }
 
+/** The agent definition's name a session was started with (`claude --agent tooling-developer`), or null. */
+export function agentDefinitionName(t) {
+  const argv = Array.isArray(t?.argv) ? t.argv : [];
+  const i = argv.indexOf("--agent");
+  const v = i >= 0 ? argv[i + 1] : null;
+  return typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v) ? v : null;
+}
+
 /**
  * The name Director shows for an agent. The app's agent data has no name of its own (only the program, "Claude Code"),
- * so the name hc gave the terminal (hc run --name architect-2348) comes from the terminals list; sub-agents already
- * used it, agents with a place of their own did not, so every one of them read "Claude Code".
+ * so every agent read "Claude Code". Its own name comes first from the agent definition it was started as
+ * (--agent application-architect, qa-analyst, tooling-developer: the names in .claude/agents), exactly as defined;
+ * then from the name hc gave the terminal; then as before.
  * a: an agents() entry. t: that address's terminals() entry, or undefined.
  */
 export function agentNameFrom(a, t) {
-  const own = t?.name && t.name !== a.address ? t.name : null;
-  return own || a.pane_name || a.program?.name || a.app || a.address;
+  const named = t?.name && t.name !== a.address ? t.name : null;
+  return agentDefinitionName(t) || named || a.pane_name || a.program?.name || a.app || a.address;
 }
