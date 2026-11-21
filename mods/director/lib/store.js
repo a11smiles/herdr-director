@@ -55,11 +55,20 @@ export const cfg = () => S.config ?? DEFAULTS;
 const dirHome = () => `${appHome()}/director`;
 
 // The one GitHub snapshot every view reads (lib/ghsync.js): synced incrementally by refreshGithub below.
+// Caches are read and written with fs, not readTextFile/writeTextFile: those are limited to 1 MiB, and a large
+// repository's snapshot is several MB. Only the loop (one copy) writes them.
+const readCache = async (path) => { try { return await fs.readFile(path, "utf8"); } catch { return null; } };
+async function writeCache(path, text) {
+  try { await fs.mkdir(path.slice(0, path.lastIndexOf("/")), { recursive: true }); } catch { /* exists */ }
+  await fs.writeFile(path, text);
+  return null;
+}
+
 export const GH = createSync({
   graphql: (q) => graphql(q),
   exec: (cmd, args, opts) => exec(cmd, args, opts),
-  readTextFile: (path) => readTextFile(path),
-  writeTextFile: async (path, text, expected) => { try { await fs.mkdir(path.slice(0, path.lastIndexOf("/")), { recursive: true }); } catch { /* exists */ } return writeTextFile(path, text, expected); },
+  readTextFile: readCache,
+  writeTextFile: (path, text) => writeCache(path, text),
   dir: () => `${dirHome()}/cache/github`,
 });
 
@@ -523,13 +532,10 @@ export function findPR(repo, num) {
 // ---------- cached data: views show what was last downloaded at once, then update as syncs land ----------
 
 const projectCachePath = (key) => `${dirHome()}/cache/projects/${key.replace("/", "__")}.json`;
-const projectCacheText = {};
 
 async function saveProjectCache(key) {
   if (checking() || !S.projects[key]) return;
-  const path = projectCachePath(key), text = JSON.stringify(S.projects[key]);
-  try { await fs.mkdir(path.slice(0, path.lastIndexOf("/")), { recursive: true }); } catch { /* exists */ }
-  try { await writeTextFile(path, text, projectCacheText[key] ?? (await readTextFile(path))); projectCacheText[key] = text; } catch { projectCacheText[key] = undefined; }
+  try { await writeCache(projectCachePath(key), JSON.stringify(S.projects[key])); } catch { /* next fetch */ }
 }
 
 /** Throughput's merged PRs, the dependency edges and the issue-type colors, from the shared GitHub snapshot. */
@@ -551,11 +557,15 @@ async function loadCached() {
   for (const p of projects) {
     const key = projectKey(p);
     if (!S.projects[key]) {
-      try { const text = await readTextFile(projectCachePath(key)); if (text) { S.projects[key] = JSON.parse(text); projectCacheText[key] = text; } }
+      try { const text = await readCache(projectCachePath(key)); if (text) S.projects[key] = JSON.parse(text); }
       catch { /* no cache yet */ }
     }
     deriveRepoViews(p.repo);
   }
+  // The status bar shows when the cached data was synced (not "not synced"); an old time also makes the
+  // first sync due at once.
+  const last = Math.max(0, ...repos.map((r) => GH.snapshot(r)?.syncedAt ?? 0), ...projects.map((p) => S.projects[projectKey(p)]?.fetchedAt ?? 0));
+  if (last && !S.last.github) S.last.github = last;
   refreshBuilt(); bump();
 }
 
@@ -565,7 +575,11 @@ export async function refreshGithub() {
   try {
     // One incremental sync per repository feeds Throughput, dependencies, issue types and ROI.
     const repos = [...new Set([...cfg().projects.map((p) => p.repo), ...(cfg().repos ?? []).map((r) => r.repo)].filter(Boolean))];
+    const t0 = Date.now();
     const synced = (await GH.syncAll(repos)) ?? {};
+    // One line per sync in cache/github/sync.log (the newest 200), so a failing sync is never silent.
+    exec("sh", ["-c", 'mkdir -p "$(dirname "$2")"; printf "%s\\n" "$1" >> "$2"; tail -n 200 "$2" > "$2.tmp" && mv "$2.tmp" "$2"', "log",
+      JSON.stringify({ at: new Date().toISOString(), ms: Date.now() - t0, repos, synced }), `${dirHome()}/cache/github/sync.log`]).catch(() => {});
     for (const p of cfg().projects) {
       const key = projectKey(p);
       try { S.projects[key] = await fetchProject(p, S.projects[key]); S.projectErrors[key] = null; await snapshot(key); await saveProjectCache(key); }

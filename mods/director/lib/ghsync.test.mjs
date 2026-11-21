@@ -141,5 +141,19 @@ await test("loadAll shows the saved data at once, without touching the network",
   assert.equal(s.prs("o/r").length, 2); assert.equal(gh.calls.length, 0, "no GitHub calls"); assert.deepEqual(heard, ["o/r"]);
 });
 
+await test("compaction keeps what the views read and drops the rest", async () => {
+  const { compactPr, compactIssue } = await import("./ghsync.js");
+  const long = "x".repeat(9000) + "\n<!-- pr-metadata:\n{}\n-->";
+  const p = compactPr({ number: 1, title: "Task", body: long, comments: { nodes: [{ body: "LGTM" }, { body: "Not Ready: tests fail " + "y".repeat(900) }] },
+    closingIssuesReferences: { nodes: [{ number: 9, comments: { nodes: [{ body: "<!-- review-verdict head=abc verdict=Ready -->" }, { body: "thanks" }] } }] } });
+  assert.ok(p.body.length < 4200 && p.body.endsWith("-->"), "start of body + metadata block");
+  assert.equal(p.comments.nodes.length, 1); assert.ok(p.comments.nodes[0].body.length <= 400);
+  assert.equal(p.closingIssuesReferences.nodes[0].comments.nodes.length, 1);
+  const train = compactPr({ number: 2, title: "[train] 2026-11-20-1330", body: long, comments: { nodes: [] }, closingIssuesReferences: { nodes: [] } });
+  assert.equal(train.body, long, "train PRs keep the whole body");
+  assert.equal(compactIssue({ number: 3, body: "big", issueType: { name: "Task" }, labels: { nodes: [] } }).body, null);
+  assert.equal(compactIssue({ number: 4, body: "Caused by #1", issueType: { name: "Bug" }, labels: { nodes: [] } }).body, "Caused by #1");
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

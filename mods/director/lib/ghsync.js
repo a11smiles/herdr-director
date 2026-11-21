@@ -8,6 +8,7 @@
 // prs and issues hold GitHub's GraphQL nodes as returned (PR_FIELDS, ISSUE_FIELDS), keyed by number.
 
 const DAY = 86400000;
+const SCHEMA = 2;                       // 2: nodes are compacted (compactPr, compactIssue)
 export const BACKFILL_DAYS = 370;      // ROI compares its longest period (180 days) with the one before it
 export const FULL_EVERY = 7 * 24 * 3600000; // a weekly full re-read catches anything an incremental search missed
 export const TYPES_EVERY = 24 * 3600000;
@@ -21,6 +22,27 @@ export const PR_FIELDS = `number title url state createdAt mergedAt closedAt upd
   comments(last: 20) { nodes { body createdAt } }
   closingIssuesReferences(first: 5) { nodes { number issueType { name } labels(first: 20) { nodes { name } } comments(last: 20) { nodes { body createdAt } } } }
   commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 60) { nodes { __typename ... on CheckRun { name conclusion } ... on StatusContext { context state } } } } } } }`;
+// What's kept of each node: only what the views read, so a busy repository's snapshot stays a few MB (the raw
+// nodes for 600 PRs and 1,700 issues are ~17 MB). Train PRs keep their whole body (ROI parses their PR lists);
+// other PRs keep the start of the body and any metadata block; comments only when they carry a verdict; issue
+// bodies only for bugs (the evidence that can take an acceptance back).
+const BODY_KEEP = 4000, COMMENT_KEEP = 400;
+const VERDICT = /review-verdict|not\s+ready|\bready\b/i;
+const keepBlock = (body) => { const i = String(body ?? "").lastIndexOf("<!-- pr-metadata:"); return i >= 0 ? body.slice(i) : ""; };
+const trimBody = (body) => { const b = String(body ?? ""); if (b.length <= BODY_KEEP) return b; const block = keepBlock(b); return `${b.slice(0, BODY_KEEP)}\n…\n${block}`; };
+const keepComments = (c) => ({ nodes: (c?.nodes ?? []).filter((x) => VERDICT.test(x?.body ?? "")).map((x) => ({ ...x, body: String(x.body).slice(0, COMMENT_KEEP) })) });
+
+export function compactPr(n) {
+  const train = /^\s*\[train\]/i.test(n.title ?? "");
+  return { ...n, body: train ? n.body : trimBody(n.body), comments: keepComments(n.comments),
+    closingIssuesReferences: { nodes: (n.closingIssuesReferences?.nodes ?? []).map((c) => ({ ...c, comments: keepComments(c.comments) })) } };
+}
+export function compactIssue(n) {
+  const labels = (n.labels?.nodes ?? []).map((l) => l.name);
+  const bug = /^bug$/i.test(n.issueType?.name ?? "") || labels.some((l) => /^(bug|regression)$/i.test(l));
+  return { ...n, body: bug ? trimBody(n.body) : null };
+}
+
 export const ISSUE_FIELDS = `number title url state createdAt closedAt updatedAt body issueType { name } labels(first: 20) { nodes { name } }
   blockedBy(first: 50) { nodes { number state repository { nameWithOwner } } }`;
 
@@ -29,7 +51,7 @@ export function createSync(deps) {
   const G = { repos: {}, busy: false, listeners: new Set(), texts: {} };
   const q = (s) => JSON.stringify(s);
   const path = (repo) => `${deps.dir()}/${repo.replace("/", "__")}.json`;
-  const empty = (repo) => ({ schemaVersion: 1, repo, since: null, syncedAt: 0, fullAt: 0, typesAt: 0, revertsAt: 0, prs: {}, issues: {}, types: {}, reverts: [] });
+  const empty = (repo) => ({ schemaVersion: SCHEMA, repo, since: null, syncedAt: 0, fullAt: 0, typesAt: 0, revertsAt: 0, prs: {}, issues: {}, types: {}, reverts: [] });
 
   async function load(repo) {
     if (G.repos[repo]) return G.repos[repo];
@@ -39,7 +61,7 @@ export function createSync(deps) {
       G.texts[repo] = text;
       snap = text ? JSON.parse(text) : null;
     } catch { snap = null; }
-    G.repos[repo] = snap?.schemaVersion === 1 && snap.repo === repo ? snap : empty(repo);
+    G.repos[repo] = snap?.schemaVersion === SCHEMA && snap.repo === repo ? snap : empty(repo);
     return G.repos[repo];
   }
 
@@ -108,7 +130,8 @@ export function createSync(deps) {
     let changed = 0;
     for (const [alias, nodes] of Object.entries(res)) {
       const into = alias.startsWith("p") || alias.startsWith("up") || alias === "openP" ? s.prs : s.issues;
-      for (const n of nodes) { if (into[n.number]?.updatedAt !== n.updatedAt) changed++; into[n.number] = n; }
+      const compact = into === s.prs ? compactPr : compactIssue;
+      for (const n of nodes) { if (into[n.number]?.updatedAt !== n.updatedAt) changed++; into[n.number] = compact(n); }
     }
     if (full) { s.fullAt = now; s.since = now - BACKFILL_DAYS * DAY; }
     s.syncedAt = now;
@@ -140,7 +163,17 @@ export function createSync(deps) {
     if (G.busy) return null;
     G.busy = true;
     const out = {};
-    try { for (const r of [...new Set(repos)].filter(Boolean)) { try { out[r] = await syncRepo(r, now); } catch (e) { out[r] = { error: String(e?.message ?? e) }; } } }
+    try {
+      for (const r of [...new Set(repos)].filter(Boolean)) {
+        try { out[r] = await syncRepo(r, now); if (G.repos[r]) G.repos[r].lastError = null; }
+        catch (e) {
+          // Keep the error with the snapshot, so it shows in Director and survives a restart.
+          out[r] = { error: String(e?.message ?? e) };
+          const snap = await load(r).catch(() => null);
+          if (snap) { snap.lastError = { at: now, message: out[r].error.slice(0, 500) }; await save(r); }
+        }
+      }
+    }
     finally { G.busy = false; }
     return out;
   }
