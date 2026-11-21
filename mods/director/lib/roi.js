@@ -1,8 +1,15 @@
-// Data for the ROI view: task and train PRs and Bug issues from GitHub (batched GraphQL, at most
-// every 15 minutes), the session ledger and local-inference samples from every machine
-// (CONTRACT §1 and §7, read with readTextFile on each machine). The status bar's timer calls
-// roiTick(), which loads what's due and rebuilds the model with lib/roi-math.js; the view only reads.
-import { readTextFile, writeTextFile, machines, home, appHome, exec } from "herdr";
+// Data for the ROI view: PRs, trains and Bugs from the shared GitHub snapshot (lib/ghsync.js), the
+// session ledger and local-inference samples from every machine (CONTRACT §1 and §7). The model is
+// built as soon as the data changes (a sync that changed something, the cached load at startup, a
+// file load, the period or the config), whether or not the view is open, so opening ROI only reads
+// R.model. The status bar's timer calls roiTick(), which notices what changed and builds in a
+// background task.
+//
+// The app's script engine cancels a background task that runs about 250 ms without awaiting the host,
+// silently (only its own log says "interrupted"). So the snapshot is read in slices with a pause
+// between them, each PR and issue is parsed once and reused until GitHub's copy changes, and a read
+// that never finished is started again.
+import { readTextFile, writeTextFile, machines, home, appHome, exec, checking } from "herdr";
 import { S, cfg, bump, expandPath, editConfig, allItems, requests, GH } from "./store.js";
 import { buildRoi, parseBlock, parseVerdicts, parseTrainBody, evidenceOf, isoDay, DAY } from "./roi-math.js";
 import { pick } from "./nav.js";
@@ -74,14 +81,12 @@ export const PERIODS = [30, 90, 180];
 export const periodDays = () => { const p = Number(pick("roi.period", 90)); return PERIODS.includes(p) ? p : 90; };
 
 export const R = {
-  wanted: false, ver: 0, builtKey: null, model: null, buildError: null, builtAt: 0,
+  ghStale: true, listening: false, ghStarted: 0, ver: 0, builtKey: null, model: null, buildError: null, builtAt: 0,
   gh: { at: 0, since: null, loading: false, error: null, repos: {}, prs: [], trains: [], evidence: {}, notes: [] },
   files: { ledger: {}, inference: {} }, // kind -> machineKey -> { home, days: { day: { at, lines } }, error, loading }
   filesAt: { ledger: 0, inference: 0 }, filesBusy: { ledger: false, inference: false },
 };
 
-/** Render calls this: the ROI view is in use, so keep its data loading. */
-export function wantRoi() { R.wanted = true; }
 export const roiModel = () => R.model;
 
 const FILES_EVERY = 5 * 60000;
@@ -120,7 +125,22 @@ function normPr(repo, n) {
  * of its own. PRs and trains, the evidence that can take an acceptance back (non-train PRs, Bug issues by type
  * or label, revert commits), and Questions closed.
  */
-export function fromSnapshot(GHs, repos, types) {
+// Parsed PRs and issues, by repo and number, kept until the snapshot's copy changes (updatedAt).
+const PARSED = new Map();
+function parsed(key, n, f) {
+  const hit = PARSED.get(key);
+  if (hit && hit.u === n.updatedAt && hit.n === n) return hit.v;
+  const v = f();
+  PARSED.set(key, { u: n.updatedAt, n, v });
+  return v;
+}
+/** Awaits the host briefly (a missing file's read), so the engine doesn't cancel a long task. */
+export const pauseForHost = () => readTextFile(`${appHome()}/director/roi/.pause`).catch(() => null);
+const SLICE_MS = 40;
+
+export async function fromSnapshot(GHs, repos, types, pause = pauseForHost) {
+  let sliceAt = Date.now();
+  const breathe = async () => { if (Date.now() - sliceAt >= SLICE_MS) { await pause(); sliceAt = Date.now(); } };
   const out = { prs: [], trains: [], evidence: {}, repos: {}, notes: [], questions: [], at: 0, since: null };
   const bugType = (types?.bug ?? "Bug").toLowerCase(), questionType = (types?.question ?? "Question").toLowerCase();
   for (const repo of repos) {
@@ -130,16 +150,22 @@ export function fromSnapshot(GHs, repos, types) {
     out.at = Math.max(out.at, snap.syncedAt || 0);
     out.since = out.since == null ? snap.since : Math.max(out.since, snap.since ?? 0);
     for (const n of Object.values(snap.prs)) {
-      const p = normPr(repo, n);
+      await breathe();
+      const { p, ev } = parsed(`${repo}#${n.number}`, n, () => {
+        const p = normPr(repo, n);
+        return { p, ev: p.isTrain ? null : evidenceOf({ kind: "pr", number: n.number, title: n.title, body: n.body, labels: p.labels, createdAt: p.createdAt, url: n.url }, repo) };
+      });
       (p.isTrain ? out.trains : out.prs).push(p);
-      if (!p.isTrain) out.evidence[repo].push(evidenceOf({ kind: "pr", number: n.number, title: n.title, body: n.body, labels: p.labels, createdAt: p.createdAt, url: n.url }, repo));
+      if (ev) out.evidence[repo].push(ev);
       out.repos[repo].prs += 1;
     }
     for (const n of Object.values(snap.issues)) {
-      const type = (n.issueType?.name ?? "").toLowerCase(), labels = (n.labels?.nodes ?? []).map((l) => l.name);
+      const type = (n.issueType?.name ?? "").toLowerCase();
       if (type === questionType && n.closedAt) out.questions.push({ repo, number: n.number, closedAt: Date.parse(n.closedAt) || null });
+      const labels = (n.labels?.nodes ?? []).map((l) => l.name);
       if (type === bugType || labels.some((l) => /^(bug|regression)$/i.test(l))) {
-        out.evidence[repo].push(evidenceOf({ kind: "bug", number: n.number, title: n.title, body: n.body, labels, createdAt: Date.parse(n.createdAt) || 0, url: n.url }, repo));
+        await breathe();
+        out.evidence[repo].push(parsed(`${repo}!${n.number}`, n, () => evidenceOf({ kind: "bug", number: n.number, title: n.title, body: n.body, labels, createdAt: Date.parse(n.createdAt) || 0, url: n.url }, repo)));
         out.repos[repo].bugs += 1;
       }
     }
@@ -167,6 +193,7 @@ async function loadFiles(kind, since) {
   for (let t = Date.parse(isoDay(since)); t <= Date.now(); t += DAY) days.push(isoDay(t));
   const recent = isoDay(Date.now() - 2 * DAY);
   const ms = machines().filter((m) => m.layout !== "unavailable");
+  let changed = false;
   await Promise.allSettled(ms.map(async (m) => {
     const key = m.name ?? "";
     const st = (R.files[kind][key] ??= { home: null, days: {}, error: null });
@@ -180,6 +207,7 @@ async function loadFiles(kind, since) {
           const text = await readTextFile(`${dir}/${d}.jsonl`, { on: m.name ?? undefined });
           const lines = [];
           if (text) for (const ln of text.split("\n")) { if (!ln.trim()) continue; try { lines.push(JSON.parse(ln)); } catch { /* skip a bad line */ } }
+          if (!st.days[d] || st.days[d].lines.length !== lines.length) changed = true;
           st.days[d] = { at: Date.now(), lines, present: text != null };
         }));
       }
@@ -188,7 +216,7 @@ async function loadFiles(kind, since) {
   }));
   R.filesAt[kind] = Date.now();
   R.filesBusy[kind] = false;
-  R.ver += 1; rebuild();
+  if (changed) { R.ver += 1; rebuild(kind); } // the files are append-only: same line counts, same data
 }
 
 function allLines(kind, since) {
@@ -268,15 +296,28 @@ function withComplete(prs) {
 
 export function roiTick(cx) {
   if (S.config && !EV.busy && Date.now() - EV.at >= 30000) cx.spawn(async () => recordEvents());
-  if (!R.wanted || !S.config) return;
+  if (!S.config) return;
+  // The snapshot says when a sync (or the cached load at startup) changed a repository; a sync that
+  // changed nothing doesn't rebuild.
+  if (!R.listening) { R.listening = true; GH.onSynced(() => { R.ghStale = true; }); }
   const P = periodDays();
   const since = Date.now() - 2 * P * DAY; // this period and the one before it
-  // GitHub data comes from the shared snapshot: re-derive when a sync has moved it on.
   const repos = (cfg().repos ?? []).map((r) => r.repo).filter(Boolean);
-  const syncedAt = Math.max(0, ...repos.map((r) => GH.snapshot(r)?.syncedAt ?? 0));
-  if (syncedAt && syncedAt !== R.gh.at) {
-    R.gh.at = syncedAt;
-    cx.spawn(async () => { Object.assign(R.gh, fromSnapshot(GH, repos, cfg().types), { loading: false, error: null }); R.ver += 1; rebuild(); });
+  // A read that was cancelled never says so: after a minute, start it again.
+  if (R.ghStarted && Date.now() - R.ghStarted > 60000) { logBuild({ at: new Date().toISOString(), reason: "github", error: "reading the snapshot didn't finish: started again" }); R.ghStarted = 0; R.ghStale = true; }
+  if (R.ghStale && !R.ghStarted && repos.some((r) => GH.snapshot(r))) {
+    R.ghStale = false; R.ghStarted = Date.now();
+    cx.spawn(async () => {
+      const t0 = Date.now();
+      try {
+        const g = await fromSnapshot(GH, repos, cfg().types);
+        Object.assign(R.gh, g, { loading: false, error: null });
+        logBuild({ at: new Date(t0).toISOString(), reason: "snapshot", ms: Date.now() - t0, prs: g.prs.length });
+      } catch (e) { R.gh.error = String(e?.message ?? e); logBuild({ at: new Date(t0).toISOString(), reason: "snapshot", error: R.gh.error }); }
+      finally { R.ghStarted = 0; }
+      await pauseForHost();
+      R.ver += 1; rebuild("github");
+    });
   }
   for (const kind of ["ledger", "inference"]) {
     // Reload every FILES_EVERY, or sooner when a longer period needs days not read yet. (Checking for the
@@ -290,11 +331,12 @@ export function roiTick(cx) {
   // a background task: the timer only notices the change. Building in the timer callback itself could run past
   // the app's per-callback budget and leave a stale model with no error.
   const key = `${P}:${S.configText?.length ?? 0}:${S.configText ? hash(S.configText) : ""}`;
-  if (key !== R.settingsKey) { R.settingsKey = key; cx.spawn(async () => rebuild()); }
+  if (key !== R.settingsKey) { R.settingsKey = key; cx.spawn(async () => rebuild("settings")); }
 }
 
 /** Builds the model from what's loaded. Called by each load when it finishes, and when the period or config change. */
-export function rebuild() {
+export function rebuild(reason = "") {
+  const t0 = Date.now();
   const P = periodDays(), g = R.gh;
   const since = Date.now() - 2 * P * DAY;
   try {
@@ -306,7 +348,18 @@ export function rebuild() {
       earliest: earliestDay ? Date.parse(earliestDay) : null });
     R.buildError = null; R.builtAt = Date.now();
   } catch (e) { R.buildError = String(e?.message ?? e); }
+  logBuild({ at: new Date(t0).toISOString(), reason, ms: Date.now() - t0, prs: g.prs.length, error: R.buildError ?? undefined });
   bump();
+}
+
+// The last 100 builds, newest last, in director/roi/build.log: what started each one and how long it took.
+const BUILDS = [];
+function logBuild(row) {
+  BUILDS.push(row);
+  if (BUILDS.length > 100) BUILDS.splice(0, BUILDS.length - 100);
+  if (checking()) return;
+  const dir = `${appHome()}/director/roi`;
+  fs.mkdir(dir, { recursive: true }).then(() => fs.writeFile(`${dir}/build.log`, `${BUILDS.map((r) => JSON.stringify(r)).join("\n")}\n`)).catch(() => {});
 }
 
 const hash = (s) => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return h; };
@@ -319,5 +372,5 @@ export function githubCovers() {
 }
 
 /** Forces a GitHub and file reload on the next tick. */
-export function refreshRoi() { R.gh.at = 0; R.gh.error = null; R.filesAt.ledger = 0; R.filesAt.inference = 0; R.settingsKey = null; }
+export function refreshRoi() { R.ghStale = true; R.gh.error = null; R.filesAt.ledger = 0; R.filesAt.inference = 0; R.settingsKey = null; }
 export const configPath = () => `${appHome()}/director/config.json`;

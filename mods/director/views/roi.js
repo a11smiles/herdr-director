@@ -9,7 +9,7 @@ import { theme, openOverlay } from "herdr";
 import { panel, muted, button, chip, shortDate, ago, icon } from "../lib/ui.js";
 import { cfg } from "../lib/store.js";
 import { pick, setPick, openRepos } from "../lib/nav.js";
-import { R, wantRoi, roiModel, periodDays, PERIODS, sourceStatus, refreshRoi, githubCovers } from "../lib/roi.js";
+import { R, roiModel, periodDays, PERIODS, sourceStatus, refreshRoi, githubCovers } from "../lib/roi.js";
 import { DAY } from "../lib/roi-math.js";
 
 // The categorical palette pm.js uses (validated for the dark surface); hues follow the entity.
@@ -467,7 +467,6 @@ export const roiView = {
   render() {
     const t = theme();
     DIM = 0;
-    wantRoi();
     const P = periodDays();
     const M = roiModel();
     const repos = (cfg().repos ?? []).length;

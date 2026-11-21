@@ -23,9 +23,8 @@ function serve(prs, { delay = 0 } = {}) {
 const cx = () => { const jobs = []; return { jobs, spawn: (f) => jobs.push(Promise.resolve().then(f)) }; };
 const settle = async (c) => { while (c.jobs.length) await Promise.allSettled(c.jobs.splice(0)); };
 
-await test("ROI shows the PRs once the shared sync has them, rebuilt in the background (no GitHub calls of its own)", async () => {
+await test("ROI is built as soon as the shared sync has the PRs, with the view never opened (and no GitHub calls of its own)", async () => {
   serve([prNode(1, 40, true), prNode(2, 20, true), prNode(3, 5, false)], { delay: 20 });
-  X.wantRoi();
   const c = cx();
   X.roiTick(c);                  // before any sync: nothing to show yet
   await settle(c);
@@ -59,6 +58,51 @@ await test("a period change rebuilds in a background task, not in the tick", asy
   assert.equal(X.roiModel(), before, "not rebuilt synchronously");
   await settle(c);
   assert.notEqual(X.roiModel(), before, "rebuilt in the task");
+});
+
+await test("a sync that changed nothing doesn't rebuild; one that changed something does, on the next tick", async () => {
+  await SYNC.syncAll(["o/r"]);   // same PRs: nothing changed
+  const before = X.roiModel();
+  let c = cx();
+  X.roiTick(c);
+  assert.equal(c.jobs.length, 0, "no rebuild for an unchanged sync");
+  serve([prNode(1, 40, true), prNode(2, 20, true), prNode(3, 5, false), prNode(4, 1, true)]);
+  await SYNC.syncAll(["o/r"]);
+  c = cx();
+  X.roiTick(c);
+  await settle(c);
+  assert.notEqual(X.roiModel(), before);
+  assert.equal(X.R.gh.prs.length, 4);
+});
+
+await test("reading the snapshot pauses for the host between slices (the engine cancels long tasks) and parses each PR once", async () => {
+  const prs = {};
+  for (let i = 1; i <= 3000; i++) prs[i] = { ...prNode(i, 10, true), body: `Fixes #${i}. ${"word ".repeat(300)} caused by #${i + 1}` };
+  const snap = { syncedAt: Date.now(), since: 0, prs, issues: {}, reverts: [] };
+  const G = { snapshot: () => snap };
+  let pauses = 0, longest = 0, at = Date.now();
+  const pause = async () => { longest = Math.max(longest, Date.now() - at); pauses++; await new Promise((r) => setImmediate(r)); at = Date.now(); };
+  const t0 = Date.now();
+  const a = await X.fromSnapshot(G, ["o/r"], {}, pause);
+  const first = Date.now() - t0;
+  assert.ok(first < 80 || pauses > 0, `paused ${pauses} times in ${first} ms`);
+  assert.ok(longest < 120, `longest slice ${longest} ms`);
+  const t1 = Date.now();
+  const b = await X.fromSnapshot(G, ["o/r"], {}, pause);
+  assert.equal(b.prs[0], a.prs[0], "the same parsed PR, not parsed again");
+  assert.ok(Date.now() - t1 < first, "the second read reuses the parsing");
+  snap.prs[1] = { ...snap.prs[1], updatedAt: new Date().toISOString(), title: "Task 1 (renamed)" };
+  const c = await X.fromSnapshot(G, ["o/r"], {}, pause);
+  assert.equal(c.prs.find((p) => p.number === 1).title, "Task 1 (renamed)", "a changed PR is parsed again");
+});
+
+await test("a snapshot read that was cancelled (never finished) is started again", async () => {
+  X.R.ghStarted = Date.now() - 61000; // as if the engine had cancelled it
+  const c = cx();
+  X.roiTick(c);
+  assert.ok(c.jobs.length >= 1, "started again");
+  await settle(c);
+  assert.equal(X.R.ghStarted, 0);
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);
