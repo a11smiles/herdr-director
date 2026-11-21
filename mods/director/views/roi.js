@@ -153,6 +153,7 @@ function stackedBars(id, cols, fmt = compact) {
 /** One labeled horizontal bar row. */
 function hbar(id, label, value, max, color, text, tip, valueW) {
   const t = theme();
+  if (tip != null && typeof tip !== "string") tip = String(tip);
   const v = Math.max(0, Math.min(value, max)), rest = Math.max(0, max - v);
   // All flex: the columns share the row by flex_grow, and the fill and the empty track grow in
   // proportion to the value and what's left of max.
@@ -169,7 +170,7 @@ function hbar(id, label, value, max, color, text, tip, valueW) {
  *  rows: hbar's arguments without valueW. */
 function bars(rows) {
   const w = Math.ceil(Math.max(0, ...rows.map((r) => String(r[5] ?? "").length)) * 7.2) + 2;
-  return v_flex().gap(8).children(rows.map((r) => hbar(...r.slice(0, 7), w)));
+  return v_flex().gap(8).children(rows.map(([id, label, value, max, color, text, tip]) => hbar(id, label, value, max, color, text, tip, w)));
 }
 
 /** A single horizontal stacked bar with a legend under it. parts: [{ key, label, v, color }]. */
