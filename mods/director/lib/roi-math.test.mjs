@@ -256,5 +256,28 @@ test("buildRoi: some data", () => {
   assert.equal(m.retained.agentLines, 360); assert.equal(m.agents.rows[0].key, "Claude Code · claude-opus-5-5");
 });
 
+// ---------- cost inputs: dated overages, the owner's time, flow ----------
+test("overages: a month's amount counts only for the days of that month inside P", () => {
+  const P0 = Date.UTC(2026, 10, 16), P1 = Date.UTC(2026, 11, 16); // Nov 16 – Dec 16 2026
+  const o = M.overagesInPeriod([{ month: "2026-11", provider: "Claude", amount: 30 }, { month: "2026-12", provider: "Codex", amount: 31 }, { month: "2026-09", provider: "Claude", amount: 99 }], P0, P1);
+  assert.ok(Math.abs(o.byProvider.Claude - 15) < 1e-9, String(o.byProvider.Claude)); // 15 of 30 November days
+  assert.ok(Math.abs(o.byProvider.Codex - 15) < 1e-9, String(o.byProvider.Codex)); // 15 of 31 December days × 31
+  assert.ok(Math.abs(o.total - 30) < 1e-9);
+  assert.equal(M.overagesInPeriod(0, P0, P1).total, 0);
+  assert.ok(Math.abs(M.overagesInPeriod(100, P0, P0 + 30 * M.DAY).total - M.apportion(100, 30)) < 1e-6);
+});
+test("human cost: events × minutes plus weekly oversight, at the loaded rate; agent time is never counted", () => {
+  const h = M.humanCost({ loadedRate: 120, humanMinutes: { question: 12 }, oversightHoursWeekly: 2 }, { question: 10, merge: 6, train: 4, alert: 30 }, 14);
+  // 10×12 + 6×5 + 4×0 + 30×2 = 210 minutes = 3.5 h; + 2 h × 2 weeks = 7.5 h; × $120 = $900
+  assert.ok(Math.abs(h.hours - 7.5) < 1e-9, String(h.hours)); assert.ok(Math.abs(h.cost - 900) < 1e-9);
+});
+test("flow: opened→merged and Complete→merged hours, median and p90", () => {
+  const H = 3600000, t0 = Date.UTC(2026, 10, 1);
+  const s = [1, 2, 3, 4].map((i) => ({ mergedAt: t0 + 10 * i * H, pr: { createdAt: t0, completeAt: i % 2 ? t0 + 2 * H : null } }));
+  const f = M.flowTimes(s, t0, t0 + 100 * H);
+  assert.equal(f.merged, 4); assert.equal(f.lead.median, 30); assert.equal(f.lead.p90, 40);
+  assert.equal(f.queue.n, 2); assert.equal(f.toComplete.median, 2);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

@@ -424,20 +424,84 @@ function tokensByModel(line) {
   });
 }
 
+/**
+ * Overages (C_tok cash) in [pStart, pEnd). A number is a flat monthly figure, apportioned. A list holds dated
+ * entries, {month: "YYYY-MM", provider, amount} (or {date, amount}): each month's amount is spread over that
+ * month's days and counted for the days that fall in the period. Returns { total, byProvider }.
+ */
+export function overagesInPeriod(overages, pStart, pEnd) {
+  const days = (pEnd - pStart) / DAY;
+  if (typeof overages === "number") return { total: apportion(overages, days), byProvider: overages ? { all: apportion(overages, days) } : {} };
+  const byProvider = {};
+  let total = 0;
+  for (const o of Array.isArray(overages) ? overages : []) {
+    const amount = Number(o.amount) || 0;
+    if (!amount) continue;
+    let start, end;
+    const m = /^(\d{4})-(\d{2})$/.exec(String(o.month ?? ""));
+    if (m) { start = Date.UTC(+m[1], +m[2] - 1, 1); end = Date.UTC(+m[1], +m[2], 1); }
+    else { const t = Date.parse(o.date); if (!Number.isFinite(t)) continue; start = t; end = t + DAY; }
+    const overlap = Math.max(0, Math.min(end, pEnd) - Math.max(start, pStart));
+    const part = amount * overlap / (end - start);
+    if (part <= 0) continue;
+    total += part;
+    const k = o.provider || "other";
+    byProvider[k] = (byProvider[k] ?? 0) + part;
+  }
+  return { total, byProvider };
+}
+
+/** Default minutes of the owner's time per event, for C_hum (activity-based, §2.1 and §7.3). */
+export const HUMAN_MINUTES = { question: 10, merge: 5, train: 0, alert: 2 };
+
+/**
+ * The owner's time in the period, at the loaded rate: counted events × minutes each, plus a fixed weekly
+ * figure for oversight that leaves no event (directing agents, reading reports). events: { question, merge,
+ * train, alert } counts. Agent runtime is never human time: it's in tokens and licenses.
+ */
+export function humanCost(conf, events, days) {
+  const per = { ...HUMAN_MINUTES, ...(conf.humanMinutes ?? {}) };
+  const rows = Object.keys(per).map((k) => ({ kind: k, count: events?.[k] ?? null, minutes: Number(per[k]) || 0,
+    hours: ((events?.[k] ?? 0) * (Number(per[k]) || 0)) / 60 }));
+  const weekly = Number(conf.oversightHoursWeekly) || 0;
+  const hours = sum(rows, (r) => r.hours) + weekly * days / 7;
+  const rate = Number(conf.loadedRate) || 0;
+  return { hours, cost: rate * hours, rate, rows, weeklyHours: weekly * days / 7 };
+}
+
 /** The period's cost components before enablement is moved out (accrual), from config. */
-function directCosts(conf, pStart, pEnd, O, ledgerLines) {
+function directCosts(conf, pStart, pEnd, O, ledgerLines, events) {
   const days = (pEnd - pStart) / DAY;
   const notes = [];
   const lic = sum(conf.licenses ?? [], (l) => apportion(l.monthly, days));
   const cmp = apportion(conf.computeMonthly, days);
-  let tok = 0;
-  if (typeof conf.overages === "number") tok = apportion(conf.overages, days);
-  else if (Array.isArray(conf.overages)) tok = sum(conf.overages.filter((o) => { const t = Date.parse(o.date); return t >= pStart && t < pEnd; }), (o) => o.amount);
-  let hum = 0, humBasis = null;
+  const over = overagesInPeriod(conf.overages, pStart, pEnd);
+  const tok = over.total;
+  let hum = 0, humBasis = null, human = null;
   if (conf.loadedRate > 0 && conf.humanHoursMonthly > 0) { hum = conf.loadedRate * apportion(conf.humanHoursMonthly, days); humBasis = "monthly"; }
-  else if (conf.loadedRate > 0 && conf.humanHoursPerOutcome > 0) { hum = conf.loadedRate * conf.humanHoursPerOutcome * O; humBasis = "perOutcome"; }
+  else if (conf.loadedRate > 0) { human = humanCost(conf, events, days); hum = human.cost; humBasis = "events"; }
   else notes.push("hum");
-  return { tok, hum, cmp, lic, humBasis, notes, premiumRequests: sum(ledgerLines, (l) => l.cost?.premiumRequests), credits: sum(ledgerLines, (l) => l.cost?.credits) };
+  return { tok, hum, cmp, lic, humBasis, human, overages: over, notes, premiumRequests: sum(ledgerLines, (l) => l.cost?.premiumRequests), credits: sum(ledgerLines, (l) => l.cost?.credits) };
+}
+
+/** Median and 90th percentile of a list of numbers (null when empty). */
+export function spread(xs) {
+  const v = xs.filter(Number.isFinite).sort((a, b) => a - b);
+  if (!v.length) return { n: 0, median: null, p90: null };
+  const q = (f) => v[Math.min(v.length - 1, Math.floor(f * (v.length - 1) + 0.5))];
+  return { n: v.length, median: q(0.5), p90: q(0.9) };
+}
+
+/**
+ * Flow (time, not cost): for task PRs merged in the period, hours from opened to merged and, where Director
+ * recorded when the task reached Complete, from Complete to merged. Waiting time is never charged as effort.
+ */
+export function flowTimes(settled, pStart, pEnd) {
+  const merged = settled.filter((s) => s.mergedAt != null && s.mergedAt >= pStart && s.mergedAt < pEnd);
+  const lead = merged.map((s) => (s.mergedAt - s.pr.createdAt) / 3600000);
+  const queue = merged.filter((s) => s.pr.completeAt != null && s.pr.completeAt <= s.mergedAt).map((s) => (s.mergedAt - s.pr.completeAt) / 3600000);
+  const build = merged.filter((s) => s.pr.completeAt != null && s.pr.completeAt >= s.pr.createdAt).map((s) => (s.pr.completeAt - s.pr.createdAt) / 3600000);
+  return { merged: merged.length, lead: spread(lead), queue: spread(queue), toComplete: spread(build) };
 }
 
 /**
@@ -454,7 +518,15 @@ export function periodFigures(data, conf, pStart, pEnd, now) {
   const acc = acceptance(settled);
 
   // Cost: direct components from config, then enablement moved out and amortized (§4.9 matching).
-  const direct = directCosts(conf, pStart, pEnd, acc.O, ledger);
+  // The owner's events in P: answered Questions, task PRs they merged directly, trains merged, alerts answered.
+  const inPm = (t) => t != null && t >= pStart && t < pEnd;
+  const events = {
+    question: (data.questions ?? []).filter((q) => inPm(q.closedAt)).length,
+    merge: data.allPrs.filter((p) => inPm(p.mergedAt) && !p.isTrain).length,
+    train: (data.trains ?? []).filter((t) => inPm(t.mergedAt)).length,
+    alert: (data.alerts ?? []).filter((a) => inPm(a.at)).length,
+  };
+  const direct = directCosts(conf, pStart, pEnd, acc.O, ledger, events);
   const directTotal = direct.tok + direct.hum + direct.cmp + direct.lic;
   const ledgerActive = sum(ledger, (l) => l.activeSeconds);
   const metaActive = sum(prs, (p) => metaWork(p.meta).active);
@@ -496,7 +568,7 @@ export function periodFigures(data, conf, pStart, pEnd, now) {
     }
   }
 
-  return { pStart, pEnd, days, prs, settled, ...acc, direct, directTotal, costs, total, U, ena, keep, activeBasis, perActiveSecond,
+  return { pStart, pEnd, days, prs, settled, ...acc, events, flow: flowTimes(settled, pStart, pEnd), direct, directTotal, costs, total, U, ena, keep, activeBasis, perActiveSecond,
     ledger, ledgerActive, tokens: sum(ledger, (l) => tokTotal(l.tokens)), apiEq, unpricedModels: [...unpricedModels] };
 }
 
@@ -621,7 +693,8 @@ export function buildRoi(input) {
     sessionIndex.get(k).push(l);
   }
   const ledgerBySession = (p) => sessionIndex.get(`${p.repo}@${p.headRefName}`) ?? [];
-  const data = { prs: input.prs ?? [], allPrs: input.prs ?? [], trains: input.trains ?? [], evidence: input.evidence ?? {}, ledger: input.ledger ?? [], trainsOf };
+  const data = { prs: input.prs ?? [], allPrs: input.prs ?? [], trains: input.trains ?? [], evidence: input.evidence ?? {}, ledger: input.ledger ?? [], trainsOf,
+    questions: input.questions ?? [], alerts: input.alerts ?? [] };
 
   const cur = periodFigures(data, conf, pStart, pEnd, now);
   const prev = periodFigures(data, conf, pStart - periodDays * DAY, pStart, now);

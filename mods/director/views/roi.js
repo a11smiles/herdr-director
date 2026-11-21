@@ -240,19 +240,23 @@ function costs(M) {
   const parts = COST.map(([k, label, color]) => ({ key: k, label, v: c.costs[k], color }));
   const notes = [];
   if (!conf.licenses?.length) notes.push("no licenses set");
-  if (c.direct.humBasis == null) notes.push("C_hum needs loadedRate and sampled human hours");
+  if (c.direct.humBasis == null) notes.push("C_hum needs your loaded rate");
   if (!(conf.computeMonthly > 0)) notes.push("no compute cost set");
-  const hum = c.direct.humBasis === "monthly" ? `${conf.humanHoursMonthly} sampled hours a month × ${money(conf.loadedRate)}/h`
-    : c.direct.humBasis === "perOutcome" ? `${conf.humanHoursPerOutcome} sampled hours per attempt × ${c.O} × ${money(conf.loadedRate)}/h` : "not set";
+  const h = c.direct.human;
+  const KIND = { question: "Questions answered", merge: "task PRs merged", train: "trains merged", alert: "prompts answered" };
+  const hum = c.direct.humBasis === "monthly" ? `${conf.humanHoursMonthly} hours a month × ${money(conf.loadedRate)}/h (an older sampled setting; clear it in config.json to count events)`
+    : h ? `${h.hours.toFixed(1)} h × ${money(h.rate)}/h: ${h.rows.filter((r) => r.count).map((r) => `${r.count} ${KIND[r.kind] ?? r.kind} × ${r.minutes} min`).join(", ") || "no events yet"}${h.weeklyHours ? `, + ${h.weeklyHours.toFixed(1)} h oversight` : ""}` : "not set";
+  const ov = c.direct.overages ?? { byProvider: {} };
+  const ovText = Object.keys(ov.byProvider).length ? `overages in P: ${Object.entries(ov.byProvider).map(([k, v]) => `${k} ${money(v)}`).join(", ")}` : "no overages in P";
   const rows = [
-    ["C_tok", money(c.costs.tok), typeof conf.overages === "number" ? `overages ${money(conf.overages)}/month; tokens on subscriptions are volume: ${compact(c.tokens)} tokens in P` : `overages listed in P; ${compact(c.tokens)} tokens in P`],
-    ["C_hum", money(c.costs.hum), `${hum}${conf.humanHoursNote ? ` (${conf.humanHoursNote})` : ""}`],
+    ["C_tok", money(c.costs.tok), `${ovText}; tokens on subscriptions are volume: ${compact(c.tokens)} tokens in P`],
+    ["C_hum", money(c.costs.hum), hum],
     ["C_cmp", money(c.costs.cmp), `${money(conf.computeMonthly ?? 0)}/month apportioned`],
     ["C_lic", money(c.costs.lic), (conf.licenses ?? []).map((l) => `${l.name} ${money(Number(l.monthly))}/mo`).join(", ") || "none"],
     ["C_ena", money(c.costs.ena), `${plural(c.ena.items.length, "item")} amortized over ${conf.enablementLifeDays} days${c.ena.uncosted ? `; ${c.ena.uncosted} enablement PR(s) without active time can't be costed` : ""}`],
   ];
   return panel("roi-costs", `Cost breakdown · TCAD ${money(c.total)}, last ${M.periodDays} days`,
-    c.total > 0 ? stackBar("roi-cost-bar", parts, money) : muted("Nothing to add up yet. Set licenses, compute, the loaded rate and sampled human hours in Cost inputs."),
+    c.total > 0 ? stackBar("roi-cost-bar", parts, money) : muted("Nothing to add up yet. Set your plans, overages, compute and loaded rate in Cost inputs."),
     v_flex().children(rows.map(([k, v, note], i) => h_flex().id(`roi-cr-${i}`).gap(10).py(4).items_start().text_size(12.5)
       .child(div().w(60).flex_none().font_family("JetBrains Mono").text_color(t.muted).child(k))
       .child(div().w(100).flex_none().text_right().font_family("JetBrains Mono").child(v))
@@ -261,6 +265,24 @@ function costs(M) {
     c.apiEq != null ? dimLine(`API-equivalent token cost: ${money(c.apiEq)} at roi.apiEquivalent prices. A shadow figure for comparison, never added to TCAD.${c.unpricedModels.length ? ` No price for: ${c.unpricedModels.slice(0, 4).join(", ")}.` : ""}`) : dimLine("Set roi.apiEquivalent (prices per million tokens) to see what these tokens would cost at API rates."),
     c.direct.premiumRequests ? dimLine(`Copilot premium requests in P: ${compact(c.direct.premiumRequests)} (volume; cash shows only as overages).`) : null,
     notes.length ? div().text_size(12).text_color(t.blocked).child(`Missing: ${notes.join("; ")}.`) : null);
+}
+
+// Flow: elapsed time, not effort. Waiting in a queue costs nobody hours, so it never enters TCAD.
+function flowPanel(M) {
+  const t = theme(), f = M.cur.flow;
+  const fmtH = (h) => (h == null ? "—" : h < 48 ? `${h.toFixed(h < 10 ? 1 : 0)} h` : `${(h / 24).toFixed(1)} d`);
+  const row = (id, label, sp, note) => h_flex().id(id).gap(10).py(5).items_center().text_size(12.5)
+    .child(div().flex_1().min_w(0).child(label))
+    .child(div().w(90).flex_none().text_right().font_family("JetBrains Mono").child(fmtH(sp.median)))
+    .child(div().w(90).flex_none().text_right().font_family("JetBrains Mono").text_color(t.dim).child(fmtH(sp.p90)))
+    .child(div().w(70).flex_none().text_right().text_size(11.5).text_color(t.dim).child(sp.n ? `${sp.n} PRs` : note ?? "none"));
+  return panel("roi-flow", `Flow · ${f.merged} task PRs merged, last ${M.periodDays} days`,
+    h_flex().gap(10).text_size(11).font_semibold().text_color(t.muted)
+      .child(div().flex_1()).child(div().w(90).text_right().child("MEDIAN")).child(div().w(90).text_right().child("90TH PCT")).child(div().w(70)),
+    row("roi-fl-1", "Opened → Complete (building and QA)", f.toComplete, "recording"),
+    row("roi-fl-2", "Complete → merged (waiting for review and the train)", f.queue, "recording"),
+    row("roi-fl-3", "Opened → merged (lead time)", f.lead),
+    dimLine("Elapsed time, not effort: an agent waiting on review or the train costs no one hours, so flow never enters TCAD. Complete times come from Director noticing each task reach Complete (recorded from today; GitHub keeps no history of the Status field), so the first two rows fill in as new work moves."));
 }
 
 function contribution(M) {
@@ -448,6 +470,7 @@ export const roiView = {
       headline(M),
       h_flex().gap(14).flex_wrap().items_stretch().child(div().flex_1().min_w(380).child(outcomes(M))).child(div().flex_1().min_w(380).child(costs(M))),
       contribution(M),
+      flowPanel(M),
       h_flex().gap(14).flex_wrap().items_stretch().child(div().flex_1().min_w(380).child(funnelPanel(M))).child(div().flex_1().min_w(380).child(typesPanel(M))),
       agentsPanel(M),
       h_flex().gap(14).flex_wrap().items_stretch().child(tokensChart(M)).child(rolesChart(M)),

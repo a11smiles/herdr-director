@@ -2,10 +2,11 @@
 // every 15 minutes), the session ledger and local-inference samples from every machine
 // (CONTRACT §1 and §7, read with readTextFile on each machine). The status bar's timer calls
 // roiTick(), which loads what's due and rebuilds the model with lib/roi-math.js; the view only reads.
-import { readTextFile, machines, home, appHome, exec } from "herdr";
-import { S, cfg, bump, graphql, expandPath, editConfig } from "./store.js";
+import { readTextFile, writeTextFile, machines, home, appHome, exec } from "herdr";
+import { S, cfg, bump, graphql, expandPath, editConfig, allItems, requests } from "./store.js";
 import { buildRoi, parseBlock, parseVerdicts, parseTrainBody, evidenceOf, isoDay, DAY } from "./roi-math.js";
 import { pick } from "./nav.js";
+import * as fs from "fs/promises";
 
 export const ROI_DEFAULTS = {
   stabilizationDays: 28,
@@ -16,6 +17,8 @@ export const ROI_DEFAULTS = {
   humanHoursMonthly: null,
   humanHoursPerOutcome: null,
   humanHoursNote: "",
+  humanMinutes: { question: 10, merge: 5, train: 0, alert: 2 },
+  oversightHoursWeekly: 0,
   enablementLabels: ["tooling", "stream:tools"],
   enablementLifeDays: 182,
   enablement: [],
@@ -112,8 +115,9 @@ async function fetchGithub(since) {
     jobs.push({ alias: `b${i}`, repo, kind: "bug", query: `repo:${repo} is:issue label:bug created:>=${day}`, first: 50, fields: `... on Issue { ${BUG_FIELDS} }` });
     jobs.push({ alias: `t${i}`, repo, kind: "bug", query: `repo:${repo} is:issue type:${q(bugType)} created:>=${day}`, first: 50, fields: `... on Issue { ${BUG_FIELDS} }` });
     jobs.push({ alias: `g${i}`, repo, kind: "bug", query: `repo:${repo} is:issue label:regression created:>=${day}`, first: 50, fields: `... on Issue { ${BUG_FIELDS} }` });
+    jobs.push({ alias: `q${i}`, repo, kind: "question", query: `repo:${repo} is:issue type:${q(cfg().types?.question ?? "Question")} closed:>=${day}`, first: 100, fields: "... on Issue { number closedAt }" });
   });
-  const out = { prs: [], trains: [], evidence: {}, repos: {}, notes: [] };
+  const out = { prs: [], trains: [], evidence: {}, repos: {}, notes: [], questions: [] };
   const seenBug = new Set();
   for (const r of repos) { out.evidence[r] = []; out.repos[r] = { prs: 0, bugs: 0, reverts: 0 }; }
   let pending = jobs.map((j) => ({ ...j, cursor: null, pages: 0 }));
@@ -125,6 +129,7 @@ async function fetchGithub(since) {
       const res = data?.[j.alias];
       for (const n of res?.nodes ?? []) {
         if (!n?.number) continue;
+        if (j.kind === "question") { out.questions.push({ repo: j.repo, number: n.number, closedAt: Date.parse(n.closedAt) || null }); continue; }
         if (j.kind === "pr") {
           const p = normPr(j.repo, n);
           (p.isTrain ? out.trains : out.prs).push(p);
@@ -235,9 +240,57 @@ export function sourceStatus(kind) {
   };
 }
 
+// ---------- what Director sees happen: tasks reaching Complete, alerts you answer ----------
+// GitHub keeps no history of a project's Status field, so Director notes the first time it sees each task
+// in the completion status, and each alert (an agent waiting on you) that goes away. Saved in
+// director/roi/events.json; it runs whether or not the ROI view is open.
+const EV = { text: undefined, data: null, at: 0, open: new Set(), dirty: false, busy: false };
+const evPath = () => `${appHome()}/director/roi/events.json`;
+
+async function recordEvents() {
+  if (EV.busy || Date.now() - EV.at < 30000) return;
+  EV.busy = true; EV.at = Date.now();
+  try {
+    if (EV.data === null) {
+      EV.text = await readTextFile(evPath()).catch(() => null);
+      try { EV.data = EV.text ? JSON.parse(EV.text) : null; } catch { EV.data = null; }
+      EV.data ??= { schemaVersion: 1, complete: {}, alerts: [] };
+    }
+    const done = cfg().statuses?.work?.includes("Complete") ? "Complete" : (cfg().tracker?.completion ?? "Complete");
+    const now = Date.now();
+    for (const it of allItems()) {
+      if (it.status === done && it.repo && it.number) {
+        const k = `${it.repo}#${it.number}`;
+        if (!EV.data.complete[k]) { EV.data.complete[k] = now; EV.dirty = true; }
+      }
+    }
+    const open = new Set(requests().map((r) => r.id));
+    for (const id of EV.open) if (!open.has(id)) { EV.data.alerts.push({ at: now }); EV.dirty = true; }
+    EV.open = open;
+    if (EV.data.alerts.length > 5000) EV.data.alerts = EV.data.alerts.slice(-5000);
+    if (EV.dirty) {
+      const text = `${JSON.stringify(EV.data)}\n`;
+      try { await fs.mkdir(`${appHome()}/director/roi`, { recursive: true }); } catch { /* exists */ }
+      await writeTextFile(evPath(), text, EV.text ?? null);
+      EV.text = text; EV.dirty = false;
+    }
+  } catch { EV.data = null; /* reread next time (a stale snapshot or a bad file) */ }
+  finally { EV.busy = false; }
+}
+
+/** A PR's completeAt: the earliest time Director saw one of its closing issues in Complete. */
+function withComplete(prs) {
+  const c = EV.data?.complete ?? {};
+  return prs.map((p) => {
+    const ts = (p.closing ?? []).map((x) => c[`${p.repo}#${x.number}`]).filter(Boolean);
+    return ts.length ? { ...p, completeAt: Math.min(...ts) } : p;
+  });
+}
+
 // ---------- the tick (status bar timer) ----------
 
 export function roiTick(cx) {
+  if (S.config && !EV.busy && Date.now() - EV.at >= 30000) cx.spawn(async () => recordEvents());
   if (!R.wanted || !S.config) return;
   const P = periodDays();
   const since = Date.now() - 2 * P * DAY; // this period and the one before it
@@ -257,7 +310,8 @@ export function roiTick(cx) {
     const ledger = allLines("ledger", since);
     const inference = allLines("inference", since);
     const earliestDay = [...ledger.map((l) => l.day), ...inference.map((l) => String(l.at ?? "").slice(0, 10))].filter(Boolean).sort()[0];
-    R.model = buildRoi({ now: Date.now(), periodDays: P, conf: roiConf(), prs: g.prs, trains: g.trains, evidence: g.evidence, ledger, inference,
+    R.model = buildRoi({ now: Date.now(), periodDays: P, conf: roiConf(), prs: withComplete(g.prs), trains: g.trains, evidence: g.evidence, ledger, inference,
+      questions: g.questions ?? [], alerts: EV.data?.alerts ?? [],
       earliest: earliestDay ? Date.parse(earliestDay) : null });
     R.buildError = null; R.builtAt = Date.now();
   } catch (e) { R.buildError = String(e?.message ?? e); }
