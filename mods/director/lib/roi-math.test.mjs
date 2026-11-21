@@ -190,6 +190,32 @@ test("GitHub's billed cost is a TCAD line: inside the period, watched repos and 
   assert.ok(m.cur.U > (base.cur.U ?? 0));
   assert.equal(m.trend.reduce((a, b) => a + (b.costs?.gh || 0), 0), 50, "the trend's buckets carry it too");
 });
+test("CI: billed Actions dollars shared by runner minutes; each PR and train gets its own, and its harness pays it", () => {
+  const conf = { stabilizationDays: 28, enablementLabels: [], enablementLifeDays: 182, trainChecks: {}, costAttribution: "active" };
+  const meta = (harness, model, active) => ({ agents: [{ role: "developer", harness, model, activeSeconds: active }] });
+  const prs = [pr({ number: 1, repo: "o/r", createdAt: now - 20 * D, mergedAt: now - 19 * D, meta: meta("codex", "gpt-6-astra", 100) }),
+    pr({ number: 2, repo: "o/r", createdAt: now - 10 * D, mergedAt: now - 9 * D, meta: meta("claude-code", "claude-opus-5-5", 100) })];
+  const trains = [{ repo: "o/r", number: 50, createdAt: now - 8 * D, mergedAt: now - 7 * D, state: "MERGED", checks: [], body: { included: [2], leftOut: [] }, meta: null }];
+  const github = { repos: ["r"], owners: [], items: [{ at: now - 5 * D, product: "actions", repo: "r", net: 100 }] };
+  const ci = { from: now - 400 * D, runs: [
+    { repo: "o/r", at: now - 19.5 * D, pr: 1, minutes: 60, weighted: 60 },
+    { repo: "o/r", at: now - 9.5 * D, pr: 2, minutes: 20, weighted: 20 },
+    { repo: "o/r", at: now - 7.5 * D, pr: 50, minutes: 10, weighted: 10 },
+    { repo: "o/r", at: now - 3 * D, pr: null, minutes: 10, weighted: 10 },
+    { repo: "o/r", at: now - 300 * D, pr: 1, minutes: 999, weighted: 999 },
+  ] };
+  const m = M.buildRoi({ now, periodDays: 30, conf, prs, trains, evidence: {}, ledger: [], inference: [], earliest: now - 100 * D, github, ci });
+  const c = m.cur.ci;
+  assert.equal(c.minutes, 100);
+  assert.equal(c.byKind.task.minutes, 80); assert.equal(c.byKind.train.minutes, 10); assert.equal(c.byKind.other.minutes, 10);
+  assert.equal(c.perPr.get("o/r#1").cost, 60); assert.equal(c.perPr.get("o/r#50").cost, 10);
+  assert.ok(c.covered);
+  // Same active time, so the shared rest splits evenly; codex's PR used 3× the CI.
+  const codex = m.agents.rows.find((r) => r.key.startsWith("codex")), claude = m.agents.rows.find((r) => r.key.startsWith("claude"));
+  assert.ok(Math.abs((codex.cost - claude.cost) - (60 - 20)) < 1e-9, "the difference is their own CI");
+  assert.ok(Math.abs(codex.cost + claude.cost - m.cur.total) < 1e-9, "nothing lost or counted twice");
+  assert.equal(m.trend.reduce((a, b) => a + b.ci.task, 0), 80);
+});
 test("settle: closed unmerged → rejected; open → open", () => {
   assert.equal(M.settle(pr({ mergedAt: null, state: "CLOSED" }), [], [], now, 28).outcome, "rejected");
   assert.equal(M.settle(pr({ mergedAt: null, state: "OPEN" }), [], [], now, 28).outcome, "open");

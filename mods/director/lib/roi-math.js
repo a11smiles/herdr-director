@@ -515,6 +515,34 @@ function directCosts(conf, pStart, pEnd, O, ledgerLines, events, github) {
   return { tok, hum, cmp, lic, gh: ghc.total, ghByProduct: ghc.byProduct, humBasis, human, overages: over, notes, premiumRequests: sum(ledgerLines, (l) => l.cost?.premiumRequests), credits: sum(ledgerLines, (l) => l.cost?.credits) };
 }
 
+/**
+ * CI in [pStart, pEnd): each workflow run's billable minutes (jobs rounded up, self-hosted free), and its share
+ * of the Actions dollars GitHub billed in the period, by minutes weighted for the runner's price. A run belongs
+ * to a task PR, a train, or neither (main, Dependabot, the wiki). runs: [{ repo, at, pr, minutes, weighted }].
+ */
+export function ciFigures(runs, actionsCost, isTrain, isTask, pStart, pEnd) {
+  const inP = runsBetween(runs, pStart, pEnd).filter((r) => r.minutes != null);
+  const totalW = sum(inP, (r) => r.weighted);
+  const byKind = { task: { minutes: 0, cost: 0, runs: 0 }, train: { minutes: 0, cost: 0, runs: 0 }, other: { minutes: 0, cost: 0, runs: 0 } };
+  const perPr = new Map();
+  for (const r of inP) {
+    const cost = totalW > 0 ? (actionsCost || 0) * r.weighted / totalW : 0;
+    const key = r.pr != null ? `${r.repo}#${r.pr}` : null;
+    const kind = key && isTrain(key) ? "train" : key && isTask(key) ? "task" : "other";
+    const k = byKind[kind];
+    k.minutes += r.minutes; k.cost += cost; k.runs += 1;
+    if (kind !== "other") { const x = perPr.get(key) ?? { minutes: 0, cost: 0, runs: 0 }; x.minutes += r.minutes; x.cost += cost; x.runs += 1; perPr.set(key, x); }
+  }
+  return { runs: inP.length, minutes: sum(inP, (r) => r.minutes), byKind, perPr, actionsCost: actionsCost || 0 };
+}
+
+/** The runs in [pStart, pEnd) of a list sorted by `at` (buildRoi sorts it once), by binary search. */
+export function runsBetween(sorted, pStart, pEnd) {
+  if (!sorted?.length) return [];
+  const first = (t) => { let lo = 0, hi = sorted.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (sorted[mid].at < t) lo = mid + 1; else hi = mid; } return lo; };
+  return sorted.slice(first(pStart), first(pEnd));
+}
+
 /** Median and 90th percentile of a list of numbers (null when empty). */
 export function spread(xs) {
   const v = xs.filter(Number.isFinite).sort((a, b) => a - b);
@@ -588,6 +616,14 @@ export function periodFigures(data, conf, pStart, pEnd, now) {
   const total = tcad(costs);
   const U = acc.A != null ? unitCost(total, acc.A) : null;
 
+  // CI per PR and train, from the measured runs and the period's billed Actions dollars.
+  const prKey = (p) => `${p.repo}#${p.number}`;
+  const taskKeys = new Set((data.allPrs ?? data.prs).map(prKey)), trainKeys = new Set((data.trains ?? []).map(prKey));
+  const ci = ciFigures(data.ci?.runs, direct.ghByProduct?.Actions ?? 0, (k) => trainKeys.has(k), (k) => taskKeys.has(k), pStart, pEnd);
+  const perTask = settled.map((s) => ci.perPr.get(prKey(s.pr))).filter(Boolean);
+  ci.perTask = { minutes: spread(perTask.map((x) => x.minutes)), cost: perTask.length ? sum(perTask, (x) => x.cost) / perTask.length : null, n: perTask.length };
+  ci.covered = data.ci?.from != null && data.ci.from <= pStart + DAY;
+
   // API-equivalent shadow figure from ledger tokens (never part of TCAD).
   let apiEq = null;
   const unpricedModels = new Set();
@@ -599,7 +635,7 @@ export function periodFigures(data, conf, pStart, pEnd, now) {
     }
   }
 
-  return { pStart, pEnd, days, prs, settled, ...acc, events, flow: flowTimes(settled, pStart, pEnd), direct, directTotal, costs, total, U, ena, keep, activeBasis, perActiveSecond,
+  return { pStart, pEnd, days, prs, settled, ...acc, events, flow: flowTimes(settled, pStart, pEnd), direct, directTotal, costs, total, U, ci, ena, keep, activeBasis, perActiveSecond,
     ledger, ledgerActive, tokens: sum(ledger, (l) => tokTotal(l.tokens)), apiEq, unpricedModels: [...unpricedModels] };
 }
 
@@ -676,13 +712,17 @@ export function byAgent(fig, ledgerBySession, basis = "active") {
     const w = metaWork(s.pr.meta);
     let weight = basis === "tokens" ? w.tokens : w.active;
     if (!(weight > 0)) weight = basis === "tokens" ? sum(sessions, (l) => tokTotal(l.tokens)) : sum(sessions, (l) => l.activeSeconds);
-    const g = (groups[key] ??= { key, settled: [], weight: 0 });
+    const g = (groups[key] ??= { key, settled: [], weight: 0, ci: 0 });
     g.settled.push(s); g.weight += weight || 0;
+    g.ci += fig.ci?.perPr.get(`${s.pr.repo}#${s.pr.number}`)?.cost ?? 0;
   }
   const totalW = sum(Object.values(groups), (g) => g.weight);
+  // Each group pays its own PRs' CI; the rest of TCAD (trains' and main's CI included) is shared by `basis`.
+  const charged = sum(Object.values(groups), (g) => g.ci);
+  const shared = Math.max(0, fig.total - charged);
   const rows = Object.values(groups).map((g) => {
     const a = acceptance(g.settled);
-    const cost = totalW > 0 ? fig.total * (g.weight / totalW) : null;
+    const cost = totalW > 0 ? shared * (g.weight / totalW) + g.ci : null;
     return { key: g.key, attempts: a.O, decided: a.decided, R: a.R, A: a.A, weight: g.weight, cost, perAttempt: cost == null ? null : costPerAttempt(cost, a.O), U: cost == null || a.A == null ? null : unitCost(cost, a.A) };
   }).sort((a, b) => b.attempts - a.attempts);
   const comparable = rows.filter((r) => r.perAttempt > 0 && r.R > 0 && r.key !== "unattributed").sort((a, b) => a.perAttempt - b.perAttempt);
@@ -729,7 +769,8 @@ export function buildRoi(input) {
   }
   const ledgerBySession = (p) => sessionIndex.get(`${p.repo}@${p.headRefName}`) ?? [];
   const data = { prs: input.prs ?? [], allPrs: input.prs ?? [], trains: input.trains ?? [], evidence: input.evidence ?? {}, ledger: input.ledger ?? [], trainsOf,
-    questions: input.questions ?? [], alerts: input.alerts ?? [], github: input.github ?? null };
+    questions: input.questions ?? [], alerts: input.alerts ?? [], github: input.github ?? null,
+    ci: input.ci ? { ...input.ci, runs: [...(input.ci.runs ?? [])].sort((a, b) => a.at - b.at) } : null };
   // Each PR is settled once and reused by the period, the previous period and every trend bucket.
   const evFor = Object.fromEntries(Object.entries(input.evidence ?? {}).map(([repo, list]) => [repo, indexEvidence(list)]));
   const settledCache = new Map();
@@ -743,7 +784,7 @@ export function buildRoi(input) {
   // The trend: the same figures per bucket (day or week), for the charts.
   const trend = buckets(pStart, pEnd).map((b) => {
     const f = periodFigures(data, conf, b.start, b.end, now);
-    return { start: b.start, size: b.size, U: f.U, R: f.R, A: f.A, O: f.O, costs: f.costs, total: f.total, apiEq: f.apiEq, lead: f.flow.lead.median };
+    return { start: b.start, size: b.size, U: f.U, R: f.R, A: f.A, O: f.O, costs: f.costs, total: f.total, apiEq: f.apiEq, ci: { task: f.ci.byKind.task.minutes, train: f.ci.byKind.train.minutes, other: f.ci.byKind.other.minutes, covered: f.ci.covered }, lead: f.flow.lead.median };
   });
   const prev = periodFigures(data, conf, pStart - periodDays * DAY, pStart, now);
   const U0 = conf.baselineUnitCost > 0 && conf.baselineNote ? Number(conf.baselineUnitCost) : null;
@@ -811,6 +852,7 @@ export function buildRoi(input) {
     funnel: funnel(cur.settled, trainsOf, conf.trainChecks),
     agents: byAgent(cur, ledgerBySession, conf.costAttribution),
     githubOwners: input.github?.owners ?? [],
+    trainNumbers: new Set((input.trains ?? []).map((t) => `${t.repo}#${t.number}`)),
     byType, buckets: bks, tokSeries: Object.values(tokSeries).sort((a, b) => b.total - a.total),
     roleHours: Object.entries(roleHours).map(([role, hours]) => ({ role, hours })).sort((a, b) => b.hours - a.hours),
     retained, local, share, localModels, localDaily, warnings,

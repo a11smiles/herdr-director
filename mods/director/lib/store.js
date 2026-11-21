@@ -3,6 +3,7 @@
 // One copy (the status bar) runs the refresh loops; every copy reads this module's state,
 // and bump() re-renders them all through a tiny shared counter.
 import { createBilling } from "./ghbilling.js";
+import { createRuns } from "./ghruns.js";
 import { exec, hc, run, home, spaces, agents, terminals, machines, appHome, readTextFile, writeTextFile, setShared, checking, notify } from "herdr";
 import * as fs from "fs/promises";
 import { buildWanted, refreshBuilt } from "./models.js";
@@ -80,6 +81,16 @@ export const BILL = createBilling({
   writeTextFile: (path, text) => writeCache(path, text),
   dir: () => `${dirHome()}/cache/github/billing`,
 });
+// Actions runner minutes per workflow run (lib/ghruns.js), for charging each PR and train its own CI. Only
+// repositories an organization owns: a personal account's Actions are free.
+export const RUNS = createRuns({
+  gh: (args) => gh(args),
+  readTextFile: readCache,
+  writeTextFile: (path, text) => writeCache(path, text),
+  dir: () => `${dirHome()}/cache/github/runs`,
+});
+export const billedRepos = () => (cfg().repos ?? []).map((r) => String(r.repo ?? "")).filter((r) => r.includes("/") && BILL.owner(r.split("/")[0])?.kind === "org");
+
 /** The owners (organizations or users) of the watched repositories. */
 export const repoOwners = () => [...new Set((cfg().repos ?? []).map((r) => String(r.repo ?? "").split("/")[0]).filter(Boolean))];
 
@@ -568,6 +579,7 @@ async function loadCached() {
   const repos = [...new Set([...projects.map((p) => p.repo), ...(cfg().repos ?? []).map((r) => r.repo)].filter(Boolean))];
   await GH.loadAll(repos);
   await BILL.loadAll(repoOwners());
+  await RUNS.loadAll(billedRepos());
   for (const p of projects) {
     const key = projectKey(p);
     if (!S.projects[key]) {
@@ -603,6 +615,8 @@ export async function refreshGithub() {
     }
     // Billing changes slowly: syncAll reads only what's due (the current month about every 6 hours).
     await BILL.syncAll(repoOwners());
+    // Runner minutes: a bounded number of REST calls per sync, newest runs first.
+    await RUNS.syncAll(billedRepos());
   } finally { S.busy.github = false; S.last.github = Date.now(); refreshBuilt(); }
 }
 

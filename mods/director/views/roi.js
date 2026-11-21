@@ -282,6 +282,30 @@ function costByLineChart(M) {
     `Plans: your subscriptions, spread over time. GitHub: what GitHub billed your organizations, day by day (${ghBreakdown(M)}). Overages: months you entered. Your time: Questions, merges and prompts × minutes, plus oversight hours. Enablement: tooling PRs spread over their life.`);
 }
 
+const CI_KINDS = [["task", "Task PRs", PALETTE[0]], ["train", "Trains", PALETTE[2]], ["other", "Main, Dependabot, other", OTHER]];
+const mins = (m) => (m == null ? "—" : m >= 600 ? `${compact(m / 60)} h` : `${Math.round(m)} min`);
+
+/** Actions runner minutes per bucket, by what they ran for. */
+function ciChart(M) {
+  const c = M.cur.ci;
+  const tip = "Billable minutes of GitHub-hosted runners (each job rounded up to a minute, as GitHub bills it; self-hosted runners are free), from each workflow run's jobs. A run belongs to the PR it ran for (its pull request, or \"PR #n\" in a code-scanning run's name), a train, or neither. Each run gets a share of the Actions dollars GitHub billed in the period, by its minutes weighted for the runner's price; each harness and model then pays its own PRs' CI.";
+  if (!c?.runs) return frame("roi-ci", "CI runner minutes", null, null, muted(M.githubOwners?.some((o) => o.kind === "org") ? "Reading workflow runs from GitHub…" : "No organization-owned repositories: a personal account's Actions are free."), null, tip);
+  const cols = M.trend.map((b) => ({ label: bucketLabel(b), segs: CI_KINDS.map(([k, name, color]) => ({ v: b.ci?.[k] || 0, color, name })) }));
+  const pt = c.perTask;
+  const sub = [`${mins(c.minutes)} in ${c.runs} runs`, pt.n ? `task PRs: median ${mins(pt.minutes.median)} and ${money(pt.cost)} each` : null, c.covered ? null : "still reading older runs"].filter(Boolean).join(" · ");
+  return frame("roi-ci", "CI runner minutes", sub, CI_KINDS.map(([k, name, color]) => [`${name}: ${mins(c.byKind[k].minutes)}`, color, "box"]),
+    stackedBars("roi-ci-b", cols, mins), null, tip);
+}
+
+/** The task PRs and trains that used the most CI this period. */
+function ciTopPanel(M) {
+  const c = M.cur.ci;
+  const top = c ? [...c.perPr.entries()].sort((a, b) => b[1].minutes - a[1].minutes).slice(0, 8) : [];
+  const max = top[0]?.[1].minutes ?? 0;
+  return panel("roi-ci-top", "Most CI per PR",
+    top.length ? bars(top.map(([key, x], i) => [`roi-cit-${i}`, `#${key.split("#")[1]}${M.trainNumbers?.has(key) ? " (train)" : ""}`, x.minutes, max, PALETTE[0], `${mins(x.minutes)} · ${money(x.cost)}`, `${x.runs} runs`])) : muted("No CI runs measured for PRs in this period yet."));
+}
+
 /** GitHub's billed lines this period by product, and which owners it covers, for the Cost by line tooltip. */
 function ghBreakdown(M) {
   const by = Object.entries(M.cur.direct?.ghByProduct ?? {}).sort((a, b) => b[1] - a[1]);
@@ -526,6 +550,7 @@ export const roiView = {
       cards(tokensChart(M), rolesChart(M)),
       cards(outcomeBar(M), funnelPanel(M)),
       cards(flowChart(M), typesPanel(M)),
+      cards(ciChart(M), ciTopPanel(M)),
       ...localSection(M),
       agentsPanel(M),
       retainedChart(M),

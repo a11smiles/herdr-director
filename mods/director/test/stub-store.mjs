@@ -26,3 +26,6 @@ export const BILL = createBilling({
   dir: () => "/cache/billing",
 });
 export const repoOwners = () => ["o"];
+import { createRuns } from "../lib/ghruns.js";
+export const RUNS = createRuns({ gh: async () => '{"workflow_runs":[],"jobs":[]}', readTextFile: async () => null, writeTextFile: async () => null, dir: () => "/cache/runs" });
+export const billedRepos = () => [];

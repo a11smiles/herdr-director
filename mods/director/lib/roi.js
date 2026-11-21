@@ -10,7 +10,7 @@
 // between them, each PR and issue is parsed once and reused until GitHub's copy changes, and a read
 // that never finished is started again.
 import { readTextFile, writeTextFile, machines, home, appHome, exec, checking } from "herdr";
-import { S, cfg, bump, expandPath, editConfig, allItems, requests, GH, BILL, repoOwners } from "./store.js";
+import { S, cfg, bump, expandPath, editConfig, allItems, requests, GH, BILL, RUNS, repoOwners, billedRepos } from "./store.js";
 import { buildRoi, parseBlock, parseVerdicts, parseTrainBody, evidenceOf, isoDay, DAY } from "./roi-math.js";
 import { pick } from "./nav.js";
 import * as fs from "fs/promises";
@@ -299,7 +299,7 @@ export function roiTick(cx) {
   if (!S.config) return;
   // The snapshot says when a sync (or the cached load at startup) changed a repository; a sync that
   // changed nothing doesn't rebuild.
-  if (!R.listening) { R.listening = true; GH.onSynced(() => { R.ghStale = true; }); BILL.onChanged(() => { R.billStale = true; }); }
+  if (!R.listening) { R.listening = true; GH.onSynced(() => { R.ghStale = true; }); BILL.onChanged(() => { R.billStale = true; }); RUNS.onChanged(() => { R.billStale = true; }); }
   if (R.billStale) { R.billStale = false; cx.spawn(async () => rebuild("billing")); }
   const P = periodDays();
   const since = Date.now() - 2 * P * DAY; // this period and the one before it
@@ -352,7 +352,7 @@ export function rebuild(reason = "") {
     const inference = allLines("inference", since);
     const earliestDay = [...ledger.map((l) => l.day), ...inference.map((l) => String(l.at ?? "").slice(0, 10))].filter(Boolean).sort()[0];
     R.model = buildRoi({ now: Date.now(), periodDays: P, conf: roiConf(), prs: withComplete(g.prs), trains: g.trains, evidence: g.evidence, ledger, inference,
-      questions: g.questions ?? [], alerts: EV.data?.alerts ?? [], github: githubBilling(),
+      questions: g.questions ?? [], alerts: EV.data?.alerts ?? [], github: githubBilling(), ci: { runs: RUNS.runs(billedRepos()), ...RUNS.coverage(billedRepos()) },
       earliest: earliestDay ? Date.parse(earliestDay) : null });
     R.buildError = null; R.builtAt = Date.now();
   } catch (e) { R.buildError = String(e?.message ?? e); }
