@@ -1,4 +1,4 @@
-// Runs every test: each unit test in tests/unit, then the ROI render test. Exits 1 if any fails.
+// Runs every test: each unit test in tests/unit (JavaScript and Python), then the render test. Exits 1 if any fails.
 //   node tests/run.mjs
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
@@ -10,13 +10,14 @@ const needsStubs = new Set(["roi.test.mjs"]);
 const runs = [
   ...readdirSync(here("./unit")).filter((f) => f.endsWith(".test.mjs")).sort().map((f) => ({
     name: `unit/${f}`, args: [...(needsStubs.has(f) ? ["--import", here("./unit/stubs/register.mjs")] : []), here(`./unit/${f}`)] })),
+  { name: "unit/inference_server.test.py", cmd: "python3", args: ["-I", here("./unit/inference_server.test.py")] },
   { name: "render", args: [here("./render/run.mjs")] },
 ];
 let failed = 0;
 for (const r of runs) {
-  const p = spawnSync(process.execPath, ["--no-warnings", ...r.args], { encoding: "utf8" });
+  const p = r.cmd ? spawnSync(r.cmd, r.args, { encoding: "utf8" }) : spawnSync(process.execPath, ["--no-warnings", ...r.args], { encoding: "utf8" });
   const out = `${p.stdout}${p.stderr}`.trim().split("\n");
-  const summary = out.reverse().find((l) => /passed|failures/.test(l)) ?? "(no summary)";
+  const summary = out.reverse().find((l) => /passed|failures|^OK|^FAILED/.test(l)) ?? "(no summary)";
   console.log(`${p.status === 0 ? "ok  " : "FAIL"}  ${r.name.padEnd(26)} ${summary.trim()}`);
   if (p.status !== 0) { failed++; console.log(out.reverse().filter((l) => /^FAIL|Error/.test(l)).slice(0, 10).map((l) => `      ${l}`).join("\n")); }
 }

@@ -123,6 +123,31 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
   console.log((ok ? "ok   " : "FAIL ") + "inference buttons reach the machine (" + calls.length + " calls, " + ran.length + " to mac-mini's helper)");
   if (!ok) failures++;
   delete globalThis.__exec;
+
+  // A server that's still downloading its model says so, with the size, speed and time left, instead of "Not answering".
+  const { I } = await import(new URL("../../mods/director/lib/inference.js", import.meta.url).href);
+  const MB = 1024 * 1024;
+  const textOf = (tree) => { const out = []; walk(tree, (st) => { for (const k of st.kids) if (typeof k === "string") out.push(k); }); return out.join(" | "); };
+  const show = (download, error) => {
+    setCfg({ repos: [], inference: { servers: [{ machine: "mac-mini", id: "mini-fast", alias: "qwen3-4b", port: 8080, model: { hf: "o/m:Q4_K_M" }, ctx: 16384, parallel: 2 }] } });
+    I.status["mac-mini"] = { servers: [{ id: "mini-fast", loaded: true, health: "down", inHours: true, download, error }] };
+    return textOf(inferencePanel({ name: "mac-mini", layout: "ready" }));
+  };
+  const cases = [
+    ["download with total, speed and time left", { bytes: 289 * MB, total: 2381 * MB, bytesPerSecond: 3 * MB, secondsLeft: 700 }, /Downloading the model: 289 MB of 2\.3 GB \(12%\) · 3\.0 MB\/s · about 12 min left/],
+    ["download with the total unknown", { bytes: 5 * MB, total: null, bytesPerSecond: null, secondsLeft: null }, /Downloading the model: 5 MB(?! of)/],
+    ["download nearly done", { bytes: 2380 * MB, total: 2381 * MB, bytesPerSecond: 5 * MB, secondsLeft: 20 }, /\(99%\) · 5\.0 MB\/s · under a minute left/],
+  ];
+  for (const [name, d, re] of cases) {
+    const text = show(d, "<urlopen error [Errno 61] Connection refused>");
+    const ok = re.test(text) && !/Not answering/.test(text);
+    console.log((ok ? "ok   " : "FAIL ") + "panel: " + name + (ok ? "" : "\n     " + text.slice(0, 300)));
+    if (!ok) failures++;
+  }
+  const refused = show(null, "<urlopen error [Errno 61] Connection refused>");
+  const ok2 = /Not answering/.test(refused) && !/Downloading/.test(refused);
+  console.log((ok2 ? "ok   " : "FAIL ") + "panel: refused with no download still says Not answering");
+  if (!ok2) failures++;
 }
 await new Promise((r) => setTimeout(r, 50));
 console.log("\n" + renders + " renders, " + failures + " failures");

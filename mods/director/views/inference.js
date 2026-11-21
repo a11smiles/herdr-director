@@ -16,10 +16,20 @@ function hoursText(h) {
   return `Local hours ${h.start}–${h.end}${h.timeZone ? ` (${h.timeZone.split("/").pop().replace("_", " ")})` : ""}`;
 }
 
+const size = (b) => (b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(1)} GB` : `${Math.round(b / 1024 ** 2)} MB`);
+/** "Downloading the model: 289 MB of 2.5 GB (12%) · 3.1 MB/s · about 12 min left", from inference-server's download. */
+export function downloadText(d) {
+  const parts = [`Downloading the model: ${d.total ? `${size(d.bytes)} of ${size(d.total)} (${Math.min(99, Math.floor((d.bytes / d.total) * 100))}%)` : size(d.bytes)}`];
+  if (d.bytesPerSecond > 0) parts.push(`${(d.bytesPerSecond / 1024 ** 2).toFixed(1)} MB/s`);
+  if (d.secondsLeft > 0) parts.push(d.secondsLeft < 90 ? "under a minute left" : `about ${Math.round(d.secondsLeft / 60)} min left`);
+  return parts.join(" · ");
+}
+
 function stateOf(s, st) {
   if (I.busy[s.id]) return ["working", `${I.busy[s.id][0].toUpperCase()}${I.busy[s.id].slice(1)}…`];
   if (!st) return ["idle", "Not applied on this machine yet"];
   if (!st.loaded) return ["idle", st.inHours ? "Stopped" : "Stopped (outside its hours)"];
+  if (st.download) return ["working", downloadText(st.download)];
   if (st.health === "loading") return ["working", "Loading the model (the first start downloads it)"];
   if (st.health === "ok") return [st.busy ? "working" : "done", st.busy ? `Serving ${st.busy} of ${st.slots}` : "Ready"];
   return ["blocked", st.error ? `Not answering: ${st.error}` : "Not answering"];
