@@ -149,6 +149,24 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
   console.log((ok2 ? "ok   " : "FAIL ") + "panel: refused with no download still says Not answering");
   if (!ok2) failures++;
 }
+// The dashboard's System panel: machine cards side by side, two to a row on a wide window, one per row on a narrow one.
+{
+  const { dashboard } = await import(new URL("../../mods/director/views/dashboard.js", import.meta.url).href);
+  const names = ["Mac Studio", "mac-mini", "laptop"];
+  const rowsOf = (tree) => { const rows = []; walk(tree, (st) => { if (/^sys-row-\d+$/.test(st.id ?? "")) rows.push(st.kids.length); }); return rows; };
+  for (const [machines, width, want] of [[2, 1600, [2]], [3, 1600, [2, 2]], [1, 1600, [2]], [2, 600, [1, 1]], [3, 600, [1, 1, 1]]]) {
+    globalThis.__machines = names.slice(0, machines).map((name) => ({ name, layout: "ready" }));
+    setCfg({ repos: [], inference: { servers: [] }, types: { question: "Question", bug: "Bug" }, statuses: { question: { asked: "Asked", resolved: "Resolved" }, work: ["Complete"] }, projects: [], usage: [] });
+    let tree;
+    const view = { render() { this.dashW = width; tree = dashboard.render.call(this, cx); return tree; } };
+    render(view, `dashboard: ${machines} machine(s) at ${width}px`);
+    const got = rowsOf(tree);
+    const ok = JSON.stringify(got) === JSON.stringify(want);
+    console.log((ok ? "ok   " : "FAIL ") + `dashboard rows of cards (${machines} machines, ${width}px): ${JSON.stringify(got)}${ok ? "" : " wanted " + JSON.stringify(want)}`);
+    if (!ok) failures++;
+  }
+  delete globalThis.__machines;
+}
 await new Promise((r) => setTimeout(r, 50));
 console.log("\n" + renders + " renders, " + failures + " failures");
 process.exit(failures ? 1 : 0);

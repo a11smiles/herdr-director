@@ -111,14 +111,17 @@ export const dashboard = {
         reqs.length ? [...new Set(reqs.map((r) => r.kind ?? "unspecified"))].map((k) => `${reqs.filter((r) => (r.kind ?? "unspecified") === k).length} ${k}`).join(" · ") : "Nothing waiting"), true))
       .child(tile("t-machines", "Machines", `${ms.filter((m) => m.layout !== "unavailable").length}/${ms.length}`, div().text_size(12).text_color(t.muted).child("connected")));
 
-    // Two equal columns on a wide window, machines stacked in the left one and the right one empty;
-    // a single full-width column on a narrow window.
+    // Machines in two equal columns on a wide window (side by side, then the next pair below), one full-width
+    // column on a narrow one. Each card sits in a flex_1 div with the 12px gap the rows below use, so the columns
+    // line up with them; an odd one out gets an empty half beside it, so its card stays half width.
     const inner = (this.dashW ?? 1200) - 56 - 34;
-    const wide = inner >= 700;
-    const machineCards = v_flex().w_full().gap(12).children(ms.map((m) => machineCard(m, ss)));
-    // The same wrappers the rows below use (flex_1 divs, 12px gap), so the columns line up with them.
-    const system = panel("p-system", "System",
-      wide ? h_flex().gap(12).items_start().child(div().flex_1().min_w(0).child(machineCards)).child(div().flex_1().min_w(0)) : machineCards);
+    const cols = inner >= 700 ? 2 : 1;
+    const machineRows = Array.from({ length: Math.ceil(ms.length / cols) }, (_x, i) => ms.slice(i * cols, (i + 1) * cols));
+    const machineCards = v_flex().w_full().gap(12).children(machineRows.map((row, i) => h_flex().id(`sys-row-${i}`).gap(12).items_start().children([
+      ...row.map((m) => div().flex_1().min_w(0).child(machineCard(m, ss))),
+      ...(row.length < cols ? [div().flex_1().min_w(0)] : []),
+    ])));
+    const system = panel("p-system", "System", machineCards);
 
     const waiting = panel("p-waiting", null,
       h_flex().justify_between().items_center().child(div().text_size(11).font_semibold().text_color(t.muted).child("AGENTS WAITING ON YOU"))
