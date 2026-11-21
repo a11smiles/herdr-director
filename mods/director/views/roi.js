@@ -148,11 +148,15 @@ function stackedBars(id, cols, fmt = compact) {
 /** One labeled horizontal bar row. */
 function hbar(id, label, value, max, color, text, tip) {
   const t = theme();
+  const v = Math.max(0, Math.min(value, max)), rest = Math.max(0, max - v);
+  // All flex: the columns share the row by flex_grow, and the fill and the empty track grow in
+  // proportion to the value and what's left of max.
   return h_flex().id(id).gap(10).items_center().text_size(12.5).when(Boolean(tip), (el) => el.tooltip(tip))
-    .child(div().w(190).flex_none().truncate().text_color(t.muted).child(label))
-    .child(div().flex_1().h(14).relative()
-      .child(div().absolute().left(0).top(0).h_full().w(pct(max > 0 ? (value / max) * 100 : 0)).min_w(value > 0 ? 2 : 0).rounded_r(4).bg(color)))
-    .child(div().w(150).flex_none().text_right().font_family("JetBrains Mono").text_size(12).child(text));
+    .child(div().flex_basis(0).flex_grow(4).min_w(120).truncate().text_color(t.muted).child(label))
+    .child(h_flex().flex_basis(0).flex_grow(3).min_w(60).h(14)
+      .child(div().h_full().flex_basis(0).flex_grow(v).min_w(v > 0 ? 2 : 0).rounded_r(4).bg(color))
+      .child(div().h_full().flex_basis(0).flex_grow(rest || (v ? 0 : 1))))
+    .child(div().flex_basis(0).flex_grow(3).min_w(110).text_right().font_family("JetBrains Mono").text_size(12).child(text));
 }
 
 /** A single horizontal stacked bar with a legend under it. parts: [{ key, label, v, color }]. */
@@ -162,7 +166,7 @@ function stackBar(id, parts, fmt) {
   const shown = parts.filter((p) => p.v > 0);
   return v_flex().gap(10)
     .child(h_flex().id(id).w_full().h(16).rounded(4).overflow_hidden().bg(t.input)
-      .children(shown.map((p, i) => div().id(`${id}-${p.key}`).h_full().w(pct((p.v / (total || 1)) * 100)).bg(p.color)
+      .children(shown.map((p, i) => div().id(`${id}-${p.key}`).h_full().flex_basis(0).flex_grow(p.v).bg(p.color)
         .when(i > 0, (el) => el.border_l(2).border_color(t.surface)).tooltip(`${p.label}: ${fmt(p.v)} (${Math.round((p.v / (total || 1)) * 100)}%)`))))
     .child(h_flex().gap(14).flex_wrap().children(parts.map((p) => h_flex().gap(6).items_center().text_size(11.5).text_color(t.muted)
       .child(div().size(9).rounded(2).bg(p.color)).child(`${p.label}: ${fmt(p.v)}`))));
@@ -328,7 +332,7 @@ function funnelPanel(M) {
   const t = theme(), F = M.funnel;
   const colors = ["#3FBFA0", "#3987e5", "#199e70", "#c98500"];
   return panel("roi-funnel", `Where PRs fall out · ${rate(F.rolled)} make it through`,
-    v_flex().gap(8).children(F.stages.map((s, i) => hbar(`roi-f-${i}`, s.label, s.rate ?? 0, 1, colors[i], s.rate == null ? "no data" : `${rate(s.rate)} · ${s.passed}/${s.reached}`, s.note))),
+    v_flex().gap(8).children(F.stages.map((s, i) => hbar(`roi-f-${i}`, s.label, s.rate ?? 0, 1, colors[i], s.rate == null ? "no data" : `${rate(s.rate)} · ${s.passed}/${s.reached}`, s.provisional ? `${s.note} (${s.provisional} still inside their window, counted as passing for now)` : s.note))),
     dimLine("Stage pass rates multiply: four stages at 95% roll up to 81% (§4.6). Trains are read from train-metadata, else from the train PR's Included PRs table and Left out list; set roi.trainChecks to use check runs instead. A stage with no data is left out of the product."));
 }
 
@@ -351,7 +355,7 @@ function agentsPanel(M) {
 function typesPanel(M) {
   const rows = M.byType;
   return panel("roi-types", "Acceptance by kind of work",
-    rows.length ? v_flex().gap(8).children(rows.map((r, i) => hbar(`roi-ty-${i}`, `${r.type} (${r.O})`, r.R ?? 0, 1, PALETTE[i % PALETTE.length], r.R == null ? `no decided · ${r.O} open/pending` : `${rate(r.R)} · ${r.counts.accepted}/${r.decided}`))) : muted("No task PRs in this period."),
+    rows.length ? v_flex().gap(8).children(rows.map((r, i) => hbar(`roi-ty-${i}`, `${r.type} (${r.O})`, r.R ?? 0, 1, PALETTE[i % PALETTE.length], r.R == null ? `no decided · ${r.O} open/pending` : `${rate(r.R)} · ${r.counts.accepted + r.counts.provisional}/${r.decided}`))) : muted("No task PRs in this period."),
     dimLine("From the closing issue's type and labels, then the PR's labels: documentation, bug, feature (Feature, Requirement, Task), tooling/chore (tooling, chore, ci, the enablement labels)."));
 }
 

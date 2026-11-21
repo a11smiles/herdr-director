@@ -165,6 +165,14 @@ test("funnel: train stages derived from the train (no matching checks)", () => {
   // 2062 was dropped with a closed train and 2069 left out for a failure: corrective cycles.
   assert.deepEqual(m.cur.settled.map((s) => s.outcome), ["accepted", "corrected", "corrected"]);
 });
+test("funnel: stabilization counts merges still inside their window as passing for now, so the rolled rate isn't 0", () => {
+  const mk = (number, daysAgo) => ({ ...pr({ number, mergedAt: now - daysAgo * D, createdAt: now - (daysAgo + 1) * D }), verdicts: [{ verdict: "Ready", at: now - (daysAgo + 1) * D, source: "marker" }] });
+  const m = M.buildRoi({ now, periodDays: 90, conf: { stabilizationDays: 28, enablementLabels: [], enablementLifeDays: 182, trainChecks: { build: null, matrix: null } },
+    prs: [mk(1, 60), mk(2, 10), mk(3, 5)], trains: [], evidence: {}, ledger: [], inference: [], earliest: now - 100 * D });
+  const stab = m.funnel.stages[3];
+  assert.equal(stab.reached, 3); assert.equal(stab.passed, 3); assert.equal(stab.provisional, 2);
+  assert.ok(m.funnel.rolled > 0);
+});
 test("settle: closed unmerged → rejected; open → open", () => {
   assert.equal(M.settle(pr({ mergedAt: null, state: "CLOSED" }), [], [], now, 28).outcome, "rejected");
   assert.equal(M.settle(pr({ mergedAt: null, state: "OPEN" }), [], [], now, 28).outcome, "open");

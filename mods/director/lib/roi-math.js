@@ -645,7 +645,11 @@ export function funnel(settled, trainsOf, checks) {
     } else method.matrix.add("checks");
     r3 += 1; if (ok) p3 += 1;
   }
+  // Merges still inside their window pass for now (provisionally, as in acceptance()): nothing has been
+  // found against them yet, and the window can still take them back.
+  let prov4 = 0;
   for (const s of settled) {
+    if (s.outcome === "pending" && s.mergedAt != null) { r4 += 1; p4 += 1; prov4 += 1; continue; }
     if (!["accepted", "corrected", "regressed"].includes(s.outcome)) continue;
     r4 += 1; if (s.outcome !== "regressed") p4 += 1;
   }
@@ -654,7 +658,7 @@ export function funnel(settled, trainsOf, checks) {
     stage("Reviewer Ready, first pass", r1, p1, "of attempts that reached review"),
     stage("Train build", r2, p2, `of first-pass PRs that rode a train: ${how(method.build, "the first train's build checks", "included in the first train rather than left out for a failure")}`),
     stage("Train matrix", r3, p3, `of those: ${how(method.matrix, "the first train's matrix checks", "that train merged rather than closed")}`),
-    stage("Stabilization", r4, p4, "of merges whose window closed: not reverted, and no Bug or fix attributing cause to it within the window"),
+    { ...stage("Stabilization", r4, p4, "of merges: not reverted, and no Bug or fix attributing cause to it within the window"), provisional: prov4 },
   ];
   return { stages, rolled: rolled(stages.map((s) => s.rate)) };
 }
