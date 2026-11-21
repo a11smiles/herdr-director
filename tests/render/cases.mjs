@@ -182,6 +182,60 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
   delete I.status["mac-mini"];
   delete globalThis.__machines;
 }
+// The automation form's model and reasoning controls: suggestions and levels per agent, picking them, what's saved,
+// that switching agent clears them (they belong to the agent), and that a bad model name is refused.
+{
+  const { automationsView } = await import(new URL("../../mods/director/views/automations.js", import.meta.url).href);
+  setCfg({ repos: [{ repo: "o/app", machines: { "": { clone: "~/p/app" } } }], types: { question: "Question", bug: "Bug" }, statuses: { question: { asked: "Asked", resolved: "Resolved" }, work: ["Complete"] }, projects: [], usage: [] });
+  const self = Object.create(null);
+  for (const [k, f] of Object.entries(automationsView)) if (typeof f === "function") self[k] = f.bind(self);
+  self.init(mkcx("init"));
+  self.startForm(null);
+  const f = self.af, ids = () => { const out = []; const rcx = mkcx("draw"); const tree = self.form(rcx); walk(tree, (st) => { if (st.id) out.push([st.id, st]); }); rcx.dead = true; return { out, tree }; };
+  const click = (id) => { const { out } = ids(); const st = out.find(([i]) => i === id)?.[1]; const h = st?.calls.find(([n]) => n === "on_click"); if (!h) { problems.push("no clickable " + id); return false; } h[1][0]({}, mkcx("click " + id)); return true; };
+  const has = (id) => ids().out.some(([i]) => i === id);
+  const check = (name, ok, extra = "") => { console.log((ok ? "ok   " : "FAIL ") + "automation form: " + name + (ok ? "" : " " + extra)); if (!ok) failures++; };
+  reset();
+  f.agent = "codex";
+  check("Codex shows its model suggestions and levels", ["af-m-gpt-6.1-sol", "af-m-gpt-6-astra", "af-r-default", "af-r-medium", "af-r-xhigh"].every(has) && !has("af-m-claude-opus-5-5"));
+  f.name.set_value("Hourly train"); f.prompt.set_value("Run the train.");
+  check("nothing picked saves nothing (the agent's own default)", (() => { const r = self.formFields(); return r.model === null && r.reasoning === null; })());
+  click("af-m-gpt-6.1-sol"); click("af-r-medium");
+  check("picking a model and a level saves them", (() => { const r = self.formFields(); return r.model === "gpt-6.1-sol" && r.reasoning === "medium" && r.agent === "codex"; })());
+  f.model.set_value("my-new-model");
+  check("a typed model name is saved", self.formFields().model === "my-new-model");
+  click("af-a-claude");
+  check("switching agent clears them and shows that agent's suggestions", f.agent === "claude" && f.model.value() === "" && f.reasoning === "" && has("af-m-claude-sonnet-5-5") && has("af-r-max") && !has("af-m-gpt-6-astra"));
+  f.model.set_value("--dangerously-skip-permissions");
+  let err = null; try { self.formFields(); } catch (e) { err = e.message; }
+  check("a model name that looks like an option is refused", /Model/.test(err ?? ""), String(err));
+  f.model.set_value("claude-sonnet-5-5"); click("af-r-high");
+  check("Claude: model and level saved", (() => { const r = self.formFields(); return r.model === "claude-sonnet-5-5" && r.reasoning === "high"; })());
+  f.kind = "script"; f.script.set_value("echo hi");
+  check("a script saves neither", (() => { const r = self.formFields(); return r.model === null && r.reasoning === null && r.agent === null; })());
+  f.kind = "agent";
+  const bad = [...new Set(problems)];
+  check("the form draws without problems", bad.length === 0, bad.slice(0, 5).join("; "));
+
+  // The automation's page says which model its runs use (or that it's the agent's own default).
+  const { A } = await import(new URL("../../mods/director/lib/automations.js", import.meta.url).href);
+  const { setShared: setSel } = await import(new URL("./stubs/herdr.mjs", import.meta.url).href);
+  const base = { repo: "o/app", kind: "agent", agent: "codex", bypass: true, schedule: { cron: "0 * * * *" }, prompt: "Run the train.", active: true, created: Date.now() };
+  A.items = [{ ...base, id: "a1", name: "Hourly train", model: "gpt-6.1-sol", reasoning: "medium" }, { ...base, id: "a2", name: "Old one" }];
+  for (const [id, want] of [["a1", "gpt-6.1-sol · medium reasoning"], ["a2", "the agent's own default"]]) {
+    setSel("director.auto.sel", id);
+    const view = Object.create(null);
+    for (const [k, fn] of Object.entries(automationsView)) if (typeof fn === "function") view[k] = fn.bind(view);
+    view.init(mkcx("init"));
+    reset();
+    const rcx = mkcx("draw"); const tree = view.render(rcx); rcx.dead = true;
+    const text = []; walk(tree, (st) => { for (const k of st.kids) if (typeof k === "string") text.push(k); });
+    check(`the page of automation ${id} says "${want}"`, text.join(" | ").includes(want), text.join(" | ").slice(0, 200));
+    const problemsNow = [...new Set(problems)];
+    check(`the page of automation ${id} draws without problems`, problemsNow.length === 0, problemsNow.slice(0, 4).join("; "));
+  }
+  A.items = [];
+}
 await new Promise((r) => setTimeout(r, 50));
 console.log("\n" + renders + " renders, " + failures + " failures");
 process.exit(failures ? 1 : 0);
