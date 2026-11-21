@@ -165,11 +165,13 @@ function hbar(id, label, value, max, color, text, tip, valueW) {
     .child(div().flex_none().when(valueW != null, (el) => el.w(valueW)).text_right().font_family("JetBrains Mono").text_size(12).child(text));
 }
 
-/** Bar rows that line up: every row's number column is as wide as the longest number (12 px JetBrains Mono
- *  advances 0.6 em a character), so the labels and bars start and end at the same place in each row.
+/** Bar rows that line up: the number column is the same width in every row and in every card (room for 15
+ *  characters, such as "100% · 599/600", or the card's longest number if that's longer; 12 px JetBrains Mono
+ *  advances 0.6 em a character), so labels and bars start and end at the same place in cards of one width.
  *  rows: hbar's arguments without valueW. */
+const BAR_VALUE_CHARS = 15;
 function bars(rows) {
-  const w = Math.ceil(Math.max(0, ...rows.map((r) => String(r[5] ?? "").length)) * 7.2) + 2;
+  const w = Math.ceil(Math.max(BAR_VALUE_CHARS, ...rows.map((r) => String(r[5] ?? "").length)) * 7.2) + 2;
   return v_flex().gap(8).children(rows.map(([id, label, value, max, color, text, tip]) => hbar(id, label, value, max, color, text, tip, w)));
 }
 
