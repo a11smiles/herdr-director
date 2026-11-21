@@ -1,6 +1,7 @@
 // The ROI view and its Cost inputs dialog, drawn in about 20 situations (no repositories, still reading GitHub,
-// GitHub failing, PRs without cost inputs, full data at 30, 90 and 180 days, the dialog empty and full). Each
-// draw is checked by el.mjs; every click handler is fired once. Run from the repository: node tests/roi-render/run.mjs
+// GitHub failing, PRs without cost inputs, full data at 30, 90 and 180 days, the dialog empty and full), then the
+// Machines page's local-inference panel. Each draw is checked by el.mjs; every click handler is fired once, with
+// the cx the app would give that click. Run from the repository: node tests/render/run.mjs
 import { problems, reset, walk, count } from "./el.mjs";
 import * as H from "./stubs/herdr.mjs";
 const store = await import(new URL("../../mods/director/lib/store.js", import.meta.url).href);
@@ -9,7 +10,16 @@ const M = await import(new URL("../../mods/director/lib/roi-math.js", import.met
 const { roiView } = await import(new URL("../../mods/director/views/roi.js", import.meta.url).href);
 const { roiSettings } = await import(new URL("../../mods/director/views/roi-settings.js", import.meta.url).href);
 const D = M.DAY, now = Date.now();
-const cx = { notify() {}, spawn(f) { Promise.resolve().then(() => f(cx)).catch((e) => problems.push("spawn: " + e.message)); }, stop_propagation() {}, open_url() {} };
+// The app gives each callback its own cx, and one kept from drawing does nothing when a click uses it (no error,
+// no work). mkcx() makes one; kill() marks it dead; a dead cx that's used is a problem, which is how a click
+// handler that captured the drawing cx shows up here.
+const mkcx = (what) => {
+  const c = { dead: false, notify() { if (c.dead) problems.push(`${what}: notify() on a cx kept from drawing`); },
+    spawn(f) { if (c.dead) { problems.push(`${what}: spawn() on a cx kept from drawing`); return; } Promise.resolve().then(() => f(mkcx(`${what} (task)`))).catch((e) => problems.push("spawn: " + e.message)); },
+    stop_propagation() {}, open_url() {} };
+  return c;
+};
+const cx = mkcx("render");
 let failures = 0, renders = 0;
 function render(view, name, P = null, mode = null) {
   reset();
@@ -17,14 +27,16 @@ function render(view, name, P = null, mode = null) {
   if (!name.startsWith("github")) { roi.R.gh.at = Date.now(); roi.R.gh.since = Date.now() - 400 * 864e5; roi.R.gh.loading = false; roi.R.gh.error = null; }
   const self = Object.create(null);
   for (const [k, f] of Object.entries(view)) if (typeof f === "function" && k !== "init" && k !== "render") self[k] = f.bind(self);
-  view.init?.call(self, cx);
+  const rcx = mkcx("draw");
+  view.init?.call(self, rcx);
   const t0 = performance.now();
-  const tree = view.render.call(self, cx);
+  const tree = view.render.call(self, rcx);
   const ms = performance.now() - t0;
+  rcx.dead = true; // what a click handler must not use
   const seen = new Map(); let clicks = 0;
   walk(tree, (st) => { if (st.id) { if (seen.has(st.id)) problems.push("duplicate id " + st.id); seen.set(st.id, st); } });
   // fire every click handler once
-  walk(tree, (st) => { for (const [n, a] of st.calls) if (n === "on_click") { clicks++; try { a[0]({}, cx); } catch (e) { problems.push("click " + st.id + ": " + e.message); } } });
+  walk(tree, (st) => { for (const [n, a] of st.calls) if (n === "on_click") { clicks++; try { a[0]({}, mkcx("click " + st.id)); } catch (e) { problems.push("click " + st.id + ": " + e.message); } } });
   renders++;
   const bad = [...new Set(problems)];
   console.log((bad.length ? "FAIL " : "ok   ") + name + "  (" + count + " elements, " + ms.toFixed(1) + " ms, " + clicks + " clicks)" + (bad.length ? "\n     " + bad.slice(0, 12).join("\n     ") : ""));
@@ -96,6 +108,80 @@ const same = ["licenses", "overages", "computeMonthly", "loadedRate", "oversight
 console.log(same.length ? "FAIL settings round trip differs: " + same.map((k) => k + " " + JSON.stringify(back[k]) + " vs " + JSON.stringify(full[k])).join("; ") : "ok   settings round trip (every edited key survives)");
 if (same.length) failures++;
 s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad license accepted"); failures++; } catch (e) { console.log("ok   bad license refused: " + e.message); }
+// The Machines page's local-inference panel: every button is clicked with its own cx, and Set up helpers and
+// Check machine must then reach the machine (a call to the helper through exec).
+{
+  const { inferencePanel } = await import(new URL("../../mods/director/views/inference.js", import.meta.url).href);
+  const calls = [];
+  globalThis.__exec = async (cmd, args, opts) => { calls.push({ cmd, args, on: opts?.on }); return { code: 0, stdout: "{}", stderr: "" }; };
+  setCfg({ repos: [], inference: { servers: [] } });
+  const panelView = { render: () => inferencePanel({ name: "mac-mini", layout: "ready" }) };
+  render(panelView, "machines: local inference panel (mac-mini ready)");
+  await new Promise((r) => setTimeout(r, 100));
+  const ran = calls.filter((c) => c.on === "mac-mini" && /inference-server/.test(JSON.stringify(c.args)));
+  const ok = ran.length >= 1;
+  console.log((ok ? "ok   " : "FAIL ") + "inference buttons reach the machine (" + calls.length + " calls, " + ran.length + " to mac-mini's helper)");
+  if (!ok) failures++;
+  delete globalThis.__exec;
+
+  // A server that's still downloading its model says so, with the size, speed and time left, instead of "Not answering".
+  const { I } = await import(new URL("../../mods/director/lib/inference.js", import.meta.url).href);
+  const MB = 1024 * 1024;
+  const textOf = (tree) => { const out = []; walk(tree, (st) => { for (const k of st.kids) if (typeof k === "string") out.push(k); }); return out.join(" | "); };
+  const show = (download, error) => {
+    setCfg({ repos: [], inference: { servers: [{ machine: "mac-mini", id: "mini-fast", alias: "qwen3-4b", port: 8080, model: { hf: "o/m:Q4_K_M" }, ctx: 16384, parallel: 2 }] } });
+    I.status["mac-mini"] = { servers: [{ id: "mini-fast", loaded: true, health: "down", inHours: true, download, error }] };
+    return textOf(inferencePanel({ name: "mac-mini", layout: "ready" }));
+  };
+  const cases = [
+    ["download with total, speed and time left", { bytes: 289 * MB, total: 2381 * MB, bytesPerSecond: 3 * MB, secondsLeft: 700 }, /Downloading the model: 289 MB of 2\.3 GB \(12%\) · 3\.0 MB\/s · about 12 min left/],
+    ["download with the total unknown", { bytes: 5 * MB, total: null, bytesPerSecond: null, secondsLeft: null }, /Downloading the model: 5 MB(?! of)/],
+    ["download nearly done", { bytes: 2380 * MB, total: 2381 * MB, bytesPerSecond: 5 * MB, secondsLeft: 20 }, /\(99%\) · 5\.0 MB\/s · under a minute left/],
+  ];
+  for (const [name, d, re] of cases) {
+    const text = show(d, "<urlopen error [Errno 61] Connection refused>");
+    const ok = re.test(text) && !/Not answering/.test(text);
+    console.log((ok ? "ok   " : "FAIL ") + "panel: " + name + (ok ? "" : "\n     " + text.slice(0, 300)));
+    if (!ok) failures++;
+  }
+  const refused = show(null, "<urlopen error [Errno 61] Connection refused>");
+  const ok2 = /Not answering/.test(refused) && !/Downloading/.test(refused);
+  console.log((ok2 ? "ok   " : "FAIL ") + "panel: refused with no download still says Not answering");
+  if (!ok2) failures++;
+}
+// The dashboard's System panel: machine cards side by side, two to a row on a wide window, one per row on a narrow one.
+{
+  const { dashboard } = await import(new URL("../../mods/director/views/dashboard.js", import.meta.url).href);
+  const { I } = await import(new URL("../../mods/director/lib/inference.js", import.meta.url).href);
+  const textOf = (tree) => { const out = []; walk(tree, (st) => { for (const k of st.kids) if (typeof k === "string") out.push(k); }); return out.join(" | "); };
+  const names = ["Mac Studio", "mac-mini", "laptop"];
+  const rowsOf = (tree) => { const rows = []; walk(tree, (st) => { if (/^sys-row-\d+$/.test(st.id ?? "")) rows.push(st.kids.length); }); return rows; };
+  for (const [machines, width, want] of [[2, 1600, [2]], [3, 1600, [2, 2]], [1, 1600, [2]], [2, 600, [1, 1]], [3, 600, [1, 1, 1]]]) {
+    globalThis.__machines = names.slice(0, machines).map((name) => ({ name, layout: "ready" }));
+    setCfg({ repos: [], inference: { servers: [] }, types: { question: "Question", bug: "Bug" }, statuses: { question: { asked: "Asked", resolved: "Resolved" }, work: ["Complete"] }, projects: [], usage: [] });
+    let tree;
+    const view = { render() { this.dashW = width; tree = dashboard.render.call(this, cx); return tree; } };
+    render(view, `dashboard: ${machines} machine(s) at ${width}px`);
+    const got = rowsOf(tree);
+    const ok = JSON.stringify(got) === JSON.stringify(want);
+    console.log((ok ? "ok   " : "FAIL ") + `dashboard rows of cards (${machines} machines, ${width}px): ${JSON.stringify(got)}${ok ? "" : " wanted " + JSON.stringify(want)}`);
+    if (!ok) failures++;
+  }
+  // Every reachable machine shows a Models row ("none" without a local model), so the cards have the same lines.
+  const modelsRow = (tree) => { const out = []; walk(tree, (st) => { if (st.kids.includes("Models")) out.push(st); }); return out; };
+  globalThis.__machines = [{ name: "Mac Studio", layout: "ready" }, { name: "mac-mini", layout: "ready" }, { name: "laptop", layout: "unavailable" }];
+  setCfg({ repos: [], types: { question: "Question", bug: "Bug" }, statuses: { question: { asked: "Asked", resolved: "Resolved" }, work: ["Complete"] }, projects: [], usage: [],
+    inference: { servers: [{ machine: "mac-mini", id: "mini-fast", alias: "qwen3-4b", port: 8080, model: { hf: "o/m:Q4_K_M" } }] } });
+  I.status["mac-mini"] = { servers: [{ id: "mini-fast", loaded: true, health: "ok", inHours: true, slots: 2, busy: 0 }] };
+  let tree2;
+  render({ render() { this.dashW = 1600; tree2 = dashboard.render.call(this, cx); return tree2; } }, "dashboard: machines with and without models");
+  const rows = modelsRow(tree2).length, none = textOf(tree2).includes("none"), chip = textOf(tree2).includes("qwen3-4b · ready");
+  const ok3 = rows === 2 && none && chip;
+  console.log((ok3 ? "ok   " : "FAIL ") + `dashboard Models rows: ${rows} (wanted 2: studio "none", mini's model; none for the unreachable one)`);
+  if (!ok3) failures++;
+  delete I.status["mac-mini"];
+  delete globalThis.__machines;
+}
 await new Promise((r) => setTimeout(r, 50));
 console.log("\n" + renders + " renders, " + failures + " failures");
 process.exit(failures ? 1 : 0);

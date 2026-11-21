@@ -44,6 +44,7 @@ KEYS = os.path.join(ROOT, "keys")
 SPECS = os.path.join(INF, "servers.json")
 STATE = os.path.join(INF, "state.json")
 COUNTERS = os.path.join(INF, "counters.json")
+DOWNLOADS = os.path.join(INF, "downloads.json")   # sizes of model files, and the last progress sample (for the speed)
 USAGE = os.path.join(ROOT, "state", "inference")
 LOGS = os.path.join(INF, "logs")
 JOBS = os.path.join(INF, "launchd")
@@ -278,9 +279,23 @@ def ensure_reconcile():
 
 # ---------- talking to llama-server ----------
 
+_TS_IP = []
+
+
+def tailscale_ip_cached():
+    """This machine's Tailscale address, looked up once per run (each status makes several requests)."""
+    if not _TS_IP:
+        _TS_IP.append(tailscale_ip())
+    return _TS_IP[0]
+
+
 def url_of(s):
+    """Where this machine reaches the server. A server started with host "tailscale" listens on the Tailscale
+    address only, not on 127.0.0.1, so that's the address to ask; 0.0.0.0 listens on every one, and 127.0.0.1 is fine."""
     host = s.get("host") or "tailscale"
-    if host in ("tailscale", "0.0.0.0"):
+    if host == "tailscale":
+        host = tailscale_ip_cached() or "127.0.0.1"
+    elif host == "0.0.0.0":
         host = "127.0.0.1"
     return f"http://{host}:{int(s.get('port') or 8080)}"
 
@@ -308,6 +323,79 @@ def metrics(text):
     return out
 
 
+# ---------- model downloads ----------
+# llama-server -hf downloads the model before it opens its port, so for minutes the server "isn't answering".
+# Hugging Face's cache keeps the partial file as blobs/<sha256>.downloadInProgress; the file's total size comes
+# from the repository's tree listing, where each file's lfs.oid is that same sha256.
+
+def hf_cache_dirs(home=None):
+    home = home or os.path.expanduser("~")
+    return [os.environ.get("HF_HUB_CACHE") or os.path.join(os.environ.get("HF_HOME") or os.path.join(home, ".cache", "huggingface"), "hub")]
+
+
+def partial_downloads(repo, home=None):
+    """[(oid, bytes)] for the repository's files being downloaded now."""
+    out = []
+    for base in hf_cache_dirs(home):
+        blobs = os.path.join(base, "models--" + repo.replace("/", "--"), "blobs")
+        try:
+            names = os.listdir(blobs)
+        except OSError:
+            continue
+        for n in names:
+            if n.endswith(".downloadInProgress"):
+                try:
+                    out.append((n[:-len(".downloadInProgress")], os.path.getsize(os.path.join(blobs, n))))
+                except OSError:
+                    pass
+    return out
+
+
+def hf_file_sizes(repo):
+    """{lfs oid: size} for the repository's files, from Hugging Face; {} when it can't be reached."""
+    try:
+        req = urllib.request.Request(f"https://huggingface.co/api/models/{repo}/tree/main", headers={"User-Agent": "director-inference-server"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return {f["lfs"]["oid"]: f["lfs"]["size"] for f in json.load(r) if isinstance(f.get("lfs"), dict)}
+    except Exception:
+        return {}
+
+
+def download_progress(s, now=None, home=None, sizes=hf_file_sizes, path=DOWNLOADS):
+    """The model download in progress for server spec s, or None: { bytes, total, bytesPerSecond, secondsLeft }.
+    Remembers each file's total and the last sample in `path`, so the speed is the change since the last call."""
+    ref = (s.get("model") or {}).get("hf")
+    if not ref:
+        return None
+    repo = ref.split(":")[0]
+    parts = partial_downloads(repo, home)
+    if not parts:
+        return None
+    oid, got = max(parts, key=lambda x: x[1])
+    now = time.time() if now is None else now
+    book = read_json(path, {})
+    total = (book.get("sizes") or {}).get(oid)
+    if total is None:
+        total = sizes(repo).get(oid)
+        if total:
+            book.setdefault("sizes", {})[oid] = total
+    prev = (book.get("samples") or {}).get(oid)
+    rate = (book.get("rates") or {}).get(oid)
+    if prev and now - prev[1] >= 5:
+        if got >= prev[0]:
+            rate = (got - prev[0]) / (now - prev[1])
+            book.setdefault("rates", {})[oid] = rate
+        book.setdefault("samples", {})[oid] = [got, now]
+    elif not prev:
+        book.setdefault("samples", {})[oid] = [got, now]
+    try:
+        write_json(path, book)
+    except OSError:
+        pass
+    left = (total - got) / rate if total and rate and rate > 0 else None
+    return {"bytes": got, "total": total, "bytesPerSecond": rate, "secondsLeft": left}
+
+
 def server_status(s):
     is_loaded, pid = loaded(s["id"])
     st = {"id": s["id"], "alias": s.get("alias"), "model": s.get("model"), "port": int(s.get("port") or 8080),
@@ -319,6 +407,7 @@ def server_status(s):
     st["health"] = "ok" if code == 200 else "loading" if code == 503 else "down"
     if code != 200:
         st["error"] = None if code == 503 else body.strip()[:200]
+        st["download"] = download_progress(s)  # the port stays closed until the model has downloaded
         return st
     code, body = get(s, "/slots")
     if code == 200:

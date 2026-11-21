@@ -4,7 +4,7 @@ Director's tests. None of this is part of the mod: it lives outside `mods/`, so 
 copies it into herdr-app. Run everything from the repository:
 
 ```sh
-node tests/run.mjs        # every unit test, then the ROI render test; exits 1 if any fails
+node tests/run.mjs        # every unit test, then the render test; exits 1 if any fails
 ```
 
 ```
@@ -13,7 +13,7 @@ tests/unit/*.test.mjs        unit tests for mods/director/lib (one file per libr
                              node tests/unit/roi-math.test.mjs)
 tests/unit/stubs/            stand-ins for the app, for tests that load modules importing "herdr" or the
                              store (roi.test.mjs runs with --import ./tests/unit/stubs/register.mjs)
-tests/roi-render/            draws the ROI view and its Cost inputs dialog in about 20 situations; see its README
+tests/render/                draws the ROI view, its Cost inputs dialog and the Machines page's local-inference panel; see its README
 ```
 
 | Test | Covers |
@@ -23,4 +23,4 @@ tests/roi-render/            draws the ROI view and its Cost inputs dialog in ab
 | `unit/ghsync.test.mjs` | the shared GitHub snapshot: backfill, incremental syncs, gaps after days closed, restarts, compaction |
 | `unit/ghbilling.test.mjs` | GitHub billing per organization: months read, refresh, personal accounts skipped, errors, restarts |
 | `unit/ghruns.test.mjs` | runner minutes per workflow run: listing by day, measuring once, paging, call budget |
-| `roi-render/` | the ROI views drawn without errors the app would reject |
+| `render/` | the ROI views and the local-inference panel drawn without errors the app would reject; every click handler fired with its own `cx`, and the inference buttons checked to reach the machine |
