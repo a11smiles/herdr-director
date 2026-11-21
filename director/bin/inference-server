@@ -279,9 +279,23 @@ def ensure_reconcile():
 
 # ---------- talking to llama-server ----------
 
+_TS_IP = []
+
+
+def tailscale_ip_cached():
+    """This machine's Tailscale address, looked up once per run (each status makes several requests)."""
+    if not _TS_IP:
+        _TS_IP.append(tailscale_ip())
+    return _TS_IP[0]
+
+
 def url_of(s):
+    """Where this machine reaches the server. A server started with host "tailscale" listens on the Tailscale
+    address only, not on 127.0.0.1, so that's the address to ask; 0.0.0.0 listens on every one, and 127.0.0.1 is fine."""
     host = s.get("host") or "tailscale"
-    if host in ("tailscale", "0.0.0.0"):
+    if host == "tailscale":
+        host = tailscale_ip_cached() or "127.0.0.1"
+    elif host == "0.0.0.0":
         host = "127.0.0.1"
     return f"http://{host}:{int(s.get('port') or 8080)}"
 

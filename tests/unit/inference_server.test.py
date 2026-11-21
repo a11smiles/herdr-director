@@ -77,5 +77,38 @@ class Download(unittest.TestCase):
         self.assertEqual(st["download"]["bytes"], 5000)
 
 
+class Address(unittest.TestCase):
+    def setUp(self):
+        M._TS_IP.clear()
+        self.saved = M.tailscale_ip
+
+    def tearDown(self):
+        M.tailscale_ip = self.saved
+        M._TS_IP.clear()
+
+    def test_a_tailscale_server_is_asked_at_the_tailscale_address_not_loopback(self):
+        # llama-server --host <tailscale ip> doesn't listen on 127.0.0.1: asking there is always refused.
+        M.tailscale_ip = lambda: "100.67.241.0"
+        self.assertEqual(M.url_of({"host": "tailscale", "port": 8080}), "http://100.67.241.0:8080")
+        self.assertEqual(M.url_of({"port": 8081}), "http://100.67.241.0:8081", "the default host is tailscale")
+
+    def test_without_tailscale_it_falls_back_to_loopback(self):
+        M.tailscale_ip = lambda: None
+        self.assertEqual(M.url_of({"host": "tailscale", "port": 8080}), "http://127.0.0.1:8080")
+
+    def test_0000_and_explicit_hosts(self):
+        M.tailscale_ip = lambda: "100.67.241.0"
+        self.assertEqual(M.url_of({"host": "0.0.0.0", "port": 8080}), "http://127.0.0.1:8080")
+        self.assertEqual(M.url_of({"host": "127.0.0.1", "port": 9}), "http://127.0.0.1:9")
+        self.assertEqual(M.url_of({"host": "192.168.1.5", "port": 9}), "http://192.168.1.5:9")
+
+    def test_the_address_is_looked_up_once_per_run(self):
+        n = []
+        M.tailscale_ip = lambda: n.append(1) or "100.67.241.0"
+        for _ in range(5):
+            M.url_of({"host": "tailscale"})
+        self.assertEqual(len(n), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
