@@ -61,6 +61,12 @@ function help(id, text) {
     .text_size(10).font_semibold().text_color(t.dim).cursor_pointer().tooltip(text).hover((st) => st.text_color(t.foreground).border_color(t.accent)).child("?");
 }
 
+/** A row of cards that share its width evenly (flex), wrapping when there isn't room for each one's minimum. */
+function cards(...items) {
+  return h_flex().gap(14).flex_wrap().items_stretch()
+    .children(items.filter(Boolean).map((c) => c.flex_basis(0).flex_grow(1).min_w(380)));
+}
+
 function frame(id, title, subtitle, legend, body, foot, tip) {
   const t = theme();
   return v_flex().id(id).flex_1().min_w(380).gap(12).p(16).rounded(12).bg(t.surface).border(1).border_color(t.border)
@@ -103,15 +109,14 @@ function linePath(values, min, max, width = 2, dash) {
   return pb.build();
 }
 
-/** Column hover targets over a line chart: one per x, its tooltip lists every series there. */
+/** Column hover targets over a line chart: one per x, its tooltip lists every series there. A flex row over
+ *  the plot, so the columns tile it exactly: each point's column reaches halfway to its neighbours, so the
+ *  first and last are half as wide. */
 function hoverColumns(id, n, tipAt) {
-  const w = 100 / Math.max(1, n);
-  const out = [];
-  for (let i = 0; i < n; i++) {
-    const left = n <= 1 ? 0 : Math.max(0, xAt(i, n) - w / 2);
-    out.push(div().id(`${id}-h${i}`).absolute().top(0).h_full().left(pct(left)).w(pct(w)).hover((s) => s.bg("#FFFFFF0D")).tooltip(tipAt(i)));
-  }
-  return out;
+  if (!n) return [];
+  return [h_flex().absolute().top(0).left(0).size_full().children(Array.from({ length: n }, (_x, i) =>
+    div().id(`${id}-h${i}`).h_full().flex_basis(0).flex_grow(n > 1 && (i === 0 || i === n - 1) ? 1 : 2)
+      .hover((st) => st.bg("#FFFFFF0D")).tooltip(tipAt(i))))];
 }
 
 /** A line chart over xs. series: [{ name, color, values, dash? }]. */
@@ -152,11 +157,11 @@ function hbar(id, label, value, max, color, text, tip) {
   // All flex: the columns share the row by flex_grow, and the fill and the empty track grow in
   // proportion to the value and what's left of max.
   return h_flex().id(id).gap(10).items_center().text_size(12.5).when(Boolean(tip), (el) => el.tooltip(tip))
-    .child(div().flex_basis(0).flex_grow(4).min_w(120).truncate().text_color(t.muted).child(label))
-    .child(h_flex().flex_basis(0).flex_grow(3).min_w(60).h(14)
+    .child(div().flex_basis(0).flex_grow(2).min_w(0).truncate().text_color(t.muted).child(label))
+    .child(h_flex().flex_basis(0).flex_grow(3).min_w(40).h(14)
       .child(div().h_full().flex_basis(0).flex_grow(v).min_w(v > 0 ? 2 : 0).rounded_r(4).bg(color))
       .child(div().h_full().flex_basis(0).flex_grow(rest || (v ? 0 : 1))))
-    .child(div().flex_basis(0).flex_grow(3).min_w(110).text_right().font_family("JetBrains Mono").text_size(12).child(text));
+    .child(div().flex_none().text_right().font_family("JetBrains Mono").text_size(12).child(text));
 }
 
 /** A single horizontal stacked bar with a legend under it. parts: [{ key, label, v, color }]. */
@@ -440,7 +445,7 @@ function localSection(M) {
     lineChart("roi-lp-c", days, [{ name: "Local share", color: PALETTE[2], values: shareSeries }], { fmt: (v) => `${Math.round(v)}%`, xLabel: dayLabel }),
     `Over the period: ${compact(M.share.reduce((a, d) => a + d.local, 0))} local and ${compact(M.share.reduce((a, d) => a + d.paid, 0))} paid tokens. Paid tokens include cached input, which local servers don't report separately.`);
 
-  return [head, h_flex().gap(14).flex_wrap().items_stretch().child(usage).child(savings), h_flex().gap(14).flex_wrap().items_stretch().child(share).child(table)];
+  return [head, cards(usage, savings), cards(share, table)];
 }
 
 // ---------- status and warnings ----------
@@ -495,11 +500,11 @@ export const roiView = {
     else body = [
       warnings(M),
       kpis(M),
-      h_flex().gap(14).flex_wrap().items_stretch().child(unitCostChart(M)).child(acceptanceChart(M)),
-      h_flex().gap(14).flex_wrap().items_stretch().child(valueChart(M)).child(costByLineChart(M)),
-      h_flex().gap(14).flex_wrap().items_stretch().child(tokensChart(M)).child(rolesChart(M)),
-      h_flex().gap(14).flex_wrap().items_stretch().child(outcomeBar(M)).child(funnelPanel(M)),
-      h_flex().gap(14).flex_wrap().items_stretch().child(flowChart(M)).child(typesPanel(M)),
+      cards(unitCostChart(M), acceptanceChart(M)),
+      cards(valueChart(M), costByLineChart(M)),
+      cards(tokensChart(M), rolesChart(M)),
+      cards(outcomeBar(M), funnelPanel(M)),
+      cards(flowChart(M), typesPanel(M)),
       ...localSection(M),
       agentsPanel(M),
       retainedChart(M),
