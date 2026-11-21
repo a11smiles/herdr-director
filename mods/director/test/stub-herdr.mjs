@@ -1,0 +1,7 @@
+export const T = { files: {}, writes: [] };
+export const readTextFile = async (p) => T.files[p] ?? null;
+export const writeTextFile = async (p, text) => { T.files[p] = text; T.writes.push(p); return null; };
+export const machines = () => [{ name: null, layout: "ready" }];
+export const home = () => "/home/test";
+export const appHome = () => "/home/test/.config/herdr-app";
+export const exec = async () => ({ code: 0, stdout: '{"items":[]}', stderr: "" });

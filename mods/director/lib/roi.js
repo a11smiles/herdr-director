@@ -67,7 +67,7 @@ export async function saveRoiConf(patch) {
     for (const [k, v] of Object.entries(patch)) { if (v === undefined) delete roi[k]; else roi[k] = v; }
     c.roi = roi;
   });
-  R.builtKey = null;
+  R.settingsKey = null;
 }
 
 export const PERIODS = [30, 90, 180];
@@ -188,7 +188,7 @@ async function loadGithub(since) {
     const out = await fetchGithub(since);
     Object.assign(g, out, { at: Date.now(), since, error: null });
   } catch (e) { g.error = String(e?.message ?? e); g.at = Date.now(); }
-  g.loading = false; R.ver += 1; bump();
+  g.loading = false; R.ver += 1; rebuild();
 }
 
 // ---------- files on every machine (CONTRACT §1 ledger, §7 inference) ----------
@@ -228,7 +228,7 @@ async function loadFiles(kind, since) {
   }));
   R.filesAt[kind] = Date.now();
   R.filesBusy[kind] = false;
-  R.ver += 1; bump();
+  R.ver += 1; rebuild();
 }
 
 function allLines(kind, since) {
@@ -317,12 +317,24 @@ export function roiTick(cx) {
     cx.spawn(async () => loadGithub(since));
   }
   for (const kind of ["ledger", "inference"]) {
-    const have = Object.values(R.files[kind]).some((st) => st.days[isoDay(since)]);
-    if (!R.filesBusy[kind] && (Date.now() - R.filesAt[kind] > FILES_EVERY || !have)) { R.filesBusy[kind] = true; cx.spawn(async () => loadFiles(kind, since)); }
+    // Reload every FILES_EVERY, or sooner when a longer period needs days not read yet. (Checking for the
+    // period's first day re-read every file each second when the data starts later than the period.)
+    const covered = R.filesSince?.[kind] != null && R.filesSince[kind] <= since + DAY;
+    if (!R.filesBusy[kind] && (Date.now() - R.filesAt[kind] > FILES_EVERY || !covered)) {
+      R.filesBusy[kind] = true; (R.filesSince ??= {})[kind] = since; cx.spawn(async () => loadFiles(kind, since));
+    }
   }
-  const key = `${R.ver}:${P}:${S.configText?.length ?? 0}:${S.configText ? hash(S.configText) : ""}:${Math.floor(Date.now() / FILES_EVERY)}`;
-  if (key === R.builtKey) return;
-  R.builtKey = key;
+  // The model is built when data arrives (end of each load) or when the period or the config changes, always in
+  // a background task: the timer only notices the change. Building in the timer callback itself could run past
+  // the app's per-callback budget and leave a stale model with no error.
+  const key = `${P}:${S.configText?.length ?? 0}:${S.configText ? hash(S.configText) : ""}`;
+  if (key !== R.settingsKey) { R.settingsKey = key; cx.spawn(async () => rebuild()); }
+}
+
+/** Builds the model from what's loaded. Called by each load when it finishes, and when the period or config change. */
+export function rebuild() {
+  const P = periodDays(), g = R.gh;
+  const since = Date.now() - 2 * P * DAY;
   try {
     const ledger = allLines("ledger", since);
     const inference = allLines("inference", since);
@@ -345,5 +357,5 @@ export function githubCovers() {
 }
 
 /** Forces a GitHub and file reload on the next tick. */
-export function refreshRoi() { R.gh.at = 0; R.gh.error = null; R.filesAt.ledger = 0; R.filesAt.inference = 0; R.builtKey = null; }
+export function refreshRoi() { R.gh.at = 0; R.gh.error = null; R.filesAt.ledger = 0; R.filesAt.inference = 0; R.settingsKey = null; }
 export const configPath = () => `${appHome()}/director/config.json`;

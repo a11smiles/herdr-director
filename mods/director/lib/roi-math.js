@@ -280,6 +280,24 @@ const shaHit = (shas, pr) => {
   return shas.some((h) => full.some((f) => f.startsWith(h)));
 };
 
+/**
+ * An index of evidence by what its text names: PR/issue numbers, and SHA prefixes (7 characters). Every rule in
+ * evidenceAgainst() needs the evidence to name the PR's number or one of its SHAs, and refs holds every name in
+ * the text, so looking candidates up here gives the same answers as scanning all evidence, without the scan.
+ */
+export function indexEvidence(list) {
+  const byNum = new Map(), bySha = new Map();
+  for (const ev of list ?? []) {
+    for (const n of ev.refs?.nums ?? []) { if (!byNum.has(n)) byNum.set(n, []); byNum.get(n).push(ev); }
+    for (const h of ev.refs?.shas ?? []) { const k = h.slice(0, 7); if (!bySha.has(k)) bySha.set(k, []); bySha.get(k).push(ev); }
+  }
+  return (pr) => {
+    const out = new Set(byNum.get(pr.number) ?? []);
+    for (const sha of [pr.mergeSha, pr.headSha]) for (const ev of bySha.get(String(sha ?? "").slice(0, 7).toLowerCase()) ?? []) out.add(ev);
+    return [...out];
+  };
+}
+
 /** Why an evidence item says this PR didn't stand, or null. */
 export function evidenceAgainst(pr, ev) {
   if (ev.kind === "pr" && ev.number === pr.number) return null;
@@ -514,7 +532,7 @@ export function periodFigures(data, conf, pStart, pEnd, now) {
   const trainsOf = data.trainsOf ?? (() => []);
   const prs = data.prs.filter((p) => inP(p.createdAt));
   const ledger = data.ledger.filter((l) => { const t = Date.parse(l.day); return t >= pStart - DAY / 2 && t < pEnd; });
-  const settled = prs.map((p) => ({ pr: p, ...settle(p, trainsOf(p), data.evidence[p.repo] ?? [], now, conf.stabilizationDays) }));
+  const settled = prs.map((p) => (data.settleOf ? data.settleOf(p) : { pr: p, ...settle(p, trainsOf(p), data.evidence[p.repo] ?? [], now, conf.stabilizationDays) }));
   const acc = acceptance(settled);
 
   // Cost: direct components from config, then enablement moved out and amortized (§4.9 matching).
@@ -695,6 +713,14 @@ export function buildRoi(input) {
   const ledgerBySession = (p) => sessionIndex.get(`${p.repo}@${p.headRefName}`) ?? [];
   const data = { prs: input.prs ?? [], allPrs: input.prs ?? [], trains: input.trains ?? [], evidence: input.evidence ?? {}, ledger: input.ledger ?? [], trainsOf,
     questions: input.questions ?? [], alerts: input.alerts ?? [] };
+  // Each PR is settled once and reused by the period, the previous period and every trend bucket.
+  const evFor = Object.fromEntries(Object.entries(input.evidence ?? {}).map(([repo, list]) => [repo, indexEvidence(list)]));
+  const settledCache = new Map();
+  data.settleOf = (p) => {
+    const k = `${p.repo}#${p.number}`;
+    if (!settledCache.has(k)) settledCache.set(k, { pr: p, ...settle(p, trainsOf(p), evFor[p.repo]?.(p) ?? [], now, conf.stabilizationDays) });
+    return settledCache.get(k);
+  };
 
   const cur = periodFigures(data, conf, pStart, pEnd, now);
   // The trend: the same figures per bucket (day or week), for the charts.

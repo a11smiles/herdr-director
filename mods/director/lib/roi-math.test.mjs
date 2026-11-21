@@ -279,5 +279,35 @@ test("flow: opened→merged and Complete→merged hours, median and p90", () => 
   assert.equal(f.queue.n, 2); assert.equal(f.toComplete.median, 2);
 });
 
+// ---------- performance and equivalence at real scale (the app's engine is far slower than node) ----------
+function bigFixture(nPr = 600, nEv = 800) {
+  const now = Date.UTC(2026, 10, 20), D = M.DAY;
+  const hex = (i) => (i * 2654435761 >>> 0).toString(16).padStart(8, "a") + "0".repeat(32);
+  const prs = Array.from({ length: nPr }, (_, i) => ({ repo: "o/r", number: 1000 + i, createdAt: now - (i % 170) * D, mergedAt: i % 4 ? now - (i % 170 - 1) * D : null,
+    state: i % 4 ? "MERGED" : "OPEN", verdicts: [], changesRequested: [], closing: [{ number: 5000 + i }], labels: i % 7 ? [] : ["tooling"], isTrain: false,
+    mergeSha: hex(i).slice(0, 40), headSha: hex(i + 7).slice(0, 40), headRefName: `issue-${i}`, meta: null }));
+  const evidence = { "o/r": Array.from({ length: nEv }, (_, j) => M.evidenceOf({ kind: j % 3 ? "bug" : "pr", number: 9000 + j, createdAt: now - (j % 120) * D,
+    title: j % 50 ? `Baseline: gate timeout on #${1000 + (j % nPr)} and #${1000 + ((j * 7) % nPr)}` : `Revert "x (#${1000 + (j % nPr)})"`,
+    body: j % 9 ? `Seen with #${1000 + ((j * 3) % nPr)}.` : `Caused by #${1000 + ((j * 11) % nPr)}.`, labels: [], url: "u" }, "o/r")) };
+  return { now, prs, evidence };
+}
+test("indexed evidence settles every PR exactly as the full scan does", () => {
+  const { now, prs, evidence } = bigFixture(200, 300);
+  const idx = M.indexEvidence(evidence["o/r"]);
+  for (const p of prs) {
+    const a = M.settle(p, [], evidence["o/r"], now, 28), b = M.settle(p, [], idx(p), now, 28);
+    assert.equal(b.outcome, a.outcome, `PR ${p.number}`); assert.equal(b.evidence.length, a.evidence.length, `PR ${p.number} evidence`);
+  }
+});
+test("buildRoi at real scale (600 PRs, 800 evidence, 180 days) is fast", () => {
+  const { now, prs, evidence } = bigFixture(600, 800);
+  const conf = { stabilizationDays: 28, enablementLabels: ["tooling"], enablementLifeDays: 182, licenses: [{ name: "Max", monthly: 200 }], computeMonthly: 0, overages: [], loadedRate: 100, apiEquivalent: {}, trainChecks: {} };
+  const t = performance.now();
+  const m = M.buildRoi({ now, periodDays: 180, conf, prs, trains: [], evidence, ledger: [], inference: [], questions: [], alerts: [] });
+  const ms = performance.now() - t;
+  assert.ok(m.cur.O > 0, "O"); assert.equal(m.trend.length, 26);
+  assert.ok(ms < 60, `buildRoi took ${ms.toFixed(0)} ms in node; the app's engine is many times slower`);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

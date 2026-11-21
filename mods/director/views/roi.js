@@ -544,9 +544,9 @@ export const roiView = {
     const header = v_flex().flex_none().px(28).pt(20).pb(14).gap(10).border_b(1).border_color(t.border)
       .child(h_flex().gap(10).items_center().flex_wrap()
         .child(div().text_size(18).font_semibold().child("ROI"))
-        .child(div().text_size(12).text_color(t.dim).child(`Economics of agent value · P = last ${P} days (${shortDate(Date.now() - P * DAY)} – today)`))
+        .child(div().text_size(12).text_color(t.dim).child(`Last ${P} days (${shortDate(Date.now() - P * DAY)} – today)`))
         .child(div().flex_1())
-        .child(h_flex().gap(6).children(PERIODS.map((d) => seg(`roi-p-${d}`, `${d} days`, P === d, () => { setPick("roi.period", d); R.builtKey = null; }))))
+        .child(h_flex().gap(6).children(PERIODS.map((d) => seg(`roi-p-${d}`, `${d} days`, P === d, () => { setPick("roi.period", d); R.settingsKey = null; }))))
         .child(button("roi-refresh", "Refresh", () => refreshRoi(), null, { icon: "refresh", h: 28 }))
         .child(button("roi-settings", "Cost inputs…", () => openSettings(), "primary", { icon: "settings", h: 28 })))
       .child(statusLine(M));
