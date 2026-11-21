@@ -169,9 +169,18 @@ test("settle: closed unmerged → rejected; open → open", () => {
   assert.equal(M.settle(pr({ mergedAt: null, state: "CLOSED" }), [], [], now, 28).outcome, "rejected");
   assert.equal(M.settle(pr({ mergedAt: null, state: "OPEN" }), [], [], now, 28).outcome, "open");
 });
-test("acceptance: R over decided only; A = O × R", () => {
-  const a = M.acceptance([{ outcome: "accepted" }, { outcome: "accepted" }, { outcome: "corrected" }, { outcome: "rejected" }, { outcome: "pending" }, { outcome: "open" }]);
-  assert.equal(a.O, 6); assert.equal(a.decided, 4); assert.equal(a.R, 0.5); assert.equal(a.A, 3);
+test("acceptance: merged-first-time PRs inside the window count, provisionally; A = O × R", () => {
+  const a = M.acceptance([{ outcome: "accepted" }, { outcome: "accepted" }, { outcome: "corrected" }, { outcome: "rejected" },
+    { outcome: "pending", corrective: false }, { outcome: "pending", corrective: true }, { outcome: "open" }]);
+  // decided = 2 accepted + corrected + rejected + 2 pending = 6; accepted 2 + 1 provisional = 3
+  assert.equal(a.O, 7); assert.equal(a.decided, 6); assert.equal(a.counts.provisional, 1); assert.equal(a.R, 0.5); assert.equal(a.A, 3.5);
+});
+test("parseTrainBody reads the trains' own format: '## Included PRs' and '- #n — sha — …' lines", () => {
+  const body = "Train: `train/2026-11-20-1330`\n\n## Included PRs\n\n- #2123 — `b8c4ff7ba19648489e5f5472d0f958b99c8eb5ac` — closing issue #1998; Ready.\n- #2124 — `015231d8` — closing issue #1774.\n\nLeft out: none. Culprit PRs: none confirmed.\n\n## Matrix timing\n\n| Row | Start |\n";
+  const t = M.parseTrainBody(body);
+  assert.deepEqual(t.included, [2123, 2124]); assert.deepEqual(t.leftOut, []);
+  const t2 = M.parseTrainBody("**Included PRs**\n| #5 | abc |\n\nLeft out:\n- #7: conflicts with #5 in shared/x.ts\n");
+  assert.deepEqual(t2.included, [5]); assert.equal(t2.leftOut[0].pr, 7);
 });
 
 // ---------- parsing ----------
@@ -250,7 +259,8 @@ test("buildRoi: some data", () => {
   const ledger = [{ day: "2026-10-01", harness: "claude-code", role: "developer", activeSeconds: 7200, models: [{ model: "claude-opus-5-5", calls: 3 }], tokens: { input: 1000, output: 100 } }];
   const m = M.buildRoi({ now, periodDays: 90, conf: { ...conf, baselineUnitCost: 500, baselineNote: "test" }, prs, trains: [], evidence: {}, ledger, inference: [], earliest: now - 200 * D });
   assert.equal(m.cur.O, 4); assert.equal(m.cur.counts.pending, 1); assert.equal(m.cur.counts.accepted, 2); assert.equal(m.cur.counts.corrected, 1);
-  near(m.cur.R, 2 / 3, 1e-9); near(m.cur.A, 4 * 2 / 3, 1e-9);
+  // The pending PR merged with no corrective cycle, so it counts provisionally: 3 of 4 decided.
+  assert.equal(m.cur.counts.provisional, 1); near(m.cur.R, 3 / 4, 1e-9); near(m.cur.A, 4 * 3 / 4, 1e-9);
   assert.ok(m.cur.total > 0 && m.cur.U > 0); assert.ok(m.cur.costs.ena > 0, "enablement amortized");
   near(m.cur.total, m.cur.directTotal - m.cur.ena.inP + m.cur.costs.ena, 1e-6, "accrual");
   assert.equal(m.retained.agentLines, 360); assert.equal(m.agents.rows[0].key, "Claude Code · claude-opus-5-5");

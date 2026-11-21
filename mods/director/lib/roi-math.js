@@ -320,21 +320,27 @@ export function parseTrainBody(body) {
   const included = [], leftOut = [];
   if (!body) return { included, leftOut };
   let section = null;
+  const addOut = (text) => {
+    const i = text.indexOf(":");
+    const head = i >= 0 ? text.slice(0, i) : text, reason = i >= 0 ? text.slice(i + 1).trim() : "";
+    for (const m of head.matchAll(/#(\d+)/g)) leftOut.push({ pr: Number(m[1]), reason: reason.slice(0, 200), failure: FAILURE.test(reason) && !ADMIN.test(reason) });
+  };
   for (const raw of body.split("\n")) {
     const line = raw.trim();
-    if (/^(\*\*)?included prs?\b/i.test(line)) { section = "in"; continue; }
-    if (/^(\*\*)?left out\b/i.test(line)) { section = "out"; continue; }
-    if (/^<details|^#+\s/.test(line)) section = section === "in" || section === "out" ? null : section;
+    // Section labels as a heading ("## Included PRs"), bold ("**Included PRs**") or plain text.
+    const label = line.replace(/^#+\s*/, "").replace(/^\*\*/, "");
+    if (/^included prs?\b/i.test(label)) { section = "in"; continue; }
+    const out = /^left out\b:?\s*(.*)$/i.exec(label);
+    if (out) { section = "out"; if (out[1] && !/^none\b/i.test(out[1])) addOut(out[1]); continue; }
+    if (/^<details|^#+\s/.test(line)) { section = null; continue; }
     if (section === "in") {
-      const m = /^\|\s*#(\d+)\s*\|/.exec(line);
+      // A table row "| #n | ..." or a list item "- #n — sha — ...": the first number is the PR.
+      const m = /^\|\s*#(\d+)\s*\|/.exec(line) ?? /^[-*]\s*#(\d+)\b/.exec(line);
       if (m) { const pr = Number(m[1]); if (!included.includes(pr)) included.push(pr); }
       else if (line && !line.startsWith("|")) section = null;
     } else if (section === "out") {
-      if (line.startsWith("-") || line.startsWith("*")) {
-        const i = line.indexOf(":");
-        const head = i >= 0 ? line.slice(0, i) : line, reason = i >= 0 ? line.slice(i + 1).trim() : "";
-        for (const m of head.matchAll(/#(\d+)/g)) leftOut.push({ pr: Number(m[1]), reason: reason.slice(0, 200), failure: FAILURE.test(reason) && !ADMIN.test(reason) });
-      } else if (line) section = null;
+      if (line.startsWith("-") || line.startsWith("*")) addOut(line.replace(/^[-*]\s*/, ""));
+      else if (line) section = null;
     }
   }
   return { included, leftOut };
@@ -396,9 +402,12 @@ export function settle(pr, trains, evidence, now, stabilizationDays) {
 export function acceptance(settled) {
   const n = (k) => settled.filter((s) => s.outcome === k).length;
   const counts = { open: n("open"), pending: n("pending"), rejected: n("rejected"), regressed: n("regressed"), corrected: n("corrected"), accepted: n("accepted") };
+  // Merged with no corrective cycle and nothing against it yet: accepted provisionally. The stabilization
+  // window can still take it back (a revert or a bug blaming it), so it's counted, and shown as provisional.
+  counts.provisional = settled.filter((s) => s.outcome === "pending" && !s.corrective).length;
   const O = settled.length;
-  const decided = counts.rejected + counts.regressed + counts.corrected + counts.accepted;
-  const R = decided > 0 ? counts.accepted / decided : null;
+  const decided = counts.rejected + counts.regressed + counts.corrected + counts.accepted + counts.pending;
+  const R = decided > 0 ? (counts.accepted + counts.provisional) / decided : null;
   return { O, decided, R, A: R == null ? null : accepted(O, R), counts };
 }
 
@@ -540,7 +549,7 @@ export function periodFigures(data, conf, pStart, pEnd, now) {
   const inPm = (t) => t != null && t >= pStart && t < pEnd;
   const events = {
     question: (data.questions ?? []).filter((q) => inPm(q.closedAt)).length,
-    merge: data.allPrs.filter((p) => inPm(p.mergedAt) && !p.isTrain).length,
+    merge: data.allPrs.filter((p) => inPm(p.mergedAt) && !p.isTrain && !trainsOf(p).some((m) => m.role !== "left" && m.t.mergedAt)).length,
     train: (data.trains ?? []).filter((t) => inPm(t.mergedAt)).length,
     alert: (data.alerts ?? []).filter((a) => inPm(a.at)).length,
   };
