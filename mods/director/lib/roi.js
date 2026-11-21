@@ -8,6 +8,21 @@ import { buildRoi, parseBlock, parseVerdicts, parseTrainBody, evidenceOf, isoDay
 import { pick } from "./nav.js";
 import * as fs from "fs/promises";
 
+// Published API prices, $ per million tokens (input, cached input, output), used for the API-equivalent
+// figures only. Claude: Anthropic's model pricing (cached 2026-11-03); OpenAI: its API pricing page, standard
+// tier (read 2026-11-20). A key matches any model name that starts with it; config.json "roi.apiEquivalent"
+// overrides or adds entries.
+export const DEFAULT_PRICES = {
+  "claude-fable-5-2": { input: 8, cachedInput: 0.2, output: 40 },
+  "claude-opus-5-5": { input: 4, cachedInput: 0.2, output: 20 },
+  "claude-sonnet-5-5": { input: 2, cachedInput: 0.1, output: 10 },
+  "claude-haiku-5-5": { input: 0.1, cachedInput: 0.01, output: 0.5 },
+  "gpt-6-astra": { input: 10, cachedInput: 1, output: 50 },
+  "gpt-6.1-sol": { input: 2, cachedInput: 0.1, output: 10 },
+  "gpt-6-sol": { input: 2, cachedInput: 0.2, output: 10 },
+  "gpt-6-luna": { input: 0.1, cachedInput: 0.01, output: 0.5 },
+};
+
 export const ROI_DEFAULTS = {
   stabilizationDays: 28,
   licenses: [],
@@ -38,6 +53,8 @@ export function roiConf() {
   const c = { ...ROI_DEFAULTS, ...(cfg().roi ?? {}) };
   c.enablementLabels = (Array.isArray(c.enablementLabels) ? c.enablementLabels : ROI_DEFAULTS.enablementLabels).map((l) => String(l).toLowerCase());
   c.trainChecks = { ...ROI_DEFAULTS.trainChecks, ...(c.trainChecks ?? {}) };
+  c.apiEquivalent = { ...DEFAULT_PRICES, ...(c.apiEquivalent ?? {}) };
+  c.localDefaultDisplaces = c.localDefaultDisplaces || "claude-haiku-5-5";
   for (const k of ["stabilizationDays", "enablementLifeDays"]) c[k] = Number(c[k]) > 0 ? Number(c[k]) : ROI_DEFAULTS[k];
   for (const k of ["loadedRate", "humanHoursMonthly", "humanHoursPerOutcome", "baselineUnitCost", "computeMonthly"]) c[k] = c[k] == null || c[k] === "" ? null : Number(c[k]) || 0;
   return c;

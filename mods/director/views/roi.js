@@ -50,12 +50,19 @@ const dayLabel = (d) => shortDate(Date.parse(`${d}T12:00:00Z`));
 
 // ---------- chart parts (pm.js's approach: native paths for lines, elements for bars) ----------
 
-function frame(id, title, subtitle, legend, body, foot) {
+/** A small (?) whose tooltip carries the explanation, so panels don't need paragraphs. */
+function help(id, text) {
+  const t = theme();
+  return div().id(id).size(16).flex_none().flex().items_center().justify_center().rounded_full().border(1).border_color(t.input)
+    .text_size(10).font_semibold().text_color(t.dim).cursor_pointer().tooltip(text).hover((st) => st.text_color(t.foreground).border_color(t.accent)).child("?");
+}
+
+function frame(id, title, subtitle, legend, body, foot, tip) {
   const t = theme();
   return v_flex().id(id).flex_1().min_w(380).gap(12).p(16).rounded(12).bg(t.surface).border(1).border_color(t.border)
     .child(h_flex().items_start().gap(10)
       .child(v_flex().flex_1().gap(2)
-        .child(div().text_size(13.5).font_semibold().child(title))
+        .child(h_flex().gap(6).items_center().child(div().text_size(13.5).font_semibold().child(title)).when(Boolean(tip), (el) => el.child(help(`${id}-help`, tip))))
         .when(Boolean(subtitle), (el) => el.child(div().text_size(12).text_color(t.dim).child(subtitle))))
       .when(Boolean(legend?.length), (el) => el.child(h_flex().gap(12).flex_wrap().max_w(420).children(legend.map(([name, color, kind]) =>
         h_flex().gap(6).items_center().text_size(11.5).text_color(t.muted)
@@ -163,12 +170,12 @@ function seg(id, label, on, onClick) {
     .bg(on ? t.selected : t.surface).border(1).border_color(on ? t.input : t.border).text_color(on ? t.foreground : t.muted).on_click(onClick).child(label);
 }
 
-function tile(id, label, big, sub, note) {
+function tile(id, label, big, sub, note, tip) {
   const t = theme();
-  return v_flex().id(id).flex_1().min_w(210).gap(6).p(16).rounded(12).bg(t.surface).border(1).border_color(t.border)
-    .child(div().text_size(11).font_semibold().text_color(t.muted).child(label.toUpperCase()))
+  return v_flex().id(id).flex_1().min_w(190).gap(6).p(16).rounded(12).bg(t.surface).border(1).border_color(t.border)
+    .child(h_flex().gap(6).items_center().child(div().text_size(11).font_semibold().text_color(t.muted).child(label.toUpperCase())).when(Boolean(tip), (el) => el.child(help(`${id}-help`, tip))))
     .child(div().font_family("JetBrains Mono").text_size(28).child(big))
-    .child(div().text_size(12).text_color(t.dim).line_height(1.4).child(sub))
+    .when(Boolean(sub), (el) => el.child(div().text_size(12).text_color(t.dim).line_height(1.4).child(sub)))
     .when(Boolean(note), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(note)));
 }
 
@@ -181,6 +188,90 @@ const tableRow = (cells, widths, opts = {}) => {
 };
 
 // ---------- sections ----------
+// ---------- the redesigned page: numbers first, charts next, explanations in (?) ----------
+
+const bucketLabel = (b) => (b.size === 1 ? shortDate(b.start) : `wk ${shortDate(b.start)}`);
+
+function kpis(M) {
+  const c = M.cur, prev = M.prev;
+  const delta = (now, before, lowerIsBetter) => {
+    if (now == null || before == null || !before) return "";
+    const d = (now - before) / before;
+    const good = lowerIsBetter ? d < 0 : d > 0;
+    return `${d > 0 ? "▲" : "▼"} ${Math.abs(Math.round(d * 100))}% ${good ? "better" : "worse"} than the ${M.periodDays} days before`;
+  };
+  const value = c.apiEq != null && c.total > 0 ? c.apiEq / c.total : null;
+  return h_flex().gap(14).flex_wrap()
+    .child(tile("roi-u", "Cost per accepted PR", c.U == null ? "—" : money(c.U), c.U == null ? "No accepted PRs yet" : delta(c.U, prev.U, true),
+      c.total <= 0 ? "Set your plans in Cost inputs" : null,
+      "Everything agent work cost you in the period (plans, overages, compute, your time, enablement) divided by the PRs that were accepted first time and held. Lower is better."))
+    .child(tile("roi-r", "Accepted first time", rate(c.R), c.decided ? `${c.counts.accepted} of ${c.decided} decided PRs` : "No decided PRs yet",
+      null, `A PR counts once it's merged with no Not Ready verdict, never dropped from a train, and not reverted or blamed by a bug within ${M.conf.stabilizationDays} days. PRs merged more recently are still pending.`))
+    .child(tile("roi-a", "Accepted PRs", c.A == null ? "—" : String(Math.round(c.A)), `of ${c.O} opened`, null, "Task PRs opened in the period × the acceptance rate (train PRs aren't counted)."))
+    .child(tile("roi-t", "Total cost", money(c.total), delta(c.total, prev.total, true), null, "Plans + overages + compute + your time + enablement (tooling work spread over its life)."))
+    .child(tile("roi-v", "Value for money", value == null ? "—" : `${value.toFixed(1)}×`, value == null ? "Needs your plan costs" : `${money(c.apiEq)} of API usage for ${money(c.total)}`,
+      null, "What your agents' tokens would have cost at published API prices, divided by what you actually paid. Above 1× means your plans cost less than paying per token."));
+}
+
+function lineOf(M, key, map = (v) => v) {
+  const pts = M.trend.map((b) => ({ b, v: b[key] })).filter((x) => x.v != null && Number.isFinite(x.v));
+  return { xs: pts.map((x) => x.b), values: pts.map((x) => map(x.v)) };
+}
+
+function unitCostChart(M) {
+  const l = lineOf(M, "U");
+  return frame("roi-uc", "Cost per accepted PR", null, null,
+    l.values.length > 1 ? lineChart("roi-uc-l", l.xs, [{ name: "Cost per accepted PR", values: l.values, color: PALETTE[0] }], { fmt: money, xLabel: bucketLabel })
+      : muted("Not enough accepted PRs yet to draw a trend."), null,
+    "Per day or week. Gaps are periods with no accepted PR yet (recent PRs are still inside the stabilization window).");
+}
+
+function acceptanceChart(M) {
+  const l = lineOf(M, "R", (r) => r * 100);
+  return frame("roi-ac", "Accepted first time", null, null,
+    l.values.length > 1 ? lineChart("roi-ac-l", l.xs, [{ name: "Accepted", values: l.values, color: PALETTE[2] }], { fmt: (v) => `${Math.round(v)}%`, xLabel: bucketLabel })
+      : muted("Not enough decided PRs yet to draw a trend."), null,
+    "Share of PRs opened in each day or week that were accepted first time and held.");
+}
+
+function valueChart(M) {
+  let paid = 0, api = 0;
+  const xs = M.trend, P = [], A = [];
+  for (const b of xs) { paid += b.total || 0; api += b.apiEq || 0; P.push(paid); A.push(api); }
+  const any = api > 0 || paid > 0;
+  return frame("roi-val", "What you paid vs. API prices", null, [["Paid", PALETTE[3], "line"], ["Same tokens at API prices", PALETTE[0], "line"]],
+    any && xs.length > 1 ? lineChart("roi-val-l", xs, [{ name: "Paid", values: P, color: PALETTE[3] }, { name: "At API prices", values: A, color: PALETTE[0] }], { fmt: money, xLabel: bucketLabel })
+      : muted("Set your plans in Cost inputs to compare."), null,
+    "Cumulative over the period. API prices are the published per-token rates for Claude and OpenAI models (built in; override in config.json).");
+}
+
+function costByLineChart(M) {
+  const names = { lic: "Plans", tok: "Overages", hum: "Your time", cmp: "Compute", ena: "Enablement" };
+  const keys = ["lic", "tok", "hum", "cmp", "ena"];
+  const cols = M.trend.map((b) => ({ label: bucketLabel(b), segs: keys.map((k, i) => ({ v: b.costs?.[k] || 0, color: PALETTE[i], name: names[k] })) }));
+  const any = cols.some((c) => c.segs.some((x) => x.v > 0));
+  return frame("roi-cbl", "Cost by line", null, keys.map((k, i) => [names[k], PALETTE[i], "box"]),
+    any ? stackedBars("roi-cbl-b", cols, money) : muted("Set your plans in Cost inputs."), null,
+    "Plans: your subscriptions, spread over time. Overages: months you entered. Your time: Questions, merges and prompts × minutes, plus oversight hours. Enablement: tooling PRs spread over their life.");
+}
+
+function outcomeBar(M) {
+  const c = M.cur;
+  const parts = OUTCOME.map(([k, label, color]) => ({ key: k, label, v: c.counts[k], color }));
+  return frame("roi-out", `${c.O} task PRs opened`, null, null,
+    c.O ? stackBar("roi-out-bar", parts, (v) => String(v)) : muted("No task PRs in this period."), null,
+    `Accepted first time: merged with no Not Ready verdict and still standing after ${M.conf.stabilizationDays} days. Corrected: merged after a Not Ready or a train drop. Regressed: reverted, or a bug blames it. Pending: merged too recently to judge.`);
+}
+
+function flowChart(M) {
+  const f = M.cur.flow, l = lineOf(M, "lead");
+  const fmtH = (h) => (h == null ? "—" : h < 48 ? `${h.toFixed(h < 10 ? 1 : 0)} h` : `${(h / 24).toFixed(1)} d`);
+  return frame("roi-flow", "Time to merge", `Median ${fmtH(f.lead.median)} · 90% within ${fmtH(f.lead.p90)}${f.queue.n ? ` · waiting after Complete ${fmtH(f.queue.median)}` : ""}`, null,
+    l.values.length > 1 ? lineChart("roi-flow-l", l.xs, [{ name: "Median opened → merged", values: l.values, color: PALETTE[4] }], { fmt: fmtH, xLabel: bucketLabel })
+      : muted("Not enough merged PRs yet."), null,
+    "Elapsed time from a PR opening to merging. It's waiting time, not effort, so it never adds to cost. Time after Complete is recorded from today.");
+}
+
 
 function headline(M) {
   const c = M.cur, P = `P = ${M.periodDays} days`;
@@ -233,7 +324,9 @@ function verdictNote(c) {
   if (!loose) return marker ? null : c.O ? dimLine("No review verdicts found yet; corrective cycles come from changes-requested reviews and trains only.") : null;
   return dimLine(`Some verdicts are best effort: read from "Not Ready" / "Ready" comments because those issues have no review-verdict markers yet.`);
 }
-const dimLine = (text) => div().text_size(11.5).text_color(theme().dim).line_height(1.45).child(text);
+// Explanations live behind a small "(?) Details" tooltip instead of paragraphs under each panel.
+let DIM = 0;
+const dimLine = (text) => h_flex().gap(6).items_center().text_size(11.5).text_color(theme().dim).child(help(`roi-d-${DIM++}`, text)).child("Details");
 
 function costs(M) {
   const t = theme(), c = M.cur, conf = M.conf;
@@ -304,7 +397,7 @@ function contribution(M) {
 function funnelPanel(M) {
   const t = theme(), F = M.funnel;
   const colors = ["#3FBFA0", "#3987e5", "#199e70", "#c98500"];
-  return panel("roi-funnel", `Rolled acceptance · R_rolled ${rate(F.rolled)} · last ${M.periodDays} days`,
+  return panel("roi-funnel", `Where PRs fall out · ${rate(F.rolled)} make it through`,
     v_flex().gap(8).children(F.stages.map((s, i) => hbar(`roi-f-${i}`, s.label, s.rate ?? 0, 1, colors[i], s.rate == null ? "no data" : `${rate(s.rate)} · ${s.passed}/${s.reached}`, s.note))),
     dimLine("Stage pass rates multiply: four stages at 95% roll up to 81% (§4.6). Trains are read from train-metadata, else from the train PR's Included PRs table and Left out list; set roi.trainChecks to use check runs instead. A stage with no data is left out of the product."));
 }
@@ -312,7 +405,7 @@ function funnelPanel(M) {
 function agentsPanel(M) {
   const t = theme(), G = M.agents;
   const W = [0, 70, 60, 60, 90, 90];
-  return panel("roi-agents", `Escalation by harness and model · last ${M.periodDays} days`,
+  return panel("roi-agents", "By harness and model",
     G.rows.length ? v_flex()
       .child(tableRow(["Harness · model", "Attempts", "Decided", "R", "Cost/attempt", "U"], W, { head: true }))
       .children(G.rows.map((r, i) => tableRow([r.key, r.attempts, r.decided, rate(r.R), money(r.perAttempt), money(r.U)], W).id(`roi-ag-${i}`)))
@@ -327,7 +420,7 @@ function agentsPanel(M) {
 
 function typesPanel(M) {
   const rows = M.byType;
-  return panel("roi-types", `Acceptance by task type · last ${M.periodDays} days`,
+  return panel("roi-types", "Acceptance by kind of work",
     rows.length ? v_flex().gap(8).children(rows.map((r, i) => hbar(`roi-ty-${i}`, `${r.type} (${r.O})`, r.R ?? 0, 1, PALETTE[i % PALETTE.length], r.R == null ? `no decided · ${r.O} open/pending` : `${rate(r.R)} · ${r.counts.accepted}/${r.decided}`))) : muted("No task PRs in this period."),
     dimLine("From the closing issue's type and labels, then the PR's labels: documentation, bug, feature (Feature, Requirement, Task), tooling/chore (tooling, chore, ci, the enablement labels)."));
 }
@@ -338,8 +431,8 @@ function tokensChart(M) {
   const top = S.slice(0, 5), rest = S.slice(5);
   const series = [...top.map((s) => ({ ...s, color: colorFor(s.key) })), ...(rest.length ? [{ key: "Other", color: OTHER, values: M.buckets.map((_b, i) => rest.reduce((a, s) => a + s.values[i], 0)) }] : [])];
   const cols = M.buckets.map((b, i) => ({ label: b.size === 1 ? shortDate(b.start) : `wk ${shortDate(b.start)}`, segs: series.map((s) => ({ v: s.values[i], color: s.color, name: s.key })) }));
-  return frame("roi-tok", "Tokens by harness and model", `${M.buckets[0].size === 1 ? "Per day" : "Per week"}, last ${M.periodDays} days (session ledger; a session's tokens split across its models by calls)`,
-    series.map((s) => [s.key, s.color, "box"]), stackedBars("roi-tok-b", cols), "On subscriptions these are volume, not cash.");
+  return frame("roi-tok", "Tokens by harness and model", null,
+    series.map((s) => [s.key, s.color, "box"]), stackedBars("roi-tok-b", cols), null);
 }
 
 function rolesChart(M) {
@@ -443,6 +536,7 @@ export const roiView = {
   init() {},
   render() {
     const t = theme();
+    DIM = 0;
     wantRoi();
     const P = periodDays();
     const M = roiModel();
@@ -467,16 +561,16 @@ export const roiView = {
     ];
     else body = [
       warnings(M),
-      headline(M),
-      h_flex().gap(14).flex_wrap().items_stretch().child(div().flex_1().min_w(380).child(outcomes(M))).child(div().flex_1().min_w(380).child(costs(M))),
-      contribution(M),
-      flowPanel(M),
-      h_flex().gap(14).flex_wrap().items_stretch().child(div().flex_1().min_w(380).child(funnelPanel(M))).child(div().flex_1().min_w(380).child(typesPanel(M))),
-      agentsPanel(M),
+      kpis(M),
+      h_flex().gap(14).flex_wrap().items_stretch().child(unitCostChart(M)).child(acceptanceChart(M)),
+      h_flex().gap(14).flex_wrap().items_stretch().child(valueChart(M)).child(costByLineChart(M)),
       h_flex().gap(14).flex_wrap().items_stretch().child(tokensChart(M)).child(rolesChart(M)),
-      h_flex().gap(14).flex_wrap().items_stretch().child(retainedChart(M)),
+      h_flex().gap(14).flex_wrap().items_stretch().child(outcomeBar(M)).child(funnelPanel(M)),
+      h_flex().gap(14).flex_wrap().items_stretch().child(flowChart(M)).child(typesPanel(M)),
       ...localSection(M),
-      dimLine("Definitions follow \"Economics of Agent Value\" §4. Sources: GitHub (task and [train] PRs, their pr-metadata and train-metadata blocks, review verdicts, Bug issues), the session ledger and inference samples on every machine. Settings live under \"roi\" in director/config.json."),
+      agentsPanel(M),
+      retainedChart(M),
+      M.U0 != null ? contribution(M) : null,
     ];
     return v_flex().size_full()
       .child(header)

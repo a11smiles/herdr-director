@@ -697,6 +697,11 @@ export function buildRoi(input) {
     questions: input.questions ?? [], alerts: input.alerts ?? [] };
 
   const cur = periodFigures(data, conf, pStart, pEnd, now);
+  // The trend: the same figures per bucket (day or week), for the charts.
+  const trend = buckets(pStart, pEnd).map((b) => {
+    const f = periodFigures(data, conf, b.start, b.end, now);
+    return { start: b.start, size: b.size, U: f.U, R: f.R, A: f.A, O: f.O, costs: f.costs, total: f.total, apiEq: f.apiEq, lead: f.flow.lead.median };
+  });
   const prev = periodFigures(data, conf, pStart - periodDays * DAY, pStart, now);
   const U0 = conf.baselineUnitCost > 0 && conf.baselineNote ? Number(conf.baselineUnitCost) : null;
   const N = U0 != null && cur.A != null && cur.U != null ? netContribution(cur.A, U0, cur.U) : null;
@@ -758,7 +763,7 @@ export function buildRoi(input) {
   if (recentEna.length) warnings.push({ kind: "jcurve", text: `Enablement landed in the last 8 weeks (${recentEna.length} item${recentEna.length === 1 ? "" : "s"}). Expect U to rise for 4–8 weeks before acceptance improves (the J-curve); one period alone will look like a loss.` });
   if (cur.counts.pending > 0) warnings.push({ kind: "pending", text: `${cur.counts.pending} merged PR${cur.counts.pending === 1 ? " is" : "s are"} inside the ${conf.stabilizationDays}-day stabilization window: shown as pending and left out of R.` });
 
-  return {
+  return { trend,
     now, periodDays, pStart, pEnd, conf, cur, prev, U0, N, Nprev, dN,
     funnel: funnel(cur.settled, trainsOf, conf.trainChecks),
     agents: byAgent(cur, ledgerBySession, conf.costAttribution),

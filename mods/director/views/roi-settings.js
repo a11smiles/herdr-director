@@ -71,7 +71,7 @@ export const roiSettings = {
     const c = roiConf();
     const inp = (placeholder, value) => InputState.new({ placeholder, value: value == null ? "" : String(value) });
     const area = (placeholder, value, rows = 3) => { const a = TextareaState.new({ placeholder, rows }); a.set_value(value ?? ""); return a; };
-    this.rs = { busy: false, error: null, attribution: c.costAttribution === "tokens" ? "tokens" : "active", overageText: typeof c.overages === "number" ? String(c.overages || "") : "" };
+    this.rs = { busy: false, error: null, advanced: false, attribution: c.costAttribution === "tokens" ? "tokens" : "active", overageText: typeof c.overages === "number" ? String(c.overages || "") : "" };
     this.f = {
       licenses: area("Claude Max = 200\nCopilot Business = 19", fmtLicenses(c.licenses)),
       overages: area("2026-11 Claude = 45\n2026-11 Codex credits = 20", Array.isArray(c.overages) ? fmtOverages(c.overages) : (c.overages ? `${new Date().toISOString().slice(0, 7)} other = ${c.overages}` : "")),
@@ -82,12 +82,6 @@ export const roiSettings = {
       stabilizationDays: inp("28", (cfg().roi ?? {}).stabilizationDays),
       enablementLifeDays: inp("182", (cfg().roi ?? {}).enablementLifeDays),
       enablementLabels: inp("tooling, stream:tools", c.enablementLabels.join(", ")),
-      baselineUnitCost: inp("e.g. 1400", c.baselineUnitCost),
-      baselineNote: inp("How U₀ was derived: scope, period, method", c.baselineNote),
-      apiEquivalent: area("claude-opus-5-5 = 15 / 1.5 / 75\nclaude-haiku-5-5 = 1 / 0.1 / 5", fmtPrices(c.apiEquivalent), 4),
-      localDefaultDisplaces: inp("claude-haiku-5-5", c.localDefaultDisplaces),
-      localDisplaces: area("qwen3-coder-30b-a3b = claude-sonnet-5-5", fmtMap(c.localDisplaces)),
-      localCost: area("mac-studio = 120 / 0.15 / 4000 / 36", fmtLocalCost(c.localCost)),
     };
   },
 
@@ -107,15 +101,8 @@ export const roiSettings = {
       stabilizationDays: numOrNull(v("stabilizationDays"), "Stabilization days") ?? undefined,
       enablementLifeDays: numOrNull(v("enablementLifeDays"), "Enablement life") ?? undefined,
       enablementLabels: labels.length ? labels : undefined,
-      baselineUnitCost: numOrNull(v("baselineUnitCost"), "Baseline U₀"),
-      baselineNote: v("baselineNote").trim(),
-      apiEquivalent: parsePrices(v("apiEquivalent")),
-      localDefaultDisplaces: v("localDefaultDisplaces").trim() || null,
-      localDisplaces: parseMap(v("localDisplaces"), "Local displaces"),
-      localCost: parseLocalCost(v("localCost")),
       costAttribution: this.rs.attribution,
     };
-    if (patch.baselineUnitCost != null && !patch.baselineNote) throw new Error("Say how the baseline U₀ was derived (its scope and period): N isn't shown without it.");
     return patch;
   },
 
@@ -147,38 +134,29 @@ export const roiSettings = {
         .child(div().flex_1().text_size(15).font_semibold().child("ROI cost inputs"))
         .child(div().id("rs-x").cursor_pointer().text_color(t.dim).on_click(() => close()).child("✕")))
       .child(v_flex().id("rs-body").flex_1().min_h(0).overflow_y_scrollbar().px(24).py(16).gap(12)
-        .child(v_flex().gap(6).p(12).rounded(9).bg(t.canvas).border(1).border_color(t.border)
-          .child(div().text_size(12.5).font_semibold().child("How this works"))
-          .child(muted("Unit cost U = everything agent delivery cost you in the period (TCAD) ÷ the PRs that were accepted and held (A). TCAD is five lines: licenses (what you pay for plans), overages (anything billed beyond them), compute (CI), your own time, and enablement (the tooling work that makes agents useful, spread over its life). Agents running 24/7 cost you their plans and overages, not hours: only your time is C_hum.", 12))
-          .child(muted("Hover any (?) for what a field means. Monthly figures are spread over the period you pick in the view. Everything is saved under \"roi\" in director/config.json.", 12)))
-        .child(sect("What you pay · C_lic, C_tok", null))
+        .child(muted("Four things drive the numbers: what you pay for plans, any overages, compute, and your hourly rate. Hover a (?) for details.", 12.5))
+        .child(sect("What you pay", null))
         .child(many("Plans and seats: name = $ a month", "licenses", "e.g. Claude Max = 200", "C_lic. Each subscription or seat you pay for, one per line, with its monthly price. Used for every month, spread over the period. On subscriptions your token use costs nothing extra, so this is where most of the cash is."))
         .child(many("Overages: YYYY-MM provider = $", "overages", "Only months you were billed extra; leave other months out.", "C_tok cash. Anything billed beyond your plans, entered for the month it was billed, e.g. \"2026-11 Claude = 45\" or \"2026-11 Codex credits = 20\". A month counts only for the days of it that fall in the period, so a month with no line costs $0."))
         .child(one("Compute, $ a month", "computeMonthly", "GitHub Actions minutes, runners, re-runs.", null, "C_cmp. What CI and other build compute costs you each month. Leave 0 if it's free or covered elsewhere. Local model hardware and power go under Local models below, not here."))
-        .child(sect("Your time · C_hum", "Counted from what Director sees you do, not sampled and not agent runtime."))
+        .child(sect("Your time", "Counted from what you do (Questions, merges, prompts), never from agent runtime."))
         .child(h_flex().gap(12).flex_wrap().items_start()
           .child(one("Your loaded rate, $ an hour", "loadedRate", "Salary or billing rate plus overhead.", null, "What an hour of your time is worth to the business: salary or billing rate plus overhead. Every minute below is charged at this rate."))
           .child(one("Oversight hours a week", "oversightHoursWeekly", "Time that leaves no event.", null, "Hours a week you spend directing agents that Director can't see as an event: reading reports, planning, steering sessions. A rough weekly figure is fine; it's added for every week of the period.")))
-        .child(many("Minutes per event: kind = minutes", "humanMinutes", "question: a Question you answered · merge: a task PR merged · train: a train merged · alert: an agent prompt you answered", "Director counts your events in the period and charges these minutes for each. question = Question issues closed; merge = task PRs merged; train = merge-train PRs merged (0 if the train merges itself); alert = permission or input prompts you answered (counted from now on). Adjust them once you've timed a few."))
-        .child(sect("Acceptance and enablement · R, C_ena", null))
-        .child(h_flex().gap(12).flex_wrap().items_start()
-          .child(one("Stabilization window, days", "stabilizationDays", "Default 28.", null, "How long a merged PR must stand before it counts as accepted: no revert and no bug attributing cause to it in this many days. Shorter counts sooner but trusts merges more."))
-          .child(one("Enablement life, days", "enablementLifeDays", "Default 182 (two quarters).", null, "Tooling and process work (the labels below) is an investment, not delivery: its cost is spread over this many days instead of landing in one period.")))
-        .child(one("Enablement labels", "enablementLabels", "Comma separated.", null, "PRs with any of these labels count as enablement: their agent time is costed and spread over the enablement life."))
-        .child(v_flex().gap(6).child(head("Share cost among harness · model groups by", "For the escalation table: how TCAD is split among Claude, Codex, Copilot and each model. Active time is the default; tokens weights heavy-context models more."))
-          .child(h_flex().gap(6)
-            .child(choice("rs-at-active", "Agent active time", rs.attribution === "active", (_e, cx) => { rs.attribution = "active"; cx.notify(); }))
-            .child(choice("rs-at-tokens", "Tokens", rs.attribution === "tokens", (_e, cx) => { rs.attribution = "tokens"; cx.notify(); }))))
-        .child(sect("Baseline · U₀ for N", "Optional. Without it the view shows U but not N."))
-        .child(h_flex().gap(12).flex_wrap().items_start()
-          .child(one("Baseline U₀, $ per accepted outcome", "baselineUnitCost", null, 220, "What one accepted PR cost before agents (U₀), on the same cost lines as U. N = A × (U₀ − U) is then the cost avoided: not cash, and only as good as this number."))
-          .child(one("How it was derived", "baselineNote", null, 280, "Required with U₀: the period, the cost lines and the method you used, so the figure can be checked later.")))
-        .child(sect("API prices · for estimates only", "Never added to TCAD."))
-        .child(many("model = input / cachedInput / output ($ per million tokens)", "apiEquivalent", "A key matches any model name that starts with it.", "Public API prices per million tokens. Used for two estimates: what your token use would cost at API rates, and what local models saved by standing in for a paid model. Leave empty to show tokens only."))
-        .child(sect("Local models", "Estimated savings; never cash, never in TCAD or N."))
-        .child(one("Displaces by default", "localDefaultDisplaces", null, null, "The paid model a local model's tokens would otherwise have gone to, for the savings estimate, e.g. claude-haiku-5-5."))
-        .child(many("Local model = paid model it displaces", "localDisplaces", null, "Per local model, when it stands in for a different paid model than the default, e.g. qwen3-coder-30b-a3b = claude-sonnet-5-5."))
-        .child(many("Running cost: machine = watts / $ per kWh / hardware $ / life months", "localCost", "Machine names as the inference samples record them.", "What running local models costs, subtracted from the savings: power for the hours a server was up, plus the machine's price spread over its life, e.g. Mac mini = 15 / 0.15 / 800 / 36.")))
+        .child(h_flex().id("rs-adv").gap(6).items_center().pt(8).cursor_pointer().text_size(12.5).text_color(t.muted)
+          .on_click((_e, cx) => { rs.advanced = !rs.advanced; cx.notify(); })
+          .child(rs.advanced ? "▾" : "▸").child("Advanced: minutes per event, acceptance window, enablement"))
+        .when(rs.advanced, (el) => el
+          .child(many("Minutes per event: kind = minutes", "humanMinutes", "question · merge · train · alert", "Director counts your events in the period and charges these minutes for each. question = Question issues closed; merge = task PRs merged; train = merge-train PRs merged (0 if the train merges itself); alert = agent prompts you answered (counted from now on)."))
+          .child(h_flex().gap(12).flex_wrap().items_start()
+            .child(one("Acceptance window, days", "stabilizationDays", "Default 28.", null, "How long a merged PR must stand before it counts as accepted: no revert and no bug blaming it in this many days."))
+            .child(one("Enablement life, days", "enablementLifeDays", "Default 182.", null, "Tooling and process work is an investment: its cost is spread over this many days instead of landing in one period.")))
+          .child(one("Enablement labels", "enablementLabels", "Comma separated.", null, "PRs with any of these labels count as enablement (tooling) rather than delivery."))
+          .child(v_flex().gap(6).child(head("Split cost between models by", "For the by-model table: how total cost is shared among Claude, Codex, Copilot and each model."))
+            .child(h_flex().gap(6)
+              .child(choice("rs-at-active", "Agent active time", rs.attribution === "active", (_e, cx) => { rs.attribution = "active"; cx.notify(); }))
+              .child(choice("rs-at-tokens", "Tokens", rs.attribution === "tokens", (_e, cx) => { rs.attribution = "tokens"; cx.notify(); })))))
+        .child(muted("API prices for Claude and OpenAI models are built in (for the value-for-money figures). To override one, add it under \"roi.apiEquivalent\" in config.json.", 11.5)))
       .child(h_flex().h(60).px(20).gap(10).items_center().border_t(1).border_color(t.border)
         .when(Boolean(rs.error), (el) => el.child(div().flex_1().min_w(0).text_size(12).text_color("#F2705F").child(rs.error)))
         .when(!rs.error, (el) => el.child(div().flex_1()))
