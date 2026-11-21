@@ -22,5 +22,6 @@ tests/render/                draws the ROI view, its Cost inputs dialog and the 
 | `unit/roi.test.mjs` | ROI's loading: built when data changes (not when the view opens), slices for the engine's task limit, retry of a cancelled read |
 | `unit/ghsync.test.mjs` | the shared GitHub snapshot: backfill, incremental syncs, gaps after days closed, restarts, compaction |
 | `unit/ghbilling.test.mjs` | GitHub billing per organization: months read, refresh, personal accounts skipped, errors, restarts |
+| `unit/usage_gate.test.py` | `director/bin/usage-gate`: whether new work may start under the 5-hour window (ok, hold at 85%, wrap up at 95%, unknown when stale or reset), the 7-day hold, and its exit codes |
 | `unit/ghruns.test.mjs` | runner minutes per workflow run: listing by day, measuring once, paging, call budget |
 | `render/` | the ROI views and the local-inference panel drawn without errors the app would reject; every click handler fired with its own `cx`, and the inference buttons checked to reach the machine |
