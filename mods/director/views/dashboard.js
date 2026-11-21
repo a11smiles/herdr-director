@@ -61,9 +61,11 @@ export function machineCard(m, ss = workSessions()) {
       .child(meter("RAM", st.mem, `${(st.memUsed / GiB).toFixed(1)} / ${(st.memTotal / GiB).toFixed(0)} GB`))
       .when(st.gpu != null, (e2) => e2.child(meter("GPU", st.gpu, gpuDetail(st))))
       .when(st.disk != null, (e2) => e2.child(meter("Disk", st.disk, `${st.disk}% of home`))))
-    .when(serversOn(m.name ?? null).length > 0, (el) => el.child(h_flex().gap(6).flex_wrap().items_center()
+    // Every reachable machine has the row, "none" when it runs no local model, so cards of different machines have the
+    // same lines and sit level with each other.
+    .when(m.layout !== "unavailable", (el) => el.child(h_flex().gap(6).flex_wrap().items_center()
       .child(div().w(44).flex_none().text_size(12).text_color(t.muted).child("Models"))
-      .children(serversOn(m.name ?? null).map((s) => {
+      .children(serversOn(m.name ?? null).length === 0 ? [div().text_size(12).text_color(t.dim).child("none")] : serversOn(m.name ?? null).map((s) => {
         const x = statusOf(s);
         const word = !x ? "not applied" : !x.loaded ? (x.inHours ? "stopped" : "off hours") : x.health === "ok" ? (x.busy ? `busy ${x.busy}/${x.slots}` : "ready") : x.health ?? "down";
         const color = x?.health === "ok" ? "#3FBFA0" : x?.loaded ? "#E8A33D" : t.dim;
@@ -117,8 +119,9 @@ export const dashboard = {
     const inner = (this.dashW ?? 1200) - 56 - 34;
     const cols = inner >= 700 ? 2 : 1;
     const machineRows = Array.from({ length: Math.ceil(ms.length / cols) }, (_x, i) => ms.slice(i * cols, (i + 1) * cols));
-    const machineCards = v_flex().w_full().gap(12).children(machineRows.map((row, i) => h_flex().id(`sys-row-${i}`).gap(12).items_start().children([
-      ...row.map((m) => div().flex_1().min_w(0).child(machineCard(m, ss))),
+    const machineCards = v_flex().w_full().gap(12).children(machineRows.map((row, i) => h_flex().id(`sys-row-${i}`).gap(12).items_stretch().children([
+      // Cards in a row stretch to the tallest one (flex_1 inside a column wrapper).
+      ...row.map((m) => v_flex().flex_1().min_w(0).child(machineCard(m, ss).flex_1())),
       ...(row.length < cols ? [div().flex_1().min_w(0)] : []),
     ])));
     const system = panel("p-system", "System", machineCards);

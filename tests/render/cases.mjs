@@ -152,6 +152,8 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
 // The dashboard's System panel: machine cards side by side, two to a row on a wide window, one per row on a narrow one.
 {
   const { dashboard } = await import(new URL("../../mods/director/views/dashboard.js", import.meta.url).href);
+  const { I } = await import(new URL("../../mods/director/lib/inference.js", import.meta.url).href);
+  const textOf = (tree) => { const out = []; walk(tree, (st) => { for (const k of st.kids) if (typeof k === "string") out.push(k); }); return out.join(" | "); };
   const names = ["Mac Studio", "mac-mini", "laptop"];
   const rowsOf = (tree) => { const rows = []; walk(tree, (st) => { if (/^sys-row-\d+$/.test(st.id ?? "")) rows.push(st.kids.length); }); return rows; };
   for (const [machines, width, want] of [[2, 1600, [2]], [3, 1600, [2, 2]], [1, 1600, [2]], [2, 600, [1, 1]], [3, 600, [1, 1, 1]]]) {
@@ -165,6 +167,19 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
     console.log((ok ? "ok   " : "FAIL ") + `dashboard rows of cards (${machines} machines, ${width}px): ${JSON.stringify(got)}${ok ? "" : " wanted " + JSON.stringify(want)}`);
     if (!ok) failures++;
   }
+  // Every reachable machine shows a Models row ("none" without a local model), so the cards have the same lines.
+  const modelsRow = (tree) => { const out = []; walk(tree, (st) => { if (st.kids.includes("Models")) out.push(st); }); return out; };
+  globalThis.__machines = [{ name: "Mac Studio", layout: "ready" }, { name: "mac-mini", layout: "ready" }, { name: "laptop", layout: "unavailable" }];
+  setCfg({ repos: [], types: { question: "Question", bug: "Bug" }, statuses: { question: { asked: "Asked", resolved: "Resolved" }, work: ["Complete"] }, projects: [], usage: [],
+    inference: { servers: [{ machine: "mac-mini", id: "mini-fast", alias: "qwen3-4b", port: 8080, model: { hf: "o/m:Q4_K_M" } }] } });
+  I.status["mac-mini"] = { servers: [{ id: "mini-fast", loaded: true, health: "ok", inHours: true, slots: 2, busy: 0 }] };
+  let tree2;
+  render({ render() { this.dashW = 1600; tree2 = dashboard.render.call(this, cx); return tree2; } }, "dashboard: machines with and without models");
+  const rows = modelsRow(tree2).length, none = textOf(tree2).includes("none"), chip = textOf(tree2).includes("qwen3-4b · ready");
+  const ok3 = rows === 2 && none && chip;
+  console.log((ok3 ? "ok   " : "FAIL ") + `dashboard Models rows: ${rows} (wanted 2: studio "none", mini's model; none for the unreachable one)`);
+  if (!ok3) failures++;
+  delete I.status["mac-mini"];
   delete globalThis.__machines;
 }
 await new Promise((r) => setTimeout(r, 50));
