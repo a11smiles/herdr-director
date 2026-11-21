@@ -416,6 +416,7 @@ async function gh(args, opts = {}) {
 }
 
 export async function graphql(query, vars = {}) {
+  if ("query" in vars) throw new Error("graphql(): a variable can't be named \"query\" (gh takes the document as -f query=…)");
   const args = ["api", "graphql", "-f", `query=${query}`];
   for (const [k, v] of Object.entries(vars)) {
     if (v === null || v === undefined) continue;
@@ -426,7 +427,7 @@ export async function graphql(query, vars = {}) {
   return out.data;
 }
 
-const PROJECT_QUERY = `query($owner: String!, $number: Int!, $cursor: String, $query: String) {
+const PROJECT_QUERY = `query($owner: String!, $number: Int!, $cursor: String, $filter: String) {
   repositoryOwner(login: $owner) {
     ... on ProjectV2Owner {
       projectV2(number: $number) {
@@ -438,7 +439,7 @@ const PROJECT_QUERY = `query($owner: String!, $number: Int!, $cursor: String, $q
             completedIterations { id title startDate duration } } }
           ... on ProjectV2Field { id name dataType }
         } }
-        items(first: 100, after: $cursor, query: $query) {
+        items(first: 100, after: $cursor, query: $filter) {
           pageInfo { hasNextPage endCursor }
           nodes { id
             fieldValues(first: 30) { nodes {
@@ -494,11 +495,12 @@ function projectItem(n, f) {
 async function fetchProject(p, prev) {
   const f = cfg().fields, now = Date.now();
   const incremental = Boolean(prev?.items && prev.fullAt && now - prev.fullAt < PROJECT_FULL_EVERY);
-  const query = incremental ? `updated:>=${new Date(prev.fetchedAt - 86400000).toISOString().slice(0, 10)}` : null;
+  // Named "filter", not "query": gh api graphql takes the document itself as -f query=…
+  const filter = incremental ? `updated:>=${new Date(prev.fetchedAt - 86400000).toISOString().slice(0, 10)}` : null;
   let cursor = null, page = 0, proj = null;
   const items = [];
   do {
-    const data = await graphql(PROJECT_QUERY, { owner: p.project.owner, number: Number(p.project.number), cursor, query });
+    const data = await graphql(PROJECT_QUERY, { owner: p.project.owner, number: Number(p.project.number), cursor, filter });
     const pv = data?.repositoryOwner?.projectV2;
     if (!pv) throw new Error(`Project ${projectKey(p)} not found or not visible to gh`);
     if (!proj) {
