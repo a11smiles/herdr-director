@@ -2,6 +2,7 @@
 // plan records, usage, machine stats and daily snapshots for the charts.
 // One copy (the status bar) runs the refresh loops; every copy reads this module's state,
 // and bump() re-renders them all through a tiny shared counter.
+import { agentNameFrom } from "./agent-label.js";
 import { createBilling } from "./ghbilling.js";
 import { createRuns } from "./ghruns.js";
 import { exec, hc, run, home, spaces, agents, terminals, machines, appHome, readTextFile, writeTextFile, setShared, checking, notify } from "herdr";
@@ -773,7 +774,7 @@ export function sessionList() {
       id: sp.id, space: sp, repo, group: repo ? repo.split("/")[1] : machineName(sp.machine),
       issue, item, title: item?.title ?? sp.name, status: sp.status ?? "idle", machine: sp.machine,
       branch: sp.branch, folder: sp.folder, automation: automationOfSpace(sp.id),
-      agents: own.map((a) => ({ address: a.address, name: agentName(a), program: a.program, status: a.status, primary: true, focused: a.focused })),
+      agents: own.map((a) => ({ address: a.address, name: agentNameFrom(a, ts.find((t) => t.address === a.address)), program: a.program, status: a.status, primary: true, focused: a.focused })),
       kids,
     };
   });
@@ -918,7 +919,7 @@ async function trackHistory() {
     const w = (S.watch[a.address] ??= { address: a.address, started: t.started_ms ?? Date.now() });
     const c = ctxOf(a.address);
     Object.assign(w, {
-      name: agentName(a), program: a.program?.name ?? a.app ?? null, key: a.program?.key ?? a.app ?? null, app: a.app ?? null,
+      name: agentNameFrom(a, t), program: a.program?.name ?? a.app ?? null, key: a.program?.key ?? a.app ?? null, app: a.app ?? null,
       argv: t.argv ?? w.argv ?? null, cwd: t.cwd ?? sess?.folder ?? w.cwd ?? null, machine: sess?.machine ?? null,
       space: a.space, title: sess ? sessionLabel(sess) : a.space_name, repo: sess?.repo ?? null, issue: sess?.issue ?? null,
       branch: sess?.branch ?? null, msg: t.report?.msg ?? w.msg ?? null, seen: Date.now(), missed: 0,
