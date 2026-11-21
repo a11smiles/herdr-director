@@ -1,6 +1,6 @@
-// Tests for lib/ghbilling.js: GitHub's billed usage per organization. Run: node mods/director/lib/ghbilling.test.mjs
+// Tests for lib/ghbilling.js: GitHub's billed usage per organization. Run: node tests/unit/ghbilling.test.mjs
 import assert from "node:assert/strict";
-import { createBilling, githubCost, monthsUpTo, MONTHS_BACK, CURRENT_EVERY } from "./ghbilling.js";
+import { createBilling, githubCost, monthsUpTo, MONTHS_BACK, CURRENT_EVERY } from "../../mods/director/lib/ghbilling.js";
 
 let pass = 0, fail = 0;
 async function test(name, f) { try { await f(); pass++; console.log(`ok   ${name}`); } catch (e) { fail++; console.log(`FAIL ${name}\n     ${e.stack.split("\n").slice(0, 3).join("\n     ")}`); } }

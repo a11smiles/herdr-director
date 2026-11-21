@@ -1,8 +1,8 @@
-// node mods/director/lib/roi-math.test.mjs
+// node tests/unit/roi-math.test.mjs
 // Reproduces "Economics of Agent Value" §5.1 and §5.2 exactly, plus hand-computed checks of the
 // acceptance rules, amortization and the local-model savings estimate.
 import assert from "node:assert/strict";
-import * as M from "./roi-math.js";
+import * as M from "../../mods/director/lib/roi-math.js";
 
 let failed = 0, passed = 0;
 const test = (name, fn) => { try { fn(); passed += 1; console.log(`ok   ${name}`); } catch (e) { failed += 1; console.log(`FAIL ${name}\n     ${e.message}`); } };

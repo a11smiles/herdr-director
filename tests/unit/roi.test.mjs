@@ -1,8 +1,8 @@
 // Tests for lib/roi.js (loading and rebuilding), with the app's services stubbed. Run:
-//   node --import ./mods/director/test/register.mjs mods/director/lib/roi.test.mjs
+//   node --import ./tests/unit/stubs/register.mjs tests/unit/roi.test.mjs
 import assert from "node:assert/strict";
-import { T as GH, GH as SYNC } from "../test/stub-store.mjs";
-import * as X from "./roi.js";
+import { T as GH, GH as SYNC } from "./stubs/stub-store.mjs";
+import * as X from "../../mods/director/lib/roi.js";
 
 let pass = 0, fail = 0;
 async function test(name, f) { try { await f(); pass++; console.log(`ok   ${name}`); } catch (e) { fail++; console.log(`FAIL ${name}\n     ${e.message}`); } }

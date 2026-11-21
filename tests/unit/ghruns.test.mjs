@@ -1,6 +1,6 @@
-// Tests for lib/ghruns.js: runner minutes per workflow run. Run: node mods/director/lib/ghruns.test.mjs
+// Tests for lib/ghruns.js: runner minutes per workflow run. Run: node tests/unit/ghruns.test.mjs
 import assert from "node:assert/strict";
-import { createRuns, runMinutes, runPr, BACKFILL_DAYS } from "./ghruns.js";
+import { createRuns, runMinutes, runPr, BACKFILL_DAYS } from "../../mods/director/lib/ghruns.js";
 
 let pass = 0, fail = 0;
 async function test(name, f) { try { await f(); pass++; console.log(`ok   ${name}`); } catch (e) { fail++; console.log(`FAIL ${name}\n     ${e.stack.split("\n").slice(0, 3).join("\n     ")}`); } }
@@ -88,7 +88,7 @@ await test("a run still going is measured once it finishes, and a restart keeps 
 });
 
 await test("each sync's budget comes from the hourly allowance left", async () => {
-  const { budgetFor } = await import("./ghruns.js");
+  const { budgetFor } = await import("../../mods/director/lib/ghruns.js");
   assert.equal(budgetFor(5000), 66); assert.equal(budgetFor(15000), 200); assert.equal(budgetFor(100000), 300); assert.equal(budgetFor(0), 0);
   assert.equal(budgetFor(undefined), 80);
 });

@@ -1,5 +1,5 @@
 // The arithmetic of the ROI view, after "Economics of Agent Value" (§4, §5). Pure functions only:
-// no herdr or gpui imports, so `node mods/director/lib/roi-math.test.mjs` can check it against the
+// no herdr or gpui imports, so `node tests/unit/roi-math.test.mjs` can check it against the
 // paper's worked examples. lib/roi.js loads the data; views/roi.js draws what buildRoi() returns.
 //
 // Notation (§4.1): P period, O attempts, R first-pass acceptance, A = O × R accepted outcomes,

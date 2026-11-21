@@ -1,6 +1,6 @@
-// Tests for lib/ghsync.js: the shared GitHub snapshot. Run: node mods/director/lib/ghsync.test.mjs
+// Tests for lib/ghsync.js: the shared GitHub snapshot. Run: node tests/unit/ghsync.test.mjs
 import assert from "node:assert/strict";
-import { createSync, mergedSince, dependencyEdges, BACKFILL_DAYS, FULL_EVERY } from "./ghsync.js";
+import { createSync, mergedSince, dependencyEdges, BACKFILL_DAYS, FULL_EVERY } from "../../mods/director/lib/ghsync.js";
 
 let pass = 0, fail = 0;
 async function test(name, f) { try { await f(); pass++; console.log(`ok   ${name}`); } catch (e) { fail++; console.log(`FAIL ${name}\n     ${e.stack.split("\n").slice(0, 3).join("\n     ")}`); } }
@@ -142,7 +142,7 @@ await test("loadAll shows the saved data at once, without touching the network",
 });
 
 await test("compaction keeps what the views read and drops the rest", async () => {
-  const { compactPr, compactIssue } = await import("./ghsync.js");
+  const { compactPr, compactIssue } = await import("../../mods/director/lib/ghsync.js");
   const long = "x".repeat(9000) + "\n<!-- pr-metadata:\n{}\n-->";
   const p = compactPr({ number: 1, title: "Task", body: long, comments: { nodes: [{ body: "LGTM" }, { body: "Not Ready: tests fail " + "y".repeat(900) }] },
     closingIssuesReferences: { nodes: [{ number: 9, comments: { nodes: [{ body: "<!-- review-verdict head=abc verdict=Ready -->" }, { body: "thanks" }] } }] } });
