@@ -10,7 +10,7 @@
 // between them, each PR and issue is parsed once and reused until GitHub's copy changes, and a read
 // that never finished is started again.
 import { readTextFile, writeTextFile, machines, home, appHome, exec, checking } from "herdr";
-import { S, cfg, bump, expandPath, editConfig, allItems, requests, GH } from "./store.js";
+import { S, cfg, bump, expandPath, editConfig, allItems, requests, GH, BILL, repoOwners } from "./store.js";
 import { buildRoi, parseBlock, parseVerdicts, parseTrainBody, evidenceOf, isoDay, DAY } from "./roi-math.js";
 import { pick } from "./nav.js";
 import * as fs from "fs/promises";
@@ -81,7 +81,7 @@ export const PERIODS = [30, 90, 180];
 export const periodDays = () => { const p = Number(pick("roi.period", 90)); return PERIODS.includes(p) ? p : 90; };
 
 export const R = {
-  ghStale: true, listening: false, ghStarted: 0, ver: 0, builtKey: null, model: null, buildError: null, builtAt: 0,
+  ghStale: true, billStale: true, listening: false, ghStarted: 0, ver: 0, builtKey: null, model: null, buildError: null, builtAt: 0,
   gh: { at: 0, since: null, loading: false, error: null, repos: {}, prs: [], trains: [], evidence: {}, notes: [] },
   files: { ledger: {}, inference: {} }, // kind -> machineKey -> { home, days: { day: { at, lines } }, error, loading }
   filesAt: { ledger: 0, inference: 0 }, filesBusy: { ledger: false, inference: false },
@@ -299,7 +299,8 @@ export function roiTick(cx) {
   if (!S.config) return;
   // The snapshot says when a sync (or the cached load at startup) changed a repository; a sync that
   // changed nothing doesn't rebuild.
-  if (!R.listening) { R.listening = true; GH.onSynced(() => { R.ghStale = true; }); }
+  if (!R.listening) { R.listening = true; GH.onSynced(() => { R.ghStale = true; }); BILL.onChanged(() => { R.billStale = true; }); }
+  if (R.billStale) { R.billStale = false; cx.spawn(async () => rebuild("billing")); }
   const P = periodDays();
   const since = Date.now() - 2 * P * DAY; // this period and the one before it
   const repos = (cfg().repos ?? []).map((r) => r.repo).filter(Boolean);
@@ -334,6 +335,13 @@ export function roiTick(cx) {
   if (key !== R.settingsKey) { R.settingsKey = key; cx.spawn(async () => rebuild("settings")); }
 }
 
+/** GitHub's billed lines for the watched repositories' owners, and the repositories' names (the report names
+ *  a repository without its owner). Personal accounts have none: their Actions and Copilot are free. */
+function githubBilling() {
+  const repos = (cfg().repos ?? []).map((r) => String(r.repo ?? "")).filter(Boolean);
+  return { items: BILL.items(repoOwners()), repos: repos.map((r) => r.split("/")[1]), owners: repoOwners().map((o) => ({ owner: o, kind: BILL.owner(o)?.kind ?? null, error: BILL.owner(o)?.error ?? null })) };
+}
+
 /** Builds the model from what's loaded. Called by each load when it finishes, and when the period or config change. */
 export function rebuild(reason = "") {
   const t0 = Date.now();
@@ -344,7 +352,7 @@ export function rebuild(reason = "") {
     const inference = allLines("inference", since);
     const earliestDay = [...ledger.map((l) => l.day), ...inference.map((l) => String(l.at ?? "").slice(0, 10))].filter(Boolean).sort()[0];
     R.model = buildRoi({ now: Date.now(), periodDays: P, conf: roiConf(), prs: withComplete(g.prs), trains: g.trains, evidence: g.evidence, ledger, inference,
-      questions: g.questions ?? [], alerts: EV.data?.alerts ?? [],
+      questions: g.questions ?? [], alerts: EV.data?.alerts ?? [], github: githubBilling(),
       earliest: earliestDay ? Date.parse(earliestDay) : null });
     R.buildError = null; R.builtAt = Date.now();
   } catch (e) { R.buildError = String(e?.message ?? e); }

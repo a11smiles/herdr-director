@@ -8,10 +8,13 @@
 export const DAY = 86400000;
 export const MONTH_DAYS = 365.25 / 12; // 30.4375: a monthly figure apportioned to a period of days
 
+import { githubCost } from "./ghbilling.js";
+
 // ---------- §4.3–4.8: the core equations ----------
 
-/** TCAD = C_tok + C_hum + C_cmp + C_lic + C_ena. Missing parts count as 0. */
-export const tcad = (c) => (c.tok || 0) + (c.hum || 0) + (c.cmp || 0) + (c.lic || 0) + (c.ena || 0);
+/** TCAD = C_tok + C_hum + C_cmp + C_lic + C_ena, with GitHub's billed platform cost (gh: Actions minutes,
+ *  Code Quality AI credits, its and Advanced Security's licenses) as its own line. Missing parts count as 0. */
+export const tcad = (c) => (c.tok || 0) + (c.hum || 0) + (c.cmp || 0) + (c.lic || 0) + (c.gh || 0) + (c.ena || 0);
 
 /** A = O × R. */
 export const accepted = (O, R) => O * R;
@@ -497,7 +500,7 @@ export function humanCost(conf, events, days) {
 }
 
 /** The period's cost components before enablement is moved out (accrual), from config. */
-function directCosts(conf, pStart, pEnd, O, ledgerLines, events) {
+function directCosts(conf, pStart, pEnd, O, ledgerLines, events, github) {
   const days = (pEnd - pStart) / DAY;
   const notes = [];
   const lic = sum(conf.licenses ?? [], (l) => apportion(l.monthly, days));
@@ -508,7 +511,8 @@ function directCosts(conf, pStart, pEnd, O, ledgerLines, events) {
   if (conf.loadedRate > 0 && conf.humanHoursMonthly > 0) { hum = conf.loadedRate * apportion(conf.humanHoursMonthly, days); humBasis = "monthly"; }
   else if (conf.loadedRate > 0) { human = humanCost(conf, events, days); hum = human.cost; humBasis = "events"; }
   else notes.push("hum");
-  return { tok, hum, cmp, lic, humBasis, human, overages: over, notes, premiumRequests: sum(ledgerLines, (l) => l.cost?.premiumRequests), credits: sum(ledgerLines, (l) => l.cost?.credits) };
+  const ghc = githubCost(github?.items, github?.repos ?? [], pStart, pEnd);
+  return { tok, hum, cmp, lic, gh: ghc.total, ghByProduct: ghc.byProduct, humBasis, human, overages: over, notes, premiumRequests: sum(ledgerLines, (l) => l.cost?.premiumRequests), credits: sum(ledgerLines, (l) => l.cost?.credits) };
 }
 
 /** Median and 90th percentile of a list of numbers (null when empty). */
@@ -553,8 +557,8 @@ export function periodFigures(data, conf, pStart, pEnd, now) {
     train: (data.trains ?? []).filter((t) => inPm(t.mergedAt)).length,
     alert: (data.alerts ?? []).filter((a) => inPm(a.at)).length,
   };
-  const direct = directCosts(conf, pStart, pEnd, acc.O, ledger, events);
-  const directTotal = direct.tok + direct.hum + direct.cmp + direct.lic;
+  const direct = directCosts(conf, pStart, pEnd, acc.O, ledger, events, data.github);
+  const directTotal = direct.tok + direct.hum + direct.cmp + direct.lic + direct.gh;
   const ledgerActive = sum(ledger, (l) => l.activeSeconds);
   const metaActive = sum(prs, (p) => metaWork(p.meta).active);
   const activeBasis = ledgerActive > 0 ? "ledger" : metaActive > 0 ? "pr-metadata" : null;
@@ -580,7 +584,7 @@ export function periodFigures(data, conf, pStart, pEnd, now) {
   }
   // The enablement PRs' own cost in P is capitalized: taken out of the direct lines in proportion.
   const keep = directTotal > 0 ? Math.max(0, 1 - ena.inP / directTotal) : 1;
-  const costs = { tok: direct.tok * keep, hum: direct.hum * keep, cmp: direct.cmp * keep, lic: direct.lic * keep, ena: sum(ena.items, (i) => i.share) };
+  const costs = { tok: direct.tok * keep, hum: direct.hum * keep, cmp: direct.cmp * keep, lic: direct.lic * keep, gh: direct.gh * keep, ena: sum(ena.items, (i) => i.share) };
   const total = tcad(costs);
   const U = acc.A != null ? unitCost(total, acc.A) : null;
 
@@ -725,7 +729,7 @@ export function buildRoi(input) {
   }
   const ledgerBySession = (p) => sessionIndex.get(`${p.repo}@${p.headRefName}`) ?? [];
   const data = { prs: input.prs ?? [], allPrs: input.prs ?? [], trains: input.trains ?? [], evidence: input.evidence ?? {}, ledger: input.ledger ?? [], trainsOf,
-    questions: input.questions ?? [], alerts: input.alerts ?? [] };
+    questions: input.questions ?? [], alerts: input.alerts ?? [], github: input.github ?? null };
   // Each PR is settled once and reused by the period, the previous period and every trend bucket.
   const evFor = Object.fromEntries(Object.entries(input.evidence ?? {}).map(([repo, list]) => [repo, indexEvidence(list)]));
   const settledCache = new Map();
@@ -806,6 +810,7 @@ export function buildRoi(input) {
     now, periodDays, pStart, pEnd, conf, cur, prev, U0, N, Nprev, dN,
     funnel: funnel(cur.settled, trainsOf, conf.trainChecks),
     agents: byAgent(cur, ledgerBySession, conf.costAttribution),
+    githubOwners: input.github?.owners ?? [],
     byType, buckets: bks, tokSeries: Object.values(tokSeries).sort((a, b) => b.total - a.total),
     roleHours: Object.entries(roleHours).map(([role, hours]) => ({ role, hours })).sort((a, b) => b.hours - a.hours),
     retained, local, share, localModels, localDaily, warnings,

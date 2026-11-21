@@ -273,13 +273,23 @@ function valueChart(M) {
 }
 
 function costByLineChart(M) {
-  const names = { lic: "Plans", tok: "Overages", hum: "Your time", cmp: "Compute", ena: "Enablement" };
-  const keys = ["lic", "tok", "hum", "cmp", "ena"];
+  const names = { lic: "Plans", gh: "GitHub", tok: "Overages", hum: "Your time", cmp: "Compute", ena: "Enablement" };
+  const keys = ["lic", "gh", "tok", "hum", "cmp", "ena"];
   const cols = M.trend.map((b) => ({ label: bucketLabel(b), segs: keys.map((k, i) => ({ v: b.costs?.[k] || 0, color: PALETTE[i], name: names[k] })) }));
   const any = cols.some((c) => c.segs.some((x) => x.v > 0));
   return frame("roi-cbl", "Cost by line", null, keys.map((k, i) => [names[k], PALETTE[i], "box"]),
     any ? stackedBars("roi-cbl-b", cols, money) : muted("Set your plans in Cost inputs."), null,
-    "Plans: your subscriptions, spread over time. Overages: months you entered. Your time: Questions, merges and prompts × minutes, plus oversight hours. Enablement: tooling PRs spread over their life.");
+    `Plans: your subscriptions, spread over time. GitHub: what GitHub billed your organizations, day by day (${ghBreakdown(M)}). Overages: months you entered. Your time: Questions, merges and prompts × minutes, plus oversight hours. Enablement: tooling PRs spread over their life.`);
+}
+
+/** GitHub's billed lines this period by product, and which owners it covers, for the Cost by line tooltip. */
+function ghBreakdown(M) {
+  const by = Object.entries(M.cur.direct?.ghByProduct ?? {}).sort((a, b) => b[1] - a[1]);
+  const owners = M.githubOwners ?? [];
+  const free = owners.filter((o) => o.kind === "user").map((o) => o.owner);
+  const failed = owners.filter((o) => o.error).map((o) => `${o.owner}: ${o.error}`);
+  return [by.length ? `this period ${by.map(([k, v]) => `${k} ${money(v)}`).join(", ")}` : "nothing billed this period",
+    free.length ? `${free.join(", ")} is a personal account, free` : null, failed.length ? `couldn't read ${failed.join("; ")}` : null].filter(Boolean).join("; ");
 }
 
 function outcomeBar(M) {

@@ -173,6 +173,23 @@ test("funnel: stabilization counts merges still inside their window as passing f
   assert.equal(stab.reached, 3); assert.equal(stab.passed, 3); assert.equal(stab.provisional, 2);
   assert.ok(m.funnel.rolled > 0);
 });
+test("GitHub's billed cost is a TCAD line: inside the period, watched repos and org-wide lines, raising U", () => {
+  const conf = { stabilizationDays: 28, enablementLabels: [], enablementLifeDays: 182, trainChecks: {} };
+  const prs = [pr({ number: 1, createdAt: now - 20 * D, mergedAt: now - 19 * D }), pr({ number: 2, createdAt: now - 10 * D, mergedAt: now - 9 * D })];
+  const github = { repos: ["r"], owners: [{ owner: "o", kind: "org" }], items: [
+    { at: now - 5 * D, product: "actions", repo: "r", net: 30 },
+    { at: now - 6 * D, product: "ghas", repo: "", net: 20 },
+    { at: now - 6 * D, product: "actions", repo: "not-watched", net: 500 },
+    { at: now - 200 * D, product: "actions", repo: "r", net: 900 },
+  ] };
+  const base = M.buildRoi({ now, periodDays: 30, conf, prs, trains: [], evidence: {}, ledger: [], inference: [], earliest: now - 100 * D });
+  const m = M.buildRoi({ now, periodDays: 30, conf, prs, trains: [], evidence: {}, ledger: [], inference: [], earliest: now - 100 * D, github });
+  assert.equal(m.cur.costs.gh, 50);
+  assert.deepEqual(m.cur.direct.ghByProduct, { Actions: 30, "Advanced Security": 20 });
+  assert.equal(m.cur.total - base.cur.total, 50);
+  assert.ok(m.cur.U > (base.cur.U ?? 0));
+  assert.equal(m.trend.reduce((a, b) => a + (b.costs?.gh || 0), 0), 50, "the trend's buckets carry it too");
+});
 test("settle: closed unmerged → rejected; open → open", () => {
   assert.equal(M.settle(pr({ mergedAt: null, state: "CLOSED" }), [], [], now, 28).outcome, "rejected");
   assert.equal(M.settle(pr({ mergedAt: null, state: "OPEN" }), [], [], now, 28).outcome, "open");

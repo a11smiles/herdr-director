@@ -16,3 +16,13 @@ export const GH = createSync({
   writeTextFile: async (p, text) => { T.files[p] = text; return null; },
   dir: () => "/cache",
 });
+// The real billing reader, over a fake `gh api` (T.billing: path -> response).
+import { createBilling } from "../lib/ghbilling.js";
+T.billing = {};
+export const BILL = createBilling({
+  gh: async (args) => { const p = args[args.length - 1]; const r = T.billing[p.split("?")[0]] ?? T.billing[p]; if (r === undefined) throw new Error(`HTTP 404: ${p}`); return JSON.stringify(typeof r === "function" ? r(p) : r); },
+  readTextFile: async (p) => T.files[p] ?? null,
+  writeTextFile: async (p, text) => { T.files[p] = text; return null; },
+  dir: () => "/cache/billing",
+});
+export const repoOwners = () => ["o"];
