@@ -200,16 +200,19 @@ function kpis(M) {
     const good = lowerIsBetter ? d < 0 : d > 0;
     return `${d > 0 ? "▲" : "▼"} ${Math.abs(Math.round(d * 100))}% ${good ? "better" : "worse"} than the ${M.periodDays} days before`;
   };
-  const value = c.apiEq != null && c.total > 0 ? c.apiEq / c.total : null;
+  // Compare like with like: only the days that have token data (the ledger can start after the period does).
+  const covered = M.trend.filter((b) => (b.apiEq || 0) > 0);
+  const paidCovered = covered.reduce((a, b) => a + (b.total || 0), 0), apiCovered = covered.reduce((a, b) => a + (b.apiEq || 0), 0);
+  const value = apiCovered > 0 && paidCovered > 0 ? apiCovered / paidCovered : null;
   return h_flex().gap(14).flex_wrap()
     .child(tile("roi-u", "Cost per accepted PR", c.U == null ? "—" : money(c.U), c.U == null ? "No accepted PRs yet" : delta(c.U, prev.U, true),
       c.total <= 0 ? "Set your plans in Cost inputs" : null,
       "Everything agent work cost you in the period (plans, overages, compute, your time, enablement) divided by the PRs that were accepted first time and held. Lower is better."))
-    .child(tile("roi-r", "Accepted first time", rate(c.R), c.decided ? `${c.counts.accepted} of ${c.decided} decided PRs` : "No decided PRs yet",
+    .child(tile("roi-r", "Accepted first time", rate(c.R), c.decided ? `${c.counts.accepted + (c.counts.provisional ?? 0)} of ${c.decided} merged or closed${c.counts.provisional ? ` · ${c.counts.provisional} provisional` : ""}` : "No decided PRs yet",
       null, `A PR counts once it's merged with no Not Ready verdict, never dropped from a train, and not reverted or blamed by a bug within ${M.conf.stabilizationDays} days. PRs merged more recently are still pending.`))
     .child(tile("roi-a", "Accepted PRs", c.A == null ? "—" : String(Math.round(c.A)), `of ${c.O} opened`, null, "Task PRs opened in the period × the acceptance rate (train PRs aren't counted)."))
     .child(tile("roi-t", "Total cost", money(c.total), delta(c.total, prev.total, true), null, "Plans + overages + compute + your time + enablement (tooling work spread over its life)."))
-    .child(tile("roi-v", "Value for money", value == null ? "—" : `${value.toFixed(1)}×`, value == null ? "Needs your plan costs" : `${money(c.apiEq)} of API usage for ${money(c.total)}`,
+    .child(tile("roi-v", "Value for money", value == null ? "—" : `${value.toFixed(1)}×`, value == null ? "Needs your plan costs and token data" : `${money(apiCovered)} of API usage for ${money(paidCovered)}${covered.length < M.trend.length ? ` (${covered.length} ${covered[0]?.size === 1 ? "days" : "weeks"} with token data)` : ""}`,
       null, "What your agents' tokens would have cost at published API prices, divided by what you actually paid. Above 1× means your plans cost less than paying per token."));
 }
 

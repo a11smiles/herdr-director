@@ -796,7 +796,7 @@ export function buildRoi(input) {
   if (periodDays < 90) warnings.push({ kind: "maturation", text: `Comparing ${periodDays} days with the ${periodDays} before them is not a maturation claim: that needs at least two quarters (pick 90 or 180 days).` });
   const recentEna = cur.ena.items.filter((i) => now - i.at < 56 * DAY);
   if (recentEna.length) warnings.push({ kind: "jcurve", text: `Enablement landed in the last 8 weeks (${recentEna.length} item${recentEna.length === 1 ? "" : "s"}). Expect U to rise for 4–8 weeks before acceptance improves (the J-curve); one period alone will look like a loss.` });
-  if (cur.counts.pending > 0) warnings.push({ kind: "pending", text: `${cur.counts.pending} merged PR${cur.counts.pending === 1 ? " is" : "s are"} inside the ${conf.stabilizationDays}-day stabilization window: shown as pending and left out of R.` });
+  if (cur.counts.pending > 0) warnings.push({ kind: "pending", text: `${cur.counts.pending} merged PR${cur.counts.pending === 1 ? " is" : "s are"} under ${conf.stabilizationDays} days old: counted as accepted provisionally until a revert or bug says otherwise.` });
 
   return { trend,
     now, periodDays, pStart, pEnd, conf, cur, prev, U0, N, Nprev, dN,
