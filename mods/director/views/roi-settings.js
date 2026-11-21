@@ -147,7 +147,7 @@ export const roiSettings = {
           .on_click((_e, cx) => { rs.advanced = !rs.advanced; cx.notify(); })
           .child(rs.advanced ? "▾" : "▸").child("Advanced: minutes per event, acceptance window, enablement"))
         .when(rs.advanced, (el) => el
-          .child(many("Minutes per event: kind = minutes", "humanMinutes", "question · merge · train · alert", "Director counts your events in the period and charges these minutes for each. question = Question issues closed; merge = task PRs merged; train = merge-train PRs merged (0 if the train merges itself); alert = agent prompts you answered (counted from now on)."))
+          .child(many("Minutes per event: kind = minutes", "humanMinutes", "question · merge · train · alert", "Director counts your events in the period and charges these minutes for each. question = Question issues closed; merge = task PRs you merged by hand (merges within 5 minutes of another merge are an automated batch and aren't counted); train = merge-train PRs merged (0 if the train merges itself); alert = agent prompts you answered (counted from now on)."))
           .child(h_flex().gap(12).flex_wrap().items_start()
             .child(one("Acceptance window, days", "stabilizationDays", "Default 28.", null, "How long a merged PR must stand before it counts as accepted: no revert and no bug blaming it in this many days."))
             .child(one("Enablement life, days", "enablementLifeDays", "Default 182.", null, "Tooling and process work is an investment: its cost is spread over this many days instead of landing in one period.")))

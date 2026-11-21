@@ -219,19 +219,20 @@ const bucketLabel = (b) => (b.size === 1 ? shortDate(b.start) : `wk ${shortDate(
 function kpis(M) {
   const c = M.cur, prev = M.prev;
   const delta = (now, before, lowerIsBetter) => {
-    if (now == null || before == null || !before) return "";
+    // A period with no PRs is no baseline: its cost was plans and nothing else.
+    if (now == null || before == null || !before || !prev.O) return "";
     const d = (now - before) / before;
     const good = lowerIsBetter ? d < 0 : d > 0;
     return `${d > 0 ? "▲" : "▼"} ${Math.abs(Math.round(d * 100))}% ${good ? "better" : "worse"} than the ${M.periodDays} days before`;
   };
   // Compare like with like: only the days that have token data (the ledger can start after the period does).
   const covered = M.trend.filter((b) => (b.apiEq || 0) > 0);
-  const paidCovered = covered.reduce((a, b) => a + (b.total || 0), 0), apiCovered = covered.reduce((a, b) => a + (b.apiEq || 0), 0);
+  const paidCovered = covered.reduce((a, b) => a + (b.aiPaid || 0), 0), apiCovered = covered.reduce((a, b) => a + (b.apiEq || 0), 0);
   const value = apiCovered > 0 && paidCovered > 0 ? apiCovered / paidCovered : null;
   return h_flex().gap(14).flex_wrap()
-    .child(tile("roi-u", "Cost per accepted PR", c.U == null ? "—" : money(c.U), c.U == null ? "No accepted PRs yet" : delta(c.U, prev.U, true),
+    .child(tile("roi-u", "Cost per accepted PR", c.U == null ? "—" : money(c.U), c.U == null ? "No accepted PRs yet" : [`Cash: ${money(c.Ucash)}`, delta(c.U, prev.U, true)].filter(Boolean).join(" · "),
       c.total <= 0 ? "Set your plans in Cost inputs" : null,
-      "Everything agent work cost you in the period (plans, overages, compute, your time, enablement) divided by the PRs that were accepted first time and held. Lower is better."))
+      "Everything agent work cost you in the period (plans, overages, GitHub, compute, your time, enablement) divided by the PRs that were accepted first time and held. Lower is better. Cash leaves out your time and enablement: only what was paid out."))
     .child(tile("roi-r", "Accepted first time", rate(c.R), c.decided ? `${c.counts.accepted + (c.counts.provisional ?? 0)} of ${c.decided} merged or closed${c.counts.provisional ? ` · ${c.counts.provisional} provisional` : ""}` : "No decided PRs yet",
       null, `A PR counts once it's merged with no Not Ready verdict, never dropped from a train, and not reverted or blamed by a bug within ${M.conf.stabilizationDays} days. PRs merged more recently are still pending.`))
     .child(tile("roi-a", "Accepted PRs", c.A == null ? "—" : String(Math.round(c.A)), `of ${c.O} opened`, null, "Task PRs opened in the period × the acceptance rate (train PRs aren't counted)."))
@@ -264,12 +265,12 @@ function acceptanceChart(M) {
 function valueChart(M) {
   let paid = 0, api = 0;
   const xs = M.trend, P = [], A = [];
-  for (const b of xs) { paid += b.total || 0; api += b.apiEq || 0; P.push(paid); A.push(api); }
+  for (const b of xs) { paid += b.aiPaid || 0; api += b.apiEq || 0; P.push(paid); A.push(api); }
   const any = api > 0 || paid > 0;
   return frame("roi-val", "What you paid vs. API prices", null, [["Paid", PALETTE[3], "line"], ["Same tokens at API prices", PALETTE[0], "line"]],
     any && xs.length > 1 ? lineChart("roi-val-l", xs, [{ name: "Paid", values: P, color: PALETTE[3] }, { name: "At API prices", values: A, color: PALETTE[0] }], { fmt: money, xLabel: bucketLabel })
       : muted("Set your plans in Cost inputs to compare."), null,
-    "Cumulative over the period. API prices are the published per-token rates for Claude and OpenAI models (built in; override in config.json).");
+    "Cumulative over the period. Paid: your agent plans and overages. API prices: the same tokens at the published per-token rates for Claude and OpenAI models (built in; override in config.json).");
 }
 
 function costByLineChart(M) {
@@ -279,7 +280,7 @@ function costByLineChart(M) {
   const any = cols.some((c) => c.segs.some((x) => x.v > 0));
   return frame("roi-cbl", "Cost by line", null, keys.map((k, i) => [names[k], PALETTE[i], "box"]),
     any ? stackedBars("roi-cbl-b", cols, money) : muted("Set your plans in Cost inputs."), null,
-    `Plans: your subscriptions, spread over time. GitHub: what GitHub billed your organizations, day by day (${ghBreakdown(M)}). Overages: months you entered. Your time: Questions, merges and prompts × minutes, plus oversight hours. Enablement: tooling PRs spread over their life.`);
+    `Plans: your subscriptions, spread over time. GitHub: what GitHub billed your organizations, day by day (${ghBreakdown(M)}). Overages: months you entered. Your time: Questions, merges by hand and prompts × minutes, plus oversight hours from the first PR on (${M.cur.events?.merge ?? 0} merges by hand; ${M.cur.events?.mergeAutomated ?? 0} automated, not counted). Enablement: tooling PRs spread over their life.`);
 }
 
 const CI_KINDS = [["task", "Task PRs", PALETTE[0]], ["train", "Trains", PALETTE[2]], ["other", "Main, Dependabot, other", OTHER]];

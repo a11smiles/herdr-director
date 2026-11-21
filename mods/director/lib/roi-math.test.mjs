@@ -216,6 +216,23 @@ test("CI: billed Actions dollars shared by runner minutes; each PR and train get
   assert.ok(Math.abs(codex.cost + claude.cost - m.cur.total) < 1e-9, "nothing lost or counted twice");
   assert.equal(m.trend.reduce((a, b) => a + b.ci.task, 0), 80);
 });
+const isoDayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
+test("your time: oversight starts at the first PR; merges in an automated batch aren't yours; cash leaves your time out", () => {
+  const conf = { stabilizationDays: 28, enablementLabels: [], enablementLifeDays: 182, trainChecks: {}, loadedRate: 100, oversightHoursWeekly: 7,
+    humanMinutes: { question: 0, merge: 6, train: 0, alert: 0 }, licenses: [{ name: "Plan", monthly: 300 }] };
+  const t0 = now - 14 * D; // the first PR, two weeks ago, in a 90-day period
+  const batch = [0, 1, 2].map((i) => pr({ number: 10 + i, createdAt: t0 + i * 3600000, mergedAt: now - 5 * D + i * 60000 }));
+  const byHand = [pr({ number: 20, createdAt: t0, mergedAt: now - 3 * D }), pr({ number: 21, createdAt: t0, mergedAt: now - 2 * D })];
+  const m = M.buildRoi({ now, periodDays: 90, conf, prs: [...batch, ...byHand], trains: [], evidence: {}, ledger: [], inference: [], earliest: null });
+  const c = m.cur;
+  assert.equal(c.events.merge, 2); assert.equal(c.events.mergeAutomated, 3);
+  assert.ok(Math.abs(c.direct.human.oversightDays - 14) < 1e-6, "oversight from the first PR, not the whole 90 days");
+  assert.ok(Math.abs(c.costs.hum - (2 * 6 / 60 + 14) * 100) < 1e-6);
+  assert.ok(Math.abs(c.cash - c.costs.lic) < 1e-9, "cash: the plan only");
+  assert.equal(c.Ucash, c.cash / c.A);
+  const m2 = M.buildRoi({ now, periodDays: 90, conf: { ...conf, oversightFrom: isoDayOf(now - 30 * D) }, prs: [...batch, ...byHand], trains: [], evidence: {}, ledger: [], inference: [], earliest: null });
+  assert.ok(Math.abs(m2.cur.direct.human.oversightDays - 30) < 1e-6, "roi.oversightFrom overrides");
+});
 test("settle: closed unmerged → rejected; open → open", () => {
   assert.equal(M.settle(pr({ mergedAt: null, state: "CLOSED" }), [], [], now, 28).outcome, "rejected");
   assert.equal(M.settle(pr({ mergedAt: null, state: "OPEN" }), [], [], now, 28).outcome, "open");
