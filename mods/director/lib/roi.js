@@ -3,7 +3,7 @@
 // (CONTRACT §1 and §7, read with readTextFile on each machine). The status bar's timer calls
 // roiTick(), which loads what's due and rebuilds the model with lib/roi-math.js; the view only reads.
 import { readTextFile, writeTextFile, machines, home, appHome, exec } from "herdr";
-import { S, cfg, bump, graphql, expandPath, editConfig, allItems, requests } from "./store.js";
+import { S, cfg, bump, expandPath, editConfig, allItems, requests, GH } from "./store.js";
 import { buildRoi, parseBlock, parseVerdicts, parseTrainBody, evidenceOf, isoDay, DAY } from "./roi-math.js";
 import { pick } from "./nav.js";
 import * as fs from "fs/promises";
@@ -84,17 +84,10 @@ export const R = {
 export function wantRoi() { R.wanted = true; }
 export const roiModel = () => R.model;
 
-const GH_EVERY = 15 * 60000, FILES_EVERY = 5 * 60000;
+const FILES_EVERY = 5 * 60000;
 
 // ---------- GitHub ----------
 
-const PR_FIELDS = `number title url state createdAt mergedAt closedAt headRefName headRefOid mergeCommit { oid } body
-  labels(first: 20) { nodes { name } }
-  reviews(first: 20, states: [CHANGES_REQUESTED]) { nodes { submittedAt } }
-  comments(last: 20) { nodes { body createdAt } }
-  closingIssuesReferences(first: 5) { nodes { number issueType { name } labels(first: 20) { nodes { name } } comments(last: 20) { nodes { body createdAt } } } }
-  commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 60) { nodes { __typename ... on CheckRun { name conclusion } ... on StatusContext { context state } } } } } } }`;
-const BUG_FIELDS = "number title url createdAt body issueType { name } labels(first: 20) { nodes { name } }";
 const q = (s) => JSON.stringify(s);
 
 function normPr(repo, n) {
@@ -122,73 +115,40 @@ function normPr(repo, n) {
 }
 
 /** Task PRs, train PRs and Bug issues created since `since` in every configured repo, one batched query per page. */
-async function fetchGithub(since) {
-  const repos = (cfg().repos ?? []).map((r) => r.repo).filter((r) => r && /^[^/\s]+\/[^/\s]+$/.test(r));
-  const bugType = cfg().types?.bug ?? "Bug";
-  const day = isoDay(since);
-  const jobs = [];
-  repos.forEach((repo, i) => {
-    jobs.push({ alias: `p${i}`, repo, kind: "pr", query: `repo:${repo} is:pr created:>=${day}`, first: 25, fields: `... on PullRequest { ${PR_FIELDS} }` });
-    jobs.push({ alias: `b${i}`, repo, kind: "bug", query: `repo:${repo} is:issue label:bug created:>=${day}`, first: 50, fields: `... on Issue { ${BUG_FIELDS} }` });
-    jobs.push({ alias: `t${i}`, repo, kind: "bug", query: `repo:${repo} is:issue type:${q(bugType)} created:>=${day}`, first: 50, fields: `... on Issue { ${BUG_FIELDS} }` });
-    jobs.push({ alias: `g${i}`, repo, kind: "bug", query: `repo:${repo} is:issue label:regression created:>=${day}`, first: 50, fields: `... on Issue { ${BUG_FIELDS} }` });
-    jobs.push({ alias: `q${i}`, repo, kind: "question", query: `repo:${repo} is:issue type:${q(cfg().types?.question ?? "Question")} closed:>=${day}`, first: 100, fields: "... on Issue { number closedAt }" });
-  });
-  const out = { prs: [], trains: [], evidence: {}, repos: {}, notes: [], questions: [] };
-  const seenBug = new Set();
-  for (const r of repos) { out.evidence[r] = []; out.repos[r] = { prs: 0, bugs: 0, reverts: 0 }; }
-  let pending = jobs.map((j) => ({ ...j, cursor: null, pages: 0 }));
-  while (pending.length) {
-    const body = pending.map((j) => `${j.alias}: search(type: ISSUE, first: ${j.first}, query: ${q(j.query)}${j.cursor ? `, after: ${q(j.cursor)}` : ""}) { pageInfo { hasNextPage endCursor } nodes { ${j.fields} } }`).join("\n");
-    const data = await graphql(`query {\n${body}\n}`);
-    const next = [];
-    for (const j of pending) {
-      const res = data?.[j.alias];
-      for (const n of res?.nodes ?? []) {
-        if (!n?.number) continue;
-        if (j.kind === "question") { out.questions.push({ repo: j.repo, number: n.number, closedAt: Date.parse(n.closedAt) || null }); continue; }
-        if (j.kind === "pr") {
-          const p = normPr(j.repo, n);
-          (p.isTrain ? out.trains : out.prs).push(p);
-          // Any non-train PR may be a revert or a fix that names its cause.
-          if (!p.isTrain) out.evidence[j.repo].push(evidenceOf({ kind: "pr", number: n.number, title: n.title, body: n.body, labels: p.labels, createdAt: p.createdAt, url: n.url }, j.repo));
-          out.repos[j.repo].prs += 1;
-        } else {
-          const k = `${j.repo}#${n.number}`;
-          if (seenBug.has(k)) continue;
-          seenBug.add(k);
-          out.evidence[j.repo].push(evidenceOf({ kind: "bug", number: n.number, title: n.title, body: n.body, labels: (n.labels?.nodes ?? []).map((l) => l.name), createdAt: Date.parse(n.createdAt) || 0, url: n.url }, j.repo));
-          out.repos[j.repo].bugs += 1;
-        }
-      }
-      j.pages += 1;
-      if (res?.pageInfo?.hasNextPage && j.pages < 40) next.push({ ...j, cursor: res.pageInfo.endCursor });
-    }
-    pending = next;
-  }
-  // Revert commits pushed straight to a branch (no PR): GitHub's commit search, one call per repo.
+/**
+ * ROI's GitHub inputs, derived from the shared snapshot (store's GH, lib/ghsync.js): ROI makes no GitHub calls
+ * of its own. PRs and trains, the evidence that can take an acceptance back (non-train PRs, Bug issues by type
+ * or label, revert commits), and Questions closed.
+ */
+export function fromSnapshot(GHs, repos, types) {
+  const out = { prs: [], trains: [], evidence: {}, repos: {}, notes: [], questions: [], at: 0, since: null };
+  const bugType = (types?.bug ?? "Bug").toLowerCase(), questionType = (types?.question ?? "Question").toLowerCase();
   for (const repo of repos) {
-    try {
-      const r = await exec("gh", ["api", "-X", "GET", "search/commits", "-f", `q=repo:${repo} revert committer-date:>=${day}`, "-f", "per_page=100"], { timeout: 60000 });
-      if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim().split("\n").pop());
-      for (const c of JSON.parse(r.stdout).items ?? []) {
-        const msg = c.commit?.message ?? "";
-        const ev = evidenceOf({ kind: "commit", sha: c.sha, title: msg.split("\n")[0], body: msg, createdAt: Date.parse(c.commit?.committer?.date) || 0, url: c.html_url }, repo);
-        if (ev.revert) { out.evidence[repo].push(ev); out.repos[repo].reverts += 1; }
+    const snap = GHs.snapshot(repo);
+    out.evidence[repo] = []; out.repos[repo] = { prs: 0, bugs: 0, reverts: 0 };
+    if (!snap) continue;
+    out.at = Math.max(out.at, snap.syncedAt || 0);
+    out.since = out.since == null ? snap.since : Math.max(out.since, snap.since ?? 0);
+    for (const n of Object.values(snap.prs)) {
+      const p = normPr(repo, n);
+      (p.isTrain ? out.trains : out.prs).push(p);
+      if (!p.isTrain) out.evidence[repo].push(evidenceOf({ kind: "pr", number: n.number, title: n.title, body: n.body, labels: p.labels, createdAt: p.createdAt, url: n.url }, repo));
+      out.repos[repo].prs += 1;
+    }
+    for (const n of Object.values(snap.issues)) {
+      const type = (n.issueType?.name ?? "").toLowerCase(), labels = (n.labels?.nodes ?? []).map((l) => l.name);
+      if (type === questionType && n.closedAt) out.questions.push({ repo, number: n.number, closedAt: Date.parse(n.closedAt) || null });
+      if (type === bugType || labels.some((l) => /^(bug|regression)$/i.test(l))) {
+        out.evidence[repo].push(evidenceOf({ kind: "bug", number: n.number, title: n.title, body: n.body, labels, createdAt: Date.parse(n.createdAt) || 0, url: n.url }, repo));
+        out.repos[repo].bugs += 1;
       }
-    } catch (e) { out.notes.push(`${repo}: revert commits not read (${String(e?.message ?? e)})`); }
+    }
+    for (const c of snap.reverts ?? []) {
+      const ev = evidenceOf({ kind: "commit", sha: c.sha, title: c.message.split("\n")[0], body: c.message, createdAt: Date.parse(c.date) || 0, url: c.url }, repo);
+      if (ev.revert) { out.evidence[repo].push(ev); out.repos[repo].reverts += 1; }
+    }
   }
   return out;
-}
-
-async function loadGithub(since) {
-  const g = R.gh;
-  g.loading = true; bump();
-  try {
-    const out = await fetchGithub(since);
-    Object.assign(g, out, { at: Date.now(), since, error: null });
-  } catch (e) { g.error = String(e?.message ?? e); g.at = Date.now(); }
-  g.loading = false; R.ver += 1; rebuild();
 }
 
 // ---------- files on every machine (CONTRACT §1 ledger, §7 inference) ----------
@@ -311,10 +271,12 @@ export function roiTick(cx) {
   if (!R.wanted || !S.config) return;
   const P = periodDays();
   const since = Date.now() - 2 * P * DAY; // this period and the one before it
-  const g = R.gh;
-  if (!g.loading && (Date.now() - g.at > GH_EVERY || (g.since && since < g.since - DAY))) {
-    g.loading = true;
-    cx.spawn(async () => loadGithub(since));
+  // GitHub data comes from the shared snapshot: re-derive when a sync has moved it on.
+  const repos = (cfg().repos ?? []).map((r) => r.repo).filter(Boolean);
+  const syncedAt = Math.max(0, ...repos.map((r) => GH.snapshot(r)?.syncedAt ?? 0));
+  if (syncedAt && syncedAt !== R.gh.at) {
+    R.gh.at = syncedAt;
+    cx.spawn(async () => { Object.assign(R.gh, fromSnapshot(GH, repos, cfg().types), { loading: false, error: null }); R.ver += 1; rebuild(); });
   }
   for (const kind of ["ledger", "inference"]) {
     // Reload every FILES_EVERY, or sooner when a longer period needs days not read yet. (Checking for the

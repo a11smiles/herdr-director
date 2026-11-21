@@ -8,6 +8,7 @@ import { buildWanted, refreshBuilt } from "./models.js";
 import { automationOfSpace, automationOfTerminal, refreshAutomations } from "./automations.js";
 import { refreshInference } from "./inference.js";
 import { roiTick } from "./roi.js";
+import { createSync, mergedSince, dependencyEdges } from "./ghsync.js";
 
 export const S = {
   config: null, configText: null, configError: null,
@@ -52,6 +53,15 @@ const merge = (a, b) => {
 
 export const cfg = () => S.config ?? DEFAULTS;
 const dirHome = () => `${appHome()}/director`;
+
+// The one GitHub snapshot every view reads (lib/ghsync.js): synced incrementally by refreshGithub below.
+export const GH = createSync({
+  graphql: (q) => graphql(q),
+  exec: (cmd, args, opts) => exec(cmd, args, opts),
+  readTextFile: (path) => readTextFile(path),
+  writeTextFile: async (path, text, expected) => { try { await fs.mkdir(path.slice(0, path.lastIndexOf("/")), { recursive: true }); } catch { /* exists */ } return writeTextFile(path, text, expected); },
+  dir: () => `${dirHome()}/cache/github`,
+});
 
 // Older configs listed GitHub projects with a repo each ("projects"); Director now starts from
 // repositories ("repos"), each with a local clone per machine and at most one project.
@@ -407,7 +417,7 @@ export async function graphql(query, vars = {}) {
   return out.data;
 }
 
-const PROJECT_QUERY = `query($owner: String!, $number: Int!, $cursor: String) {
+const PROJECT_QUERY = `query($owner: String!, $number: Int!, $cursor: String, $query: String) {
   repositoryOwner(login: $owner) {
     ... on ProjectV2Owner {
       projectV2(number: $number) {
@@ -419,7 +429,7 @@ const PROJECT_QUERY = `query($owner: String!, $number: Int!, $cursor: String) {
             completedIterations { id title startDate duration } } }
           ... on ProjectV2Field { id name dataType }
         } }
-        items(first: 100, after: $cursor) {
+        items(first: 100, after: $cursor, query: $query) {
           pageInfo { hasNextPage endCursor }
           nodes { id
             fieldValues(first: 30) { nodes {
@@ -443,23 +453,43 @@ const PROJECT_QUERY = `query($owner: String!, $number: Int!, $cursor: String) {
   }
 }`;
 
-const DEPS_QUERY = `query($owner: String!, $name: String!, $cursor: String) {
-  repository(owner: $owner, name: $name) {
-    issues(states: OPEN, first: 100, after: $cursor) {
-      pageInfo { hasNextPage endCursor }
-      nodes { number blockedBy(first: 100) { nodes { number state repository { nameWithOwner } } } }
-    }
-  }
-}`;
 
 export const projectKey = (p) => `${p.project.owner}/${p.project.number}`;
 
-async function fetchProject(p) {
-  const f = cfg().fields;
+// A full read every PROJECT_FULL_EVERY (and the first time); in between, only the items updated since the day
+// before the last read (GitHub's project filter takes a date, not a time), merged into what we have. The full
+// read also drops items removed from the project.
+const PROJECT_FULL_EVERY = 6 * 3600000;
+
+function projectItem(n, f) {
+  const c = n.content;
+  if (!c || c.__typename !== "Issue") return null;
+  const it = { itemId: n.id, number: c.number, title: c.title, url: c.url, state: c.state,
+    createdAt: Date.parse(c.createdAt), closedAt: c.closedAt ? Date.parse(c.closedAt) : null, updatedAt: Date.parse(c.updatedAt),
+    repo: c.repository?.nameWithOwner, type: c.issueType?.name ?? null,
+    parent: c.parent ? { number: c.parent.number, title: c.parent.title, type: c.parent.issueType?.name ?? null } : null,
+    labels: (c.labels?.nodes ?? []).map((l) => ({ name: l.name, color: l.color })),
+    status: null, statusAt: null, iteration: null, estimate: null, start: null, target: null };
+  for (const v of n.fieldValues.nodes) {
+    const name = v?.field?.name;
+    if (!name) continue;
+    if (name === f.status) { it.status = v.name; it.statusAt = Date.parse(v.updatedAt) || null; } // when the status was last set
+    else if (name === f.iteration) it.iteration = { id: v.iterationId, title: v.title, startDate: v.startDate, duration: v.duration };
+    else if (name === f.estimate) it.estimate = v.number ?? null;
+    else if (name === f.start) it.start = v.date ?? null;
+    else if (name === f.target) it.target = v.date ?? null;
+  }
+  return it;
+}
+
+async function fetchProject(p, prev) {
+  const f = cfg().fields, now = Date.now();
+  const incremental = Boolean(prev?.items && prev.fullAt && now - prev.fullAt < PROJECT_FULL_EVERY);
+  const query = incremental ? `updated:>=${new Date(prev.fetchedAt - 86400000).toISOString().slice(0, 10)}` : null;
   let cursor = null, page = 0, proj = null;
   const items = [];
   do {
-    const data = await graphql(PROJECT_QUERY, { owner: p.project.owner, number: Number(p.project.number), cursor });
+    const data = await graphql(PROJECT_QUERY, { owner: p.project.owner, number: Number(p.project.number), cursor, query });
     const pv = data?.repositoryOwner?.projectV2;
     if (!pv) throw new Error(`Project ${projectKey(p)} not found or not visible to gh`);
     if (!proj) {
@@ -468,101 +498,84 @@ async function fetchProject(p) {
       proj = { id: pv.id, title: pv.title, url: pv.url, fields,
         status: fields[f.status] ?? null, iteration: fields[f.iteration] ?? null };
     }
-    for (const n of pv.items.nodes) {
-      const c = n.content;
-      if (!c || c.__typename !== "Issue") continue;
-      const it = { itemId: n.id, number: c.number, title: c.title, url: c.url, state: c.state,
-        createdAt: Date.parse(c.createdAt), closedAt: c.closedAt ? Date.parse(c.closedAt) : null, updatedAt: Date.parse(c.updatedAt),
-        repo: c.repository?.nameWithOwner, type: c.issueType?.name ?? null,
-        parent: c.parent ? { number: c.parent.number, title: c.parent.title, type: c.parent.issueType?.name ?? null } : null,
-        labels: (c.labels?.nodes ?? []).map((l) => ({ name: l.name, color: l.color })),
-        status: null, statusAt: null, iteration: null, estimate: null, start: null, target: null };
-      for (const v of n.fieldValues.nodes) {
-        const name = v?.field?.name;
-        if (!name) continue;
-        if (name === f.status) { it.status = v.name; it.statusAt = Date.parse(v.updatedAt) || null; } // when the status was last set
-        else if (name === f.iteration) it.iteration = { id: v.iterationId, title: v.title, startDate: v.startDate, duration: v.duration };
-        else if (name === f.estimate) it.estimate = v.number ?? null;
-        else if (name === f.start) it.start = v.date ?? null;
-        else if (name === f.target) it.target = v.date ?? null;
-      }
-      items.push(it);
-    }
+    for (const n of pv.items.nodes) { const it = projectItem(n, f); if (it) items.push(it); }
     cursor = pv.items.pageInfo.hasNextPage ? pv.items.pageInfo.endCursor : null;
     page += 1;
-  } while (cursor && page < 20);
-  return { ...proj, repoName: p.repo, items, fetchedAt: Date.now() };
+  } while (cursor && page < 40);
+  if (!incremental) return { ...proj, repoName: p.repo, items, fetchedAt: now, fullAt: now };
+  const byId = new Map(prev.items.map((it) => [it.itemId, it]));
+  for (const it of items) byId.set(it.itemId, it);
+  return { ...proj, repoName: p.repo, items: [...byId.values()], fetchedAt: now, fullAt: prev.fullAt, ver: (prev.ver ?? 0) + (items.length ? 1 : 0) };
 }
 
 // 100 issues a page, oldest first (GitHub's default order). Dependencies are read per issue, so
 // the newest issues past this cap would show up in the graph with no links at all, in the first
 // column of their lane. 100 pages covers 10,000 open issues.
-const DEPS_MAX_PAGES = 100;
 
-async function fetchDeps(repo) {
-  const [owner, name] = repo.split("/");
-  let cursor = null, page = 0;
-  const edges = [];
-  do {
-    const data = await graphql(DEPS_QUERY, { owner, name, cursor });
-    const iss = data.repository.issues;
-    for (const n of iss.nodes) for (const b of n.blockedBy?.nodes ?? []) {
-      if (b.state === "OPEN") edges.push([`${b.repository.nameWithOwner}#${b.number}`, `${repo}#${n.number}`]);
-    }
-    cursor = iss.pageInfo.hasNextPage ? iss.pageInfo.endCursor : null;
-    page += 1;
-  } while (cursor && page < DEPS_MAX_PAGES);
-  return edges;
-}
 
-// Pull requests merged in the last 13 weeks, for Throughput. Search caps at 1,000 results.
-async function fetchMergedPRs(repo) {
-  const since = new Date(Date.now() - 91 * 86400000).toISOString().slice(0, 10);
-  const q = `repo:${repo} is:pr is:merged merged:>=${since}`;
-  let cursor = null, page = 0;
-  const out = [];
-  do {
-    const data = await graphql(`query($q: String!, $cursor: String) { search(query: $q, type: ISSUE, first: 100, after: $cursor) {
-      pageInfo { hasNextPage endCursor }
-      nodes { ... on PullRequest { number title url mergedAt repository { nameWithOwner } } } } }`, { q, cursor });
-    for (const n of data.search.nodes) if (n?.mergedAt) out.push({ kind: "pr", number: n.number, title: n.title, url: n.url, repo: n.repository?.nameWithOwner ?? repo, mergedAt: Date.parse(n.mergedAt), type: null, status: null });
-    cursor = data.search.pageInfo.hasNextPage ? data.search.pageInfo.endCursor : null;
-    page += 1;
-  } while (cursor && page < 10);
-  return out;
-}
 /** A merged PR from the Throughput fetch, for the graphs' drill-down. */
 export function findPR(repo, num) {
   for (const l of Object.values(S.mergedPRs)) { const pr = l.find((x) => x.repo === repo && x.number === num); if (pr) return pr; }
   return null;
 }
 
+
+// ---------- cached data: views show what was last downloaded at once, then update as syncs land ----------
+
+const projectCachePath = (key) => `${dirHome()}/cache/projects/${key.replace("/", "__")}.json`;
+const projectCacheText = {};
+
+async function saveProjectCache(key) {
+  if (checking() || !S.projects[key]) return;
+  const path = projectCachePath(key), text = JSON.stringify(S.projects[key]);
+  try { await fs.mkdir(path.slice(0, path.lastIndexOf("/")), { recursive: true }); } catch { /* exists */ }
+  try { await writeTextFile(path, text, projectCacheText[key] ?? (await readTextFile(path))); projectCacheText[key] = text; } catch { projectCacheText[key] = undefined; }
+}
+
+/** Throughput's merged PRs, the dependency edges and the issue-type colors, from the shared GitHub snapshot. */
+function deriveRepoViews(repo, error) {
+  const snap = GH.snapshot(repo);
+  if (!snap) { if (error) S.depErrors[repo] = error; return; }
+  if (snap.types && Object.keys(snap.types).length) S.typeColors[repo] = snap.types;
+  S.deps[repo] = dependencyEdges(GH.issues(repo), repo); S.depErrors[repo] = error ?? null;
+  S.mergedPRs[repo] = mergedSince(GH.prs(repo), repo, Date.now() - 91 * 86400000);
+}
+
+/** At startup: the saved GitHub snapshots and project items, no network, so every view has data at once. The
+ *  first sync after that asks only for what changed since (however long Director was closed). */
+async function loadCached() {
+  if (checking()) return;
+  const projects = cfg().projects ?? [];
+  const repos = [...new Set([...projects.map((p) => p.repo), ...(cfg().repos ?? []).map((r) => r.repo)].filter(Boolean))];
+  await GH.loadAll(repos);
+  for (const p of projects) {
+    const key = projectKey(p);
+    if (!S.projects[key]) {
+      try { const text = await readTextFile(projectCachePath(key)); if (text) { S.projects[key] = JSON.parse(text); projectCacheText[key] = text; } }
+      catch { /* no cache yet */ }
+    }
+    deriveRepoViews(p.repo);
+  }
+  refreshBuilt(); bump();
+}
+
 export async function refreshGithub() {
   if (S.busy.github || !configured()) return;
   S.busy.github = true;
   try {
+    // One incremental sync per repository feeds Throughput, dependencies, issue types and ROI.
+    const repos = [...new Set([...cfg().projects.map((p) => p.repo), ...(cfg().repos ?? []).map((r) => r.repo)].filter(Boolean))];
+    const synced = (await GH.syncAll(repos)) ?? {};
     for (const p of cfg().projects) {
       const key = projectKey(p);
-      try { S.projects[key] = await fetchProject(p); S.projectErrors[key] = null; await snapshot(key); }
+      try { S.projects[key] = await fetchProject(p, S.projects[key]); S.projectErrors[key] = null; await snapshot(key); await saveProjectCache(key); }
       catch (e) { S.projectErrors[key] = String(e?.message ?? e); }
-      try { S.typeColors[p.repo] = await fetchIssueTypes(p.repo); } catch { /* keep the last ones, or the defaults */ }
-      try { S.deps[p.repo] = await fetchDeps(p.repo); S.depErrors[p.repo] = null; }
-      catch (e) { S.depErrors[p.repo] = String(e?.message ?? e); }
-      try { S.mergedPRs[p.repo] = await fetchMergedPRs(p.repo); } catch { /* keep the last ones */ }
+      deriveRepoViews(p.repo, synced[p.repo]?.error);
       bump();
     }
   } finally { S.busy.github = false; S.last.github = Date.now(); refreshBuilt(); }
 }
 
-// Issue type colors, as set in GitHub (org settings → Issue types). Read per repository; the
-// defaults below are only for before the first sync or if GitHub won't say.
-async function fetchIssueTypes(repo) {
-  const [owner, name] = repo.split("/");
-  const data = await graphql(`query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { issueTypes(first: 25) { nodes { name color } } } }`, { owner, name });
-  const out = {};
-  for (const n of data?.repository?.issueTypes?.nodes ?? []) if (n?.name) out[n.name] = n.color ?? "GRAY";
-  return out;
-}
 const TYPE_COLOR_DEFAULTS = { Task: "YELLOW", Bug: "RED", Feature: "BLUE", Requirement: "GREEN", Question: "PURPLE" };
 /** An issue type's GitHub color name (GRAY, BLUE, GREEN, YELLOW, ORANGE, RED, PINK, PURPLE). */
 export const typeColor = (repo, type) => (type ? S.typeColors[repo]?.[type] ?? cfg().typeColors?.[type] ?? TYPE_COLOR_DEFAULTS[type] ?? "GRAY" : "GRAY");
@@ -1258,6 +1271,7 @@ export function startLoops(cx) {
   if (checking() || S.loopsStarted) return;
   S.loopsStarted = true;
   const due = (name, seconds) => Date.now() - (S.last[name] ?? 0) >= seconds * 1000;
+  cx.spawn(async () => { await loadConfig(); await loadCached(); });
   const tick = (cx) => cx.spawn(async () => {
     await loadConfig();
     const r = cfg().refreshSeconds;
