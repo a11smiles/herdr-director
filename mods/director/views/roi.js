@@ -420,11 +420,11 @@ function tokensChart(M) {
     series.map((s) => [s.key, s.color, "box"]), stackedBars("roi-tok-b", cols), null);
 }
 
-function rolesChart(M) {
-  const rows = M.roleHours;
+function agentsChart(M) {
+  const rows = M.agentHours;
   const max = Math.max(0, ...rows.map((r) => r.hours));
-  return frame("roi-roles", "Agent active hours by role", `Last ${M.periodDays} days (session ledger activeSeconds)`, null,
-    rows.length ? bars(rows.slice(0, 10).map((r, i) => [`roi-rl-${i}`, r.role, r.hours, max, PALETTE[0], `${compact(r.hours)} h`])) : muted("No session ledger lines in this period."));
+  return frame("roi-agent-hours", "Agent active hours by agent", `Last ${M.periodDays} days (session ledger activeSeconds and tokens, by the agent each session ran as)`, null,
+    rows.length ? bars(rows.slice(0, 10).map((r, i) => [`roi-ah-${i}`, r.agent, r.hours, max, PALETTE[0], `${compact(r.hours)} h · ${compact(r.tokens)} tok`])) : muted("No session ledger lines in this period."));
 }
 
 function retainedChart(M) {
@@ -548,7 +548,7 @@ export const roiView = {
       kpis(M),
       cards(unitCostChart(M), acceptanceChart(M)),
       cards(valueChart(M), costByLineChart(M)),
-      cards(tokensChart(M), rolesChart(M)),
+      cards(tokensChart(M), agentsChart(M)),
       cards(outcomeBar(M), funnelPanel(M)),
       cards(flowChart(M), typesPanel(M)),
       cards(ciChart(M), ciTopPanel(M)),

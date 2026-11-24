@@ -418,6 +418,12 @@ export function acceptance(settled) {
 
 const sum = (xs, f = (x) => x) => xs.reduce((a, x) => a + (Number(f(x)) || 0), 0);
 const tokTotal = (t) => (t ? (t.input || 0) + (t.cachedInput || 0) + (t.cacheWrite || 0) + (t.output || 0) + (t.reasoning || 0) : 0);
+/** The agent a ledger line ran as: its `agent` (the session ledger records it exactly as the harness named it), else,
+ * for a line written before the ledger had `agent`, its `role`; an unknown agent is labeled with its harness. */
+const agentOf = (l) => {
+  const a = typeof l.agent === "string" && l.agent.trim() ? l.agent.trim() : (typeof l.role === "string" && l.role.trim() ? l.role.trim() : "unknown");
+  return a === "unknown" ? `unknown (${l.harness ?? "unknown harness"})` : a;
+};
 export const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
 const daysBetween = (startMs, endMs) => { const out = []; for (let t = Date.parse(isoDay(startMs)); t < endMs; t += DAY) out.push(isoDay(t)); return out; };
 
@@ -831,10 +837,10 @@ export function buildRoi(input) {
   for (const s of cur.settled) types[taskType(s.pr, conf.enablementLabels)].push(s);
   const byType = TASK_TYPES.map((k) => ({ type: k, ...acceptance(types[k]) })).filter((x) => x.O > 0);
 
-  // Tokens by harness · model over time; active hours by role.
+  // Tokens by harness · model over time; active hours and tokens by agent.
   const bks = buckets(pStart, pEnd);
   const tokSeries = {};
-  const roleHours = {};
+  const agentHours = {};
   for (const l of cur.ledger) {
     const t = Date.parse(l.day);
     const bi = Math.min(bks.length - 1, Math.max(0, Math.floor((t - pStart) / (bks[0].size * DAY))));
@@ -843,8 +849,10 @@ export function buildRoi(input) {
       (tokSeries[key] ??= { key, total: 0, values: bks.map(() => 0) });
       tokSeries[key].total += m.total; tokSeries[key].values[bi] += m.total;
     }
-    const role = l.role ?? "unknown";
-    roleHours[role] = (roleHours[role] ?? 0) + (Number(l.activeSeconds) || 0) / 3600;
+    const a = agentOf(l);
+    (agentHours[a] ??= { agent: a, hours: 0, tokens: 0 });
+    agentHours[a].hours += (Number(l.activeSeconds) || 0) / 3600;
+    agentHours[a].tokens += tokTotal(l.tokens);
   }
 
   // Agent-authored share of retained lines, over task PRs merged in P with pr-metadata.
@@ -888,7 +896,7 @@ export function buildRoi(input) {
     githubOwners: input.github?.owners ?? [],
     trainNumbers: new Set((input.trains ?? []).map((t) => `${t.repo}#${t.number}`)),
     byType, buckets: bks, tokSeries: Object.values(tokSeries).sort((a, b) => b.total - a.total),
-    roleHours: Object.entries(roleHours).map(([role, hours]) => ({ role, hours })).sort((a, b) => b.hours - a.hours),
+    agentHours: Object.values(agentHours).sort((a, b) => b.hours - a.hours || a.agent.localeCompare(b.agent)),
     retained, local, share, localModels, localDaily, warnings,
     sources: { prs: (input.prs ?? []).length, trains: (input.trains ?? []).length, ledger: (input.ledger ?? []).length, inference: (input.inference ?? []).length },
   };
