@@ -334,6 +334,27 @@ test("buildRoi: some data", () => {
   assert.equal(m.retained.agentLines, 360); assert.equal(m.agents.rows[0].key, "Claude Code · claude-opus-5-5");
 });
 
+test("buildRoi: active hours and tokens are grouped by the agent the ledger records, never folded into a role", () => {
+  const row = (agent, role, harness, hours, input) => ({ day: "2026-10-01", harness, ...(agent === undefined ? {} : { agent }), role,
+    activeSeconds: hours * 3600, models: [{ model: "m", calls: 1 }], tokens: { input, output: 0 } });
+  const ledger = [
+    row("typescript-developer", "developer", "claude-code", 2, 1000),
+    row("csharp-api-developer", "developer", "claude-code", 1, 500),
+    row("typescript-developer", "developer", "claude-code", 1, 100),
+    row("unknown", "unknown", "codex", 3, 7000),
+    row("unknown", "unknown", "claude-code", 0.5, 50),
+    row(undefined, "qa-analyst", "claude-code", 0.25, 10), // written before the ledger had `agent`
+  ];
+  const m = M.buildRoi({ now, periodDays: 90, conf, prs: [], trains: [], evidence: {}, ledger, inference: [], earliest: now - 200 * D });
+  assert.deepEqual(m.agentHours, [ // most hours first; a tie goes by name
+    { agent: "typescript-developer", hours: 3, tokens: 1100 },
+    { agent: "unknown (codex)", hours: 3, tokens: 7000 },
+    { agent: "csharp-api-developer", hours: 1, tokens: 500 },
+    { agent: "unknown (claude-code)", hours: 0.5, tokens: 50 },
+    { agent: "qa-analyst", hours: 0.25, tokens: 10 },
+  ]);
+});
+
 // ---------- cost inputs: dated overages, the owner's time, flow ----------
 test("overages: a month's amount counts only for the days of that month inside P", () => {
   const P0 = Date.UTC(2026, 10, 16), P1 = Date.UTC(2026, 11, 16); // Nov 16 – Dec 16 2026
