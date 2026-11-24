@@ -9,6 +9,8 @@ import { A, automations, automation, runsOf, liveRun, onceDone, lastFailed, save
 import { PRESETS, DAYS, toSchedule, fromSchedule, describe, nextCron } from "../lib/cron.js";
 import { pick, setPick, go, openSession, openRepos } from "../lib/nav.js";
 import { label, choice, field } from "./dialogs.js";
+import { MODELS, LEVELS, checkModelFields, describeModel } from "../lib/agent-models.js";
+import { DEFAULT_PRICES } from "../lib/roi.js";
 
 const AGENTS = [["claude", "Claude Code"], ["codex", "Codex"], ["copilot", "Copilot CLI"]];
 const agentName = (k) => AGENTS.find(([x]) => x === k)?.[1] ?? k;
@@ -54,6 +56,7 @@ export const automationsView = {
     const area = (placeholder, rows) => TextareaState.new({ placeholder, rows });
     this.inputs = {
       name: inp("Nightly dependency check"),
+      model: inp("Empty: the agent's own default"),
       prompt: area("What the agent should do. It runs with no one watching, so say what done looks like.", 5),
       script: area("#!/bin/bash\nnpm ci && npm test", 5),
       n: inp("15"), time: inp("09:00"), cron: inp("*/30 9-17 * * 1-5"), date: inp("2026-12-01"),
@@ -65,11 +68,11 @@ export const automationsView = {
   startForm(a) {
     const s = fromSchedule(a?.schedule), i = this.inputs;
     const fill = (st, v) => st.set_value(v == null ? "" : String(v));
-    fill(i.name, a?.name); fill(i.prompt, a?.prompt); fill(i.script, a?.script);
+    fill(i.name, a?.name); fill(i.prompt, a?.prompt); fill(i.script, a?.script); fill(i.model, a?.model);
     fill(i.n, s.n); fill(i.time, s.time); fill(i.cron, s.cron); fill(i.date, s.date);
     this.af = {
       for: a?.id ?? "new", id: a?.id ?? null, error: null, busy: false,
-      repo: a?.repo ?? repoEntries()[0]?.repo ?? null, kind: a?.kind ?? "agent", agent: a?.agent ?? "claude", bypass: a?.bypass ?? true,
+      repo: a?.repo ?? repoEntries()[0]?.repo ?? null, kind: a?.kind ?? "agent", agent: a?.agent ?? "claude", bypass: a?.bypass ?? true, reasoning: a?.reasoning ?? "",
       preset: s.preset, day: s.day, ...i,
     };
   },
@@ -82,8 +85,25 @@ export const automationsView = {
     const body = f.kind === "script" ? f.script.value() : f.prompt.value();
     if (!body.trim()) throw new Error(f.kind === "script" ? "Write the script" : "Write the prompt");
     const schedule = toSchedule({ preset: f.preset, n: f.n.value(), time: f.time.value(), day: f.day, cron: f.cron.value(), date: f.date.value() });
+    const mr = f.kind === "agent" ? checkModelFields(f.model.value(), f.reasoning) : { model: null, reasoning: null };
     return { ...(f.id ? { id: f.id } : {}), name, repo: f.repo, kind: f.kind, agent: f.kind === "agent" ? f.agent : null,
+      model: mr.model, reasoning: mr.reasoning,
       bypass: f.bypass, schedule, prompt: f.kind === "agent" ? body : null, script: f.kind === "script" ? body : null };
+  },
+
+  /** Model and reasoning level for the agent: free text with suggestions (and their prices), and level chips. */
+  modelBlock(f, set) {
+    const t = theme();
+    const price = (m) => { const p = DEFAULT_PRICES[m]; return p ? ` · $${p.input} / $${p.output}` : ""; };
+    const typed = f.model.value().trim();
+    return v_flex().gap(8).p(10).rounded(8).bg(t.canvas).border(1).border_color(t.border)
+      .child(label("Model and reasoning"))
+      .child(div().text_size(12).text_color(t.dim).child("Left empty, an unattended run uses the model the agent last used, or its config file's: easy to leave on the most expensive one. Set both to pin it."))
+      .child(field(f.model))
+      .child(h_flex().gap(6).flex_wrap().children(MODELS[f.agent].map((m) => choice(`af-m-${m}`, `${m}${price(m)}`, typed === m, (_e, cx) => { f.model.set_value(m); f.error = null; cx.notify(); }))))
+      .child(h_flex().gap(6).flex_wrap().items_center().child(div().text_size(12).text_color(t.dim).child("Reasoning:"))
+        .child(choice("af-r-default", "Default", !f.reasoning, set("reasoning", "")))
+        .children(LEVELS[f.agent].map((l) => choice(`af-r-${l}`, l, f.reasoning === l, set("reasoning", l)))));
   },
 
   form(cx) {
@@ -128,7 +148,11 @@ export const automationsView = {
       v_flex().gap(8).child(label("Runs"))
         .child(h_flex().gap(6).child(choice("af-k-agent", "An agent", f.kind === "agent", set("kind", "agent"))).child(choice("af-k-script", "A script", f.kind === "script", set("kind", "script"))))
         .when(f.kind === "agent", (el) => el
-          .child(h_flex().gap(6).children(AGENTS.map(([k, l]) => choice(`af-a-${k}`, l, f.agent === k, set("agent", k)))))
+          .child(h_flex().gap(6).children(AGENTS.map(([k, l]) => choice(`af-a-${k}`, l, f.agent === k, (_e, cx) => {
+            if (f.agent !== k) { f.agent = k; f.reasoning = ""; f.model.set_value(""); }
+            f.error = null; cx.notify();
+          }))))
+          .child(this.modelBlock(f, set))
           .child(div().p(8).rounded(7).bg(t.canvas).border(1).border_color(t.input).text_size(12.5).child(Textarea.new(f.prompt)))
           .child(div().text_size(12).text_color(t.dim).child(`Runs once with this prompt (${f.agent === "codex" ? "codex exec" : `${f.agent} -p`}) and ends when the agent is done.${ident ? ` Uses ${f.repo}'s Claude identity: ${ident.name}.` : ""}`)))
         .when(f.kind === "script", (el) => el
@@ -248,6 +272,7 @@ export const automationsView = {
       panel("au-settings", "Settings",
         row("Repository", a.repo),
         row("Runs", a.kind === "script" ? "A bash script" : `${agentName(a.agent)}, once with the prompt below${ident ? ` · as ${ident.name}` : ""}`),
+        a.kind === "script" ? null : row("Model", describeModel(a)),
         a.kind === "script" ? null : row("Permissions", a.bypass === false ? "Normal: anything needing approval is refused" : "Skip prompts: it acts without asking"),
         row("Schedule", describe(a.schedule)),
         row("Next run", a.active ? (onceDone(a) ? "None: it ran once" : when(nx)) : "Paused"),

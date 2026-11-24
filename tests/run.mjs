@@ -11,6 +11,7 @@ const runs = [
   ...readdirSync(here("./unit")).filter((f) => f.endsWith(".test.mjs")).sort().map((f) => ({
     name: `unit/${f}`, args: [...(needsStubs.has(f) ? ["--import", here("./unit/stubs/register.mjs")] : []), here(`./unit/${f}`)] })),
   { name: "unit/inference_server.test.py", cmd: "python3", args: ["-I", here("./unit/inference_server.test.py")] },
+  { name: "unit/director_automation.test.py", cmd: "python3", args: ["-I", here("./unit/director_automation.test.py")] },
   { name: "render", args: [here("./render/run.mjs")] },
 ];
 let failed = 0;
