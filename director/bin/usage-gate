@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""usage-gate: may a new piece of work start under this Claude account's 5-hour usage window?
+
+  usage-gate [--identity KEY] [--file PATH] [--log PATH] [--now EPOCH]
+             [--hold 85] [--wrapup 95] [--weekly-hold 90] [--max-age 600] [--margin 60]
+
+Reads the usage file Director's claude-statusline helper writes on every reply of any session on the account:
+  ~/.config/herdr-app/director/usage/claude-<identity>.json   (claude.json for the default identity)
+  {"windows": [{"name": "5h", "used_pct": 11, "resets_at": <epoch s>}, {"name": "7d", ...}], "at": <epoch ms>}
+(HERDR_APP_HOME moves the folder.) Prints one JSON object and exits with the status:
+
+  0   ok       5h window under --hold %, 7-day window under --weekly-hold %, the sample is fresh: start work
+  10  hold     5h at or above --hold %, or 7d at or above --weekly-hold %: start nothing new; running work
+               finishes. "waitUntil" is when the window refreshes plus --margin seconds (epoch seconds)
+  11  unknown  no file, no 5h window, a sample older than --max-age seconds that doesn't already say hold, or a
+               window that has reset with no fresh sample yet: fail closed, start nothing, ask again
+  12  wrapup   5h at or above --wrapup %: running work should finish its current step and stop
+
+A stale sample that already says hold stays hold (usage only goes up inside a window). A window whose resets_at has
+passed is unknown, never 0%: nothing has said what the new window holds until a session replies again.
+--log appends the answer as one JSON line (the Director's utilization record).
+"""
+import argparse
+import json
+import os
+import sys
+import time
+
+EXIT = {"ok": 0, "hold": 10, "unknown": 11, "wrapup": 12}
+
+
+def usage_path(identity, home=None):
+    home = home or os.environ.get("HERDR_APP_HOME") or os.path.expanduser("~/.config/herdr-app")
+    name = "claude.json" if identity in (None, "", "default") else f"claude-{identity}.json"
+    return os.path.join(home, "director", "usage", name)
+
+
+def read_windows(path):
+    """(windows by name, sample time in epoch seconds or None, error text or None)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except FileNotFoundError:
+        return {}, None, f"no usage file at {path}"
+    except (OSError, ValueError) as e:
+        return {}, None, f"can't read {path}: {e}"
+    wins = {}
+    for w in doc.get("windows") or []:
+        try:
+            wins[str(w["name"])] = {"pct": float(w["used_pct"]), "resetsAt": float(w["resets_at"])}
+        except (KeyError, TypeError, ValueError):
+            continue
+    at = doc.get("at")
+    return wins, (float(at) / 1000.0 if isinstance(at, (int, float)) else None), None
+
+
+def decide(wins, sampled, now, hold=85.0, wrapup=95.0, weekly_hold=90.0, max_age=600.0, margin=60.0):
+    """The gate's answer for these windows at `now`: a dict with status, reason and, for hold, waitUntil."""
+    five, seven = wins.get("5h"), wins.get("7d")
+    age = None if sampled is None else max(0.0, now - sampled)
+    out = {"fiveHour": None, "sevenDay": None, "sampleAgeSeconds": None if age is None else round(age, 1)}
+    live = lambda w: w is not None and w["resetsAt"] > now
+    for key, w in (("fiveHour", five), ("sevenDay", seven)):
+        if w is not None:
+            out[key] = {"pct": w["pct"], "resetsAt": int(w["resetsAt"]), "resetsInSeconds": int(w["resetsAt"] - now), "reset": not live(w)}
+    if five is None:
+        return {**out, "status": "unknown", "reason": "no 5-hour window in the usage file (the account hasn't reported one yet)"}
+    if live(five):
+        if five["pct"] >= wrapup:
+            return {**out, "status": "wrapup", "reason": f"5-hour window at {five['pct']:g}% (wrap up at {wrapup:g}%)", "waitUntil": int(five["resetsAt"] + margin)}
+        if five["pct"] >= hold:
+            return {**out, "status": "hold", "reason": f"5-hour window at {five['pct']:g}% (hold at {hold:g}%)", "waitUntil": int(five["resetsAt"] + margin)}
+    else:
+        return {**out, "status": "unknown", "reason": "the 5-hour window has reset; waiting for a fresh sample from a session that has replied since"}
+    if age is None or age > max_age:
+        return {**out, "status": "unknown", "reason": f"the usage sample is {'missing a time' if age is None else f'{int(age)} s old'} (limit {int(max_age)} s)"}
+    if live(seven) and seven["pct"] >= weekly_hold:
+        return {**out, "status": "hold", "reason": f"7-day window at {seven['pct']:g}% (hold at {weekly_hold:g}%)", "waitUntil": int(seven["resetsAt"] + margin)}
+    return {**out, "status": "ok", "reason": f"5-hour window at {five['pct']:g}%"}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="usage-gate", description="May new work start under the 5-hour usage window?")
+    ap.add_argument("--identity", default=os.environ.get("DIRECTOR_IDENTITY") or "default")
+    ap.add_argument("--file")
+    ap.add_argument("--log")
+    ap.add_argument("--now", type=float)
+    ap.add_argument("--hold", type=float, default=85.0)
+    ap.add_argument("--wrapup", type=float, default=95.0)
+    ap.add_argument("--weekly-hold", type=float, default=90.0)
+    ap.add_argument("--max-age", type=float, default=600.0)
+    ap.add_argument("--margin", type=float, default=60.0)
+    a = ap.parse_args(argv)
+    now = a.now if a.now is not None else time.time()
+    path = a.file or usage_path(a.identity)
+    wins, sampled, err = read_windows(path)
+    if err:
+        res = {"fiveHour": None, "sevenDay": None, "sampleAgeSeconds": None, "status": "unknown", "reason": err}
+    else:
+        res = decide(wins, sampled, now, a.hold, a.wrapup, a.weekly_hold, a.max_age, a.margin)
+    res = {"at": int(now), "identity": a.identity, "file": path, **res}
+    if a.log:
+        os.makedirs(os.path.dirname(os.path.abspath(a.log)), exist_ok=True)
+        with open(a.log, "a", encoding="utf-8") as f:
+            f.write(json.dumps(res) + "\n")
+    print(json.dumps(res))
+    return EXIT[res["status"]]
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -9,7 +9,9 @@
   director-automation status       is the job installed? (prints JSON)
 
 Files, in ~/.config/herdr-app/director (HERDR_APP_HOME moves it):
-  automations.json                 the automations (Director writes it; this only reads it)
+  automations.json                 the automations (Director writes it; this only reads it). An agent automation may set
+                                   "model" and "reasoning" (the level): passed as flags, so a run doesn't take whatever
+                                   model the agent last used
   automations/runs/<id>.json       each automation's runs, newest first (only this writes them)
   automations/state.json           when each automation was last checked, which once-runs ran
   automations/scheduler.log        what the scheduler's runs printed
@@ -203,6 +205,29 @@ def login_shell():
     return s if s and os.path.basename(s) in ("sh", "bash", "zsh", "dash", "ksh") and os.path.exists(s) else "/bin/sh"
 
 
+MODEL_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,79}$")   # a model name; never an option (no leading "-")
+LEVEL_OK = re.compile(r"^[a-z]{3,10}$")                              # a reasoning level: low, medium, high, xhigh, ...
+
+
+def model_args(agent, a):
+    """The flags that pick the model and reasoning level for this automation, or none: an agent started
+    with no one watching otherwise uses whatever it last used or its config file names, which is how
+    unattended runs end up on the most expensive model. codex: -m and -c model_reasoning_effort;
+    copilot: --model and --reasoning-effort; claude: --model and --effort."""
+    model = str(a.get("model") or "").strip()
+    level = str(a.get("reasoning") or "").strip().lower()
+    out = []
+    if model:
+        if not MODEL_OK.match(model):
+            raise ValueError(f"the model name {model!r} isn't valid (letters, digits and . _ : / - only)")
+        out += ["-m" if agent == "codex" else "--model", model]
+    if level:
+        if not LEVEL_OK.match(level):
+            raise ValueError(f"the reasoning level {level!r} isn't valid (a word such as low, medium or high)")
+        out += ["-c", f'model_reasoning_effort="{level}"'] if agent == "codex" else ["--reasoning-effort", level] if agent == "copilot" else ["--effort", level]
+    return out
+
+
 def command(a, session_id, identity_dir, identity_key):
     """The argv for a run: the agent's one-shot form, or the script; through a login shell so the
     agent CLIs are on PATH the way they are in your terminal."""
@@ -212,11 +237,11 @@ def command(a, session_id, identity_dir, identity_key):
         return ["bash", "-c", script] if WINDOWS else [login_shell(), "-lc", script]
     agent, prompt = a.get("agent") or "claude", a.get("prompt") or ""
     if agent == "codex":
-        argv = ["codex", "exec", *(["--dangerously-bypass-approvals-and-sandbox"] if bypass else []), prompt]
+        argv = ["codex", "exec", *model_args(agent, a), *(["--dangerously-bypass-approvals-and-sandbox"] if bypass else []), prompt]
     elif agent == "copilot":
-        argv = ["copilot", "-p", prompt, *(["--allow-all"] if bypass else [])]
+        argv = ["copilot", "-p", prompt, *model_args(agent, a), *(["--allow-all"] if bypass else [])]
     else:
-        argv = ["claude", "-p", prompt, "--session-id", session_id, *(["--dangerously-skip-permissions"] if bypass else [])]
+        argv = ["claude", "-p", prompt, "--session-id", session_id, *model_args(agent, a), *(["--dangerously-skip-permissions"] if bypass else [])]
         if identity_dir:
             argv = ["env", f"CLAUDE_CONFIG_DIR={identity_dir}", f"DIRECTOR_IDENTITY={identity_key}", *argv]
     return argv if WINDOWS else [login_shell(), "-lc", 'exec "$@"', "director-automation", *argv]
@@ -238,7 +263,10 @@ def start(a, manual=False):
     name = slug(a.get("name"))
     run = {"id": f"{a['id']}-{stamp}", "state": "live", "started": now_ms(), "manual": manual,
            "kind": a.get("kind", "agent"), "agent": a.get("agent") if a.get("kind") != "script" else None,
-           "repo": a.get("repo"), "branch": f"auto/{name}-{stamp}"}
+           "repo": a.get("repo"), "branch": f"auto/{name}-{stamp}",
+           # What the run was told to use ("" or None: the agent's own default), kept with the run.
+           "model": (a.get("model") or None) if a.get("kind") != "script" else None,
+           "reasoning": (a.get("reasoning") or None) if a.get("kind") != "script" else None}
     try:
         cfg = read_json(os.path.join(DIR, "config.json"), {})
         repo = next((r for r in cfg.get("repos", []) if r.get("repo") == a.get("repo")), None)
