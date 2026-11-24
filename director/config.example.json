@@ -186,7 +186,7 @@
   "roi": {
     "_about": "ROI view settings, after \"Economics of Agent Value\". Edit here or in ROI → Cost inputs. Monthly amounts are apportioned to the period picked in the view (30, 90 or 180 days). Nothing here is required: missing costs show as missing.",
     "stabilizationDays": 28,
-    "_stabilizationDays": "A merged PR counts as accepted only if no Bug issue referencing it (or its closing issue) is created within this many days. PRs merged more recently are pending and left out of R.",
+    "_stabilizationDays": "How many days after its merge a PR must stand to count as accepted. It regresses if, inside that window, a revert PR or commit names its number or its merge or head SHA; a Bug or another PR attributes cause to it (\"caused by\", \"introduced by/in\", \"regression from/in/of/by\", \"regressed by/in\", \"broken by\", \"broke\", \"culprit\" followed by its number, URL or SHA; negated phrases don't count); or a Bug labeled regression links it. A Bug that merely mentions it doesn't count. PRs merged more recently are still pending: if nothing has gone wrong with one yet, it is counted as accepted provisionally (the first-time acceptance rate includes it, and the page says how many), and the window can still take it back.",
     "licenses": [],
     "_licenses": "Seats and subscriptions, e.g. [{\"name\": \"Claude Max\", \"monthly\": 200}]. C_lic.",
     "overages": 0,
