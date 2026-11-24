@@ -12,6 +12,7 @@ const runs = [
     name: `unit/${f}`, args: [...(needsStubs.has(f) ? ["--import", here("./unit/stubs/register.mjs")] : []), here(`./unit/${f}`)] })),
   { name: "unit/inference_server.test.py", cmd: "python3", args: ["-I", here("./unit/inference_server.test.py")] },
   { name: "unit/usage_gate.test.py", cmd: "python3", args: ["-I", here("./unit/usage_gate.test.py")] },
+  { name: "unit/director_automation.test.py", cmd: "python3", args: ["-I", here("./unit/director_automation.test.py")] },
   { name: "render", args: [here("./render/run.mjs")] },
 ];
 let failed = 0;
