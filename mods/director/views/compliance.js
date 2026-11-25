@@ -91,7 +91,7 @@ function ordered(counts, order, colorOf, tips) {
 
 function piePanelCard(id, title, slices, total, emptyNote) {
   const t = theme(), sum = slices.reduce((a, x) => a + x.v, 0);
-  return v_flex().id(id).flex_basis(0).flex_grow(1).min_w(230).gap(10).items_center()
+  return v_flex().id(id).flex_basis(0).flex_grow(1).min_w(230).gap(12).p(14).rounded(10).bg(t.canvas).border(1).border_color(t.border).items_center()
     .child(div().text_size(11).font_semibold().text_color(t.muted).child(title.toUpperCase()))
     .child(sum > 0 ? pie(`${id}-pie`, slices) : div().size(128).flex_none().rounded_full().bg(t.input).flex().items_center().justify_center().text_size(11).text_color(t.dim).child(emptyNote ?? "none"))
     .child(v_flex().gap(4).w_full().children(slices.map((x, i) => h_flex().id(`${id}-k${i}`).gap(6).items_center().text_size(12).when(Boolean(x.tip), (el) => el.tooltip(`${x.name}: ${x.tip}`))
@@ -111,7 +111,7 @@ function assessmentsPanel(M) {
   if (rest) dom.push({ name: "other", v: rest, color: OTHER, tip: null });
   const lim = a.limitations[0], dTotal = a.domains.reduce((n, d) => n + d.count, 0);
   return frame("cmp-as", "Assessments", `${plural(w, "merged PR")} with metadata`, null,
-    h_flex().gap(20).flex_wrap().items_start()
+    h_flex().gap(12).flex_wrap().items_stretch()
       .child(piePanelCard("cmp-as-band", "Agent contribution", bands, w))
       .child(piePanelCard("cmp-as-conf", "Confidence", conf, w))
       .child(piePanelCard("cmp-as-risk", "Risk", risk, w))
