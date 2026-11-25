@@ -156,7 +156,7 @@ function matrixView(M) {
     grid("LANE × RISK · MERGED PRs", lanes.map((l) => (l === "none" ? "no lane" : l)), RISKS, (l, r) => L[`${l === "no lane" ? "none" : l}|${r}`] ?? 0,
       (li, ci) => (lanes[li] === "none" ? WARN : LANES.indexOf(lanes[li]) < laneNeeded(RISKS[ci]) ? WARN : GOOD),
       (l, r, n) => `${l} lane, ${r} risk: ${plural(n, "PR")}`,
-      `Orange: below the lane the risk requires (R0 Trivial or higher, R1 Standard or higher, R2 and R3 High), or no Lane: line. ${LB.below + LB.none ? `${plural(LB.below, "PR")} below, ${plural(LB.none, "PR")} with no lane.` : "None below."}`)];
+      `Orange means the lane is lower than the risk calls for. Needed: any lane for R0, Standard or High for R1, High for R2 and R3. A PR with no Lane: line is also orange. ${LB.below + LB.none ? `${plural(LB.below, "PR")} ${LB.below === 1 ? "is" : "are"} in a lane that is too low, and ${LB.none} ${LB.none === 1 ? "has" : "have"} no lane.` : "No PR is in a lane that is too low."}`)];
 }
 
 function checkRow(c, i, w) {
