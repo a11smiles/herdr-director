@@ -133,8 +133,10 @@ export function buildCompliance({ now, periodDays, prs = [], commits = [], since
     const wn = list.filter((x) => x.note).length;
     repos.push({ repo: c.repo, available: Boolean(c.available), error: c.error ?? null, asOf: c.asOf ?? null, total: list.length, withNote: wn });
     total += list.length; withNote += wn;
+    // Commits without a note are only worth chasing while they're recent: the last 30 days, whatever the period.
+    for (const x of c.list ?? []) if (!x.note && x.at != null && x.at >= now - 30 * DAY && x.at <= now) missing.push({ repo: c.repo, sha: x.sha, at: x.at, author: x.author, subject: x.subject });
     for (const x of list) {
-      if (!x.note) { missing.push({ repo: c.repo, sha: x.sha, at: x.at, author: x.author, subject: x.subject }); continue; }
+      if (!x.note) { continue; }
       const key = `${x.note.harness} · ${x.note.model}`, k2 = `${key}|${x.note.effort ?? ""}`;
       const r = noted.get(k2) ?? { key, harness: x.note.harness, model: x.note.model, effort: x.note.effort, commits: 0, added: 0, removed: 0 };
       r.commits += 1; r.added += x.note.added; r.removed += x.note.removed;

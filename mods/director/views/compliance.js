@@ -162,7 +162,7 @@ function notesPanel(M) {
     .children(c.byAgent.map((r, i) => tableRow([r.key, r.effort ?? "—", compact(r.commits), compact(r.added), compact(r.removed)], W).id(`cmp-cn-${i}`)))
     : muted(c.total ? "No commit in this period has an agent note." : "No commits read yet.");
   const missing = c.missing.length ? v_flex().gap(2)
-    .child(div().text_size(11).font_semibold().text_color(t.muted).child(`LATEST COMMITS WITHOUT A NOTE · ${compact(c.missingTotal)}`))
+    .child(div().text_size(11).font_semibold().text_color(t.muted).child(`LATEST COMMITS WITHOUT A NOTE · LAST 30 DAYS · ${compact(c.missingTotal)}`))
     .children(c.missing.map((m, i) => h_flex().id(`cmp-cm-${i}`).gap(10).items_center().py(5).cursor_pointer().border_b(1).border_color(t.border).text_size(12.5)
       .hover((s) => s.bg(t.hover)).on_click((_e, cx) => cx.open_url(`https://github.com/${m.repo}/commit/${m.sha}`))
       .child(div().w(60).flex_none().font_family("JetBrains Mono").text_size(12).text_color(t.dim).child(m.sha.slice(0, 7)))

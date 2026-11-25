@@ -55,6 +55,14 @@ test("PRs merged before the first one with metadata are set apart, not flagged",
   assert.equal(build([pr({ ago: 20 }), pr({ ago: 5, meta: meta() })], { since: ago(25) }).prs.before, 0, "an explicit since wins");
 });
 
+test("commits without a note are listed for the last 30 days only, whatever the period", () => {
+  const c = (d, note) => ({ sha: `s${d}`, at: ago(d), author: "A", subject: "x", note: note ? { harness: "h", model: "m", added: 1, removed: 0 } : null });
+  const m = buildCompliance({ now: NOW, periodDays: 90, prs: [], commits: [{ repo: "o/r", available: true, list: [c(2), c(29), c(31), c(80), c(5, true)] }] });
+  assert.deepEqual(m.commits.missing.map((x) => x.sha), ["s2", "s29"]);
+  assert.equal(m.commits.missingTotal, 2);
+  assert.equal(m.commits.total, 5, "coverage still counts the whole period");
+});
+
 test("assessments count security review, risk, confidence and risk domains", () => {
   const m = build([
     pr({ meta: meta({ security: "performed", risk: "low", confidence: "high", domains: ["tooling", "auth"] }) }),
