@@ -118,7 +118,7 @@ roi.R.model = build(30, { inference, ledger }, { apiEquivalent: {} }); render(ro
     ["a model within 25% of the best is about as good", all.includes("About as good") && /1\.13× the best's cost per accepted PR: no real difference/.test(all)],
     ["a model far above the best says to move the work, with the extra dollars each", all.includes("Move work off it") && /4\.40× the best's cost per accepted PR \(\$42\.9\d more each\)/.test(all)],
     ["a row with few PRs says to run more work first", all.includes("Too few PRs") && all.includes("Run more work on it before judging")],
-    ["the unattributed row says it can't be compared", all.includes("Unattributed") && all.includes("can't be compared")],
+    ["PRs with no agent recorded (human or no metadata) are left out", !all.includes("Unattributed") && !all.includes("No agent was recorded")],
     ["states what moving the work would have saved, with its assumption", /would have saved about \$[\d,.]+ in this period/.test(all) && all.includes("Harder work may need a pricier model")],
     ["PRs with no developer aren't judged and say why", all.includes("No developer recorded") && all.includes("no model to judge")],
     ["other roles are listed by use, not graded", all.includes("OTHER ROLES · USE ONLY") && all.includes("security") && all.includes("codex · gpt-6.2-sol (4 PRs, 1.5 h)") && all.includes("Compared by developer only")],
