@@ -77,6 +77,13 @@ test("confidence evidence: risk x confidence, checks that passed or fell short, 
   assert.deepEqual(m.assessments.assessors, [{ name: "rev", count: 1 }]);
 });
 
+test("lane against risk: below the lane a risk requires, and PRs with no lane", () => {
+  const withLane = (lane, risk) => ({ ...pr({ meta: meta({ risk, confidence: "C0" }) }), lane });
+  const m = build([withLane("Standard", "R2"), withLane("Standard", "R1"), withLane("High", "R1"), withLane("Trivial", "R1"), withLane(null, "R0")]);
+  assert.equal(m.assessments.laneRisk["Standard|R2"], 1);
+  assert.deepEqual(m.assessments.laneBelow, { below: 2, none: 1 }, "Standard at R2 and Trivial at R1 are below; High at R1 is fine");
+});
+
 test("assessments count security review, risk, confidence and risk domains", () => {
   const m = build([
     pr({ meta: meta({ security: "performed", risk: "low", confidence: "high", domains: ["tooling", "auth"] }) }),

@@ -29,7 +29,7 @@ function derivePrs() {
       const key = `${r}#${n.number}`, hit = PARSED.get(key);
       if (hit && hit.u === n.updatedAt) { out.push(hit.v); continue; }
       const isTrain = /^\s*\[train\]/i.test(n.title ?? "");
-      const v = { repo: r, number: n.number, title: n.title, url: n.url, isTrain, mergedAt: Date.parse(n.mergedAt) || null, meta: isTrain ? null : parseBlock(n.body, "pr-metadata") };
+      const v = { repo: r, number: n.number, title: n.title, url: n.url, isTrain, lane: /^Lane:\s*(Trivial|Standard|High)\b/im.exec(n.body ?? "")?.[1] ?? null, mergedAt: Date.parse(n.mergedAt) || null, meta: isTrain ? null : parseBlock(n.body, "pr-metadata") };
       PARSED.set(key, { u: n.updatedAt, v });
       out.push(v);
     }

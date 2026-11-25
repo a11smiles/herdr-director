@@ -7,6 +7,7 @@ import { theme } from "herdr";
 import { button, chip, panel, muted, shortDate, ago } from "../lib/ui.js";
 import { cfg } from "../lib/store.js";
 import { openRepos, setPick } from "../lib/nav.js";
+import { LANES, laneNeeded } from "../lib/compliance.js";
 import { PERIODS, periodDays, complianceModel, complianceStatus, wantCompliance, refreshCompliance } from "../lib/compliance-state.js";
 import { PALETTE, OTHER, compact, rate, plural, help, cards, frame, stackedBars, stackBar, bars, tableRow, seg, tile } from "./roi.js";
 
@@ -125,21 +126,35 @@ function assessmentsPanel(M) {
 
 const RISKS = ["R0", "R1", "R2", "R3"], CONFS = ["C0", "C1", "C2", "C3", "C4"];
 
-function matrixView(M) {
-  const t = theme(), cells = M.assessments.matrix, w = M.prs.withMeta;
-  const rated = RISKS.reduce((n, r) => n + CONFS.reduce((m, c) => m + (cells[`${r}|${c}`] ?? 0), 0), 0);
+/** A small grid of counts: rows × columns, each cell tinted by tint(row index, column index) → color or null. */
+function grid(title, rows, cols, count, tint, tip, foot) {
+  const t = theme();
   const cell = (r, c, ri, ci) => {
-    const n = cells[`${r}|${c}`] ?? 0, gap = ri - ci;
-    const tint = n === 0 ? null : gap >= 2 ? BAD : gap === 1 ? WARN : GOOD;
-    return div().id(`cmp-mx-${r}-${c}`).flex_basis(0).flex_grow(1).h(38).flex().items_center().justify_center().rounded(6).font_family("JetBrains Mono").text_size(13)
-      .bg(tint ? `${tint}38` : t.surface).border(1).border_color(tint ?? t.border).text_color(n ? t.foreground : t.dim)
-      .tooltip(`${r} risk at ${c} confidence: ${plural(n, "PR")}`).child(n ? String(n) : "·");
+    const n = count(r, c), color = n ? tint(ri, ci) : null;
+    return div().id(`cmp-g-${title.slice(0, 4)}-${r}-${c}`).flex_basis(0).flex_grow(1).h(38).flex().items_center().justify_center().rounded(6).font_family("JetBrains Mono").text_size(13)
+      .bg(color ? `${color}38` : t.surface).border(1).border_color(color ?? t.border).text_color(n ? t.foreground : t.dim)
+      .tooltip(tip(r, c, n)).child(n ? String(n) : "·");
   };
-  return v_flex().gap(6).flex_basis(0).flex_grow(1).min_w(280)
-    .child(div().text_size(11).font_semibold().text_color(t.muted).child("RISK × CONFIDENCE · MERGED PRs"))
-    .child(h_flex().gap(4).child(div().w(30).flex_none()).children(CONFS.map((c) => div().flex_basis(0).flex_grow(1).text_center().text_size(11).text_color(t.dim).child(c))))
-    .children(RISKS.map((r, ri) => h_flex().gap(4).items_center().child(div().w(30).flex_none().text_size(11).text_color(t.dim).child(r)).children(CONFS.map((c, ci) => cell(r, c, ri, ci)))))
-    .child(div().text_size(11.5).text_color(t.dim).line_height(1.45).child(`Red: risk well above confidence (the gap to close). ${rated < w ? `${plural(w - rated, "PR")} not rated.` : ""}`));
+  return v_flex().gap(6)
+    .child(div().text_size(11).font_semibold().text_color(t.muted).child(title))
+    .child(h_flex().gap(4).child(div().w(62).flex_none()).children(cols.map((c) => div().flex_basis(0).flex_grow(1).text_center().text_size(11).text_color(t.dim).child(c))))
+    .children(rows.map((r, ri) => h_flex().gap(4).items_center().child(div().w(62).flex_none().text_size(11).text_color(t.dim).child(r)).children(cols.map((c, ci) => cell(r, c, ri, ci)))))
+    .when(Boolean(foot), (el) => el.child(div().text_size(11.5).text_color(t.dim).line_height(1.45).child(foot)));
+}
+
+function matrixView(M) {
+  const cells = M.assessments.matrix, w = M.prs.withMeta;
+  const rated = RISKS.reduce((n, r) => n + CONFS.reduce((m, c) => m + (cells[`${r}|${c}`] ?? 0), 0), 0);
+  const gridTint = (ri, ci) => (ri - ci >= 2 ? BAD : ri - ci === 1 ? WARN : GOOD);
+  const L = M.assessments.laneRisk, LB = M.assessments.laneBelow;
+  const lanes = [...LANES, "none"].filter((l) => l !== "none" || RISKS.some((r) => L[`none|${r}`]));
+  return v_flex().gap(18).flex_basis(0).flex_grow(1).min_w(300)
+    .child(grid("RISK × CONFIDENCE · MERGED PRs", RISKS, CONFS, (r, c) => cells[`${r}|${c}`] ?? 0, gridTint, (r, c, n) => `${r} risk at ${c} confidence: ${plural(n, "PR")}`,
+      `Red: risk well above confidence (the gap to close). ${rated < w ? `${plural(w - rated, "PR")} not rated.` : ""}`))
+    .child(grid("LANE × RISK · MERGED PRs", lanes.map((l) => (l === "none" ? "no lane" : l)), RISKS, (l, r) => L[`${l === "no lane" ? "none" : l}|${r}`] ?? 0,
+      (li, ci) => (lanes[li] === "none" ? WARN : LANES.indexOf(lanes[li]) < laneNeeded(RISKS[ci]) ? WARN : GOOD),
+      (l, r, n) => `${l} lane, ${r} risk: ${plural(n, "PR")}`,
+      `Orange: below the lane the risk requires (R0 Trivial or higher, R1 Standard or higher, R2 and R3 High), or no Lane: line. ${LB.below + LB.none ? `${plural(LB.below, "PR")} below, ${plural(LB.none, "PR")} with no lane.` : "None below."}`));
 }
 
 function checkRow(c, i, w) {

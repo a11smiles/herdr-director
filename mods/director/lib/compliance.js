@@ -72,7 +72,7 @@ export function buildCompliance({ now, periodDays, prs = [], commits = [], since
   retained.agentShare = retained.totalLines > 0 ? retained.agentLines / retained.totalLines : null;
 
   // Assessments.
-  const sec = { performed: 0, notPerformed: 0 }, risk = { levels: {}, rated: 0 }, conf = { levels: {}, rated: 0 }, domains = {}, limits = {}, matrix = {}, assessors = {}, checks = {};
+  const sec = { performed: 0, notPerformed: 0 }, risk = { levels: {}, rated: 0 }, conf = { levels: {}, rated: 0 }, domains = {}, limits = {}, matrix = {}, laneRisk = {}, assessors = {}, checks = {};
   for (const p of withMeta) {
     const a = p.meta.assessments ?? {};
     if (performed(a.risk?.securityReview)) sec.performed += 1; else sec.notPerformed += 1;
@@ -82,6 +82,7 @@ export function buildCompliance({ now, periodDays, prs = [], commits = [], since
     for (const l of a.confidence?.limitations ?? []) tally(limits, l);
     const lv = (x) => String(x ?? "").trim().toUpperCase();
     tally(matrix, `${lv(a.risk?.level)}|${lv(a.confidence?.level)}`);
+    tally(laneRisk, `${p.lane ?? "none"}|${lv(a.risk?.level)}`);
     for (const who of new Set([a.confidence?.assessor, a.risk?.assessor].filter(Boolean))) tally(assessors, who);
     // What the confidence rests on: each check named in basis ("… passed") or limitations ("… not run" / "… failed",
     // or an acceptance criterion QA couldn't validate), once per PR.
@@ -164,7 +165,20 @@ export function buildCompliance({ now, periodDays, prs = [], commits = [], since
     prs: { before: early.length, adoptedAt: adopted, merged: tasks.length, train: trains.length, withMeta: withMeta.length, coverage: tasks.length ? withMeta.length / tasks.length : null,
       missing: tasks.filter((p) => !p.meta).sort((a, b) => b.mergedAt - a.mergedAt).map((p) => brief(p)) },
     retained,
-    assessments: { matrix, assessors: byCount(assessors), checks: Object.values(checks).sort((x, y) => (x.passed / (x.passed + x.notRun + x.failed)) - (y.passed / (y.passed + y.notRun + y.failed)) || (y.notRun + y.failed) - (x.notRun + x.failed) || x.name.localeCompare(y.name)), bands: retained.bands, security: sec, risk, confidence: conf, domains: byCount(domains), limitations: byCount(limits).map(({ name, count }) => ({ text: name, count })) },
+    assessments: { matrix, laneRisk, laneBelow: laneBelow(laneRisk), assessors: byCount(assessors), checks: Object.values(checks).sort((x, y) => (x.passed / (x.passed + x.notRun + x.failed)) - (y.passed / (y.passed + y.notRun + y.failed)) || (y.notRun + y.failed) - (x.notRun + x.failed) || x.name.localeCompare(y.name)), bands: retained.bands, security: sec, risk, confidence: conf, domains: byCount(domains), limitations: byCount(limits).map(({ name, count }) => ({ text: name, count })) },
     attention, authors, weekly, commits: cm,
   };
+}
+
+/** The lane each risk level requires (R0 Trivial or higher, R1 Standard or higher, R2 and R3 High), as a rank. */
+export const LANES = ["Trivial", "Standard", "High"];
+export const laneNeeded = (risk) => ({ R0: 0, R1: 1, R2: 2, R3: 2 }[String(risk).toUpperCase()] ?? null);
+/** PRs whose Lane: is below what their risk requires, and those with no Lane: line. */
+function laneBelow(laneRisk) {
+  let below = 0, none = 0;
+  for (const [k, n] of Object.entries(laneRisk)) {
+    const [lane, risk] = k.split("|"), need = laneNeeded(risk);
+    if (lane === "none") none += n; else if (need != null && LANES.indexOf(lane) < need) below += n;
+  }
+  return { below, none };
 }
