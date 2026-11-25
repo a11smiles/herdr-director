@@ -16,3 +16,9 @@ export function refreshIterations(items, field) {
   return changed;
 }
 
+
+/** The iterations a project defines (current and upcoming, then completed), as { id, title, startDate, duration }. */
+export function definedIterations(field) {
+  const c = field?.configuration;
+  return [...(c?.iterations ?? []), ...(c?.completedIterations ?? [])].filter((i) => i?.title && i.startDate);
+}

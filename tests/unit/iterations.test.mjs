@@ -1,6 +1,6 @@
 // Run: node tests/unit/iterations.test.mjs
 import assert from "node:assert/strict";
-import { refreshIterations } from "../../mods/director/lib/iterations.js";
+import { refreshIterations, definedIterations } from "../../mods/director/lib/iterations.js";
 
 let pass = 0, fail = 0;
 function test(name, f) { try { f(); pass++; console.log(`ok   ${name}`); } catch (e) { fail++; console.log(`FAIL ${name}\n     ${e.message}`); } }
@@ -19,6 +19,11 @@ test("nothing changed reports false; an iteration no longer defined is left alon
   assert.equal(refreshIterations(items, field), false);
   assert.equal(items[1].iteration.title, "Deleted");
   assert.equal(refreshIterations(items, null), false);
+});
+
+test("every iteration the project defines is listed, completed ones too; none without a field", () => {
+  assert.deepEqual(definedIterations(field).map((i) => i.title), ["MVP1", "MVP2", "Spike"]);
+  assert.deepEqual(definedIterations(null), []);
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);
