@@ -7,6 +7,7 @@ import { theme } from "herdr";
 import { pill, chip, button, panel, muted, ghColor, icon, shortDate, monthLabel, dropdown, dropdownCatcher } from "../lib/ui.js";
 import { S, cfg, projectKey, statusColor, findIssue, findPR, typeColor } from "../lib/store.js";
 import { model, isStale } from "../lib/models.js";
+import { dateOnly, addDays } from "../lib/dates.js";
 import { pick, setPick } from "../lib/nav.js";
 import { fmtRange } from "./dashboard.js";
 import { selectedProject, notReady } from "./board.js";
@@ -128,7 +129,7 @@ function graphs(self, data, M) {
     rem.forEach((v, i) => { pb = i ? pb.line_to(pct(xAt(i, n)), pct(yAt(v, max))) : pb.move_to(pct(xAt(i, n)), pct(yAt(v, max))); });
     const ideal = PathBuilder.stroke(1.5).dash_array([5, 5]).move_to("0%", pct(yAt(total, max))).line_to("100%", "100%").build();
     charts.push(frame("g-burndown", "Burn down", `${D.iter.title} · ${fmtRange(D.iter)}`, [["Remaining", PALETTE[1], "line"], ["Ideal", t.dim, "dash"]],
-      plot("burndown", max, [short(D.start), short(D.start + Math.floor(n / 2) * DAY), short(D.start + (n - 1) * DAY)], [
+      plot("burndown", max, [short(D.start), short(addDays(D.start, Math.floor(n / 2))), short(addDays(D.start, n - 1))], [
         layer(ideal, t.dim), rem.length > 1 ? layer(pb.build(), PALETTE[1]) : null,
         dot("bd-now", xAt(D.upTo, n), yAt(rem[D.upTo] ?? 0, max), PALETTE[1], `${fmtNum(rem[D.upTo] ?? 0)} ${unit} left`, drill(`Open in ${D.iter.title}`, D.open)),
       ]), `${D.open.length} of ${D.count} items still open.`));
@@ -441,7 +442,7 @@ function roadmap(self, data, M) {
   for (let d = new Date(min); d.getTime() < max; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) {
     months.push({ x: Math.max(0, X(new Date(d.getFullYear(), d.getMonth(), 1).getTime())), label: monthLabel(d.getTime(), zoom === "quarter" || d.getMonth() === 0) });
   }
-  const iters = M.iterations.map((i) => ({ i, x: X(Date.parse(i.startDate)), w: i.duration * PX })).filter((x) => x.x + x.w > 0 && x.x < width);
+  const iters = M.iterations.map((i) => ({ i, x: X(dateOnly(i.startDate)), w: i.duration * PX })).filter((x) => x.x + x.w > 0 && x.x < width);
   const ROW = 34, LABEL = 280, height = rows.length * ROW, todayX = X(Date.now());
 
   const labelCol = v_flex().w(LABEL).flex_none().border_r(1).border_color(t.border)
