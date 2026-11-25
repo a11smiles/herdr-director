@@ -116,9 +116,13 @@ function graphs(self, data, M) {
       ]), `${fmtNum(scope[last] - done[last])} ${unit} remaining.`));
   }
 
-  // Burn down
-  if (M.burndown) {
-    const D = M.burndown, rem = D.rem[metric], total = D.total[metric], n = D.days;
+  // Burn down: the iteration picked in the toolbar (the current one until you pick), like the board and dependencies.
+  const bdTitles = Object.keys(M.burndowns ?? {});
+  const bdPicked = pick("pm.burndown", null);
+  const bdTitle = bdTitles.includes(bdPicked) ? bdPicked : M.burndown?.iter.title ?? bdTitles[0];
+  const D = M.burndowns?.[bdTitle];
+  if (D) {
+    const rem = D.rem[metric], total = D.total[metric], n = D.days;
     const max = niceMax(Math.max(total, 1));
     let pb = PathBuilder.stroke(2);
     rem.forEach((v, i) => { pb = i ? pb.line_to(pct(xAt(i, n)), pct(yAt(v, max))) : pb.move_to(pct(xAt(i, n)), pct(yAt(v, max))); });
@@ -128,7 +132,7 @@ function graphs(self, data, M) {
         layer(ideal, t.dim), rem.length > 1 ? layer(pb.build(), PALETTE[1]) : null,
         dot("bd-now", xAt(D.upTo, n), yAt(rem[D.upTo] ?? 0, max), PALETTE[1], `${fmtNum(rem[D.upTo] ?? 0)} ${unit} left`, drill(`Open in ${D.iter.title}`, D.open)),
       ]), `${D.open.length} of ${D.count} items still open.`));
-  } else charts.push(frame("g-burndown", "Burn down", "Needs a current iteration", null, muted("No item is in an iteration that covers today.")));
+  } else charts.push(frame("g-burndown", "Burn down", "Needs an iteration", null, muted("No item is in an iteration yet.")));
 
   // Velocity
   {
@@ -225,11 +229,20 @@ function graphs(self, data, M) {
       .when(Boolean(it.status), (el) => el.child(pill(it.status, statusColor(data, it.status), true)))),
     drillState.total > drillItems.length ? muted(`and ${drillState.total - drillItems.length} more`) : null) : null;
 
+  const bdMeta = (i) => [i.tag, fmtRange(i)].filter(Boolean).join(" · ");
+  const bdDropdown = bdTitles.length ? dropdown({
+    id: "pm-burndown", openKey: "pm.menu", value: bdTitle, width: 260, onPick: (v) => setPick("pm.burndown", v),
+    label: D ? `${D.iter.title}${D.iter.tag ? ` · ${D.iter.tag}` : ""}` : "Iteration",
+    options: M.iterations.filter((i) => M.burndowns[i.title]).map((i) => ({ value: i.title, label: i.title, sub: bdMeta(i) })),
+  }) : null;
   return [
-    h_flex().gap(8).items_center()
-      .child(div().text_size(12).text_color(t.dim).child("Measure"))
-      .child(seg("m-count", "Items", metric === "count", () => setPick("pm.metric", "count")))
-      .child(seg("m-points", "Estimate points", metric === "points", () => setPick("pm.metric", "points"))),
+    v_flex().relative()
+      .child(h_flex().gap(8).items_center()
+        .child(div().text_size(12).text_color(t.dim).child("Measure"))
+        .child(seg("m-count", "Items", metric === "count", () => setPick("pm.metric", "count")))
+        .child(seg("m-points", "Estimate points", metric === "points", () => setPick("pm.metric", "points")))
+        .when(Boolean(bdDropdown), (el) => el.child(div().w(16)).child(div().text_size(12).text_color(t.dim).child("Burn down iteration")).child(bdDropdown)))
+      .when(Boolean(dropdownCatcher("pm.menu")), (el) => el.child(dropdownCatcher("pm.menu"))),
     drillPanel,
     ...rows,
   ];
