@@ -178,7 +178,7 @@ function evidencePanel(M) {
     h_flex().gap(12).flex_wrap().items_stretch()
       .child(v_flex().gap(12).flex_basis(0).flex_grow(1).min_w(300).children(matrixView(M)))
       .child(sub("cmp-checks").flex_basis(0).flex_grow(2).min_w(380).gap(8)
-        .child(div().text_size(11).font_semibold().text_color(t.muted).child(`CHECKS · LEAST OFTEN PASSED FIRST (TOP ${CAP})`))
+        .child(div().text_size(11).font_semibold().text_color(t.muted).child(`CHECKS (TOP ${CAP}) · LEAST OFTEN PASSED FIRST`))
         .child(a.checks.length ? v_flex().gap(7).children(a.checks.slice(0, CAP).map((c, i) => checkRow(c, i, w))) : muted("No PR names a check in its confidence basis or limitations."))),
     who ? `Assessed by ${who}.` : null,
     "From assessments.confidence in each PR's metadata: basis lists what passed, limitations what was not run or failed, and acceptance criteria QA couldn't validate. Each check counts once per PR.");
