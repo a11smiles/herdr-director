@@ -387,20 +387,83 @@ function funnelPanel(M) {
     dimLine("Stage pass rates multiply: four stages at 95% roll up to 81% (§4.6). Trains are read from train-metadata, else from the train PR's Included PRs table and Left out list; set roi.trainChecks to use check runs instead. A stage with no data is left out of the product."));
 }
 
+// Fewer decided PRs than this and a rate or a comparison is more guess than measurement.
+const MIN_DECIDED = 5;
+const GOOD = "#3FBFA0", WARN = "#c98500", BAD = "#F2705F";
+const rateColor = (r) => (r == null ? theme().dim : r >= 0.8 ? GOOD : r >= 0.6 ? WARN : BAD);
+
 function agentsPanel(M) {
   const t = theme(), G = M.agents;
-  const W = [0, 70, 60, 60, 90, 90];
+  const rows = G.rows;
+  const ranked = rows.filter((r) => r.key !== "unattributed" && r.decided >= MIN_DECIDED && r.U != null).sort((a, b) => a.U - b.U);
+  const best = ranked[0] ?? null;
+
+  // The table: what each harness · model did and what a PR it got accepted cost.
+  const col = (w, el) => el.w(w).flex_none();
+  const head = h_flex().gap(10).items_center().py(5).text_size(11).font_semibold().text_color(t.muted).border_b(1).border_color(t.border)
+    .child(div().flex_1().min_w(0).child("Harness · model"))
+    .child(col(70, div().text_right().child("PRs tried")))
+    .child(col(150, div().text_right().child("Accepted")))
+    .child(col(100, div().text_right().child("Cost per try")))
+    .child(col(150, div().text_right().child("Cost per accepted PR")));
+  const row = (r, i) => {
+    const un = r.key === "unattributed", few = !un && r.decided < MIN_DECIDED, isBest = best && r.key === best.key;
+    return h_flex().id(`roi-ag-${i}`).gap(10).items_center().py(7).text_size(12.5).border_b(1).border_color(t.border)
+      .child(h_flex().flex_1().min_w(0).gap(8).items_center()
+        .child(div().min_w(0).truncate().text_color(un ? t.dim : t.foreground).child(un ? "Unattributed" : r.key))
+        .when(isBest, (el) => el.child(chip("Best value", { color: GOOD, h: 20 })))
+        .when(few, (el) => el.child(chip("few PRs", { color: t.dim, h: 20 })))
+        .when(un, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child("no agent recorded for these PRs"))))
+      .child(col(70, div().text_right().font_family("JetBrains Mono").text_size(12).child(String(r.attempts))))
+      .child(col(150, h_flex().gap(8).items_center().justify_end()
+        .child(div().w(60).h(6).flex_none().rounded(3).bg(t.input).child(div().h_full().rounded(3).w(`${Math.round((r.R ?? 0) * 100)}%`).bg(rateColor(r.R))))
+        .child(div().w(40).text_right().font_family("JetBrains Mono").text_size(12).child(rate(r.R)))))
+      .child(col(100, div().text_right().font_family("JetBrains Mono").text_size(12).text_color(t.muted).child(money(r.perAttempt))))
+      .child(col(150, div().text_right().font_family("JetBrains Mono").text_size(12).when(isBest, (el) => el.font_semibold().text_color(GOOD)).child(money(r.U))));
+  };
+  const table = rows.length ? v_flex().child(head).children(rows.map(row)) : muted("No task PRs in this period.");
+
+  // The step-ups: is the next, pricier model worth what it costs? Worth it first, then not, then too few PRs to say.
+  const pairs = (G.pairs ?? []).filter((p) => Number.isFinite(p.cRatio) && Number.isFinite(p.rRatio)).map((p) => ({ ...p, enough: p.fromRow.decided >= MIN_DECIDED && p.toRow.decided >= MIN_DECIDED }))
+    .sort((a, b) => (a.enough ? (a.passes ? 0 : 1) : 2) - (b.enough ? (b.passes ? 0 : 1) : 2));
+  const pays = pairs.filter((p) => p.enough && p.passes);
+  const summary = v_flex().gap(4)
+    .child(div().text_size(13).font_semibold().child(best ? `Best value so far: ${best.key}` : "No clear best value yet"))
+    .child(div().text_size(12).text_color(t.muted).child(best
+      ? `${money(best.U)} per accepted PR, with ${rate(best.R)} of its ${plural(best.decided, "decided PR")} accepted.`
+      : `Needs at least ${MIN_DECIDED} decided PRs on a harness · model that recorded its agent.`));
+  const card = (p, i) => {
+    const max = Math.max(p.cRatio, p.rRatio, 1) * 1.05;
+    const verdict = !p.enough ? chip("Too few PRs to tell", { color: t.dim }) : chip(p.passes ? "Worth it" : "Not worth it", { color: p.passes ? GOOD : BAD });
+    const ceiling = p.fromRow.R >= 0.995 ? `${p.from} is already accepted every time, so a pricier model can only add cost.`
+      : `${p.from} is accepted ${rate(p.fromRow.R)} of the time, so no model could justify costing more than ${ratio(p.ceiling)} as much per try.`;
+    const result = p.passes
+      ? `Each accepted PR costs ${money(p.toRow.U)} on ${p.to} against ${money(p.fromRow.U)} on ${p.from}: stepping up saves money.`
+      : `Each accepted PR costs ${money(p.toRow.U)} on ${p.to} against ${money(p.fromRow.U)} on ${p.from}: stay on ${p.from}.`;
+    return v_flex().id(`roi-pair-${i}`).gap(8).p(12).rounded(8).bg(t.raised).border(1).border_color(t.border).min_w(0)
+      .child(h_flex().gap(10).items_center()
+        .child(h_flex().flex_1().min_w(0).gap(8).items_center().text_size(12.5)
+          .child(div().min_w(0).truncate().text_color(t.muted).child(p.from))
+          .child(div().flex_none().text_color(t.dim).child("→"))
+          .child(div().min_w(0).truncate().font_semibold().child(p.to)))
+        .child(verdict))
+      .child(v_flex().gap(6)
+        .child(hbar(`roi-pair-${i}-c`, "Costs more per try", p.cRatio, max, WARN, ratio(p.cRatio), `${p.to} costs ${ratio(p.cRatio)} what ${p.from} does for each PR it tries`, 52))
+        .child(hbar(`roi-pair-${i}-r`, "Gets accepted more often", p.rRatio, max, GOOD, ratio(p.rRatio), `${p.to}'s PRs are accepted ${ratio(p.rRatio)} as often as ${p.from}'s`, 52)))
+      .child(div().text_size(12).text_color(t.muted).child(p.enough ? result : `${result.split(":")[0]} (on few PRs: treat this as a guess).`))
+      .child(div().text_size(11.5).text_color(t.dim).child(ceiling));
+  };
+  const stepUps = pairs.length ? v_flex().gap(10)
+    .child(v_flex().gap(4)
+      .child(div().text_size(11).font_semibold().text_color(t.muted).child("IS A PRICIER MODEL WORTH IT?"))
+      .child(div().text_size(12).text_color(t.muted).child(`Each card compares a model with the next more expensive one. Stepping up pays off only when the extra cost per try is smaller than the gain in PRs accepted (the longer bar wins). ${pays.length ? `${pays.length} of ${pairs.length} pay off: ${pays.map((p) => `${p.from} → ${p.to}`).join("; ")}.` : `None of the ${pairs.length} pay off yet, so the cheaper model of each pair is the better buy.`}`)))
+    .child(v_flex().gap(8).children(pairs.map(card))) : null;
+
   return panel("roi-agents", "By harness and model",
-    G.rows.length ? v_flex()
-      .child(tableRow(["Harness · model", "Attempts", "Decided", "R", "Cost/attempt", "U"], W, { head: true }))
-      .children(G.rows.map((r, i) => tableRow([r.key, r.attempts, r.decided, rate(r.R), money(r.perAttempt), money(r.U)], W).id(`roi-ag-${i}`)))
-      : muted("No task PRs in this period."),
-    G.pairs.length ? v_flex().gap(6).children(G.pairs.map((p, i) => h_flex().id(`roi-pair-${i}`).gap(8).items_center().flex_wrap().text_size(12.5)
-      .child(div().text_color(t.muted).child(`${p.from} → ${p.to}:`))
-      .child(div().font_family("JetBrains Mono").child(`C₂÷C₁ ${ratio(p.cRatio)} vs R₂÷R₁ ${ratio(p.rRatio)}`))
-      .child(chip(p.passes ? "escalation pays" : "escalation doesn't pay", { color: p.passes ? "#3FBFA0" : "#F2705F" }))
-      .child(div().text_size(12).text_color(t.dim).child(`ceiling 1÷R₁ = ${ratio(p.ceiling)}`)))) : null,
-    dimLine(`Cost per attempt is full cost: TCAD shared among harness · model groups by agent ${G.basis === "tokens" ? "tokens" : "active time"} (pr-metadata, else ledger sessions on the PR's branch; roi.costAttribution switches to ${G.basis === "tokens" ? "active" : "tokens"}). U₂ < U₁ exactly when C₂÷C₁ < R₂÷R₁ (§4.7); groups are compared cheapest first.`));
+    rows.length ? summary : null,
+    table,
+    stepUps,
+    dimLine(`Accepted is the share of decided PRs that were accepted. Cost per try is full cost: TCAD shared among harness · model groups by agent ${G.basis === "tokens" ? "tokens" : "active time"} (pr-metadata, else ledger sessions on the PR's branch; roi.costAttribution switches to ${G.basis === "tokens" ? "active" : "tokens"}), divided by the PRs tried. Cost per accepted PR is that cost divided by the PRs accepted (U). A step up from the cheaper model to the next pays off exactly when U₂ < U₁, that is when C₂÷C₁ < R₂÷R₁ (§4.7); the ceiling is 1÷R₁. Fewer than ${MIN_DECIDED} decided PRs on either side is marked as too few to call.`));
 }
 
 function typesPanel(M) {

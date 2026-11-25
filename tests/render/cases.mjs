@@ -100,6 +100,31 @@ roi.R.gh.at = Date.now(); roi.R.gh.since = null; roi.R.gh.loading = false; roi.R
 H.setShared("director.roi.period", 30);
 roi.R.model = build(30, { inference, ledger }, { apiEquivalent: {} }); render(roiView, "local tokens without prices", 30);
 
+// The harness · model panel: a best value, and a card per step-up that says in words whether it pays, or that there are too few PRs.
+{
+  const row = (key, attempts, decided, R, perAttempt) => ({ key, attempts, decided, R, perAttempt, U: perAttempt / R, A: attempts * R, cost: perAttempt * attempts, weight: 1 });
+  const cheap = row("claude-code · claude-haiku-5-5", 20, 20, 0.7, 10), mid = row("codex · gpt-6.1-sol", 20, 20, 0.95, 12), big = row("claude-code · claude-opus-5-5", 20, 20, 0.72, 40), tiny = row("copilot-cli · gpt-6", 2, 2, 1, 50);
+  const pair = (a, b) => ({ from: a.key, to: b.key, fromRow: a, toRow: b, cRatio: b.perAttempt / a.perAttempt, rRatio: b.R / a.R, passes: b.perAttempt / a.perAttempt < b.R / a.R, ceiling: 1 / a.R });
+  const mm = build(30, { prs: prs.slice(0, 120) }, full);
+  mm.agents = { basis: "active", weighted: true, rows: [cheap, mid, big, tiny, { key: "unattributed", attempts: 90, decided: 80, R: 0.7, perAttempt: 0.4, U: 0.6 }], pairs: [pair(cheap, mid), pair(mid, big), pair(big, tiny)] };
+  roi.R.model = mm;
+  let tree;
+  render({ render() { tree = roiView.render.call(this, cx); return tree; } }, "roi: harness · model panel with step-ups", 30);
+  const text = []; walk(tree, (st) => { for (const k of st.kids) if (typeof k === "string") text.push(k); });
+  const all = text.join(" | ");
+  const checks = [
+    ["names the best value", /Best value so far: codex · gpt-6\.1-sol/.test(all)],
+    ["marks the best value row", all.includes("Best value")],
+    ["flags a row with few PRs", all.includes("few PRs")],
+    ["calls the unattributed row what it is", all.includes("Unattributed") && all.includes("no agent recorded")],
+    ["a step-up that pays says so", all.includes("Worth it") && all.includes("stepping up saves money")],
+    ["a step-up that doesn't says to stay", all.includes("Not worth it") && /stay on codex · gpt-6\.1-sol/.test(all)],
+    ["a comparison on too few PRs says so", all.includes("Too few PRs to tell")],
+    ["the summary counts what pays", /1 of 3 pay off: claude-code · claude-haiku-5-5 → codex · gpt-6\.1-sol/.test(all)],
+  ];
+  for (const [name, ok] of checks) { console.log((ok ? "ok   " : "FAIL ") + "roi panel: " + name); if (!ok) failures++; }
+}
+
 // settings dialog: empty config, full config, collect
 setCfg({ repos: [] }); const s0 = render(roiSettings, "settings, empty config"); console.log("     collect:", JSON.stringify(s0.collect()).slice(0, 200));
 setCfg({ repos: [], roi: full }); const s1 = render(roiSettings, "settings, full config");

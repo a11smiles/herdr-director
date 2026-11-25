@@ -434,14 +434,16 @@ function metaWork(meta) {
 }
 
 /** "<harness> · <model>" of the agent that did a PR's work: its developer (most active), else whoever was most active. */
+// The same harness is written "Claude Code" in a PR's metadata and "claude-code" in the ledger: one name, lower case with hyphens.
+const harnessName = (h) => String(h ?? "").trim().toLowerCase().replace(/\s+/g, "-") || "unknown";
 export function agentKey(meta, ledgerSessions) {
   const agents = Array.isArray(meta?.agents) ? meta.agents : [];
   const devs = agents.filter((a) => a.role === "developer");
   const pool = devs.length ? devs : agents;
   const top = [...pool].sort((a, b) => (b.activeSeconds || 0) - (a.activeSeconds || 0))[0];
-  if (top) return `${top.harness ?? "unknown"} · ${top.model ?? "unknown"}`;
+  if (top) return `${harnessName(top.harness)} · ${top.model ?? "unknown"}`;
   const s = [...(ledgerSessions ?? [])].sort((a, b) => (b.activeSeconds || 0) - (a.activeSeconds || 0))[0];
-  if (s) return `${s.harness ?? "unknown"} · ${topModel(s) ?? "unknown"}`;
+  if (s) return `${harnessName(s.harness)} · ${topModel(s) ?? "unknown"}`;
   return null;
 }
 const topModel = (line) => [...(line.models ?? [])].sort((a, b) => (b.calls || 0) - (a.calls || 0))[0]?.model ?? null;
@@ -765,7 +767,7 @@ export function byAgent(fig, ledgerBySession, basis = "active") {
   const pairs = [];
   for (let i = 1; i < comparable.length; i++) {
     const lo = comparable[i - 1], hi = comparable[i];
-    pairs.push({ from: lo.key, to: hi.key, ...escalation(lo.perAttempt, lo.R, hi.perAttempt, hi.R) });
+    pairs.push({ from: lo.key, to: hi.key, fromRow: lo, toRow: hi, ...escalation(lo.perAttempt, lo.R, hi.perAttempt, hi.R) });
   }
   return { rows, pairs, basis, weighted: totalW > 0 };
 }
