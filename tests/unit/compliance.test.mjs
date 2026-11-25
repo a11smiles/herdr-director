@@ -63,6 +63,20 @@ test("commits without a note are listed for the last 30 days only, whatever the 
   assert.equal(m.commits.total, 5, "coverage still counts the whole period");
 });
 
+test("confidence evidence: risk x confidence, checks that passed or fell short, and who assessed", () => {
+  const m1 = meta({ risk: "R2", confidence: "C0" }); m1.assessments.confidence.basis = ["CodeQL passed", "delivery-check passed"]; m1.assessments.confidence.limitations = ["pnpm test not run", "delivery-check failed", "Criterion 1: x", "Criterion 3: y"]; m1.assessments.confidence.assessor = "rev"; m1.assessments.risk.assessor = "rev";
+  const m2 = meta({ risk: "R2", confidence: "C0" }); m2.assessments.confidence.basis = ["CodeQL passed"]; m2.assessments.confidence.limitations = ["pnpm test not run"];
+  const m = buildCompliance({ now: NOW, periodDays: 30, prs: [pr({ meta: m1 }), pr({ meta: m2 })], commits: [] });
+  assert.equal(m.assessments.matrix["R2|C0"], 2);
+  const by = Object.fromEntries(m.assessments.checks.map((c) => [c.name, c]));
+  assert.deepEqual([by["pnpm test"].notRun, by["pnpm test"].passed], [2, 0]);
+  assert.deepEqual([by["CodeQL"].passed, by["CodeQL"].notRun], [2, 0]);
+  assert.deepEqual([by["delivery-check"].passed, by["delivery-check"].failed], [0, 1], "a limitation outranks the same check once per PR");
+  assert.equal(by["Acceptance criteria validated by QA"].notRun, 1, "counted once per PR, not per criterion");
+  assert.equal(m.assessments.checks[0].name, "pnpm test", "most often short first");
+  assert.deepEqual(m.assessments.assessors, [{ name: "rev", count: 1 }]);
+});
+
 test("assessments count security review, risk, confidence and risk domains", () => {
   const m = build([
     pr({ meta: meta({ security: "performed", risk: "low", confidence: "high", domains: ["tooling", "auth"] }) }),

@@ -72,7 +72,7 @@ export function buildCompliance({ now, periodDays, prs = [], commits = [], since
   retained.agentShare = retained.totalLines > 0 ? retained.agentLines / retained.totalLines : null;
 
   // Assessments.
-  const sec = { performed: 0, notPerformed: 0 }, risk = { levels: {}, rated: 0 }, conf = { levels: {}, rated: 0 }, domains = {}, limits = {};
+  const sec = { performed: 0, notPerformed: 0 }, risk = { levels: {}, rated: 0 }, conf = { levels: {}, rated: 0 }, domains = {}, limits = {}, matrix = {}, assessors = {}, checks = {};
   for (const p of withMeta) {
     const a = p.meta.assessments ?? {};
     if (performed(a.risk?.securityReview)) sec.performed += 1; else sec.notPerformed += 1;
@@ -80,6 +80,19 @@ export function buildCompliance({ now, periodDays, prs = [], commits = [], since
     tally(risk.levels, rl); if (!unknown(rl)) risk.rated += 1;
     tally(conf.levels, cl); if (!unknown(cl)) conf.rated += 1;
     for (const l of a.confidence?.limitations ?? []) tally(limits, l);
+    const lv = (x) => String(x ?? "").trim().toUpperCase();
+    tally(matrix, `${lv(a.risk?.level)}|${lv(a.confidence?.level)}`);
+    for (const who of new Set([a.confidence?.assessor, a.risk?.assessor].filter(Boolean))) tally(assessors, who);
+    // What the confidence rests on: each check named in basis ("… passed") or limitations ("… not run" / "… failed",
+    // or an acceptance criterion QA couldn't validate), once per PR.
+    const seen = new Map();
+    const note = (name, state) => { if (!seen.has(name) || state !== "passed") seen.set(name, state); };
+    for (const b of a.confidence?.basis ?? []) { const m = /^(.*\S)\s+(passed)$/i.exec(b); if (m) note(m[1], "passed"); }
+    for (const l of a.confidence?.limitations ?? []) {
+      if (/^criterion\s+\d+/i.test(l)) { note("Acceptance criteria validated by QA", "notRun"); continue; }
+      const m = /^(.*\S)\s+(not run|failed)$/i.exec(l); if (m) note(m[1], /failed/i.test(m[2]) ? "failed" : "notRun");
+    }
+    for (const [name, state] of seen) { const c = (checks[name] ??= { name, passed: 0, notRun: 0, failed: 0 }); c[state] += 1; }
   }
 
   // Domains are the ones each PR's metadata names under assessments.risk.domains, once per PR.
@@ -151,7 +164,7 @@ export function buildCompliance({ now, periodDays, prs = [], commits = [], since
     prs: { before: early.length, adoptedAt: adopted, merged: tasks.length, train: trains.length, withMeta: withMeta.length, coverage: tasks.length ? withMeta.length / tasks.length : null,
       missing: tasks.filter((p) => !p.meta).sort((a, b) => b.mergedAt - a.mergedAt).map((p) => brief(p)) },
     retained,
-    assessments: { bands: retained.bands, security: sec, risk, confidence: conf, domains: byCount(domains), limitations: byCount(limits).map(({ name, count }) => ({ text: name, count })) },
+    assessments: { matrix, assessors: byCount(assessors), checks: Object.values(checks).sort((x, y) => (y.notRun + y.failed) - (x.notRun + x.failed) || y.passed - x.passed || x.name.localeCompare(y.name)), bands: retained.bands, security: sec, risk, confidence: conf, domains: byCount(domains), limitations: byCount(limits).map(({ name, count }) => ({ text: name, count })) },
     attention, authors, weekly, commits: cm,
   };
 }

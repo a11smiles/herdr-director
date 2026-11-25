@@ -121,6 +121,53 @@ function assessmentsPanel(M) {
     "Hover a legend row for its rubric. Contribution is the agent-authored share of retained changed lines. Domains are the ones named in each PR's metadata (assessments.risk.domains). Unknown means no approved rubric was applied.");
 }
 
+// ---------- confidence evidence: risk against confidence, and the checks behind it ----------
+
+const RISKS = ["R0", "R1", "R2", "R3"], CONFS = ["C0", "C1", "C2", "C3", "C4"];
+
+function matrixView(M) {
+  const t = theme(), cells = M.assessments.matrix, w = M.prs.withMeta;
+  const rated = RISKS.reduce((n, r) => n + CONFS.reduce((m, c) => m + (cells[`${r}|${c}`] ?? 0), 0), 0);
+  const cell = (r, c, ri, ci) => {
+    const n = cells[`${r}|${c}`] ?? 0, gap = ri - ci;
+    const tint = n === 0 ? null : gap >= 2 ? BAD : gap === 1 ? WARN : GOOD;
+    return div().id(`cmp-mx-${r}-${c}`).flex_basis(0).flex_grow(1).h(38).flex().items_center().justify_center().rounded(6).font_family("JetBrains Mono").text_size(13)
+      .bg(tint ? `${tint}38` : t.surface).border(1).border_color(tint ?? t.border).text_color(n ? t.foreground : t.dim)
+      .tooltip(`${r} risk at ${c} confidence: ${plural(n, "PR")}`).child(n ? String(n) : "·");
+  };
+  return v_flex().gap(6).flex_basis(0).flex_grow(1).min_w(280)
+    .child(div().text_size(11).font_semibold().text_color(t.muted).child("RISK × CONFIDENCE · MERGED PRs"))
+    .child(h_flex().gap(4).child(div().w(30).flex_none()).children(CONFS.map((c) => div().flex_basis(0).flex_grow(1).text_center().text_size(11).text_color(t.dim).child(c))))
+    .children(RISKS.map((r, ri) => h_flex().gap(4).items_center().child(div().w(30).flex_none().text_size(11).text_color(t.dim).child(r)).children(CONFS.map((c, ci) => cell(r, c, ri, ci)))))
+    .child(div().text_size(11.5).text_color(t.dim).line_height(1.45).child(`Red: risk well above confidence (the gap to close). ${rated < w ? `${plural(w - rated, "PR")} not rated.` : ""}`));
+}
+
+function checkRow(c, i, w) {
+  const t = theme(), n = c.passed + c.notRun + c.failed;
+  const part = (v, color) => div().h_full().flex_basis(0).flex_grow(v).bg(color);
+  return h_flex().id(`cmp-ck-${i}`).gap(10).items_center().text_size(12.5)
+    .tooltip(`${c.name}: ${c.passed} passed, ${c.notRun} not run, ${c.failed} failed (of ${plural(n, "PR")} that mention it)`)
+    .child(div().flex_basis(0).flex_grow(3).min_w(0).truncate().text_color(t.muted).child(c.name))
+    .child(h_flex().flex_basis(0).flex_grow(2).min_w(60).h(12).rounded(3).overflow_hidden().bg(t.input)
+      .children([c.passed && part(c.passed, GOOD), c.notRun && part(c.notRun, WARN), c.failed && part(c.failed, BAD)].filter(Boolean)))
+    .child(div().w(70).flex_none().text_right().font_family("JetBrains Mono").text_size(11.5).child(`${n - c.passed}/${w} short`));
+}
+
+function evidencePanel(M) {
+  const t = theme(), a = M.assessments, w = M.prs.withMeta, CAP = 14;
+  if (!w) return null;
+  const who = a.assessors.map((x) => `${x.name} (${plural(x.count, "PR")})`).join(" · ");
+  return frame("cmp-ev", "What confidence rests on", "The checks each PR's confidence rating cites, and the ones it says weren't run or failed", [["Passed", GOOD, "box"], ["Not run", WARN, "box"], ["Failed", BAD, "box"]],
+    h_flex().gap(24).flex_wrap().items_start()
+      .child(matrixView(M))
+      .child(v_flex().gap(8).flex_basis(0).flex_grow(2).min_w(320)
+        .child(div().text_size(11).font_semibold().text_color(t.muted).child("CHECKS · MOST OFTEN SHORT FIRST"))
+        .child(a.checks.length ? v_flex().gap(7).children(a.checks.slice(0, CAP).map((c, i) => checkRow(c, i, w))) : muted("No PR names a check in its confidence basis or limitations."))
+        .when(a.checks.length > CAP, (el) => el.child(muted(`and ${a.checks.length - CAP} more.`)))),
+    who ? `Assessed by ${who}.` : null,
+    "From assessments.confidence in each PR's metadata: basis lists what passed, limitations what was not run or failed, and acceptance criteria QA couldn't validate. Each check counts once per PR.");
+}
+
 function attentionPanel(M) {
   const t = theme(), list = M.attention, CAP = 15;
   const row = (p, i) => h_flex().id(`cmp-att-${i}`).gap(10).items_center().py(6).cursor_pointer().border_b(1).border_color(t.border).text_size(12.5)
@@ -211,6 +258,7 @@ export const complianceView = {
       kpis(M),
       cards(coverageChart(M), retainedChart(M)),
       assessmentsPanel(M).min_w(0),
+      evidencePanel(M),
       attentionPanel(M),
       authorsPanels(M),
       notesPanel(M),
