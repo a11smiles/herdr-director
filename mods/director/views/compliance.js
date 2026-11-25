@@ -153,10 +153,10 @@ function matrixView(M) {
   const lanes = [...LANES, "none"].filter((l) => l !== "none" || RISKS.some((r) => L[`none|${r}`]));
   return [grid("RISK × CONFIDENCE · MERGED PRs", RISKS, CONFS, (r, c) => cells[`${r}|${c}`] ?? 0, gridTint, (r, c, n) => `${r} risk at ${c} confidence: ${plural(n, "PR")}`,
       `Red: risk well above confidence (the gap to close). ${rated < w ? `${plural(w - rated, "PR")} not rated.` : ""}`),
-    grid("LANE × RISK · MERGED PRs", lanes.map((l) => (l === "none" ? "no lane" : l)), RISKS, (l, r) => L[`${l === "no lane" ? "none" : l}|${r}`] ?? 0,
-      (li, ci) => (lanes[li] === "none" ? WARN : LANES.indexOf(lanes[li]) < laneNeeded(RISKS[ci]) ? WARN : GOOD),
+    grid("LANE × RISK · MERGED PRs", lanes.map((l) => (l === "none" ? "No Lane" : l)), RISKS, (l, r) => L[`${l === "No Lane" ? "none" : l}|${r}`] ?? 0,
+      (li, ci) => (lanes[li] === "none" ? WARN : LANES.indexOf(lanes[li]) < laneNeeded(RISKS[ci]) ? BAD : GOOD),
       (l, r, n) => `${l} lane, ${r} risk: ${plural(n, "PR")}`,
-      `Orange means the lane is lower than the risk calls for. Needed: any lane for R0, Standard or High for R1, High for R2 and R3. A PR with no Lane: line is also orange. ${LB.below + LB.none ? `${plural(LB.below, "PR")} ${LB.below === 1 ? "is" : "are"} in a lane that is too low, and ${LB.none} ${LB.none === 1 ? "has" : "have"} no lane.` : "No PR is in a lane that is too low."}`)];
+      `Red means the lane is lower than the risk calls for. Needed: any lane for R0, Standard or High for R1, High for R2 and R3. Orange means the PR has no Lane: line. ${LB.below + LB.none ? `${plural(LB.below, "PR")} ${LB.below === 1 ? "is" : "are"} in a lane that is too low, and ${LB.none} ${LB.none === 1 ? "has" : "have"} no lane.` : "No PR is in a lane that is too low."}`)];
 }
 
 function checkRow(c, i, w) {
