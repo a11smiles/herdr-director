@@ -120,7 +120,7 @@ roi.R.model = build(30, { inference, ledger }, { apiEquivalent: {} }); render(ro
     ["a row with few PRs says to run more work first", all.includes("Too few PRs") && all.includes("Run more work on it before judging")],
     ["PRs with no agent recorded (human or no metadata) are left out", !all.includes("Unattributed") && !all.includes("No agent was recorded")],
     ["states what moving the work would have saved, with its assumption", /would have saved about \$[\d,.]+ in this period/.test(all) && all.includes("Harder work may need a pricier model")],
-    ["PRs with no developer aren't judged and say why", all.includes("No developer recorded") && all.includes("no model to judge")],
+    ["PRs with no developer recorded are left out too", !all.includes("No developer recorded") && !all.includes("no-developer")],
     ["other roles are listed by use, not graded", all.includes("OTHER ROLES · USE ONLY") && all.includes("security") && all.includes("codex · gpt-6.2-sol (4 PRs, 1.5 h)") && all.includes("Compared by developer only")],
     ["a risk selector splits the comparison", all.includes("RISK OF THE CHANGE") && all.includes("R0 (20)") && all.includes("R2 (40)")],
     ["no ratios or arrows between models are left", !all.includes("C₂÷C₁") && !all.includes("Gets accepted more often") && !all.includes("→")],

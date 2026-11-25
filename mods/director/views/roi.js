@@ -406,7 +406,6 @@ function verdictOf(r, best) {
 }
 
 const SKIP = (k) => k === "unattributed" || k === "no-developer";
-const SKIP_NOTE = { "no-developer": ["No developer recorded", "These PRs name agents (such as a security reviewer) but no developer, so there is no model to judge."] };
 const hrs = (sec) => (sec >= 3600 ? `${(sec / 3600).toFixed(1)} h` : `${Math.round(sec / 60)} min`);
 
 /** Who filled each role: use only, since acceptance judges the developer. */
@@ -424,8 +423,8 @@ function rolesList(G) {
 function agentsPanel(M) {
   const t = theme(), G = M.agents;
   const sel = pick("roi.risk", "all"), risk = sel !== "all" && G.byRisk?.[sel] ? sel : "all";
-  // PRs with no agent recorded are human work or have no metadata: nothing to compare, so they're left out.
-  const rows = (risk === "all" ? G.rows : G.byRisk[risk].rows).filter((r) => r.key !== "unattributed");
+  // PRs with no agent recorded, or none as developer, are human work or have no metadata: nothing to compare, so they're left out.
+  const rows = (risk === "all" ? G.rows : G.byRisk[risk].rows).filter((r) => !SKIP(r.key));
   const best = rows.filter((r) => !SKIP(r.key) && r.decided >= MIN_DECIDED && r.U != null).sort((a, b) => a.U - b.U)[0] ?? null;
   // What moving the pricier models' accepted PRs to the best one would have saved, at the best one's cost.
   const saving = best ? rows.filter((r) => r.key !== best.key && !SKIP(r.key) && r.decided >= MIN_DECIDED && r.U > best.U * CLOSE && r.A > 0)
@@ -449,11 +448,11 @@ function agentsPanel(M) {
     .child(col(150, div().text_right().child("Cost per accepted PR")))
     .child(col(140, div().text_right().child("What to do")));
   const row = (r, i) => {
-    const un = r.key === "no-developer", v = verdictOf(r, best);
+    const v = verdictOf(r, best);
     return h_flex().id(`roi-ag-${i}`).gap(10).items_center().py(8).text_size(12.5).border_b(1).border_color(t.border)
       .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(div().min_w(0).truncate().text_color(un ? t.dim : t.foreground).child(un ? SKIP_NOTE[r.key][0] : r.key))
-        .child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(un ? SKIP_NOTE[r.key][1] : v?.note ?? " ")))
+        .child(div().min_w(0).truncate().text_color(t.foreground).child(r.key))
+        .child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(v?.note ?? " ")))
       .child(col(70, div().text_right().font_family("JetBrains Mono").text_size(12).child(String(r.attempts))))
       .child(col(150, h_flex().gap(8).items_center().justify_end()
         .child(div().w(60).h(6).flex_none().rounded(3).bg(t.input).child(div().h_full().rounded(3).w(`${Math.round((r.R ?? 0) * 100)}%`).bg(rateColor(r.R))))
@@ -469,7 +468,7 @@ function agentsPanel(M) {
       .when((G.levels ?? []).length > 1, (el) => el.child(v_flex().gap(6)
         .child(div().text_size(11).font_semibold().text_color(t.muted).child("RISK OF THE CHANGE · compare models on work of the same risk"))
         .child(h_flex().gap(6).flex_wrap()
-          .child(seg("roi-risk-all", `All (${plural(G.rows.filter((r) => r.key !== "unattributed").reduce((a, r) => a + r.attempts, 0), "PR")})`, risk === "all", () => setPick("roi.risk", "all")))
+          .child(seg("roi-risk-all", `All (${plural(G.rows.filter((r) => !SKIP(r.key)).reduce((a, r) => a + r.attempts, 0), "PR")})`, risk === "all", () => setPick("roi.risk", "all")))
           .children(G.levels.map((l) => seg(`roi-risk-${l}`, `${l === "unrated" ? "Unrated" : l} (${G.byRisk[l].prs})`, risk === l, () => setPick("roi.risk", l)))))))
       .child(table).when(Boolean(rolesList(G)), (el) => el.child(rolesList(G))),
     dimLine(`A PR is credited to its developer agent (the role that writes the change); architect, security and other roles are listed by use, not graded. Cost per accepted PR is what a PR that lands costs you on average, failures included: the harness · model's share of full cost (TCAD shared among groups by agent ${G.basis === "tokens" ? "tokens" : "active time"}; pr-metadata, else ledger sessions on the PR's branch; roi.costAttribution switches to ${G.basis === "tokens" ? "active" : "tokens"}) divided by the PRs accepted (U). Accepted is the share of decided PRs that were accepted (R). Rows are judged against the cheapest one with at least ${MIN_DECIDED} decided PRs: within ${ratio(CLOSE)} of it is about as good, up to ${ratio(FAR)} costs more, past that the work should move. This is the same test as §4.7's escalation rule (a pricier model pays only when C₂÷C₁ < R₂÷R₁, which is exactly U₂ < U₁), without the pairs.`));
