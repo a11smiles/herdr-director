@@ -155,7 +155,7 @@ roi.R.model = build(30, { inference, ledger }, { apiEquivalent: {} }); render(ro
   check("the headline tiles stretch to the tallest one, so no tile is shorter than its neighbors", stretches("cmp-cov"));
   check("PR metadata coverage is the share that carry it", /PR METADATA/i.test(all) && all.includes("8 of 12 merged PRs carry it") && all.includes("4 PRs merged without it"));
   check("agent-authored share and the human lines are shown", all.includes("Agent-authored share of retained lines") && /Human: \d+ lines/.test(all));
-  check("assessments say what is unrated", /SECURITY REVIEW/.test(all) && /RISK LEVEL/.test(all) && /CONFIDENCE/.test(all) && all.includes("unknown") && all.includes("Most common limitation"));
+  check("assessments are five pies in one full-width card", (() => { const found = new Set(); walk(treeOf.full, (st) => { if (st.id) found.add(st.id); }); return ["band", "conf", "risk", "sec", "dom"].every((k) => found.has(`cmp-as-${k}`)); })() && /AGENT CONTRIBUTION/.test(all) && /SECURITY REVIEW/.test(all) && /RISK/.test(all) && /CONFIDENCE/.test(all) && /DOMAINS/.test(all) && all.includes("Most common limitation"));
   check("the PRs needing attention are listed with their reasons", /NEEDS ATTENTION · 11 PRs/i.test(all) && all.includes("No metadata") && all.includes("Risk not rated") && all.includes("Human-written lines"));
   check("who wrote the code, by harness · model and by role", all.includes("claude-code · claude-sonnet-5-5") && all.includes("architect") && all.includes("developer"));
   check("commit notes: coverage, the agents that made them, and commits without a note", all.includes("have an agent note") && all.includes("high") && all.includes("LATEST COMMITS WITHOUT A NOTE"));

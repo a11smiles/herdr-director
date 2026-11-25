@@ -48,6 +48,11 @@ test("no metadata at all gives no share, not zero", () => {
   assert.equal(m.retained.agentShare, null); assert.equal(m.prs.coverage, 0);
 });
 
+test("domains are the metadata's own plus the PR's namespaced tags, once per PR", () => {
+  const m = buildCompliance({ now: NOW, periodDays: 30, prs: [{ ...pr({ meta: meta({ domains: ["stream:auth"] }) }), streams: ["stream:auth", "stream:api"] }, { ...pr({ meta: meta({ domains: [] }) }), streams: ["stream:auth"] }, pr({ meta: meta({ domains: ["tooling"] }) })], commits: [] });
+  assert.deepEqual(m.assessments.domains, [{ name: "stream:auth", count: 2 }, { name: "stream:api", count: 1 }, { name: "tooling", count: 1 }]);
+});
+
 test("assessments count security review, risk, confidence and risk domains", () => {
   const m = build([
     pr({ meta: meta({ security: "performed", risk: "low", confidence: "high", domains: ["tooling", "auth"] }) }),

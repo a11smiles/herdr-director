@@ -74,9 +74,12 @@ export function buildCompliance({ now, periodDays, prs = [], commits = [] }) {
     const rl = String(a.risk?.level ?? "unknown"), cl = String(a.confidence?.level ?? "unknown");
     tally(risk.levels, rl); if (!unknown(rl)) risk.rated += 1;
     tally(conf.levels, cl); if (!unknown(cl)) conf.rated += 1;
-    for (const d of a.risk?.domains ?? []) tally(domains, d);
     for (const l of a.confidence?.limitations ?? []) tally(limits, l);
   }
+
+  // Domains: the metadata's own risk domains plus the project's namespaced tags (ns:value labels on the PR or
+  // the issues it closes, supplied by the caller as p.streams), each counted once per PR.
+  for (const p of tasks) for (const d of new Set([...(p.streams ?? []), ...(p.meta?.assessments?.risk?.domains ?? [])])) tally(domains, d);
 
   // PRs that need a look, most reasons first, then newest.
   const attention = [];
@@ -142,7 +145,7 @@ export function buildCompliance({ now, periodDays, prs = [], commits = [] }) {
     prs: { merged: tasks.length, train: trains.length, withMeta: withMeta.length, coverage: tasks.length ? withMeta.length / tasks.length : null,
       missing: tasks.filter((p) => !p.meta).sort((a, b) => b.mergedAt - a.mergedAt).map((p) => brief(p)) },
     retained,
-    assessments: { security: sec, risk, confidence: conf, domains: byCount(domains), limitations: byCount(limits).map(({ name, count }) => ({ text: name, count })) },
+    assessments: { bands: retained.bands, security: sec, risk, confidence: conf, domains: byCount(domains), limitations: byCount(limits).map(({ name, count }) => ({ text: name, count })) },
     attention, authors, weekly, commits: cm,
   };
 }

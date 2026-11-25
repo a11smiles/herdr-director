@@ -1,7 +1,7 @@
 // Compliance: how well Director can show who (or what) wrote the code that merged and how it was assessed.
 // From each merged PR's hidden pr-metadata block (GitHub snapshot) and each commit's agent note (git notes in the
 // clones). The model is lib/compliance.js; lib/compliance-state.js reads the data. Drawn like the ROI view.
-import { div } from "gpui-kit";
+import { div, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme } from "herdr";
 import { button, chip, panel, muted, shortDate, ago } from "../lib/ui.js";
@@ -59,23 +59,66 @@ function retainedChart(M) {
     bands.length ? `Contribution bands: ${bands.map(([b, n]) => `${b} ${n}`).join(" · ")}. A human edit inside an agent's session counts as the agent's.` : null);
 }
 
-// ---------- assessments ----------
+// ---------- assessments: one pie each ----------
+
+const SLICE = 28;   // polygon points per full turn
+/** A pie as native wedge paths (percent coordinates inside a square). */
+function pie(id, slices, size = 128) {
+  const t = theme(), total = slices.reduce((a, x) => a + x.v, 0);
+  const wedge = (from, to) => {
+    const n = Math.max(2, Math.ceil((to - from) * SLICE)), pts = [["50%", "50%"]];
+    for (let i = 0; i <= n; i++) { const a = (from + ((to - from) * i) / n) * 2 * Math.PI - Math.PI / 2; pts.push([`${(50 + 50 * Math.cos(a)).toFixed(2)}%`, `${(50 + 50 * Math.sin(a)).toFixed(2)}%`]); }
+    return PathBuilder.fill().add_polygon(pts, true).build();
+  };
+  let at = 0;
+  const layers = total > 0 ? slices.filter((x) => x.v > 0).map((x) => { const f = x.v / total, l = window.paint_path(wedge(at, at + f), x.color).absolute().top(0).left(0).size_full(); at += f; return l; }) : [];
+  return div().id(id).relative().size(size).flex_none().rounded_full().overflow_hidden().bg(t.input).children(layers);
+}
+
+const BANDS = ["0%", "1-24%", "25-49%", "50-74%", "75-99%", "100%", "unknown"];
+const BAND_TIP = { "0%": "none", "unknown": "history can't support an estimate" };
+const CONF = { C0: "Not verified, or a required check failed", C1: "Builds; static checks pass; no tests exercise the change", C2: "Existing suite passes; no test targets the changed behavior",
+  C3: "New or updated tests for the changed behavior pass, plus static checks", C4: "C3, plus the full suite incl. integration/e2e, plus acceptance criteria verified by a human or a recorded manual check" };
+const RISK = { R0: "Localized UI, copy, styling, docs or test-only; no auth, data-handling or contract changes; trivially revertible", R1: "Business logic in non-sensitive areas, additive API changes, non-security dependency additions, limited config",
+  R2: "Authn/authz, personal data, schema or data migrations, IaC, CI/CD, major dependency upgrades, breaking API changes, concurrency", R3: "Cryptography, secrets, security controls, regulated data (PHI/PCI), irreversible migrations, release signing or supply chain" };
+const RAMP = (n, from, to) => (i) => { const f = n <= 1 ? 0 : i / (n - 1), c = (x) => Math.round(parseInt(from.slice(x, x + 2), 16) * (1 - f) + parseInt(to.slice(x, x + 2), 16) * f).toString(16).padStart(2, "0"); return `#${c(1)}${c(3)}${c(5)}`; };
+
+/** Known keys first in their fixed order, anything else after, with colors by position. */
+function ordered(counts, order, colorOf, tips) {
+  const keys = [...order.filter((k) => counts[k]), ...Object.keys(counts).filter((k) => !order.includes(k)).sort()];
+  return keys.map((k) => ({ name: k, v: counts[k], color: order.includes(k) ? colorOf(order.indexOf(k)) : OTHER, tip: tips?.[k] ?? null }));
+}
+
+function piePanelCard(id, title, slices, total, emptyNote) {
+  const t = theme(), sum = slices.reduce((a, x) => a + x.v, 0);
+  return v_flex().id(id).flex_basis(0).flex_grow(1).min_w(230).gap(10).items_center()
+    .child(div().text_size(11).font_semibold().text_color(t.muted).child(title.toUpperCase()))
+    .child(sum > 0 ? pie(`${id}-pie`, slices) : div().size(128).flex_none().rounded_full().bg(t.input).flex().items_center().justify_center().text_size(11).text_color(t.dim).child(emptyNote ?? "none"))
+    .child(v_flex().gap(4).w_full().children(slices.map((x, i) => h_flex().id(`${id}-k${i}`).gap(6).items_center().text_size(12).when(Boolean(x.tip), (el) => el.tooltip(`${x.name}: ${x.tip}`))
+      .child(div().size(9).flex_none().rounded(2).bg(x.color)).child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(x.name))
+      .child(div().flex_none().font_family("JetBrains Mono").text_size(11.5).child(`${x.v} · ${pct(x.v, total || sum)}`)))));
+}
 
 function assessmentsPanel(M) {
-  const t = theme(), a = M.assessments, w = M.prs.withMeta;
-  if (!w) return frame("cmp-as", "Assessments", "Security review, risk and confidence, from the PR metadata", null, muted("No merged PR carries metadata yet."));
-  const levels = (counts) => Object.entries(counts).sort((x, y) => y[1] - x[1]);
-  const group = (id, title, rows) => v_flex().gap(6).child(div().text_size(11).font_semibold().text_color(t.muted).child(title.toUpperCase()))
-    .child(bars(rows.map(([label, n, color], i) => [`${id}-${i}`, label, n, w, color, `${n} · ${pct(n, w)}`, `${label}: ${plural(n, "PR")}`])));
-  const lim = a.limitations[0];
+  const a = M.assessments, w = M.prs.withMeta;
+  if (!w) return frame("cmp-as", "Assessments", "Contribution, security review, confidence, risk and domains", null, muted("No merged PR carries metadata yet."));
+  const bands = ordered(a.bands, BANDS, RAMP(BANDS.length - 1, "#9ec5f2", "#1f5fb8"), BAND_TIP).map((x) => x.name === "unknown" ? { ...x, color: OTHER } : x);
+  const conf = ordered(a.confidence.levels, ["C0", "C1", "C2", "C3", "C4"], RAMP(5, "#F2705F", "#3FBFA0"), CONF);
+  const risk = ordered(a.risk.levels, ["R0", "R1", "R2", "R3"], RAMP(4, "#3FBFA0", "#F2705F"), RISK);
+  const sec = [{ name: "Performed", v: a.security.performed, color: GOOD }, { name: "Not performed", v: a.security.notPerformed, color: WARN }].filter((x) => x.v > 0);
+  const dom = a.domains.slice(0, 7).map((d, i) => ({ name: d.name, v: d.count, color: PALETTE[i % PALETTE.length], tip: null }));
+  const rest = a.domains.slice(7).reduce((n, d) => n + d.count, 0);
+  if (rest) dom.push({ name: "other", v: rest, color: OTHER, tip: null });
+  const lim = a.limitations[0], dTotal = a.domains.reduce((n, d) => n + d.count, 0);
   return frame("cmp-as", "Assessments", `${plural(w, "merged PR")} with metadata`, null,
-    v_flex().gap(14)
-      .child(group("cmp-as-sec", "Security review", [["Performed", a.security.performed, GOOD], ["Not performed", a.security.notPerformed, a.security.notPerformed ? WARN : OTHER]]))
-      .child(group("cmp-as-risk", "Risk level", levels(a.risk.levels).map(([l, n]) => [l, n, levelColor(l)])))
-      .child(group("cmp-as-conf", "Confidence", levels(a.confidence.levels).map(([l, n]) => [l, n, levelColor(l)])))
-      .when(a.domains.length > 0, (el) => el.child(group("cmp-as-dom", "Risk domains", a.domains.slice(0, 6).map((d) => [d.name, d.count, PALETTE[0]])))),
+    h_flex().gap(20).flex_wrap().items_start()
+      .child(piePanelCard("cmp-as-band", "Agent contribution", bands, w))
+      .child(piePanelCard("cmp-as-conf", "Confidence", conf, w))
+      .child(piePanelCard("cmp-as-risk", "Risk", risk, w))
+      .child(piePanelCard("cmp-as-sec", "Security review", sec, w))
+      .child(piePanelCard("cmp-as-dom", "Domains (stream tags)", dom, dTotal, "no stream tags")),
     lim ? `Most common limitation (${lim.count} of ${w}): ${lim.text}` : null,
-    "Read from assessments in each PR's metadata. Unknown means no approved rubric was applied, so nothing was assessed.");
+    "Hover a legend row for its rubric. Contribution is the agent-authored share of retained changed lines. Domains are the metadata's own plus namespaced tags (such as stream:*) on the PR or the issues it closes. Unknown means no approved rubric was applied.");
 }
 
 function attentionPanel(M) {
@@ -165,7 +208,8 @@ export const complianceView = {
     else body = [
       kpis(M),
       cards(coverageChart(M), retainedChart(M)),
-      cards(assessmentsPanel(M), attentionPanel(M)),
+      assessmentsPanel(M).min_w(0),
+      attentionPanel(M),
       authorsPanels(M),
       notesPanel(M),
     ];
