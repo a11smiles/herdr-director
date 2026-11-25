@@ -29,10 +29,7 @@ function derivePrs() {
       const key = `${r}#${n.number}`, hit = PARSED.get(key);
       if (hit && hit.u === n.updatedAt) { out.push(hit.v); continue; }
       const isTrain = /^\s*\[train\]/i.test(n.title ?? "");
-      const names = [...(n.labels?.nodes ?? []), ...(n.closingIssuesReferences?.nodes ?? []).flatMap((c) => c?.labels?.nodes ?? [])].map((l) => String(l?.name ?? ""));
-      const only = cfg().compliance?.domainLabels;   // optional: restrict to these namespaces (e.g. ["stream"])
-      const streams = [...new Set(names.filter((x) => /^[\w-]+:\S/.test(x) && (!only?.length || only.some((ns) => x.toLowerCase().startsWith(`${String(ns).toLowerCase()}:`)))).map((x) => x.toLowerCase()))];
-      const v = { repo: r, number: n.number, title: n.title, url: n.url, isTrain, streams, mergedAt: Date.parse(n.mergedAt) || null, meta: isTrain ? null : parseBlock(n.body, "pr-metadata") };
+      const v = { repo: r, number: n.number, title: n.title, url: n.url, isTrain, mergedAt: Date.parse(n.mergedAt) || null, meta: isTrain ? null : parseBlock(n.body, "pr-metadata") };
       PARSED.set(key, { u: n.updatedAt, v });
       out.push(v);
     }

@@ -116,9 +116,9 @@ function assessmentsPanel(M) {
       .child(piePanelCard("cmp-as-conf", "Confidence", conf, w))
       .child(piePanelCard("cmp-as-risk", "Risk", risk, w))
       .child(piePanelCard("cmp-as-sec", "Security review", sec, w))
-      .child(piePanelCard("cmp-as-dom", "Domains (stream tags)", dom, dTotal, "no stream tags")),
+      .child(piePanelCard("cmp-as-dom", "Domains", dom, dTotal, "no domains")),
     lim ? `Most common limitation (${lim.count} of ${w}): ${lim.text}` : null,
-    "Hover a legend row for its rubric. Contribution is the agent-authored share of retained changed lines. Domains are the metadata's own plus namespaced tags (such as stream:*) on the PR or the issues it closes. Unknown means no approved rubric was applied.");
+    "Hover a legend row for its rubric. Contribution is the agent-authored share of retained changed lines. Domains are the ones named in each PR's metadata (assessments.risk.domains). Unknown means no approved rubric was applied.");
 }
 
 function attentionPanel(M) {

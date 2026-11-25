@@ -82,9 +82,8 @@ export function buildCompliance({ now, periodDays, prs = [], commits = [], since
     for (const l of a.confidence?.limitations ?? []) tally(limits, l);
   }
 
-  // Domains: the metadata's own risk domains plus the project's namespaced tags (ns:value labels on the PR or
-  // the issues it closes, supplied by the caller as p.streams), each counted once per PR.
-  for (const p of tasks) for (const d of new Set([...(p.streams ?? []), ...(p.meta?.assessments?.risk?.domains ?? [])])) tally(domains, d);
+  // Domains are the ones each PR's metadata names under assessments.risk.domains, once per PR.
+  for (const p of tasks) for (const d of new Set(p.meta?.assessments?.risk?.domains ?? [])) tally(domains, d);
 
   // PRs that need a look, most reasons first, then newest.
   const attention = [];
