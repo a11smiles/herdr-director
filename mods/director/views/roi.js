@@ -423,7 +423,8 @@ function rolesList(G) {
 
 function agentsPanel(M) {
   const t = theme(), G = M.agents;
-  const rows = G.rows;
+  const sel = pick("roi.risk", "all"), risk = sel !== "all" && G.byRisk?.[sel] ? sel : "all";
+  const rows = risk === "all" ? G.rows : G.byRisk[risk].rows;
   const best = rows.filter((r) => !SKIP(r.key) && r.decided >= MIN_DECIDED && r.U != null).sort((a, b) => a.U - b.U)[0] ?? null;
   // What moving the pricier models' accepted PRs to the best one would have saved, at the best one's cost.
   const saving = best ? rows.filter((r) => r.key !== best.key && !SKIP(r.key) && r.decided >= MIN_DECIDED && r.U > best.U * CLOSE && r.A > 0)
@@ -431,7 +432,7 @@ function agentsPanel(M) {
   const KIND = { best: GOOD, close: GOOD, more: WARN, off: BAD, few: t.dim };
 
   const summary = best ? v_flex().gap(4)
-    .child(div().text_size(15).font_semibold().child(`Use ${best.key} for development by default`))
+    .child(div().text_size(15).font_semibold().child(risk === "all" ? `Use ${best.key} for development by default` : `Use ${best.key} for ${risk === "unrated" ? "unrated" : risk} changes`))
     .child(div().text_size(12.5).text_color(t.muted).child(`A PR that gets accepted costs ${money(best.U)} on it, the lowest of the models with enough PRs to judge (${rate(best.R)} of its ${plural(best.decided, "decided PR")} were accepted).`
       + (saving > 0 ? ` Doing the work that cost more elsewhere at that price would have saved about ${money(saving)} in this period.` : "")))
     .when(saving > 0, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("That assumes it would do as well on the other models' work. Harder work may need a pricier model.")))
@@ -464,6 +465,11 @@ function agentsPanel(M) {
   return panel("roi-agents", "Which model to use for development",
     rows.length ? summary : null,
     v_flex().gap(14).child(div().text_size(11.5).text_color(t.dim).child("Compared by developer only: a PR is credited to the model that wrote it. Models used for scope, security or project management are not in this table."))
+      .when((G.levels ?? []).length > 1, (el) => el.child(v_flex().gap(6)
+        .child(div().text_size(11).font_semibold().text_color(t.muted).child("RISK OF THE CHANGE · compare models on work of the same risk"))
+        .child(h_flex().gap(6).flex_wrap()
+          .child(seg("roi-risk-all", `All (${plural(G.rows.reduce((a, r) => a + r.attempts, 0), "PR")})`, risk === "all", () => setPick("roi.risk", "all")))
+          .children(G.levels.map((l) => seg(`roi-risk-${l}`, `${l === "unrated" ? "Unrated" : l} (${G.byRisk[l].prs})`, risk === l, () => setPick("roi.risk", l)))))))
       .child(table).when(Boolean(rolesList(G)), (el) => el.child(rolesList(G))),
     dimLine(`A PR is credited to its developer agent (the role that writes the change); architect, security and other roles are listed by use, not graded. Cost per accepted PR is what a PR that lands costs you on average, failures included: the harness · model's share of full cost (TCAD shared among groups by agent ${G.basis === "tokens" ? "tokens" : "active time"}; pr-metadata, else ledger sessions on the PR's branch; roi.costAttribution switches to ${G.basis === "tokens" ? "active" : "tokens"}) divided by the PRs accepted (U). Accepted is the share of decided PRs that were accepted (R). Rows are judged against the cheapest one with at least ${MIN_DECIDED} decided PRs: within ${ratio(CLOSE)} of it is about as good, up to ${ratio(FAR)} costs more, past that the work should move. This is the same test as §4.7's escalation rule (a pricier model pays only when C₂÷C₁ < R₂÷R₁, which is exactly U₂ < U₁), without the pairs.`));
 }

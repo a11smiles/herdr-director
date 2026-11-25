@@ -106,7 +106,7 @@ roi.R.model = build(30, { inference, ledger }, { apiEquivalent: {} }); render(ro
   const cheap = row("claude-code · claude-haiku-5-5", 20, 20, 0.7, 10), mid = row("codex · gpt-6.1-sol", 20, 20, 0.95, 12), big = row("claude-code · claude-opus-5-5", 20, 20, 0.72, 40), tiny = row("copilot-cli · gpt-6", 2, 2, 1, 50);
   const pair = (a, b) => ({ from: a.key, to: b.key, fromRow: a, toRow: b, cRatio: b.perAttempt / a.perAttempt, rRatio: b.R / a.R, passes: b.perAttempt / a.perAttempt < b.R / a.R, ceiling: 1 / a.R });
   const mm = build(30, { prs: prs.slice(0, 120) }, full);
-  mm.agents = { basis: "active", weighted: true, roles: [{ role: "developer", prs: 3, active: 100, models: [] }, { role: "security", prs: 4, active: 5400, models: [{ key: "codex · gpt-6.2-sol", prs: 4, active: 5400, added: 10 }] }], rows: [cheap, mid, big, tiny, { key: "no-developer", attempts: 6, decided: 6, R: 1, perAttempt: 1, U: 1 }, { key: "unattributed", attempts: 90, decided: 80, R: 0.7, perAttempt: 0.4, U: 0.6 }], pairs: [pair(cheap, mid), pair(mid, big), pair(big, tiny)] };
+  mm.agents = { basis: "active", weighted: true, levels: ["R0", "R2"], byRisk: { R0: { rows: [cheap], pairs: [], prs: 20 }, R2: { rows: [mid, big], pairs: [], prs: 40 } }, roles: [{ role: "developer", prs: 3, active: 100, models: [] }, { role: "security", prs: 4, active: 5400, models: [{ key: "codex · gpt-6.2-sol", prs: 4, active: 5400, added: 10 }] }], rows: [cheap, mid, big, tiny, { key: "no-developer", attempts: 6, decided: 6, R: 1, perAttempt: 1, U: 1 }, { key: "unattributed", attempts: 90, decided: 80, R: 0.7, perAttempt: 0.4, U: 0.6 }], pairs: [pair(cheap, mid), pair(mid, big), pair(big, tiny)] };
   roi.R.model = mm;
   let tree;
   render({ render() { tree = roiView.render.call(this, cx); return tree; } }, "roi: harness · model panel with verdicts", 30);
@@ -122,6 +122,7 @@ roi.R.model = build(30, { inference, ledger }, { apiEquivalent: {} }); render(ro
     ["states what moving the work would have saved, with its assumption", /would have saved about \$[\d,.]+ in this period/.test(all) && all.includes("Harder work may need a pricier model")],
     ["PRs with no developer aren't judged and say why", all.includes("No developer recorded") && all.includes("no model to judge")],
     ["other roles are listed by use, not graded", all.includes("OTHER ROLES · USE ONLY") && all.includes("security") && all.includes("codex · gpt-6.2-sol (4 PRs, 1.5 h)") && all.includes("Compared by developer only")],
+    ["a risk selector splits the comparison", all.includes("RISK OF THE CHANGE") && all.includes("R0 (20)") && all.includes("R2 (40)")],
     ["no ratios or arrows between models are left", !all.includes("C₂÷C₁") && !all.includes("Gets accepted more often") && !all.includes("→")],
   ];
   for (const [name, ok] of checks) { console.log((ok ? "ok   " : "FAIL ") + "roi panel: " + name); if (!ok) failures++; }
