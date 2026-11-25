@@ -11,6 +11,7 @@ import { buildWanted, refreshBuilt } from "./models.js";
 import { automationOfSpace, automationOfTerminal, refreshAutomations } from "./automations.js";
 import { refreshInference } from "./inference.js";
 import { roiTick } from "./roi.js";
+import { complianceTick } from "./compliance-state.js";
 import { createSync, mergedSince, dependencyEdges } from "./ghsync.js";
 
 export const S = {
@@ -1337,7 +1338,7 @@ export function startLoops(cx) {
   // Heavy view models (charts, dependencies, roadmap, board) are built here, outside render.
   cx.timer.every(250, () => { buildWanted(); });
   // The ROI view's data and model (lib/roi.js), once that view has been opened.
-  cx.timer.every(1000, (cx) => { roiTick(cx); });
+  cx.timer.every(1000, (cx) => { roiTick(cx); complianceTick(cx); });
   // The request card above the agent's terminal takes room only while that session's agent waits on you.
   cx.timer.every(700, (cx) => {
     // A new space gets its repo looked up within a second, not on the next 30-second pass.

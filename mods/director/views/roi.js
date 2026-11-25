@@ -13,8 +13,8 @@ import { R, roiModel, periodDays, PERIODS, sourceStatus, refreshRoi, githubCover
 import { DAY } from "../lib/roi-math.js";
 
 // The categorical palette pm.js uses (validated for the dark surface); hues follow the entity.
-const PALETTE = ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c"];
-const OTHER = "#8A9199";
+export const PALETTE = ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c"];
+export const OTHER = "#8A9199";
 const ASSIGNED = new Map();
 const colorFor = (key) => { if (!ASSIGNED.has(key)) ASSIGNED.set(key, PALETTE[ASSIGNED.size % PALETTE.length]); return ASSIGNED.get(key); };
 // Outcome colors (status meaning): accepted good, corrected warning, regressed/rejected serious, pending/open neutral.
@@ -38,7 +38,7 @@ export const money = (v) => {
   const a = Math.abs(v);
   return a >= 100 ? `${s}$${commas(a)}` : `${s}$${a.toFixed(2)}`;
 };
-const compact = (v) => {
+export const compact = (v) => {
   if (v == null || !Number.isFinite(v)) return "—";
   const a = Math.abs(v), s = v < 0 ? "−" : "";
   if (a >= 1e9) return `${s}${(a / 1e9).toFixed(1)}B`;
@@ -47,27 +47,27 @@ const compact = (v) => {
   if (a >= 1e3) return `${s}${(a / 1e3).toFixed(1)}k`;
   return `${s}${Math.round(a * 10) / 10}`;
 };
-const rate = (r) => (r == null ? "—" : `${Math.round(r * 100)}%`);
+export const rate = (r) => (r == null ? "—" : `${Math.round(r * 100)}%`);
 const ratio = (x) => (x == null || !Number.isFinite(x) ? "—" : `${x.toFixed(2)}×`);
-const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+export const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const dayLabel = (d) => shortDate(Date.parse(`${d}T12:00:00Z`));
 
 // ---------- chart parts (pm.js's approach: native paths for lines, elements for bars) ----------
 
 /** A small (?) whose tooltip carries the explanation, so panels don't need paragraphs. */
-function help(id, text) {
+export function help(id, text) {
   const t = theme();
   return div().id(id).size(16).flex_none().flex().items_center().justify_center().rounded_full().border(1).border_color(t.input)
     .text_size(10).font_semibold().text_color(t.dim).cursor_pointer().tooltip(text).hover((st) => st.text_color(t.foreground).border_color(t.accent)).child("?");
 }
 
 /** A row of cards that share its width evenly (flex), wrapping when there isn't room for each one's minimum. */
-function cards(...items) {
+export function cards(...items) {
   return h_flex().gap(14).flex_wrap().items_stretch()
     .children(items.filter(Boolean).map((c) => c.flex_basis(0).flex_grow(1).min_w(380)));
 }
 
-function frame(id, title, subtitle, legend, body, foot, tip) {
+export function frame(id, title, subtitle, legend, body, foot, tip) {
   const t = theme();
   return v_flex().id(id).flex_1().min_w(380).gap(12).p(16).rounded(12).bg(t.surface).border(1).border_color(t.border)
     .child(h_flex().items_start().gap(10)
@@ -133,7 +133,7 @@ function lineChart(id, xs, series, { fmt = compact, xLabel = (x) => x, tipValue 
 }
 
 /** Stacked columns. cols: [{ label, segs: [{ v, color, name }] }]; a 2px surface gap between segments. */
-function stackedBars(id, cols, fmt = compact) {
+export function stackedBars(id, cols, fmt = compact) {
   const t = theme();
   const max = niceMax(Math.max(1, ...cols.map((c) => c.segs.reduce((a, s) => a + s.v, 0))));
   const n = cols.length;
@@ -151,7 +151,7 @@ function stackedBars(id, cols, fmt = compact) {
 }
 
 /** One labeled horizontal bar row. */
-function hbar(id, label, value, max, color, text, tip, valueW) {
+export function hbar(id, label, value, max, color, text, tip, valueW) {
   const t = theme();
   if (tip != null && typeof tip !== "string") tip = String(tip);
   const v = Math.max(0, Math.min(value, max)), rest = Math.max(0, max - v);
@@ -170,13 +170,13 @@ function hbar(id, label, value, max, color, text, tip, valueW) {
  *  advances 0.6 em a character), so labels and bars start and end at the same place in cards of one width.
  *  rows: hbar's arguments without valueW. */
 const BAR_VALUE_CHARS = 16;
-function bars(rows) {
+export function bars(rows) {
   const w = Math.ceil(Math.max(BAR_VALUE_CHARS, ...rows.map((r) => String(r[5] ?? "").length)) * 7.2) + 2;
   return v_flex().gap(8).children(rows.map(([id, label, value, max, color, text, tip]) => hbar(id, label, value, max, color, text, tip, w)));
 }
 
 /** A single horizontal stacked bar with a legend under it. parts: [{ key, label, v, color }]. */
-function stackBar(id, parts, fmt) {
+export function stackBar(id, parts, fmt) {
   const t = theme();
   const total = parts.reduce((a, p) => a + Math.max(0, p.v), 0);
   const shown = parts.filter((p) => p.v > 0);
@@ -188,13 +188,13 @@ function stackBar(id, parts, fmt) {
       .child(div().size(9).rounded(2).bg(p.color)).child(`${p.label}: ${fmt(p.v)}`))));
 }
 
-function seg(id, label, on, onClick) {
+export function seg(id, label, on, onClick) {
   const t = theme();
   return div().id(id).h(26).px(10).flex().items_center().rounded(6).text_size(12).cursor_pointer()
     .bg(on ? t.selected : t.surface).border(1).border_color(on ? t.input : t.border).text_color(on ? t.foreground : t.muted).on_click(onClick).child(label);
 }
 
-function tile(id, label, big, sub, note, tip) {
+export function tile(id, label, big, sub, note, tip) {
   const t = theme();
   return v_flex().id(id).flex_1().min_w(190).gap(6).p(16).rounded(12).bg(t.surface).border(1).border_color(t.border)
     .child(h_flex().gap(6).items_center().child(div().text_size(11).font_semibold().text_color(t.muted).child(label.toUpperCase())).when(Boolean(tip), (el) => el.child(help(`${id}-help`, tip))))
@@ -203,7 +203,7 @@ function tile(id, label, big, sub, note, tip) {
     .when(Boolean(note), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(note)));
 }
 
-const tableRow = (cells, widths, opts = {}) => {
+export const tableRow = (cells, widths, opts = {}) => {
   const t = theme();
   return h_flex().gap(10).items_center().py(5).text_size(12.5)
     .when(Boolean(opts.head), (el) => el.text_size(11).font_semibold().text_color(t.muted).border_b(1).border_color(t.border))
@@ -475,17 +475,6 @@ function agentsChart(M) {
     rows.length ? bars(rows.slice(0, 10).map((r, i) => [`roi-ah-${i}`, r.agent, r.hours, max, PALETTE[0], `${compact(r.hours)} h · ${compact(r.tokens)} tok`])) : muted("No session ledger lines in this period."));
 }
 
-function retainedChart(M) {
-  const r = M.retained;
-  const parts = [{ key: "agent", label: "Agent", v: r.agentLines, color: PALETTE[0] }, { key: "human", label: "Human", v: r.humanLines, color: PALETTE[1] }, { key: "un", label: "Unattributed", v: r.unattributedLines, color: OTHER }];
-  const bands = Object.entries(r.bands).sort();
-  return frame("roi-ret", "Agent-authored share of retained lines", `Task PRs merged from this period, by git blame against per-commit agent notes (pr-metadata)`, null,
-    r.withMeta ? v_flex().gap(10).child(stackBar("roi-ret-bar", parts, (v) => `${compact(v)} lines`))
-      .child(div().text_size(12).text_color(theme().dim).child(`Agent share ${rate(r.totalLines ? r.agentLines / r.totalLines : null)} of ${compact(r.totalLines)} retained lines.`))
-      : muted(r.merged ? `None of the ${r.merged} merged PRs carry a pr-metadata block yet.` : "No merged task PRs in this period."),
-    bands.length ? `Contribution bands: ${bands.map(([b, n]) => `${b} ${n}`).join(" · ")}. A human edit inside an agent's session counts as the agent's.` : null);
-}
-
 // ---------- local models (CONTRACT §7) ----------
 
 function localSection(M) {
@@ -602,7 +591,6 @@ export const roiView = {
       cards(ciChart(M), ciTopPanel(M)),
       ...localSection(M),
       agentsPanel(M),
-      retainedChart(M),
       M.U0 != null ? contribution(M) : null,
     ];
     return v_flex().size_full()

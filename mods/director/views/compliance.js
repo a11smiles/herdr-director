@@ -1,0 +1,176 @@
+// Compliance: how well Director can show who (or what) wrote the code that merged and how it was assessed.
+// From each merged PR's hidden pr-metadata block (GitHub snapshot) and each commit's agent note (git notes in the
+// clones). The model is lib/compliance.js; lib/compliance-state.js reads the data. Drawn like the ROI view.
+import { div } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+import { theme } from "herdr";
+import { button, chip, panel, muted, shortDate, ago } from "../lib/ui.js";
+import { cfg } from "../lib/store.js";
+import { openRepos, setPick } from "../lib/nav.js";
+import { PERIODS, periodDays, complianceModel, complianceStatus, wantCompliance, refreshCompliance } from "../lib/compliance-state.js";
+import { PALETTE, OTHER, compact, rate, plural, help, cards, frame, stackedBars, stackBar, bars, tableRow, seg, tile } from "./roi.js";
+
+const GOOD = "#3FBFA0", WARN = "#E8A33D", BAD = "#F2705F";
+let DIM = 0;
+const dimLine = (text) => h_flex().gap(6).items_center().text_size(11.5).text_color(theme().dim).child(help(`cmp-d-${DIM++}`, text)).child("Details");
+const hours = (s) => (s >= 3600 ? `${(s / 3600).toFixed(1)} h` : `${Math.round(s / 60)} min`);
+const levelColor = (l) => ({ low: GOOD, medium: WARN, high: BAD }[String(l).toLowerCase()] ?? OTHER);
+const pct = (n, d) => (d > 0 ? `${Math.round((n / d) * 100)}%` : "—");
+
+// ---------- the headline numbers ----------
+
+function kpis(M) {
+  const w = M.prs.withMeta, a = M.assessments, c = M.commits;
+  return h_flex().gap(14).flex_wrap()
+    .child(tile("cmp-cov", "PR metadata", rate(M.prs.coverage), M.prs.merged ? `${w} of ${plural(M.prs.merged, "merged PR")} carry it` : "No merged PRs in this period",
+      M.prs.merged - w > 0 ? `${plural(M.prs.merged - w, "PR")} merged without it` : null,
+      "Every task PR should carry a hidden pr-metadata block (JSON in an HTML comment in its description): who wrote it, how many lines are theirs, and how it was assessed. Train PRs are not counted."))
+    .child(tile("cmp-share", "Agent-authored lines", rate(M.retained.agentShare), M.retained.totalLines ? `of ${compact(M.retained.totalLines)} retained lines` : "No PR with metadata yet",
+      M.retained.humanLines + M.retained.unattributedLines > 0 ? `${compact(M.retained.humanLines)} human · ${compact(M.retained.unattributedLines)} unattributed lines` : null,
+      "The share of the lines that survived into the merged code that git blame ties to a commit with an agent note. A human edit made inside an agent's session counts as the agent's."))
+    .child(tile("cmp-sec", "Security review", w ? `${a.security.performed} of ${w}` : "—", "PRs with a security review recorded", w && a.security.performed === 0 ? "None performed" : null,
+      "From assessments.risk.securityReview in the PR metadata: performed, or not-performed."))
+    .child(tile("cmp-risk", "Risk rated", w ? `${a.risk.rated} of ${w}` : "—", "PRs with a risk level other than unknown", w && a.risk.rated === 0 ? "None rated" : null,
+      "From assessments.risk.level. Unknown means the architect had no approved risk rubric to apply."))
+    .child(tile("cmp-conf", "Confidence rated", w ? `${a.confidence.rated} of ${w}` : "—", "PRs with a confidence level other than unknown", w && a.confidence.rated === 0 ? "None rated" : null,
+      "From assessments.confidence.level. Unknown means there was no approved confidence rubric to apply."))
+    .child(tile("cmp-notes", "Commit notes", rate(c.coverage), c.total ? `${c.withNote} of ${compact(c.total)} commits have an agent note` : "No commits read yet",
+      c.total && c.coverage < 1 ? `${compact(c.total - c.withNote)} commits without a note` : null,
+      "Each agent commit should carry a git note (refs/notes/agent) naming the agent, model, effort and session. Read from your clones; notes are not pushed to GitHub, so a clone that never fetched them shows none."));
+}
+
+// ---------- coverage over time and line attribution ----------
+
+function coverageChart(M) {
+  const cols = M.weekly.map((wk) => ({ label: `wk ${shortDate(wk.start)}`, segs: [{ name: "With metadata", v: wk.withMeta, color: GOOD }, { name: "Without", v: wk.merged - wk.withMeta, color: WARN }] }));
+  return frame("cmp-wk", "Metadata coverage by week", `Merged task PRs, with and without a pr-metadata block`, [["With metadata", GOOD, "box"], ["Without", WARN, "box"]],
+    cols.some((c) => c.segs[0].v + c.segs[1].v > 0) ? stackedBars("cmp-wk-b", cols, (v) => String(Math.round(v))) : muted("No merged task PRs in this period."), null,
+    "Each bar is a week of merged task PRs. Orange is PRs merged with no metadata block: the gap to close.");
+}
+
+function retainedChart(M) {
+  const r = M.retained;
+  const parts = [{ key: "agent", label: "Agent", v: r.agentLines, color: PALETTE[0] }, { key: "human", label: "Human", v: r.humanLines, color: PALETTE[1] }, { key: "un", label: "Unattributed", v: r.unattributedLines, color: OTHER }];
+  const bands = Object.entries(r.bands).sort();
+  return frame("cmp-ret", "Agent-authored share of retained lines", "Task PRs merged in this period, by git blame against per-commit agent notes (pr-metadata)", null,
+    r.withMeta ? v_flex().gap(10).child(stackBar("cmp-ret-bar", parts, (v) => `${compact(v)} lines`))
+      .child(div().text_size(12).text_color(theme().dim).child(`Agent share ${rate(r.agentShare)} of ${compact(r.totalLines)} retained lines.`))
+      : muted(M.prs.merged ? `None of the ${M.prs.merged} merged PRs carry a pr-metadata block yet.` : "No merged task PRs in this period."),
+    bands.length ? `Contribution bands: ${bands.map(([b, n]) => `${b} ${n}`).join(" · ")}. A human edit inside an agent's session counts as the agent's.` : null);
+}
+
+// ---------- assessments ----------
+
+function assessmentsPanel(M) {
+  const t = theme(), a = M.assessments, w = M.prs.withMeta;
+  if (!w) return frame("cmp-as", "Assessments", "Security review, risk and confidence, from the PR metadata", null, muted("No merged PR carries metadata yet."));
+  const levels = (counts) => Object.entries(counts).sort((x, y) => y[1] - x[1]);
+  const group = (id, title, rows) => v_flex().gap(6).child(div().text_size(11).font_semibold().text_color(t.muted).child(title.toUpperCase()))
+    .child(bars(rows.map(([label, n, color], i) => [`${id}-${i}`, label, n, w, color, `${n} · ${pct(n, w)}`, `${label}: ${plural(n, "PR")}`])));
+  const lim = a.limitations[0];
+  return frame("cmp-as", "Assessments", `${plural(w, "merged PR")} with metadata`, null,
+    v_flex().gap(14)
+      .child(group("cmp-as-sec", "Security review", [["Performed", a.security.performed, GOOD], ["Not performed", a.security.notPerformed, a.security.notPerformed ? WARN : OTHER]]))
+      .child(group("cmp-as-risk", "Risk level", levels(a.risk.levels).map(([l, n]) => [l, n, levelColor(l)])))
+      .child(group("cmp-as-conf", "Confidence", levels(a.confidence.levels).map(([l, n]) => [l, n, levelColor(l)])))
+      .when(a.domains.length > 0, (el) => el.child(group("cmp-as-dom", "Risk domains", a.domains.slice(0, 6).map((d) => [d.name, d.count, PALETTE[0]])))),
+    lim ? `Most common limitation (${lim.count} of ${w}): ${lim.text}` : null,
+    "Read from assessments in each PR's metadata. Unknown means no approved rubric was applied, so nothing was assessed.");
+}
+
+function attentionPanel(M) {
+  const t = theme(), list = M.attention, CAP = 15;
+  const row = (p, i) => h_flex().id(`cmp-att-${i}`).gap(10).items_center().py(6).cursor_pointer().border_b(1).border_color(t.border).text_size(12.5)
+    .hover((s) => s.bg(t.hover)).on_click((_e, cx) => cx.open_url(p.url))
+    .child(div().w(54).flex_none().font_family("JetBrains Mono").text_size(12).text_color(t.dim).child(`#${p.number}`))
+    .child(div().flex_1().min_w(0).truncate().child(p.title))
+    .child(h_flex().gap(6).flex_none().flex_wrap().justify_end().children(p.reasons.map((r) => chip(r, { color: r === "No metadata" ? BAD : WARN, h: 20 }))))
+    .child(div().w(54).flex_none().text_right().text_size(11.5).text_color(t.dim).child(shortDate(p.mergedAt)));
+  return panel("cmp-att", `Needs attention · ${plural(list.length, "PR")}`,
+    list.length ? v_flex().children(list.slice(0, CAP).map(row)) : div().text_size(12.5).text_color(GOOD).child("Every merged task PR is fully documented: metadata, risk and confidence rated, security review done, and no human or unattributed lines."),
+    list.length > CAP ? muted(`and ${list.length - CAP} more.`) : null,
+    dimLine("Merged task PRs in this period that are missing something: no metadata at all, risk or confidence still unknown, no security review, or lines that git blame ties to a human or to no agent note. PRs with the most gaps come first. Click one to open it."));
+}
+
+// ---------- who wrote the code ----------
+
+function authorsPanels(M) {
+  const A = M.authors;
+  const W = [0, 50, 70, 80, 80, 80];
+  const head = (first) => tableRow([first, "PRs", "Commits", "Added", "Removed", "Active"], W, { head: true });
+  const line = (name, r, id) => tableRow([name, r.prs, compact(r.commits), compact(r.added), compact(r.removed), hours(r.activeSeconds)], W).id(id);
+  return cards(
+    panel("cmp-by-agent", "Who wrote the code · by harness and model",
+      A.byAgent.length ? v_flex().child(head("Harness · model")).children(A.byAgent.map((r, i) => line(r.key, r, `cmp-ag-${i}`))) : muted("No PR metadata in this period."),
+      dimLine("From agents[] in each PR's metadata: the agents that worked on the PR, with the commits and lines (added, removed) credited to them and the time they were active. A PR can list several agents.")),
+    panel("cmp-by-role", "Who wrote the code · by role",
+      A.byRole.length ? v_flex().child(head("Role")).children(A.byRole.map((r, i) => line(r.role, r, `cmp-ro-${i}`))) : muted("No PR metadata in this period.")));
+}
+
+// ---------- commit notes ----------
+
+function notesPanel(M) {
+  const t = theme(), c = M.commits;
+  const W = [0, 90, 70, 80, 80];
+  const unread = c.repos.filter((r) => !r.available);
+  const byAgent = c.byAgent.length ? v_flex().child(tableRow(["Harness · model", "Effort", "Commits", "Added", "Removed"], W, { head: true }))
+    .children(c.byAgent.map((r, i) => tableRow([r.key, r.effort ?? "—", compact(r.commits), compact(r.added), compact(r.removed)], W).id(`cmp-cn-${i}`)))
+    : muted(c.total ? "No commit in this period has an agent note." : "No commits read yet.");
+  const missing = c.missing.length ? v_flex().gap(2)
+    .child(div().text_size(11).font_semibold().text_color(t.muted).child(`LATEST COMMITS WITHOUT A NOTE · ${compact(c.missingTotal)}`))
+    .children(c.missing.map((m, i) => h_flex().id(`cmp-cm-${i}`).gap(10).items_center().py(5).cursor_pointer().border_b(1).border_color(t.border).text_size(12.5)
+      .hover((s) => s.bg(t.hover)).on_click((_e, cx) => cx.open_url(`https://github.com/${m.repo}/commit/${m.sha}`))
+      .child(div().w(60).flex_none().font_family("JetBrains Mono").text_size(12).text_color(t.dim).child(m.sha.slice(0, 7)))
+      .child(div().flex_1().min_w(0).truncate().child(m.subject))
+      .child(div().w(130).flex_none().truncate().text_size(11.5).text_color(t.dim).child(m.author))
+      .child(div().w(54).flex_none().text_right().text_size(11.5).text_color(t.dim).child(m.at ? shortDate(m.at) : "")))) : null;
+  return panel("cmp-notes-p", "Commit notes",
+    v_flex().gap(4)
+      .child(div().text_size(13).font_semibold().child(c.total ? `${rate(c.coverage)} of ${compact(c.total)} commits have an agent note` : "No commits read"))
+      .child(div().text_size(12).text_color(t.muted).child(unread.length ? `No clone could be read for ${unread.map((r) => r.repo).join(", ")}. Add its folder in Repositories, on a machine that is connected.` : `${c.repos.map((r) => `${r.repo}: ${compact(r.total)} commits${r.asOf ? `, newest ${ago(r.asOf)}` : ""}`).join(" · ")} (as of each clone's last fetch).`)),
+    byAgent, missing,
+    dimLine("Read with git log --notes=agent from the clone of each repository on each connected machine, merged by commit. Merge commits are left out. The note names the agent, model, effort and session that made the commit. Notes are not pushed to GitHub, so only commits your machines hold a note for are counted; fetch refs/notes/agent in a clone to see more."));
+}
+
+// ---------- the page ----------
+
+function statusLine(M) {
+  const t = theme(), st = complianceStatus();
+  const errs = (M?.commits.repos ?? []).filter((r) => r.error);
+  return h_flex().gap(10).items_center().flex_wrap().text_size(12).text_color(st.error ? BAD : t.dim)
+    .child(div().child(st.busy ? "Reading commit notes…" : st.at ? `Commit notes read ${ago(st.at)}` : "Waiting to read commit notes"))
+    .when(Boolean(st.error), (el) => el.child(div().text_color(BAD).child(`· couldn't build: ${st.error}`)))
+    .when(errs.length > 0, (el) => el.child(div().text_color(BAD).child(`· ${errs.map((r) => `${r.repo}: ${r.error}`).join("; ")}`)));
+}
+
+export const complianceView = {
+  init() {},
+  render() {
+    const t = theme();
+    DIM = 0;
+    wantCompliance();
+    const P = periodDays(), M = complianceModel();
+    const repos = (cfg().repos ?? []).length;
+    const header = v_flex().flex_none().px(28).pt(20).pb(14).gap(10).border_b(1).border_color(t.border)
+      .child(h_flex().gap(10).items_center().flex_wrap()
+        .child(div().text_size(18).font_semibold().child("Compliance"))
+        .child(div().text_size(12).text_color(t.dim).child(`Last ${P} days (${shortDate(Date.now() - P * 86400000)} – today)`))
+        .child(div().flex_1())
+        .child(h_flex().gap(6).children(PERIODS.map((d) => seg(`cmp-p-${d}`, `${d} days`, P === d, () => setPick("compliance.period", d)))))
+        .child(button("cmp-refresh", "Refresh", () => refreshCompliance(), null, { icon: "refresh", h: 28 })))
+      .child(statusLine(M));
+    let body;
+    if (!repos) body = [panel("cmp-norepo", null, muted("Compliance reads your repositories' merged pull requests and commits. Add one first."), h_flex().child(button("cmp-addrepo", "Add a repository", () => openRepos(), "primary", { icon: "plus" })))];
+    else if (!M) body = [muted("Reading pull requests and commit notes…")];
+    else body = [
+      kpis(M),
+      cards(coverageChart(M), retainedChart(M)),
+      cards(assessmentsPanel(M), attentionPanel(M)),
+      authorsPanels(M),
+      notesPanel(M),
+    ];
+    return v_flex().size_full()
+      .child(header)
+      .child(v_flex().id("cmp-body").flex_1().min_h(0).overflow_y_scrollbar().px(28).py(20).gap(14).children(body.filter(Boolean)));
+  },
+};

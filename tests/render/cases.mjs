@@ -125,6 +125,44 @@ roi.R.model = build(30, { inference, ledger }, { apiEquivalent: {} }); render(ro
   for (const [name, ok] of checks) { console.log((ok ? "ok   " : "FAIL ") + "roi panel: " + name); if (!ok) failures++; }
 }
 
+// The Compliance view: no repository, still reading, full data, and a period with nothing merged.
+{
+  const { complianceView } = await import(new URL("../../mods/director/views/compliance.js", import.meta.url).href);
+  const state = await import(new URL("../../mods/director/lib/compliance-state.js", import.meta.url).href);
+  const { buildCompliance } = await import(new URL("../../mods/director/lib/compliance.js", import.meta.url).href);
+  const DAYMS = 864e5;
+  const agent = (role, model, added) => ({ id: `${role}-${model}`, role, harness: "Claude Code", model, sessions: ["s"], commits: 3, wallSeconds: 90, activeSeconds: 5400, tokens: null, lines: { added, removed: 4 } });
+  const meta = (o = {}) => ({ schemaVersion: 1, agents: [agent("developer", "claude-sonnet-5-5", 120), agent("architect", "claude-opus-5-5", 8)],
+    attribution: { contributionBand: "100%", retained: { agentLines: o.agent ?? 900, humanLines: o.human ?? 0, unattributedLines: 0, totalLines: (o.agent ?? 900) + (o.human ?? 0) } },
+    assessments: { confidence: { level: o.conf ?? "unknown", limitations: ["no approved confidence rubric yet, so the level is unknown"] }, risk: { level: o.risk ?? "unknown", domains: ["tooling"], securityReview: o.sec ?? "not-performed" } } });
+  const prs = Array.from({ length: 12 }, (_x, i) => ({ repo: "o/app", number: 100 + i, title: `Change ${i}`, url: "https://github.com/o/app/pull/" + (100 + i), isTrain: false, mergedAt: now - (i + 1) * 2 * DAYMS,
+    meta: i % 3 === 2 ? null : meta(i === 0 ? { sec: "performed", risk: "low", conf: "high" } : i === 1 ? { human: 50 } : {}) }));
+  const note = (model) => ({ harness: "claude-code", model, effort: "high", role: "developer", added: 20, removed: 2, session: "s" });
+  const list = Array.from({ length: 30 }, (_x, i) => ({ sha: `abcdef${String(i).padStart(2, "0")}9999`, at: now - (i + 1) * DAYMS, author: i % 5 ? "Ann" : "Bob", subject: `Commit ${i}`, note: i % 5 ? note("claude-sonnet-5-5") : null }));
+  const commits = [{ repo: "o/app", available: true, error: null, asOf: now - DAYMS, list }];
+  const textOf = (tree) => { const out = []; walk(tree, (st) => { for (const k of st.kids) if (typeof k === "string") out.push(k); }); return out.join(" | "); };
+  const draw = (name) => { let tree; H.setShared("director.compliance.period", 30); render({ render() { tree = complianceView.render.call(this, cx); return tree; } }, name); return textOf(tree); }; // each draw clicks every button once, including the period ones
+  const check = (name, ok, extra = "") => { console.log((ok ? "ok   " : "FAIL ") + "compliance: " + name + (ok ? "" : " " + extra)); if (!ok) failures++; };
+  H.setShared("director.compliance.period", 30);
+  setCfg({ repos: [] }); state.C.model = null;
+  check("no repository offers to add one", draw("compliance: no repositories").includes("Add a repository"));
+  setCfg({ repos: [{ repo: "o/app" }] }); state.C.model = null;
+  check("while the model is built it says it is reading", draw("compliance: reading").includes("Reading pull requests and commit notes"));
+  state.C.model = buildCompliance({ now, periodDays: 30, prs, commits }); state.C.key = 30;
+  const all = draw("compliance: full data");
+  check("PR metadata coverage is the share that carry it", /PR METADATA/i.test(all) && all.includes("8 of 12 merged PRs carry it") && all.includes("4 PRs merged without it"));
+  check("agent-authored share and the human lines are shown", all.includes("Agent-authored share of retained lines") && /Human: \d+ lines/.test(all));
+  check("assessments say what is unrated", /SECURITY REVIEW/.test(all) && /RISK LEVEL/.test(all) && /CONFIDENCE/.test(all) && all.includes("unknown") && all.includes("Most common limitation"));
+  check("the PRs needing attention are listed with their reasons", /NEEDS ATTENTION · 11 PRs/i.test(all) && all.includes("No metadata") && all.includes("Risk not rated") && all.includes("Human-written lines"));
+  check("who wrote the code, by harness · model and by role", all.includes("claude-code · claude-sonnet-5-5") && all.includes("architect") && all.includes("developer"));
+  check("commit notes: coverage, the agents that made them, and commits without a note", all.includes("have an agent note") && all.includes("high") && all.includes("LATEST COMMITS WITHOUT A NOTE"));
+  check("the old ROI chart is gone from ROI (it lives here)", !/Agent-authored share/.test(await (async () => { setCfg({ repos: [{ repo: "o/app" }] }); roi.R.model = build(30, { prs: prs.slice(0, 5).map((p) => ({ ...p, createdAt: now - 5 * DAYMS })) }, full); let t; render({ render() { t = roiView.render.call(this, cx); return t; } }, "roi: without the retained chart", 30); return textOf(t); })()));
+  state.C.model = buildCompliance({ now, periodDays: 30, prs: [], commits: [] }); state.C.key = 30;
+  const empty = draw("compliance: nothing merged");
+  check("an empty period says so instead of showing zeros as data", empty.includes("No merged task PRs in this period") && empty.includes("No commits read"));
+  state.C.model = null; roi.R.model = null;
+}
+
 // settings dialog: empty config, full config, collect
 setCfg({ repos: [] }); const s0 = render(roiSettings, "settings, empty config"); console.log("     collect:", JSON.stringify(s0.collect()).slice(0, 200));
 setCfg({ repos: [], roi: full }); const s1 = render(roiSettings, "settings, full config");

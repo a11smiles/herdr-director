@@ -331,7 +331,7 @@ test("buildRoi: some data", () => {
   assert.equal(m.cur.counts.provisional, 1); near(m.cur.R, 3 / 4, 1e-9); near(m.cur.A, 4 * 3 / 4, 1e-9);
   assert.ok(m.cur.total > 0 && m.cur.U > 0); assert.ok(m.cur.costs.ena > 0, "enablement amortized");
   near(m.cur.total, m.cur.directTotal - m.cur.ena.inP + m.cur.costs.ena, 1e-6, "accrual");
-  assert.equal(m.retained.agentLines, 360); assert.equal(m.agents.rows[0].key, "claude-code · claude-opus-5-5");
+  assert.equal(m.agents.rows[0].key, "claude-code · claude-opus-5-5");
 });
 
 test("buildRoi: active hours and tokens are grouped by the agent the ledger records, never folded into a role", () => {

@@ -435,7 +435,7 @@ function metaWork(meta) {
 
 /** "<harness> · <model>" of the agent that did a PR's work: its developer (most active), else whoever was most active. */
 // The same harness is written "Claude Code" in a PR's metadata and "claude-code" in the ledger: one name, lower case with hyphens.
-const harnessName = (h) => String(h ?? "").trim().toLowerCase().replace(/\s+/g, "-") || "unknown";
+export const harnessName = (h) => String(h ?? "").trim().toLowerCase().replace(/\s+/g, "-") || "unknown";
 export function agentKey(meta, ledgerSessions) {
   const agents = Array.isArray(meta?.agents) ? meta.agents : [];
   const devs = agents.filter((a) => a.role === "developer");
@@ -857,19 +857,6 @@ export function buildRoi(input) {
     agentHours[a].tokens += tokTotal(l.tokens);
   }
 
-  // Agent-authored share of retained lines, over task PRs merged in P with pr-metadata.
-  const retained = { agentLines: 0, humanLines: 0, unattributedLines: 0, totalLines: 0, withMeta: 0, merged: 0, bands: {} };
-  for (const s of cur.settled) {
-    if (!s.mergedAt) continue;
-    retained.merged += 1;
-    const r = s.pr.meta?.attribution?.retained;
-    const band = s.pr.meta?.attribution?.contributionBand ?? "no metadata";
-    retained.bands[band] = (retained.bands[band] ?? 0) + 1;
-    if (!r) continue;
-    retained.withMeta += 1;
-    for (const k of ["agentLines", "humanLines", "unattributedLines", "totalLines"]) retained[k] += Number(r[k]) || 0;
-  }
-
   // Local models (CONTRACT §7) and the local vs paid token share.
   const pDays = daysBetween(pStart, pEnd);
   const inference = (input.inference ?? []).filter((l) => String(l.at ?? "").slice(0, 10) >= pDays[0]);
@@ -899,7 +886,7 @@ export function buildRoi(input) {
     trainNumbers: new Set((input.trains ?? []).map((t) => `${t.repo}#${t.number}`)),
     byType, buckets: bks, tokSeries: Object.values(tokSeries).sort((a, b) => b.total - a.total),
     agentHours: Object.values(agentHours).sort((a, b) => b.hours - a.hours || a.agent.localeCompare(b.agent)),
-    retained, local, share, localModels, localDaily, warnings,
+    local, share, localModels, localDaily, warnings,
     sources: { prs: (input.prs ?? []).length, trains: (input.trains ?? []).length, ledger: (input.ledger ?? []).length, inference: (input.inference ?? []).length },
   };
 }
