@@ -100,7 +100,7 @@ roi.R.gh.at = Date.now(); roi.R.gh.since = null; roi.R.gh.loading = false; roi.R
 H.setShared("director.roi.period", 30);
 roi.R.model = build(30, { inference, ledger }, { apiEquivalent: {} }); render(roiView, "local tokens without prices", 30);
 
-// The harness · model panel: a best value, and a card per step-up that says in words whether it pays, or that there are too few PRs.
+// The harness · model panel: which model to use by default, and a plain verdict per row (about as good / costs more / move work off it / too few PRs).
 {
   const row = (key, attempts, decided, R, perAttempt) => ({ key, attempts, decided, R, perAttempt, U: perAttempt / R, A: attempts * R, cost: perAttempt * attempts, weight: 1 });
   const cheap = row("claude-code · claude-haiku-5-5", 20, 20, 0.7, 10), mid = row("codex · gpt-6.1-sol", 20, 20, 0.95, 12), big = row("claude-code · claude-opus-5-5", 20, 20, 0.72, 40), tiny = row("copilot-cli · gpt-6", 2, 2, 1, 50);
@@ -109,18 +109,18 @@ roi.R.model = build(30, { inference, ledger }, { apiEquivalent: {} }); render(ro
   mm.agents = { basis: "active", weighted: true, rows: [cheap, mid, big, tiny, { key: "unattributed", attempts: 90, decided: 80, R: 0.7, perAttempt: 0.4, U: 0.6 }], pairs: [pair(cheap, mid), pair(mid, big), pair(big, tiny)] };
   roi.R.model = mm;
   let tree;
-  render({ render() { tree = roiView.render.call(this, cx); return tree; } }, "roi: harness · model panel with step-ups", 30);
+  render({ render() { tree = roiView.render.call(this, cx); return tree; } }, "roi: harness · model panel with verdicts", 30);
   const text = []; walk(tree, (st) => { for (const k of st.kids) if (typeof k === "string") text.push(k); });
   const all = text.join(" | ");
   const checks = [
-    ["names the best value", /Best value so far: codex · gpt-6\.1-sol/.test(all)],
-    ["marks the best value row", all.includes("Best value")],
-    ["flags a row with few PRs", all.includes("few PRs")],
-    ["calls the unattributed row what it is", all.includes("Unattributed") && all.includes("no agent recorded")],
-    ["a step-up that pays says so", all.includes("Worth it") && all.includes("stepping up saves money")],
-    ["a step-up that doesn't says to stay", all.includes("Not worth it") && /stay on codex · gpt-6\.1-sol/.test(all)],
-    ["a comparison on too few PRs says so", all.includes("Too few PRs to tell")],
-    ["the summary counts what pays", /1 of 3 pay off: claude-code · claude-haiku-5-5 → codex · gpt-6\.1-sol/.test(all)],
+    ["says which model to use by default", /Use codex · gpt-6\.1-sol by default/.test(all)],
+    ["marks the best row Use this", all.includes("Use this")],
+    ["a model within 25% of the best is about as good", all.includes("About as good") && /1\.13× the best's cost per accepted PR: no real difference/.test(all)],
+    ["a model far above the best says to move the work, with the extra dollars each", all.includes("Move work off it") && /4\.40× the best's cost per accepted PR \(\$42\.9\d more each\)/.test(all)],
+    ["a row with few PRs says to run more work first", all.includes("Too few PRs") && all.includes("Run more work on it before judging")],
+    ["the unattributed row says it can't be compared", all.includes("Unattributed") && all.includes("can't be compared")],
+    ["states what moving the work would have saved, with its assumption", /would have saved about \$[\d,.]+ in this period/.test(all) && all.includes("Harder work may need a pricier model")],
+    ["no ratios or arrows between models are left", !all.includes("C₂÷C₁") && !all.includes("Gets accepted more often") && !all.includes("→")],
   ];
   for (const [name, ok] of checks) { console.log((ok ? "ok   " : "FAIL ") + "roi panel: " + name); if (!ok) failures++; }
 }
