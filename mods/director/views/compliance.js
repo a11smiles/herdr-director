@@ -131,7 +131,9 @@ function attentionPanel(M) {
     .child(div().w(54).flex_none().text_right().text_size(11.5).text_color(t.dim).child(shortDate(p.mergedAt)));
   return panel("cmp-att", `Needs attention · ${plural(list.length, "PR")}`,
     list.length ? v_flex().children(list.slice(0, CAP).map(row)) : div().text_size(12.5).text_color(GOOD).child("Every merged task PR is fully documented: metadata, risk and confidence rated, security review done, and no human or unattributed lines."),
-    list.length > CAP ? muted(`and ${list.length - CAP} more.`) : null,
+    h_flex().gap(8).flex_wrap()
+      .when(list.length > CAP, (el) => el.child(muted(`and ${list.length - CAP} more.`)))
+      .when(M.prs.before > 0, (el) => el.child(muted(`${plural(M.prs.before, "PR")} merged before ${shortDate(M.prs.adoptedAt)}, when metadata began, aren't counted.`))),
     dimLine("Merged task PRs in this period that are missing something: no metadata at all, risk or confidence still unknown, no security review, or lines that git blame ties to a human or to no agent note. PRs with the most gaps come first. Click one to open it."));
 }
 

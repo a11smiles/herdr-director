@@ -77,7 +77,7 @@ async function loadCommits() {
 function rebuild() {
   try {
     const repos = (cfg().repos ?? []).map((x) => x.repo).filter(Boolean);
-    C.model = buildCompliance({ now: Date.now(), periodDays: periodDays(), prs: derivePrs(), commits: repos.map((r) => C.commits[r] ?? { repo: r, available: false, error: null, list: [] }) });
+    C.model = buildCompliance({ now: Date.now(), periodDays: periodDays(), prs: derivePrs(), since: Date.parse(cfg().compliance?.since ?? "") || null, commits: repos.map((r) => C.commits[r] ?? { repo: r, available: false, error: null, list: [] }) });
     C.error = null;
   } catch (e) { C.error = String(e?.message ?? e); }
   C.key = periodDays(); C.builtVer = C.commitsVer; C.ghStale = false;

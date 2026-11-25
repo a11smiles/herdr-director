@@ -48,6 +48,13 @@ test("no metadata at all gives no share, not zero", () => {
   assert.equal(m.retained.agentShare, null); assert.equal(m.prs.coverage, 0);
 });
 
+test("PRs merged before the first one with metadata are set apart, not flagged", () => {
+  const m = build([pr({ ago: 20 }), pr({ ago: 15 }), pr({ ago: 5, meta: meta() }), pr({ ago: 2 })]);
+  assert.equal(m.prs.before, 2); assert.equal(m.prs.merged, 2); assert.equal(m.prs.withMeta, 1);
+  assert.equal(m.attention.length, 2, "the new PR without metadata, and the one with gaps");
+  assert.equal(build([pr({ ago: 20 }), pr({ ago: 5, meta: meta() })], { since: ago(25) }).prs.before, 0, "an explicit since wins");
+});
+
 test("domains are the metadata's own plus the PR's namespaced tags, once per PR", () => {
   const m = buildCompliance({ now: NOW, periodDays: 30, prs: [{ ...pr({ meta: meta({ domains: ["stream:auth"] }) }), streams: ["stream:auth", "stream:api"] }, { ...pr({ meta: meta({ domains: [] }) }), streams: ["stream:auth"] }, pr({ meta: meta({ domains: ["tooling"] }) })], commits: [] });
   assert.deepEqual(m.assessments.domains, [{ name: "stream:auth", count: 2 }, { name: "stream:api", count: 1 }, { name: "tooling", count: 1 }]);

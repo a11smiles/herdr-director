@@ -48,10 +48,15 @@ const unknown = (v) => v == null || /^(unknown|none|n\/a|)$/i.test(String(v).tri
  *   prs: [{ repo, number, title, url, isTrain, mergedAt, meta }],
  *   commits: [{ repo, available, error, asOf, list: [{ sha, at, author, subject, note }] }] }
  */
-export function buildCompliance({ now, periodDays, prs = [], commits = [] }) {
+export function buildCompliance({ now, periodDays, prs = [], commits = [], since = null }) {
   const start = now - periodDays * DAY;
   const merged = prs.filter((p) => p.mergedAt != null && p.mergedAt >= start && p.mergedAt <= now);
-  const tasks = merged.filter((p) => !p.isTrain), trains = merged.filter((p) => p.isTrain);
+  // Metadata only started at some point: PRs merged before the first one that carries it (or before `since`, if
+  // the caller sets one) can't be held to it, so they're counted apart instead of flagged.
+  const firstMeta = prs.filter((p) => p.meta && !p.isTrain && p.mergedAt != null).reduce((m, p) => Math.min(m, p.mergedAt), Infinity);
+  const adopted = since ?? (Number.isFinite(firstMeta) ? firstMeta : null);
+  const early = adopted == null ? [] : merged.filter((p) => !p.isTrain && p.mergedAt < adopted);
+  const tasks = merged.filter((p) => !p.isTrain && !(adopted != null && p.mergedAt < adopted)), trains = merged.filter((p) => p.isTrain);
   const withMeta = tasks.filter((p) => p.meta);
   const brief = (p, extra = {}) => ({ repo: p.repo, number: p.number, title: p.title, url: p.url, mergedAt: p.mergedAt, ...extra });
 
@@ -142,7 +147,7 @@ export function buildCompliance({ now, periodDays, prs = [], commits = [] }) {
 
   return {
     period: { start, end: now, days: periodDays },
-    prs: { merged: tasks.length, train: trains.length, withMeta: withMeta.length, coverage: tasks.length ? withMeta.length / tasks.length : null,
+    prs: { before: early.length, adoptedAt: adopted, merged: tasks.length, train: trains.length, withMeta: withMeta.length, coverage: tasks.length ? withMeta.length / tasks.length : null,
       missing: tasks.filter((p) => !p.meta).sort((a, b) => b.mergedAt - a.mergedAt).map((p) => brief(p)) },
     retained,
     assessments: { bands: retained.bands, security: sec, risk, confidence: conf, domains: byCount(domains), limitations: byCount(limits).map(({ name, count }) => ({ text: name, count })) },

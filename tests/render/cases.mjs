@@ -135,8 +135,8 @@ roi.R.model = build(30, { inference, ledger }, { apiEquivalent: {} }); render(ro
   const meta = (o = {}) => ({ schemaVersion: 1, agents: [agent("developer", "claude-sonnet-5-5", 120), agent("architect", "claude-opus-5-5", 8)],
     attribution: { contributionBand: "100%", retained: { agentLines: o.agent ?? 900, humanLines: o.human ?? 0, unattributedLines: 0, totalLines: (o.agent ?? 900) + (o.human ?? 0) } },
     assessments: { confidence: { level: o.conf ?? "unknown", limitations: ["no approved confidence rubric yet, so the level is unknown"] }, risk: { level: o.risk ?? "unknown", domains: ["tooling"], securityReview: o.sec ?? "not-performed" } } });
-  const prs = Array.from({ length: 12 }, (_x, i) => ({ repo: "o/app", number: 100 + i, title: `Change ${i}`, url: "https://github.com/o/app/pull/" + (100 + i), isTrain: false, mergedAt: now - (i + 1) * 2 * DAYMS,
-    meta: i % 3 === 2 ? null : meta(i === 0 ? { sec: "performed", risk: "low", conf: "high" } : i === 1 ? { human: 50 } : {}) }));
+  const prs = Array.from({ length: 13 }, (_x, i) => ({ repo: "o/app", number: 100 + i, title: `Change ${i}`, url: "https://github.com/o/app/pull/" + (100 + i), isTrain: false, mergedAt: now - (i + 1) * 2 * DAYMS,
+    meta: i === 12 || (i % 3 === 2 && i !== 11) ? null : meta(i === 0 ? { sec: "performed", risk: "low", conf: "high" } : i === 1 ? { human: 50 } : {}) }));
   const note = (model) => ({ harness: "claude-code", model, effort: "high", role: "developer", added: 20, removed: 2, session: "s" });
   const list = Array.from({ length: 30 }, (_x, i) => ({ sha: `abcdef${String(i).padStart(2, "0")}9999`, at: now - (i + 1) * DAYMS, author: i % 5 ? "Ann" : "Bob", subject: `Commit ${i}`, note: i % 5 ? note("claude-sonnet-5-5") : null }));
   const commits = [{ repo: "o/app", available: true, error: null, asOf: now - DAYMS, list }];
@@ -153,7 +153,7 @@ roi.R.model = build(30, { inference, ledger }, { apiEquivalent: {} }); render(ro
   const all = draw("compliance: full data");
   const stretches = (tileId) => { let row = null; walk(treeOf.full, (st) => { if (st.kids.some((k) => k?.__st?.id === tileId)) row = st; }); return Boolean(row?.calls.some(([n]) => n === "items_stretch")); };
   check("the headline tiles stretch to the tallest one, so no tile is shorter than its neighbors", stretches("cmp-cov"));
-  check("PR metadata coverage is the share that carry it", /PR METADATA/i.test(all) && all.includes("8 of 12 merged PRs carry it") && all.includes("4 PRs merged without it"));
+  check("PR metadata coverage is the share that carry it", /PR METADATA/i.test(all) && all.includes("9 of 12 merged PRs carry it") && all.includes("3 PRs merged without it") && /1 PR merged before .* when metadata began/.test(all));
   check("agent-authored share and the human lines are shown", all.includes("Agent-authored share of retained lines") && /Human: \d+ lines/.test(all));
   check("assessments are five pies in one full-width card", (() => { const found = new Set(); walk(treeOf.full, (st) => { if (st.id) found.add(st.id); }); return ["band", "conf", "risk", "sec", "dom"].every((k) => found.has(`cmp-as-${k}`)); })() && /AGENT CONTRIBUTION/.test(all) && /SECURITY REVIEW/.test(all) && /RISK/.test(all) && /CONFIDENCE/.test(all) && /DOMAINS/.test(all) && all.includes("Most common limitation"));
   check("the PRs needing attention are listed with their reasons", /NEEDS ATTENTION · 11 PRs/i.test(all) && all.includes("No metadata") && all.includes("Risk not rated") && all.includes("Human-written lines"));
