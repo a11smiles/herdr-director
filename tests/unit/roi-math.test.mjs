@@ -436,5 +436,18 @@ test("byAgent merges the two spellings into one row and each comparison carries 
   assert.equal(p.passes, p.toRow.U < p.fromRow.U, "the rule and the dollar comparison agree");
 });
 
+test("only the developer is judged: a PR whose agents are all non-developers has no model, and roles are listed by use", () => {
+  const sec = { agents: [{ role: "security", harness: "codex", model: "gpt-6.2-sol", activeSeconds: 600, lines: { added: 5 } }] };
+  const both = { agents: [{ role: "architect", harness: "codex", model: "gpt-6.2-sol", activeSeconds: 900 }, { role: "developer", harness: "claude-code", model: "opus", activeSeconds: 100 }] };
+  assert.equal(M.agentKey(sec, []), "no-developer");
+  assert.equal(M.agentKey(both, []), "claude-code · opus", "the developer, not the busiest agent");
+  const G = M.byAgent({ settled: [settledPr(1, sec, "accepted"), settledPr(2, both, "accepted")], total: 100, ci: null }, () => []);
+  assert.deepEqual(G.rows.map((r) => r.key).sort(), ["claude-code · opus", "no-developer"]);
+  assert.equal(G.pairs.length, 0, "no-developer is never compared");
+  const security = G.roles.find((r) => r.role === "security");
+  assert.deepEqual([security.prs, security.active, security.models[0].key], [1, 600, "codex · gpt-6.2-sol"]);
+  assert.equal(G.roles[0].role, "developer");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
