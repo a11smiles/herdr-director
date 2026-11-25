@@ -126,6 +126,9 @@ function assessmentsPanel(M) {
 
 const RISKS = ["R0", "R1", "R2", "R3"], CONFS = ["C0", "C1", "C2", "C3", "C4"];
 
+/** A nested panel inside a card (the pie cards' look), so neighboring charts don't run together. */
+const sub = (id, grow, minW) => v_flex().id(id).flex_basis(0).flex_grow(grow).min_w(minW).gap(12).p(14).rounded(10).bg(theme().canvas).border(1).border_color(theme().border);
+
 /** A small grid of counts: rows × columns, each cell tinted by tint(row index, column index) → color or null. */
 function grid(title, rows, cols, count, tint, tip, foot) {
   const t = theme();
@@ -135,7 +138,7 @@ function grid(title, rows, cols, count, tint, tip, foot) {
       .bg(color ? `${color}38` : t.surface).border(1).border_color(color ?? t.border).text_color(n ? t.foreground : t.dim)
       .tooltip(tip(r, c, n)).child(n ? String(n) : "·");
   };
-  return v_flex().gap(6)
+  return sub(`cmp-gp-${title.slice(0, 4)}`, 1, 300).gap(6)
     .child(div().text_size(11).font_semibold().text_color(t.muted).child(title))
     .child(h_flex().gap(4).child(div().w(62).flex_none()).children(cols.map((c) => div().flex_basis(0).flex_grow(1).text_center().text_size(11).text_color(t.dim).child(c))))
     .children(rows.map((r, ri) => h_flex().gap(4).items_center().child(div().w(62).flex_none().text_size(11).text_color(t.dim).child(r)).children(cols.map((c, ci) => cell(r, c, ri, ci)))))
@@ -148,13 +151,12 @@ function matrixView(M) {
   const gridTint = (ri, ci) => (ri - ci >= 2 ? BAD : ri - ci === 1 ? WARN : GOOD);
   const L = M.assessments.laneRisk, LB = M.assessments.laneBelow;
   const lanes = [...LANES, "none"].filter((l) => l !== "none" || RISKS.some((r) => L[`none|${r}`]));
-  return v_flex().gap(18).flex_basis(0).flex_grow(1).min_w(300)
-    .child(grid("RISK × CONFIDENCE · MERGED PRs", RISKS, CONFS, (r, c) => cells[`${r}|${c}`] ?? 0, gridTint, (r, c, n) => `${r} risk at ${c} confidence: ${plural(n, "PR")}`,
-      `Red: risk well above confidence (the gap to close). ${rated < w ? `${plural(w - rated, "PR")} not rated.` : ""}`))
-    .child(grid("LANE × RISK · MERGED PRs", lanes.map((l) => (l === "none" ? "no lane" : l)), RISKS, (l, r) => L[`${l === "no lane" ? "none" : l}|${r}`] ?? 0,
+  return [grid("RISK × CONFIDENCE · MERGED PRs", RISKS, CONFS, (r, c) => cells[`${r}|${c}`] ?? 0, gridTint, (r, c, n) => `${r} risk at ${c} confidence: ${plural(n, "PR")}`,
+      `Red: risk well above confidence (the gap to close). ${rated < w ? `${plural(w - rated, "PR")} not rated.` : ""}`),
+    grid("LANE × RISK · MERGED PRs", lanes.map((l) => (l === "none" ? "no lane" : l)), RISKS, (l, r) => L[`${l === "no lane" ? "none" : l}|${r}`] ?? 0,
       (li, ci) => (lanes[li] === "none" ? WARN : LANES.indexOf(lanes[li]) < laneNeeded(RISKS[ci]) ? WARN : GOOD),
       (l, r, n) => `${l} lane, ${r} risk: ${plural(n, "PR")}`,
-      `Orange: below the lane the risk requires (R0 Trivial or higher, R1 Standard or higher, R2 and R3 High), or no Lane: line. ${LB.below + LB.none ? `${plural(LB.below, "PR")} below, ${plural(LB.none, "PR")} with no lane.` : "None below."}`));
+      `Orange: below the lane the risk requires (R0 Trivial or higher, R1 Standard or higher, R2 and R3 High), or no Lane: line. ${LB.below + LB.none ? `${plural(LB.below, "PR")} below, ${plural(LB.none, "PR")} with no lane.` : "None below."}`)];
 }
 
 function checkRow(c, i, w) {
@@ -173,9 +175,9 @@ function evidencePanel(M) {
   if (!w) return null;
   const who = a.assessors.map((x) => `${x.name} (${plural(x.count, "PR")})`).join(" · ");
   return frame("cmp-ev", "What confidence rests on", "Each check a PR's confidence rating mentions: green is passed, orange not run, red failed, grey the PRs that don't mention the check", [["Passed", GOOD, "box"], ["Not run", WARN, "box"], ["Failed", BAD, "box"], ["Not mentioned", theme().input, "box"]],
-    h_flex().gap(24).flex_wrap().items_start()
-      .child(matrixView(M))
-      .child(v_flex().gap(8).flex_basis(0).flex_grow(2).min_w(320)
+    h_flex().gap(12).flex_wrap().items_stretch()
+      .children(matrixView(M))
+      .child(sub("cmp-checks", 2.4, 380).gap(8)
         .child(div().text_size(11).font_semibold().text_color(t.muted).child("CHECKS · LEAST OFTEN PASSED FIRST"))
         .child(a.checks.length ? v_flex().gap(7).children(a.checks.slice(0, CAP).map((c, i) => checkRow(c, i, w))) : muted("No PR names a check in its confidence basis or limitations."))
         .when(a.checks.length > CAP, (el) => el.child(muted(`and ${a.checks.length - CAP} more.`)))),
