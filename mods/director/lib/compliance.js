@@ -164,7 +164,7 @@ export function buildCompliance({ now, periodDays, prs = [], commits = [], since
     prs: { before: early.length, adoptedAt: adopted, merged: tasks.length, train: trains.length, withMeta: withMeta.length, coverage: tasks.length ? withMeta.length / tasks.length : null,
       missing: tasks.filter((p) => !p.meta).sort((a, b) => b.mergedAt - a.mergedAt).map((p) => brief(p)) },
     retained,
-    assessments: { matrix, assessors: byCount(assessors), checks: Object.values(checks).sort((x, y) => (y.notRun + y.failed) - (x.notRun + x.failed) || y.passed - x.passed || x.name.localeCompare(y.name)), bands: retained.bands, security: sec, risk, confidence: conf, domains: byCount(domains), limitations: byCount(limits).map(({ name, count }) => ({ text: name, count })) },
+    assessments: { matrix, assessors: byCount(assessors), checks: Object.values(checks).sort((x, y) => (x.passed / (x.passed + x.notRun + x.failed)) - (y.passed / (y.passed + y.notRun + y.failed)) || (y.notRun + y.failed) - (x.notRun + x.failed) || x.name.localeCompare(y.name)), bands: retained.bands, security: sec, risk, confidence: conf, domains: byCount(domains), limitations: byCount(limits).map(({ name, count }) => ({ text: name, count })) },
     attention, authors, weekly, commits: cm,
   };
 }

@@ -73,7 +73,7 @@ test("confidence evidence: risk x confidence, checks that passed or fell short, 
   assert.deepEqual([by["CodeQL"].passed, by["CodeQL"].notRun], [2, 0]);
   assert.deepEqual([by["delivery-check"].passed, by["delivery-check"].failed], [0, 1], "a limitation outranks the same check once per PR");
   assert.equal(by["Acceptance criteria validated by QA"].notRun, 1, "counted once per PR, not per criterion");
-  assert.equal(m.assessments.checks[0].name, "pnpm test", "most often short first");
+  assert.equal(m.assessments.checks[0].name, "pnpm test", "least often passed first");
   assert.deepEqual(m.assessments.assessors, [{ name: "rev", count: 1 }]);
 });
 
