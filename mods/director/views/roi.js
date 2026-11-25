@@ -229,7 +229,7 @@ function kpis(M) {
   const covered = M.trend.filter((b) => (b.apiEq || 0) > 0);
   const paidCovered = covered.reduce((a, b) => a + (b.aiPaid || 0), 0), apiCovered = covered.reduce((a, b) => a + (b.apiEq || 0), 0);
   const value = apiCovered > 0 && paidCovered > 0 ? apiCovered / paidCovered : null;
-  return h_flex().gap(14).flex_wrap()
+  return h_flex().gap(14).flex_wrap().items_stretch()
     .child(tile("roi-u", "Cost per accepted PR", c.U == null ? "—" : money(c.U), c.U == null ? "No accepted PRs yet" : [`Cash: ${money(c.Ucash)}`, delta(c.U, prev.U, true)].filter(Boolean).join(" · "),
       c.total <= 0 ? "Set your plans in Cost inputs" : null,
       "Everything agent work cost you in the period (plans, overages, GitHub, compute, your time, enablement) divided by the PRs that were accepted first time and held. Lower is better. Cash leaves out your time and enablement: only what was paid out."))

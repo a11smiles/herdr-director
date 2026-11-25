@@ -141,7 +141,8 @@ roi.R.model = build(30, { inference, ledger }, { apiEquivalent: {} }); render(ro
   const list = Array.from({ length: 30 }, (_x, i) => ({ sha: `abcdef${String(i).padStart(2, "0")}9999`, at: now - (i + 1) * DAYMS, author: i % 5 ? "Ann" : "Bob", subject: `Commit ${i}`, note: i % 5 ? note("claude-sonnet-5-5") : null }));
   const commits = [{ repo: "o/app", available: true, error: null, asOf: now - DAYMS, list }];
   const textOf = (tree) => { const out = []; walk(tree, (st) => { for (const k of st.kids) if (typeof k === "string") out.push(k); }); return out.join(" | "); };
-  const draw = (name) => { let tree; H.setShared("director.compliance.period", 30); render({ render() { tree = complianceView.render.call(this, cx); return tree; } }, name); return textOf(tree); }; // each draw clicks every button once, including the period ones
+  const treeOf = {};
+  const draw = (name) => { let tree; H.setShared("director.compliance.period", 30); render({ render() { tree = complianceView.render.call(this, cx); return tree; } }, name); treeOf.full = tree; return textOf(tree); }; // each draw clicks every button once, including the period ones
   const check = (name, ok, extra = "") => { console.log((ok ? "ok   " : "FAIL ") + "compliance: " + name + (ok ? "" : " " + extra)); if (!ok) failures++; };
   H.setShared("director.compliance.period", 30);
   setCfg({ repos: [] }); state.C.model = null;
@@ -150,13 +151,16 @@ roi.R.model = build(30, { inference, ledger }, { apiEquivalent: {} }); render(ro
   check("while the model is built it says it is reading", draw("compliance: reading").includes("Reading pull requests and commit notes"));
   state.C.model = buildCompliance({ now, periodDays: 30, prs, commits }); state.C.key = 30;
   const all = draw("compliance: full data");
+  const stretches = (tileId) => { let row = null; walk(treeOf.full, (st) => { if (st.kids.some((k) => k?.__st?.id === tileId)) row = st; }); return Boolean(row?.calls.some(([n]) => n === "items_stretch")); };
+  check("the headline tiles stretch to the tallest one, so no tile is shorter than its neighbors", stretches("cmp-cov"));
   check("PR metadata coverage is the share that carry it", /PR METADATA/i.test(all) && all.includes("8 of 12 merged PRs carry it") && all.includes("4 PRs merged without it"));
   check("agent-authored share and the human lines are shown", all.includes("Agent-authored share of retained lines") && /Human: \d+ lines/.test(all));
   check("assessments say what is unrated", /SECURITY REVIEW/.test(all) && /RISK LEVEL/.test(all) && /CONFIDENCE/.test(all) && all.includes("unknown") && all.includes("Most common limitation"));
   check("the PRs needing attention are listed with their reasons", /NEEDS ATTENTION · 11 PRs/i.test(all) && all.includes("No metadata") && all.includes("Risk not rated") && all.includes("Human-written lines"));
   check("who wrote the code, by harness · model and by role", all.includes("claude-code · claude-sonnet-5-5") && all.includes("architect") && all.includes("developer"));
   check("commit notes: coverage, the agents that made them, and commits without a note", all.includes("have an agent note") && all.includes("high") && all.includes("LATEST COMMITS WITHOUT A NOTE"));
-  check("the old ROI chart is gone from ROI (it lives here)", !/Agent-authored share/.test(await (async () => { setCfg({ repos: [{ repo: "o/app" }] }); roi.R.model = build(30, { prs: prs.slice(0, 5).map((p) => ({ ...p, createdAt: now - 5 * DAYMS })) }, full); let t; render({ render() { t = roiView.render.call(this, cx); return t; } }, "roi: without the retained chart", 30); return textOf(t); })()));
+  check("the old ROI chart is gone from ROI (it lives here)", !/Agent-authored share/.test(await (async () => { setCfg({ repos: [{ repo: "o/app" }] }); roi.R.model = build(30, { prs: prs.slice(0, 5).map((p) => ({ ...p, createdAt: now - 5 * DAYMS })) }, full); let t; render({ render() { t = roiView.render.call(this, cx); return t; } }, "roi: without the retained chart", 30); treeOf.roi = t; return textOf(t); })()));
+  { let row = null; walk(treeOf.roi, (st) => { if (st.kids.some((k) => k?.__st?.id === "roi-u")) row = st; }); check("ROI's headline tiles stretch to the tallest one too", Boolean(row?.calls.some(([n]) => n === "items_stretch"))); }
   state.C.model = buildCompliance({ now, periodDays: 30, prs: [], commits: [] }); state.C.key = 30;
   const empty = draw("compliance: nothing merged");
   check("an empty period says so instead of showing zeros as data", empty.includes("No merged task PRs in this period") && empty.includes("No commits read"));

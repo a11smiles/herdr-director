@@ -21,7 +21,7 @@ const pct = (n, d) => (d > 0 ? `${Math.round((n / d) * 100)}%` : "—");
 
 function kpis(M) {
   const w = M.prs.withMeta, a = M.assessments, c = M.commits;
-  return h_flex().gap(14).flex_wrap()
+  return h_flex().gap(14).flex_wrap().items_stretch()
     .child(tile("cmp-cov", "PR metadata", rate(M.prs.coverage), M.prs.merged ? `${w} of ${plural(M.prs.merged, "merged PR")} carry it` : "No merged PRs in this period",
       M.prs.merged - w > 0 ? `${plural(M.prs.merged - w, "PR")} merged without it` : null,
       "Every task PR should carry a hidden pr-metadata block (JSON in an HTML comment in its description): who wrote it, how many lines are theirs, and how it was assessed. Train PRs are not counted."))
