@@ -171,7 +171,7 @@ function checkRow(c, i, w) {
 }
 
 function evidencePanel(M) {
-  const t = theme(), a = M.assessments, w = M.prs.withMeta, CAP = 14;
+  const t = theme(), a = M.assessments, w = M.prs.withMeta, CAP = 20;
   if (!w) return null;
   const who = a.assessors.map((x) => `${x.name} (${plural(x.count, "PR")})`).join(" · ");
   return frame("cmp-ev", "What confidence rests on", "Each check a PR's confidence rating mentions: green is passed, orange not run, red failed, grey the PRs that don't mention the check", [["Passed", GOOD, "box"], ["Not run", WARN, "box"], ["Failed", BAD, "box"], ["Not mentioned", theme().input, "box"]],
