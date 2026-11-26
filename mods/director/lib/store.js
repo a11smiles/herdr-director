@@ -2,7 +2,7 @@
 // plan records, usage, machine stats and daily snapshots for the charts.
 // One copy (the status bar) runs the refresh loops; every copy reads this module's state,
 // and bump() re-renders them all through a tiny shared counter.
-import { runGuard, withTimeout } from "./runguard.js";
+import { runGuard, guardedRun } from "./runguard.js";
 import { agentNameFrom } from "./agent-label.js";
 import { createBilling } from "./ghbilling.js";
 import { createRuns } from "./ghruns.js";
@@ -599,21 +599,29 @@ async function loadCached() {
 }
 
 const githubRun = runGuard(5 * 60 * 1000); // a sync takes seconds; one older than this never came back
-const SYNC_LIMIT = 4 * 60 * 1000;
-/** Syncs GitHub. A run that has been busy for over five minutes (or any run, with force) is abandoned, and a
- *  step that hangs ends as an error in the status bar instead of blocking every later sync. */
+// The guard's view of the shared state: busy and the finish time are S's, the error shows in the status bar.
+const githubState = {
+  get busy() { return S.busy.github; }, set busy(v) { S.busy.github = v; },
+  get error() { return S.projectErrors.sync ?? null; }, set error(v) { S.projectErrors.sync = v; },
+  get last() { return S.last.github; }, set last(v) { S.last.github = v; refreshBuilt(); },
+};
+/** Syncs GitHub. A run busy for over five minutes (or any run, with force) is abandoned, and a step that hangs
+ *  or fails ends as an error in the status bar (and in cache/github/sync.log) instead of blocking every later sync. */
 export async function refreshGithub(force = false) {
   if (!configured()) return;
-  const run = githubRun.begin(force);
-  if (run === null) return;
-  GH.G.busy = false; // a hung run's lock
-  S.busy.github = true;
-  try {
+  try { return await guardedRun(githubRun, githubState, { force, limitMs: 4 * 60 * 1000, label: "GitHub sync", work: async () => { GH.G.busy = false; await githubWork(); } }); }
+  catch (e) {
+    exec("sh", ["-c", 'mkdir -p "$(dirname "$2")"; printf "%s\\n" "$1" >> "$2"', "log", JSON.stringify({ at: new Date().toISOString(), error: String(e?.message ?? e) }), `${dirHome()}/cache/github/sync.log`]).catch(() => {});
+    throw e;
+  }
+}
+
+async function githubWork() {
+  {
     // One incremental sync per repository feeds Throughput, dependencies, issue types and ROI.
     const repos = [...new Set([...cfg().projects.map((p) => p.repo), ...(cfg().repos ?? []).map((r) => r.repo)].filter(Boolean))];
     const t0 = Date.now();
-    const synced = (await withTimeout(GH.syncAll(repos), SYNC_LIMIT, "GitHub sync")) ?? {};
-    S.projectErrors.sync = null;
+    const synced = (await GH.syncAll(repos)) ?? {};
     // One line per sync in cache/github/sync.log (the newest 200), so a failing sync is never silent.
     exec("sh", ["-c", 'mkdir -p "$(dirname "$2")"; printf "%s\\n" "$1" >> "$2"; tail -n 200 "$2" > "$2.tmp" && mv "$2.tmp" "$2"', "log",
       JSON.stringify({ at: new Date().toISOString(), ms: Date.now() - t0, repos, synced }), `${dirHome()}/cache/github/sync.log`]).catch(() => {});
@@ -628,8 +636,7 @@ export async function refreshGithub(force = false) {
     await BILL.syncAll(repoOwners());
     // Runner minutes: a bounded number of REST calls per sync, newest runs first.
     await RUNS.syncAll(billedRepos());
-  } catch (e) { S.projectErrors.sync = String(e?.message ?? e); throw e;
-  } finally { if (githubRun.end(run)) { S.busy.github = false; S.last.github = Date.now(); refreshBuilt(); } }
+  }
 }
 
 /** The status bar's sync button: abandons a stuck refresh (and the billing/runs locks it left), then syncs now. */

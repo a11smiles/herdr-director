@@ -123,7 +123,7 @@ export const status = {
         div().child(u.window && !u.quota ? `${u.name} ${windowName(u.window)}` : u.name),
         (u.metered && !u.budget) || u.unlimited ? null : div().w(40).h(4).rounded(2).bg(t.input).child(div().h_full().rounded(2).w(`${Math.min(100, Math.round(u.pct))}%`).bg(u.pct >= 85 ? "#F2705F" : u.pct >= 70 ? t.blocked : t.working)),
         div().font_family("JetBrains Mono").child(u.metered ? `$${u.spend.toFixed(2)}${u.budget ? ` / $${u.budget}` : " this month"}` : u.unlimited ? "unlimited" : `${Math.round(100 - u.pct)}% left${u.resetAt ? ` · resets ${resetShort(u.resetAt)}` : ""}`))]).filter(Boolean))
-      .child(item(err ? div().text_color("#F2705F").child("GitHub error") : synced === null ? "GitHub not synced" : `GitHub synced ${synced}m ago`,
+      .child(item(err ? div().id("github-error").text_color("#F2705F").tooltip(err).child("GitHub error") : synced === null ? "GitHub not synced" : `GitHub synced ${synced}m ago`,
         div().id("github-resync").size(18).flex_none().flex().items_center().justify_center().rounded(4)
           .when(S.syncing, (el) => el.opacity(0.45))
           .when(!S.syncing, (el) => el.cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground)).on_click(() => { forceGithubSync(); }))

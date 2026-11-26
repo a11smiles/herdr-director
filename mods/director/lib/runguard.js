@@ -22,3 +22,18 @@ export function runGuard(stuckMs, now = Date.now) {
     get running() { return current !== null; },
   };
 }
+
+/** One guarded run of `work` (a function returning a promise). state: { busy, error, last }. Returns "skipped"
+ *  while a younger run is going, else "ok"; a failure (or a timeout) is kept in state.error and rethrown. A run
+ *  that was abandoned (forced over, or stuck) leaves state alone when it finally ends. */
+export async function guardedRun(guard, state, { force = false, limitMs, label, work, now = Date.now }) {
+  const token = guard.begin(force);
+  if (token === null) return "skipped";
+  state.busy = true;
+  let error = null;
+  try { await withTimeout(Promise.resolve().then(work), limitMs, label); }
+  catch (e) { error = e; }
+  if (guard.end(token)) { state.busy = false; state.last = now(); state.error = error ? String(error.message ?? error) : null; }
+  if (error) throw error;
+  return "ok";
+}
