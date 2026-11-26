@@ -236,6 +236,44 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
   }
   A.items = [];
 }
+// Project management Graphs: the burn down follows the iteration picked in the toolbar (current by default).
+{
+  const { pm } = await import(new URL("../../mods/director/views/pm.js", import.meta.url).href);
+  const models = await import(new URL("../../mods/director/lib/models.js", import.meta.url).href);
+  const textOf = (tree) => { const out = []; walk(tree, (st) => { for (const k of st.kids) if (typeof k === "string") out.push(k); }); return out.join(" | "); };
+  const day = (ms) => new Date(ms).toISOString().slice(0, 10);
+  const its = [["Iteration 1", -30], ["Iteration 2", -9], ["Iteration 3", 12]].map(([title, off]) => ({ id: title, title, startDate: day(now + off * D), duration: 14 }));
+  const proj = { owner: "o", number: 1 };
+  setCfg({ repos: [], projects: [{ repo: "o/app", project: proj }], statuses: { work: ["In Progress", "Complete"], done: ["Complete"], wip: ["In Progress"], question: {} },
+    types: { question: "Question", bug: "Bug" }, fields: { status: "Status", iteration: "Iteration", estimate: "Estimate", start: "Start", target: "Target" } });
+  const key = store.projectKey({ project: proj });
+  store.S.projects[key] = { title: "Plan", url: "u", repoName: "o/app", fetchedAt: now, fullAt: now, status: { options: [{ name: "In Progress" }, { name: "Complete" }] },
+    items: Array.from({ length: 9 }, (_x, i) => ({ itemId: `i${i}`, number: i + 1, title: `Item ${i + 1}`, url: "u", repo: "o/app", type: "Task", status: i % 2 ? "Complete" : "In Progress",
+      statusAt: now - (i + 1) * D, createdAt: now - 40 * D, closedAt: i % 2 ? now - (i + 1) * D : null, updatedAt: now - D, iteration: its[i % 3], estimate: 2, labels: [] })) };
+  H.setShared("director.pm.tab", "graphs"); H.setShared("director.pm.burndown", null); H.setShared("director.pm.menu", false);
+  const view = Object.create(null); view.render = pm.render;
+  render(pm, "pm graphs: model preparing");
+  const built = models.buildWanted(8);
+  let tree;
+  const draw = (name) => { H.setShared("director.pm.tab", "graphs"); return render({ render() { tree = pm.render.call(this, cx); return tree; } }, name); };
+  draw("pm graphs: burn down, current iteration");
+  const t0 = textOf(tree);
+  const okCur = /Burn down/.test(t0) && t0.includes("Iteration 2");
+  console.log((okCur ? "ok   " : "FAIL ") + "pm graphs: burn down starts on the current iteration"); if (!okCur) failures++;
+  H.setShared("director.pm.menu", true);
+  draw("pm graphs: iteration dropdown open");
+  let pick1;
+  const textIn = (st) => { const out = []; for (const k of st.kids) if (typeof k === "string") out.push(k); else walk(k, (x) => { for (const kk of x.kids) if (typeof kk === "string") out.push(kk); }); return out.join(" | "); };
+  walk(tree, (st) => { if (/^pm-burndown-opt-/.test(st.id ?? "") && textIn(st).includes("Iteration 1")) pick1 = st; });
+  const okOpt = Boolean(pick1);
+  console.log((okOpt ? "ok   " : "FAIL ") + "pm graphs: the dropdown lists the past iteration"); if (!okOpt) failures++;
+  if (pick1) for (const [n, a] of pick1.calls) if (n === "on_click") a[0]({}, mkcx("pick iteration"));
+  draw("pm graphs: burn down, a past iteration");
+  const burnTitle = (() => { let out = ""; walk(tree, (st) => { if (st.id === "g-burndown") out = textIn(st); }); return out; })();
+  const okPast = burnTitle.includes("Iteration 1") && !burnTitle.includes("Iteration 2");
+  console.log((okPast ? "ok   " : "FAIL ") + "pm graphs: picking Iteration 1 shows its burn down"); if (!okPast) failures++;
+  H.setShared("director.pm.burndown", null);
+}
 await new Promise((r) => setTimeout(r, 50));
 console.log("\n" + renders + " renders, " + failures + " failures");
 process.exit(failures ? 1 : 0);

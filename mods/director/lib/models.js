@@ -110,6 +110,19 @@ function cumulative(entries, start, days) {
   return add;
 }
 
+/** One iteration's burn down: items left each day from its start to today (its whole length once it's over, day one
+ *  before it starts). work: [{ it, done, pts }]. */
+export function burndownFor(iter, work, now) {
+  const s = Date.parse(iter.startDate), n = iter.duration;
+  const its = work.filter((w) => w.it.iteration?.title === iter.title);
+  const upTo = Math.max(0, Math.min(n - 1, Math.floor((now - s) / DAY)));
+  const doneCum = cumulative(its.map((w) => [w.done, w.pts]), s, n);
+  const total = { count: its.length, points: its.reduce((a, w) => a + w.pts, 0) };
+  const rem = {};
+  for (const k of ["count", "points"]) rem[k] = Array.from({ length: upTo + 1 }, (_, i) => total[k] - doneCum[k][i]);
+  return { iter, start: s, days: n, upTo, total, rem, open: its.filter((w) => !w.done).map((w) => w.it), count: its.length };
+}
+
 // ---------- charts ----------
 
 function buildCharts(data, pkey) {
@@ -132,18 +145,9 @@ function buildCharts(data, pkey) {
   const iters = iterationsOf(work.map((w) => w.it));
   out.iterations = iters;
 
-  // Burn down: the current iteration.
-  const cur = iters.find((i) => i.tag === "Current");
-  if (cur) {
-    const s = Date.parse(cur.startDate), n = cur.duration;
-    const its = work.filter((w) => w.it.iteration?.title === cur.title);
-    const upTo = Math.min(n - 1, Math.floor((now - s) / DAY));
-    const doneCum = cumulative(its.map((w) => [w.done, w.pts]), s, n);
-    const total = { count: its.length, points: its.reduce((a, w) => a + w.pts, 0) };
-    const rem = {};
-    for (const k of ["count", "points"]) rem[k] = Array.from({ length: upTo + 1 }, (_, i) => total[k] - doneCum[k][i]);
-    out.burndown = { iter: cur, start: s, days: n, upTo, total, rem, open: its.filter((w) => !w.done).map((w) => w.it), count: its.length };
-  }
+  // Burn down: one per iteration, so the view can show any of them (the current one by default).
+  out.burndowns = Object.fromEntries(iters.map((i) => [i.title, burndownFor(i, work, now)]));
+  out.burndown = out.burndowns[iters.find((i) => i.tag === "Current")?.title] ?? null;
 
   // Velocity: finished per iteration, the last 8 that have started.
   {

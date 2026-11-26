@@ -31,4 +31,9 @@ export function el(kind) {
   return p;
 }
 export const ids = new Map();
-export function walk(node, fn) { if (!node || typeof node !== "object" || !node.__st) return; fn(node.__st); for (const k of node.__st.kids) walk(k, fn); }
+export function walk(node, fn) {
+  if (!node || typeof node !== "object" || !node.__st) return;
+  fn(node.__st);
+  for (const k of node.__st.kids) walk(k, fn);
+  for (const [n, a] of node.__st.calls) if (n === "content") walk(a[0], fn); // a Popup's list
+}
