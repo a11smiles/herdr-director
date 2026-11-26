@@ -105,5 +105,23 @@ await test("a snapshot read that was cancelled (never finished) is started again
   assert.equal(X.R.ghStarted, 0);
 });
 
+await test("ledger and inference files are read at most 6 at a time per machine (a host allows 16 execs at once)", async () => {
+  const { T: H } = await import("./stubs/stub-herdr.mjs");
+  let now = 0, peak = 0, reads = 0;
+  H.read = async (p) => {
+    if (!p.includes("/.process/state/")) return null;
+    reads++; now++; peak = Math.max(peak, now);
+    await new Promise((r) => setTimeout(r, 5));
+    now--; return null;
+  };
+  X.R.filesAt = { ledger: 0, inference: 0 }; X.R.filesBusy = { ledger: false, inference: false }; X.R.filesSince = {}; X.R.files = { ledger: {}, inference: {} };
+  const c = cx();
+  X.roiTick(c);
+  await settle(c);
+  H.read = null;
+  assert.ok(reads > 12, `both kinds read many days (${reads} reads)`);
+  assert.ok(peak <= 6, `at most 6 reads at once on one machine, saw ${peak}`);
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);
