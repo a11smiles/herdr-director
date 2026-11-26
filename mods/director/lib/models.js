@@ -5,6 +5,7 @@
 // its timer (a much larger budget) and views only read them. A view that finds its model missing
 // or stale asks for it with want() and shows "Preparing…" for a moment.
 import { S, cfg, snapshotsOf, bump } from "./store.js";
+import { dateOnly, addDays } from "./dates.js";
 
 const DAY = 86400000;
 const dayStart = (ms) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); };
@@ -91,9 +92,9 @@ export function iterationsOf(items) {
   const byTitle = new Map();
   for (const it of items) if (it.iteration && !byTitle.has(it.iteration.title)) byTitle.set(it.iteration.title, it.iteration);
   const now = Date.now();
-  const rank = (i) => { const s = Date.parse(i.startDate), e = s + i.duration * DAY; return now >= s && now < e ? 0 : s > now ? 1 : 2; };
+  const rank = (i) => { const s = dateOnly(i.startDate), e = addDays(s, i.duration); return now >= s && now < e ? 0 : s > now ? 1 : 2; };
   return [...byTitle.values()]
-    .sort((a, b) => rank(a) - rank(b) || (rank(a) === 2 ? Date.parse(b.startDate) - Date.parse(a.startDate) : Date.parse(a.startDate) - Date.parse(b.startDate)))
+    .sort((a, b) => rank(a) - rank(b) || (rank(a) === 2 ? dateOnly(b.startDate) - dateOnly(a.startDate) : dateOnly(a.startDate) - dateOnly(b.startDate)))
     .map((i) => ({ ...i, tag: ["Current", "Next", "Previous"][rank(i)] }));
 }
 
@@ -108,6 +109,19 @@ function cumulative(entries, start, days) {
   }
   for (const k of ["count", "points"]) for (let i = 1; i < days; i++) add[k][i] += add[k][i - 1];
   return add;
+}
+
+/** One iteration's burn down: items left each day from its start to today (its whole length once it's over, day one
+ *  before it starts). work: [{ it, done, pts }]. */
+export function burndownFor(iter, work, now) {
+  const s = dateOnly(iter.startDate), n = iter.duration;
+  const its = work.filter((w) => w.it.iteration?.title === iter.title);
+  const upTo = Math.max(0, Math.min(n - 1, Math.floor((now - s) / DAY)));
+  const doneCum = cumulative(its.map((w) => [w.done, w.pts]), s, n);
+  const total = { count: its.length, points: its.reduce((a, w) => a + w.pts, 0) };
+  const rem = {};
+  for (const k of ["count", "points"]) rem[k] = Array.from({ length: upTo + 1 }, (_, i) => total[k] - doneCum[k][i]);
+  return { iter, start: s, days: n, upTo, total, rem, open: its.filter((w) => !w.done).map((w) => w.it), count: its.length };
 }
 
 // ---------- charts ----------
@@ -132,22 +146,13 @@ function buildCharts(data, pkey) {
   const iters = iterationsOf(work.map((w) => w.it));
   out.iterations = iters;
 
-  // Burn down: the current iteration.
-  const cur = iters.find((i) => i.tag === "Current");
-  if (cur) {
-    const s = Date.parse(cur.startDate), n = cur.duration;
-    const its = work.filter((w) => w.it.iteration?.title === cur.title);
-    const upTo = Math.min(n - 1, Math.floor((now - s) / DAY));
-    const doneCum = cumulative(its.map((w) => [w.done, w.pts]), s, n);
-    const total = { count: its.length, points: its.reduce((a, w) => a + w.pts, 0) };
-    const rem = {};
-    for (const k of ["count", "points"]) rem[k] = Array.from({ length: upTo + 1 }, (_, i) => total[k] - doneCum[k][i]);
-    out.burndown = { iter: cur, start: s, days: n, upTo, total, rem, open: its.filter((w) => !w.done).map((w) => w.it), count: its.length };
-  }
+  // Burn down: one per iteration, so the view can show any of them (the current one by default).
+  out.burndowns = Object.fromEntries(iters.map((i) => [i.title, burndownFor(i, work, now)]));
+  out.burndown = out.burndowns[iters.find((i) => i.tag === "Current")?.title] ?? null;
 
   // Velocity: finished per iteration, the last 8 that have started.
   {
-    const list = iters.filter((i) => i.tag !== "Next").sort((a, b) => Date.parse(a.startDate) - Date.parse(b.startDate)).slice(-8);
+    const list = iters.filter((i) => i.tag !== "Next").sort((a, b) => dateOnly(a.startDate) - dateOnly(b.startDate)).slice(-8);
     const by = new Map(list.map((i) => [i.title, { iter: i, items: [], count: 0, points: 0 }]));
     for (const w of work) { const b = w.done && by.get(w.it.iteration?.title); if (b) { b.items.push(w.it); b.count += 1; b.points += w.pts; } }
     out.velocity = [...by.values()];
@@ -245,7 +250,7 @@ function layoutDeps(data, linkedOnly) {
   const node = new Map(open.map((it) => [key(it), { k: key(it), it, inc: [], out: [] }]));
 
   // Lanes.
-  const iters = iterationsOf(open).sort((a, b) => Date.parse(a.startDate) - Date.parse(b.startDate));
+  const iters = iterationsOf(open).sort((a, b) => dateOnly(a.startDate) - dateOnly(b.startDate));
   const lanes = iters.map((i) => ({ id: i.title, title: i.title, iter: i, tag: i.tag }));
   const laneOf = new Map(lanes.map((l, i) => [l.id, i]));
   const NONE = lanes.length; lanes.push({ id: "__none", title: "No iteration", iter: null, tag: "" });
@@ -328,8 +333,8 @@ const ROW_CAP = 150;
 function buildRoadmap(data) {
   const c = cfg();
   const span = (it) => {
-    let s = it.start ? Date.parse(it.start) : it.iteration ? Date.parse(it.iteration.startDate) : null;
-    let e = it.target ? Date.parse(it.target) + DAY : it.iteration ? Date.parse(it.iteration.startDate) + it.iteration.duration * DAY : null;
+    let s = it.start ? dateOnly(it.start) : it.iteration ? dateOnly(it.iteration.startDate) : null;
+    let e = it.target ? addDays(dateOnly(it.target), 1) : it.iteration ? addDays(dateOnly(it.iteration.startDate), it.iteration.duration) : null;
     if (s === null && e !== null) s = e - DAY;
     if (e === null && s !== null) e = s + DAY;
     return s === null || Number.isNaN(s) ? null : { s, e };
@@ -385,7 +390,7 @@ function buildBoard(data) {
   }
   const iterations = iterationsOf(work);
   const menu = iterations.filter((i) => i.tag !== "Previous" || (openBy.get(i.title) ?? 0) > 0)
-    .sort((a, b) => Date.parse(a.startDate) - Date.parse(b.startDate))
+    .sort((a, b) => dateOnly(a.startDate) - dateOnly(b.startDate))
     .map((i) => ({ iter: i, open: openBy.get(i.title) ?? 0, total: allBy.get(i.title) ?? 0 }));
   return { byStatus, iterations, menu, count: work.length };
 }

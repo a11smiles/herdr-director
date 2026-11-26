@@ -1,4 +1,5 @@
 // The dashboard: counts, system, who's waiting on you, open questions, status, usage.
+import { dateOnly, addDays, rangeLabel } from "../lib/dates.js";
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, agents, machines } from "herdr";
@@ -29,17 +30,13 @@ function iterationsOf(items) {
   const order = [];
   for (const it of items) if (it.iteration && !order.find((o) => o.title === it.iteration.title)) order.push(it.iteration);
   const now = Date.now();
-  const rank = (i) => { const s = Date.parse(i.startDate), e = s + i.duration * 86400000; return now >= s && now < e ? 0 : s > now ? 1 : 2; };
-  return order.sort((a, b) => rank(a) - rank(b) || (rank(a) === 2 ? Date.parse(b.startDate) - Date.parse(a.startDate) : Date.parse(a.startDate) - Date.parse(b.startDate)))
+  const rank = (i) => { const s = dateOnly(i.startDate), e = addDays(s, i.duration); return now >= s && now < e ? 0 : s > now ? 1 : 2; };
+  return order.sort((a, b) => rank(a) - rank(b) || (rank(a) === 2 ? dateOnly(b.startDate) - dateOnly(a.startDate) : dateOnly(a.startDate) - dateOnly(b.startDate)))
     .map((i) => ({ ...i, tag: ["Current", "Next", "Previous"][rank(i)] }));
 }
 export { iterationsOf };
 
-const fmtRange = (i) => {
-  const s = new Date(Date.parse(i.startDate)), e = new Date(Date.parse(i.startDate) + (i.duration - 1) * 86400000);
-  const f = (d) => shortDate(d.getTime());
-  return `${f(s)} – ${f(e)}`;
-};
+const fmtRange = rangeLabel;
 export { fmtRange };
 
 const USAGE_WINDOW = { "5h": "5-hour window", "7d": "weekly window" }; // the rows say what the window is; the reset says when
@@ -141,10 +138,10 @@ export const dashboard = {
     // the 15 in that order means an iteration with more than 15 shows only its first 15.
     const QCAP = 15;
     const askedQ = openQ.filter((q) => q.status === qs.asked);
-    const iterStart = (q) => (q.iteration ? Date.parse(q.iteration.startDate) || 0 : Infinity);
+    const iterStart = (q) => (q.iteration ? dateOnly(q.iteration.startDate) || 0 : Infinity);
     const shownQ = [...askedQ].sort((a, b) => iterStart(a) - iterStart(b) || (a.iteration?.title ?? "").localeCompare(b.iteration?.title ?? "")
       || a.createdAt - b.createdAt || a.number - b.number).slice(0, QCAP);
-    const iterList = iterationsOf(shownQ).sort((a, b) => Date.parse(a.startDate) - Date.parse(b.startDate));
+    const iterList = iterationsOf(shownQ).sort((a, b) => dateOnly(a.startDate) - dateOnly(b.startDate));
     const groups = iterList.map((it) => [it, shownQ.filter((q) => q.iteration?.title === it.title)]).filter(([, l]) => l.length);
     const noIter = shownQ.filter((q) => !q.iteration);
     const questions = panel("p-questions", null,

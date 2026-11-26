@@ -648,6 +648,13 @@ export function forceGithubSync() {
   return refreshGithub(true).catch(() => {}).finally(() => { S.syncing = false; bump(); });
 }
 
+/** The status bar's sync button: drops every "already running" flag a stuck refresh left behind, then syncs now. */
+export function forceGithubSync() {
+  S.busy.github = false; GH.G.busy = false; BILL.B.busy = false; RUNS.W.busy = false;
+  S.syncing = true; bump();
+  return refreshGithub().catch(() => {}).finally(() => { S.syncing = false; bump(); });
+}
+
 const TYPE_COLOR_DEFAULTS = { Task: "YELLOW", Bug: "RED", Feature: "BLUE", Requirement: "GREEN", Question: "PURPLE" };
 /** An issue type's GitHub color name (GRAY, BLUE, GREEN, YELLOW, ORANGE, RED, PINK, PURPLE). */
 export const typeColor = (repo, type) => (type ? S.typeColors[repo]?.[type] ?? cfg().typeColors?.[type] ?? TYPE_COLOR_DEFAULTS[type] ?? "GRAY" : "GRAY");
