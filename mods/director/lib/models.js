@@ -5,6 +5,7 @@
 // its timer (a much larger budget) and views only read them. A view that finds its model missing
 // or stale asks for it with want() and shows "Preparing…" for a moment.
 import { S, cfg, snapshotsOf, bump } from "./store.js";
+import { definedIterations } from "./iterations.js";
 import { dateOnly, addDays } from "./dates.js";
 
 const DAY = 86400000;
@@ -88,8 +89,10 @@ function facts(data, pkey) {
 }
 
 /** Iterations in use, tagged Current / Next / Previous. */
-export function iterationsOf(items) {
+export function iterationsOf(items, field) {
   const byTitle = new Map();
+  // Every iteration the project defines (even one with no issues yet), then any an item still carries.
+  for (const i of definedIterations(field)) if (!byTitle.has(i.title)) byTitle.set(i.title, i);
   for (const it of items) if (it.iteration && !byTitle.has(it.iteration.title)) byTitle.set(it.iteration.title, it.iteration);
   const now = Date.now();
   const rank = (i) => { const s = dateOnly(i.startDate), e = addDays(s, i.duration); return now >= s && now < e ? 0 : s > now ? 1 : 2; };
@@ -143,7 +146,7 @@ function buildCharts(data, pkey) {
     };
   }
 
-  const iters = iterationsOf(work.map((w) => w.it));
+  const iters = iterationsOf(work.map((w) => w.it), data.iteration);
   out.iterations = iters;
 
   // Burn down: one per iteration, so the view can show any of them (the current one by default).
@@ -366,7 +369,7 @@ function buildRoadmap(data) {
     return { rows: rows.slice(0, ROW_CAP), total: rows.length, placed: placed.length, statuses, min: dayStart(min) - 7 * DAY, max: max + 14 * DAY };
   };
   // Open work by default; done (closed, or a done status) only when asked for.
-  return { withTasks: build(true, false), withoutTasks: build(false, false), withTasksDone: build(true, true), withoutTasksDone: build(false, true), iterations: iterationsOf(data.items) };
+  return { withTasks: build(true, false), withoutTasks: build(false, false), withTasksDone: build(true, true), withoutTasksDone: build(false, true), iterations: iterationsOf(data.items, data.iteration) };
 }
 
 // ---------- board ----------
@@ -388,7 +391,7 @@ function buildBoard(data) {
     allBy.set(k, (allBy.get(k) ?? 0) + 1);
     if (unfinished(it)) openBy.set(k, (openBy.get(k) ?? 0) + 1);
   }
-  const iterations = iterationsOf(work);
+  const iterations = iterationsOf(work, data.iteration);
   const menu = iterations.filter((i) => i.tag !== "Previous" || (openBy.get(i.title) ?? 0) > 0)
     .sort((a, b) => dateOnly(a.startDate) - dateOnly(b.startDate))
     .map((i) => ({ iter: i, open: openBy.get(i.title) ?? 0, total: allBy.get(i.title) ?? 0 }));

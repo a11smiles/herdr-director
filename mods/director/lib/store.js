@@ -11,6 +11,7 @@ import { createRuns } from "./ghruns.js";
 import { exec, hc, run, home, spaces, agents, terminals, machines, appHome, readTextFile, writeTextFile, setShared, checking, notify } from "herdr";
 import * as fs from "fs/promises";
 import { buildWanted, refreshBuilt } from "./models.js";
+import { refreshIterations } from "./iterations.js";
 import { automationOfSpace, automationOfTerminal, refreshAutomations } from "./automations.js";
 import { refreshInference } from "./inference.js";
 import { roiTick } from "./roi.js";
@@ -540,10 +541,11 @@ async function fetchProject(p, prev) {
     cursor = pv.items.pageInfo.hasNextPage ? pv.items.pageInfo.endCursor : null;
     page += 1;
   } while (cursor && page < 40);
-  if (!incremental) return { ...proj, repoName: p.repo, items, fetchedAt: now, fullAt: now };
+  if (!incremental) { refreshIterations(items, proj.iteration); return { ...proj, repoName: p.repo, items, fetchedAt: now, fullAt: now }; }
   const byId = new Map(prev.items.map((it) => [it.itemId, it]));
   for (const it of items) byId.set(it.itemId, it);
-  return { ...proj, repoName: p.repo, items: [...byId.values()], fetchedAt: now, fullAt: prev.fullAt, ver: (prev.ver ?? 0) + (items.length ? 1 : 0) };
+  const all = [...byId.values()], renamed = refreshIterations(all, proj.iteration);
+  return { ...proj, repoName: p.repo, items: all, fetchedAt: now, fullAt: prev.fullAt, ver: (prev.ver ?? 0) + (items.length || renamed ? 1 : 0) };
 }
 
 // 100 issues a page, oldest first (GitHub's default order). Dependencies are read per issue, so
