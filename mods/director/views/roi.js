@@ -13,8 +13,8 @@ import { R, roiModel, periodDays, PERIODS, sourceStatus, refreshRoi, githubCover
 import { DAY } from "../lib/roi-math.js";
 
 // The categorical palette pm.js uses (validated for the dark surface); hues follow the entity.
-const PALETTE = ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c"];
-const OTHER = "#8A9199";
+export const PALETTE = ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c"];
+export const OTHER = "#8A9199";
 const ASSIGNED = new Map();
 const colorFor = (key) => { if (!ASSIGNED.has(key)) ASSIGNED.set(key, PALETTE[ASSIGNED.size % PALETTE.length]); return ASSIGNED.get(key); };
 // Outcome colors (status meaning): accepted good, corrected warning, regressed/rejected serious, pending/open neutral.
@@ -38,7 +38,7 @@ export const money = (v) => {
   const a = Math.abs(v);
   return a >= 100 ? `${s}$${commas(a)}` : `${s}$${a.toFixed(2)}`;
 };
-const compact = (v) => {
+export const compact = (v) => {
   if (v == null || !Number.isFinite(v)) return "—";
   const a = Math.abs(v), s = v < 0 ? "−" : "";
   if (a >= 1e9) return `${s}${(a / 1e9).toFixed(1)}B`;
@@ -47,27 +47,27 @@ const compact = (v) => {
   if (a >= 1e3) return `${s}${(a / 1e3).toFixed(1)}k`;
   return `${s}${Math.round(a * 10) / 10}`;
 };
-const rate = (r) => (r == null ? "—" : `${Math.round(r * 100)}%`);
+export const rate = (r) => (r == null ? "—" : `${Math.round(r * 100)}%`);
 const ratio = (x) => (x == null || !Number.isFinite(x) ? "—" : `${x.toFixed(2)}×`);
-const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+export const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const dayLabel = (d) => shortDate(Date.parse(`${d}T12:00:00Z`));
 
 // ---------- chart parts (pm.js's approach: native paths for lines, elements for bars) ----------
 
 /** A small (?) whose tooltip carries the explanation, so panels don't need paragraphs. */
-function help(id, text) {
+export function help(id, text) {
   const t = theme();
   return div().id(id).size(16).flex_none().flex().items_center().justify_center().rounded_full().border(1).border_color(t.input)
     .text_size(10).font_semibold().text_color(t.dim).cursor_pointer().tooltip(text).hover((st) => st.text_color(t.foreground).border_color(t.accent)).child("?");
 }
 
 /** A row of cards that share its width evenly (flex), wrapping when there isn't room for each one's minimum. */
-function cards(...items) {
+export function cards(...items) {
   return h_flex().gap(14).flex_wrap().items_stretch()
     .children(items.filter(Boolean).map((c) => c.flex_basis(0).flex_grow(1).min_w(380)));
 }
 
-function frame(id, title, subtitle, legend, body, foot, tip) {
+export function frame(id, title, subtitle, legend, body, foot, tip) {
   const t = theme();
   return v_flex().id(id).flex_1().min_w(380).gap(12).p(16).rounded(12).bg(t.surface).border(1).border_color(t.border)
     .child(h_flex().items_start().gap(10)
@@ -133,7 +133,7 @@ function lineChart(id, xs, series, { fmt = compact, xLabel = (x) => x, tipValue 
 }
 
 /** Stacked columns. cols: [{ label, segs: [{ v, color, name }] }]; a 2px surface gap between segments. */
-function stackedBars(id, cols, fmt = compact) {
+export function stackedBars(id, cols, fmt = compact) {
   const t = theme();
   const max = niceMax(Math.max(1, ...cols.map((c) => c.segs.reduce((a, s) => a + s.v, 0))));
   const n = cols.length;
@@ -151,7 +151,7 @@ function stackedBars(id, cols, fmt = compact) {
 }
 
 /** One labeled horizontal bar row. */
-function hbar(id, label, value, max, color, text, tip, valueW) {
+export function hbar(id, label, value, max, color, text, tip, valueW) {
   const t = theme();
   if (tip != null && typeof tip !== "string") tip = String(tip);
   const v = Math.max(0, Math.min(value, max)), rest = Math.max(0, max - v);
@@ -170,13 +170,13 @@ function hbar(id, label, value, max, color, text, tip, valueW) {
  *  advances 0.6 em a character), so labels and bars start and end at the same place in cards of one width.
  *  rows: hbar's arguments without valueW. */
 const BAR_VALUE_CHARS = 16;
-function bars(rows) {
+export function bars(rows) {
   const w = Math.ceil(Math.max(BAR_VALUE_CHARS, ...rows.map((r) => String(r[5] ?? "").length)) * 7.2) + 2;
   return v_flex().gap(8).children(rows.map(([id, label, value, max, color, text, tip]) => hbar(id, label, value, max, color, text, tip, w)));
 }
 
 /** A single horizontal stacked bar with a legend under it. parts: [{ key, label, v, color }]. */
-function stackBar(id, parts, fmt) {
+export function stackBar(id, parts, fmt) {
   const t = theme();
   const total = parts.reduce((a, p) => a + Math.max(0, p.v), 0);
   const shown = parts.filter((p) => p.v > 0);
@@ -188,13 +188,13 @@ function stackBar(id, parts, fmt) {
       .child(div().size(9).rounded(2).bg(p.color)).child(`${p.label}: ${fmt(p.v)}`))));
 }
 
-function seg(id, label, on, onClick) {
+export function seg(id, label, on, onClick) {
   const t = theme();
   return div().id(id).h(26).px(10).flex().items_center().rounded(6).text_size(12).cursor_pointer()
     .bg(on ? t.selected : t.surface).border(1).border_color(on ? t.input : t.border).text_color(on ? t.foreground : t.muted).on_click(onClick).child(label);
 }
 
-function tile(id, label, big, sub, note, tip) {
+export function tile(id, label, big, sub, note, tip) {
   const t = theme();
   return v_flex().id(id).flex_1().min_w(190).gap(6).p(16).rounded(12).bg(t.surface).border(1).border_color(t.border)
     .child(h_flex().gap(6).items_center().child(div().text_size(11).font_semibold().text_color(t.muted).child(label.toUpperCase())).when(Boolean(tip), (el) => el.child(help(`${id}-help`, tip))))
@@ -203,7 +203,7 @@ function tile(id, label, big, sub, note, tip) {
     .when(Boolean(note), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(note)));
 }
 
-const tableRow = (cells, widths, opts = {}) => {
+export const tableRow = (cells, widths, opts = {}) => {
   const t = theme();
   return h_flex().gap(10).items_center().py(5).text_size(12.5)
     .when(Boolean(opts.head), (el) => el.text_size(11).font_semibold().text_color(t.muted).border_b(1).border_color(t.border))
@@ -229,7 +229,7 @@ function kpis(M) {
   const covered = M.trend.filter((b) => (b.apiEq || 0) > 0);
   const paidCovered = covered.reduce((a, b) => a + (b.aiPaid || 0), 0), apiCovered = covered.reduce((a, b) => a + (b.apiEq || 0), 0);
   const value = apiCovered > 0 && paidCovered > 0 ? apiCovered / paidCovered : null;
-  return h_flex().gap(14).flex_wrap()
+  return h_flex().gap(14).flex_wrap().items_stretch()
     .child(tile("roi-u", "Cost per accepted PR", c.U == null ? "—" : money(c.U), c.U == null ? "No accepted PRs yet" : [`Cash: ${money(c.Ucash)}`, delta(c.U, prev.U, true)].filter(Boolean).join(" · "),
       c.total <= 0 ? "Set your plans in Cost inputs" : null,
       "Everything agent work cost you in the period (plans, overages, GitHub, compute, your time, enablement) divided by the PRs that were accepted first time and held. Lower is better. Cash leaves out your time and enablement: only what was paid out."))
@@ -406,7 +406,6 @@ function verdictOf(r, best) {
 }
 
 const SKIP = (k) => k === "unattributed" || k === "no-developer";
-const SKIP_NOTE = { unattributed: ["Unattributed", "No agent was recorded for these PRs, so they can't be compared."], "no-developer": ["No developer recorded", "These PRs name agents (such as a security reviewer) but no developer, so there is no model to judge."] };
 const hrs = (sec) => (sec >= 3600 ? `${(sec / 3600).toFixed(1)} h` : `${Math.round(sec / 60)} min`);
 
 /** Who filled each role: use only, since acceptance judges the developer. */
@@ -423,7 +422,9 @@ function rolesList(G) {
 
 function agentsPanel(M) {
   const t = theme(), G = M.agents;
-  const rows = G.rows;
+  const sel = pick("roi.risk", "all"), risk = sel !== "all" && G.byRisk?.[sel] ? sel : "all";
+  // PRs with no agent recorded, or none as developer, are human work or have no metadata: nothing to compare, so they're left out.
+  const rows = (risk === "all" ? G.rows : G.byRisk[risk].rows).filter((r) => !SKIP(r.key));
   const best = rows.filter((r) => !SKIP(r.key) && r.decided >= MIN_DECIDED && r.U != null).sort((a, b) => a.U - b.U)[0] ?? null;
   // What moving the pricier models' accepted PRs to the best one would have saved, at the best one's cost.
   const saving = best ? rows.filter((r) => r.key !== best.key && !SKIP(r.key) && r.decided >= MIN_DECIDED && r.U > best.U * CLOSE && r.A > 0)
@@ -431,7 +432,7 @@ function agentsPanel(M) {
   const KIND = { best: GOOD, close: GOOD, more: WARN, off: BAD, few: t.dim };
 
   const summary = best ? v_flex().gap(4)
-    .child(div().text_size(15).font_semibold().child(`Use ${best.key} for development by default`))
+    .child(div().text_size(15).font_semibold().child(risk === "all" ? `Use ${best.key} for development by default` : `Use ${best.key} for ${risk === "unrated" ? "unrated" : risk} changes`))
     .child(div().text_size(12.5).text_color(t.muted).child(`A PR that gets accepted costs ${money(best.U)} on it, the lowest of the models with enough PRs to judge (${rate(best.R)} of its ${plural(best.decided, "decided PR")} were accepted).`
       + (saving > 0 ? ` Doing the work that cost more elsewhere at that price would have saved about ${money(saving)} in this period.` : "")))
     .when(saving > 0, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("That assumes it would do as well on the other models' work. Harder work may need a pricier model.")))
@@ -447,11 +448,11 @@ function agentsPanel(M) {
     .child(col(150, div().text_right().child("Cost per accepted PR")))
     .child(col(140, div().text_right().child("What to do")));
   const row = (r, i) => {
-    const un = SKIP(r.key), v = verdictOf(r, best);
+    const v = verdictOf(r, best);
     return h_flex().id(`roi-ag-${i}`).gap(10).items_center().py(8).text_size(12.5).border_b(1).border_color(t.border)
       .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(div().min_w(0).truncate().text_color(un ? t.dim : t.foreground).child(un ? SKIP_NOTE[r.key][0] : r.key))
-        .child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(un ? SKIP_NOTE[r.key][1] : v?.note ?? " ")))
+        .child(div().min_w(0).truncate().text_color(t.foreground).child(r.key))
+        .child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(v?.note ?? " ")))
       .child(col(70, div().text_right().font_family("JetBrains Mono").text_size(12).child(String(r.attempts))))
       .child(col(150, h_flex().gap(8).items_center().justify_end()
         .child(div().w(60).h(6).flex_none().rounded(3).bg(t.input).child(div().h_full().rounded(3).w(`${Math.round((r.R ?? 0) * 100)}%`).bg(rateColor(r.R))))
@@ -464,6 +465,11 @@ function agentsPanel(M) {
   return panel("roi-agents", "Which model to use for development",
     rows.length ? summary : null,
     v_flex().gap(14).child(div().text_size(11.5).text_color(t.dim).child("Compared by developer only: a PR is credited to the model that wrote it. Models used for scope, security or project management are not in this table."))
+      .when((G.levels ?? []).length > 1, (el) => el.child(v_flex().gap(6)
+        .child(div().text_size(11).font_semibold().text_color(t.muted).child("RISK OF THE CHANGE · compare models on work of the same risk"))
+        .child(h_flex().gap(6).flex_wrap()
+          .child(seg("roi-risk-all", `All (${plural(G.rows.filter((r) => !SKIP(r.key)).reduce((a, r) => a + r.attempts, 0), "PR")})`, risk === "all", () => setPick("roi.risk", "all")))
+          .children(G.levels.map((l) => seg(`roi-risk-${l}`, `${l === "unrated" ? "Unrated" : l} (${G.byRisk[l].prs})`, risk === l, () => setPick("roi.risk", l)))))))
       .child(table).when(Boolean(rolesList(G)), (el) => el.child(rolesList(G))),
     dimLine(`A PR is credited to its developer agent (the role that writes the change); architect, security and other roles are listed by use, not graded. Cost per accepted PR is what a PR that lands costs you on average, failures included: the harness · model's share of full cost (TCAD shared among groups by agent ${G.basis === "tokens" ? "tokens" : "active time"}; pr-metadata, else ledger sessions on the PR's branch; roi.costAttribution switches to ${G.basis === "tokens" ? "active" : "tokens"}) divided by the PRs accepted (U). Accepted is the share of decided PRs that were accepted (R). Rows are judged against the cheapest one with at least ${MIN_DECIDED} decided PRs: within ${ratio(CLOSE)} of it is about as good, up to ${ratio(FAR)} costs more, past that the work should move. This is the same test as §4.7's escalation rule (a pricier model pays only when C₂÷C₁ < R₂÷R₁, which is exactly U₂ < U₁), without the pairs.`));
 }
@@ -490,17 +496,6 @@ function agentsChart(M) {
   const max = Math.max(0, ...rows.map((r) => r.hours));
   return frame("roi-agent-hours", "Agent active hours by agent", `Last ${M.periodDays} days (session ledger activeSeconds and tokens, by the agent each session ran as)`, null,
     rows.length ? bars(rows.slice(0, 10).map((r, i) => [`roi-ah-${i}`, r.agent, r.hours, max, PALETTE[0], `${compact(r.hours)} h · ${compact(r.tokens)} tok`])) : muted("No session ledger lines in this period."));
-}
-
-function retainedChart(M) {
-  const r = M.retained;
-  const parts = [{ key: "agent", label: "Agent", v: r.agentLines, color: PALETTE[0] }, { key: "human", label: "Human", v: r.humanLines, color: PALETTE[1] }, { key: "un", label: "Unattributed", v: r.unattributedLines, color: OTHER }];
-  const bands = Object.entries(r.bands).sort();
-  return frame("roi-ret", "Agent-authored share of retained lines", `Task PRs merged from this period, by git blame against per-commit agent notes (pr-metadata)`, null,
-    r.withMeta ? v_flex().gap(10).child(stackBar("roi-ret-bar", parts, (v) => `${compact(v)} lines`))
-      .child(div().text_size(12).text_color(theme().dim).child(`Agent share ${rate(r.totalLines ? r.agentLines / r.totalLines : null)} of ${compact(r.totalLines)} retained lines.`))
-      : muted(r.merged ? `None of the ${r.merged} merged PRs carry a pr-metadata block yet.` : "No merged task PRs in this period."),
-    bands.length ? `Contribution bands: ${bands.map(([b, n]) => `${b} ${n}`).join(" · ")}. A human edit inside an agent's session counts as the agent's.` : null);
 }
 
 // ---------- local models (CONTRACT §7) ----------
@@ -619,7 +614,6 @@ export const roiView = {
       cards(ciChart(M), ciTopPanel(M)),
       ...localSection(M),
       agentsPanel(M),
-      retainedChart(M),
       M.U0 != null ? contribution(M) : null,
     ];
     return v_flex().size_full()

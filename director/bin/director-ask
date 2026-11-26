@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""director-ask: ask the person a question in the Herdr app's Alerts view (the bell in the left rail).
+
+  hc run --bg --outlive-parent --name ask-<id> -- director-ask [--log <file>] <id> "<title>" "<question>" "<option>"...
+
+Run it with `hc run --bg` from the asking agent's terminal, so it becomes that agent's sub-agent in the same
+session. It prints the question and numbered options and reports itself blocked on a question (OSC 7501, kind
+question, base64 title and msg) until answered, so Alerts shows it with its options as buttons and a reply box.
+The person picks a number or types an answer. It prints `ANSWER <id>: <answer>` and exits; herdr-core then types a
+note about the exit into the parent's terminal, so the asking agent gets the answer (`hc read ask-<id>`).
+--log <file> also appends `HH:MM:SS EVENT ANSWER <id>: <answer>` to that file (a Director's event log).
+Outside Herdr (no HC_TERMINAL_ID) it refuses with exit 2.
+"""
+import base64, datetime, os, re, sys
+
+def b64(s):
+    return base64.b64encode(s.encode()).decode()
+
+def report(state, extra=""):
+    try:
+        with open("/dev/tty", "w") as t:
+            t.write("\x1b]7501;state=%s:app=director-ask%s\x1b\\" % (state, extra))
+            t.flush()
+    except OSError:
+        pass
+
+def read_answer(n):
+    """A single digit 1..n (the Alerts option buttons press only that key, no Enter) answers at once; anything else
+    is read up to Enter as a typed answer."""
+    import termios, tty
+    fd = sys.stdin.fileno()
+    try:
+        old = termios.tcgetattr(fd)
+    except termios.error:
+        return sys.stdin.readline().strip()
+    try:
+        tty.setcbreak(fd)
+        first = os.read(fd, 1).decode(errors="replace")
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    if first.isdigit() and 1 <= int(first) <= min(n, 9):
+        print(first)
+        return first
+    sys.stdout.write(first); sys.stdout.flush()
+    return (first + sys.stdin.readline()).strip()
+
+def main(argv):
+    log = None
+    if argv[:1] == ["--log"] and len(argv) > 1:
+        log, argv = argv[1], argv[2:]
+    if len(argv) < 3 or not os.environ.get("HC_TERMINAL_ID"):
+        sys.stderr.write(__doc__)
+        return 2
+    qid, title, msg, opts = argv[0], argv[1], argv[2], argv[3:]
+    print(title + "\n\n" + msg + "\n")
+    for i, o in enumerate(opts, 1):
+        print("  %d. %s" % (i, o))
+    print("\nType a number or your own answer, then press Enter.")
+    report("blocked", ":kind=question:title=%s:msg=%s" % (b64(title), b64(msg)))
+    line = read_answer(len(opts))
+    m = re.fullmatch(r"<hc[^>]*>(.*)</hc>", line, re.S)  # hc send from an agent wraps the text
+    line = (m.group(1) if m else line).strip()
+    ans = opts[int(line) - 1] if line.isdigit() and 1 <= int(line) <= len(opts) else line
+    ans = " ".join(ans.split())
+    now = datetime.datetime.now().strftime("%H:%M:%S")
+    if log:
+        with open(log, "a") as f:
+            f.write("%s EVENT ANSWER %s: %s\n" % (now, qid, ans))
+    report("idle")
+    print("\nANSWER %s: %s (received by %s)" % (qid, ans, now))
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

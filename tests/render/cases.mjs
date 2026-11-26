@@ -106,7 +106,7 @@ roi.R.model = build(30, { inference, ledger }, { apiEquivalent: {} }); render(ro
   const cheap = row("claude-code · claude-haiku-5-5", 20, 20, 0.7, 10), mid = row("codex · gpt-6.1-sol", 20, 20, 0.95, 12), big = row("claude-code · claude-opus-5-5", 20, 20, 0.72, 40), tiny = row("copilot-cli · gpt-6", 2, 2, 1, 50);
   const pair = (a, b) => ({ from: a.key, to: b.key, fromRow: a, toRow: b, cRatio: b.perAttempt / a.perAttempt, rRatio: b.R / a.R, passes: b.perAttempt / a.perAttempt < b.R / a.R, ceiling: 1 / a.R });
   const mm = build(30, { prs: prs.slice(0, 120) }, full);
-  mm.agents = { basis: "active", weighted: true, roles: [{ role: "developer", prs: 3, active: 100, models: [] }, { role: "security", prs: 4, active: 5400, models: [{ key: "codex · gpt-6.2-sol", prs: 4, active: 5400, added: 10 }] }], rows: [cheap, mid, big, tiny, { key: "no-developer", attempts: 6, decided: 6, R: 1, perAttempt: 1, U: 1 }, { key: "unattributed", attempts: 90, decided: 80, R: 0.7, perAttempt: 0.4, U: 0.6 }], pairs: [pair(cheap, mid), pair(mid, big), pair(big, tiny)] };
+  mm.agents = { basis: "active", weighted: true, levels: ["R0", "R2"], byRisk: { R0: { rows: [cheap], pairs: [], prs: 20 }, R2: { rows: [mid, big], pairs: [], prs: 40 } }, roles: [{ role: "developer", prs: 3, active: 100, models: [] }, { role: "security", prs: 4, active: 5400, models: [{ key: "codex · gpt-6.2-sol", prs: 4, active: 5400, added: 10 }] }], rows: [cheap, mid, big, tiny, { key: "no-developer", attempts: 6, decided: 6, R: 1, perAttempt: 1, U: 1 }, { key: "unattributed", attempts: 90, decided: 80, R: 0.7, perAttempt: 0.4, U: 0.6 }], pairs: [pair(cheap, mid), pair(mid, big), pair(big, tiny)] };
   roi.R.model = mm;
   let tree;
   render({ render() { tree = roiView.render.call(this, cx); return tree; } }, "roi: harness · model panel with verdicts", 30);
@@ -118,13 +118,58 @@ roi.R.model = build(30, { inference, ledger }, { apiEquivalent: {} }); render(ro
     ["a model within 25% of the best is about as good", all.includes("About as good") && /1\.13× the best's cost per accepted PR: no real difference/.test(all)],
     ["a model far above the best says to move the work, with the extra dollars each", all.includes("Move work off it") && /4\.40× the best's cost per accepted PR \(\$42\.9\d more each\)/.test(all)],
     ["a row with few PRs says to run more work first", all.includes("Too few PRs") && all.includes("Run more work on it before judging")],
-    ["the unattributed row says it can't be compared", all.includes("Unattributed") && all.includes("can't be compared")],
+    ["PRs with no agent recorded (human or no metadata) are left out", !all.includes("Unattributed") && !all.includes("No agent was recorded")],
     ["states what moving the work would have saved, with its assumption", /would have saved about \$[\d,.]+ in this period/.test(all) && all.includes("Harder work may need a pricier model")],
-    ["PRs with no developer aren't judged and say why", all.includes("No developer recorded") && all.includes("no model to judge")],
+    ["PRs with no developer recorded are left out too", !all.includes("No developer recorded") && !all.includes("no-developer")],
     ["other roles are listed by use, not graded", all.includes("OTHER ROLES · USE ONLY") && all.includes("security") && all.includes("codex · gpt-6.2-sol (4 PRs, 1.5 h)") && all.includes("Compared by developer only")],
+    ["a risk selector splits the comparison", all.includes("RISK OF THE CHANGE") && all.includes("R0 (20)") && all.includes("R2 (40)")],
     ["no ratios or arrows between models are left", !all.includes("C₂÷C₁") && !all.includes("Gets accepted more often") && !all.includes("→")],
   ];
   for (const [name, ok] of checks) { console.log((ok ? "ok   " : "FAIL ") + "roi panel: " + name); if (!ok) failures++; }
+}
+
+// The Compliance view: no repository, still reading, full data, and a period with nothing merged.
+{
+  const { complianceView } = await import(new URL("../../mods/director/views/compliance.js", import.meta.url).href);
+  const state = await import(new URL("../../mods/director/lib/compliance-state.js", import.meta.url).href);
+  const { buildCompliance } = await import(new URL("../../mods/director/lib/compliance.js", import.meta.url).href);
+  const DAYMS = 864e5;
+  const agent = (role, model, added) => ({ id: `${role}-${model}`, role, harness: "Claude Code", model, sessions: ["s"], commits: 3, wallSeconds: 90, activeSeconds: 5400, tokens: null, lines: { added, removed: 4 } });
+  const meta = (o = {}) => ({ schemaVersion: 1, agents: [agent("developer", "claude-sonnet-5-5", 120), agent("architect", "claude-opus-5-5", 8)],
+    attribution: { contributionBand: "100%", retained: { agentLines: o.agent ?? 900, humanLines: o.human ?? 0, unattributedLines: 0, totalLines: (o.agent ?? 900) + (o.human ?? 0) } },
+    assessments: { confidence: { level: o.conf ?? "unknown", limitations: ["no approved confidence rubric yet, so the level is unknown"] }, risk: { level: o.risk ?? "unknown", domains: ["tooling"], securityReview: o.sec ?? "not-performed" } } });
+  const prs = Array.from({ length: 13 }, (_x, i) => ({ repo: "o/app", number: 100 + i, title: `Change ${i}`, url: "https://github.com/o/app/pull/" + (100 + i), isTrain: false, mergedAt: now - (i + 1) * 2 * DAYMS,
+    meta: i === 12 || (i % 3 === 2 && i !== 11) ? null : meta(i === 0 ? { sec: "performed", risk: "low", conf: "high" } : i === 1 ? { human: 50 } : {}) }));
+  const note = (model) => ({ harness: "claude-code", model, effort: "high", role: "developer", added: 20, removed: 2, session: "s" });
+  const list = Array.from({ length: 30 }, (_x, i) => ({ sha: `abcdef${String(i).padStart(2, "0")}9999`, at: now - (i + 1) * DAYMS, author: i % 5 ? "Ann" : "Bob", subject: `Commit ${i}`, note: i % 5 ? note("claude-sonnet-5-5") : null }));
+  const commits = [{ repo: "o/app", available: true, error: null, asOf: now - DAYMS, list }];
+  const textOf = (tree) => { const out = []; walk(tree, (st) => { for (const k of st.kids) if (typeof k === "string") out.push(k); }); return out.join(" | "); };
+  const treeOf = {};
+  const draw = (name) => { let tree; H.setShared("director.compliance.period", 30); render({ render() { tree = complianceView.render.call(this, cx); return tree; } }, name); treeOf.full = tree; return textOf(tree); }; // each draw clicks every button once, including the period ones
+  const check = (name, ok, extra = "") => { console.log((ok ? "ok   " : "FAIL ") + "compliance: " + name + (ok ? "" : " " + extra)); if (!ok) failures++; };
+  H.setShared("director.compliance.period", 30);
+  setCfg({ repos: [] }); state.C.model = null;
+  check("no repository offers to add one", draw("compliance: no repositories").includes("Add a repository"));
+  setCfg({ repos: [{ repo: "o/app" }] }); state.C.model = null;
+  check("while the model is built it says it is reading", draw("compliance: reading").includes("Reading pull requests and commit notes"));
+  state.C.model = buildCompliance({ now, periodDays: 30, prs, commits }); state.C.key = 30;
+  const all = draw("compliance: full data");
+  const stretches = (tileId) => { let row = null; walk(treeOf.full, (st) => { if (st.kids.some((k) => k?.__st?.id === tileId)) row = st; }); return Boolean(row?.calls.some(([n]) => n === "items_stretch")); };
+  check("the headline tiles stretch to the tallest one, so no tile is shorter than its neighbors", stretches("cmp-cov"));
+  check("PR metadata coverage is the share that carry it", /PR METADATA/i.test(all) && all.includes("9 of 12 merged PRs carry it") && all.includes("3 PRs merged without it") && /1 PR merged before .* when metadata began/.test(all));
+  check("agent-authored share and the human lines are shown", all.includes("Agent-authored share of retained lines") && /Human: \d+ lines/.test(all));
+  check("assessments are five pies in one full-width card", (() => { const found = new Set(); walk(treeOf.full, (st) => { if (st.id) found.add(st.id); }); return ["band", "conf", "risk", "sec", "dom"].every((k) => found.has(`cmp-as-${k}`)); })() && /AGENT CONTRIBUTION/.test(all) && /SECURITY REVIEW/.test(all) && /RISK/.test(all) && /CONFIDENCE/.test(all) && /DOMAINS/.test(all) && all.includes("Most common limitation"));
+  check("confidence evidence shows the risk x confidence grid and the checks behind it", /RISK × CONFIDENCE/.test(all) && /CHECKS \(TOP 20\) · LEAST OFTEN PASSED FIRST/.test(all) && all.includes("What confidence rests on"));
+  check("a lane × risk grid says how many PRs are below the lane their risk requires", /LANE × RISK/.test(all) && /Red means the lane is lower than the risk calls for/.test(all));
+  check("the PRs needing attention are listed with their reasons", /NEEDS ATTENTION · 11 PRs/i.test(all) && all.includes("No metadata") && all.includes("Risk not rated") && all.includes("Human-written lines"));
+  check("who wrote the code, by harness · model and by role", all.includes("claude-code · claude-sonnet-5-5") && all.includes("architect") && all.includes("developer"));
+  check("commit notes: coverage, the agents that made them, and commits without a note", all.includes("have an agent note") && all.includes("high") && all.includes("LATEST COMMITS WITHOUT A NOTE"));
+  check("the old ROI chart is gone from ROI (it lives here)", !/Agent-authored share/.test(await (async () => { setCfg({ repos: [{ repo: "o/app" }] }); roi.R.model = build(30, { prs: prs.slice(0, 5).map((p) => ({ ...p, createdAt: now - 5 * DAYMS })) }, full); let t; render({ render() { t = roiView.render.call(this, cx); return t; } }, "roi: without the retained chart", 30); treeOf.roi = t; return textOf(t); })()));
+  { let row = null; walk(treeOf.roi, (st) => { if (st.kids.some((k) => k?.__st?.id === "roi-u")) row = st; }); check("ROI's headline tiles stretch to the tallest one too", Boolean(row?.calls.some(([n]) => n === "items_stretch"))); }
+  state.C.model = buildCompliance({ now, periodDays: 30, prs: [], commits: [] }); state.C.key = 30;
+  const empty = draw("compliance: nothing merged");
+  check("an empty period says so instead of showing zeros as data", empty.includes("No merged task PRs in this period") && empty.includes("No commits read"));
+  state.C.model = null; roi.R.model = null;
 }
 
 // settings dialog: empty config, full config, collect

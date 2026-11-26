@@ -16,6 +16,7 @@ import { newSession, settingsView } from "./views/dialogs.js";
 import { reposView } from "./views/repos.js";
 import { automationsView } from "./views/automations.js";
 import { roiView } from "./views/roi.js";
+import { complianceView } from "./views/compliance.js";
 import { roiSettings } from "./views/roi-settings.js";
 import { menuView } from "./views/menu.js";
 
@@ -24,7 +25,7 @@ const VIEWS = {
   control, "control-machines": controlMachines, "control-usage": controlUsage,
   "session-header": sessionHeader, "session-bar": sessionBar, "agent-tabs": agentTabs, "agent-request": agentRequest, "term-bar": termBar,
   plan, spec, worktree, servers, pr,
-  board, questions, pm, history, alerts, automations: automationsView, machines: machinesView, roi: roiView, "roi-settings": roiSettings,
+  board, questions, pm, history, alerts, automations: automationsView, machines: machinesView, roi: roiView, compliance: complianceView, "roi-settings": roiSettings,
   "new-session": newSession, settings: settingsView, repos: reposView, menu: menuView,
 };
 

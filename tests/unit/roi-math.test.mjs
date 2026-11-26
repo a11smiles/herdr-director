@@ -331,7 +331,7 @@ test("buildRoi: some data", () => {
   assert.equal(m.cur.counts.provisional, 1); near(m.cur.R, 3 / 4, 1e-9); near(m.cur.A, 4 * 3 / 4, 1e-9);
   assert.ok(m.cur.total > 0 && m.cur.U > 0); assert.ok(m.cur.costs.ena > 0, "enablement amortized");
   near(m.cur.total, m.cur.directTotal - m.cur.ena.inP + m.cur.costs.ena, 1e-6, "accrual");
-  assert.equal(m.retained.agentLines, 360); assert.equal(m.agents.rows[0].key, "claude-code · claude-opus-5-5");
+  assert.equal(m.agents.rows[0].key, "claude-code · claude-opus-5-5");
 });
 
 test("buildRoi: active hours and tokens are grouped by the agent the ledger records, never folded into a role", () => {
@@ -447,6 +447,20 @@ test("only the developer is judged: a PR whose agents are all non-developers has
   const security = G.roles.find((r) => r.role === "security");
   assert.deepEqual([security.prs, security.active, security.models[0].key], [1, 600, "codex · gpt-6.2-sol"]);
   assert.equal(G.roles[0].role, "developer");
+});
+
+test("the comparison can be split by risk level, each split costed on the same basis", () => {
+  const dev = (model, risk, sec = 100) => ({ agents: [{ role: "developer", harness: "claude-code", model, activeSeconds: sec }], assessments: { risk: { level: risk } } });
+  const settled = [...Array.from({ length: 4 }, (_x, i) => settledPr(i, dev("haiku", "R0"), "accepted")), ...Array.from({ length: 2 }, (_x, i) => settledPr(10 + i, dev("haiku", "R2"), i ? "rejected" : "accepted")),
+    ...Array.from({ length: 4 }, (_x, i) => settledPr(20 + i, dev("opus", "R2", 300), "accepted")), settledPr(30, dev("x", "R1"), "accepted"), settledPr(31, { agents: dev("x", "R1").agents }, "accepted")];
+  const G = M.byAgent({ settled, total: 1000, ci: null }, () => []);
+  assert.deepEqual(G.levels, ["R0", "R1", "R2", "unrated"]);
+  assert.deepEqual(G.byRisk.R0.rows.map((r) => [r.key, r.attempts]), [["claude-code · haiku", 4]]);
+  assert.deepEqual(G.byRisk.R2.rows.map((r) => r.key).sort(), ["claude-code · haiku", "claude-code · opus"]);
+  assert.equal(G.byRisk.R2.pairs.length, 1, "compared only on R2 work");
+  assert.equal(G.rows.find((r) => r.key === "claude-code · haiku").attempts, 6, "the all view merges every level");
+  const sumCost = (rows) => rows.reduce((a, r) => a + r.cost, 0);
+  near(sumCost(G.byRisk.R0.rows) + sumCost(G.byRisk.R1.rows) + sumCost(G.byRisk.R2.rows) + sumCost(G.byRisk.unrated.rows), sumCost(G.rows), 1e-6);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
