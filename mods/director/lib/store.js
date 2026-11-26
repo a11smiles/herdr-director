@@ -597,8 +597,17 @@ async function loadCached() {
   refreshBuilt(); bump();
 }
 
-export async function refreshGithub() {
-  if (S.busy.github || !configured()) return;
+const STUCK_MS = 5 * 60 * 1000; // a sync normally takes a few seconds; one older than this never came back
+/** Syncs GitHub. A run that has been "busy" longer than STUCK_MS (or any run when force is true, as the
+ *  status bar's button does) is abandoned, so one hung call can't block every later sync. */
+export async function refreshGithub(force = false) {
+  if (!configured()) return;
+  if (S.busy.github) {
+    if (!force && Date.now() - (S.githubStartedAt ?? 0) < STUCK_MS) return;
+    GH.G.busy = false; // the abandoned run's lock
+  }
+  const run = (S.githubRun = (S.githubRun ?? 0) + 1);
+  S.githubStartedAt = Date.now();
   S.busy.github = true;
   try {
     // One incremental sync per repository feeds Throughput, dependencies, issue types and ROI.
@@ -619,7 +628,7 @@ export async function refreshGithub() {
     await BILL.syncAll(repoOwners());
     // Runner minutes: a bounded number of REST calls per sync, newest runs first.
     await RUNS.syncAll(billedRepos());
-  } finally { S.busy.github = false; S.last.github = Date.now(); refreshBuilt(); }
+  } finally { if (S.githubRun === run) { S.busy.github = false; S.last.github = Date.now(); refreshBuilt(); } }
 }
 
 const TYPE_COLOR_DEFAULTS = { Task: "YELLOW", Bug: "RED", Feature: "BLUE", Requirement: "GREEN", Question: "PURPLE" };
@@ -1352,7 +1361,7 @@ export function startLoops(cx) {
 
 export async function refreshNow() {
   S.last = {};
-  await refreshGithub();
+  await refreshGithub(true);
   bump();
 }
 
