@@ -605,11 +605,11 @@ const githubState = {
   get error() { return S.projectErrors.sync ?? null; }, set error(v) { S.projectErrors.sync = v; },
   get last() { return S.last.github; }, set last(v) { S.last.github = v; refreshBuilt(); },
 };
-/** Syncs GitHub. A run busy for over five minutes (or any run, with force) is abandoned, and a step that hangs
- *  or fails ends as an error in the status bar (and in cache/github/sync.log) instead of blocking every later sync. */
+/** Syncs GitHub. A run busy for over five minutes (or any run, with force) is abandoned, so a hung step can't
+ *  block every later sync; a failure shows as an error in the status bar and in cache/github/sync.log. */
 export async function refreshGithub(force = false) {
   if (!configured()) return;
-  try { return await guardedRun(githubRun, githubState, { force, limitMs: 4 * 60 * 1000, label: "GitHub sync", work: async () => { GH.G.busy = false; await githubWork(); } }); }
+  try { return await guardedRun(githubRun, githubState, { force, work: async () => { GH.G.busy = false; await githubWork(); } }); }
   catch (e) {
     exec("sh", ["-c", 'mkdir -p "$(dirname "$2")"; printf "%s\\n" "$1" >> "$2"', "log", JSON.stringify({ at: new Date().toISOString(), error: String(e?.message ?? e) }), `${dirHome()}/cache/github/sync.log`]).catch(() => {});
     throw e;
