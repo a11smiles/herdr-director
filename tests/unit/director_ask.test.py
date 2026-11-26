@@ -1,0 +1,94 @@
+# Tests for director/bin/director-ask: a question for the person in Herdr's Alerts view, answered by a digit or text.
+# Run: python3 -I tests/unit/director_ask.test.py
+import os, pty, select, subprocess, sys, tempfile, time, unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ASK = os.path.join(HERE, "..", "..", "director", "bin", "director-ask")
+OPTS = ["Apply the ruling", "Amend the criterion"]
+
+
+def ask(typed, env_id="t1", extra=(), args=("q1", "Title", "The question", *OPTS)):
+    """Runs director-ask on a pty, types `typed`, and returns (exit code, everything it printed)."""
+    master, slave = pty.openpty()
+    env = {k: v for k, v in os.environ.items() if k != "HC_TERMINAL_ID"}
+    if env_id:
+        env["HC_TERMINAL_ID"] = env_id
+    p = subprocess.Popen([sys.executable, "-I", ASK, *extra, *args], stdin=slave, stdout=slave, stderr=slave,
+                         env=env, start_new_session=True)
+    os.close(slave)
+    out = b""
+    typed_at = None
+    end = time.time() + 8
+    while time.time() < end:
+        r, _, _ = select.select([master], [], [], 0.1)
+        if r:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            out += chunk
+        elif p.poll() is not None:
+            break
+        # Type only once the prompt is up and the script has had a moment to start reading single keys.
+        if typed is not None and typed_at is None and b"press Enter." in out:
+            time.sleep(0.5)
+            os.write(master, typed.encode())
+            typed_at = time.time()
+    if p.poll() is None:
+        p.kill()
+    p.wait(timeout=5)
+    os.close(master)
+    return p.returncode, out.decode(errors="replace")
+
+
+class Ask(unittest.TestCase):
+    def test_refuses_outside_herdr(self):
+        code, out = ask(None, env_id=None)
+        self.assertEqual(code, 2)
+        self.assertIn("director-ask", out)
+
+    def test_refuses_without_a_question(self):
+        code, _ = ask(None, args=("q1", "Title"))
+        self.assertEqual(code, 2)
+
+    def test_shows_the_question_and_numbered_options(self):
+        _, out = ask("1")
+        self.assertIn("The question", out)
+        self.assertIn("1. Apply the ruling", out)
+        self.assertIn("2. Amend the criterion", out)
+        self.assertIn("Type a number or your own answer, then press Enter.", out)
+
+    def test_one_digit_answers_with_that_option(self):
+        code, out = ask("2")
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"ANSWER q1: Amend the criterion \(received by \d\d:\d\d:\d\d\)")
+
+    def test_digit_then_enter_answers_the_same(self):
+        _, out = ask("1\n")
+        self.assertIn("ANSWER q1: Apply the ruling", out)
+
+    def test_typed_text_answers_when_enter_is_pressed(self):
+        _, out = ask("use plan v5 instead\n")
+        self.assertIn("ANSWER q1: use plan v5 instead", out)
+
+    def test_a_number_beyond_the_options_is_a_typed_answer(self):
+        _, out = ask("7\n")
+        self.assertIn("ANSWER q1: 7", out)
+
+    def test_text_an_agent_sent_with_hc_send_is_unwrapped(self):
+        _, out = ask("<hc from=t9>go ahead</hc>\n")
+        self.assertIn("ANSWER q1: go ahead", out)
+
+    def test_log_gets_the_answer(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "events.log")
+            ask("1", extra=("--log", log))
+            with open(log) as f:
+                line = f.read().strip()
+        self.assertRegex(line, r"^\d\d:\d\d:\d\d EVENT ANSWER q1: Apply the ruling$")
+
+
+if __name__ == "__main__":
+    unittest.main()
