@@ -387,20 +387,85 @@ function funnelPanel(M) {
     dimLine("Stage pass rates multiply: four stages at 95% roll up to 81% (§4.6). Trains are read from train-metadata, else from the train PR's Included PRs table and Left out list; set roi.trainChecks to use check runs instead. A stage with no data is left out of the product."));
 }
 
+// Fewer decided PRs than this and a rate or a comparison is more guess than measurement.
+const MIN_DECIDED = 5;
+const CLOSE = 1.25, FAR = 2; // up to 1.25x the best's cost per accepted PR is close enough; past 2x the work should move
+const GOOD = "#3FBFA0", WARN = "#c98500", BAD = "#F2705F";
+const rateColor = (r) => (r == null ? theme().dim : r >= 0.8 ? GOOD : r >= 0.6 ? WARN : BAD);
+
+/** What to do about one harness · model, from its cost per accepted PR next to the best one's. */
+function verdictOf(r, best) {
+  if (r.key === "unattributed") return null;
+  if (r.decided < MIN_DECIDED) return { label: "Too few PRs", kind: "few", note: `Only ${r.decided} decided. Run more work on it before judging.` };
+  if (best && r.key === best.key) return { label: "Use this", kind: "best", note: "The cheapest way to get a PR accepted." };
+  if (r.U == null || !best) return null;
+  const x = r.U / best.U, save = r.U - best.U;
+  if (x <= CLOSE) return { label: "About as good", kind: "close", note: `${ratio(x)} the best's cost per accepted PR: no real difference.` };
+  if (x <= FAR) return { label: "Costs more", kind: "more", note: `${ratio(x)} the best's cost per accepted PR (${money(save)} more each). Use it only when the work needs it.` };
+  return { label: "Move work off it", kind: "off", note: `${ratio(x)} the best's cost per accepted PR (${money(save)} more each).` };
+}
+
+const SKIP = (k) => k === "unattributed" || k === "no-developer";
+const SKIP_NOTE = { unattributed: ["Unattributed", "No agent was recorded for these PRs, so they can't be compared."], "no-developer": ["No developer recorded", "These PRs name agents (such as a security reviewer) but no developer, so there is no model to judge."] };
+const hrs = (sec) => (sec >= 3600 ? `${(sec / 3600).toFixed(1)} h` : `${Math.round(sec / 60)} min`);
+
+/** Who filled each role: use only, since acceptance judges the developer. */
+function rolesList(G) {
+  const t = theme(), roles = (G.roles ?? []).filter((r) => r.role !== "developer");
+  if (!roles.length) return null;
+  return v_flex().gap(8).pt(6)
+    .child(div().text_size(11).font_semibold().text_color(t.muted).child("OTHER ROLES · USE ONLY"))
+    .child(div().text_size(11.5).text_color(t.dim).child("These roles don't write the change, so a PR being accepted doesn't measure them. They're shown by how much they were used, not graded."))
+    .children(roles.map((r, i) => v_flex().id(`roi-role-${i}`).gap(2)
+      .child(h_flex().gap(8).items_center().text_size(12.5).child(div().font_semibold().child(r.role)).child(div().text_size(11.5).text_color(t.dim).child(`${plural(r.prs, "PR")} · ${hrs(r.active)}`)))
+      .child(div().text_size(12).text_color(t.muted).child(r.models.map((m) => `${m.key} (${plural(m.prs, "PR")}, ${hrs(m.active)})`).join(" · ")))));
+}
+
 function agentsPanel(M) {
   const t = theme(), G = M.agents;
-  const W = [0, 70, 60, 60, 90, 90];
-  return panel("roi-agents", "By harness and model",
-    G.rows.length ? v_flex()
-      .child(tableRow(["Harness · model", "Attempts", "Decided", "R", "Cost/attempt", "U"], W, { head: true }))
-      .children(G.rows.map((r, i) => tableRow([r.key, r.attempts, r.decided, rate(r.R), money(r.perAttempt), money(r.U)], W).id(`roi-ag-${i}`)))
-      : muted("No task PRs in this period."),
-    G.pairs.length ? v_flex().gap(6).children(G.pairs.map((p, i) => h_flex().id(`roi-pair-${i}`).gap(8).items_center().flex_wrap().text_size(12.5)
-      .child(div().text_color(t.muted).child(`${p.from} → ${p.to}:`))
-      .child(div().font_family("JetBrains Mono").child(`C₂÷C₁ ${ratio(p.cRatio)} vs R₂÷R₁ ${ratio(p.rRatio)}`))
-      .child(chip(p.passes ? "escalation pays" : "escalation doesn't pay", { color: p.passes ? "#3FBFA0" : "#F2705F" }))
-      .child(div().text_size(12).text_color(t.dim).child(`ceiling 1÷R₁ = ${ratio(p.ceiling)}`)))) : null,
-    dimLine(`Cost per attempt is full cost: TCAD shared among harness · model groups by agent ${G.basis === "tokens" ? "tokens" : "active time"} (pr-metadata, else ledger sessions on the PR's branch; roi.costAttribution switches to ${G.basis === "tokens" ? "active" : "tokens"}). U₂ < U₁ exactly when C₂÷C₁ < R₂÷R₁ (§4.7); groups are compared cheapest first.`));
+  const rows = G.rows;
+  const best = rows.filter((r) => !SKIP(r.key) && r.decided >= MIN_DECIDED && r.U != null).sort((a, b) => a.U - b.U)[0] ?? null;
+  // What moving the pricier models' accepted PRs to the best one would have saved, at the best one's cost.
+  const saving = best ? rows.filter((r) => r.key !== best.key && !SKIP(r.key) && r.decided >= MIN_DECIDED && r.U > best.U * CLOSE && r.A > 0)
+    .reduce((a, r) => a + (r.U - best.U) * r.A, 0) : 0;
+  const KIND = { best: GOOD, close: GOOD, more: WARN, off: BAD, few: t.dim };
+
+  const summary = best ? v_flex().gap(4)
+    .child(div().text_size(15).font_semibold().child(`Use ${best.key} for development by default`))
+    .child(div().text_size(12.5).text_color(t.muted).child(`A PR that gets accepted costs ${money(best.U)} on it, the lowest of the models with enough PRs to judge (${rate(best.R)} of its ${plural(best.decided, "decided PR")} were accepted).`
+      + (saving > 0 ? ` Doing the work that cost more elsewhere at that price would have saved about ${money(saving)} in this period.` : "")))
+    .when(saving > 0, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("That assumes it would do as well on the other models' work. Harder work may need a pricier model.")))
+    : v_flex().gap(4)
+      .child(div().text_size(15).font_semibold().child("No clear recommendation yet"))
+      .child(div().text_size(12.5).text_color(t.muted).child(`Needs at least ${MIN_DECIDED} decided PRs developed by a harness · model that recorded itself as the developer.`));
+
+  const col = (w, el) => el.w(w).flex_none();
+  const head = h_flex().gap(10).items_center().py(5).text_size(11).font_semibold().text_color(t.muted).border_b(1).border_color(t.border)
+    .child(div().flex_1().min_w(0).child("Harness · model"))
+    .child(col(70, div().text_right().child("PRs tried")))
+    .child(col(150, div().text_right().child("Accepted")))
+    .child(col(150, div().text_right().child("Cost per accepted PR")))
+    .child(col(140, div().text_right().child("What to do")));
+  const row = (r, i) => {
+    const un = SKIP(r.key), v = verdictOf(r, best);
+    return h_flex().id(`roi-ag-${i}`).gap(10).items_center().py(8).text_size(12.5).border_b(1).border_color(t.border)
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(div().min_w(0).truncate().text_color(un ? t.dim : t.foreground).child(un ? SKIP_NOTE[r.key][0] : r.key))
+        .child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(un ? SKIP_NOTE[r.key][1] : v?.note ?? " ")))
+      .child(col(70, div().text_right().font_family("JetBrains Mono").text_size(12).child(String(r.attempts))))
+      .child(col(150, h_flex().gap(8).items_center().justify_end()
+        .child(div().w(60).h(6).flex_none().rounded(3).bg(t.input).child(div().h_full().rounded(3).w(`${Math.round((r.R ?? 0) * 100)}%`).bg(rateColor(r.R))))
+        .child(div().w(40).text_right().font_family("JetBrains Mono").text_size(12).child(rate(r.R)))))
+      .child(col(150, div().text_right().font_family("JetBrains Mono").text_size(12.5).when(v?.kind === "best", (el) => el.font_semibold().text_color(GOOD)).child(money(r.U))))
+      .child(col(140, h_flex().justify_end().child(v ? chip(v.label, { color: KIND[v.kind], h: 22 }) : div())));
+  };
+  const table = rows.length ? v_flex().child(head).children(rows.map(row)) : muted("No task PRs in this period.");
+
+  return panel("roi-agents", "Which model to use for development",
+    rows.length ? summary : null,
+    v_flex().gap(14).child(div().text_size(11.5).text_color(t.dim).child("Compared by developer only: a PR is credited to the model that wrote it. Models used for scope, security or project management are not in this table."))
+      .child(table).when(Boolean(rolesList(G)), (el) => el.child(rolesList(G))),
+    dimLine(`A PR is credited to its developer agent (the role that writes the change); architect, security and other roles are listed by use, not graded. Cost per accepted PR is what a PR that lands costs you on average, failures included: the harness · model's share of full cost (TCAD shared among groups by agent ${G.basis === "tokens" ? "tokens" : "active time"}; pr-metadata, else ledger sessions on the PR's branch; roi.costAttribution switches to ${G.basis === "tokens" ? "active" : "tokens"}) divided by the PRs accepted (U). Accepted is the share of decided PRs that were accepted (R). Rows are judged against the cheapest one with at least ${MIN_DECIDED} decided PRs: within ${ratio(CLOSE)} of it is about as good, up to ${ratio(FAR)} costs more, past that the work should move. This is the same test as §4.7's escalation rule (a pricier model pays only when C₂÷C₁ < R₂÷R₁, which is exactly U₂ < U₁), without the pairs.`));
 }
 
 function typesPanel(M) {

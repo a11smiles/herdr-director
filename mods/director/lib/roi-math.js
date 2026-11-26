@@ -433,15 +433,18 @@ function metaWork(meta) {
   return { active: sum(agents, (a) => a.activeSeconds), tokens: sum(agents, (a) => tokTotal(a.tokens)), agents };
 }
 
-/** "<harness> · <model>" of the agent that did a PR's work: its developer (most active), else whoever was most active. */
+/** "<harness> · <model>" of the developer that did a PR's work (the most active one). A PR's acceptance judges its
+ * developer; the other roles (architect, security, project management…) don't write the change, so they are never
+ * the key. Returns "no-developer" when the metadata names agents but no developer, null when nothing was recorded. */
+// The same harness is written "Claude Code" in a PR's metadata and "claude-code" in the ledger: one name, lower case with hyphens.
+const harnessName = (h) => String(h ?? "").trim().toLowerCase().replace(/\s+/g, "-") || "unknown";
 export function agentKey(meta, ledgerSessions) {
   const agents = Array.isArray(meta?.agents) ? meta.agents : [];
-  const devs = agents.filter((a) => a.role === "developer");
-  const pool = devs.length ? devs : agents;
-  const top = [...pool].sort((a, b) => (b.activeSeconds || 0) - (a.activeSeconds || 0))[0];
-  if (top) return `${top.harness ?? "unknown"} · ${top.model ?? "unknown"}`;
+  const top = agents.filter((a) => a.role === "developer").sort((a, b) => (b.activeSeconds || 0) - (a.activeSeconds || 0))[0];
+  if (top) return `${harnessName(top.harness)} · ${top.model ?? "unknown"}`;
+  if (agents.length) return "no-developer";
   const s = [...(ledgerSessions ?? [])].sort((a, b) => (b.activeSeconds || 0) - (a.activeSeconds || 0))[0];
-  if (s) return `${s.harness ?? "unknown"} · ${topModel(s) ?? "unknown"}`;
+  if (s) return `${harnessName(s.harness)} · ${topModel(s) ?? "unknown"}`;
   return null;
 }
 const topModel = (line) => [...(line.models ?? [])].sort((a, b) => (b.calls || 0) - (a.calls || 0))[0]?.model ?? null;
@@ -761,13 +764,33 @@ export function byAgent(fig, ledgerBySession, basis = "active") {
     const cost = totalW > 0 ? shared * (g.weight / totalW) + g.ci : null;
     return { key: g.key, attempts: a.O, decided: a.decided, R: a.R, A: a.A, weight: g.weight, cost, perAttempt: cost == null ? null : costPerAttempt(cost, a.O), U: cost == null || a.A == null ? null : unitCost(cost, a.A) };
   }).sort((a, b) => b.attempts - a.attempts);
-  const comparable = rows.filter((r) => r.perAttempt > 0 && r.R > 0 && r.key !== "unattributed").sort((a, b) => a.perAttempt - b.perAttempt);
+  const comparable = rows.filter((r) => r.perAttempt > 0 && r.R > 0 && r.key !== "unattributed" && r.key !== "no-developer").sort((a, b) => a.perAttempt - b.perAttempt);
   const pairs = [];
   for (let i = 1; i < comparable.length; i++) {
     const lo = comparable[i - 1], hi = comparable[i];
-    pairs.push({ from: lo.key, to: hi.key, ...escalation(lo.perAttempt, lo.R, hi.perAttempt, hi.R) });
+    pairs.push({ from: lo.key, to: hi.key, fromRow: lo, toRow: hi, ...escalation(lo.perAttempt, lo.R, hi.perAttempt, hi.R) });
   }
-  return { rows, pairs, basis, weighted: totalW > 0 };
+  return { rows, pairs, basis, weighted: totalW > 0, roles: byRole(fig.settled) };
+}
+
+/** Who did what: each role (developer, architect, security…) with the harness · models that filled it, over the PRs
+ * in the period that name them: PRs involved, active time, lines. No acceptance figure: a PR's outcome judges its
+ * developer, so the other roles are shown by use, not graded. */
+export function byRole(settled) {
+  const roles = new Map();
+  for (const s of settled) {
+    const prKey = `${s.pr.repo}#${s.pr.number}`;
+    for (const a of Array.isArray(s.pr.meta?.agents) ? s.pr.meta.agents : []) {
+      const role = String(a.role ?? "unknown").trim() || "unknown", key = `${harnessName(a.harness)} · ${a.model ?? "unknown"}`;
+      const r = roles.get(role) ?? { role, models: new Map(), prs: new Set(), active: 0 };
+      const m = r.models.get(key) ?? { key, prs: new Set(), active: 0, added: 0 };
+      m.prs.add(prKey); m.active += Number(a.activeSeconds) || 0; m.added += Number(a.lines?.added) || 0;
+      r.models.set(key, m); r.prs.add(prKey); r.active += Number(a.activeSeconds) || 0; roles.set(role, r);
+    }
+  }
+  return [...roles.values()].map((r) => ({ role: r.role, prs: r.prs.size, active: r.active,
+    models: [...r.models.values()].map((m) => ({ key: m.key, prs: m.prs.size, active: m.active, added: m.added })).sort((a, b) => b.prs - a.prs || b.active - a.active) }))
+    .sort((a, b) => (a.role === "developer" ? -1 : b.role === "developer" ? 1 : b.prs - a.prs));
 }
 
 /** Buckets for time charts: daily up to 31 days, weekly beyond. */
