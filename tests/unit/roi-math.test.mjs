@@ -331,7 +331,7 @@ test("buildRoi: some data", () => {
   assert.equal(m.cur.counts.provisional, 1); near(m.cur.R, 3 / 4, 1e-9); near(m.cur.A, 4 * 3 / 4, 1e-9);
   assert.ok(m.cur.total > 0 && m.cur.U > 0); assert.ok(m.cur.costs.ena > 0, "enablement amortized");
   near(m.cur.total, m.cur.directTotal - m.cur.ena.inP + m.cur.costs.ena, 1e-6, "accrual");
-  assert.equal(m.retained.agentLines, 360); assert.equal(m.agents.rows[0].key, "Claude Code · claude-opus-5-5");
+  assert.equal(m.agents.rows[0].key, "claude-code · claude-opus-5-5");
 });
 
 test("buildRoi: active hours and tokens are grouped by the agent the ledger records, never folded into a role", () => {
@@ -406,6 +406,61 @@ test("buildRoi at real scale (600 PRs, 800 evidence, 180 days) is fast", () => {
   const ms = performance.now() - t;
   assert.ok(m.cur.O > 0, "O"); assert.equal(m.trend.length, 26);
   assert.ok(ms < 60, `buildRoi took ${ms.toFixed(0)} ms in node; the app's engine is many times slower`);
+});
+
+// ---------- by harness and model ----------
+const devMeta = (harness, model, activeSeconds) => ({ agents: [{ role: "developer", harness, model, activeSeconds }] });
+const settledPr = (n, meta, outcome) => ({ pr: { repo: "o/r", number: n, meta }, outcome });
+
+test("a harness is one group however its name was written: 'Claude Code' (PR metadata) and 'claude-code' (ledger) are the same", () => {
+  assert.equal(M.agentKey(devMeta("Claude Code", "claude-sonnet-5-5", 5), []), "claude-code · claude-sonnet-5-5");
+  assert.equal(M.agentKey(null, [{ harness: "claude-code", activeSeconds: 5, models: [{ model: "claude-sonnet-5-5", calls: 3 }] }]), "claude-code · claude-sonnet-5-5");
+  assert.equal(M.agentKey(devMeta("  Copilot CLI ", "gpt-6.1-sol", 5), []), "copilot-cli · gpt-6.1-sol");
+});
+
+test("byAgent merges the two spellings into one row and each comparison carries both rows it compared", () => {
+  const cheap = devMeta("claude-code", "haiku", 100), cheap2 = devMeta("Claude Code", "haiku", 100), pricey = devMeta("codex", "big", 400);
+  const settled = [
+    ...Array.from({ length: 4 }, (_x, i) => settledPr(i, cheap, "accepted")), ...Array.from({ length: 4 }, (_x, i) => settledPr(10 + i, cheap2, i < 2 ? "accepted" : "rejected")),
+    ...Array.from({ length: 10 }, (_x, i) => settledPr(20 + i, pricey, "accepted")),
+  ];
+  const G = M.byAgent({ settled, total: 1000, ci: null }, () => []);
+  assert.equal(G.rows.filter((r) => r.key === "claude-code · haiku").length, 1, "one haiku row");
+  const haiku = G.rows.find((r) => r.key === "claude-code · haiku");
+  assert.equal(haiku.attempts, 8); assert.equal(haiku.decided, 8); near(haiku.R, 0.75, 1e-9);
+  assert.equal(G.pairs.length, 1);
+  const p = G.pairs[0];
+  assert.equal(p.from, "claude-code · haiku"); assert.equal(p.to, "codex · big");
+  assert.equal(p.fromRow.decided, 8); assert.equal(p.toRow.decided, 10);
+  assert.ok(p.fromRow.U > 0 && p.toRow.U > 0, "both rows' cost per accepted PR");
+  assert.equal(p.passes, p.toRow.U < p.fromRow.U, "the rule and the dollar comparison agree");
+});
+
+test("only the developer is judged: a PR whose agents are all non-developers has no model, and roles are listed by use", () => {
+  const sec = { agents: [{ role: "security", harness: "codex", model: "gpt-6.2-sol", activeSeconds: 600, lines: { added: 5 } }] };
+  const both = { agents: [{ role: "architect", harness: "codex", model: "gpt-6.2-sol", activeSeconds: 900 }, { role: "developer", harness: "claude-code", model: "opus", activeSeconds: 100 }] };
+  assert.equal(M.agentKey(sec, []), "no-developer");
+  assert.equal(M.agentKey(both, []), "claude-code · opus", "the developer, not the busiest agent");
+  const G = M.byAgent({ settled: [settledPr(1, sec, "accepted"), settledPr(2, both, "accepted")], total: 100, ci: null }, () => []);
+  assert.deepEqual(G.rows.map((r) => r.key).sort(), ["claude-code · opus", "no-developer"]);
+  assert.equal(G.pairs.length, 0, "no-developer is never compared");
+  const security = G.roles.find((r) => r.role === "security");
+  assert.deepEqual([security.prs, security.active, security.models[0].key], [1, 600, "codex · gpt-6.2-sol"]);
+  assert.equal(G.roles[0].role, "developer");
+});
+
+test("the comparison can be split by risk level, each split costed on the same basis", () => {
+  const dev = (model, risk, sec = 100) => ({ agents: [{ role: "developer", harness: "claude-code", model, activeSeconds: sec }], assessments: { risk: { level: risk } } });
+  const settled = [...Array.from({ length: 4 }, (_x, i) => settledPr(i, dev("haiku", "R0"), "accepted")), ...Array.from({ length: 2 }, (_x, i) => settledPr(10 + i, dev("haiku", "R2"), i ? "rejected" : "accepted")),
+    ...Array.from({ length: 4 }, (_x, i) => settledPr(20 + i, dev("opus", "R2", 300), "accepted")), settledPr(30, dev("x", "R1"), "accepted"), settledPr(31, { agents: dev("x", "R1").agents }, "accepted")];
+  const G = M.byAgent({ settled, total: 1000, ci: null }, () => []);
+  assert.deepEqual(G.levels, ["R0", "R1", "R2", "unrated"]);
+  assert.deepEqual(G.byRisk.R0.rows.map((r) => [r.key, r.attempts]), [["claude-code · haiku", 4]]);
+  assert.deepEqual(G.byRisk.R2.rows.map((r) => r.key).sort(), ["claude-code · haiku", "claude-code · opus"]);
+  assert.equal(G.byRisk.R2.pairs.length, 1, "compared only on R2 work");
+  assert.equal(G.rows.find((r) => r.key === "claude-code · haiku").attempts, 6, "the all view merges every level");
+  const sumCost = (rows) => rows.reduce((a, r) => a + r.cost, 0);
+  near(sumCost(G.byRisk.R0.rows) + sumCost(G.byRisk.R1.rows) + sumCost(G.byRisk.R2.rows) + sumCost(G.byRisk.unrated.rows), sumCost(G.rows), 1e-6);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -433,15 +433,18 @@ function metaWork(meta) {
   return { active: sum(agents, (a) => a.activeSeconds), tokens: sum(agents, (a) => tokTotal(a.tokens)), agents };
 }
 
-/** "<harness> · <model>" of the agent that did a PR's work: its developer (most active), else whoever was most active. */
+/** "<harness> · <model>" of the developer that did a PR's work (the most active one). A PR's acceptance judges its
+ * developer; the other roles (architect, security, project management…) don't write the change, so they are never
+ * the key. Returns "no-developer" when the metadata names agents but no developer, null when nothing was recorded. */
+// The same harness is written "Claude Code" in a PR's metadata and "claude-code" in the ledger: one name, lower case with hyphens.
+export const harnessName = (h) => String(h ?? "").trim().toLowerCase().replace(/\s+/g, "-") || "unknown";
 export function agentKey(meta, ledgerSessions) {
   const agents = Array.isArray(meta?.agents) ? meta.agents : [];
-  const devs = agents.filter((a) => a.role === "developer");
-  const pool = devs.length ? devs : agents;
-  const top = [...pool].sort((a, b) => (b.activeSeconds || 0) - (a.activeSeconds || 0))[0];
-  if (top) return `${top.harness ?? "unknown"} · ${top.model ?? "unknown"}`;
+  const top = agents.filter((a) => a.role === "developer").sort((a, b) => (b.activeSeconds || 0) - (a.activeSeconds || 0))[0];
+  if (top) return `${harnessName(top.harness)} · ${top.model ?? "unknown"}`;
+  if (agents.length) return "no-developer";
   const s = [...(ledgerSessions ?? [])].sort((a, b) => (b.activeSeconds || 0) - (a.activeSeconds || 0))[0];
-  if (s) return `${s.harness ?? "unknown"} · ${topModel(s) ?? "unknown"}`;
+  if (s) return `${harnessName(s.harness)} · ${topModel(s) ?? "unknown"}`;
   return null;
 }
 const topModel = (line) => [...(line.models ?? [])].sort((a, b) => (b.calls || 0) - (a.calls || 0))[0]?.model ?? null;
@@ -741,33 +744,71 @@ export function funnel(settled, trainsOf, checks) {
 
 /** §4.7 by harness and model: attempts, R, cost per attempt (TCAD shared by `basis`), U, and pairwise tests. */
 export function byAgent(fig, ledgerBySession, basis = "active") {
+  // One group per developer model and risk level (the PR's assessments.risk.level; "unrated" without one), so the
+  // same models can be compared on work of the same risk.
   const groups = {};
   for (const s of fig.settled) {
     const sessions = ledgerBySession(s.pr);
     const key = agentKey(s.pr.meta, sessions) ?? "unattributed";
+    const risk = riskLevel(s.pr.meta);
     const w = metaWork(s.pr.meta);
     let weight = basis === "tokens" ? w.tokens : w.active;
     if (!(weight > 0)) weight = basis === "tokens" ? sum(sessions, (l) => tokTotal(l.tokens)) : sum(sessions, (l) => l.activeSeconds);
-    const g = (groups[key] ??= { key, settled: [], weight: 0, ci: 0 });
+    const g = (groups[`${key}|${risk}`] ??= { key, risk, settled: [], weight: 0, ci: 0 });
     g.settled.push(s); g.weight += weight || 0;
     g.ci += fig.ci?.perPr.get(`${s.pr.repo}#${s.pr.number}`)?.cost ?? 0;
   }
-  const totalW = sum(Object.values(groups), (g) => g.weight);
+  const all = Object.values(groups);
+  const totalW = sum(all, (g) => g.weight);
   // Each group pays its own PRs' CI; the rest of TCAD (trains' and main's CI included) is shared by `basis`.
-  const charged = sum(Object.values(groups), (g) => g.ci);
+  const charged = sum(all, (g) => g.ci);
   const shared = Math.max(0, fig.total - charged);
-  const rows = Object.values(groups).map((g) => {
-    const a = acceptance(g.settled);
-    const cost = totalW > 0 ? shared * (g.weight / totalW) + g.ci : null;
-    return { key: g.key, attempts: a.O, decided: a.decided, R: a.R, A: a.A, weight: g.weight, cost, perAttempt: cost == null ? null : costPerAttempt(cost, a.O), U: cost == null || a.A == null ? null : unitCost(cost, a.A) };
-  }).sort((a, b) => b.attempts - a.attempts);
-  const comparable = rows.filter((r) => r.perAttempt > 0 && r.R > 0 && r.key !== "unattributed").sort((a, b) => a.perAttempt - b.perAttempt);
-  const pairs = [];
-  for (let i = 1; i < comparable.length; i++) {
-    const lo = comparable[i - 1], hi = comparable[i];
-    pairs.push({ from: lo.key, to: hi.key, ...escalation(lo.perAttempt, lo.R, hi.perAttempt, hi.R) });
+  const rowsOf = (gs) => {
+    const merged = {};
+    for (const g of gs) { const m = (merged[g.key] ??= { key: g.key, settled: [], weight: 0, ci: 0 }); m.settled.push(...g.settled); m.weight += g.weight; m.ci += g.ci; }
+    return Object.values(merged).map((g) => {
+      const a = acceptance(g.settled);
+      const cost = totalW > 0 ? shared * (g.weight / totalW) + g.ci : null;
+      return { key: g.key, attempts: a.O, decided: a.decided, R: a.R, A: a.A, weight: g.weight, cost, perAttempt: cost == null ? null : costPerAttempt(cost, a.O), U: cost == null || a.A == null ? null : unitCost(cost, a.A) };
+    }).sort((a, b) => b.attempts - a.attempts);
+  };
+  const pairsOf = (rows) => {
+    const comparable = rows.filter((r) => r.perAttempt > 0 && r.R > 0 && r.key !== "unattributed" && r.key !== "no-developer").sort((a, b) => a.perAttempt - b.perAttempt);
+    const pairs = [];
+    for (let i = 1; i < comparable.length; i++) {
+      const lo = comparable[i - 1], hi = comparable[i];
+      pairs.push({ from: lo.key, to: hi.key, fromRow: lo, toRow: hi, ...escalation(lo.perAttempt, lo.R, hi.perAttempt, hi.R) });
+    }
+    return pairs;
+  };
+  const rows = rowsOf(all);
+  const levels = [...new Set(all.map((g) => g.risk))].sort(riskOrder);
+  const byRisk = Object.fromEntries(levels.map((l) => { const r = rowsOf(all.filter((g) => g.risk === l)); return [l, { rows: r, pairs: pairsOf(r), prs: sum(r, (x) => x.attempts) }]; }));
+  return { rows, pairs: pairsOf(rows), basis, weighted: totalW > 0, roles: byRole(fig.settled), levels, byRisk };
+}
+
+/** A PR's risk level from its metadata (R0–R3 as written), or "unrated". */
+export const riskLevel = (meta) => { const l = String(meta?.assessments?.risk?.level ?? "").trim().toUpperCase(); return l && l !== "UNKNOWN" ? l : "unrated"; };
+const riskOrder = (a, b) => (a === "unrated") - (b === "unrated") || a.localeCompare(b);
+
+/** Who did what: each role (developer, architect, security…) with the harness · models that filled it, over the PRs
+ * in the period that name them: PRs involved, active time, lines. No acceptance figure: a PR's outcome judges its
+ * developer, so the other roles are shown by use, not graded. */
+export function byRole(settled) {
+  const roles = new Map();
+  for (const s of settled) {
+    const prKey = `${s.pr.repo}#${s.pr.number}`;
+    for (const a of Array.isArray(s.pr.meta?.agents) ? s.pr.meta.agents : []) {
+      const role = String(a.role ?? "unknown").trim() || "unknown", key = `${harnessName(a.harness)} · ${a.model ?? "unknown"}`;
+      const r = roles.get(role) ?? { role, models: new Map(), prs: new Set(), active: 0 };
+      const m = r.models.get(key) ?? { key, prs: new Set(), active: 0, added: 0 };
+      m.prs.add(prKey); m.active += Number(a.activeSeconds) || 0; m.added += Number(a.lines?.added) || 0;
+      r.models.set(key, m); r.prs.add(prKey); r.active += Number(a.activeSeconds) || 0; roles.set(role, r);
+    }
   }
-  return { rows, pairs, basis, weighted: totalW > 0 };
+  return [...roles.values()].map((r) => ({ role: r.role, prs: r.prs.size, active: r.active,
+    models: [...r.models.values()].map((m) => ({ key: m.key, prs: m.prs.size, active: m.active, added: m.added })).sort((a, b) => b.prs - a.prs || b.active - a.active) }))
+    .sort((a, b) => (a.role === "developer" ? -1 : b.role === "developer" ? 1 : b.prs - a.prs));
 }
 
 /** Buckets for time charts: daily up to 31 days, weekly beyond. */
@@ -855,19 +896,6 @@ export function buildRoi(input) {
     agentHours[a].tokens += tokTotal(l.tokens);
   }
 
-  // Agent-authored share of retained lines, over task PRs merged in P with pr-metadata.
-  const retained = { agentLines: 0, humanLines: 0, unattributedLines: 0, totalLines: 0, withMeta: 0, merged: 0, bands: {} };
-  for (const s of cur.settled) {
-    if (!s.mergedAt) continue;
-    retained.merged += 1;
-    const r = s.pr.meta?.attribution?.retained;
-    const band = s.pr.meta?.attribution?.contributionBand ?? "no metadata";
-    retained.bands[band] = (retained.bands[band] ?? 0) + 1;
-    if (!r) continue;
-    retained.withMeta += 1;
-    for (const k of ["agentLines", "humanLines", "unattributedLines", "totalLines"]) retained[k] += Number(r[k]) || 0;
-  }
-
   // Local models (CONTRACT §7) and the local vs paid token share.
   const pDays = daysBetween(pStart, pEnd);
   const inference = (input.inference ?? []).filter((l) => String(l.at ?? "").slice(0, 10) >= pDays[0]);
@@ -897,7 +925,7 @@ export function buildRoi(input) {
     trainNumbers: new Set((input.trains ?? []).map((t) => `${t.repo}#${t.number}`)),
     byType, buckets: bks, tokSeries: Object.values(tokSeries).sort((a, b) => b.total - a.total),
     agentHours: Object.values(agentHours).sort((a, b) => b.hours - a.hours || a.agent.localeCompare(b.agent)),
-    retained, local, share, localModels, localDaily, warnings,
+    local, share, localModels, localDaily, warnings,
     sources: { prs: (input.prs ?? []).length, trains: (input.trains ?? []).length, ledger: (input.ledger ?? []).length, inference: (input.inference ?? []).length },
   };
 }

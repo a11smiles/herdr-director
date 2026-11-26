@@ -187,6 +187,17 @@ async function machineHome(name) {
   return h && h !== "~" ? h : null;
 }
 
+// A host runs at most 16 execs at once, and the status bar's sync, the agent lists and every other view share
+// that. The ledger and inference loads run side by side, so each machine's file reads go through one limit.
+const READS_AT_ONCE = 6;
+const slots = {};
+async function limited(key, f) {
+  const s = (slots[key] ??= { n: 0, waiting: [] });
+  if (s.n >= READS_AT_ONCE) await new Promise((r) => s.waiting.push(r));
+  s.n += 1;
+  try { return await f(); } finally { s.n -= 1; s.waiting.shift()?.(); }
+}
+
 async function loadFiles(kind, since) {
   R.filesBusy[kind] = true;
   const days = [];
@@ -204,7 +215,7 @@ async function loadFiles(kind, since) {
       const todo = days.filter((d) => !st.days[d] || d >= recent);
       for (let i = 0; i < todo.length; i += 8) {
         await Promise.all(todo.slice(i, i + 8).map(async (d) => {
-          const text = await readTextFile(`${dir}/${d}.jsonl`, { on: m.name ?? undefined });
+          const text = await limited(key, () => readTextFile(`${dir}/${d}.jsonl`, { on: m.name ?? undefined }));
           const lines = [];
           if (text) for (const ln of text.split("\n")) { if (!ln.trim()) continue; try { lines.push(JSON.parse(ln)); } catch { /* skip a bad line */ } }
           if (!st.days[d] || st.days[d].lines.length !== lines.length) changed = true;

@@ -455,6 +455,16 @@
               }
             },
             {
+              "id": "compliance",
+              "type": "block",
+              "content": {
+                "mod": "director",
+                "props": {
+                  "view": "compliance"
+                }
+              }
+            },
+            {
               "id": "questions",
               "type": "block",
               "content": {

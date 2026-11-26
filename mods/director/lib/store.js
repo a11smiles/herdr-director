@@ -2,6 +2,9 @@
 // plan records, usage, machine stats and daily snapshots for the charts.
 // One copy (the status bar) runs the refresh loops; every copy reads this module's state,
 // and bump() re-renders them all through a tiny shared counter.
+import { AGENT_INSTRUCTIONS } from "./instructions.js";
+import { parseChoices } from "./choices.js";
+import { runGuard, guardedRun } from "./runguard.js";
 import { agentNameFrom } from "./agent-label.js";
 import { createBilling } from "./ghbilling.js";
 import { createRuns } from "./ghruns.js";
@@ -12,6 +15,7 @@ import { refreshIterations } from "./iterations.js";
 import { automationOfSpace, automationOfTerminal, refreshAutomations } from "./automations.js";
 import { refreshInference } from "./inference.js";
 import { roiTick } from "./roi.js";
+import { complianceTick } from "./compliance-state.js";
 import { createSync, mergedSince, dependencyEdges } from "./ghsync.js";
 
 export const S = {
@@ -173,7 +177,7 @@ export async function setProjectsFolder(machine, path) {
 
 // The block Director keeps in each agent's own global instructions (between the markers), so
 // "start a new session in herdr" means the app's sidebar. Same text as director/agent-instructions.md.
-export const AGENT_INSTRUCTIONS = "<!-- director:sessions -->\n## Starting agent sessions in herdr\n\nWhen I ask you to start, launch or open a new session or agent (Claude, Codex, Copilot or any\nother) \"in herdr\", I mean the Herdr app, as its own session in the app's sessions sidebar. Run:\n\n    ~/.config/herdr-app/director/bin/director-session --cwd <folder> [--name <name>] -- <command>\n\nfor example `director-session --cwd ~/projects/herdr-director -- codex`. The command defaults\nto `claude` and the folder to the current one. It prints the new terminal's address, so you can\nstill `hc send` / `hc read` it.\n\n- Don't use `herdr`, `herdr server` or the herdr TUI for this unless I name the TUI.\n- Use plain `hc run` only for sub-agents you start to help with your own task; those belong\n  to your session (I see them as tabs in it and open them in a peek).\n<!-- /director:sessions -->";
+export { AGENT_INSTRUCTIONS };
 
 // Claude Code: ~/.claude/CLAUDE.md, Codex: $CODEX_HOME/AGENTS.md, Copilot CLI: ~/.copilot/copilot-instructions.md.
 // An agent whose folder doesn't exist on that machine is "none". The first change keeps a
@@ -598,10 +602,26 @@ async function loadCached() {
   refreshBuilt(); bump();
 }
 
-export async function refreshGithub() {
-  if (S.busy.github || !configured()) return;
-  S.busy.github = true;
-  try {
+const githubRun = runGuard(5 * 60 * 1000); // a sync takes seconds; one older than this never came back
+// The guard's view of the shared state: busy and the finish time are S's, the error shows in the status bar.
+const githubState = {
+  get busy() { return S.busy.github; }, set busy(v) { S.busy.github = v; },
+  get error() { return S.projectErrors.sync ?? null; }, set error(v) { S.projectErrors.sync = v; },
+  get last() { return S.last.github; }, set last(v) { S.last.github = v; refreshBuilt(); },
+};
+/** Syncs GitHub. A run busy for over five minutes (or any run, with force) is abandoned, so a hung step can't
+ *  block every later sync; a failure shows as an error in the status bar and in cache/github/sync.log. */
+export async function refreshGithub(force = false) {
+  if (!configured()) return;
+  try { return await guardedRun(githubRun, githubState, { force, work: async () => { GH.G.busy = false; await githubWork(); } }); }
+  catch (e) {
+    exec("sh", ["-c", 'mkdir -p "$(dirname "$2")"; printf "%s\\n" "$1" >> "$2"', "log", JSON.stringify({ at: new Date().toISOString(), error: String(e?.message ?? e) }), `${dirHome()}/cache/github/sync.log`]).catch(() => {});
+    throw e;
+  }
+}
+
+async function githubWork() {
+  {
     // One incremental sync per repository feeds Throughput, dependencies, issue types and ROI.
     const repos = [...new Set([...cfg().projects.map((p) => p.repo), ...(cfg().repos ?? []).map((r) => r.repo)].filter(Boolean))];
     const t0 = Date.now();
@@ -620,7 +640,14 @@ export async function refreshGithub() {
     await BILL.syncAll(repoOwners());
     // Runner minutes: a bounded number of REST calls per sync, newest runs first.
     await RUNS.syncAll(billedRepos());
-  } finally { S.busy.github = false; S.last.github = Date.now(); refreshBuilt(); }
+  }
+}
+
+/** The status bar's sync button: abandons a stuck refresh (and the billing/runs locks it left), then syncs now. */
+export function forceGithubSync() {
+  BILL.B.busy = false; RUNS.W.busy = false;
+  S.syncing = true; bump();
+  return refreshGithub(true).catch(() => {}).finally(() => { S.syncing = false; bump(); });
 }
 
 const TYPE_COLOR_DEFAULTS = { Task: "YELLOW", Bug: "RED", Feature: "BLUE", Requirement: "GREEN", Question: "PURPLE" };
@@ -827,46 +854,6 @@ export const readScreen = async (address, lines = 14) => {
   return r.code === 0 ? r.stdout : "";
 };
 
-/** Reads the choices off a harness prompt's screen: numbered ("1. Yes") or a plain list with a
- *  marker on the highlighted line ("❯ No, exit"). Each choice carries the keys that pick it:
- *  its number, or arrows to move the marker and then enter. Null when no prompt is found. */
-export function parseChoices(screen) {
-  const lines = String(screen ?? "").split("\n").map((l) => l.replace(/\s*[│┃]\s*$/, "").replace(/^(\s*)[│┃]/, "$1 ").replace(/\s+$/, ""));
-  const mark = /^(\s*)([❯›❱▸▶>])\s+(\S.*)$/;
-  const num = /^(\s*)(?:[❯›❱▸▶>]\s*)?(\d{1,2})[.)]\s+(\S.*)$/;
-  const tone = (label) => (/^(yes|allow|trust|approve|accept|continue|ok)\b/i.test(label) ? "yes" : /^(no|deny|reject|cancel|decline|exit)\b/i.test(label) ? "no" : "other");
-  let last = -1;
-  for (let i = lines.length - 1; i >= 0 && last < 0; i--) if (num.test(lines[i]) || mark.test(lines[i])) last = i;
-  if (last < 0) return null;
-  const tail = lines.slice(Math.max(0, last - 12)).join("\n");
-  const cancel = /esc(?:ape)?\s+to\s+(?:cancel|exit|go back|dismiss)/i.test(tail) ? "esc" : null;
-  // Numbered list: take the run of numbered lines that ends at the last one.
-  if (num.test(lines[last])) {
-    const opts = [];
-    for (let i = last; i >= 0; i--) {
-      const m = num.exec(lines[i]);
-      if (m) opts.unshift({ label: m[3].trim(), keys: [m[2]], tone: tone(m[3].trim()) });
-      else if (lines[i].trim() === "" || /^\s{4,}\S/.test(lines[i])) continue; // wrapped text or a gap
-      else break;
-    }
-    return opts.length ? { options: opts, cancel } : null;
-  }
-  // Marked list: the marker line and the lines lined up with it.
-  let cur = -1;
-  for (let i = last; i >= 0 && cur < 0; i--) if (mark.test(lines[i])) cur = i;
-  const m0 = mark.exec(lines[cur]);
-  const col = m0[1].length + m0[2].length + 1; // where the label text starts
-  const rows = [];
-  const lined = (l) => l.trim() !== "" && l.search(/\S/) === col && !/^\s*(enter|esc|press|use|↑|↓)/i.test(l.trim());
-  for (let i = cur - 1; i >= 0 && lined(lines[i]); i--) rows.unshift(lines[i].trim());
-  const at = rows.length;
-  rows.push(m0[3].trim());
-  for (let i = cur + 1; i < lines.length && lined(lines[i]); i++) rows.push(lines[i].trim());
-  if (rows.length < 2) return null;
-  const opts = rows.map((label, i) => ({ label, tone: tone(label),
-    keys: [...Array(Math.abs(i - at)).fill(i > at ? "down" : "up"), "enter"] }));
-  return { options: opts, cancel };
-}
 
 /** What to offer for a waiting agent: only the choices actually on its screen. Never guessed from
  *  configured keys: a key sent to a prompt that isn't the one expected could approve the wrong thing. */
@@ -1339,7 +1326,7 @@ export function startLoops(cx) {
   // Heavy view models (charts, dependencies, roadmap, board) are built here, outside render.
   cx.timer.every(250, () => { buildWanted(); });
   // The ROI view's data and model (lib/roi.js), once that view has been opened.
-  cx.timer.every(1000, (cx) => { roiTick(cx); });
+  cx.timer.every(1000, (cx) => { roiTick(cx); complianceTick(cx); });
   // The request card above the agent's terminal takes room only while that session's agent waits on you.
   cx.timer.every(700, (cx) => {
     // A new space gets its repo looked up within a second, not on the next 30-second pass.
@@ -1353,7 +1340,7 @@ export function startLoops(cx) {
 
 export async function refreshNow() {
   S.last = {};
-  await refreshGithub();
+  await refreshGithub(true);
   bump();
 }
 
