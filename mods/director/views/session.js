@@ -5,7 +5,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, TextView, InputState, Input } from "gpui-base";
 import { theme, run, exec, terminals, focused, notify, panes } from "herdr";
 import { glyph, icon, chip, pill, button, panel, empty, bar, pctColor, STATUS_LABEL, duration, page, muted } from "../lib/ui.js";
-import { S, cfg, activeSession, requests, answerOptions, sendKeys, bump, planOf, ctxOf, loadPr, prOf, loadSpec, specOf, sendText, statusColor, toastError, machineName, sessionLabel } from "../lib/store.js";
+import { S, cfg, activeSession, requests, answerOptions, sendKeys, bump, planOf, ctxOf, loadPr, prOf, loadSpec, specOf, sendText, sendReply, statusColor, toastError, machineName, sessionLabel } from "../lib/store.js";
 import { currentMode, setMode, go, setPick } from "../lib/nav.js";
 
 const noSession = () => empty("Pick a session in the list, or start one with New session.");
@@ -331,7 +331,7 @@ export const agentRequest = {
     this.sendReply = () => {
       const text = this.reply.value().trim();
       if (!text) return;
-      sendText(r.address, text).then(() => { this.reply.set_value(""); bump(); }).catch((e) => toastError("Couldn't send", e));
+      sendReply(r.address, text).then(() => { this.reply.set_value(""); bump(); }).catch((e) => toastError("Couldn't send", e));
     };
     const kind = r.kind === "permission" ? "Permission" : r.kind === "question" ? "Question" : r.kind === "auth" ? "Sign-in" : "Waiting on you";
     return v_flex().size_full().gap(8).p(14).rounded(10).bg("#15130D").border(1).border_color("#5C4719").overflow_hidden()
