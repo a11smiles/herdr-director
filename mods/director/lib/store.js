@@ -2,6 +2,7 @@
 // plan records, usage, machine stats and daily snapshots for the charts.
 // One copy (the status bar) runs the refresh loops; every copy reads this module's state,
 // and bump() re-renders them all through a tiny shared counter.
+import { hcOk, replyArgs } from "./hcresult.js";
 import { AGENT_INSTRUCTIONS } from "./instructions.js";
 import { parseChoices } from "./choices.js";
 import { runGuard, guardedRun } from "./runguard.js";
@@ -847,8 +848,11 @@ export function answerKeysFor(program) {
   return hit ? keys[hit] : null;
 }
 
-export const sendKeys = (address, keys) => hc(["keys", address, ...keys]);
-export const sendText = (address, text) => hc(["send", address, text]);
+// hc() never throws: hcOk turns a refused command into an error, so the views keep the person's text and say why.
+export const sendKeys = async (address, keys) => hcOk(await hc(["keys", address, ...keys]));
+export const sendText = async (address, text) => hcOk(await hc(["send", address, text]));
+/** A reply the person typed into an alert: forced into the waiting prompt (sendText refuses a blocked terminal). */
+export const sendReply = async (address, text) => hcOk(await hc(replyArgs(address, text)));
 export const readScreen = async (address, lines = 14) => {
   const r = await hc(["read", address, "--lines", String(lines)]);
   return r.code === 0 ? r.stdout : "";

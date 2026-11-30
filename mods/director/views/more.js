@@ -3,7 +3,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { theme, terminals, agents, machines, run, openOverlay } from "herdr";
 import { glyph, chip, pill, button, panel, page, empty, muted, bar, pctColor, ago, duration, STATUS_LABEL, gpuDetail } from "../lib/ui.js";
-import { S, cfg, sessionList, requests, answerOptions, sendKeys, sendText, readScreen, identityArgv, historyList, loadHistory, resumeArgv, toastError, refreshMachines, bump, machineName, machineRealName, setMachineAlias, sessionLabel } from "../lib/store.js";
+import { S, cfg, sessionList, requests, answerOptions, sendKeys, sendText, sendReply, readScreen, identityArgv, historyList, loadHistory, resumeArgv, toastError, refreshMachines, bump, machineName, machineRealName, setMachineAlias, sessionLabel } from "../lib/store.js";
 import { pick, setPick, openSession, go } from "../lib/nav.js";
 import { failures, markSeen } from "../lib/automations.js";
 import { inferencePanel } from "./inference.js";
@@ -105,7 +105,7 @@ export const alerts = {
     this.sendReply = () => {
       const text = this.reply.value().trim();
       if (!text) return;
-      sendText(r.address, text).then(() => { this.reply.set_value(""); bump(); }).catch((e) => toastError("Couldn't send", e));
+      sendReply(r.address, text).then(() => { this.reply.set_value(""); bump(); }).catch((e) => toastError("Couldn't send", e));
     };
     const s = r.session;
     return page("alerts-page",
