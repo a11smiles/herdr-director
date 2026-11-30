@@ -2,6 +2,7 @@
 // plan records, usage, machine stats and daily snapshots for the charts.
 // One copy (the status bar) runs the refresh loops; every copy reads this module's state,
 // and bump() re-renders them all through a tiny shared counter.
+import { sweepAsks } from "./askclear.js";
 import { hcOk, replyArgs } from "./hcresult.js";
 import { AGENT_INSTRUCTIONS } from "./instructions.js";
 import { parseChoices } from "./choices.js";
@@ -1305,6 +1306,19 @@ export async function ensureSnapshots(key) { try { await loadSnapshots(key); } c
 
 // ---------- the loops (run by one copy) ----------
 
+/** Ends director-ask questions the person answered by talking to the asking agent directly (lib/askclear.js
+ *  says which), so their alerts clear. Ending one types a note into the agent, so it knows the question is gone. */
+async function clearAnsweredAsks() {
+  const r = await hc(["ls"]);
+  if (r.code !== 0) return;
+  let terms;
+  try { terms = JSON.parse(r.stdout).terminals ?? []; } catch { return; }
+  const out = sweepAsks(S.askSweep, terms, Date.now());
+  S.askSweep = out.state;
+  for (const a of out.clear) await hc(["rm", a]);
+  if (out.clear.length) bump();
+}
+
 export function startLoops(cx) {
   if (checking() || S.loopsStarted) return;
   S.loopsStarted = true;
@@ -1321,6 +1335,7 @@ export function startLoops(cx) {
     if (due("usage", r.usage)) { S.last.usage = Date.now(); S.last.usageLocal = Date.now(); jobs.push(refreshUsage(true)); }
     else if (due("usageLocal", 30)) { S.last.usageLocal = Date.now(); jobs.push(refreshUsage(false)); }
     if (due("github", r.github)) jobs.push(refreshGithub());
+    if (due("asks", 5)) { S.last.asks = Date.now(); jobs.push(clearAnsweredAsks().catch(() => {})); }
     if (cfg().inference?.servers?.length) jobs.push(refreshInference().catch(() => {}));
     await Promise.allSettled(jobs);
     bump();
