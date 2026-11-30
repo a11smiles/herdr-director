@@ -1307,7 +1307,7 @@ export async function ensureSnapshots(key) { try { await loadSnapshots(key); } c
 // ---------- the loops (run by one copy) ----------
 
 /** Ends director-ask questions the person answered by talking to the asking agent directly (lib/askclear.js
- *  says which), so their alerts clear. Ending one types a note into the agent, so it knows the question is gone. */
+ *  says which), so their alerts clear (hc kill, then hc rm). Ending one types a note into the agent, so it knows the question is gone. */
 async function clearAnsweredAsks() {
   // One line per start, clear or failure in cache/asks.log (the newest 200), so the sweep is never silent.
   const log = (o) => exec("sh", ["-c", 'mkdir -p "$(dirname "$2")"; printf "%s\\n" "$1" >> "$2"; tail -n 200 "$2" > "$2.tmp" && mv "$2.tmp" "$2"', "log",
@@ -1319,7 +1319,8 @@ async function clearAnsweredAsks() {
   try { terms = JSON.parse(r.stdout).terminals ?? []; } catch (e) { log({ error: "hc ls isn't JSON", stdout: String(r.stdout ?? "").slice(0, 200) }); return; }
   const out = sweepAsks(S.askSweep, terms, Date.now());
   S.askSweep = out.state;
-  for (const a of out.clear) { const x = await hc(["rm", a]); log({ cleared: a, code: x.code }); }
+  // hc rm removes only a finished terminal: end the question first (hc then notes the exit in the asking agent).
+  for (const a of out.clear) { const k = await hc(["kill", a]); const x = await hc(["rm", a]); log({ cleared: a, kill: k.code, rm: x.code }); }
   if (out.clear.length) bump();
 }
 
