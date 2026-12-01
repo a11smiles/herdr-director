@@ -155,5 +155,15 @@ await test("compaction keeps what the views read and drops the rest", async () =
   assert.equal(compactIssue({ number: 4, body: "Caused by #1", issueType: { name: "Bug" }, labels: { nodes: [] } }).body, "Caused by #1");
 });
 
+await test("a long body whose metadata block starts before the cut keeps one whole block, not a cut-off copy too", async () => {
+  const { compactPr } = await import("../../mods/director/lib/ghsync.js");
+  const block = "<!-- pr-metadata:\n" + JSON.stringify({ schemaVersion: 1, note: "z".repeat(3000) }, null, 2) + "\n-->";
+  const body = "x".repeat(2030) + "\n" + block + "\n\n";   // like #2800: the block begins at 2030 and runs past 4000
+  const p = compactPr({ number: 5, title: "Task", body, comments: { nodes: [] }, closingIssuesReferences: { nodes: [] } });
+  assert.equal(p.body.split("<!-- pr-metadata:").length, 2, "exactly one opening marker");
+  const { parseBlock } = await import("../../mods/director/lib/roi-math.js");
+  assert.equal(parseBlock(p.body, "pr-metadata")?.schemaVersion, 1);
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

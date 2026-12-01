@@ -252,6 +252,11 @@ test("parseTrainBody reads the trains' own format: '## Included PRs' and '- #n â
 });
 
 // ---------- parsing ----------
+test("parseBlock reads the block when a cut-off copy of its start comes first (how the snapshot kept long bodies)", () => {
+  const block = '<!-- pr-metadata:\n{\n  "schemaVersion": 1,\n  "agents": []\n}\n-->';
+  const body = `${"x".repeat(50)}\n${block.slice(0, 30)}\nâ€¦\n${block}\n\n`;
+  assert.deepEqual(M.parseBlock(body, "pr-metadata"), { schemaVersion: 1, agents: [] });
+});
 test("parseBlock reads the last pr-metadata block", () => {
   const body = "text\n<!-- pr-metadata:\n{\"schemaVersion\":1,\"agents\":[]}\n-->\n";
   assert.deepEqual(M.parseBlock(body, "pr-metadata"), { schemaVersion: 1, agents: [] });

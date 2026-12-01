@@ -179,11 +179,15 @@ export function localSavings(lines, conf, days) {
 /** The JSON of `<!-- <name>:\n{...}\n-->` (the last one in the text), or null. */
 export function parseBlock(body, name) {
   if (!body) return null;
-  const re = new RegExp(`<!--\\s*${name}:\\s*([\\s\\S]*?)-->`, "g");
-  let m, last = null;
-  while ((m = re.exec(body))) last = m[1];
-  if (last == null) return null;
-  try { return JSON.parse(last.trim()); } catch { return null; }
+  // From the last opening marker to the next "-->": an earlier opening with no end of its own (a cut-off copy)
+  // must not swallow the real block.
+  const open = new RegExp(`<!--\\s*${name}:`, "g");
+  let m, at = -1;
+  while ((m = open.exec(body))) at = m.index + m[0].length;
+  if (at < 0) return null;
+  const end = body.indexOf("-->", at);
+  if (end < 0) return null;
+  try { return JSON.parse(body.slice(at, end).trim()); } catch { return null; }
 }
 
 /** Review verdicts in comment bodies: markers first (§5); without any, "Not Ready" / "Ready" comments (best effort). */

@@ -29,7 +29,8 @@ export const PR_FIELDS = `number title url state createdAt mergedAt closedAt upd
 const BODY_KEEP = 4000, COMMENT_KEEP = 400;
 const VERDICT = /review-verdict|not\s+ready|\bready\b/i;
 const keepBlock = (body) => { const i = String(body ?? "").lastIndexOf("<!-- pr-metadata:"); return i >= 0 ? body.slice(i) : ""; };
-const trimBody = (body) => { const b = String(body ?? ""); if (b.length <= BODY_KEEP) return b; const block = keepBlock(b); return `${b.slice(0, BODY_KEEP)}\n…\n${block}`; };
+// The kept start stops before the metadata block, so the block is kept once, whole (not also cut off in the start).
+const trimBody = (body) => { const b = String(body ?? ""); if (b.length <= BODY_KEEP) return b; const block = keepBlock(b); return `${b.slice(0, block ? Math.min(BODY_KEEP, b.length - block.length) : BODY_KEEP)}\n…\n${block}`; };
 const keepComments = (c) => ({ nodes: (c?.nodes ?? []).filter((x) => VERDICT.test(x?.body ?? "")).map((x) => ({ ...x, body: String(x.body).slice(0, COMMENT_KEEP) })) });
 
 export function compactPr(n) {
