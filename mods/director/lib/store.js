@@ -2,7 +2,6 @@
 // plan records, usage, machine stats and daily snapshots for the charts.
 // One copy (the status bar) runs the refresh loops; every copy reads this module's state,
 // and bump() re-renders them all through a tiny shared counter.
-import { sweepAsks } from "./askclear.js";
 import { hcOk, replyArgs } from "./hcresult.js";
 import { AGENT_INSTRUCTIONS } from "./instructions.js";
 import { parseChoices } from "./choices.js";
@@ -1306,24 +1305,6 @@ export async function ensureSnapshots(key) { try { await loadSnapshots(key); } c
 
 // ---------- the loops (run by one copy) ----------
 
-/** Ends director-ask questions the person answered by talking to the asking agent directly (lib/askclear.js
- *  says which), so their alerts clear (hc kill, then hc rm). Ending one types a note into the agent, so it knows the question is gone. */
-async function clearAnsweredAsks() {
-  // One line per start, clear or failure in cache/asks.log (the newest 200), so the sweep is never silent.
-  const log = (o) => exec("sh", ["-c", 'mkdir -p "$(dirname "$2")"; printf "%s\\n" "$1" >> "$2"; tail -n 200 "$2" > "$2.tmp" && mv "$2.tmp" "$2"', "log",
-    JSON.stringify({ at: new Date().toISOString(), ...o }), `${dirHome()}/cache/asks.log`]).catch(() => {});
-  if (!S.askSweep) log({ started: true });
-  const r = await hc(["ls"]);
-  if (r.code !== 0) { log({ error: `hc ls exited ${r.code}`, stderr: String(r.stderr ?? "").slice(0, 200) }); return; }
-  let terms;
-  try { terms = JSON.parse(r.stdout).terminals ?? []; } catch (e) { log({ error: "hc ls isn't JSON", stdout: String(r.stdout ?? "").slice(0, 200) }); return; }
-  const out = sweepAsks(S.askSweep, terms, Date.now());
-  S.askSweep = out.state;
-  // hc rm removes only a finished terminal: end the question first (hc then notes the exit in the asking agent).
-  for (const a of out.clear) { const k = await hc(["kill", a]); const x = await hc(["rm", a]); log({ cleared: a, kill: k.code, rm: x.code }); }
-  if (out.clear.length) bump();
-}
-
 export function startLoops(cx) {
   if (checking() || S.loopsStarted) return;
   S.loopsStarted = true;
@@ -1340,7 +1321,6 @@ export function startLoops(cx) {
     if (due("usage", r.usage)) { S.last.usage = Date.now(); S.last.usageLocal = Date.now(); jobs.push(refreshUsage(true)); }
     else if (due("usageLocal", 30)) { S.last.usageLocal = Date.now(); jobs.push(refreshUsage(false)); }
     if (due("github", r.github)) jobs.push(refreshGithub());
-    if (due("asks", 5)) { S.last.asks = Date.now(); jobs.push(clearAnsweredAsks().catch(() => {})); }
     if (cfg().inference?.servers?.length) jobs.push(refreshInference().catch(() => {}));
     await Promise.allSettled(jobs);
     bump();

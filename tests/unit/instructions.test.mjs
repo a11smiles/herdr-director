@@ -20,6 +20,15 @@ await test("it tells agents to ask the person through Alerts with director-ask",
   assert.match(T, /hc rm ask-<short-id>/);
   assert.match(T, /never use Pane's notify/);
 });
+await test("an agent answered in its own terminal ends the question itself (Director can't tell typing from other input)", () => {
+  assert.match(T, /answers you in your own terminal instead, end the question yourself:\n\s+`hc kill ask-<short-id>; hc rm ask-<short-id>`/);
+});
+await test("Director itself never ends a question: no turn-based sweep is left in the loops", async () => {
+  const { readFileSync, existsSync } = await import("node:fs");
+  const store = readFileSync(new URL("../../mods/director/lib/store.js", import.meta.url), "utf8");
+  assert.doesNotMatch(store, /sweepAsks|clearAnsweredAsks|askclear/);
+  assert.ok(!existsSync(new URL("../../mods/director/lib/askclear.js", import.meta.url)));
+});
 await test("the sessions section comes before the asking section, both inside the block", () => {
   assert.ok(T.indexOf("## Starting agent sessions") < T.indexOf("## Herdr: asking the person"));
   assert.ok(T.indexOf("## Herdr: asking the person") < T.indexOf("<!-- /director:sessions -->"));
