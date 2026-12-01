@@ -11,7 +11,7 @@ const issue = (n, o = {}) => ({ number: n, title: `Issue ${n}`, state: "OPEN", c
 /** A fake GitHub: answers each aliased search from `data` by matching its query, pages of `page` nodes. */
 function fakeGitHub({ prs = [], issues = [], page = 2 } = {}) {
   const calls = [];
-  const files = {};
+  const files = {}, writes = [];
   const pick = (query) => {
     const isPr = query.includes("is:pr"), list = isPr ? prs : issues;
     const upd = /updated:>=(\S+)/.exec(query), updR = /updated:(\S+Z)\.\.(\S+Z)/.exec(query), created = /created:(\S+)\.\.(\S+)/.exec(query);
@@ -34,9 +34,9 @@ function fakeGitHub({ prs = [], issues = [], page = 2 } = {}) {
     graphql, dir: () => "/cache",
     exec: async () => ({ code: 0, stdout: JSON.stringify({ items: [{ sha: "abc1234", commit: { message: "Revert \"x (#5)\"", committer: { date: "2026-11-10T00:00:00Z" } }, html_url: "c" }] }) }),
     readTextFile: async (p) => files[p] ?? null,
-    writeTextFile: async (p, text, expected) => { if ((files[p] ?? null) !== expected) throw new Error("stale"); files[p] = text; return null; },
+    writeTextFile: async (p, text) => { files[p] = text; writes.push(p); return null; },
   };
-  return { deps, calls, files, prs, issues };
+  return { deps, calls, files, writes, prs, issues };
 }
 
 await test("first sync backfills every page of PRs and issues, plus types and reverts, and saves", async () => {
@@ -163,6 +163,46 @@ await test("a long body whose metadata block starts before the cut keeps one who
   assert.equal(p.body.split("<!-- pr-metadata:").length, 2, "exactly one opening marker");
   const { parseBlock } = await import("../../mods/director/lib/roi-math.js");
   assert.equal(parseBlock(p.body, "pr-metadata")?.schemaVersion, 1);
+});
+
+await test("memory: the sync keeps no text copy of a snapshot (the parsed snapshot is all it holds)", async () => {
+  const gh = fakeGitHub({ prs: [pr(1)], issues: [issue(2)] });
+  const s = createSync(gh.deps);
+  await s.syncAll(["o/r"], NOW);
+  const s2 = createSync(gh.deps);   // a restart: loads the saved file
+  await s2.load("o/r");
+  await s2.syncAll(["o/r"], NOW + 60000);
+  for (const x of [s, s2]) assert.equal(Object.values(x.G).some((v) => v && typeof v === "object" && Object.values(v).some((t) => typeof t === "string" && t.length > 100)), false, "no saved text kept");
+});
+
+await test("memory: a sync that changed nothing doesn't rewrite the snapshot; one that changed something does", async () => {
+  const gh = fakeGitHub({ prs: [pr(1)], issues: [issue(2)] });
+  const s = createSync(gh.deps);
+  await s.syncAll(["o/r"], NOW);
+  assert.equal(gh.writes.length, 1, "the first (full) read is saved");
+  await s.syncAll(["o/r"], NOW + 2 * 60000);
+  await s.syncAll(["o/r"], NOW + 4 * 60000);
+  assert.equal(gh.writes.length, 1, "nothing changed: not written again");
+  gh.prs.push(pr(3, { updatedAt: new Date(NOW + 5 * 60000).toISOString() }));
+  await s.syncAll(["o/r"], NOW + 6 * 60000);
+  assert.equal(gh.writes.length, 2, "a changed PR is saved");
+});
+
+await test("memory: an unchanged snapshot is still saved now and then, so a restart resumes from near now", async () => {
+  const gh = fakeGitHub({ prs: [pr(1)] });
+  const s = createSync(gh.deps);
+  await s.syncAll(["o/r"], NOW);
+  await s.syncAll(["o/r"], NOW + 31 * 60000);
+  assert.equal(gh.writes.length, 2, "saved again after half an hour with no changes");
+  assert.equal(JSON.parse(gh.files["/cache/o__r.json"]).syncedAt, NOW + 31 * 60000);
+});
+
+await test("a snapshot that can't be saved is an error for that repository, not silence", async () => {
+  const gh = fakeGitHub({ prs: [pr(1)] });
+  gh.deps.writeTextFile = async () => { throw new Error("out of memory"); };
+  const s = createSync(gh.deps);
+  const out = await s.syncAll(["o/r"], NOW);
+  assert.match(out["o/r"].error ?? "", /out of memory/);
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);
