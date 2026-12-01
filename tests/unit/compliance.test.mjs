@@ -1,7 +1,7 @@
 // node tests/unit/compliance.test.mjs
 // The compliance model: PR metadata coverage, retained-line attribution, assessments, who wrote the code, and commit notes.
 import assert from "node:assert/strict";
-import { parseNote, parseCommitLog, buildCompliance } from "../../mods/director/lib/compliance.js";
+import { parseNote, parseCommitLog, buildCompliance, passedLabel, PASSED_WIDTH } from "../../mods/director/lib/compliance.js";
 
 let pass = 0, fail = 0;
 const test = (name, f) => { try { f(); pass++; console.log(`ok   ${name}`); } catch (e) { fail++; console.log(`FAIL ${name}\n     ${e.message}`); } };
@@ -143,6 +143,13 @@ test("commit notes: coverage per repo, who made the noted commits, and the lates
 test("no commit data gives no coverage figure", () => {
   const m = build([], { commits: [] });
   assert.equal(m.commits.total, 0); assert.equal(m.commits.coverage, null);
+});
+
+test("a check's count column is one fixed width that fits '9,999 of 9,999 passed' on one line", () => {
+  assert.equal(passedLabel({ passed: 125 }, 126), "125 of 126 passed");
+  assert.equal(passedLabel({ passed: 9999 }, 9999), "9,999 of 9,999 passed");
+  assert.ok(PASSED_WIDTH >= "9,999 of 9,999 passed".length * 7.2, `width ${PASSED_WIDTH}`);
+  assert.ok(PASSED_WIDTH > 116, "wider than the old 116 px that wrapped '125 of 126 passed'");
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);

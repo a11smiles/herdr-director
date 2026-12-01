@@ -7,7 +7,7 @@ import { theme } from "herdr";
 import { button, chip, panel, muted, shortDate, ago } from "../lib/ui.js";
 import { cfg } from "../lib/store.js";
 import { openRepos, setPick } from "../lib/nav.js";
-import { LANES, laneNeeded } from "../lib/compliance.js";
+import { LANES, laneNeeded, passedLabel, PASSED_WIDTH } from "../lib/compliance.js";
 import { PERIODS, periodDays, complianceModel, complianceStatus, wantCompliance, refreshCompliance } from "../lib/compliance-state.js";
 import { PALETTE, OTHER, compact, rate, plural, help, cards, frame, stackedBars, stackBar, bars, tableRow, seg, tile } from "./roi.js";
 
@@ -167,7 +167,7 @@ function checkRow(c, i, w) {
     .child(div().w(250).flex_none().min_w(0).truncate().text_color(t.muted).child(c.name))
     .child(h_flex().flex_1().min_w(60).h(12).rounded(3).overflow_hidden().bg(t.input)
       .children([c.passed && part(c.passed, GOOD), c.notRun && part(c.notRun, WARN), c.failed && part(c.failed, BAD), w - n > 0 && part(w - n, t.input)].filter(Boolean)))
-    .child(div().w(116).flex_none().text_right().font_family("JetBrains Mono").text_size(11.5).text_color(c.passed === w ? GOOD : c.passed === 0 ? WARN : t.foreground).child(`${c.passed} of ${w} passed`));
+    .child(div().w(PASSED_WIDTH).flex_none().whitespace_nowrap().text_right().font_family("JetBrains Mono").text_size(11.5).text_color(c.passed === w ? GOOD : c.passed === 0 ? WARN : t.foreground).child(passedLabel(c, w)));
 }
 
 function evidencePanel(M) {
