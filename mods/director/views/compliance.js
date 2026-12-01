@@ -7,7 +7,7 @@ import { theme } from "herdr";
 import { button, chip, panel, muted, shortDate, ago } from "../lib/ui.js";
 import { cfg } from "../lib/store.js";
 import { openRepos, setPick } from "../lib/nav.js";
-import { LANES, laneNeeded, passedLabel, PASSED_WIDTH } from "../lib/compliance.js";
+import { LANES, laneNeeded, passedLabel, passedWidth } from "../lib/compliance.js";
 import { PERIODS, periodDays, complianceModel, complianceStatus, wantCompliance, refreshCompliance } from "../lib/compliance-state.js";
 import { PALETTE, OTHER, compact, rate, plural, help, cards, frame, stackedBars, stackBar, bars, tableRow, seg, tile } from "./roi.js";
 
@@ -159,7 +159,7 @@ function matrixView(M) {
       `Red means the lane is lower than the risk calls for. Needed: any lane for R0, Standard or High for R1, High for R2 and R3. Orange means the PR has no Lane: line. ${LB.below + LB.none ? `${plural(LB.below, "PR")} ${LB.below === 1 ? "is" : "are"} in a lane that is too low, and ${LB.none} ${LB.none === 1 ? "has" : "have"} no lane.` : "No PR is in a lane that is too low."}`)];
 }
 
-function checkRow(c, i, w) {
+function checkRow(c, i, w, valW) {
   const t = theme(), n = c.passed + c.notRun + c.failed;
   const part = (v, color) => div().h_full().flex_basis(0).flex_grow(v).bg(color);
   return h_flex().id(`cmp-ck-${i}`).gap(12).items_center().text_size(12.5)
@@ -167,7 +167,7 @@ function checkRow(c, i, w) {
     .child(div().w(250).flex_none().min_w(0).truncate().text_color(t.muted).child(c.name))
     .child(h_flex().flex_1().min_w(60).h(12).rounded(3).overflow_hidden().bg(t.input)
       .children([c.passed && part(c.passed, GOOD), c.notRun && part(c.notRun, WARN), c.failed && part(c.failed, BAD), w - n > 0 && part(w - n, t.input)].filter(Boolean)))
-    .child(div().w(PASSED_WIDTH).flex_none().whitespace_nowrap().text_right().font_family("JetBrains Mono").text_size(11.5).text_color(c.passed === w ? GOOD : c.passed === 0 ? WARN : t.foreground).child(passedLabel(c, w)));
+    .child(div().w(valW).flex_none().whitespace_nowrap().text_right().font_family("JetBrains Mono").text_size(11.5).text_color(c.passed === w ? GOOD : c.passed === 0 ? WARN : t.foreground).child(passedLabel(c, w)));
 }
 
 function evidencePanel(M) {
@@ -179,7 +179,7 @@ function evidencePanel(M) {
       .child(v_flex().gap(12).flex_basis(0).flex_grow(1).min_w(300).children(matrixView(M)))
       .child(sub("cmp-checks").flex_basis(0).flex_grow(2).min_w(380).gap(8)
         .child(div().text_size(11).font_semibold().text_color(t.muted).child(`CHECKS (TOP ${CAP}) · LEAST OFTEN PASSED FIRST`))
-        .child(a.checks.length ? v_flex().gap(7).children(a.checks.slice(0, CAP).map((c, i) => checkRow(c, i, w))) : muted("No PR names a check in its confidence basis or limitations."))),
+        .child(a.checks.length ? v_flex().gap(7).children(a.checks.slice(0, CAP).map((c, i, shown) => checkRow(c, i, w, passedWidth(shown, w)))) : muted("No PR names a check in its confidence basis or limitations."))),
     who ? `Assessed by ${who}.` : null,
     "From assessments.confidence in each PR's metadata: basis lists what passed, limitations what was not run or failed, and acceptance criteria QA couldn't validate. Each check counts once per PR.");
 }

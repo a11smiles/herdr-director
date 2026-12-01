@@ -183,9 +183,9 @@ function laneBelow(laneRisk) {
   return { below, none };
 }
 
-/** A check row's count label ("1,234 of 5,678 passed"), and the one fixed width (px) of that column: wide enough
- *  for "9,999 of 9,999 passed" in JetBrains Mono at 11.5 px (about 7 px a character; 7.2 leaves room), so a count
- *  never wraps and every row's bar ends in the same place. */
+/** A check row's count label ("1,234 of 5,678 passed"), and the width (px) of that column: sized to the longest
+ *  label among the rows shown, in JetBrains Mono at 11.5 px (about 7 px a character; 7.2 leaves room), so no count
+ *  wraps and every row's bar ends in the same place. */
 const thousands = (n) => Number(n).toLocaleString("en-US");
 export const passedLabel = (c, w) => `${thousands(c.passed)} of ${thousands(w)} passed`;
-export const PASSED_WIDTH = Math.ceil("9,999 of 9,999 passed".length * 7.2) + 6;
+export const passedWidth = (checks, w) => Math.ceil(Math.max(0, ...checks.map((c) => passedLabel(c, w).length)) * 7.2) + 6;
