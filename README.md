@@ -26,6 +26,7 @@ tests/                       unit tests and the render test: node tests/run.mjs 
 ## Install
 
 1. Copy the four folders into `~/.config/herdr-app/`, keeping their paths: `layouts/director.json`, `themes/director.json`, `mods/director/` and `director/`.
+   After that, `scripts/install.sh` updates `mods/director/` and `director/` from this repository: it checks the mod, copies only what changed, and saves `lib/store.js` last, so Herdr starts the mod afresh instead of keeping the old copy in memory (a reload that skips `store.js` does, and enough of them run the mods' shared 256 MiB engine out of memory).
 2. Check the mod: `herdr-app check ~/.config/herdr-app/mods/director`
 3. Switch to the layout: `herdr-app do layout.switch --name director` (or pick **director** in the layout menu).
 4. Add your repositories: Board → **Repositories** (also Director settings → Repositories…).
