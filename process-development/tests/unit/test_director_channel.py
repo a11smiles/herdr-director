@@ -254,6 +254,11 @@ class DirectorChannelTests(unittest.TestCase):
                         if entered.wait(.02):
                             break
                     self.assertTrue(entered.is_set())
+                    pending = channel.selection[2]
+                    self.assertEqual(channel.next_task(dict(nonce="paused",streams=[]),
+                        dict(state,taskIntakePaused=True))["next"],"no-eligible-task")
+                    self.assertIsNone(channel.next_task(dict(nonce="resumed",streams=[]),state))
+                    self.assertIs(channel.selection[2],pending)
                     channel.process(area)
                     self.assertFalse((area/"replies/response").exists())
                     release.set()
