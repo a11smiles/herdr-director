@@ -1305,6 +1305,10 @@ def start_registered_task(number):
     receipt = json.loads(checked.stdout)
     if receipt.get("issue") != number or receipt.get("result") != "approved":
         raise Failure("plan-review returned no matching approval for Task #%d" % number)
+    ISSUES.clear()
+    task = issue(number)
+    if task["state"] != "open" or type_name(task, number) != TASK_TYPE:
+        raise Failure("Task #%d closed or changed type before starting" % number)
     for target in targets:
         record = issue(target)
         item = project_item(REPOSITORY, target)
