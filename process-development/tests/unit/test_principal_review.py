@@ -54,6 +54,16 @@ class PrincipalTests(unittest.TestCase):
             patch = read_plan(storage,packet["changes"][0]["patch"])
             self.assertIn(b"selected change",patch)
             self.assertNotIn(b"out of scope",patch)
+            aggregate = dict(pr=17,head=train["head"],risk="R2",members=[dict(pr=3,head=head)])
+            whole = principal_packet(binding,train,[aggregate],dict(spec,model="fixture-principal"),storage,read=read)
+            self.assertEqual(whole["changes"],[])
+            self.assertIn(b"out of scope",read_plan(storage,whole["aggregate"]["patch"]))
+            with self.assertRaises(PrincipalUnavailable):
+                principal_packet(binding,train,[aggregate],spec,storage,read=read)
+            identity = dict(pr=17,head=train["head"],evidence=save_bytes(storage,canonical(whole)))
+            with self.assertRaises(Refused):
+                verify_principal(whole,identity,dict(identity,results={}),"approved")
+            verify_principal(whole,identity,dict(identity,results={"17":dict(assessor=whole["assessor"],verdict="pass",findings=[])}),"approved")
             digest = save_bytes(storage,canonical(packet))
             observation = dict(branch="train/test",train=train)
             prepared = dict(next="review-principal-evidence",principalEvidence=digest)
