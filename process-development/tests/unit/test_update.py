@@ -160,6 +160,23 @@ class UpdateTests(unittest.TestCase):
             self.apply()
         self.assertEqual(data.read_text(),"keep")
 
+    def test_legacy_install_waits_for_containers_bound_to_its_release(self):
+        release = self.user/"releases"/self.digest
+        shutil.copytree(self.payload,release)
+        (self.user/"current").symlink_to(release)
+        (self.user/"bin").mkdir()
+        (self.user/"bin/process").symlink_to("../current/bin/process")
+        container = "a"*64
+        inspected = [{"Mounts":[{"Type":"bind","Source":str(release),"Destination":"/process"}]}]
+        with patch("subprocess.check_output",side_effect=[container,json.dumps(inspected)]):
+            with self.assertRaisesRegex(ValueError,"drain"):
+                self.apply()
+        self.assertTrue((release/"a").is_file())
+        self.assertTrue((self.user/"current").is_symlink())
+        with patch("subprocess.check_output",return_value=""):
+            self.apply()
+        self.assertFalse(release.exists())
+
     def prepare_replacement(self):
         (self.payload / "a").write_text("v2")
         manifest = self.payload / "release-manifest.json"
