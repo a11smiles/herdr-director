@@ -383,6 +383,10 @@ class DirectorChannelTests(unittest.TestCase):
             argv = mount_mailbox(cfg, receipt, ["docker", "run", "image", "codex"])
             self.assertTrue(any("/run/process-replies,readonly" in arg for arg in argv))
             area = mailbox(cfg, receipt)
+            kit = area / "worker-kit"
+            self.assertIn(f"type=bind,source={kit},target=/run/process-kit,readonly",argv)
+            self.assertIn(f"type=bind,source={kit}/bin/process-director,target=/usr/local/bin/process-director,readonly",argv)
+            self.assertFalse((kit/"state").exists())
             env = dict(os.environ, PROCESS_DIRECTOR_REQUESTS=str(area/"requests"),
                        PROCESS_DIRECTOR_REPLIES=str(area/"replies"))
             program = Path(__file__).resolve().parents[2]/"kit/bin/process-director"

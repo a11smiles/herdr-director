@@ -21,6 +21,7 @@ from .effects import reconcile_launch, send_reserved
 from .plans import read_plan
 from .broker import CapacityFull,require_capacity
 from .config import project_binding
+from .update import export_worker_payload
 from .tracker import selection_queue, recommend, ready_in_checkout
 from .iteration import selected_iteration
 from .admission import LaunchHeld
@@ -45,14 +46,15 @@ def mount_mailbox(cfg, receipt, worker):
     requests.chmod(0o777)
     replies.mkdir()
     replies.chmod(0o755)
-    program = Path(__file__).resolve().parents[1] / "bin/process-director"
+    public_kit = export_worker_payload(Path(__file__).resolve().parents[1], area/"worker-kit")
+    program = public_kit / "bin/process-director"
     guidance = area/"guidance"
     herdr_guidance(guidance,"director","director")
     from .instruction_sources import write_grant
     write_grant(cfg,guidance,"director")
     mounts = []
     for source, target, mode in ((requests, "/run/process-requests", ""),
-                                 (program.parent.parent, "/run/process-kit", ",readonly"),
+                                 (public_kit, "/run/process-kit", ",readonly"),
                                  (replies, "/run/process-replies", ",readonly"),
                                  (program, "/usr/local/bin/process-director", ",readonly"),
                                  (guidance, "/run/process-guidance", ",readonly")):
