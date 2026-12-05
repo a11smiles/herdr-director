@@ -188,10 +188,9 @@ def promote_verified(binding,observation,prepared,storage,lock,*,run=subprocess.
             return None
         if pull["mergeState"] not in ("CLEAN","HAS_HOOKS","UNSTABLE") or not current_train_checks(binding,train):
             return None
-        if (Path(source["root"])/".github/workflows/pr-metadata.yml").is_file():
-            changed = max(filter(None,(pull["lastEditedAt"],pull["readyAt"])),default=None)
-            if not pull["readyAt"] or not train_metadata_check_passed(binding["slug"],branch,train,changed):
-                return None
+        changed = max(filter(None,(pull["lastEditedAt"],pull["readyAt"])),default=None)
+        if not pull["readyAt"] or not train_metadata_check_passed(binding["slug"],branch,train,changed):
+            return None
         reply = run([program,str(train["pr"]),"--json","--verified-body="+train["body"]],cwd=source["root"],
                     env=dict(os.environ,PROCESS_PROJECT_ROOT=source["root"]),pass_fds=(lock,),stdin=subprocess.DEVNULL,
                     text=True,capture_output=True,timeout=900)
