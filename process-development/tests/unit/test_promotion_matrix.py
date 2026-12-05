@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 from pathlib import Path
 import tarfile
 import tempfile
@@ -20,15 +21,21 @@ class PromotionEvidenceTests(unittest.TestCase):
 
         def inspect(argv, image, command):
             self.assertIn("type=volume,destination=/var/tmp", argv)
-            self.assertIn("--memory=1g", argv)
+            self.assertIn("--memory=2g" if browser else "--memory=1g", argv)
+            self.assertIn("--pids-limit=256" if browser else "--pids-limit=64", argv)
+            self.assertIn("--cpus=1", argv)
             self.assertIn("--network=none", argv)
             self.assertNotIn("--tmpfs=/work:rw,exec,nosuid,nodev,mode=1777", argv)
             raise Inspected
 
         train = dict(pr=17, head="a"*40, base="b"*40)
-        with patch("kit.runtime.promotion_matrix.subprocess.run", side_effect=create_bundle), \
-                patch("kit.runtime.promotion_matrix.run_container", side_effect=inspect), self.assertRaises(Inspected):
-            snapshot_matrix({"branch":"main"}, ".", train, "sha256:"+"f"*64, ["unit"], None)
+        policy = dict(prMetadata=dict(requiredChecks=[dict(name="browser",source="qa-row",kind="e2e")]))
+        for row, browser in [("unit",False),("browser",True)]:
+            with self.subTest(row=row), patch("kit.runtime.promotion_matrix.subprocess.run", side_effect=create_bundle), \
+                    patch("kit.runtime.promotion_matrix.git", return_value=json.dumps(policy)) as read, \
+                    patch("kit.runtime.promotion_matrix.run_container", side_effect=inspect), self.assertRaises(Inspected):
+                snapshot_matrix({"branch":"main"}, ".", train, "sha256:"+"f"*64, [row], None)
+            read.assert_called_once_with(".", "show", train["base"]+":.process/project.json")
 
     def test_wrong_base_or_omitted_row_invalidates_evidence(self):
         train = dict(pr=17,head="a"*40,base="b"*40)
