@@ -13,6 +13,24 @@ SCRIPTS=Path(__file__).resolve().parents[2]/"kit/scripts"
 
 
 class WrapperTests(unittest.TestCase):
+    def test_gate_refuses_changed_parent_links_before_the_first_write(self):
+        adapter = runpy.run_path(str(SCRIPTS/"set_status.py"))
+        env = adapter["start_registered_task"].__globals__
+        url = "https://api.github.com/repos/example/project"
+        for changed in (1,2):
+            with self.subTest(changed=changed):
+                records = {n:dict(number=n,state="open",type={"name":"Task" if n==1 else "Requirement"},
+                                  repository_url=url,parent_issue_url=url+f"/issues/{n+1}" if n<3 else None)
+                           for n in (1,2,3)}
+                def gate(*args,**kwargs):
+                    records[changed]["parent_issue_url"] = url+"/issues/9"
+                    return subprocess.CompletedProcess(args,0,'{"issue":1,"result":"approved"}')
+                with patch.dict(env,REPOSITORY="example/project",ISSUES={},issue=lambda n:records[n].copy(),
+                                project_item=lambda *a:{"status":"Planned"},cap_refusal=lambda n:None,
+                                coverage_refusal=lambda n,s:None,set_status=lambda *a:self.fail("stale ancestry write")), \
+                        patch("subprocess.run",gate), self.assertRaises(adapter["Failure"]):
+                    adapter["start_registered_task"](1)
+
     def test_gate_cannot_start_a_task_closed_or_retyped_during_review(self):
         adapter = runpy.run_path(str(SCRIPTS/"set_status.py"))
         env = adapter["start_registered_task"].__globals__
