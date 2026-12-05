@@ -1266,12 +1266,11 @@ def reported(name, call, unexpected=(KeyError, TypeError)):
 def start_registered_task(number):
     """Advance a planned Task and eligible ancestors after its native plan gate passes."""
     targets = []
-    visited = set()
+    parents = {}
     target = number
     while target:
-        if target in visited:
+        if target in parents:
             raise Failure("cycle in task ancestry at #%d" % target)
-        visited.add(target)
         record = issue(target)
         if record["number"] != target or issue_repository(record) != REPOSITORY:
             raise Failure("unexpected task ancestry for #%d" % target)
@@ -1289,6 +1288,7 @@ def start_registered_task(number):
         if record["state"] == "open" and item and kind != "Question" and (resuming or current in STARTABLE):
             targets.append(target)
         parent = record.get("parent_issue_url")
+        parents[target] = parent
         if parent is None:
             break
         match = re.fullmatch(re.escape(record["repository_url"]) + r"/issues/([1-9][0-9]*)", parent)
@@ -1306,6 +1306,8 @@ def start_registered_task(number):
     if receipt.get("issue") != number or receipt.get("result") != "approved":
         raise Failure("plan-review returned no matching approval for Task #%d" % number)
     ISSUES.clear()
+    if any(issue(n).get("parent_issue_url") != parent for n,parent in parents.items()):
+        raise Failure("Task #%d changed ancestry before starting" % number)
     task = issue(number)
     if task["state"] != "open" or type_name(task, number) != TASK_TYPE:
         raise Failure("Task #%d closed or changed type before starting" % number)
