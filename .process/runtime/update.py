@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 import os
+import re
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
@@ -159,6 +160,16 @@ def recover_update(root, scratch):
 
 
 def require_legacy_drain(releases):
+    processes = subprocess.run(["ps","-Aww","-o","command="],capture_output=True,
+                               text=True,errors="replace",check=True,timeout=30)
+    reader = re.compile(r"^(?:(?:[^\s]+/)?(?:python[\d.]*|bash|sh|node)(?:\s+-[a-z]+)*\s+)?"
+                        r"(/[^\n]*?/bin/process(?:-[\w-]+)?)(?:\s|$)",re.IGNORECASE)
+    for command in processes.stdout.splitlines():
+        match = reader.match(command.lstrip())
+        if match:
+            program = Path(match[1]).resolve()
+            if program.is_relative_to(releases) or program.parent == releases.parent/"bin":
+                raise ValueError("drain the host process using the legacy runtime before updating")
     identifiers = subprocess.check_output(
         ["docker","ps","--all","--quiet","--no-trunc","--filter","status=running",
          "--filter","status=created","--filter","status=restarting","--filter","status=paused"],
