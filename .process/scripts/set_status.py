@@ -76,7 +76,7 @@ import tempfile
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
 PROCESS = os.path.dirname(HERE)
-if os.path.basename(PROCESS) == ".process":
+if os.path.basename(PROCESS) == ".process" and not os.path.isfile(os.path.join(PROCESS, "release-manifest.json")):
     PROJECT_FILE = os.path.join(PROCESS,"project.json")
     spec = importlib.util.spec_from_file_location("library", os.path.join(
         os.path.dirname(PROCESS), ".claude", "hooks", "lib", "library.py"))

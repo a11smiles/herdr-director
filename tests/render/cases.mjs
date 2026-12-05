@@ -346,6 +346,28 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
   console.log((okPast ? "ok   " : "FAIL ") + "pm graphs: picking Iteration 1 shows its burn down"); if (!okPast) failures++;
   H.setShared("director.pm.burndown", null);
 }
+{
+  const { reposView } = await import("../../mods/director/views/repos.js");
+  const clone = "/remote/projects/test checkout";
+  setCfg({ repos: [{ repo: "example/test", machines: { remote: { clone, worktrees: "/remote/trees" } } }] });
+  globalThis.__machines = [{ name: "remote", layout: "ready" }];
+  let invocation;
+  globalThis.__exec = async (...args) => {
+    invocation = args;
+    return { code: 0, stdout: JSON.stringify({ created: true, path: clone + "/.process/project.json" }) };
+  };
+  const tree = reposView.overview();
+  let action;
+  walk(tree, (el) => { if (el.id === "rp-config-example/test-remote") action = el.calls.find(([n]) => n === "on_click")?.[1][0]; });
+  action?.({}, mkcx("install project configuration"));
+  await new Promise((r) => setTimeout(r, 0));
+  const ok = invocation?.[2]?.on === "remote" && invocation[1].includes(clone) &&
+    invocation[1].includes("example/test") && invocation[1][1].includes("init-project");
+  console.log((ok ? "ok   " : "FAIL ") + "repository setup installs project.json on the selected machine and checkout");
+  if (!ok) failures++;
+  delete globalThis.__machines;
+  delete globalThis.__exec;
+}
 await new Promise((r) => setTimeout(r, 50));
 console.log("\n" + renders + " renders, " + failures + " failures");
 process.exit(failures ? 1 : 0);

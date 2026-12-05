@@ -1,0 +1,61 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+class MachineUpdateTests(unittest.TestCase):
+    def test_signed_install_migrates_managed_entry_and_repeats_in_place(self):
+        source = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            director = root / "director"
+            helper = director / "bin/director-process-update"
+            helper.parent.mkdir(parents=True)
+            shutil.copy2(source / "director/bin/director-process-update", helper)
+            payload = director / ".process"
+            files = {}
+            for name in ("runtime/update.py", "runtime/authority.py", "bin/process"):
+                dest = payload / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source / ".process" / name, dest)
+                files[name] = dict(mode=dest.stat().st_mode & 0o777,
+                                   sha256=hashlib.sha256(dest.read_bytes()).hexdigest())
+            raw = json.dumps(dict(format=1, files=files)).encode()
+            (payload / "release-manifest.json").write_bytes(raw)
+            digest = hashlib.sha256(raw).hexdigest()
+            key = root / "fixture-key"
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+            (director / "process-release.allowed-signers").write_text("publisher " + key.with_suffix(".pub").read_text())
+            event = json.dumps(dict(digest=digest, namespace="process-release"), separators=(",", ":")).encode()
+            signed = subprocess.run(["ssh-keygen", "-Y", "sign", "-n", "herdr-process-event-v1", "-f", key, "-"],
+                                    input=event, capture_output=True, check=True)
+            (director / "process-release.sig").write_bytes(signed.stdout)
+            home = root / "home"
+            machine = home / ".process"
+            legacy = machine / "releases" / digest
+            shutil.copytree(payload, legacy)
+            (machine / "current").symlink_to(legacy.relative_to(machine))
+            (machine / "bin").mkdir()
+            entry = machine / "bin/process"
+            entry.symlink_to("../current/bin/process")
+            for _ in range(2):
+                result = subprocess.run([helper], env=dict(os.environ, HOME=str(home)), text=True,
+                                        capture_output=True, check=True)
+                self.assertEqual(result.stdout.strip(), digest)
+                self.assertFalse(entry.is_symlink())
+                self.assertEqual(entry.read_bytes(), (payload / "bin/process").read_bytes())
+                self.assertFalse(os.path.lexists(machine / "current"))
+                self.assertFalse((machine / "releases").exists())
+            (payload / "bin/process").write_text("tampered")
+            self.assertNotEqual(subprocess.run([helper], env=dict(os.environ, HOME=str(home)),
+                                               capture_output=True).returncode, 0)
+            self.assertEqual(entry.read_bytes(), (source / ".process/bin/process").read_bytes())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -253,7 +253,7 @@ def main(argv):
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
     try:
         scripts=os.path.dirname(os.path.realpath(__file__))
-        if os.path.basename(os.path.dirname(scripts))!=".process":
+        if os.path.basename(os.path.dirname(scripts))!=".process" or os.path.isfile(os.path.join(scripts, "..", "release-manifest.json")):
             sys.path.insert(0,scripts)
             from train_project import project_file
             root=os.path.dirname(os.path.dirname(project_file(scripts)))

@@ -3,10 +3,40 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from kit.runtime.config import project_binding, Refused
+from kit.runtime.registration import initialize_project
+from kit.runtime.train_source import git
 
 
 class ConfigTests(unittest.TestCase):
+    def test_initialize_from_origin_keeps_existing_project_settings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-qb", "feature", root], check=True)
+            git(root, "remote", "add", "origin", "git@github.com:example/project.git")
+            def read(repo, *args):
+                if args == ("ls-remote", "--symref", "origin", "HEAD"):
+                    return "ref: refs/heads/trunk\tHEAD"
+                return git(repo, *args)
+            with patch("kit.runtime.registration.git", side_effect=read):
+                result = initialize_project(root, "example/project")
+            file = Path(result["path"])
+            self.assertTrue(result["created"])
+            data = json.loads(file.read_bytes())
+            self.assertEqual(data["repository"]["defaultBranch"], "trunk")
+            data["director"]["settings"]["openPrLimit"] = 1
+            original = json.dumps(data)
+            file.write_text(original)
+            self.assertFalse(initialize_project(root, "example/project")["created"])
+            self.assertEqual(file.read_text(), original)
+            with self.assertRaises(Refused):
+                initialize_project(root, "example/other")
+            file.write_text("invalid existing file")
+            with self.assertRaises(Refused):
+                initialize_project(root, "example/project")
+            self.assertEqual(file.read_text(), "invalid existing file")
+
     def test_portable_project_rejects_private_values_and_accepts_shared_policy_patterns(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

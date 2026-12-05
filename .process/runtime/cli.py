@@ -21,7 +21,7 @@ from .herdr import address
 from .transport import submit
 from .authority import Authority
 from .update import verify_current
-from .registration import register
+from .registration import initialize_project, register
 from .migration import inspect_existing_task
 from .requirement_size import requirement_size
 from .handoff_transport import receive as receive_handoff,transmit as transmit_handoff
@@ -77,6 +77,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="process")
     commands = parser.add_subparsers(dest="operation", required=True)
     commands.add_parser("verify")
+    initialize = commands.add_parser("init-project", help="install a starter project.json in a checkout")
+    initialize.add_argument("--project", type=Path, required=True)
+    initialize.add_argument("--repo", required=True)
     public_entries={
         "director-adapter":"adapters/herdr/herdr-adapter.py",
         "director-state":"scripts/director-state","director-state.py":"scripts/director-state.py",
@@ -202,6 +205,9 @@ def main(argv=None):
             return 0
         if args.operation == "verify":
             print(json.dumps(verify_current(Path.home()/".process",Authority),sort_keys=True))
+            return 0
+        if args.operation == "init-project":
+            print(json.dumps(initialize_project(args.project, args.repo)))
             return 0
         binding = project_binding(args.project)
         if args.operation=="register":

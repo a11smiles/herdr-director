@@ -35,7 +35,7 @@ def load(name):
     return module
 
 
-if os.path.basename(os.path.dirname(HERE)) != ".process":
+if os.path.basename(os.path.dirname(HERE)) != ".process" or os.path.isfile(os.path.join(HERE, "..", "release-manifest.json")):
     PROJECT = load("train_project").project_file(HERE)
     ROOT = os.path.dirname(os.path.dirname(PROJECT))
 

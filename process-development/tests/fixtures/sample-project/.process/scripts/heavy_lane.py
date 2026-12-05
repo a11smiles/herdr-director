@@ -122,7 +122,7 @@ PROG = os.path.basename(__file__)[:-len(".py")].replace("_", "-")  # this script
 SCRIPT_FOLDER=os.path.dirname(os.path.realpath(__file__))
 if globals().get("KIT"):
     SCRIPT_FOLDER=os.path.join(KIT,"scripts")
-elif os.path.basename(os.path.dirname(SCRIPT_FOLDER))!=".process":
+elif os.path.basename(os.path.dirname(SCRIPT_FOLDER))!=".process" or os.path.isfile(os.path.join(SCRIPT_FOLDER, "..", "release-manifest.json")):
     sys.path.insert(0,SCRIPT_FOLDER)
     from train_project import project_file
     KIT=os.path.dirname(project_file(SCRIPT_FOLDER))

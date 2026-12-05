@@ -136,7 +136,7 @@ TERMINATING = (signal.SIGTERM, signal.SIGHUP)  # handled like SIGINT: the row st
 CAUGHT = {signal.SIGINT} | set(TERMINATING)  # held while the clone is removed, so a second one can't cut it short
 HERE = os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-LOCAL_KIT = os.path.basename(os.path.dirname(HERE)) == ".process"
+LOCAL_KIT = os.path.basename(os.path.dirname(HERE)) == ".process" and not os.path.isfile(os.path.join(HERE, "..", "release-manifest.json"))
 if not LOCAL_KIT:
     sys.path.insert(0,HERE)
     from train_project import project_file

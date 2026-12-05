@@ -1,4 +1,4 @@
-"""Install an authenticated payload beneath a private runtime root, then switch the current pointer."""
+"""Install an authenticated payload directly in the machine process directory."""
 
 import fcntl
 import hashlib
@@ -8,16 +8,17 @@ from pathlib import Path, PurePosixPath
 import shutil
 import stat
 import tempfile
-import re
 
+INSTALL_LAYOUT = "flat"
 
-def verify_payload(root, manifest_bytes):
+def verify_payload(root, manifest_bytes, *, installed=False):
+    root = Path(root).resolve(strict=True)
     manifest = json.loads(manifest_bytes)
     if manifest.get("format") != 1 or type(manifest.get("files")) is not dict:
         raise ValueError("unsupported release format")
     declared = manifest["files"]
     actual = set()
-    for path in root.rglob("*"):
+    for path in (() if installed else root.rglob("*")):
         if path.is_symlink():
             raise ValueError("release contains symlink")
         if path.is_dir():
@@ -25,13 +26,15 @@ def verify_payload(root, manifest_bytes):
         if not path.is_file():
             raise ValueError("release contains special file")
         actual.add(path.relative_to(root).as_posix())
-    if actual != {"release-manifest.json", *declared}:
+    if not installed and actual != {"release-manifest.json", *declared}:
         raise ValueError("unexpected release files")
     for name, info in declared.items():
         parts = PurePosixPath(name)
         if parts.is_absolute() or ".." in parts.parts or parts.as_posix() != name:
             raise ValueError("invalid release path")
         target = root / name
+        if target.resolve() != target or not target.is_file():
+            raise ValueError("invalid installed file: " + name)
         if (
             info["mode"] not in (0o644, 0o755)
             or stat.S_IMODE(target.stat().st_mode) != info["mode"]
@@ -43,20 +46,16 @@ def verify_payload(root, manifest_bytes):
 
 
 def verify_current(root, authority):
-    root = Path(root)
-    current = root / "current"
-    release = current.resolve(strict=True)
-    if (not current.is_symlink() or release.parent != (root/"releases").resolve(strict=True)
-            or not re.fullmatch("[0-9a-f]{64}",release.name)):
-        raise ValueError("invalid active release pointer")
-    raw = (release/"release-manifest.json").read_bytes()
+    root = Path(root).resolve(strict=True)
+    manifest = root/"release-manifest.json"
+    if manifest.is_symlink():
+        raise ValueError("invalid active manifest")
+    raw = manifest.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
-    if release.name != digest:
-        raise ValueError("active release identity differs from its manifest")
     receipts = root/"publisher-receipts"
     authority(receipts/(digest+".allowed-signers")).verify({"namespace":"process-release","digest":digest},
         (receipts/(digest+".sig")).read_text(),"publisher")
-    verify_payload(release,raw)
+    verify_payload(root,raw,installed=True)
     return {"release":digest, "files":len(json.loads(raw)["files"]), "publisher":"publisher"}
 
 
@@ -65,10 +64,7 @@ def install(payload, user_root, signature, trust, principal, *, publisher_keys=N
     if root.is_symlink():
         raise ValueError("runtime root must not be a symlink")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    releases = root / "releases"
-    if releases.is_symlink():
-        raise ValueError("unsafe releases directory")
-    releases.mkdir(mode=0o700, exist_ok=True)
+    root = root.resolve(strict=True)
     with (root / ".update.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         raw = (Path(payload) / "release-manifest.json").read_bytes()
@@ -77,21 +73,42 @@ def install(payload, user_root, signature, trust, principal, *, publisher_keys=N
             {"namespace": "process-release", "digest": digest}, signature, principal
         )
         verify_payload(Path(payload), raw)
-        current = root / "current"
-        if current.exists() and not current.is_symlink():
-            raise ValueError("current path is user-owned")
-        dest = releases / digest
-        if dest.is_symlink():
-            raise ValueError("unsafe release destination")
-        with tempfile.TemporaryDirectory(dir=releases) as temp:
+        manifest = root/"release-manifest.json"
+        if manifest.is_symlink():
+            raise ValueError("unsafe installed manifest")
+        old = {}
+        if manifest.exists():
+            previous = manifest.read_bytes()
+            verify_payload(root,previous,installed=True)
+            old = json.loads(previous)["files"]
+        new = json.loads(raw)["files"]
+        with tempfile.TemporaryDirectory(dir=root.parent) as temp:
             scratch = Path(temp)
-            if not dest.exists():
-                staging = scratch / "payload"
-                shutil.copytree(payload, staging, symlinks=True)
-                verify_payload(staging, raw)
-                staging.rename(dest)
-            else:
-                verify_payload(dest, raw)
+            staging = scratch/"payload"
+            shutil.copytree(payload,staging,symlinks=True)
+            verify_payload(staging,raw)
+            entry = root/"bin/process"
+            legacy_entry = (not old and entry.is_symlink() and
+                            os.readlink(entry)=="../current/bin/process" and
+                            (root/"current").is_symlink() and
+                            (root/"current").resolve().parent==root/"releases")
+            if legacy_entry:
+                releases = root/"releases"
+                if releases.is_symlink() or not (root/"current").resolve().is_dir():
+                    raise ValueError("invalid legacy installation")
+                for release in releases.iterdir():
+                    if release.is_symlink() or not release.is_dir():
+                        raise ValueError("unmanaged legacy path: "+release.name)
+                    previous = (release/"release-manifest.json").read_bytes()
+                    if hashlib.sha256(previous).hexdigest()!=release.name:
+                        raise ValueError("invalid legacy manifest: "+release.name)
+                    verify_payload(release,previous)
+            for name in new.keys() | old.keys():
+                target = root/name
+                if legacy_entry and target==entry and entry.parent.resolve()==entry.parent:
+                    continue
+                if target.resolve() != target or (target.exists() and name not in old):
+                    raise ValueError("unmanaged runtime path: "+name)
             if publisher_keys is not None:
                 receipts = root/"publisher-receipts"
                 if receipts.is_symlink():
@@ -102,7 +119,39 @@ def install(payload, user_root, signature, trust, principal, *, publisher_keys=N
                     tmp.write_bytes(data)
                     tmp.chmod(0o600)
                     os.replace(tmp,receipts/(digest+suffix))
-            link = scratch / "current"
-            link.symlink_to("releases/" + digest)
-            os.replace(link, current)
+            backup = scratch/"backup"
+            saved, written = [], []
+            try:
+                for name in sorted(old.keys() | new.keys()):
+                    if name in old and old[name]==new.get(name):
+                        continue
+                    target = root/name
+                    if legacy_entry and target==entry:
+                        copy = backup/name
+                        copy.parent.mkdir(parents=True,exist_ok=True)
+                        copy.symlink_to(os.readlink(entry))
+                        saved.append((copy,target))
+                    elif name in old:
+                        copy = backup/name
+                        copy.parent.mkdir(parents=True,exist_ok=True)
+                        os.link(target,copy)
+                        saved.append((copy,target))
+                    if name in new:
+                        target.parent.mkdir(parents=True,exist_ok=True)
+                        os.replace(staging/name,target)
+                        written.append(target)
+                    else:
+                        target.unlink()
+                if legacy_entry:
+                    for name in ("current","releases"):
+                        copy = scratch/("legacy-"+name)
+                        os.replace(root/name,copy)
+                        saved.append((copy,root/name))
+                os.replace(staging/"release-manifest.json",manifest)
+            except BaseException:
+                for target in reversed(written):
+                    target.unlink(missing_ok=True)
+                for copy,target in reversed(saved):
+                    os.replace(copy,target)
+                raise
         return digest

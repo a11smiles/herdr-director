@@ -44,7 +44,9 @@ class UpdateTests(unittest.TestCase):
         (self.user / "state").mkdir()
         (self.user / "state/spent").write_text("5")
         self.assertEqual(self.apply(), self.digest)
-        self.assertEqual((self.user / "current/a").read_text(), "v1")
+        self.assertEqual((self.user / "a").read_text(), "v1")
+        self.assertFalse((self.user / "current").is_symlink())
+        self.assertFalse((self.user / "releases").exists())
         self.assertEqual((self.user / "state/spent").read_text(), "5")
 
     def test_invalid_release_keeps_active_version(self):
@@ -52,7 +54,7 @@ class UpdateTests(unittest.TestCase):
         (self.payload / "a").write_text("broken")
         with self.assertRaises(ValueError):
             self.apply()
-        self.assertEqual((self.user / "current/a").read_text(), "v1")
+        self.assertEqual((self.user / "a").read_text(), "v1")
 
     def test_verify_uses_installed_publisher_receipt_and_detects_tampering(self):
         install(self.payload,self.user,self.digest,Trust(),"publisher",publisher_keys=b"fixture signer")

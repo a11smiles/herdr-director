@@ -200,6 +200,7 @@
     "test_hook.HookCliTests.test_real_hook_recovers_and_fails_closed_on_unadmitted_actions"
   ],
   "bin/process-director": [
+    "test_director_channel.DirectorChannelTests.test_intake_drains_existing_work_and_survives_director_restart",
     "test_director_channel.DirectorChannelTests.test_director_requests_one_read_only_selection_without_blocking_the_broker",
     "test_director_channel.DirectorChannelTests.test_executable_reads_only_its_own_reply",
     "test_director_channel.DirectorChannelTests.test_stopped_dispatch_returns_the_named_handoff_with_exit_five"

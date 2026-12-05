@@ -78,7 +78,7 @@ FIXTURE_RUN = "PROCESS_FIXTURE_RUN_DIRECTORY"
 PORT_OFFSET = "PROCESS_PORT_OFFSET"
 HERE = os.path.dirname(os.path.realpath(__file__))
 PROJECT = os.path.join(".process", "project.json")
-LOCAL_KIT = os.path.basename(os.path.dirname(HERE)) == ".process"
+LOCAL_KIT = os.path.basename(os.path.dirname(HERE)) == ".process" and not os.path.isfile(os.path.join(HERE, "..", "release-manifest.json"))
 COMMANDS = os.path.join(".process", "scripts") if LOCAL_KIT else HERE
 ROW_RUNNER = os.path.join(COMMANDS, "row-runner")
 TEST_ENVIRONMENT = os.path.join(".process", "project", "test-environment")

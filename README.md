@@ -13,9 +13,11 @@ Everything runs on herdr-app and herdr-core. GitHub goes through your own `gh` l
 
 The Director development clone owns the shared source under `.process/`. The Director release supplies the signed process bundle under `director/.process/` in the installed Herdr profile (normally `~/.config/herdr-app`). Deploy the theme, layouts, mod and helpers together. Keep project configuration in each project's `.process/project.json`.
 
-In Agent Instructions, select the machine and click **Update**. Its installed helper verifies the bundle against the trusted publisher, installs a version under `~/.process/releases/`, switches `~/.process/current`, and updates the managed instruction blocks for Claude, Codex and Copilot. The Director store reads each target back for the dialog. A failed update can be retried on the same machine. Runtime commands use `~/.process/bin/process`, independently of the development clone and installed theme.
+Agent Instructions → **Update** verifies the bundled process against the trusted publisher and installs its files directly in `~/.process/` on the selected machine. Claude, Codex and Copilot receive managed instructions for that installation. Each project uses `~/.process/bin/process` and supplies its own project configuration.
 
-For recovery, pause new work and reinstall the previous trusted compatible bundle using the same Update action. Preserve the journal and machine state when switching releases. Reconcile outstanding deliveries before enabling dispatch or the train. See the installed `~/.process/current/guide/installation.md` for machine registration, trust prerequisites and project-specific harness assignments.
+In **Repositories**, choose **Install project.json** beside the project's clone on the desired machine. Director creates `.process/project.json` with the GitHub repository and its default branch, an open-PR limit of three, and stage assignments inherited from the machine. Running the action again preserves existing settings. Project registration and automation activation are separate steps.
+
+For recovery, pause new work and reinstall a trusted compatible bundle using the same Update action. Preserve the journal and machine state. Reconcile outstanding deliveries before enabling dispatch or the train. The installed `~/.process/guide/installation.md` covers machine registration, trust prerequisites and project-specific harness assignments.
 
 ```
 layouts/director.json        the layout (rail · nav · content stack · status bar)

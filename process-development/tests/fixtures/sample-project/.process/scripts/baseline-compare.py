@@ -134,7 +134,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 PROCESS = os.path.dirname(HERE)
 ROOT = os.path.dirname(PROCESS)
 PROJECT_FILE = os.path.join(PROCESS, "project.json")
-LOCAL_KIT = os.path.basename(PROCESS) == ".process"
+LOCAL_KIT = os.path.basename(PROCESS) == ".process" and not os.path.isfile(os.path.join(PROCESS, "release-manifest.json"))
 HEAD_LINE = re.compile(r"(?:PR [1-9][0-9]* at head|Commit) ([0-9a-f]{40})\.")
 ROW_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 OID = re.compile(r"[0-9a-f]{40}")

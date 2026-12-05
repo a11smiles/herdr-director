@@ -107,6 +107,41 @@ def registered_remote(binding,profile):
     raise Refused("checkout origin differs from the registered repository identity")
 
 
+def initialize_project(checkout, slug):
+    """Create the portable starter configuration once, including on concurrent retries."""
+    root = Path(git(checkout, "rev-parse", "--show-toplevel")).resolve(strict=True)
+    if root != Path(checkout).resolve(strict=True):
+        raise Refused("select the root of the repository checkout")
+    registered_remote({"root": root, "slug": slug}, {})
+    folder = root / ".process"
+    target = folder / "project.json"
+    if folder.is_symlink() or target.is_symlink():
+        raise Refused("project configuration must be inside the selected checkout")
+    result = {"path": str(target), "created": False}
+    if not target.exists():
+        refs = git(root, "ls-remote", "--symref", "origin", "HEAD").splitlines()
+        branches = [line[len("ref: refs/heads/"):-len("\tHEAD")] for line in refs
+                    if line.startswith("ref: refs/heads/") and line.endswith("\tHEAD")]
+        if len(branches) != 1 or not branches[0]:
+            raise Refused("origin has no default branch yet")
+        defaults = {"repository": {"host": "github", "slug": slug, "defaultBranch": branches[0]},
+                    "stageTargets": {}, "director": {"settings": {"openPrLimit": 3}}}
+        folder.mkdir(exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=folder, mode="w") as draft:
+            json.dump(defaults, draft, indent=2)
+            draft.write("\n")
+            draft.flush()
+            os.fsync(draft.fileno())
+            try:
+                os.link(draft.name, target)
+                result["created"] = True
+            except FileExistsError:
+                pass
+    if project_binding(root)["slug"].casefold() != slug.casefold():
+        raise Refused("existing project configuration belongs to another repository")
+    return result
+
+
 BROKER_FIELDS = ("machine","allowedSigners","signingKey","directorSigningKey","governorSigningKey","installedHerdr","workerImage","director")
 
 

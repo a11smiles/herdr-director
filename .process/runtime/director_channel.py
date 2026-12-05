@@ -81,7 +81,8 @@ def request_at(path):
     by_issue={"dispatch","recover-development","blockers","review-evidence","completion-evidence"}
     by_id={"session","archive-session","reap-session","coaching-report","ack-coaching","permit-review","accept-review","answer","ruling","direction"}
     shapes={"dispatch-role":{"issue","role"},"split-review":{"id","targets"},"directions":{"after"},"next":{"streams"},
-            "start":set(),"resume":set(),"sessions":set(),"cleanup-candidates":set()}
+            "start":set(),"resume":set(),"sessions":set(),"cleanup-candidates":set(),
+            "pause-intake":set(),"resume-intake":set(),"intake-status":set()}
     fields={"nonce","operation"} | ({"issue"} if op in by_issue else {"id"} if op in by_id else shapes.get(op,set()))
     if (op not in by_issue|by_id|shapes.keys() or set(packet) != fields
             or (op=="split-review" and (not isinstance(packet["targets"],list) or not 2<=len(packet["targets"])<=10
@@ -313,6 +314,8 @@ class DirectorChannel:
         result=route_split(self.cfg,self.store,binding,owner,epoch,packet["id"],packet["targets"])
         if result["next"]!="register-split-task":
             return result
+        if self.store.read()[1].get("taskIntakePaused"):
+            return dict(next="no-eligible-task",reason="new task assignments are paused")
         issue=result["issue"]
         if not self.cfg.get("automaticSources"):
             return dict(result,next="register-scope")
@@ -333,6 +336,8 @@ class DirectorChannel:
         return route_split(self.cfg,self.store,binding,owner,epoch,packet["id"],packet["targets"])
 
     def select(self, streams, claimed, active,epoch,*,origin=None,eligible=None,required_status=None):
+        if self.store.read()[1].get("taskIntakePaused"):
+            return dict(next="no-eligible-task",reason="new task assignments are paused")
         binding = project_binding(self.cfg["worktree"])
         if binding["slug"] != self.cfg["project"]:
             raise Refused("selection checkout belongs to another project")
@@ -355,6 +360,8 @@ class DirectorChannel:
         if self.cfg.get("automaticSources"):
             def enabled():
                 _,live=self.store.read()
+                if live.get("taskIntakePaused"):
+                    raise LaunchHeld("new task assignments are paused")
                 if not self.enabled() or live["owner"]["machine"]!=self.cfg["machine"] or live["epoch"]!=epoch:
                     raise Refused("selection lost its authorized owner or project dispatch is paused")
                 require_capacity(live,self.broker.capacity)
@@ -367,6 +374,9 @@ class DirectorChannel:
         return recommend(queue, claimed, lambda issue: ready_in_checkout(binding["root"], issue))
 
     def next_task(self, packet, state):
+        if state.get("taskIntakePaused"):
+            self.selection = None
+            return dict(next="no-eligible-task",reason="new task assignments are paused")
         try:
             require_capacity(state, self.broker.capacity)
         except CapacityFull:
@@ -428,8 +438,6 @@ class DirectorChannel:
         if ticket.is_file():
             self.publish_current(ticket, response, previous_nonce)
             return
-        if (packet["operation"] == "next" and self.selection and not self.selection[2].done()):
-            return
         tip, state = self.store.read()
         launch = (state or {}).get("directorLaunch", {})
         receipt = area.name[len(self.prefix):]
@@ -448,7 +456,7 @@ class DirectorChannel:
                      machine=self.cfg["machine"], terminal=terminal)
         try:
             snapshot=None
-            if (self.cfg.get("automaticSources") and operation in
+            if (self.cfg.get("automaticSources") and not (operation=="next" and state.get("taskIntakePaused")) and operation in
                     {"resume","dispatch","recover-development","next","accept-review","split-review","permit-review"}):
                 if state.get("owner")!={"machine":self.cfg["machine"],"terminal":terminal}:
                     raise Refused("Director reconciliation requires current ownership")
@@ -463,7 +471,29 @@ class DirectorChannel:
                     measured=snapshot[0].get(str(packet["issue"]))
                     if measured and measured["next"] not in {"recover-dispatch","observe-worker","resume-verified-task"}:
                         raise LaunchHeld(f"Task #{packet['issue']} requires {measured['next']} before dispatch.")
-            if operation == "session":
+            if operation in {"pause-intake","resume-intake","intake-status"}:
+                from .dispatch import check_epoch
+                from .journal import Conflict
+                owner=dict(machine=self.cfg["machine"],terminal=terminal)
+                epoch=state["epoch"]
+                for attempt in range(8):
+                    check_epoch(state,epoch)
+                    if state["owner"]!=owner:
+                        raise Refused("task intake belongs to the owning Director")
+                    paused=state.get("taskIntakePaused",False)
+                    if operation=="intake-status" or paused==(operation=="pause-intake"):
+                        break
+                    paused=operation=="pause-intake"
+                    state["taskIntakePaused"]=paused
+                    try:
+                        self.store.append(tip,state)
+                        break
+                    except Conflict:
+                        if attempt==7:
+                            raise
+                        tip,state=self.store.read()
+                result=dict(project=self.cfg["project"],taskIntakePaused=paused)
+            elif operation == "session":
                 from .herdr import owned_session
                 result=owned_session(self.cfg,state,dict(machine=self.cfg["machine"],terminal=terminal),packet["id"])
             elif operation in {"coaching-report","ack-coaching"}:

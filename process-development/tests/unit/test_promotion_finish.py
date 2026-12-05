@@ -57,21 +57,24 @@ class PromotionFinishTests(unittest.TestCase):
     def test_metadata_workflow_requires_a_successful_run_after_ready_on_the_same_head(self):
         from kit.runtime.promotion_record import train_metadata_check_passed
         changed = "2026-12-04T17:07:05Z"
-        train = dict(pr=16,head="a"*40,base="b"*40)
+        train = dict(pr=16,head="a"*40,base="b"*40,body="d"*64)
         branch = "fixture/train-2026-12-04-1330"
-        row = dict(id=52,event="pull_request",head_sha=train["head"],head_branch=branch,created_at="2026-12-04T17:07:08Z",
+        row = dict(id=52,event="pull_request_target",path=".github/workflows/trusted-train.yml",display_title="trusted-train-16",created_at="2026-12-04T17:07:08Z",
                    status="completed",conclusion="success",head_repository={"full_name":"o/r"},pull_requests=[])
-        def passed(*runs):
-            read = Mock(return_value={"workflow_runs":list(runs)})
+        receipt = "train-16-{base}-{head}-{body}".format(**train)
+        def passed(*runs,job=receipt):
+            read = Mock(side_effect=[{"workflow_runs":list(runs)},{"jobs":[dict(name=job,status="completed",conclusion="success")]}])
             return train_metadata_check_passed("o/r",branch,train,changed,read)
         self.assertTrue(passed(row))
         for difference in (dict(created_at="2026-12-04T17:07:04Z"),dict(conclusion="failure"),dict(status="in_progress"),
-                           dict(head_sha="c"*40),dict(head_branch="other"),dict(head_repository={"full_name":"other/r"}),
-                           dict(pull_requests=[{"number":12}])):
+                           dict(event="pull_request"),dict(path=".github/workflows/other.yml"),
+                           dict(head_repository={"full_name":"other/r"}),dict(display_title="trusted-train-12")):
             with self.subTest(difference=difference):
                 self.assertFalse(passed(dict(row,**difference)))
         self.assertFalse(passed(dict(row,id=53,conclusion="failure"),row))
         self.assertFalse(passed())
+        for component in ("base","head","body"):
+            self.assertFalse(passed(row,job=receipt.replace(train[component],"0"*len(train[component]))))
 
     def test_hosted_metadata_selects_the_registered_train_and_checks_the_recorded_heads(self):
         tool = runpy.run_path(str(Path(__file__).resolve().parents[2]/"kit/scripts/pr-metadata.py"))

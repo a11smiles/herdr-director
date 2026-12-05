@@ -15,6 +15,56 @@ from kit.runtime.workflow import begin_task, finish_stage
 
 
 class DirectorChannelTests(unittest.TestCase):
+    def test_intake_drains_existing_work_and_survives_director_restart(self):
+        from test_effects import MemoryStore
+        from kit.runtime.journal import Conflict
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg=dict(project="r",machine="m",worktree=tmp,witness=tmp+"/head",workerImage="image")
+            launch="d"*64
+            mount_mailbox(cfg,launch,["docker","run","image"])
+            area=mailbox(cfg,launch)
+            owner=dict(machine="m",terminal="t1")
+            store=MemoryStore()
+            store.state.update(owner=owner,directorLaunch=dict(owner,id=launch,state="launched"))
+            begin_task(store.state,1,["deliver"])
+            tip,stale=store.read()
+            begin_task(stale,2,["deliver"])
+            def command(channel,name):
+                program=Path(__file__).resolve().parents[2]/"kit/bin/process-director"
+                env=dict(os.environ,PROCESS_DIRECTOR_REQUESTS=str(area/"requests"),PROCESS_DIRECTOR_REPLIES=str(area/"replies"))
+                with patch("kit.runtime.director_channel.find_director",return_value="t1"), subprocess.Popen(
+                        [program,name],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) as child:
+                    try:
+                        deadline=time.monotonic()+5
+                        while child.poll() is None and time.monotonic()<deadline:
+                            channel.process(area)
+                            time.sleep(.01)
+                        out,err=child.communicate(timeout=1)
+                        self.assertEqual(child.returncode,0,err)
+                        return json.loads(out)["taskIntakePaused"]
+                    finally:
+                        if child.poll() is None:child.kill()
+            first=DirectorChannel(cfg,store,Mock(),Mock())
+            self.addCleanup(first.close)
+            self.assertTrue(command(first,"pause-intake"))
+            with self.assertRaises(Conflict):store.append(tip,stale)
+            after=DirectorChannel(cfg,store,Mock(),Mock())
+            self.addCleanup(after.close)
+            self.assertTrue(command(after,"intake-status"))
+            self.assertTrue(command(after,"pause-intake"))
+            self.assertEqual(store.tip,1)
+            self.assertEqual(after.select([],[],[],1)["next"],"no-eligible-task")
+            begin_task(store.state,1,["deliver"])
+            from kit.runtime.workflow import authorize_stage
+            for stage in ("plan","development","conformance","qa","completion"):
+                action=authorize_stage(store.state,1,stage,1)
+                acknowledge(store.state,action["id"],1,"worker")
+                finish_stage(store.state,1,action["id"],1,"approved")
+            self.assertEqual(store.state["tasks"]["1"]["stage"],"publish-task-pr")
+            with self.assertRaisesRegex(Refused,"assignments are paused"):begin_task(store.state,2,["deliver"])
+            self.assertFalse(command(after,"resume-intake"))
+            begin_task(store.state,2,["deliver"])
+
     def test_session_command_reads_one_owned_receipt_without_spending_another_turn(self):
         from test_effects import MemoryStore
         from kit.runtime.herdr import owned_session
