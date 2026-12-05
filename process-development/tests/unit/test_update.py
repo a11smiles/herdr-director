@@ -6,6 +6,7 @@ import os
 import signal
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -173,6 +174,33 @@ class UpdateTests(unittest.TestCase):
                 self.apply()
         self.assertTrue((release/"a").is_file())
         self.assertTrue((self.user/"current").is_symlink())
+        with patch("subprocess.check_output",return_value=""):
+            self.apply()
+        self.assertFalse(release.exists())
+
+    def test_legacy_install_waits_for_a_host_broker_with_no_containers(self):
+        broker = self.payload/"bin/process-broker"
+        broker.parent.mkdir()
+        broker.write_text("print('ready',flush=True)\ninput()\n")
+        manifest = self.payload/"release-manifest.json"
+        content = json.loads(manifest.read_bytes())
+        content["files"]["bin/process-broker"] = dict(mode=0o644,sha256=hashlib.sha256(broker.read_bytes()).hexdigest())
+        manifest.write_text(json.dumps(content))
+        self.digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        release = self.user/"releases"/self.digest
+        shutil.copytree(self.payload,release)
+        (self.user/"current").symlink_to(release)
+        (self.user/"bin").mkdir()
+        (self.user/"bin/process").symlink_to("../current/bin/process")
+        with subprocess.Popen([sys.executable,"-IB",self.user/"current/bin/process-broker","serve"],
+                              stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as live:
+            try:
+                self.assertEqual(live.stdout.readline().strip(),"ready")
+                with patch("subprocess.check_output",return_value=""), self.assertRaisesRegex(ValueError,"drain"):
+                    self.apply()
+                self.assertTrue(release.exists())
+            finally:
+                live.communicate("\n",timeout=10)
         with patch("subprocess.check_output",return_value=""):
             self.apply()
         self.assertFalse(release.exists())
