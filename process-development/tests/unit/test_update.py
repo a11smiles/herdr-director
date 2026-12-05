@@ -19,6 +19,29 @@ class Trust:
 
 
 class UpdateTests(unittest.TestCase):
+    def test_compatibility_entry_releases_its_snapshot_after_an_error_exit(self):
+        kit = Path(__file__).resolve().parents[2]/"kit"
+        self.user = self.root/"home/.process"
+        self.user.parent.mkdir()
+        (self.payload/"a").unlink()
+        shutil.copytree(kit/"runtime",self.payload/"runtime",ignore=shutil.ignore_patterns("__pycache__"))
+        for name in ("bin/process","scripts/director-state.py"):
+            target = self.payload/name
+            target.parent.mkdir()
+            shutil.copy2(kit/name,target)
+        (self.payload/"scripts/director-state.py").write_text("raise SystemExit(23)\n")
+        files = {str(p.relative_to(self.payload)):dict(mode=p.stat().st_mode & 0o777,
+                 sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in self.payload.rglob("*")
+                 if p.is_file() and p.name!="release-manifest.json"}
+        raw = json.dumps(dict(format=1,files=files)).encode()
+        (self.payload/"release-manifest.json").write_bytes(raw)
+        self.digest = hashlib.sha256(raw).hexdigest()
+        self.apply()
+        env = dict(os.environ,HOME=str(self.user.parent),TMPDIR=str(self.root))
+        run = subprocess.run([self.user/"bin/process","entry","director-state.py"],env=env,capture_output=True)
+        self.assertEqual(run.returncode,23,run.stderr)
+        self.assertEqual(list(self.root.glob("herdr-runtime-*")),[])
+
     def test_worker_export_holds_the_install_lock_until_its_copy_is_verified(self):
         self.apply()
         def inspect(root, destination):
