@@ -1263,7 +1263,69 @@ def reported(name, call, unexpected=(KeyError, TypeError)):
     return 3
 
 
+def start_registered_task(number):
+    """Advance a planned Task and eligible ancestors after its native plan gate passes."""
+    targets = []
+    visited = set()
+    target = number
+    while target:
+        if target in visited:
+            raise Failure("cycle in task ancestry at #%d" % target)
+        visited.add(target)
+        record = issue(target)
+        if record["number"] != target or issue_repository(record) != REPOSITORY:
+            raise Failure("unexpected task ancestry for #%d" % target)
+        item = project_item(REPOSITORY, target)
+        current = (item or {}).get("status")
+        kind = type_name(record, target)
+        if target == number:
+            if kind != TASK_TYPE or record["state"] != "open" or current not in ("Planned", "Not Ready", IN_PROGRESS):
+                raise Failure("#%d has no startable Task status" % number)
+            if current != IN_PROGRESS:
+                refusal = cap_refusal(number)
+                if refusal:
+                    raise Failure(refusal)
+        resuming = target == number and current == "Not Ready"
+        if record["state"] == "open" and item and kind != "Question" and (resuming or current in STARTABLE):
+            targets.append(target)
+        parent = record.get("parent_issue_url")
+        if parent is None:
+            break
+        match = re.fullmatch(re.escape(record["repository_url"]) + r"/issues/([1-9][0-9]*)", parent)
+        if not match:
+            raise Failure("invalid parent of #%d for the registered project" % target)
+        target = int(match[1])
+    refusal = coverage_refusal(number, IN_PROGRESS)
+    if refusal:
+        raise Failure(refusal)
+    checked = subprocess.run([os.path.join(HERE, "plan-review"), "gate", str(number)],
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=240)
+    if checked.returncode:
+        raise Failure("plan-review gate refused Task #%d: %s" % (number, checked.stderr.strip()))
+    receipt = json.loads(checked.stdout)
+    if receipt.get("issue") != number or receipt.get("result") != "approved":
+        raise Failure("plan-review returned no matching approval for Task #%d" % number)
+    for target in targets:
+        record = issue(target)
+        item = project_item(REPOSITORY, target)
+        if not item:
+            raise Failure("#%d left the registered board before starting" % target)
+        current = item.get("status")
+        if target == number and current not in ("Planned", "Not Ready", IN_PROGRESS):
+            raise Failure("Task #%d changed status before starting" % number)
+        if record["state"] == "open" and (current in STARTABLE or (target == number and current == "Not Ready")):
+            code = set_status(target, IN_PROGRESS)
+            if code:
+                return code
+    read_back(number, IN_PROGRESS)
+    return 0
+
+
 def main(args):
+    if (len(args) == 2 and args[0] == "--start-task" and re.fullmatch(r"[1-9][0-9]{0,8}", args[1])
+            and not PROJECT_ERROR and not SKIPPED and IN_PROGRESS in SETTABLE):
+        return reported("start-task", lambda: start_registered_task(int(args[1])),
+                        (KeyError, TypeError, ValueError, subprocess.TimeoutExpired))
     plan_if_todo=len(args)==2 and args[0]=="--plan-if-todo"
     if plan_if_todo:
         args=[args[1],"Planned"]

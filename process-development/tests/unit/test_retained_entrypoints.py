@@ -42,6 +42,31 @@ class WrapperTests(unittest.TestCase):
                 self.assertEqual(writes,[1,2,2])
                 self.assertEqual(statuses,{1:"In progress",2:"In progress",3:"Done"})
 
+    def test_task_start_refuses_before_writing_when_any_gate_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = Path(tmp)/"kit/scripts"
+            shutil.copytree(SCRIPTS, scripts)
+            adapter = runpy.run_path(str(scripts/"set_status.py"))
+            env = adapter["main"].__globals__
+            url = "https://api.github.com/repos/example/project"
+            for case in ("closed","wrong type","finished","cycle","foreign parent","capacity","readiness","plan"):
+                with self.subTest(case=case):
+                    record = dict(number=1,state="closed" if case=="closed" else "open",repository_url=url,
+                                  type={"name":"Bug" if case=="wrong type" else "Task"})
+                    if case in ("cycle","foreign parent"):
+                        parent = url if case=="cycle" else url+"-other"
+                        record["parent_issue_url"] = parent+"/issues/1"
+                    with patch.dict(env,REPOSITORY="example/project",IN_PROGRESS="In progress",SETTABLE=["In progress"],
+                                    PROJECT_ERROR=None,SKIPPED=None,issue=lambda n:record,
+                                    project_item=lambda repo,n:{"status":"Merged" if case=="finished" else "Planned"},
+                                    cap_refusal=lambda n:"at capacity" if case=="capacity" else None,
+                                    coverage_refusal=lambda n,s:"not ready" if case=="readiness" else None,
+                                    set_status=lambda *args:self.fail("unexpected board write")), patch("subprocess.run") as run:
+                        run.return_value.returncode = 2
+                        run.return_value.stderr = "missing approval"
+                        self.assertNotEqual(adapter["main"](["--start-task","1"]), 0)
+                        self.assertEqual(run.call_count,int(case=="plan"))
+
     def test_installed_sql_worker_uses_the_registered_checkout_chain(self):
         with tempfile.TemporaryDirectory() as tmp:
             kit = Path(tmp)/".process"
