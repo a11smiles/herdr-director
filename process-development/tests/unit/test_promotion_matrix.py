@@ -12,7 +12,7 @@ from kit.runtime.promotion_matrix import archive_evidence, measured_rows, snapsh
 
 
 class PromotionEvidenceTests(unittest.TestCase):
-    def test_matrix_keeps_dependency_files_on_a_private_disk_volume(self):
+    def test_matrix_bounds_scratch_swap_and_the_disk_evidence_file(self):
         class Inspected(Exception):
             pass
 
@@ -20,7 +20,10 @@ class PromotionEvidenceTests(unittest.TestCase):
             Path(argv[argv.index("create") + 1]).touch()
 
         def inspect(argv, image, command):
-            self.assertIn("type=volume,destination=/var/tmp", argv)
+            self.assertIn("--tmpfs=/var/tmp:rw,exec,nosuid,nodev,mode=1777,size=2147483648", argv)
+            self.assertIn("--ulimit=fsize=2147483648:2147483648", argv)
+            self.assertIn("--memory-swap=4g" if browser else "--memory-swap=2g", argv)
+            self.assertNotIn("type=volume,destination=/var/tmp",argv)
             self.assertIn("--memory=2g" if browser else "--memory=1g", argv)
             self.assertIn("--pids-limit=256" if browser else "--pids-limit=64", argv)
             self.assertIn("--cpus=1", argv)
