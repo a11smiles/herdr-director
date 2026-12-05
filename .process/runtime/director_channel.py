@@ -377,7 +377,6 @@ class DirectorChannel:
 
     def next_task(self, packet, state):
         if state.get("taskIntakePaused"):
-            self.selection = None
             return dict(next="no-eligible-task",reason="new task assignments are paused")
         try:
             require_capacity(state, self.broker.capacity)
