@@ -1,0 +1,4 @@
+{
+  "entry": "scripts/tests/fake-gh-train-publish/fake_gh.py",
+  "uses": "T__carried__scripts__tests__fake-gh-train-publish__gh.json"
+}

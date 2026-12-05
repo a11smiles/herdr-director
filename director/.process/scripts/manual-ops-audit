@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Find the instructions that have an agent run docker or an issue change by hand, and check the checklist that records them.
+# Usage: manual-ops-audit scan [--root DIR] [--gh]; checklist FILE [--root DIR] [--gh] [--train REF]
+# The rules, the output and the exit codes are in manual_ops_audit.py.
+exec python3 -I -B -X pycache_prefix=/nonexistent/no-bytecode "$(dirname "$0")/manual_ops_audit.py" "$@"

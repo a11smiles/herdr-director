@@ -1,0 +1,20 @@
+{
+  "path": "K/scripts/complete-check",
+  "effects": "project-completion",
+  "pass": {
+    "argv": [
+      "12",
+      "7"
+    ],
+    "status": 0,
+    "stdout": "Task #12, PR #7: complete-check passes at 0123456789abcdef0123456789abcdef01234567\n"
+  },
+  "refuse": {
+    "argv": [
+      "12",
+      "invalid"
+    ],
+    "status": 2,
+    "stderr": "usage: complete-check <task number> <pr number>\n"
+  }
+}

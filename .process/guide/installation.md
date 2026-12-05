@@ -1,0 +1,38 @@
+# Release installation
+
+The owning host can persist an authorized instruction using `process record-direction --project <checkout>`. Supply JSON on standard input with `instruction` (exact wording), `source` (the original decision reference), `scope` (either `"project"` or an object with `issue` and the exact `action`), and `supersedes` (null or the current instruction ID being replaced). The command returns the verified record and its ID. Retries with the same input return that record. The worker and Director mailboxes provide no authoring capability for this host operation.
+
+Set project-specific assignments in `.process/project.json` under `stageTargets`. Each entry can set `harness`, `model`, or both. Harness names are `claude`, `codex`, and `copilot`. Model names must be supported by the selected adapter and its registered provider. For example:
+
+```json
+{
+  "stageTargets": {
+    "director": {"harness": "claude"},
+    "development": {"harness": "copilot"},
+    "security": {"harness": "codex", "model": "gpt-6.2-sol"},
+    "train-provenance": {"harness": "claude"},
+    "promotion-provenance": {"harness": "codex", "model": "gpt-6.2-astra"}
+  }
+}
+```
+
+The other assignment names are `refinement`, `plan`, `conformance`, `qa`, `completion`, `backlog-filing`, `question-sweep`, `coaching`, `iteration-conflict-review`, `requirement-review`, `prior-work-review`, `delivery-review`, `principal-review`, and `governor`. The two provenance stages inherit the delivery reviewer unless overridden. Project selections take precedence over machine defaults. Re-register after changing project assignments, then restart the project broker to load the refreshed registration for new work. Security reviews still require an independent model.
+
+For a hosted model, the registered harness uses its existing login on the controller. Its project commands run in the assigned network-disconnected container. The broker mounts the scoped checkout, grant, and outbox there. The hosted worker submits the same signed receipts as a local worker. A registered local inference target uses its action-scoped model server. Verify the selected model through the project's registered launch before activating delivery.
+
+The optional Herdr `question-sweep` schedule collects Questions marked Answered when the project's broker has `sessionTimersEnabled` set to true. Its Business Analyst can act when `dispatchEnabled` is also true. Both settings start disabled. The train has its own switch.
+
+The optional `progress` job uses the same session-timer switch. Open the run under Herdr Automations to read the current iteration's Not Ready tasks, Needs Review items, ten recent open issues and recorded worker timing. Waiting time runs from reservation to acknowledgment. Acknowledged time runs from acknowledgment to settlement or the observation. Both durations are clipped to the report hour. A missing timestamp appears as null. An unavailable tracker read leaves the slot available for retry.
+
+When the project's optional stall watchdog is enabled, the broker maintains one signed deadline. Each check observes the owning Herdr terminal and records a digest of its visible screen. An unchanged observation lasting `stallMinutes` appears in the Director's recovery brief. Failed observations are recorded as unverified. The watchdog restores an overdue chain at the next whole minute after two missed check intervals. Replaying a watchdog slot returns the existing result.
+
+Register a checkout once with `process register --project <checkout>`. Its broker profile lives at `~/.process/broker-profile.json`. Herdr writes its inference endpoint catalog to `~/.process/machine.json` when you select **Share endpoints with agents**. On the first registration after an upgrade, a broker profile at the previous default is copied to the new path with owner-only permissions. A second clone on that machine reuses the same project broker. Registration starts with dispatch and the train paused. The signed journal lives on the project's `process-state` ref. Moving an existing journal to another machine uses its signed owner handoff.
+
+The owner-private machine profile supplies the machine name, installed Herdr directory, immutable worker image, existing allowed-signers file, journal signing key, Director signing key, Governor signing key, Director launch settings and registered harnesses. Their JSON keys are `machine`, `installedHerdr`, `workerImage`, `allowedSigners`, `signingKey`, `directorSigningKey`, `governorSigningKey`, `director` and `harnesses`. Each harness entry contains its registered worker settings. An optional `stageTargets.development.harness` selects Claude, Codex or Copilot on that machine. Project-specific security and reviewer settings come from the project's configuration.
+
+Develop shared sources in the approved development tree. Once vetted, publish the bundle to the development clone, deploy the Director components to the installed Herdr app directory, and select Agent Instructions → Update on the target machine. The installed theme supplies the payload. Agents open the installed release under ~/.process/current through ~/.process/bin/process. The project supplies its own configuration and credentials. The public release excludes project journals, personal settings, vetting homes and audit records.
+
+An update verifies the publisher, declared files, file modes, digests and compatible format. Stage on the same filesystem, activate the verified immutable release, and read back each managed harness instruction block. Preserve the previous release and user state on interruption. A rollback never grants new review turns.
+
+Before publishing Director changes, assemble them on the current Director source revision and run its complete `node tests/run.mjs` suite. For an existing installation, stage a private copy of the installed mod. Compare each affected file against its upstream base. Apply the process change with a three-way merge wherever the installed file has local edits. A conflict requires reconciliation in staging before installation. Preserve the installed views, themes, layouts and unrelated scripts. Run `herdr-app check`, the Director render suite and the changed Agent Instructions interaction against the staged result.
+For a standing instruction that stops worker dispatch, include `"effect":"hold-dispatch"` when recording the owner's direction. Use project scope to hold all new worker launches or use an issue number and the exact stage name to hold that stage. The reservation and the final send both enforce the hold. Record its release with the same scope, the original instruction ID in `supersedes`, the source of the release, and no hold effect. A context clear keeps the original and the release in order.

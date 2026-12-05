@@ -1,0 +1,7 @@
+{
+  "path": "K/scripts/plan-review",
+  "effects": "broker-review",
+  "operation": "submit",
+  "unregisteredExit": 5,
+  "localReviewerCalls": 0
+}

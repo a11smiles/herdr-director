@@ -1,0 +1,481 @@
+"""Read the project's configured reviewer and every review thread at the expected PR head."""
+import json
+import hashlib
+import os
+import re
+from pathlib import Path
+import subprocess
+import tempfile
+import runpy
+from contextlib import contextmanager
+from .authority import canonical
+from .config import project_binding
+from .delivery import SHA
+from .exemptions import review_exemptions
+from .dispatch import Refused
+from .tracker import query,status_queue
+
+
+def review_inputs(packet):
+    """Identify the facts reviewed independently of polling times and journal history."""
+    facts = {key:value for key,value in packet.items() if key not in {"reviewHistory","ownerReviewDependencies"}}
+    if "pull" in facts:
+        facts["pull"] = {key:value for key,value in facts["pull"].items() if key != "updatedAt"}
+    return hashlib.sha256(canonical(facts)).hexdigest()
+
+
+class ReviewTargetChanged(Refused):
+    """GitHub positively identified that this hourly candidate is obsolete."""
+
+
+class ReviewEvidenceChanged(Refused):
+    """The PR still identifies the same head but its submitted evidence changed."""
+
+
+class ReviewChecksPending(Refused):
+    def __init__(self,names):
+        self.names = names
+        super().__init__("CI pending: "+", ".join(names))
+
+
+CONTEXTS = """contexts(first:100,after:$checksAfter){totalCount pageInfo{hasNextPage endCursor}
+    nodes{__typename ... on CheckRun{id databaseId name status conclusion checkSuite{id workflowRun{id}}} ... on StatusContext{id context state createdAt}}}"""
+
+
+def pending_checks(binding,head,rollup,read):
+    if not rollup:
+        return []
+    page = rollup["contexts"]
+    count,seen,cursors = page["totalCount"],set(),set()
+    latest={}
+    while True:
+        if type(count) is not int or count<0 or page["totalCount"]!=count:
+            raise Refused("CI check inventory changed")
+        for row in page["nodes"]:
+            if not row["id"] or row["id"] in seen:
+                raise Refused("duplicate or missing CI check identity")
+            seen.add(row["id"])
+            if row["__typename"]=="CheckRun":
+                suite=row.get("checkSuite") or {}
+                workflow=(suite.get("workflowRun") or {}).get("id") or suite.get("id")
+                order=row.get("databaseId")
+                key=("check",workflow,row["name"]) if workflow and isinstance(order,int) else ("id",row["id"])
+                observation=(order or 0,row["name"],row["status"]!="COMPLETED")
+            elif row["__typename"]=="StatusContext":
+                order=row.get("createdAt")
+                key=("status",row["context"]) if order else ("id",row["id"])
+                observation=(order or "",row["context"],row["state"] in {"PENDING","EXPECTED"})
+            else:
+                raise Refused("unknown CI check type")
+            if key not in latest or latest[key]<observation:
+                latest[key]=observation
+        more = page["pageInfo"]
+        if more["hasNextPage"] is False:
+            break
+        cursor = more["endCursor"]
+        if not cursor or cursor in cursors:
+            raise Refused("incomplete CI check inventory")
+        cursors.add(cursor)
+        owner,repo = binding["slug"].split("/")
+        document = ("query($owner:String!,$repo:String!,$oid:GitObjectID!,$checksAfter:String!)"
+                    "{repository(owner:$owner,name:$repo){object(oid:$oid){... on Commit{oid statusCheckRollup{state "
+                    +CONTEXTS+"}}}}}")
+        result = read(["api","graphql","-f","query="+document,"-f","owner="+owner,"-f","repo="+repo,
+                       "-f","oid="+head,"-f","checksAfter="+cursor])
+        commit = (result.get("data") or {}).get("repository",{}).get("object") or {}
+        if result.get("errors") or commit.get("oid")!=head or commit["statusCheckRollup"]["state"]!=rollup["state"]:
+            raise Refused("CI facts changed during pagination")
+        page = commit["statusCheckRollup"]["contexts"]
+    names={name for _,name,pending in latest.values() if pending}
+    if len(seen)!=count or (rollup["state"] in {"PENDING","EXPECTED"} and not names):
+        raise Refused("pending CI inventory could not be confirmed")
+    return sorted(names)
+
+
+DEPENDENCIES = """query($owner:String!,$repo:String!,$number:Int!,$cursor:String){
+ repository(owner:$owner,name:$repo){nameWithOwner issue(number:$number){id number issueType{name} parent{id}
+ blockedBy(first:100,after:$cursor){totalCount pageInfo{endCursor hasNextPage}
+ nodes{id number state repository{nameWithOwner} issueType{name} parent{id} comments(last:1){nodes{body}}}}}}}"""
+
+
+def owner_review_dependencies(binding,issue,*,read=query):
+    status = binding["project"].get("review",{}).get("queue",{}).get("needsReviewStatus")
+    if not status:
+        return []
+    owner,repo = binding["slug"].split("/")
+    args = ["api","graphql","-f","query="+DEPENDENCIES,"-f","owner="+owner,"-f","repo="+repo,"-F","number="+str(issue)]
+    answered = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/ready-check.py"))["answered_comment"]
+    candidates,seen,cursors = {},set(),set()
+    cursor,identity = None,None
+    while True:
+        reply = read(args+(["-f","cursor="+cursor] if cursor else []))
+        if reply.get("errors"):
+            raise Refused("incomplete native dependency inventory")
+        repository = reply["data"]["repository"]
+        task = repository["issue"]
+        if (repository["nameWithOwner"].casefold()!=binding["slug"].casefold() or task["number"]!=issue
+                or (task["issueType"] or {}).get("name")!="Task"):
+            raise Refused("dependency inventory is for another Task")
+        edges = task["blockedBy"]
+        page_id = (task["id"],task["parent"],edges["totalCount"])
+        if identity is not None and page_id!=identity:
+            raise Refused("dependency inventory changed")
+        identity = page_id
+        for edge in edges["nodes"]:
+            if not edge["id"] or edge["id"] in seen:
+                raise Refused("duplicate dependency identity")
+            seen.add(edge["id"])
+            if edge["state"]!="OPEN" or edge["repository"]["nameWithOwner"].casefold()!=binding["slug"].casefold():
+                continue
+            kind = (edge["issueType"] or {}).get("name")
+            if not kind or (kind=="Task" and not task["parent"]):
+                raise Refused("cannot verify dependency type or Task parent")
+            if kind == "Task" and task["parent"]==edge["parent"]:
+                candidates[edge["id"]] = edge["number"]
+            elif kind == "Question":
+                last = edge["comments"]["nodes"]
+                if not last or not answered(last[-1]["body"]):
+                    candidates[edge["id"]] = edge["number"]
+        info = edges["pageInfo"]
+        if info["hasNextPage"] is False:
+            break
+        cursor = info["endCursor"]
+        if info["hasNextPage"] is not True or not cursor or cursor in cursors:
+            raise Refused("incomplete dependency pagination")
+        cursors.add(cursor)
+    if len(seen)!=identity[2]:
+        raise Refused("incomplete native dependency count")
+    if not candidates:
+        return []
+    board = status_queue(binding,status,read=read)
+    return sorted(candidates[row["node"]] for row in board["items"] if row["node"] in candidates)
+
+
+def review_metadata(binding, number, head):
+    """Read the notes-only attribution, risk evidence and validation for one scheduled head."""
+    if type(number) is not int or number < 1 or not isinstance(head, str) or not SHA.fullmatch(head):
+        raise Refused("positive PR number and full head required")
+    with review_checkout(binding) as source:
+        return _read_metadata(source,number,head)
+
+
+@contextmanager
+def review_checkout(binding):
+    """Keep scheduled Git fetches and default-branch tooling outside the owner's checkout."""
+    with tempfile.TemporaryDirectory(prefix="process-review-") as scratch:
+        clone = Path(scratch)/"verification"
+        git = ["git","-c","core.hooksPath=/dev/null","-C",binding["root"]]
+        origin = subprocess.check_output([*git,"remote","get-url","origin"],text=True,timeout=30).strip()
+        reply = subprocess.run([*git,"clone","--no-local","--single-branch","--branch",binding["branch"],
+                                "--",origin,clone],stdin=subprocess.DEVNULL,capture_output=True,timeout=240)
+        if reply.returncode:
+            raise Refused("cannot clone the default branch for review")
+        source = project_binding(clone)
+        if (source["slug"],source["branch"]) != (binding["slug"],binding["branch"]):
+            raise Refused("review configuration belongs to another repository or branch")
+        yield source
+
+
+def stale_domains(metadata):
+    return metadata.get("valid") is False and any(
+        line.startswith("- assessments.risk.domains ") for line in metadata["validationReport"].splitlines())
+
+
+def metadata_comment(binding,number,read=query):
+    pages=read(["api","--paginate","--slurp",f'repos/{binding["slug"]}/issues/{number}/comments?per_page=100'])
+    comments=(row for page in pages for row in page if
+              (row.get("user") or {}).get("login")=="github-actions[bot]" and row["user"].get("type")=="Bot"
+              and (row.get("body") or "").splitlines()[:1]==["<!-- pr-metadata-validate -->"])
+    latest=max(comments,key=lambda row:(row["updated_at"],row["id"]),default=None)
+    return dict(id=latest["id"],body=latest["body"]) if latest else None
+
+
+def refresh_attribution(binding,number,head,*,derived_domains=False,derived_security=False):
+    """Repair derived attribution from remote notes and verify it at the same head."""
+    command = Path(__file__).resolve().parents[1] / "scripts/pr-metadata"
+    args = [command,str(number),"--notes-only","--expected-head",head]
+    options = dict(cwd=binding["root"],env=dict(os.environ,PROCESS_PROJECT_ROOT=binding["root"]),
+                   capture_output=True,stdin=subprocess.DEVNULL,text=True,timeout=180)
+    checked = subprocess.run([*args,"--check"],**options)
+    if checked.returncode == 0 and not (derived_domains or derived_security):
+        return
+    if checked.returncode not in (0,1):
+        raise Refused("PR metadata attribution could not be measured")
+    for flag in ("--write","--check"):
+        result = subprocess.run([*args,flag],**options)
+        if result.returncode:
+            raise Refused(f"PR metadata attribution {flag} failed (exit {result.returncode})")
+
+
+def _read_metadata(binding,number,head):
+    command = Path(__file__).resolve().parents[1] / "scripts/pr-metadata"
+    args = [command, str(number), "--notes-only", "--expected-head", head]
+    env = dict(os.environ, PROCESS_PROJECT_ROOT=binding["root"])
+    def read(flag):
+        result = subprocess.run([*args, flag], cwd=binding["root"], env=env, text=True,
+                                capture_output=True, timeout=180)
+        if flag=="--check" and result.returncode==2:
+            return result
+        if result.returncode not in (0, 1) or (flag == "--evidence" and result.returncode):
+            raise Refused(f"pr-metadata {flag} unavailable (exit {result.returncode}): {result.stderr.strip()}")
+        return result
+    evidence = json.loads(read("--evidence").stdout)
+    if evidence["head"] != head:
+        raise Refused("metadata evidence belongs to another PR head")
+    attribution = read("--check")
+    validation = read("--validate")
+    if attribution.returncode==2:
+        message=attribution.stderr.strip().removeprefix("pr-metadata: ")
+        if (not re.fullmatch(r"the (?:pr-metadata block isn't (?:JSON|a JSON object)|description has [0-9]+ pr-metadata blocks; it must have one)",message)
+                or validation.returncode!=1 or "- "+message not in validation.stdout.splitlines()):
+            raise Refused("PR metadata syntax could not be independently confirmed")
+        return dict(pr=number,head=head,evidence=evidence,current=False,valid=False,malformed=True,
+                    attributionReport=message,validationReport=validation.stdout.strip())
+    return dict(pr=number, head=head, evidence=evidence, current=attribution.returncode == 0,
+                valid=validation.returncode == 0, attributionReport=(attribution.stdout or attribution.stderr).strip(),
+                validationReport=(validation.stdout or validation.stderr).strip())
+
+
+REVIEW = """
+query($owner:String!, $repo:String!, $number:Int!, $reviewer:String!, $after:String, $checksAfter:String) {
+  repository(owner:$owner,name:$repo) {
+    nameWithOwner
+    pullRequest(number:$number) {
+      id number state isDraft baseRefName headRefOid mergeable updatedAt body
+      reviews(last:1,author:$reviewer) { nodes { id submittedAt commit { oid } } }
+      commits(last:1) { nodes { commit { oid statusCheckRollup { state """+CONTEXTS+""" } } } }
+      reviewThreads(first:100,after:$after) {
+        totalCount pageInfo { hasNextPage endCursor }
+        nodes { id isResolved path line originalLine }
+      }
+    }
+  }
+}"""
+
+TASK = """query($owner:String!,$repo:String!,$issue:Int!) {
+  repository(owner:$owner,name:$repo) {nameWithOwner issue(number:$issue) {
+    id number body issueType {name}
+    closedByPullRequestsReferences(first:2,includeClosedPrs:false) {
+      totalCount nodes {number headRefOid baseRefOid baseRef {target {oid}} repository {nameWithOwner}}
+    }
+  }}
+}"""
+
+
+def task_evidence(binding,issue,pr,head,read=query):
+    if type(issue) is not int or issue < 1:
+        raise Refused("positive Task number required")
+    slug = binding["slug"]
+    owner,repo = slug.split("/")
+    result = read(["api","graphql","-f","query="+TASK,"-f","owner="+owner,"-f","repo="+repo,"-F","issue="+str(issue)])
+    if result.get("errors"):
+        raise Refused("incomplete Task evidence")
+    repository = result["data"]["repository"]
+    task = repository["issue"]
+    if (repository["nameWithOwner"].casefold() != slug.casefold() or task["number"] != issue
+            or (task["issueType"] or {}).get("name") != "Task"):
+        raise Refused("review requires the requested repository's typed Task")
+    links = task["closedByPullRequestsReferences"]
+    if links["totalCount"] == 0 and links["nodes"] == []:
+        raise ReviewTargetChanged("Task no longer has an open closing PR")
+    if links["totalCount"] != 1 or len(links["nodes"]) != 1:
+        raise Refused("review requires one open PR closing the Task")
+    link = links["nodes"][0]
+    # GitHub can retain an older baseRefOid after the target branch advances.
+    target = ((link.get("baseRef") or {}).get("target") or {}).get("oid")
+    if not all(isinstance(oid,str) and SHA.fullmatch(oid) for oid in (target,link.get("baseRefOid"),link.get("headRefOid"))):
+        raise Refused("Task PR link lacks an exact base or head")
+    if (link["repository"]["nameWithOwner"].casefold() != slug.casefold() or link["number"] != pr
+            or link["headRefOid"] != head):
+        raise ReviewTargetChanged("Task points to another repository, PR or head")
+    parser = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/criteria.py"))
+    body = task["body"]
+    return dict(issue=issue,node=task["id"],base=target,pullBase=link["baseRefOid"],criteria=parser["parse"](body),
+                qaRecords=parser["ledger"](body),criterionProblems=parser["problems"](body))
+
+
+def review_patch(root,pr,head,base,since,archive):
+    git = ["git","--no-replace-objects","--literal-pathspecs","-c","core.hooksPath=/dev/null","-C",root]
+    def read(*args):
+        return subprocess.check_output([*git,*args],stderr=subprocess.PIPE,timeout=180)
+    ref = f"refs/pull/{pr}/head:refs/process/review"
+    read("fetch","--no-tags","--no-write-fetch-head","origin",ref)
+    if read("rev-parse","refs/process/review").decode().strip() != head:
+        raise ReviewTargetChanged("PR changed while fetching its review patch")
+    ancestor = read("merge-base",base,head).decode().strip()
+    diff = ["diff","--no-ext-diff","--no-textconv","--no-color","--no-renames"]
+    own = set(read(*diff,"--name-only","-z",ancestor,head,"--").split(b"\0")) - {b""}
+    if since:
+        read("fetch","--no-tags","--no-write-fetch-head","origin",since)
+        own.intersection_update(read(*diff,"--name-only","-z",since,head,"--").split(b"\0"))
+    paths = sorted(own)
+    data = b"".join(read(*diff,"--full-index","--binary",since or ancestor,head,"--",*paths[i:i+64])
+                    for i in range(0,len(paths),64))
+    digest = hashlib.sha256(data).hexdigest() if archive is None else archive(data)
+    return dict(mergeBase=ancestor,fromCommit=since or ancestor,head=head,pathCount=len(paths),
+                bytes=len(data),sha256=digest)
+
+
+def review_qa_gate(binding,pr,head,*,run=subprocess.run):
+    if "gate" not in binding["project"]:
+        return dict(required=False)
+    root = binding["root"]
+    command = Path(__file__).resolve().parents[1]/"scripts/qa-gate-check"
+    result = run([command,"--expected-head",head,str(pr),"--no-delivery-check"],cwd=root,
+                 env=dict(os.environ,PROCESS_PROJECT_ROOT=root),stdin=subprocess.DEVNULL,
+                 text=True,capture_output=True,timeout=300)
+    if result.returncode not in (0,1):
+        raise Refused(f"could not measure QA gates (exit {result.returncode})")
+    return dict(required=True,passed=result.returncode == 0,report=result.stdout)
+
+
+def review_trunk(binding,issue,pr,head,*,run=subprocess.run):
+    if "noStackSince" not in binding["project"].get("review",{}):
+        return dict(required=False)
+    command = Path(__file__).resolve().parents[1]/"scripts/trunk-check"
+    with tempfile.TemporaryDirectory(prefix="review-trunk-") as scratch:
+        result = run([command,str(pr),"--task",str(issue),"--json"],cwd=binding["root"],
+                     env=dict(os.environ,PROCESS_PROJECT_ROOT=binding["root"],TMPDIR=scratch),
+                     stdin=subprocess.DEVNULL,text=True,capture_output=True,timeout=1200)
+    if result.returncode not in (0,2,4):
+        raise Refused(f"could not measure trunk checks (exit {result.returncode})")
+    report = json.loads(result.stdout)
+    if (report["pr"],report["task"],report["head"]) != (pr,issue,head):
+        raise Refused("trunk evidence belongs to another Task, PR or head")
+    report.pop("details",None)
+    return dict(required=True,passed=result.returncode==0,exit=result.returncode,report=report)
+
+
+def review_provenance(binding,pr,head,body,*,run=subprocess.run,required=False):
+    if not required and not binding["project"].get("codex",{}).get("reviewer"):
+        return dict(required=False)
+    checker = Path(__file__).resolve().parents[1]/"scripts/provenance-check"
+    result = run([checker,"--pr",str(pr),"--json"],cwd=binding["root"],
+                 env=dict(os.environ,PROCESS_PROJECT_ROOT=binding["root"]),
+                 stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=600)
+    if result.returncode not in (0,2):
+        raise Refused(f"provenance verification unavailable (exit {result.returncode})")
+    report = json.loads(result.stdout)
+    if (report["pr"],report["head"],report["body_sha256"]) != (pr,head,hashlib.sha256(body.encode()).hexdigest()):
+        raise ReviewEvidenceChanged("provenance belongs to another PR body or head")
+    counts = {"VERIFIED":0,"FAILED":0,"UNVERIFIABLE":0}
+    manual = []
+    for index,claim in enumerate(report["claims"],1):
+        counts[claim["verdict"]] += 1
+        if claim["verdict"] == "UNVERIFIABLE":
+            manual.append(index)
+    if (result.returncode == 2) != bool(counts["FAILED"]):
+        raise Refused("provenance exit and findings disagree")
+    return dict(required=True,counts=counts,manual=manual,claims=report["claims"],exit=result.returncode)
+
+
+def review_packet(binding,issue,pr,head,since=None,archive=None):
+    """Collect only measured inputs to the scheduled reviewer. Creating the packet cannot publish a verdict."""
+    if type(pr) is not int or pr < 1 or not isinstance(head,str) or not SHA.fullmatch(head):
+        raise Refused("positive PR number and full head required")
+    if since is not None and not SHA.fullmatch(since):
+        raise Refused("expected a full previously reviewed head")
+    task = task_evidence(binding,issue,pr,head)
+    before = inspect_pull(binding,pr,head,include_body=True)
+    if before["pendingChecks"]:
+        raise ReviewChecksPending(before["pendingChecks"])
+    if before["state"] != "OPEN" or before["base"] != binding["branch"]:
+        raise ReviewTargetChanged("PR is no longer open against the registered default branch")
+    with review_checkout(binding) as source:
+        root = Path(source["root"])
+        base = subprocess.check_output(["git","-C",root,"rev-parse","HEAD"],text=True,timeout=30).strip()
+        if base != task["base"]:
+            raise Refused("PR base moved before reading reviewer evidence")
+        patch = review_patch(root,pr,head,base,since,archive)
+        scope = None
+        if "scopes" in source["project"].get("review",{}):
+            program = Path(__file__).resolve().parents[1]/"scripts/review-scope"
+            args = [program,str(pr),"--json"]+(["--since",since] if since else [])
+            reply = subprocess.run(args,cwd=root,env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root),TMPDIR=str(root.parent)),
+                                   text=True,capture_output=True,timeout=180)
+            if reply.returncode not in (0,2):
+                raise Refused(f"review scope unavailable (exit {reply.returncode})")
+            scope = json.loads(reply.stdout)
+            if (scope["pr"],scope["head"],scope["since"]) != (pr,head,since):
+                raise Refused("scope belongs to another PR or review delta")
+            scope.pop("details",None)
+        metadata = _read_metadata(source,pr,head)
+        exemptions = review_exemptions(source,pr,head)
+        qa_gate = review_qa_gate(source,pr,head)
+        trunk = review_trunk(source,issue,pr,head)
+        provenance = review_provenance(source,pr,head,before["body"])
+    if task_evidence(binding,issue,pr,head) != task or inspect_pull(binding,pr,head,include_body=True) != before:
+        raise Refused("scheduled review evidence changed during preparation")
+    return dict(task=task,pull=before,metadata=metadata,scope=scope,previousHead=since,
+                exemptions=exemptions,qaGate=qa_gate,trunk=trunk,provenance=provenance,patch=patch,
+                ownerReviewDependencies=owner_review_dependencies(binding,issue))
+
+
+def inspect_pull(binding, number, head, *, read=query,include_body=False,promotion=False):
+    if type(number) is not int or number < 1 or not isinstance(head,str) or not SHA.fullmatch(head):
+        raise Refused("positive PR number and full head required")
+    reviewer = binding["project"]["review"].get("codeReviewer")
+    if not isinstance(reviewer,str) or not reviewer.strip():
+        raise Refused("project has no configured code reviewer")
+    owner, repo = binding["slug"].split("/")
+    document = REVIEW
+    if promotion:
+        document = document.replace("mergeable updatedAt body", "mergeable updatedAt body createdAt lastEditedAt mergeStateStatus headRefName "
+                                    "timelineItems(last:1,itemTypes:[READY_FOR_REVIEW_EVENT]){nodes{... on ReadyForReviewEvent{createdAt}}}")
+    args = ["api","graphql","-f","query="+document,"-f","owner="+owner,"-f","repo="+repo,
+            "-F","number="+str(number),"-f","reviewer="+reviewer]
+    first, count, cursor = None,None,None
+    seen, cursors, unresolved = set(),set(),[]
+    while True:
+        result = read(args + (["-f","after="+cursor] if cursor else []))
+        if result.get("errors"):
+            raise Refused("GitHub returned incomplete review evidence")
+        repository = result["data"]["repository"]
+        pr = repository["pullRequest"]
+        if repository["nameWithOwner"].casefold() != binding["slug"].casefold() or pr["number"] != number:
+            raise Refused("PR head or repository differs from the request")
+        if pr["headRefOid"] != head:
+            if not SHA.fullmatch(pr["headRefOid"]):
+                raise Refused("PR head evidence is invalid")
+            raise ReviewTargetChanged("PR head differs from the request")
+        facts = {k:v for k,v in pr.items() if k != "reviewThreads"}
+        if first is not None and facts != first:
+            raise Refused("PR changed while reading review evidence")
+        first = facts
+        page = pr["reviewThreads"]
+        if count is None:
+            count = page["totalCount"]
+        if type(count) is not int or count < 0 or count != page["totalCount"] or not isinstance(page["nodes"],list):
+            raise Refused("review thread inventory changed")
+        for row in page["nodes"]:
+            key = row["id"]
+            if not isinstance(key,str) or not key or key in seen or type(row["isResolved"]) is not bool:
+                raise Refused("invalid or repeated review thread")
+            seen.add(key)
+            if not row["isResolved"]:
+                unresolved.append(dict(thread=key,path=row["path"],
+                                       line=row["line"] if row["line"] is not None else row["originalLine"]))
+        info = page["pageInfo"]
+        if info["hasNextPage"] is False:
+            break
+        cursor = info["endCursor"]
+        if info["hasNextPage"] is not True or not isinstance(cursor,str) or not cursor or cursor in cursors:
+            raise Refused("incomplete review thread pagination")
+        cursors.add(cursor)
+    if len(seen) != count:
+        raise Refused("review thread inventory is incomplete")
+    commits, reviews = first["commits"]["nodes"], first["reviews"]["nodes"]
+    if len(commits) != 1 or commits[0]["commit"]["oid"] != head or len(reviews) > 1:
+        raise Refused("review evidence does not identify the requested head")
+    latest = reviews[0] if reviews else {}
+    reviewed = bool(latest.get("submittedAt") and (latest.get("commit") or {}).get("oid") == head)
+    rollup = commits[0]["commit"]["statusCheckRollup"]
+    details = {"body":first["body"]} if include_body else {}
+    if promotion:
+        events = first["timelineItems"]["nodes"]
+        details.update(mergeState=first["mergeStateStatus"], headBranch=first["headRefName"], lastEditedAt=first["lastEditedAt"],
+                       readyAt=events[-1]["createdAt"] if events else first["createdAt"])
+    return dict(**details,repository=binding["slug"],pr=number,head=head,state=first["state"],draft=first["isDraft"],
+                base=first["baseRefName"],mergeable=first["mergeable"],reviewer=reviewer,
+                reviewedHead=reviewed,updatedAt=first["updatedAt"],threadCount=count,unresolved=unresolved,
+                checkRollup=rollup["state"] if rollup else None,pendingChecks=pending_checks(binding,head,rollup,read))

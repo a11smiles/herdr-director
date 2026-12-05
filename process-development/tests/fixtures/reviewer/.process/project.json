@@ -1,0 +1,90 @@
+{
+  "repository": {
+    "host": "github",
+    "slug": "example-org/example-repo",
+    "defaultBranch": "main"
+  },
+  "owners": {
+    "example-lead": [
+      "x"
+    ],
+    "codex-reviewer": [
+      "x"
+    ],
+    "example-boss": [
+      "x"
+    ]
+  },
+  "tracker": {
+    "kind": "github-project",
+    "owner": "example-owner",
+    "number": 3,
+    "title": "Example",
+    "statusField": "Status",
+    "statuses": [
+      {
+        "name": "Todo",
+        "setBy": [
+          "example-lead"
+        ]
+      },
+      {
+        "name": "Complete",
+        "setBy": [
+          "example-lead"
+        ]
+      },
+      {
+        "name": "Ready",
+        "setBy": [
+          "codex-reviewer"
+        ]
+      },
+      {
+        "name": "Not Ready",
+        "setBy": [
+          "codex-reviewer"
+        ]
+      },
+      {
+        "name": "Done",
+        "setBy": [
+          "example-boss"
+        ]
+      },
+      {
+        "name": "Asked",
+        "setBy": [
+          "example-lead"
+        ]
+      }
+    ],
+    "scriptSetBy": [
+      "example-lead"
+    ],
+    "completion": {
+      "status": "Complete",
+      "finished": [
+        "Complete",
+        "Ready",
+        "Done"
+      ]
+    },
+    "questions": {
+      "type": "Question",
+      "statuses": [
+        "Asked"
+      ]
+    }
+  },
+  "codex": {
+    "role": "reviews",
+    "reviewer": "codex-reviewer"
+  },
+  "portability": {
+    "terms": [
+      "example-company",
+      "example-cloud-instance"
+    ]
+  }
+}

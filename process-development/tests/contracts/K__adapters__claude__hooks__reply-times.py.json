@@ -1,0 +1,8 @@
+{
+  "path": "K/adapters/claude/hooks/reply-times.py",
+  "effects": "installed-claude-hook",
+  "events": "overlay__.process__adapters__claude__hooks__reply-times.py.json",
+  "unitCases": [
+    "test_claude_hook_entries.ClaudeHookTests.test_message_and_stop_apply_time_rule_without_repeating_stop"
+  ]
+}

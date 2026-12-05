@@ -1,0 +1,39 @@
+{
+  "path": "K/scripts/agent_logs.py",
+  "effects": "agent-attribution",
+  "cases": [
+    {
+      "name": "dry-run a fixed day in an empty account",
+      "argv": [
+        "--since",
+        "2020-01-01",
+        "--until",
+        "2020-01-01",
+        "--dry-run",
+        "--json"
+      ],
+      "status": 0,
+      "stdoutFields": {
+        "written": [],
+        "rows": 0,
+        "harnesses": {},
+        "sources": {
+          "parsed": 0,
+          "reused": 0,
+          "skipped": 0,
+          "unreadable": 0
+        }
+      },
+      "stderr": ""
+    },
+    {
+      "name": "refuse unknown ledger arguments",
+      "argv": [
+        "--oops"
+      ],
+      "status": 2,
+      "stdout": "",
+      "stderr": "usage: agent-ledger [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--out-dir DIR] [--dry-run] [--json]\n"
+    }
+  ]
+}

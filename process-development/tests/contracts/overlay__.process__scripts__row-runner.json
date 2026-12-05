@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/row-runner",
+  "uses": "K__scripts__row-runner.json"
+}

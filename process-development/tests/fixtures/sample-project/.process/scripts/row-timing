@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Time one row of Codex's full matrix run into a record, or print the run's timing table from it (#2103). Usage:
+# row-timing run --record <file> --row <id> -- <command...> | row-timing table --record <file>. The rules and exit
+# codes are in row-timing.py. -B and the pycache prefix keep Python from writing or loading bytecode in the checkout.
+exec python3 -I -B -X pycache_prefix=/nonexistent/row-timing-no-bytecode "$(dirname "$0")/row-timing.py" "$@"

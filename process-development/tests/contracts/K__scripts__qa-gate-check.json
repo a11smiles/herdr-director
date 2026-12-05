@@ -1,0 +1,13 @@
+{
+  "path": "K/scripts/qa-gate-check",
+  "effects": "project-native-suite",
+  "nativeSuite": "run_qa_gate_check.py",
+  "nativeCases": 69,
+  "refusal": {
+    "argv": [
+      "--invalid"
+    ],
+    "status": 2,
+    "usage": "usage: qa-gate-check"
+  }
+}

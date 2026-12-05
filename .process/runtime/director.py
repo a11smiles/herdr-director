@@ -1,0 +1,103 @@
+"""Project ownership and worker capacity decisions. Commit mutations with the shared journal CAS."""
+
+from .dispatch import Refused
+from .journal import Conflict
+from .herdr import address
+import secrets
+
+
+def open_session(store, machine, launch, observe):
+    """Reserve first. After an uncertain launch, read Herdr and never send the command again."""
+    for _ in range(8):
+        revision, state = store.read()
+        if not state:
+            raise Refused("commission project before opening Director")
+        if state["owner"]:
+            return {"state": "owned", **state["owner"]}
+        if state.get("retirement", {}).get("successor", machine) != machine:
+            raise Refused("another machine owns the handoff")
+        prior = state.get("directorLaunch")
+        if prior:
+            if prior["machine"] != machine or prior.get("terminal"):
+                return prior
+            terminal = observe(prior["id"])
+            if terminal is None:
+                return prior
+            receipt = prior["id"]
+            break
+        receipt = secrets.token_hex(32)
+        state["directorLaunch"] = {"id": receipt, "machine": machine, "state": "reserved"}
+        try:
+            store.append(revision, state)
+        except Conflict:
+            continue
+        terminal = launch(receipt)
+        break
+    else:
+        raise Conflict("Director launch journal busy")
+    terminal = address(terminal)
+    for _ in range(8):
+        revision, state = store.read()
+        record = state.get("directorLaunch", {})
+        if record.get("id") != receipt:
+            raise Refused("Director launch reservation changed")
+        if record.get("terminal"):
+            if record["terminal"] != terminal:
+                raise Refused("conflicting Director launch receipt")
+            return record
+        record.update(state="launched", terminal=terminal)
+        try:
+            store.append(revision, state)
+        except Conflict:
+            continue
+        return record
+    raise Conflict("Director launched and awaits receipt reconciliation")
+
+
+def retire(state, machine, terminal, successor):
+    if state.get("owner") != {"machine": machine, "terminal": terminal}:
+        raise Refused("only the current Director can retire this ownership")
+    if not isinstance(successor, str) or not 0 < len(successor) <= 200:
+        raise Refused("invalid successor machine")
+    if any(a["status"] in {"reserved", "launched"} for a in state["actions"].values()):
+        raise Refused("reconcile uncertain deliveries before retirement")
+    if any(j["state"] != "complete" for j in state.get("jobs", {}).values()):
+        raise Refused("reconcile outstanding job slots before retirement")
+    if (state.get("pendingTaskLinks") or state.get("pendingTaskCreates") or
+            any("number" not in item for item in state.get("debtRequirements",{}).values()) or
+            any("number" not in item for item in state.get("filedProductQuestions",{}).values())):
+        raise Refused("reconcile outstanding Requirement links before retirement")
+    if any(q["state"] in {"reserved","open"} for q in state.get("questions",{}).values()):
+        raise Refused("reconcile the live owner Alert before retirement")
+    state["retirement"] = {"owner": state["owner"], "epoch": state["epoch"], "successor": successor}
+    state["epoch"] += 1
+    state["owner"] = None
+    state.pop("directorLaunch", None)
+
+
+def claim(state, machine, terminal):
+    if not all(isinstance(v, str) and 0 < len(v) <= 200 for v in (machine, terminal)):
+        raise Refused("invalid Director address")
+    candidate = {"machine": machine, "terminal": terminal}
+    pending = state.get("directorLaunch")
+    if pending and (pending["machine"] != machine or pending.get("terminal") != terminal):
+        raise Refused("a different or unconfirmed Director launch is already reserved")
+    if state["owner"] == candidate:
+        return state["epoch"]
+    retirement = state.get("retirement")
+    if retirement and retirement["successor"] != machine:
+        raise Refused("Director belongs to the designated successor")
+    if state["owner"] is not None:
+        raise Refused("existing Director owns project")
+    state["epoch"] += 1
+    state["owner"] = candidate
+    state.pop("retirement", None)
+    return state["epoch"]
+
+
+def available_slots(open_sessions, reservations, cap):
+    if type(cap) is not int or cap < 1:
+        raise Refused("invalid session cap")
+    # Reconcile only by verified claim ID. Distinct uncorrelated sessions still count.
+    observed = set(open_sessions)
+    return max(0, cap - len(observed.union(reservations)))

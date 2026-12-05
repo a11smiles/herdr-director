@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Tick and check a task's acceptance-criteria checkboxes; only QA ticks (#2316).
+# Usage: criteria check <issue> | tick <issue> <n> --by <role> --evidence <text> | untick <issue> <n> --by <role>
+#        | refresh <issue> | edit-check <old-file> <new-file> --by <role>
+# Exit codes: 0 done, 1 bad arguments, 2 refused, 3 a gh call failed. The logic is in criteria.py; see its docstring.
+# -X pycache_prefix=<nowhere> makes Python ignore every __pycache__ in the checkout (-B only stops writing them).
+exec python3 -I -B -X pycache_prefix=/nonexistent/criteria-no-bytecode "$(dirname "$0")/criteria.py" "$@"

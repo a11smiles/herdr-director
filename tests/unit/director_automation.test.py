@@ -1,70 +1,93 @@
-# Tests for director/bin/director-automation: the flags that pick an automation's model and reasoning level.
-# Run: python3 -I tests/unit/director_automation.test.py
-import importlib.machinery, importlib.util, os, unittest
-
-HERE = os.path.dirname(os.path.abspath(__file__))
-PATH = os.path.join(HERE, "..", "..", "director", "bin", "director-automation")
-spec = importlib.util.spec_from_loader("director_automation", importlib.machinery.SourceFileLoader("director_automation", PATH))
-M = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(M)
-M.WINDOWS = True  # command() returns the bare argv (no login shell), so the tests see exactly what's run
+"""Run the installed automation helper with local and remote checkouts in its registry."""
+import json
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
 
 
-def argv(agent, **extra):
-    a = {"kind": "agent", "agent": agent, "prompt": "do the thing", "bypass": True, **extra}
-    return M.command(a, "sess-1", None, None)
+PROGRAM = Path(__file__).resolve().parents[2] / "director/bin/director-automation"
 
 
-class Flags(unittest.TestCase):
-    def test_nothing_set_adds_nothing(self):
-        self.assertEqual(argv("codex"), ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "do the thing"])
-        self.assertEqual(argv("copilot"), ["copilot", "-p", "do the thing", "--allow-all"])
-        self.assertEqual(argv("claude"), ["claude", "-p", "do the thing", "--session-id", "sess-1", "--dangerously-skip-permissions"])
+class ManagedRegistrationTests(unittest.TestCase):
+    def test_tick_displays_the_progress_report_without_repeating_the_slot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            profile = home / "app/director"
+            project = home / "checkout/.process"
+            client = home / ".process/bin/process"
+            for folder in (profile,project,client.parent):
+                folder.mkdir(parents=True)
+            slug = "sample/progress"
+            identity = "process-"+hashlib.sha256((slug+"/progress").encode()).hexdigest()[:24]
+            (profile/"config.json").write_text(json.dumps({"repos":[{"repo":slug,"machines":{
+                "":{"clone":str(project.parent)}}}]}))
+            (project/"project.json").write_text(json.dumps({"repository":{"slug":slug}}))
+            (profile/"automations.json").write_text(json.dumps({"items":[{
+                "id":identity,"repo":slug,"processJob":"progress","active":True}]}))
+            record = {"job":"progress","state":"complete","slot":slug+"/progress/stable",
+                      "report":{"tracker":{"notReady":[8]},"work":[{"acknowledgedSeconds":90}]}}
+            client.write_text("#!/bin/sh\n[ \"$1\" = job-tick ] && [ \"$5\" = progress ] || exit 2\n"
+                              + "cat <<'JSON'\n" + json.dumps([record]) + "\nJSON\n")
+            client.chmod(0o700)
+            env = dict(HOME=str(home),PATH=os.defpath,HERDR_APP_HOME=str(profile.parent))
+            for _ in range(2):
+                tick = subprocess.run([PROGRAM,"tick"],env=env,capture_output=True,text=True,timeout=10)
+                self.assertEqual(tick.returncode,0,tick.stderr)
+            runs = json.loads((profile/"automations/runs"/(identity+".json")).read_bytes())["runs"]
+            self.assertEqual([row["processReceipt"] for row in runs],[record["slot"]])
+            self.assertEqual(json.loads(runs[0]["screen"].split("\n",1)[1]),record["report"])
 
-    def test_codex(self):
-        self.assertEqual(argv("codex", model="gpt-6.1-sol", reasoning="medium"),
-                         ["codex", "exec", "-m", "gpt-6.1-sol", "-c", 'model_reasoning_effort="medium"', "--dangerously-bypass-approvals-and-sandbox", "do the thing"])
+    def test_registration_uses_only_the_selected_machines_checkout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            profile = home / "app/director"
+            profile.mkdir(parents=True)
+            slug = "sample/managed"
+            repo = home / "a checkout"
+            project = repo / ".process"
+            (project / "project").mkdir(parents=True)
+            jobs = {"completed-work-review":{"minutes":[0]}, "train-build":{"minutes":[15]},
+                    "train-promotion":{"minutes":[30],"hours":[1,13]}}
+            (project / "project/schedules.json").write_text(json.dumps({"jobs":jobs}))
+            binding = project / "project.json"
+            binding.write_text(json.dumps({"repository":{"slug":slug}}))
+            registry = profile / "automations.json"
+            unrelated = {"id":"unmanaged","name":"Keep my job","active":True}
+            registry.write_text(json.dumps({"items":[unrelated]}))
+            machines = {"remote":{"clone":str(repo)}}
+            env = dict(HOME=str(home), PATH=os.defpath, HERDR_APP_HOME=str(profile.parent))
 
-    def test_claude(self):
-        self.assertEqual(argv("claude", model="claude-sonnet-5-5", reasoning="high"),
-                         ["claude", "-p", "do the thing", "--session-id", "sess-1", "--model", "claude-sonnet-5-5", "--effort", "high", "--dangerously-skip-permissions"])
+            def register():
+                (profile / "config.json").write_text(json.dumps({"repos":[{"repo":slug,"machines":machines}]}))
+                return subprocess.run([PROGRAM,"register-process",slug],env=env,text=True,capture_output=True,timeout=10)
 
-    def test_copilot(self):
-        self.assertEqual(argv("copilot", model="gpt-6.1-sol", reasoning="low"),
-                         ["copilot", "-p", "do the thing", "--model", "gpt-6.1-sol", "--reasoning-effort", "low", "--allow-all"])
+            def items():
+                return json.loads(registry.read_bytes())["items"]
 
-    def test_only_one_of_them(self):
-        self.assertEqual(argv("codex", model="gpt-6-luna")[2:4], ["-m", "gpt-6-luna"])
-        self.assertNotIn("-c", argv("codex", model="gpt-6-luna"))
-        self.assertEqual(argv("claude", reasoning="low").count("--model"), 0)
-        self.assertIn("--effort", argv("claude", reasoning="low"))
-
-    def test_empty_and_whitespace_mean_the_agents_default(self):
-        self.assertEqual(argv("codex", model="  ", reasoning=""), argv("codex"))
-        self.assertEqual(argv("claude", model=None, reasoning=None), argv("claude"))
-
-    def test_the_level_is_lowercased_and_the_model_trimmed(self):
-        self.assertIn('model_reasoning_effort="high"', argv("codex", reasoning="HIGH"))
-        self.assertIn("gpt-6.1-sol", argv("codex", model=" gpt-6.1-sol "))
-
-    def test_a_model_name_can_never_be_an_option_or_carry_shell_text(self):
-        for bad in ["--dangerously-bypass-approvals-and-sandbox", "-m", "x; rm -rf ~", "a b", "$(id)", "x\ny", "", "a" * 90]:
-            if bad == "":
-                continue
-            with self.assertRaises(ValueError, msg=bad):
-                argv("codex", model=bad)
-        for bad in ["high; id", "hi gh", "x", "--high", "12345"]:
-            with self.assertRaises(ValueError, msg=bad):
-                argv("claude", reasoning=bad)
-
-    def test_provider_style_names_are_fine(self):
-        for ok in ["gpt-6.1-sol", "claude-opus-5-5", "openai/gpt-oss-120b", "qwen3:8b", "o3[1m]", "claude-opus-5-5[1m]"]:
-            self.assertIn(ok, argv("codex", model=ok))
-
-    def test_scripts_ignore_them(self):
-        a = {"kind": "script", "script": "echo hi", "model": "gpt-6-luna", "reasoning": "low"}
-        self.assertEqual(M.command(a, None, None, None), ["bash", "-c", "echo hi"])
+            remote = register()
+            self.assertNotEqual(remote.returncode,0)
+            self.assertIn("no registered local checkout",remote.stderr)
+            self.assertEqual(items(),[unrelated])
+            machines[""] = {"clone":str(repo)}
+            binding.write_text(json.dumps({"repository":{"slug":"other/project"}}))
+            wrong = register()
+            self.assertNotEqual(wrong.returncode,0)
+            self.assertIn("belongs to another project",wrong.stderr)
+            self.assertEqual(items(),[unrelated])
+            binding.write_text(json.dumps({"repository":{"slug":slug}}))
+            first = register()
+            self.assertEqual(first.returncode,0,first.stderr)
+            registered = items()
+            self.assertEqual(registered[0],unrelated)
+            self.assertEqual({entry["processJob"] for entry in registered[1:]},set(jobs))
+            self.assertTrue(all(entry["active"] is False for entry in registered[1:]))
+            second = register()
+            self.assertEqual(second.returncode,0,second.stderr)
+            self.assertEqual(items(),registered)
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=1)
+    unittest.main()

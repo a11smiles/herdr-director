@@ -1,0 +1,213 @@
+"""Bind a checkout to the machine's existing broker authorities and registered harness profiles."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+
+from .authority import Authority
+from .config import private_configuration,project_binding
+from .contracts import project_targets as configured_targets
+from .dispatch import Refused,new_state
+from .harness import launch_argv
+from .journal import Journal,SignedJournal
+from .receipts import ObservedHead
+from .train_source import git
+
+
+STAGE_TARGETS = {
+    "refinement":("claude","application-architect","Refine the assigned written criteria into a scoped plan."),
+    "plan":("codex","codex-plan-reviewer","Decide whether the plan satisfies exactly the written criteria."),
+    "development":("claude","developer","Implement the approved scope, starting with the failing test."),
+    "conformance":("codex","codex-plan-reviewer","Check conformance to the approved scope and written criteria."),
+    "qa":("codex","codex-qa-analyst","Independently verify each written criterion and project delivery gate."),
+    "completion":("claude","application-architect","Prepare the Task's PR from the approved head and independent QA evidence."),
+    "backlog-filing":("claude","application-architect","Scope a separate backlog Requirement for one incidental finding."),
+    "question-sweep":("claude","business-analyst","Assess the owner's answer to a backlog Question."),
+    "coaching":("claude","performance-coach","Review the assigned project window and return evidence-based coaching."),
+    "requirement-review":("claude","business-analyst","Verify Requirement scope, child coverage and owner decisions."),
+    "prior-work-review":("claude","business-analyst","Compare each Task criterion to pinned delivered and in-flight work."),
+    "iteration-conflict-review":("claude","business-analyst","Check the selected iteration for conflicting Task ownership or scope."),
+    "governor":("codex","governor","Decide the implementation dispute from the supplied evidence."),
+    "security":("codex","codex-reviewer","Perform the project's intermediate security assessment."),
+    "delivery-review":("codex","codex-reviewer","Assess the completed Task at its verified PR head."),
+    "principal-review":("claude","principal-security-architect","Assess the assembled train at the configured risk threshold."),
+}
+
+
+def overlay_target(base, selection):
+    target = dict(base)
+    if selection.get("harness", target.get("harness")) != target.get("harness"):
+        target.pop("model", None)
+    target.update(selection)
+    return target
+
+
+def worker_targets(profile,project):
+    registered = profile["harnesses"]
+    overrides = profile.get("stageTargets",{})
+    project_targets=configured_targets(project)
+    provenance={"train-provenance","promotion-provenance"}
+    if set(overrides)-STAGE_TARGETS.keys()-provenance:
+        raise Refused("unknown stage in the registered worker profile")
+    result = {}
+    stages=dict(STAGE_TARGETS)
+    for stage in sorted(provenance):
+        stages[stage]=STAGE_TARGETS["delivery-review"]
+    for stage,(default,role,brief) in stages.items():
+        parent="delivery-review" if stage in provenance else stage
+        chosen=project_targets.get(stage,{})
+        selected={"harness":default}
+        for settings in (overrides,project_targets):
+            selected=overlay_target(selected,settings.get(parent,{}))
+            if stage!=parent:
+                selected=overlay_target(selected,settings.get(stage,{}))
+        harness = selected.get("harness",default)
+        if harness not in registered or harness not in {"claude","codex","copilot"}:
+            raise Refused("missing registered harness for "+stage)
+        if (stage in {"plan","conformance","governor","security","delivery-review","principal-review"}
+                and harness!=default and "harness" not in chosen):
+            raise Refused("worker does not match the required harness for "+stage)
+        spec = dict(registered[harness],harness=harness,role=selected.get("role",role),brief=brief)
+        if "localInference" not in spec:
+            spec["hostedWorker"] = True
+        model = selected.get("model",spec.get("model"))
+        if stage=="governor":
+            model=chosen.get("model","gpt-6.2-astra" if harness=="codex" else model)
+            if not model:
+                raise Refused("the Governor needs a registered model identity")
+            spec["role"]="governor"
+        if stage=="security" and "model" not in chosen:
+            model = project.get("prMetadata",{}).get("security",{}).get("intermediateModel",model)
+        if stage=="principal-review" and "alternateModels" in selected:
+            spec["alternateModels"] = selected["alternateModels"]
+        if parent=="delivery-review" and harness=="codex":
+            spec["role"] = project.get("codex",{}).get("reviewer",role)
+        if harness!=default and spec["role"]==role and role.startswith(default+"-"):
+            spec["role"]=harness+role[len(default):]
+        if model:
+            spec["model"] = model
+        if stage!="governor":
+            launch_argv(harness,spec["role"],brief,model)
+        result[stage] = spec
+    return result
+
+
+def registered_remote(binding,profile):
+    origin = git(binding["root"],"remote","get-url","origin")
+    match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?",origin)
+    if match and match[1].casefold()==binding["slug"].casefold():
+        return origin
+    # Private Git deployments can register their transport and project identity once on the host.
+    approved = profile.get("projectRemotes",{}).get(binding["slug"])
+    if approved and approved==origin:
+        return approved
+    raise Refused("checkout origin differs from the registered repository identity")
+
+
+BROKER_FIELDS = ("machine","allowedSigners","signingKey","directorSigningKey","governorSigningKey","installedHerdr","workerImage","director")
+
+
+def broker_profile(home,profile_path):
+    if profile_path is not None:
+        return private_configuration(profile_path)
+    target=home/"broker-profile.json"
+    if not target.exists() and not target.is_symlink():
+        legacy=home/"machine.json"
+        if not legacy.exists():
+            raise Refused("missing owner-private broker profile: "+str(target))
+        old=private_configuration(legacy)
+        if not isinstance(old,dict) or not {*BROKER_FIELDS,"harnesses"}<=old.keys():
+            raise Refused("missing owner-private broker profile: "+str(target))
+        # Preserve the previous default before Herdr next replaces its endpoint catalog.
+        # A simultaneous registration may already have published the canonical copy.
+        with tempfile.NamedTemporaryFile(dir=home,mode="w") as candidate:
+            json.dump(old,candidate)
+            candidate.flush()
+            os.fsync(candidate.fileno())
+            try:
+                os.link(candidate.name,target)
+            except FileExistsError:
+                pass
+    return private_configuration(target)
+
+
+def register(binding,home,profile_path):
+    profile = broker_profile(home,profile_path)
+    remote = registered_remote(binding,profile)
+    slug = binding["slug"]
+    project_id = hashlib.sha256(slug.encode()).hexdigest()
+    workspace = home/"state"/"projects"/project_id
+    workspace.mkdir(parents=True,exist_ok=True,mode=0o700)
+    brokers = home/"brokers"
+    brokers.mkdir(parents=True,exist_ok=True,mode=0o700)
+    name = brokers/(project_id+".json")
+    with (workspace/"registration-lock").open("a+b") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        if name.exists():
+            existing = private_configuration(name)
+            if (existing["project"],existing["machine"],existing["remote"])!=(slug,profile["machine"],remote):
+                raise Refused("existing broker registration belongs to another project or machine")
+            cfg = existing
+            binding = project_binding(cfg["worktree"])
+            if binding["slug"]!=slug:
+                raise Refused("registered checkout identity changed")
+        else:
+            cfg = {key:profile[key] for key in BROKER_FIELDS}
+            if "handoffPeers" in profile:
+                cfg["handoffPeers"]=profile["handoffPeers"]
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}",cfg["workerImage"]):
+                raise Refused("machine profile needs an immutable worker image")
+            for key in ("allowedSigners","signingKey","directorSigningKey","governorSigningKey","installedHerdr"):
+                if not Path(cfg[key]).is_absolute() or not Path(cfg[key]).exists():
+                    raise Refused("registered machine capability unavailable: "+key)
+            for folder in (home/"channels",workspace/"governor",workspace/"workers"):
+                folder.mkdir(mode=0o700,exist_ok=True)
+            cfg.update(project=slug,worktree=binding["root"],remote=remote,cache=str(workspace/"cache"),witness=str(workspace/"head"),
+                       checkoutRoot=str(workspace/"workers"),governorScratch=str(workspace/"governor"),
+                       governorEvidence=str(workspace/"governor-evidence"),agentSocket=str(home/"channels"/project_id[:24]),
+                       taskSources={},automaticSources=True,
+                       dispatchEnabled=False,trainEnabled=False,sessionTimersEnabled=False)
+        targets=worker_targets(profile,binding["project"])
+        director=overlay_target(profile["director"],binding["project"].get("stageTargets",{}).get("director",{}))
+        if director["harness"] not in profile["harnesses"]:
+            raise Refused("Director harness must be registered on this machine")
+        provider=profile["harnesses"][director["harness"]]
+        if "localInference" in provider:
+            director["localInference"]=provider["localInference"]
+        else:
+            director["hostedWorker"]=True
+        if "model" not in director and profile["harnesses"][director["harness"]].get("model"):
+            director["model"]=profile["harnesses"][director["harness"]]["model"]
+        launch_argv(director["harness"],"director",director["brief"],director.get("model"))
+        settings=binding["project"].get("director",{}).get("settings",{})
+        session_cap=settings.get("sessionCap",3)
+        if type(session_cap)!=int or session_cap<1:
+            raise Refused("project session cap must be a positive integer")
+        deadline=settings.get("acknowledgmentDeadlineSeconds")
+        from .instruction_sources import registered_rules
+        instructions=registered_rules(binding)
+        if deadline is None and type(settings.get("stallMinutes"))==int:
+            deadline=settings["stallMinutes"]*60
+        if deadline is not None and (type(deadline)!=int or deadline<1):
+            raise Refused("worker acknowledgment deadline must be positive seconds")
+        if (cfg.get("targets")!=targets or cfg.get("director")!=director or cfg.get("acknowledgmentDeadlineSeconds")!=deadline
+                or cfg.get("sessionCap")!=session_cap or cfg.get("instructionSources")!=instructions):
+            cfg=dict(cfg,targets=targets,director=director,sessionCap=session_cap,instructionSources=instructions)
+            if deadline is None:
+                cfg.pop("acknowledgmentDeadlineSeconds",None)
+            else:
+                cfg["acknowledgmentDeadlineSeconds"]=deadline
+            with tempfile.NamedTemporaryFile(mode="w",dir=brokers,delete=False) as out:
+                json.dump(cfg,out)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(out.name,name)
+        store = SignedJournal(Journal(cfg["cache"],cfg["remote"]),slug,Authority(cfg["allowedSigners"]),
+                              cfg["signingKey"],ObservedHead(cfg["witness"]))
+        head,_ = store.read()
+        if head is None:
+            head = store.append(None,new_state(slug))
+        return dict(project=slug,config=str(name),revision=head,machine=cfg["machine"])

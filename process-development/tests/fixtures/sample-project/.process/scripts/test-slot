@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# The kit's test entry point: runs a test command while holding one of the machine's test-suite slots (3 suites at once,
+# none while the 1-minute load is above 30; testSuites in project.json). It says when it waits and when it starts.
+# Usage: test-slot <command> [<argument>...]   for example: test-slot python3 -I -B .process/scripts/tests/run_criteria.py
+# Exit codes: the command's own (128 + N when signal N ends it); 2 bad arguments, a project.json or a lock folder that
+# can't be used, running nothing; 127 when the command can't be started. The logic is in test_slot.py; see its docstring.
+# -X pycache_prefix=<nowhere> makes Python ignore every __pycache__ in the checkout (-B only stops writing them).
+exec python3 -I -B -X pycache_prefix=/nonexistent/kit-no-bytecode "$(dirname "$0")/test_slot.py" "$@"

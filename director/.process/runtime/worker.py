@@ -1,0 +1,60 @@
+"""Construct a disconnected worker for evidence-only operations from a trusted, preloaded image."""
+
+import re
+import json
+import subprocess
+from .credentials import accept_inference_grant
+from .dispatch import Refused
+
+
+def worker_argv(image, command, *, terminal=False):
+    if not isinstance(image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        raise ValueError("an immutable local worker image ID is required")
+    if (
+        not isinstance(command, (tuple, list))
+        or not command
+        or not all(isinstance(arg, str) and arg and "\0" not in arg for arg in command)
+    ):
+        raise ValueError("invalid worker argument list")
+    return [
+        "docker",
+        "run",
+        "--rm",
+        "--pull=never",
+        "--network=none",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--user=65534:65534",
+        "--pids-limit=64",
+        "--memory=1g",
+        "--cpus=1",
+        "--env=HOME=/tmp",
+        ("--tmpfs=/tmp:rw,exec,nosuid,nodev,size=512m" if command[0] == "copilot"
+         else "--tmpfs=/tmp:rw,nosuid,nodev,size=512m"),
+        "--interactive",
+        *(["--tty"] if terminal else []),
+        image,
+        *command,
+    ]
+
+
+def inference_worker(image, command, peer_id, server_image, grant, *, project, action, now, terminal=False, run=subprocess.run):
+    """Join only the private loopback namespace of this action's registered inference container."""
+    if not re.fullmatch(r"[0-9a-f]{64}", peer_id) or not re.fullmatch(r"sha256:[0-9a-f]{64}", server_image):
+        raise Refused("immutable inference container and image required")
+    accept_inference_grant(grant,project=project,action=action,destination=peer_id,now=now)
+    reply = run(["docker","inspect","--type","container",peer_id],capture_output=True,text=True,timeout=15,check=True)
+    peer, = json.loads(reply.stdout)
+    labels = peer["Config"].get("Labels") or {}
+    host = peer["HostConfig"]
+    if (peer["Id"] != peer_id or peer["Image"] != server_image or not peer["State"]["Running"]
+            or labels.get("process.project") != project or labels.get("process.action") != action
+            or host["NetworkMode"] != "none" or host["Privileged"] or not host["ReadonlyRootfs"]
+            or host.get("PortBindings") or host.get("CapAdd") or host.get("Devices")
+            or "ALL" not in (host.get("CapDrop") or [])
+            or not any(s.split("=",1)[0]=="no-new-privileges" for s in (host.get("SecurityOpt") or []))):
+        raise Refused("inference destination is outside the isolated action")
+    argv = worker_argv(image,command,terminal=terminal)
+    argv[argv.index("--network=none")] = "--network=container:" + peer_id
+    return argv

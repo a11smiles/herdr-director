@@ -1,0 +1,18 @@
+{
+  "entry": "scripts/tests/fake-gh-ready-check/gh",
+  "state": {
+    "issues": {
+      "repos/org/project/issues/7": {
+        "number": 7
+      }
+    }
+  },
+  "argv": [
+    "api",
+    "repos/org/project/issues/7"
+  ],
+  "reply": {
+    "number": 7
+  },
+  "unknownExit": 1
+}

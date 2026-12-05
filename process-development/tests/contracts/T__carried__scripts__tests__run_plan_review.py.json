@@ -1,0 +1,9 @@
+{
+  "entry": "scripts/tests/run_plan_review.py",
+  "currentCases": [
+    "PathTests.test_the_wrapper_runs_the_script",
+    "CheckTests.test_a_plan_covering_every_criterion_passes",
+    "CheckTests.test_one_criterion_left_out_is_named",
+    "ArgumentCountTests.test_a_wrong_number_of_arguments_exits_1_with_the_usage_and_asks_gh_nothing"
+  ]
+}

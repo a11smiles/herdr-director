@@ -1,0 +1,29 @@
+{
+  "path": "K/scripts/commit-check",
+  "effects": "read-only",
+  "cases": [
+    {
+      "name": "empty pre-push input admits no branch update",
+      "argv": [
+        "--pre-push",
+        "origin",
+        "unused"
+      ],
+      "status": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "name": "invalid ref input is refused",
+      "argv": [
+        "--pre-push",
+        "origin",
+        "unused"
+      ],
+      "stdin": "partial\n",
+      "status": 2,
+      "stdout": "",
+      "stderr": "commit-check: unexpected pre-push line: 'partial'\n"
+    }
+  ]
+}

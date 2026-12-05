@@ -1,0 +1,28 @@
+{
+  "entry": ".process/adapters/claude/hooks/hot-files.py",
+  "cases": [
+    {
+      "name": "unrelated tool passes",
+      "event": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo fixture"
+        }
+      },
+      "status": 0,
+      "stream": "stdout",
+      "contains": "",
+      "quiet": true
+    },
+    {
+      "name": "malformed edit blocks",
+      "event": {
+        "tool_name": "Edit",
+        "tool_input": {}
+      },
+      "status": 2,
+      "stream": "stderr",
+      "contains": "hot-files hook:"
+    }
+  ]
+}

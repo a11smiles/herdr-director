@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/pr-metadata",
+  "uses": "K__scripts__pr-metadata.json"
+}

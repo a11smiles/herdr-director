@@ -1,0 +1,7 @@
+{
+  "entry": "scripts/tests/fake-gh/gh",
+  "state": [{"number": 7, "state": "open"}, {"number": 8, "state": "closed"}],
+  "argv": ["pr", "list", "--state", "open"],
+  "reply": [{"number": 7, "state": "open"}],
+  "unknownExit": 2
+}

@@ -1,0 +1,22 @@
+{
+  "path": "K/scripts/done-guard",
+  "effects": "read-only",
+  "cases": [
+    {
+      "name": "project without a tracker",
+      "argv": [],
+      "status": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "name": "unexpected option is refused",
+      "argv": [
+        "--fix"
+      ],
+      "status": 2,
+      "stdout": "",
+      "stderr": "usage: done-guard\n"
+    }
+  ]
+}

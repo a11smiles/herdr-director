@@ -1,0 +1,4 @@
+{
+  "entry": "scripts/tests/run_baseline_bugs.py",
+  "tests": 78
+}

@@ -1,0 +1,5 @@
+{
+  "entry": "scripts/tests/run_sql_pair_state.py",
+  "projectCase": "RecoverySchemaTests.test_persisted_numeric_identity_requires_integers",
+  "projectRunner": ".process/project/tests/run_sql_pair_state.py"
+}

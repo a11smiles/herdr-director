@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/hot-files",
+  "uses": "K__scripts__hot-files.json"
+}

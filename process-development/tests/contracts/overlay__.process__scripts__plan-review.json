@@ -1,0 +1,6 @@
+{
+  "entry": ".process/scripts/plan-review",
+  "uses": "K__scripts__plan-review.json",
+  "argv": [],
+  "usage": "usage: plan-review"
+}

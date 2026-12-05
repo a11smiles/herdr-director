@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/baseline-compare.py",
+  "uses": "K__scripts__baseline-compare.py.json"
+}

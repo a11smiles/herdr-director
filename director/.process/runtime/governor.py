@@ -1,0 +1,433 @@
+"""Validate a signed, attributable implementation ruling against its original packet."""
+
+from .dispatch import Refused, acknowledge, check_epoch, reserve, settle
+from .authority import canonical
+from .journal import Conflict
+import hashlib
+import fcntl
+import json
+from pathlib import Path
+import subprocess
+import os
+import tempfile
+import runpy
+import re
+from .governor_check import measure, interpret
+
+CASE_FIELDS={"project","issue","action","measurement","evidence","options","risk","category","criteria","nextActors"}
+DEFAULT_TARGET={"harness":"codex","model":"gpt-6.2-astra"}
+
+
+def governor_target(cfg):
+    return cfg.get("targets",{}).get("governor",DEFAULT_TARGET)
+
+
+def invocation_failure(error):
+    """Preserve the failing boundary without storing provider output or arguments."""
+    if isinstance(error,subprocess.TimeoutExpired):
+        return dict(kind="timeout",seconds=error.timeout)
+    if isinstance(error,subprocess.CalledProcessError):
+        return dict(kind="command-exit",code=error.returncode)
+    if isinstance(error,OSError):
+        return dict(kind="operating-system",errno=error.errno)
+    frame=error.__traceback__
+    boundary=None
+    while frame:
+        code=frame.tb_frame.f_code
+        if Path(code.co_filename).resolve()==Path(__file__).resolve():
+            boundary=code.co_name
+        frame=frame.tb_next
+    return dict(kind="invalid-response" if isinstance(error,json.JSONDecodeError) else "validation",
+                boundary=boundary)
+
+
+def read_case(state,digest,directory,authority):
+    """Recover the original verified result for a Director without invoking the model or the check."""
+    receipt=state.get("governorCases",{}).get(digest)
+    if not receipt or not re.fullmatch(r"[a-f0-9]{64}",digest):
+        raise Refused("unknown project Governor case")
+    action=state["actions"][receipt]
+    if action["status"]!="settled":
+        return dict(issue=action["issue"],route="await-evidence",receipt=receipt)
+    if action.get("failure")=="governor-invocation" and not action.get("evidence"):
+        return dict(issue=action["issue"],route="owner",reason="governor invocation failed",
+                    **({"diagnostic":action["diagnostic"]} if "diagnostic" in action else {}))
+    try:
+        raw=(Path(directory)/digest).read_bytes()
+    except OSError as error:
+        raise Refused("missing settled Governor evidence") from error
+    if hashlib.sha256(raw).hexdigest()!=action.get("evidence"):
+        raise Refused("Governor evidence differs from the project journal")
+    record=json.loads(raw)
+    ruling=record["ruling"]
+    packet={key:ruling[key] for key in CASE_FIELDS|{"conditional"} if key in ruling}
+    if (hashlib.sha256(canonical(packet)).hexdigest()!=digest or packet["project"]!=state["project"]
+            or packet["issue"]!=action["issue"]):
+        raise Refused("Governor ruling belongs to another case")
+    return dict(issue=action["issue"],**disposition(packet,ruling,record["signature"],authority,"verified-executor",
+                                                    action.get("assignedAgent",DEFAULT_TARGET)))
+
+
+def disposition(packet, ruling, signature, authority, principal, target=DEFAULT_TARGET):
+    if principal != "verified-executor":
+        raise Refused("governor result requires the registered executor")
+    authority.verify(ruling, signature, principal)
+    result = proposed_route(packet,ruling,target)
+    if result["route"]!="measure":
+        return result
+    spec = packet["conditional"]
+    observation = ruling.get("observation")
+    if not isinstance(observation,dict) or observation.get("check")!=spec["check"]:
+        raise Refused("missing registered check observation")
+    runs = observation.get("runs")
+    if not isinstance(runs,list) or not all(isinstance(run,dict) and type(run.get("status")) is int
+                                             and type(run.get("completed")) is bool for run in runs):
+        raise Refused("invalid registered check executions")
+    outcome = interpret(runs) if observation.get("subject")==spec["subject"] else "indeterminate"
+    if observation.get("result")!=outcome:
+        raise Refused("registered check result differs from observed executions")
+    if outcome=="indeterminate":
+        return dict(route="owner",action=packet["action"],reason="Registered check could not determine the outcome.")
+    return dict(result,route="implement",choice=spec["branches"][outcome],check=spec["check"],outcome=outcome,
+                subject=spec["subject"])
+
+
+def proposed_route(packet,ruling,target=DEFAULT_TARGET):
+    validate_packet(packet)
+    for field in packet:
+        if not packet.get(field) or ruling.get(field) != packet[field]:
+            raise Refused("governor packet mismatch: " + field)
+    if (
+        ruling.get("actor") != target["harness"]+"-governor"
+        or ruling.get("model") != target["model"]
+    ):
+        raise Refused("unapproved governor identity")
+    if packet.get("category") == "product":
+        return {"route": "backlog-question", "action": packet["action"]}
+    risk = packet["risk"]
+    if risk=="unknown":
+        citation = ruling.get("impactEvidence")
+        risk = ruling.get("impact")
+        if not isinstance(citation,str) or not citation.strip() or citation not in packet["evidence"]:
+            risk = "unknown"
+    if risk not in ("low","medium") or ruling.get("indeterminate") is not False:
+        if packet["risk"]=="unknown":
+            reason = "implementation risk "+risk if risk in ("high","critical") else "the evidence did not settle the implementation choice or its impact"
+            return {"route":"owner","action":packet["action"],"reason":reason}
+        return {"route": "owner", "action": packet["action"]}
+    choice = ruling.get("choice")
+    if choice not in packet["options"]:
+        raise Refused("governor selected an unknown option")
+    criterion = ruling.get("criterion")
+    actor = ruling.get("nextActor")
+    closure = ruling.get("closure")
+    if (criterion not in packet["criteria"] or actor not in packet["nextActors"] or
+            not isinstance(closure, str) or not closure.strip()):
+        raise Refused("governor ruling lacks an assigned criterion, next actor or closure condition")
+    citation = ruling.get("decidingEvidence",packet["evidence"])
+    if not isinstance(citation,str) or not citation.strip() or citation not in packet["evidence"]:
+        raise Refused("governor deciding evidence must quote the authenticated case")
+    route="implement"
+    if packet.get("conditional"):
+        if choice!="measure-"+packet["conditional"]["check"]:
+            raise Refused("conditional choice requires the registered check")
+        route="measure"
+    return {"route": route, "choice": choice, "action": packet["action"],
+            "criterion": criterion, "evidence": citation, "nextActor": actor, "closure": closure}
+
+
+def validate_packet(packet):
+    if (not isinstance(packet,dict) or not isinstance(packet.get("action"),str) or not packet["action"].strip()
+            or packet.get("category") not in {"implementation","product"}):
+        raise Refused("invalid governor case identity or category")
+    evidence = packet.get("evidence")
+    if (not isinstance(evidence, str) or not evidence
+            or hashlib.sha256(evidence.encode()).hexdigest() != packet.get("measurement")):
+        raise Refused("governor measurement does not identify the supplied evidence")
+    for field in ("criteria", "options", "nextActors"):
+        values = packet.get(field)
+        if not isinstance(values, list) or not values or not all(isinstance(v,str) and v.strip() for v in values):
+            raise Refused("invalid governor packet field: " + field)
+    if not CASE_FIELDS<=set(packet)<=CASE_FIELDS|{"conditional"}:
+        raise Refused("unknown or missing governor packet field")
+    if "conditional" in packet:
+        spec=packet["conditional"]
+        if (not isinstance(spec,dict) or set(spec)!={"check","subject","branches"} or spec["check"]!="nested-signal-exit"
+                or not isinstance(spec["subject"],str) or not re.fullmatch(r"[0-9a-f]{64}",spec["subject"])
+                or not isinstance(spec["branches"],dict) or set(spec["branches"])!={"pass","fail"}
+                or not all(isinstance(branch,str) for branch in spec["branches"].values())
+                or len(set(packet["options"]))!=3
+                or set(packet["options"])!={"measure-"+spec["check"],*spec["branches"].values()}):
+            raise Refused("invalid registered conditional choices")
+
+
+def read_verdict(transcript,*,classify=False,native=False):
+    answers = []
+    completed = 0
+    for line in transcript.splitlines():
+        event = json.loads(line)
+        kind = event.get("type")
+        if kind in {"item.started", "item.completed"}:
+            item = event["item"]
+            if item.get("type") not in {"agent_message", "reasoning"}:
+                raise Refused("governor used a tool outside the supplied evidence")
+            if kind == "item.completed" and item["type"] == "agent_message":
+                answers.append(item["text"])
+        elif kind == "turn.completed":
+            completed += 1
+            if event.get("usage", {}).get("output_tokens", 0) <= 0:
+                raise Refused("no governor inference recorded")
+        elif kind not in {"thread.started", "turn.started"}:
+            raise Refused("governor invocation did not complete cleanly")
+    if len(answers) != 1 or completed != 1:
+        raise Refused("governor must complete one measured decision")
+    return json.loads(answers[0]) if native else decision_fields(answers[0],classify)
+
+
+def decision_fields(text,classify):
+    decision = json.loads(text)
+    required = {"choice","criterion","nextActor","closure","indeterminate","decidingEvidence"}
+    if classify:
+        required.update({"impact","impactEvidence"})
+    if not isinstance(decision,dict) or set(decision)!=required:
+        raise Refused("unexpected governor answer shape")
+    return decision
+
+
+def provider_verdict(transcript,target,classify,*,native=False):
+    events=[json.loads(line) for line in transcript.splitlines()]
+    if any(not isinstance(e,dict) or not isinstance(e.get("type"),str) for e in events):
+        raise Refused("invalid Governor provider event")
+    kinds=[event["type"] for event in events]
+    if not events or kinds[-1]!="result" or kinds.count("result")!=1:
+        raise Refused("missing completed Governor decision")
+    result=events[-1]
+    if target["harness"]=="claude":
+        messages=[e.get("message") for e in events if e["type"]=="assistant"]
+        if (any(k not in {"system","assistant","rate_limit_event","result"} for k in kinds) or result.get("is_error") is not False
+                or result.get("num_turns")!=1 or result.get("usage",{}).get("output_tokens",0)<=0
+                or not messages or any(not isinstance(m,dict) or m.get("model")!=target["model"]
+                                       or not isinstance(m.get("content"),list) for m in messages)):
+            raise Refused("Claude Governor decision lacks one measured assigned model turn")
+        blocks=[block for message in messages for block in message["content"]]
+        if any(b["type"] not in {"text","thinking","redacted_thinking"} for b in blocks):
+            raise Refused("Claude Governor used a tool")
+        answers=[b["text"] for b in blocks if b["type"]=="text"]
+    else:
+        turns=[e.get("data") for e in events if e["type"]=="assistant.message"]
+        if (result.get("exitCode")!=0 or result.get("usage",{}).get("totalApiDurationMs",0)<=0
+                or kinds.count("assistant.turn_start")!=1 or kinds.count("assistant.turn_end")!=1
+                or any(k.startswith(("tool.","subagent.","permission.")) for k in kinds)
+                or any(not isinstance(m,dict) or m.get("model")!=target["model"] or m.get("toolRequests") for m in turns)):
+            raise Refused("Copilot Governor decision lacks one tool-free assigned model turn")
+        answers=[m["content"] for m in turns if m.get("phase")=="final_answer"]
+    if len(answers)!=1:
+        raise Refused("Governor must return a single answer")
+    return json.loads(answers[0]) if native else decision_fields(answers[0],classify)
+
+
+def record_session_hint(transcript,harness="codex"):
+    if isinstance(transcript,bytes):
+        transcript=transcript.decode("utf-8",errors="replace")
+    sessions=set()
+    for line in (transcript or "").splitlines():
+        try:
+            event=json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event,dict):
+            continue
+        session=None
+        if harness=="codex" and event.get("type")=="thread.started":
+            session=event.get("thread_id")
+        elif harness=="claude" and (event.get("type"),event.get("subtype"))==("system","init"):
+            session=event.get("session_id")
+        elif harness=="copilot" and event.get("type")=="session.start" and isinstance(event.get("data"),dict):
+            session=event["data"].get("sessionId")
+        if isinstance(session,str):
+            sessions.add(session)
+    if len(sessions)==1:
+        ledger=runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/agent_logs.py"))
+        ledger["update_hint"](harness,sessions.pop(),dict(role=harness+"-governor"))
+
+
+def invoke(packet, cwd, authority, key, *, target=DEFAULT_TARGET,run=subprocess.run,timeout=120):
+    validate_packet(packet)
+    classify = packet["risk"]=="unknown"
+    filename = "governor-impact-answer.schema.json" if classify else "governor-answer.schema.json"
+    schema = Path(__file__).resolve().parents[1]/"policy"/filename
+    contract=json.loads(schema.read_bytes())
+    choices=["measure-"+packet["conditional"]["check"]] if packet.get("conditional") else packet["options"]
+    for field,values in (("choice",choices),("criterion",packet["criteria"]),("nextActor",packet["nextActors"])):
+        contract["properties"][field]["enum"]=[*values,None]
+    guides = schema.parents[1]/"guide"
+    context = "\n".join((guides/(name+".md")).read_text() for name in ("herdr","governor"))
+    prompt = (context + "\nYou are the governor in this invocation. Use only the following case's evidence "
+              "and options to decide the written criterion. Return one decision. If the evidence cannot "
+              "decide, set indeterminate. Do not use tools.\n" + json.dumps(packet))
+    answer=provider_answer(cwd,target,prompt,contract,run=run,timeout=timeout,classify=classify)
+    ruling = {**packet, **answer, "actor":target["harness"]+"-governor", "model":target["model"]}
+    if proposed_route(packet,ruling,target)["route"]=="measure":
+        ruling["observation"]=measure(packet["conditional"]["subject"])
+    signature = authority.sign(ruling, key)
+    result = disposition(packet, ruling, signature, authority, "verified-executor",target)
+    return {"ruling": ruling, "signature": signature, "result": result}
+
+
+def provider_answer(cwd,target,prompt,contract,*,run=subprocess.run,timeout=120,classify=False,native=False):
+    argv = ["codex", "--no-daemon", "exec", "--ignore-user-config", "--ephemeral",
+            "--skip-git-repo-check", "--sandbox", "read-only", "--model", target["model"],
+            "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps",
+            "--disable", "plugins", "--disable", "multi_agent", "-c", 'web_search="disabled"',
+            "--json"]
+    harness=target["harness"]
+    env=dict(os.environ,PROCESS_ROLE=harness+"-governor")
+    if harness=="claude":
+        argv=["claude","-p","--tools","","--disable-slash-commands","--setting-sources","",
+              "--settings",'{"disableAllHooks":true}',"--system-prompt","Decide from the supplied evidence only.",
+              "--no-session-persistence","--strict-mcp-config",
+              "--mcp-config",'{"mcpServers":{}}',"--output-format","stream-json","--verbose","--max-turns","1",
+              "--model",target["model"]]
+    elif harness=="copilot":
+        env["COPILOT_HOME"]=str(Path(cwd)/"copilot")
+        argv=["copilot","--no-auto-update","--disable-builtin-mcps","--no-custom-instructions","--no-ask-user",
+              "--available-tools","--output-format","json","--model",target["model"]]
+    elif harness!="codex":
+        raise Refused("unregistered Governor harness")
+    if harness!="codex":
+        prompt+="\nReturn a single JSON object conforming to this schema:\n"+json.dumps(contract)
+    try:
+        if harness=="codex":
+            with tempfile.NamedTemporaryFile(mode="w",dir=cwd,suffix=".schema.json") as case_schema:
+                json.dump(contract,case_schema)
+                case_schema.flush()
+                reply=run([*argv,"--output-schema",case_schema.name,"-"],cwd=cwd,input=prompt,capture_output=True,
+                          text=True,timeout=timeout,check=True,env=env)
+        else:
+            reply=run(argv,cwd=cwd,input=prompt,capture_output=True,text=True,timeout=timeout,check=True,env=env)
+    except (subprocess.TimeoutExpired,subprocess.CalledProcessError) as error:
+        record_session_hint(error.stdout,harness)
+        raise
+    record_session_hint(reply.stdout,harness)
+    if harness=="codex":
+        return read_verdict(reply.stdout,classify=classify,native=native)
+    return provider_verdict(reply.stdout,target,classify,native=native)
+
+
+def decide_case(store, machine, epoch, packet, authority, evidence_dir, evaluate, *, target=DEFAULT_TARGET):
+    """Use a preauthenticated case. Journal identifiers only. A private signed record carries the ruling."""
+    validate_packet(packet)
+    digest = hashlib.sha256(canonical(packet)).hexdigest()
+    folder = Path(evidence_dir)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if folder.is_symlink() or folder.stat().st_uid != os.getuid() or folder.stat().st_mode & 0o077:
+        raise Refused("private governor evidence directory required")
+    artifact = folder / digest
+    with (folder/(digest+".lock")).open("a+b") as lock:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            _,state = store.read()
+            if not state or state["project"]!=packet["project"] or (state.get("owner") or {}).get("machine")!=machine:
+                raise Refused("governor case belongs to another broker")
+            check_epoch(state,epoch)
+            return {"route":"await-evidence","receipt":state.get("governorCases",{}).get(digest)}
+        return settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target)
+
+
+def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target):
+    digest = artifact.name
+    diagnostic=None
+    for _ in range(8):
+        base, state = store.read()
+        if (not state or state["project"] != packet["project"] or
+                (state.get("owner") or {}).get("machine") != machine):
+            raise Refused("governor case belongs to another broker")
+        check_epoch(state, epoch)
+        task = state.get("tasks", {}).get(str(packet["issue"]))
+        if not task or not set(packet["criteria"]) <= set(task["criteria"]):
+            raise Refused("governor packet exceeds registered criteria")
+        if packet["category"] == "product":
+            return {"route":"backlog-question", "action":packet["action"]}
+        if packet["risk"] not in {"low","medium","high","critical","unknown"}:
+            return {"route":"owner", "action":packet["action"]}
+        cases = state.setdefault("governorCases", {})
+        if digest in cases:
+            action_id = cases[digest]
+            target=state["actions"][action_id].get("assignedAgent",DEFAULT_TARGET)
+            if not artifact.is_file():
+                rec = state["actions"][action_id]
+                if rec.get("evidence"):
+                    raise Refused("missing settled governor evidence")
+                if rec.get("disposition") == "referred-to-owner":
+                    return dict(route="owner",action=packet["action"],reason="governor invocation failed",
+                                **({"diagnostic":rec["diagnostic"]} if "diagnostic" in rec else {}))
+                # The prior executor released its lock without leaving a signed ruling.
+            break
+        if packet["action"].startswith("implementation/") and packet["action"]!="implementation/"+str(task.get("active")):
+            raise Refused("implementation case no longer belongs to the assigned worker")
+        measurement_key = str(packet["issue"]) + "/" + packet["measurement"]
+        measurements = state.setdefault("governorMeasurements", {})
+        if measurement_key in measurements:
+            raise Refused("existing governor case already owns this measurement")
+        action = reserve(state, packet["issue"], "governor", digest, epoch, new_governor_measurement=True)
+        action["assignedAgent"]={key:target[key] for key in ("harness","model")}
+        if packet["action"].startswith("implementation/"):
+            action["workerReceipt"]=task["active"]
+        if packet.get("conditional"):
+            stage=task["stage"]
+            action["conditionalTask"]=dict(stage=stage,active=task["active"],plan=task.get("approvedPlan"),
+                artifact=task.get("artifact"),turns=len(state["stages"].get(f"{packet['issue']}/{stage}",[])))
+        action_id = action["id"]
+        cases[digest] = action_id
+        measurements[measurement_key] = action_id
+        try:
+            store.append(base, state)
+        except Conflict:
+            continue
+        try:
+            record = evaluate(packet)
+            disposition(packet, record["ruling"], record["signature"], authority, "verified-executor",target)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            diagnostic=invocation_failure(error)
+            record = None
+        if record is not None:
+            with tempfile.NamedTemporaryFile("w",dir=artifact.parent,delete=False) as out:
+                json.dump(record,out)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(out.name,artifact)
+        break
+    else:
+        raise Conflict("governor case reservation busy")
+    if artifact.is_file():
+        record = json.loads(artifact.read_text())
+        result = disposition(packet,record["ruling"],record["signature"],authority,"verified-executor",target)
+    else:
+        result = {"route":"owner", "action":packet["action"], "reason":"governor invocation failed"}
+        if diagnostic:
+            result["diagnostic"]=diagnostic
+    for _ in range(8):
+        base,state = store.read()
+        check_epoch(state,epoch)
+        item = state["actions"][action_id]
+        if item["status"] == "settled":
+            if item.get("evidence") != (hashlib.sha256(artifact.read_bytes()).hexdigest() if artifact.is_file() else None):
+                raise Refused("governor receipt differs from recorded evidence")
+            return result
+        if artifact.is_file():
+            acknowledge(state,action_id,epoch,"governor-executor")
+            settle(state,action_id,epoch,"approved" if result["route"]=="implement" else "referred-to-owner")
+            item["evidence"] = hashlib.sha256(artifact.read_bytes()).hexdigest()
+            if result.get("outcome"):
+                item["conditionalActor"]=result["nextActor"]
+        else:
+            item.update(status="settled", disposition="referred-to-owner", failure="governor-invocation")
+            if diagnostic:
+                item["diagnostic"]=diagnostic
+        try:
+            store.append(base,state)
+        except Conflict:
+            continue
+        return result
+    raise Conflict("governor ruling awaits journal reconciliation")

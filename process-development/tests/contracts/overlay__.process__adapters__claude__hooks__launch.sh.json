@@ -1,0 +1,33 @@
+{
+  "entry": ".process/adapters/claude/hooks/launch.sh",
+  "cases": [
+    {
+      "name": "delegate to checked brief",
+      "event": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "prompt": "Build.\nChecked: no file claims"
+        }
+      },
+      "status": 0,
+      "stream": "stdout",
+      "contains": "",
+      "quiet": true,
+      "argv": [
+        "brief-checked",
+        "block"
+      ]
+    },
+    {
+      "name": "unknown blocking core",
+      "event": {},
+      "status": 2,
+      "stream": "stderr",
+      "contains": "missing",
+      "argv": [
+        "missing-fixture-core",
+        "block"
+      ]
+    }
+  ]
+}

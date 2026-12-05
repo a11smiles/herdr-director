@@ -1,0 +1,249 @@
+"""Check a business analyst's criterion mappings against the measured native hierarchy."""
+from pathlib import PurePosixPath
+import re
+import subprocess
+from .dispatch import Refused
+from .split_coverage import split_gaps
+
+
+class SourceChanged(Refused):
+    pass
+
+
+def verify_source(repository,head,ref):
+    if (not isinstance(ref,dict) or set(ref)!={"path","blob","quote"} or not isinstance(ref["path"],str)
+            or not re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}",str(ref["blob"]))
+            or not re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}",head) or not description(ref["quote"])):
+        raise Refused("existing work needs a pinned source file and a verbatim observation")
+    path=PurePosixPath(ref["path"])
+    if str(path)!=ref["path"] or path.is_absolute() or not path.parts or any(p in {".git",".."} for p in path.parts):
+        raise Refused("existing work evidence escaped the project source")
+    command=["git","--no-replace-objects","-C",repository]
+    tree=subprocess.run([*command,"--literal-pathspecs","ls-tree","-z",head,"--",str(path)],capture_output=True,check=True,timeout=60)
+    if (tree.stdout.split(b"\t",1)[0] not in {f"{mode} blob {ref['blob']}".encode() for mode in ("100644","100755")}
+            or tree.stdout.partition(b"\t")[2]!=str(path).encode()+b"\0"):
+        raise SourceChanged(f"source evidence changed for {path}")
+    content=subprocess.run([*command,"cat-file","blob",ref["blob"]],capture_output=True,check=True,timeout=60)
+    if ref["quote"].encode() not in content.stdout:
+        raise Refused(f"quoted evidence is absent from {path}")
+
+
+def indexed(rows,key,expected,kind):
+    if not isinstance(rows,list) or any(not isinstance(row,dict) or type(row.get(key))!=int for row in rows):
+        raise Refused("invalid "+kind+" assessment")
+    found={row[key]:row for row in rows}
+    if set(found)!=set(expected) or len(rows)!=len(found):
+        raise Refused("assessment must cover each "+kind+" exactly once")
+    return found
+
+
+def description(value):
+    return isinstance(value,str) and bool(value.strip()) and len(value)<=4000
+
+
+def scope_conflicts(items,rows,tasks):
+    if not isinstance(rows,list):
+        raise Refused("an assessment must identify scope conflicts or record an empty list")
+    failures=[]
+    for row in rows:
+        if (not isinstance(row,dict) or set(row)!={"kind","reason","citations"} or
+                row["kind"] not in {"contradiction","duplicate-owner","dependency-conflict"} or not description(row["reason"])
+                or not isinstance(row["citations"],list) or len(row["citations"])<2):
+            raise Refused("scope conflict needs its type, reason and both affected criteria")
+        affected=set()
+        for citation in row["citations"]:
+            if not isinstance(citation,dict) or set(citation)!={"issue","criterion","quote"}:
+                raise Refused("scope conflict requires a written criterion citation")
+            issue,n=citation["issue"],citation["criterion"]
+            if (type(issue)!=int or issue not in items or type(n)!=int or not 1<=n<=len(items[issue]["criteria"])
+                    or not description(citation["quote"]) or citation["quote"] not in items[issue]["criteria"][n-1]
+                    or (issue,n) in affected):
+                raise Refused("scope conflict citation differs from the written criterion")
+            affected.add((issue,n))
+        related=sorted({i for i,_ in affected})
+        if row["kind"]=="duplicate-owner" and len(set(related).intersection(tasks))<2:
+            raise Refused("duplicated ownership must identify two distinct delivery Tasks")
+        failures.extend(dict(issue=i,criterion=n,reason=row["reason"],conflict=row["kind"],affected=related)
+                        for i,n in sorted(affected))
+    return failures
+
+
+def evaluate(context,report,verify_existing,*,split_sources=()):
+    root=context["requirement"]
+    number=root["number"]
+    if not isinstance(report,dict) or report.get("digest")!=context["digest"]:
+        raise Refused(f"coverage assessment is stale for Requirement #{number}")
+    fields={"digest","outcomes","criteria","questions","gaps"}
+    if "prerequisites" in report:
+        fields.add("prerequisites")
+    if context.get("checkConflicts") or "conflicts" in report:
+        fields.add("conflicts")
+    if "newTasks" in report:
+        fields.add("newTasks")
+    if "requirementSplit" in report:
+        fields.add("requirementSplit")
+    if set(report) not in (fields,fields|{"splitCoverage"}):
+        raise Refused("invalid coverage assessment fields")
+    tasks={row["number"]:row for row in context["tasks"]}
+    dependencies=report.get("prerequisites",[])
+    if not isinstance(dependencies,list):
+        raise Refused("prerequisite evidence must identify individual Task relationships")
+    verified=set()
+    for proof in dependencies:
+        if not isinstance(proof,dict) or set(proof)!={"consumer","producer","needs","delivers","input","source"}:
+            raise Refused("a prerequisite must name the needed input, its source and both written outcomes")
+        n,p=proof["consumer"],proof["producer"]
+        if (type(n)!=int or type(p)!=int or n==p or n not in tasks or p not in tasks or (n,p) in verified
+                or proof["needs"] not in tasks[n]["criteria"] or proof["delivers"] not in tasks[p]["criteria"]
+                or not description(proof["input"]) or not isinstance(proof["source"],dict) or not description(proof["source"].get("quote"))
+                or proof["input"] not in proof["source"].get("quote","")
+                or not any(edge["number"]==p and edge["rule"]=="same-parent-peer"
+                           and edge["repository"].casefold()==context["repository"].casefold()
+                           for edge in tasks[n].get("dependencies",[]))):
+            raise Refused("prerequisite evidence must match the native edge, both written criteria and observed input")
+        verify_existing(proof["source"])
+        verified.add((n,p))
+    items={number:root,**tasks}
+    failures=[]
+    if "conflicts" in fields:
+        failures.extend(scope_conflicts(items,report["conflicts"],tasks))
+    cycle=context.get("workload",{}).get("cycle",[])
+    if cycle:
+        failures.append(dict(issue=number,reason="Native Task dependencies form a cycle: "+" -> ".join(f"#{n}" for n in cycle)))
+    size=context["size"]
+    capacity=context.get("capacity")
+    work=context.get("workload",{})
+    if capacity and (work.get("longestKnownMinutes") or 0)>capacity["durationDays"]*24*60:
+        chain=" -> ".join(f"#{n}" for n in work["longestKnownChain"])
+        failures.append(dict(issue=number,reason=f"Recorded sequential work on {chain} exceeds the full iteration duration"))
+    if capacity and not capacity["fits"]:
+        failures.append(dict(issue=number,reason=f"Iteration has {capacity['availableSlots']} available Task slots for "
+                             f"{len(capacity['additionalTasks'])} additional Tasks"))
+    if not size["ready"]:
+        failures.append(dict(issue=number,reason=f"Requirement sizing failed ({size['proposedCount']} Tasks, other iteration {size['otherIteration']})"))
+    outcomes=indexed(report["outcomes"],"issue",items,"Requirement or Task")
+    compound={}
+    for n,row in outcomes.items():
+        results=row.get("results")
+        if (set(row)!={"issue","results"} or not isinstance(results,list) or
+                any(not description(text) for text in results) or len(set(results))!=len(results)):
+            raise Refused(f"invalid independently demonstrable outcomes on #{n}")
+        if len(results)!=1:
+            compound[n]=results
+    retired={s["issue"] for s in split_sources if s["issue"] in tasks and tasks[s["issue"]]["state"]=="closed"}
+    assignments=report.get("splitCoverage",[])
+    split_failures=(split_gaps(split_sources,assignments,tasks,outcomes,context["repository"])
+                   if split_sources or "splitCoverage" in report else [])
+    transfers={}
+    if not split_failures:
+        for assignment in assignments:
+            owners=[r["task"] for r in assignment["owners"]]
+            if assignment["issue"] not in owners:
+                transfers[assignment["issue"]]=sorted(owners)
+        retired.update(transfers)
+    for n,results in compound.items():
+        if n not in retired:
+            failures.append(dict(issue=n,reason="split independent outcomes" if results else "missing verifiable outcome",outcomes=results))
+    criteria=indexed(report["criteria"],"criterion",range(1,len(root["criteria"])+1),"Requirement criterion")
+    if not criteria:
+        failures.append(dict(issue=number,reason="missing written acceptance criteria"))
+    for i,row in criteria.items():
+        if set(row)!={"criterion","expected","implementation","verification","existing"}:
+            raise Refused(f"invalid coverage fields for #{number} criterion {i}")
+        if not description(row["expected"]):
+            failures.append(dict(issue=number,criterion=i,reason="missing observable expected result"))
+        existing=row["existing"]
+        if not isinstance(existing,dict) or set(existing)!={"implementation","verification"}:
+            raise Refused("invalid existing implementation evidence")
+        for role in ("implementation","verification"):
+            refs=row[role]
+            if not isinstance(refs,list) or not isinstance(existing[role],list):
+                raise Refused("invalid child Task coverage")
+            for ref in existing[role]:
+                verify_existing(ref)
+            if not refs and not existing[role]:
+                failures.append(dict(issue=number,criterion=i,reason="missing "+role+" coverage"))
+            seen=set()
+            for ref in refs:
+                if not isinstance(ref,dict) or set(ref)!={"task","criterion"}:
+                    raise Refused("coverage must name a direct Task criterion")
+                n,j=ref["task"],ref["criterion"]
+                if type(n)!=int or n not in tasks or type(j)!=int or not 1<=j<=len(tasks[n]["criteria"]) or (n,j) in seen:
+                    raise Refused(f"invalid direct Task criterion for #{number} criterion {i}")
+                seen.add((n,j))
+                if n in retired:
+                    failures.append(dict(issue=n,reason=f"retired aggregate cannot supply {role} for Requirement criterion {i}"))
+    routes,decision_gaps=question_routes(context["questions"],report["questions"],root["criteria"],context["feature"]["number"],context.get("decisionOwner"))
+    failures.extend(decision_gaps)
+    gaps=report["gaps"]
+    if not isinstance(gaps,list):
+        raise Refused("invalid analyst findings")
+    question_ids={q["number"] for q in context["questions"]}
+    for gap in gaps:
+        if (not isinstance(gap,dict) or set(gap)!={"issue","reason"} or type(gap["issue"])!=int
+                or gap["issue"] not in items.keys()|question_ids or not description(gap["reason"])):
+            raise Refused("analyst gaps must name an affected issue and its missing result or decision")
+        failures.append(gap)
+    failures.extend(split_failures)
+    proposals=[]
+    if report.get("newTasks") is not None:
+        from .planning_filing import verify_tasks
+        proposals=verify_tasks(context,report)
+    coverage_gaps={"missing implementation coverage","missing verification coverage"}
+    if (proposals and not size["proposedCount"] and size.get("iteration") and not size["otherIteration"]
+            and not size.get("placementDecision")):
+        coverage_gaps.add("Requirement sizing failed (0 Tasks, other iteration [])")
+    may_file=proposals and all(g["reason"] in coverage_gaps and g["issue"]==number for g in failures)
+    partition=None
+    if "requirementSplit" in report:
+        from .requirement_split import check_partition,sibling_scopes
+        oversized=(size["proposedCount"]>10 or size["otherIteration"] or
+                   capacity and (not capacity["fits"] or (work.get("longestKnownMinutes") or 0)>capacity["durationDays"]*24*60))
+        partition=check_partition(context,report,criteria,outcomes[number]["results"],oversized)
+        partition["siblings"]=sibling_scopes(context,partition)
+    return dict(requirement=number,digest=context["digest"],ready=not failures,gaps=failures,
+                **({"requirementSplit":partition} if partition else {}),
+                **({"taskProposals":len(proposals)} if may_file and not gaps else {}),
+                **({"questionRoutes":routes} if routes else {}),
+                **({"splitDeliveries":transfers} if transfers and not failures else {}))
+
+
+def question_routes(native,assessment,criteria,feature,owner):
+    questions=indexed(assessment,"issue",[q["number"] for q in native],"Question")
+    failures=[]
+    routes=[]
+    for q in native:
+        n=q["number"]
+        row=questions[n]
+        applies=row.get("criteria")
+        if (set(row)!={"issue","criteria","reason","answer"} or not description(row["reason"]) or not isinstance(applies,list)
+                or any(type(i)!=int or not 1<=i<=len(criteria) for i in applies) or len(set(applies))!=len(applies)):
+            raise Refused(f"Question #{n} requires an explicit applicability decision")
+        if q["parent"]==feature and not applies:
+            continue
+        answer=row["answer"]
+        comments={r["id"]:r["body"] for r in q["ownerComments"]}
+        cited=(isinstance(answer,dict) and set(answer)-{"incorporated"}=={"comment","quote"}
+               and type(answer["comment"])==int and description(answer["quote"])
+               and answer["quote"] in comments.get(answer["comment"],"")
+               and not re.fullmatch(r"Closed \d{4}-\d{2}-\d{2}\.",answer["quote"].strip()))
+        if not q["resolved"] or not cited:
+            failures.append(dict(issue=n,reason="applicable Question needs a recorded owner answer and resolution"))
+            prior=[i for i,body in comments.items() if not re.fullmatch(r"Closed \d{4}-\d{2}-\d{2}\.",body.strip())]
+            if prior:
+                routes.append(dict(issue=n,parent=q["parent"],criteria=applies,role="business-analyst",
+                                   comments=prior,next="reconcile-owner-response"))
+            else:
+                routes.append(dict(issue=n,parent=q["parent"],criteria=applies,role="product-owner",
+                                   owner=owner,next="record-answer-on-backlog-question"))
+            continue
+        citations=answer.get("incorporated")
+        if (not applies or not isinstance(citations,list) or len(citations)!=len(applies) or
+                any(not isinstance(c,dict) or set(c)!={"criterion","quote"} or type(c["criterion"])!=int
+                    or c["criterion"] not in applies or not description(c["quote"])
+                    or c["quote"] not in criteria[c["criterion"]-1] for c in citations)
+                or {c["criterion"] for c in citations}!=set(applies)):
+            failures.append(dict(issue=n,reason="owner answer needs a current written criterion citation for each affected outcome"))
+            routes.append(dict(issue=n,parent=q["parent"],criteria=applies,role="business-analyst",answerComment=answer["comment"],
+                               next="incorporate-answer-in-written-criteria"))
+    return routes,failures

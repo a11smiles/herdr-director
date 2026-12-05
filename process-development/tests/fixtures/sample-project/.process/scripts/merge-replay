@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Replay the merges that landed on the default branch since a base, in merge order, in a scratch repository, and report
+# each applied merge and each skipped PR with its reason. It changes no branch. Usage: merge-replay --base <ref>
+# [--main <ref>] [<PR number or SHA>...]. The rules and exit codes are in merge-replay.py. -B and the pycache prefix
+# keep Python from writing or loading bytecode in the checkout.
+exec python3 -I -B -X pycache_prefix=/nonexistent/merge-replay-no-bytecode "$(dirname "$0")/merge-replay.py" "$@"

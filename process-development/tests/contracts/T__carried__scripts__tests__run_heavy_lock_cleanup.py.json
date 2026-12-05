@@ -1,0 +1,4 @@
+{
+  "entry": "scripts/tests/run_heavy_lock_cleanup.py",
+  "tests": 6
+}

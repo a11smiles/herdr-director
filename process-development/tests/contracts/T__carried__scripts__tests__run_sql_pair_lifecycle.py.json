@@ -1,0 +1,5 @@
+{
+  "entry": "scripts/tests/run_sql_pair_lifecycle.py",
+  "projectCase": "LifecycleTests.test_lifecycle_keeps_lease_through_fixed_validation_and_cleanup",
+  "projectRunner": ".process/project/tests/run_sql_pair_lifecycle.py"
+}

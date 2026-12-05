@@ -1,0 +1,50 @@
+"""Read an explicitly selected repository configuration from any linked worktree."""
+
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+
+from .dispatch import Refused
+
+
+def private_configuration(path):
+    if path.is_symlink():
+        raise Refused("broker configuration cannot be a symlink")
+    observed = path.stat()
+    if not stat.S_ISREG(observed.st_mode) or observed.st_uid!=os.getuid() or observed.st_mode&0o077:
+        raise Refused("broker configuration must be an owner-private regular file")
+    return json.loads(path.read_text())
+
+
+def project_binding(cwd):
+    p = subprocess.run(
+        ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+    )
+    if p.returncode:
+        raise Refused("choose a registered project checkout")
+    root = Path(p.stdout.strip()).resolve(strict=True)
+    file = root / ".process/project.json"
+    try:
+        resolved = file.resolve(strict=True)
+        if not resolved.is_relative_to(root):
+            raise Refused("project config escaped worktree")
+        data = json.loads(resolved.read_text())
+        slug = data["repository"]["slug"]
+        branch = data["repository"]["defaultBranch"]
+    except (OSError, KeyError, ValueError, TypeError) as error:
+        raise Refused("invalid project configuration") from error
+    if not isinstance(slug, str) or not re.fullmatch(
+        r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", slug
+    ):
+        raise Refused("invalid repository slug")
+    if not isinstance(branch, str) or not branch or branch.startswith("-"):
+        raise Refused("invalid default branch")
+    from .contracts import project_values,project_targets
+    project_values(data)
+    project_targets(data)
+    return {"slug": slug, "root": str(root), "branch": branch, "project": data}

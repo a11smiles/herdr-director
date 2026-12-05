@@ -9,6 +9,14 @@ A layout, a theme and one mod for herdr-app. Together they turn the window into 
 
 Everything runs on herdr-app and herdr-core. GitHub goes through your own `gh` login.
 
+## Install the shared process
+
+The Director development clone owns the shared source under `.process/`. The Director release supplies the signed process bundle under `director/.process/` in the installed Herdr profile (normally `~/.config/herdr-app`). Deploy the theme, layouts, mod and helpers together. Keep project configuration in each project's `.process/project.json`.
+
+In Agent Instructions, select the machine and click **Update**. Its installed helper verifies the bundle against the trusted publisher, installs a version under `~/.process/releases/`, switches `~/.process/current`, and updates the managed instruction blocks for Claude, Codex and Copilot. The Director store reads each target back for the dialog. A failed update can be retried on the same machine. Runtime commands use `~/.process/bin/process`, independently of the development clone and installed theme.
+
+For recovery, pause new work and reinstall the previous trusted compatible bundle using the same Update action. Preserve the journal and machine state when switching releases. Reconcile outstanding deliveries before enabling dispatch or the train. See the installed `~/.process/current/guide/installation.md` for machine registration, trust prerequisites and project-specific harness assignments.
+
 ```
 layouts/director.json        the layout (rail · nav · content stack · status bar)
 themes/director.json         the Director theme (picked automatically by the layout)

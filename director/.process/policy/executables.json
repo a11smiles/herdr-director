@@ -1,0 +1,216 @@
+{
+  "scripts/coaching-events.js": ["test_hosted_worker_tool.WorkerToolTests.test_hosted_event_stream_preserves_tool_counts_without_publishing_prompt_text"],
+  "runtime/hosted_worker.py": ["test_hosted_worker_tool.WorkerToolTests.test_governed_launch_keeps_dynamic_instructions_in_the_readonly_grant", "test_hosted_worker_tool.WorkerToolTests.test_http_endpoint_rejects_unowned_access_and_refuses_a_missing_worker", "test_hosted_worker_tool.WorkerToolTests.test_provider_receives_only_its_assigned_remote_tool", "test_hosted_worker_tool.WorkerToolTests.test_interactive_controller_checks_the_effective_tools_before_starting", "test_hosted_worker_tool.WorkerToolTests.test_interactive_snapshots_count_only_the_assigned_codex_thread", "test_hosted_worker_tool.WorkerToolTests.test_controller_waits_for_the_assigned_containers_tool_before_launch"],
+  "runtime/worker-tool.cjs": ["test_hosted_worker_tool.WorkerToolTests.test_stdio_server_exposes_only_the_assigned_shell_and_returns_its_real_output"],
+  "scripts/director-state": ["test_director_state.DirectorStateTests.test_concurrent_before_and_after_survive_as_valid_private_trace"],
+  "scripts/director-state.py": ["test_retained_executables.RetainedContractTests.test_read_only_command_contracts"],
+  "adapters/herdr/director-guards": ["test_herdr_adapter.HerdrAdapterTests.test_both_guard_entries_count_idle_sessions_and_only_reap_after_settlement"],
+  "adapters/herdr/director_guards.py": ["test_herdr_adapter.HerdrAdapterTests.test_both_guard_entries_count_idle_sessions_and_only_reap_after_settlement"],
+  "adapters/herdr/herdr-adapter": ["test_herdr_adapter.HerdrAdapterTests.test_both_installed_entries_start_only_the_named_issue_through_the_project_director"],
+  "adapters/herdr/herdr-adapter.py": ["test_herdr_adapter.HerdrAdapterTests.test_both_installed_entries_start_only_the_named_issue_through_the_project_director"],
+  "adapters/claude/hooks/review-limit.py": ["test_review_permit_policy.ReviewPermitPolicyTests.test_hook_leaves_unrelated_commands_alone_and_refuses_invalid_review_input"],
+  "scripts/plan-review": ["test_retained_entrypoints.WrapperTests.test_plan_tools_require_the_worktree_and_owning_herdr_terminal"],
+  "scripts/plan_review.py": ["test_retained_entrypoints.WrapperTests.test_plan_tools_require_the_worktree_and_owning_herdr_terminal"],
+  "scripts/plan-tab": ["test_retained_entrypoints.WrapperTests.test_plan_tools_require_the_worktree_and_owning_herdr_terminal"],
+  "scripts/plan_tab.py": ["test_retained_entrypoints.WrapperTests.test_plan_tools_require_the_worktree_and_owning_herdr_terminal"],
+  "scripts/delegate": ["retained.delegate"],
+  "scripts/delegate.py": ["retained.delegate"],
+  "scripts/manual-ops-audit": ["test_retained_entrypoints.WrapperTests.test_audit_reports_the_exact_uncovered_project_instruction"],
+  "scripts/manual_ops_audit.py": ["test_retained_entrypoints.WrapperTests.test_audit_reports_the_exact_uncovered_project_instruction"],
+  "adapters/claude/hooks/session-state.py": ["test_claude_hook_entries.ClaudeHookTests.test_session_start_routes_the_existing_assignment_to_its_director"],
+  "adapters/claude/hooks/session-state.sh": ["test_claude_hook_entries.ClaudeHookTests.test_session_start_routes_the_existing_assignment_to_its_director"],
+  "adapters/claude/hooks/commit-check.py": ["test_claude_hook_entries.ClaudeHookTests.test_managed_hooks_use_release_commands_in_the_event_checkout"],
+  "adapters/claude/hooks/hot-files.py": ["test_claude_hook_entries.ClaudeHookTests.test_managed_hooks_use_release_commands_in_the_event_checkout"],
+  "adapters/claude/hooks/done-guard.py": ["test_claude_hook_entries.ClaudeHookTests.test_managed_hooks_use_release_commands_in_the_event_checkout"],
+  "adapters/claude/hooks/command-guard.py": ["test_claude_hook_entries.ClaudeHookTests.test_command_guard_identifies_force_push_before_execution"],
+  "adapters/claude/hooks/dispatch-status.py": ["test_claude_hook_entries.ClaudeHookTests.test_dispatch_and_registry_hooks_read_only_the_selected_project"],
+  "adapters/claude/hooks/guardrail-integrity.py": ["test_claude_hook_entries.ClaudeHookTests.test_integrity_denies_an_unverified_project_without_performing_the_tool"],
+  "adapters/claude/hooks/guardrail-integrity.sh": ["test_claude_hook_entries.ClaudeHookTests.test_integrity_denies_an_unverified_project_without_performing_the_tool"],
+  "adapters/claude/hooks/registry-reminder.py": ["test_claude_hook_entries.ClaudeHookTests.test_dispatch_and_registry_hooks_read_only_the_selected_project"],
+  "adapters/claude/hooks/registry-reminder.sh": ["test_claude_hook_entries.ClaudeHookTests.test_dispatch_and_registry_hooks_read_only_the_selected_project"],
+  "adapters/claude/hooks/launch.sh": ["test_claude_hook_entries.ClaudeHookTests.test_message_and_stop_apply_time_rule_without_repeating_stop"],
+  "adapters/claude/hooks/no-scripted-replace.sh": ["test_claude_hook_entries.ClaudeHookTests.test_scripted_edit_refused_while_read_only_filter_passes"],
+  "adapters/claude/hooks/no-scripted-replace.py": ["test_claude_hook_entries.ClaudeHookTests.test_scripted_edit_refused_while_read_only_filter_passes"],
+  "adapters/claude/hooks/brief-checked.sh": ["test_claude_hook_entries.ClaudeHookTests.test_brief_checks_the_dispatched_prompt"],
+  "adapters/claude/hooks/brief-checked.py": ["test_claude_hook_entries.ClaudeHookTests.test_brief_checks_the_dispatched_prompt"],
+  "adapters/claude/hooks/message-times.sh": ["test_claude_hook_entries.ClaudeHookTests.test_message_and_stop_apply_time_rule_without_repeating_stop"],
+  "adapters/claude/hooks/message-times.py": ["test_claude_hook_entries.ClaudeHookTests.test_message_and_stop_apply_time_rule_without_repeating_stop"],
+  "adapters/claude/hooks/reply-times.py": ["test_claude_hook_entries.ClaudeHookTests.test_message_and_stop_apply_time_rule_without_repeating_stop"],
+  "scripts/done-guard": ["retained.done-guard"],
+  "scripts/done-guard.py": ["retained.done-guard"],
+  "adapters/codex/scripts/loop-usage": ["test_retained_entrypoints.WrapperTests.test_loop_usage_reads_only_the_selected_project_and_disposable_session_directory"],
+  "adapters/codex/scripts/loop-usage.py": ["test_retained_entrypoints.WrapperTests.test_loop_usage_reads_only_the_selected_project_and_disposable_session_directory"],
+  "scripts/heavy-lane.sh": ["test_retained_entrypoints.WrapperTests.test_shared_heavy_and_complete_gates_reject_unreadable_project_data_before_external_work"],
+  "scripts/heavy_lane.py": ["test_retained_entrypoints.WrapperTests.test_shared_heavy_and_complete_gates_reject_unreadable_project_data_before_external_work"],
+  "scripts/complete-check": ["test_retained_entrypoints.WrapperTests.test_shared_heavy_and_complete_gates_reject_unreadable_project_data_before_external_work",
+    "test_retained_executables.RetainedContractTests.test_completion_gate_reads_the_selected_project_at_installed_and_hosted_paths"],
+  "scripts/complete-check.py": ["test_retained_entrypoints.WrapperTests.test_shared_heavy_and_complete_gates_reject_unreadable_project_data_before_external_work",
+    "test_retained_executables.RetainedContractTests.test_completion_gate_reads_the_selected_project_at_installed_and_hosted_paths"],
+  "scripts/run-cleanup": ["test_retained_entrypoints.WrapperTests.test_installed_cleanup_stays_off_without_the_project_capability"],
+  "scripts/run-cleanup.py": ["test_retained_entrypoints.WrapperTests.test_installed_cleanup_stays_off_without_the_project_capability"],
+  "scripts/run-checks.sh": ["test_retained_entrypoints.WrapperTests.test_installed_check_runner_resolves_project_callbacks_before_selecting_the_suite"],
+  "scripts/run_checks.py": ["test_retained_entrypoints.WrapperTests.test_installed_check_runner_resolves_project_callbacks_before_selecting_the_suite"],
+  "scripts/check-instructions.sh": ["test_retained_entrypoints.WrapperTests.test_instruction_checker_uses_the_selected_project_and_reports_its_broken_local_link"],
+  "scripts/check_instructions.py": ["test_retained_entrypoints.WrapperTests.test_instruction_checker_uses_the_selected_project_and_reports_its_broken_local_link"],
+  "scripts/check-mirrors.sh": ["test_retained_entrypoints.WrapperTests.test_installed_mirror_and_switch_checkers_read_the_named_project"],
+  "scripts/check_mirrors.py": ["test_retained_entrypoints.WrapperTests.test_installed_mirror_and_switch_checkers_read_the_named_project"],
+  "scripts/check-test-switches.sh": ["test_retained_entrypoints.WrapperTests.test_installed_mirror_and_switch_checkers_read_the_named_project"],
+  "scripts/check_test_switches.py": ["test_retained_entrypoints.WrapperTests.test_installed_mirror_and_switch_checkers_read_the_named_project"],
+  "scripts/test-slot": [
+    "test_retained_entrypoints.WrapperTests.test_shared_test_slot_reads_project_admission_and_preserves_argv_and_exit"
+  ],
+  "scripts/test_slot.py": [
+    "test_retained_entrypoints.WrapperTests.test_shared_test_slot_reads_project_admission_and_preserves_argv_and_exit"
+  ],
+  "scripts/tests/run_heavy_lock.py": [
+    "test_governor_check.GovernorCheckTests.test_release_probe_exercises_both_nested_signal_cases"
+  ],
+  "runtime/native_plan_record.py": [
+    "test_native_plan_record.NativePlanRecordTests.test_child_uses_its_project_module_and_refuses_changed_scope_before_git"
+  ],
+  "adapters/codex/scripts/set-verdict": [
+    "test_retained_entrypoints.WrapperTests.test_shared_verdict_uses_the_selected_project_without_an_actor",
+    "test_delivery_publish.DeliveryPublishTests.test_actual_writer_resumes_after_lost_readback_and_closes_the_capped_slot"
+  ],
+  "adapters/codex/scripts/set-verdict.py": [
+    "retained.set-verdict",
+    "test_delivery_publish.DeliveryPublishTests.test_same_sha_on_another_pr_is_refused_before_any_external_write"
+  ],
+  "bin/process": [
+    "test_registration.RegistrationTests.test_register_from_two_clones_reuses_one_paused_project_with_existing_signer",
+    "test_cli.CliTests.test_candidates_reads_configured_project_without_claiming_a_task",
+    "test_cli.CliTests.test_real_entry_accepts_spaced_paths_without_evaluation"
+  ],
+  "scripts/agent-note": [
+    "test_retained_entrypoints.WrapperTests.test_each_retained_wrapper_forwards_all_arguments"
+  ],
+  "scripts/agent-ledger": [
+    "test_retained_entrypoints.WrapperTests.test_each_retained_wrapper_forwards_all_arguments"
+  ],
+  "scripts/pr-metadata": [
+    "test_retained_entrypoints.WrapperTests.test_each_retained_wrapper_forwards_all_arguments",
+    "test_retained_entrypoints.WrapperTests.test_shared_metadata_validates_the_callers_config"
+  ],
+  "scripts/agent_note.py": [
+    "retained.agent-note"
+  ],
+  "scripts/agent_logs.py": [
+    "retained.agent-ledger"
+  ],
+  "scripts/pr-metadata.py": [
+    "retained.pr-metadata",
+    "test_promotion_finish.PromotionFinishTests.test_hosted_metadata_selects_the_registered_train_and_checks_the_recorded_heads"
+  ],
+  "scripts/review-queue": [
+    "test_retained_entrypoints.WrapperTests.test_each_retained_wrapper_forwards_all_arguments"
+  ],
+  "scripts/review-queue.py": [
+    "retained.review-queue"
+  ],
+  "scripts/review-scope": [
+    "test_retained_entrypoints.WrapperTests.test_shared_review_scope_uses_registered_checkout"
+  ],
+  "scripts/review-scope.py": [
+    "test_retained_entrypoints.WrapperTests.test_shared_review_scope_uses_registered_checkout"
+  ],
+  "scripts/criteria": ["test_retained_entrypoints.WrapperTests.test_shared_criteria_requires_verifiable_qa_record"],
+  "scripts/criteria.py": ["test_retained_entrypoints.WrapperTests.test_shared_criteria_requires_verifiable_qa_record"],
+  "scripts/train-record": [
+    "test_retained_entrypoints.WrapperTests.test_each_retained_wrapper_forwards_all_arguments",
+    "test_retained_entrypoints.WrapperTests.test_shared_train_record_selects_the_callers_checkout"
+  ],
+  "scripts/commit-check": [
+    "test_retained_entrypoints.WrapperTests.test_each_retained_wrapper_forwards_all_arguments"
+  ],
+  "scripts/commit-check.py": [
+    "retained.commit-check"
+  ],
+  "scripts/row-timing": ["retained.row-timing","test_retained_entrypoints.WrapperTests.test_matrix_checkout_can_run_its_timing_wrapper"],
+  "scripts/row-timing.py": ["retained.row-timing"],
+  "scripts/ready-check": ["retained.ready-check"],
+  "scripts/hot-files": ["retained.hot-files"],
+  "scripts/hot-files.py": ["retained.hot-files"],
+  "scripts/launch-rules": ["test_retained_entrypoints.WrapperTests.test_shared_launch_rules_read_project_and_enforce_paged_task_cap"],
+  "scripts/launch-rules.py": ["test_retained_entrypoints.WrapperTests.test_shared_launch_rules_read_project_and_enforce_paged_task_cap"],
+  "scripts/merge-replay": ["test_retained_entrypoints.WrapperTests.test_shared_merge_replay_leaves_the_base_checkout_untouched"],
+  "scripts/merge-replay.py": ["test_retained_entrypoints.WrapperTests.test_shared_merge_replay_leaves_the_base_checkout_untouched"],
+  "scripts/ready-check.py": ["retained.ready-check"],
+  "scripts/trunk-check": ["test_retained_entrypoints.WrapperTests.test_shared_trunk_checker_reads_project_opt_in"],
+  "scripts/trunk-check.py": ["test_retained_entrypoints.WrapperTests.test_shared_trunk_checker_reads_project_opt_in"],
+  "scripts/provenance-check": ["test_retained_entrypoints.WrapperTests.test_provenance_entries_use_the_selected_project"],
+  "scripts/provenance-check.py": ["test_retained_entrypoints.WrapperTests.test_provenance_entries_use_the_selected_project"],
+  "scripts/provenance-claims": ["test_retained_entrypoints.WrapperTests.test_provenance_entries_use_the_selected_project"],
+  "scripts/provenance-claims.py": ["test_retained_entrypoints.WrapperTests.test_provenance_entries_use_the_selected_project"],
+  "scripts/provenance-locate": ["test_retained_entrypoints.WrapperTests.test_provenance_entries_use_the_selected_project"],
+  "scripts/provenance-locate.py": ["test_retained_entrypoints.WrapperTests.test_provenance_entries_use_the_selected_project"],
+  "scripts/baseline-compare": ["test_retained_entrypoints.WrapperTests.test_baseline_compare_respects_the_registered_projects_opt_in"],
+  "scripts/baseline-bugs": ["test_retained_entrypoints.WrapperTests.test_shared_baseline_filing_respects_project_opt_in"],
+  "scripts/baseline-bugs.py": ["test_retained_entrypoints.WrapperTests.test_shared_baseline_filing_respects_project_opt_in"],
+  "scripts/set-status.sh": ["test_retained_entrypoints.WrapperTests.test_shared_status_writer_rejects_malformed_project_configuration"],
+  "scripts/set_status.py": ["test_retained_entrypoints.WrapperTests.test_shared_status_writer_rejects_malformed_project_configuration"],
+  "scripts/baseline-compare.py": ["test_retained_entrypoints.WrapperTests.test_baseline_compare_respects_the_registered_projects_opt_in"],
+  "scripts/qa-gate-check": ["test_retained_entrypoints.WrapperTests.test_shared_qa_gate_uses_the_selected_repository"],
+  "scripts/qa-gate-check.py": ["test_retained_entrypoints.WrapperTests.test_shared_qa_gate_uses_the_selected_repository"],
+  "scripts/queue-sim": ["test_retained_entrypoints.WrapperTests.test_queue_sim_leaves_an_empty_project_queue_and_checkout_intact"],
+  "scripts/queue-sim.py": ["test_retained_entrypoints.WrapperTests.test_queue_sim_leaves_an_empty_project_queue_and_checkout_intact"],
+  "scripts/row-runner": ["test_retained_entrypoints.WrapperTests.test_shared_runner_records_a_row_from_a_project_without_local_kit_scripts"],
+  "scripts/row-runner.py": ["test_retained_entrypoints.WrapperTests.test_shared_runner_records_a_row_from_a_project_without_local_kit_scripts"],
+  "scripts/qa-matrix.sh": ["test_retained_entrypoints.WrapperTests.test_shared_qa_matrix_clones_the_requested_commit_from_the_selected_checkout"],
+  "scripts/qa-matrix.py": ["test_retained_entrypoints.WrapperTests.test_shared_qa_matrix_clones_the_requested_commit_from_the_selected_checkout", "test_train_source.TrainSourceTests.test_offline_matrix_reads_its_base_and_head_from_the_pinned_repository"],
+  "scripts/suite-split": ["test_retained_entrypoints.WrapperTests.test_shared_suite_split_refuses_duplicate_work"],
+  "scripts/suite-split.py": ["test_retained_entrypoints.WrapperTests.test_shared_suite_split_refuses_duplicate_work"],
+  "scripts/sql-lease": ["test_retained_entrypoints.WrapperTests.test_shared_sql_lease_selects_project_before_running_command"],
+  "scripts/sql-lease.py": ["test_retained_entrypoints.WrapperTests.test_shared_sql_lease_selects_project_before_running_command"],
+  "scripts/heavy-lock": ["test_retained_entrypoints.WrapperTests.test_shared_heavy_lock_runs_only_with_its_callers_project_policy"],
+  "scripts/heavy-lock.py": ["test_retained_entrypoints.WrapperTests.test_shared_heavy_lock_runs_only_with_its_callers_project_policy"],
+  "scripts/train-record.py": [
+    "retained.train-record"
+  ],
+  "scripts/train-assemble": [
+    "test_retained_entrypoints.WrapperTests.test_each_retained_wrapper_forwards_all_arguments",
+    "test_retained_entrypoints.WrapperTests.test_shared_train_assemble_uses_the_callers_project"
+  ],
+  "scripts/train-assemble.py": [
+    "retained.train-assemble"
+  ],
+  "scripts/train-publish": [
+    "test_retained_entrypoints.WrapperTests.test_each_retained_wrapper_forwards_all_arguments"
+  ],
+  "scripts/train-publish.py": [
+    "retained.train-publish"
+  ],
+  "scripts/train-promote": [
+    "test_retained_entrypoints.WrapperTests.test_each_retained_wrapper_forwards_all_arguments"
+  ],
+  "scripts/train-promote.py": [
+    "retained.train-promote"
+  ],
+  "bin/process-job": [
+    "test_coaching_events.CoachingEventTests.test_settlement_keeps_earlier_evidence_when_logs_rotate_without_counting_replays",
+    "test_train_source.TrainSourceTests.test_matrix_entry_refuses_a_stale_pr_before_launching_a_worker",
+    "test_job.JobEntryTests.test_project_slots_and_no_dispatch_from_observation",
+    "test_pull_review.PullReviewTests.test_job_entry_reads_configured_reviewer_and_requires_same_head",
+    "test_job.JobEntryTests.test_queue_entry_reads_github_without_writing_project_status"
+  ],
+  "bin/process-broker": [
+    "test_broker_cli.BrokerCliTests.test_real_cli_empty_store_and_config_permissions",
+    "test_broker_cli.BrokerCliTests.test_unknown_cli_operation_is_refused"
+  ],
+  "bin/process-hook": [
+    "test_hook.HookCliTests.test_real_hook_recovers_and_fails_closed_on_unadmitted_actions"
+  ],
+  "bin/process-director": [
+    "test_director_channel.DirectorChannelTests.test_director_requests_one_read_only_selection_without_blocking_the_broker",
+    "test_director_channel.DirectorChannelTests.test_executable_reads_only_its_own_reply",
+    "test_director_channel.DirectorChannelTests.test_stopped_dispatch_returns_the_named_handoff_with_exit_five"
+  ],
+  "bin/process-worker": [
+    "test_worker_receipts.WorkerReceiptTests.test_rate_limit_release_after_broker_restart_resumes_only_the_same_worker",
+    "test_prior_work.PriorWorkTests.test_signed_prior_work_assessment_is_reused_after_restarting_the_planner",
+    "test_coaching_events.CoachingEventTests.test_three_harnesses_sign_only_timestamped_counts_from_the_assigned_home",
+    "test_implementation_choice.ImplementationChoiceTests.test_signed_worker_choice_returns_the_existing_stages_decision_and_replays_after_clear",
+    "test_governor_delivery.GovernorDeliveryTests.test_worker_reads_only_its_measured_branch_without_another_development_turn",
+    "test_delivery_review.DeliveryReviewTests.test_signed_worker_assessment_settles_the_review_without_reopening_implementation",
+    "test_worker_receipts.WorkerReceiptTests.test_worker_signs_only_ack_or_disposition_and_preserves_first_outcome"
+  ]
+}

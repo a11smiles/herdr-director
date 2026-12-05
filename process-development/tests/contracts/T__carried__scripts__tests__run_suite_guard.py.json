@@ -1,0 +1,5 @@
+{
+  "entry": "scripts/tests/run_suite_guard.py",
+  "projectCase": "ClaudeAgents.test_the_whole_suite_and_e2e_are_refused_naming_the_stream_command",
+  "projectRunner": ".process/project/tests/run_suite_guard.py"
+}

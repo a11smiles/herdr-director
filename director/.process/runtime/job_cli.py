@@ -1,0 +1,215 @@
+"""Inspect the exact automation slots due for a project at a supplied instant."""
+import argparse
+import datetime
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from .scheduler import due, latest_due
+from .config import project_binding
+from .train_candidates import train_inventory
+from .jobs import MANAGED_JOBS, collect_delivery_queue, collect_progress, start_slot
+from .dispatch import Refused
+from .build_checks import verify_build
+from .authority import canonical
+from .plans import save_bytes
+from .pull_review import inspect_pull, review_checkout, review_metadata, review_packet
+from .delivery import SHA
+from .manual_merge import inspect_manual_merge
+from .promotion import observe_train, stamp_promotion
+from .promotion_matrix import snapshot_matrix
+from .train_source import train_source, confirm_train_refs
+from .tracker import query, selection_queue, status_queue
+
+
+def review_inventory(binding,archive=None):
+    """Use the project's capped, ordered completed-work queue at the installed entry point."""
+    command = Path(__file__).resolve().parents[1] / "scripts/review-queue"
+    with review_checkout(binding) as source:
+        env = dict(os.environ, PROCESS_PROJECT_ROOT=source["root"])
+        reply = subprocess.run([command, "--json"], cwd=source["root"], env=env,
+                               capture_output=True, text=True, timeout=300)
+    if reply.returncode not in (0, 2):
+        raise Refused(f"review queue unavailable (exit {reply.returncode})")
+    data = json.loads(reply.stdout)
+    rows = data["items"]
+    left = data["summary"]["left"]
+    if (not isinstance(rows, list) or len(rows) > 150 or data["summary"]["items"] != len(rows)
+            or type(left) is not int or left < 0):
+        raise Refused("invalid review queue summary")
+    candidates = []
+    for row in rows:
+        pr = row["pr"]
+        if pr is None:
+            candidates.append(dict(issue=row["issue"], pr=None, reason=row["reason"]))
+        else:
+            if type(pr) is not int or pr < 1 or not SHA.fullmatch(row["head"]):
+                raise Refused("invalid PR identity in review queue")
+            candidate = {key:row[key] for key in
+                         ("issue","pr","head","mode","last","lastVerdict","findingsCount","legacy","merges","claim")}
+            if archive is not None:
+                history = {key:row[key] for key in ("issue","pr","head","last","lastVerdict","findings","legacy","merges")}
+                candidate["historyEvidence"] = save_bytes(archive,canonical(history))
+            candidates.append(candidate)
+    return dict(scanned=len(rows), items=candidates, left=left)
+
+
+def progress_inventory(binding):
+    from .iteration import selected_iteration
+    selected = selection_queue(binding,datetime.date.today(),selected=selected_iteration(binding))
+    not_ready = [row for row in selected["issues"] if row["status"] == "Not Ready"]
+    needs_review = status_queue(binding,"Needs Review")["items"]
+    issues = query(["issue","list","--repo",binding["slug"],"--state","open","--limit","10",
+                    "--json","number,title,author,createdAt"])
+    return dict(notReady=[row["issue"] for row in not_ready],needsReview=[row["issue"] for row in needs_review],
+                recentOpen=[{"issue":row["number"],"title":row["title"],"author":row["author"]["login"],
+                             "createdAt":row["createdAt"]} for row in issues])
+
+
+def collect_due(cfg, store, now, read_queue=train_inventory, read_reviews=None, *,
+                job_name=None, since=None, observe=observe_train,read_questions=None,read_progress=progress_inventory):
+    train=cfg.get("trainEnabled") is True
+    session=cfg.get("sessionTimersEnabled") is True
+    if not train and not session:
+        return []
+    binding = project_binding(cfg["worktree"])
+    if binding["slug"] != cfg["project"]:
+        raise Refused("schedule belongs to a different project")
+    plan = schedules(binding)
+    options = dict(schedules=plan,train_enabled=train,session_timers=session)
+    jobs = (latest_due(cfg["project"],since,now,**options) if since is not None else due(cfg["project"],now,**options))
+    work = [(job,slot) for job,slot in jobs if job in MANAGED_JOBS and (job_name is None or job == job_name)]
+    if not work:
+        return []
+    _, state = store.read()
+    if not state or (state["owner"] or {}).get("machine") != cfg["machine"]:
+        raise Refused("schedule requires current ownership")
+    results = []
+    for job,slot in work:
+        if job == "coaching":
+            from .coaching import prepare_window
+            results.append(prepare_window(cfg,store,state["epoch"],slot))
+            continue
+        if job == "review-repair":
+            from .review_repair import collect
+            results.append(collect(cfg,store,state["epoch"],slot,binding,now.date()))
+            continue
+        if job == "stall-watchdog":
+            from .stall_watch import policy, tick
+            results.append(tick(cfg,store,state["epoch"],int(now.timestamp()),*policy(binding),watchdog_slot=slot))
+            continue
+        if job == "progress":
+            results.append(collect_progress(store,cfg["machine"],state["epoch"],slot,int(now.timestamp()),
+                                            lambda:read_progress(binding)))
+            continue
+        if job == "train-promotion":
+            _, record = start_slot(store,state["epoch"],job,slot,{"train-promotion"})
+            if record["state"] != "complete":
+                observation = observe(binding,slot)
+                record = stamp_promotion(store,cfg["machine"],state["epoch"],slot,observation,None)
+            results.append(record)
+            continue
+        def load():
+            if job=="question-sweep":
+                return read_questions(binding) if read_questions else status_queue(binding,"Answered")
+            if job == "completed-work-review":
+                if read_reviews is not None:
+                    return read_reviews(binding)
+                return review_inventory(binding,Path(cfg["witness"]).with_suffix(".review-evidence"))
+            return read_queue(binding, binding["project"]["train"]["readyStatus"])
+        results.append(collect_delivery_queue(store,cfg["machine"],state["epoch"],job,slot,
+                                              load))
+    return results
+
+
+def schedules(project):
+    root = Path(project["root"])
+    file = (root/".process/project/schedules.json").resolve(strict=True)
+    if not file.is_relative_to(root):
+        raise ValueError("schedule escaped project")
+    return json.loads(file.read_text())
+
+
+def main(argv=None):
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("operation",choices=["due","queue","review","review-packet","metadata","inspect-merge","verify-build","verify-matrix"])
+    parser.add_argument("--issue",type=int)
+    parser.add_argument("--previous-head")
+    parser.add_argument("--base")
+    parser.add_argument("--image")
+    parser.add_argument("--evidence-dir",type=Path)
+    parser.add_argument("--project",type=Path,required=True)
+    parser.add_argument("--at")
+    parser.add_argument("--since")
+    parser.add_argument("--job",choices=["completed-work-review","train-build"])
+    parser.add_argument("--pr",type=int)
+    parser.add_argument("--head")
+    parser.add_argument("--train-enabled",action="store_true")
+    parser.add_argument("--session-timers",action="store_true")
+    args=parser.parse_args(argv)
+    try:
+        project=project_binding(args.project)
+        if args.operation == "verify-matrix":
+            if (not all((args.pr,args.base,args.head,args.image,args.evidence_dir)) or
+                    any((args.issue,args.previous_head,args.at,args.since,args.job,args.train_enabled,args.session_timers))):
+                parser.error("verify-matrix requires project, PR, base, head, image and evidence directory")
+            train = dict(pr=args.pr,base=args.base,head=args.head)
+            with tempfile.TemporaryDirectory(prefix="train-source-") as tmp:
+                source = train_source(Path(tmp),project,train)
+                policy = json.loads(subprocess.check_output(["git","--no-replace-objects","-C",source,
+                                    "show",args.base+":.process/project.json"],timeout=30))
+                rows = [row["id"] for row in policy["matrix"]]
+                result = snapshot_matrix(project,source,train,args.image,rows,lambda data:save_bytes(args.evidence_dir,data))
+                confirm_train_refs(project,train)
+            print(json.dumps(result))
+            parser.exit(result["exit"])
+        if args.operation == "verify-build":
+            if (not all((args.base,args.head,args.image,args.evidence_dir)) or any((args.pr,args.issue,args.previous_head,
+                    args.at,args.since,args.job,args.train_enabled,args.session_timers))):
+                parser.error("verify-build requires project, default-branch base, train head, image and evidence directory")
+            result = verify_build(project,args.base,args.head,args.image,archive=lambda log:save_bytes(args.evidence_dir,log))
+            print(json.dumps(result))
+            if not result["passed"]:
+                parser.exit(1)
+            return
+        if args.base or args.image or (args.evidence_dir and args.operation != "review-packet"):
+            parser.error("unexpected verification options for this operation")
+        if args.operation == "review-packet":
+            if not all((args.issue,args.pr,args.head)) or any((args.at,args.since,args.job,args.train_enabled,args.session_timers)):
+                parser.error("review-packet requires project, Task, PR and expected head")
+            archive = (lambda data:save_bytes(args.evidence_dir,data)) if args.evidence_dir else None
+            print(json.dumps(review_packet(project,args.issue,args.pr,args.head,args.previous_head,archive)))
+            return
+        if args.issue is not None or args.previous_head is not None:
+            parser.error("issue and previous-head belong to review-packet")
+        if args.since and args.operation != "due":
+            parser.error("--since belongs to due")
+        if args.operation in {"review","metadata","inspect-merge"}:
+            if not args.pr or not args.head or args.job or args.at or args.train_enabled or args.session_timers:
+                parser.error("review requires project, PR and expected head")
+            inspect = {"review":inspect_pull,"metadata":review_metadata,"inspect-merge":inspect_manual_merge}[args.operation]
+            print(json.dumps(inspect(project,args.pr,args.head)))
+            return
+        if args.pr is not None or args.head is not None:
+            parser.error("PR and head belong to review")
+        if args.operation == "queue":
+            if not args.job or args.at or args.train_enabled or args.session_timers:
+                parser.error("queue requires a job and project")
+            if args.job == "completed-work-review":
+                inventory = review_inventory(project)
+            else:
+                inventory = train_inventory(project, project["project"]["train"]["readyStatus"])
+            print(json.dumps(inventory))
+            return
+        if not args.at or args.job:
+            parser.error("due requires a timestamp and project")
+        plan=schedules(project)
+        end = datetime.datetime.fromisoformat(args.at)
+        options = dict(schedules=plan,train_enabled=args.train_enabled,session_timers=args.session_timers)
+        if args.since:
+            jobs = latest_due(project["slug"],datetime.datetime.fromisoformat(args.since),end,**options)
+        else:
+            jobs = due(project["slug"],end,**options)
+        print(json.dumps([{"job":n,"slot":s} for n,s in jobs]))
+    except (OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError) as error:parser.exit(2,str(error)+"\n")

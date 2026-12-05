@@ -1,0 +1,20 @@
+{
+  "entry": "scripts/tests/fake-gh-provenance-claims/gh",
+  "state": {
+    "source": "fixture"
+  },
+  "argv": [
+    "pr",
+    "view",
+    "7"
+  ],
+  "reply": {
+    "source": "fixture"
+  },
+  "callLog": "words",
+  "negativeEnv": {
+    "FAKE_GH_STDERR": "fixture-unsupported",
+    "FAKE_GH_RC": "2"
+  },
+  "unknownExit": 2
+}

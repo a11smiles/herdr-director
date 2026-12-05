@@ -1,0 +1,9 @@
+{
+  "path": "K/scripts/train-record",
+  "effects": "project-train",
+  "invalidExit": 1,
+  "cases": [
+    "run_train_record.Render.test_full_record_renders_the_exact_description",
+    "run_train_record.Arguments.test_an_invalid_record_names_each_problem"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "path": "K/adapters/claude/hooks/session-state.sh",
+  "effects": "installed-claude-hook",
+  "events": "overlay__.process__adapters__claude__hooks__session-state.sh.json",
+  "unitCases": [
+    "test_claude_hook_entries.ClaudeHookTests.test_session_start_routes_the_existing_assignment_to_its_director"
+  ]
+}

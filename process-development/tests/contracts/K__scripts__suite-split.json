@@ -1,0 +1,13 @@
+{
+  "path": "K/scripts/suite-split",
+  "effects": "project-native-suite",
+  "nativeSuite": "run_suite_split.py",
+  "nativeCases": 85,
+  "refusal": {
+    "argv": [
+      "--invalid"
+    ],
+    "status": 2,
+    "usage": "usage: suite-split"
+  }
+}

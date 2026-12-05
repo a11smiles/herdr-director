@@ -1,0 +1,4 @@
+{
+  "entry": "scripts/tests/run_codex_agents.py",
+  "tests": 7
+}

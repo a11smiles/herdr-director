@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""Slot reservations. `reserve.py add <task> <worktree-dir>` records one; `reserve.py count` prints how many are still
+outstanding, dropping each one whose worktree status file has been rewritten since it was made (its status is
+visible) or that is over 15 minutes old."""
+import json, os, sys, time
+F = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reservations.json")
+rs = json.load(open(F)) if os.path.exists(F) else []
+now = time.time()
+def visible(r):
+    p = os.path.join(r["dir"], ".plans/director/status.md")
+    return os.path.exists(p) and os.path.getmtime(p) > r["at"] + 1
+if sys.argv[1] == "add":
+    rs.append({"task": int(sys.argv[2]), "dir": sys.argv[3], "at": now})
+rs = [r for r in rs if not visible(r) and now - r["at"] < 900]
+json.dump(rs, open(F, "w"))
+if sys.argv[1] == "count":
+    print(len(rs))

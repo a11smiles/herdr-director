@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Write the session ledger from the coding-agent logs on this machine, read-only, one line per session per day.
+# Usage: agent-ledger [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--out-dir DIR] [--dry-run] [--json].
+# The logic is in agent_logs.py; see its docstring for the sources, the output and the exit codes.
+exec python3 -I -B "$(dirname "$0")/agent_logs.py" "$@"

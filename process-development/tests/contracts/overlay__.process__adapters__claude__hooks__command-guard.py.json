@@ -1,0 +1,30 @@
+{
+  "entry": ".process/adapters/claude/hooks/command-guard.py",
+  "cases": [
+    {
+      "name": "unrelated tool passes",
+      "event": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo fixture"
+        }
+      },
+      "status": 0,
+      "stream": "stdout",
+      "contains": "",
+      "quiet": true
+    },
+    {
+      "name": "PR creation uses the project command",
+      "event": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "gh pr create"
+        }
+      },
+      "status": 2,
+      "stream": "stderr",
+      "contains": "open-pr.sh"
+    }
+  ]
+}

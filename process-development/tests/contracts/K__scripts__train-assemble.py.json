@@ -1,0 +1,9 @@
+{
+  "path": "K/scripts/train-assemble.py",
+  "effects": "project-train",
+  "invalidExit": 1,
+  "cases": [
+    "run_train_assemble.TrainName.test_the_next_promotion_after_the_clock_is_named_in_the_zone",
+    "run_train_assemble.UnderTest.test_a_train_pr_that_is_not_a_draft_changes_nothing_and_exits_2"
+  ]
+}

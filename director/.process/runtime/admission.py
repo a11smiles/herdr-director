@@ -1,0 +1,130 @@
+"""Check project launch prerequisites before committing the first worker reservation."""
+import os
+import hashlib
+import json
+import re
+from pathlib import Path, PurePosixPath
+import subprocess
+
+from .config import project_binding
+from .dispatch import Refused
+from .tracker import ready_in_checkout
+
+
+class LaunchHeld(Refused):
+    """A measured project condition prevents launch."""
+
+
+def resource_scope(record):
+    if (not isinstance(record,dict) or set(record) != {"files","sql","heavy"}
+            or any(type(record[name]) is not bool for name in ("sql","heavy"))
+            or not isinstance(record["files"],list)):
+        raise Refused("invalid signed launch resources")
+    for name in record["files"]:
+        if (not isinstance(name,str) or name in {"","."} or not name.isprintable()
+                or PurePosixPath(name).is_absolute() or ".." in PurePosixPath(name).parts
+                or str(PurePosixPath(name)) != name):
+            raise Refused("launch files must be repository-relative paths")
+    if len(set(record["files"])) != len(record["files"]):
+        raise Refused("duplicate launch path")
+    return dict(files=sorted(record["files"]),sql=record["sql"],heavy=record["heavy"])
+
+
+def declared_files(body):
+    paths=[]
+    section=False
+    for line in body.splitlines():
+        if line.startswith("#"):
+            section=line.lstrip("#").strip().casefold() in {"scope","write scope"}
+        elif section:
+            match=re.fullmatch(r"- `([^`]+)`",line.strip())
+            if match:
+                paths.append(match[1])
+    return resource_scope(dict(files=sorted(set(paths)),sql=False,heavy=False))["files"]
+
+
+def check_files(binding,state,issue,names):
+    root=Path(binding["root"]).resolve(strict=True)
+    def resolved(names):
+        try:
+            return {str((root/name).resolve().relative_to(root)) for name in names}
+        except ValueError as error:
+            raise Refused("launch file escapes the project checkout") from error
+    files=resolved(names)
+    wanted=files & set(binding.get("project",{}).get("hotFiles",[]))
+    for number, task in state["tasks"].items():
+        prior = task.get("launchAdmission") or {}
+        if str(issue)==number or number in state.get("landedTasks",{}):
+            continue
+        if wanted.intersection(prior.get("hotFiles",[])):
+            raise LaunchHeld(f"hot-file claim held by task #{number}")
+        prior_files=prior.get("writeFiles",[])
+        active=state.get("actions",{}).get(task.get("active"),{})
+        if ("writeFiles" not in prior and prior.get("policy")=="launch-rules" and active.get("stage")=="development"
+                and active.get("status")!="settled"):
+            prior_files=resolved(task["resources"]["files"])
+        if files.intersection(prior_files):
+            raise LaunchHeld(f"write scope overlaps task #{number}")
+        if not prior and files.intersection(resolved(task.get("declaredFiles",[]))):
+            raise LaunchHeld(f"write scope reserved by task #{number}")
+    return sorted(files),sorted(wanted)
+
+
+def project_admission(cfg, state, issue):
+    binding = project_binding(cfg["worktree"])
+    if binding["slug"] != state["project"]:
+        raise Refused("launch checkout belongs to another project")
+    config = binding["project"]
+    resources = state["tasks"][str(issue)].get("resources")
+    files,wanted=check_files(binding,state,issue,(resources or {}).get("files",[]))
+    if "director" not in config:
+        result=dict(hotFiles=[],policy="project-without-director-rules")
+        if files:
+            result["writeFiles"]=files
+        return result
+    if resources is None:
+        raise LaunchHeld("scope registrar must supply the task's file, SQL and heavy-run requirements")
+    root = Path(binding["root"])
+    if not ready_in_checkout(root,issue):
+        raise LaunchHeld("the task failed its readiness checks")
+    script = Path(__file__).resolve().parents[1]/"scripts/launch-rules"
+    args = [script,str(issue)]
+    for flag in ("sql","heavy"):
+        if resources[flag]:
+            args.append("--"+flag)
+    for name in resources["files"]:
+        args.extend(["--file",name])
+    observed = subprocess.run(args,cwd=root,env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),
+                              stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=300)
+    if observed.returncode == 1:
+        gates = [line.split(":",2)[1].strip() for line in observed.stderr.splitlines()
+                 if line.startswith("launch-rules:") and line.count(":") >= 2]
+        raise LaunchHeld("launch held by "+", ".join(gates) if gates else "launch resource unavailable")
+    if observed.returncode or observed.stdout != "launch\n":
+        raise LaunchHeld("launch resource measurement incomplete")
+    return dict(hotFiles=wanted,writeFiles=files,policy="launch-rules")
+
+
+def claimed_files(task):
+    admission=task.get("launchAdmission") or {}
+    return sorted(set(admission.get("writeFiles",[]))|set(admission.get("hotFiles",[])))
+
+
+def release_claims(task, files, reason, evidence):
+    """Apply an authenticated lifecycle change to this task's own grants."""
+    names = resource_scope(dict(files=files,sql=False,heavy=False))["files"]
+    if not names or reason not in {"merged","rescoped","abandoned","reassigned"}:
+        raise Refused("invalid claim release")
+    key = hashlib.sha256(json.dumps([names,reason,evidence]).encode()).hexdigest()
+    if key in task.get("claimReleases",{}):
+        return False
+    admission = task.get("launchAdmission") or {}
+    held = set(claimed_files(task))
+    if task.get("active") or not set(names) <= held:
+        raise Refused("release requires the idle holding task")
+    admission["hotFiles"] = sorted(set(admission.get("hotFiles",[])).difference(names))
+    if "writeFiles" in admission:
+        admission["writeFiles"]=sorted(held.difference(names))
+    task.setdefault("claimReleases",{})[key] = dict(files=names,reason=reason,evidence=evidence)
+    task["recheckClaims"] = True
+    return True

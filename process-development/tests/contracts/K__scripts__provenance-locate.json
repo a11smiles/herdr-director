@@ -1,0 +1,25 @@
+{
+  "path": "K/scripts/provenance-locate",
+  "effects": "project-provenance",
+  "cases": [
+    {
+      "name": "resolve the supplied commit and report empty claims",
+      "claims": {
+        "pr": null,
+        "head": "CURRENT_COMMIT",
+        "body_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "claims": []
+      },
+      "status": 0,
+      "stdout": "{\n \"header\": \"provenance-locate: candidates only; the reviewer judges whether a span supports the sentence; authorship is not checked\",\n \"pr\": null,\n \"sentences\": [],\n \"summary\": {\n  \"sentences\": 0,\n  \"candidates\": 0,\n  \"dropped\": 0,\n  \"not_run\": 0\n }\n}\n",
+      "stderr": ""
+    },
+    {
+      "name": "reject malformed claims without tracker access",
+      "claims": {},
+      "status": 1,
+      "stdout": "",
+      "stderr": "provenance-locate: the claims are not provenance-claims' format: the keys must be pr, head, body_sha256 and claims\n"
+    }
+  ]
+}

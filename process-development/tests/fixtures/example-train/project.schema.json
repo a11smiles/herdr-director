@@ -1,0 +1,67 @@
+{
+  "required": [],
+  "properties": {
+    "train": {
+      "additionalProperties": false,
+      "description": "Train configuration.",
+      "properties": {
+        "branchPrefix": {
+          "type": "string",
+          "description": "Example train setting for branchPrefix."
+        },
+        "promotions": {
+          "type": "array",
+          "description": "Example train setting for promotions."
+        },
+        "timeZone": {
+          "type": "string",
+          "description": "Example train setting for timeZone."
+        },
+        "exemptionCheck": {
+          "type": "string",
+          "description": "Example train setting for exemptionCheck."
+        },
+        "dropStatus": {
+          "type": "string",
+          "description": "Example train setting for dropStatus."
+        },
+        "generatedFiles": {
+          "type": "array",
+          "description": "Example train setting for generatedFiles."
+        },
+        "messages": {
+          "type": "object",
+          "description": "Example train setting for messages.",
+          "additionalProperties": false,
+          "properties": {
+            "conflict": {
+              "type": "string",
+              "description": "conflict message."
+            },
+            "build": {
+              "type": "string",
+              "description": "build message."
+            }
+          }
+        }
+      },
+      "type": "object"
+    },
+    "review": {
+      "properties": {
+        "queue": {
+          "properties": {
+            "needsReviewStatus": {
+              "type": "string",
+              "description": "Project tracker status."
+            },
+            "notReadyStatus": {
+              "type": "string",
+              "description": "Project tracker status."
+            }
+          }
+        }
+      }
+    }
+  }
+}

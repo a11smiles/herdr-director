@@ -1,0 +1,201 @@
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import Mock,patch
+from contextlib import nullcontext
+
+from kit.runtime.promotion import observe_train, stamp_promotion, prepare_open_train, promotion_screen,PromotionService, Refused
+from kit.runtime.plans import read_plan,save_bytes
+from test_effects import MemoryStore
+
+
+class PromotionTests(unittest.TestCase):
+    slot = "example/repo/train-promotion/2026-12-03T06:30:00+00:00"
+    branch = "train/2026-12-03-0130"
+    head = "a"*40
+    merge = "c"*40
+
+    def setUp(self):
+        self.project = dict(repository=dict(slug="example/repo",defaultBranch="main"),
+                            train=dict(timeZone="America/New_York",promotions=["01:30","13:30"],branchPrefix="train/"))
+        self.binding = dict(slug="example/repo",branch="main",project=self.project)
+        self.store = MemoryStore()
+        self.store.state.update(project="example/repo",owner=dict(machine="local",terminal="t1"),
+                                jobs={self.slot:dict(job="train-promotion",slot=self.slot,state="reserved")})
+
+    def test_baseline_filing_finishes_children_before_a_new_bug_lookup_can_release_the_train(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git","init","-q",root],check=True)
+            (root/".process").mkdir()
+            (root/".process/project.json").write_text(json.dumps(self.project))
+            storage = root/"witness.matrix-evidence"
+            digest = save_bytes(storage,b'{"verdict":"verify-bugs","rows":[]}')
+            train = dict(pr=17,head=self.head,base="b"*40,merge=None)
+            found = dict(branch=self.branch,train=train)
+            job = self.store.state["jobs"][self.slot]
+            job.update(promotion=found,next="verify-baseline-bugs",preparation=dict(next="verify-baseline-bugs",
+                       baseline={"evidence":digest},matrix={"input":"id"},principal=[]))
+            service = PromotionService(dict(worktree=tmp,witness=str(root/"witness"),machine="local"),self.store,lambda:True)
+            self.addCleanup(service.close)
+            missing = dict(verified=False,bugs={"test":None})
+            read = Mock(side_effect=[missing,missing,dict(verified=True,bugs={"test":25})])
+            file = Mock(side_effect=[Refused("lost child readback"),{"receipt":"confirmed"}])
+            def advance():
+                service.advance(observe=lambda *_:found,bugs=read,file_bugs=file)
+            advance()
+            with self.assertRaisesRegex(Refused,"child readback"):
+                advance()
+            advance()
+            advance()
+            advance()
+            self.assertEqual(file.call_count,2)
+            self.assertEqual(file.call_args_list[0].args[3],missing)
+            self.assertEqual(file.call_args_list[0].args[5],file.call_args_list[1].args[5])
+            self.assertEqual(self.store.state["jobs"][self.slot]["next"],"verify-promotion-exemptions")
+
+    def page(self,number,repository,cursor):
+        pr = dict(id="PR"+str(number),number=number,state="MERGED",headRepository=dict(nameWithOwner=repository),
+                  headRefOid=self.head,baseRefName="main",headRefName=self.branch,merged=True,mergeCommit=dict(oid=self.merge))
+        return dict(data=dict(repository=dict(nameWithOwner=self.binding["slug"],pullRequests=dict(totalCount=2,
+                    nodes=[pr],pageInfo=dict(hasNextPage=bool(cursor),endCursor=cursor)))))
+
+    def test_exact_promotion_train_is_observed_across_all_pages(self):
+        read = Mock(side_effect=[self.page(7,"example/fork","next"),self.page(17,"example/repo",None)])
+        found = observe_train(self.binding,self.slot,read=read)
+        self.assertEqual(found,dict(branch=self.branch,train=dict(pr=17,head=self.head,merge=self.merge)))
+        self.assertIn("head="+self.branch,read.call_args.args[0])
+        self.assertIn("cursor=next",read.call_args.args[0])
+        with self.assertRaises(Refused):
+            observe_train(self.binding,self.slot,read=Mock(return_value=self.page(7,"example/fork",None)))
+
+    def test_open_train_requires_every_project_row_and_uses_configured_principal_floor(self):
+        train = dict(pr=17,head=self.head,base="b"*40,merge=None,body="d"*64)
+        found = dict(branch=self.branch,train=train)
+        self.project.update(matrix=[dict(id="lint"),dict(id="sql")],
+                            prMetadata=dict(security=dict(principalMinLevel="R3")))
+        record = dict(train=self.branch,head=self.head,base=train["base"],
+                      included=[dict(pr=i,head=str(i)*40) for i in [1,2]],matrix=[dict(id="lint",result="PASS")])
+        def meta(binding,pr,head):
+            return dict(pr=pr,head=head,current=True,valid=True,evidence=dict(risk=dict(floor={1:"R2",2:"R3"}[pr])))
+        checks = prepare_open_train(self.binding,found,record=lambda *args:record,metadata=meta)
+        self.assertEqual(checks["next"],"screen-promotion-inventory")
+        self.assertEqual(checks["rows"],["lint","sql"])
+        self.assertEqual(checks["principal"],[dict(pr=2,head="2"*40,risk="R3")])
+        checks = prepare_open_train(self.binding,found,record=lambda *args:record,
+                                    metadata=lambda *args:dict(meta(*args),current=False))
+        self.assertEqual((checks["next"],checks["invalidMetadata"]),("repair-included-metadata",[1,2]))
+        metadata = Mock(side_effect=AssertionError("stale base must stop before reading PR metadata"))
+        checks = prepare_open_train(self.binding,found,record=lambda *args:dict(record,base="f"*40),metadata=metadata)
+        self.assertEqual(checks,dict(next="refresh-train-assembly"))
+
+    def test_screening_uses_the_current_ordered_ready_heads_and_verified_exemptions(self):
+        included = [dict(pr=12,head=self.head)]
+        self.project["train"]["readyStatus"]="Ready"
+        queue = Mock(return_value=dict(candidates=[dict(included[0],issues=[17])]))
+        screen = Mock(return_value=dict(joined=included,report="joined"))
+        with tempfile.TemporaryDirectory() as tmp,patch("kit.runtime.promotion.review_checkout",return_value=nullcontext(self.binding)):
+            def check():
+                return promotion_screen(self.binding,self.branch,included,9,Path(tmp),queue=queue,screen=screen)
+            passed = check()
+            self.assertTrue(passed["matched"])
+            screen.assert_called_once_with(self.binding,self.branch,included,9)
+            screen.return_value = dict(joined=[],report="verification dropped #12")
+            failed = check()
+            self.assertFalse(failed["matched"])
+            self.assertEqual(json.loads(read_plan(tmp,failed["evidence"]))["screen"]["report"],"verification dropped #12")
+            queue.return_value = dict(candidates=[])
+            self.assertFalse(check()["matched"])
+            self.assertEqual(screen.call_count,2)
+
+    def test_already_merged_train_releases_matching_claims_once_after_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git","init","-q",root],check=True)
+            (root/".process").mkdir()
+            (root/".process/project.json").write_text(json.dumps(self.project))
+            state = self.store.state
+            state["tasks"] = {"21":dict(artifact="dev",launchAdmission=dict(hotFiles=["file"],writeFiles=["file","ordinary"]))}
+            state["actions"] = {"dev":dict(head=self.head)}
+            observed = dict(branch=self.branch,train=dict(pr=17,head=self.head,merge=self.merge))
+            record = stamp_promotion(self.store,"local",1,self.slot,observed,None)
+            self.assertEqual(record["next"],"reconcile-merged-train")
+            observe = Mock(return_value=observed)
+            reconcile = Mock(return_value=dict(verified_tasks=[dict(issue=21,changes=[dict(head=self.head,pr=19)])]))
+            enabled = Mock(return_value=False)
+            service = PromotionService(dict(worktree=tmp,witness=str(root/"witness"),machine="local"),self.store,enabled)
+            try:
+                service.advance(observe=observe,reconcile=reconcile)
+                observe.assert_not_called()
+                enabled.return_value = True
+                service.advance(observe=observe,reconcile=reconcile)
+                service.advance(observe=observe,reconcile=reconcile)
+            finally:
+                service.close()
+            self.assertEqual(self.store.state["jobs"][self.slot]["state"],"complete")
+            self.assertEqual(self.store.state["tasks"]["21"]["launchAdmission"]["hotFiles"],[])
+            self.assertEqual(self.store.state["tasks"]["21"]["launchAdmission"]["writeFiles"],[])
+            reconcile.assert_called_once()
+
+    def test_open_train_source_receipt_requires_stable_observation(self):
+        found = dict(branch=self.branch, train=dict(pr=17,head=self.head,base="b"*40,merge=None))
+        prep = dict(next="verify-train-matrix",head=self.head,base="b"*40)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git","init","-q",root],check=True)
+            (root/".process").mkdir()
+            (root/".process/project.json").write_text(json.dumps(self.project))
+            service = PromotionService(dict(worktree=tmp,witness=str(root/"witness"),machine="local"),
+                                       self.store,lambda:True)
+            self.addCleanup(service.close)
+            source = Mock(return_value=root/"immutable-source")
+            with self.assertRaises(Refused):
+                service.advance(observe=Mock(side_effect=[found,dict(branch=self.branch,train=None)]),
+                                prepare=Mock(return_value=prep),source=source)
+            self.assertNotIn("preparation",self.store.state["jobs"][self.slot])
+            service.advance(observe=Mock(return_value=found),prepare=Mock(return_value=prep),source=source)
+            saved = self.store.state["jobs"][self.slot]
+            self.assertEqual(saved["preparation"]["source"], "immutable-source")
+            self.assertEqual(saved["next"], "verify-train-matrix")
+            paused = Mock(side_effect=AssertionError("accepted metadata should survive restart"))
+            missing = Mock(side_effect=Refused("local source unavailable"))
+            with self.assertRaises(Refused):
+                service.advance(observe=Mock(return_value=found),prepare=paused,source=missing)
+
+    def test_scheduler_records_measured_matrix_once_then_routes_by_actual_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git","init","-q",root],check=True)
+            (root/".process").mkdir()
+            (root/".process/project.json").write_text(json.dumps(self.project))
+            image = "sha256:"+"a"*64
+            cfg = dict(worktree=tmp,witness=str(root/"witness"),machine="local",workerImage=image)
+            service = PromotionService(cfg,self.store,lambda:True)
+            self.addCleanup(service.close)
+            train = dict(pr=17,head=self.head,base="b"*40,merge=None)
+            found = dict(branch=self.branch,train=train)
+            prep = dict(next="verify-train-matrix",head=self.head,base=train["base"],rows=["check"],principal=[])
+            result = dict(pr=17,head=self.head,base=train["base"],image=image,exit=1,rows=dict(check="FAIL"),
+                          files={"evidence.md":"a"*64},log="b"*64)
+            measure = Mock(return_value=result)
+            for _ in range(2):
+                service.advance(observe=Mock(return_value=found),prepare=Mock(return_value=prep),
+                                source=Mock(return_value=root/"source"),measure=measure)
+            measure.assert_called_once()
+            saved = self.store.state["jobs"][self.slot]
+            self.assertEqual(saved["next"],"compare-matrix-baseline")
+            self.assertNotEqual(saved["state"],"complete")
+            self.assertEqual(saved["preparation"]["matrix"]["rows"],result["rows"])
+            compare = Mock(return_value=dict(verdict="blocked",rows=[]))
+            for _ in range(2):
+                service.advance(observe=Mock(return_value=found),prepare=Mock(return_value=prep),
+                                source=Mock(return_value=root/"source"),measure=measure,compare=compare)
+            compare.assert_called_once()
+            self.assertEqual(self.store.state["jobs"][self.slot]["next"],"reconcile-matrix-evidence")
+            updated = dict(found,train=dict(train,body="d"*64))
+            for _ in range(2):
+                service.advance(observe=Mock(return_value=updated),prepare=Mock(return_value=prep),
+                                source=Mock(return_value=root/"source"),measure=measure)
+            measure.assert_called_once()

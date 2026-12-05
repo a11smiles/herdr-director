@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "repository"
+  ],
+  "properties": {
+    "repository": {
+      "type": "object",
+      "required": [
+        "slug",
+        "defaultBranch"
+      ],
+      "properties": {
+        "slug": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        },
+        "defaultBranch": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^-]"
+        }
+      }
+    },
+    "stageTargets": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "minProperties": 1,
+        "additionalProperties": false,
+        "properties": {
+          "harness": {
+            "enum": [
+              "claude",
+              "codex",
+              "copilot"
+            ]
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^-]"
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "$ref": "#/$defs/portableValue"
+    }
+  ],
+  "$defs": {
+    "portableValue": {
+      "type": [
+        "object",
+        "array",
+        "string",
+        "number",
+        "boolean",
+        "null"
+      ],
+      "propertyNames": {
+        "not": {
+          "pattern": "^(?:password|privateKey|accessToken|clientSecret)$"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/portableValue"
+      },
+      "items": {
+        "$ref": "#/$defs/portableValue"
+      },
+      "not": {
+        "type": "string",
+        "pattern": "^(?:/Users/|/home/)[A-Za-z0-9_.-]+(?:/|$)|^-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----"
+      }
+    }
+  }
+}

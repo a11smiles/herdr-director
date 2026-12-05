@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/agent_logs.py",
+  "uses": "K__scripts__agent_logs.py.json"
+}

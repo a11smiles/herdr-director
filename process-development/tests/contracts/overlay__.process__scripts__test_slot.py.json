@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/test_slot.py",
+  "uses": "K__scripts__test_slot.py.json"
+}

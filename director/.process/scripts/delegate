@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Hand a small, bounded task (summarize, extract, classify, commit-msg, explain-error) to a local model.
+# Usage: delegate <task> [--tier name] [--max-chars N] [--timeout S] [--json] [--what X | --labels a,b] [file ... | -]
+# Endpoints come from ~/.process/machine.json. Exit 4 means it didn't run: do the task yourself.
+# The logic is in delegate.py; see its docstring for every option and exit code.
+exec python3 -I -B "$(dirname "$0")/delegate.py" "$@"

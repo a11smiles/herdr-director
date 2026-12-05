@@ -1,0 +1,11 @@
+{
+  "path": "K/scripts/heavy-lock.py",
+  "effects": "project-slot-admission",
+  "nativeSuite": "run_heavy_lock.py",
+  "nativeCases": 148,
+  "refusal": {
+    "argv": [],
+    "status": 2,
+    "usage": "usage: heavy-lock"
+  }
+}

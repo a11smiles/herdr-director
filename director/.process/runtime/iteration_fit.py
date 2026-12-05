@@ -1,0 +1,90 @@
+"""Measure iteration room in the project's configured unit, one assigned Task per slot."""
+import re
+from graphlib import CycleError,TopologicalSorter
+
+from .dispatch import Refused
+from .requirement_size import collection
+
+
+CAPACITY="""query($project:ID!,$field:String!,$after:String){node(id:$project){... on ProjectV2{
+  id schedule:field(name:$field){... on ProjectV2IterationField{configuration{
+    iterations{id duration} completedIterations{id duration}}}}
+  items(first:100,after:$after){totalCount pageInfo{hasNextPage endCursor} nodes{
+    id iteration:fieldValueByName(name:$field){... on ProjectV2ItemFieldIterationValue{iterationId}}
+    content{__typename ... on Issue{number repository{nameWithOwner} issueType{name}}}}}}}}"""
+
+
+def iteration_capacity(binding,iteration,tasks,read):
+    tracker=binding["project"]["tracker"]
+    limit=tracker["iterationTaskCap"]
+    if type(limit)!=int or limit<1:
+        raise Refused("invalid registered iteration Task cap")
+    project=read(["project","view",str(tracker["number"]),"--owner",tracker["owner"],"--format","json"])["id"]
+    durations=set()
+    def page(after=None):
+        args=["api","graphql","-f","query="+CAPACITY,"-f","project="+project,"-f","field="+tracker["iterationField"]]
+        response=read(args+(["-f","after="+after] if after else []))
+        node=(response.get("data") or {}).get("node") or {}
+        if response.get("errors") or node.get("id")!=project:
+            raise Refused("incomplete iteration capacity inventory")
+        config=(node.get("schedule") or {}).get("configuration") or {}
+        matches=[r["duration"] for r in [*config.get("iterations",[]),*config.get("completedIterations",[])] if r["id"]==iteration]
+        if len(matches)!=1 or type(matches[0])!=int or matches[0]<1:
+            raise Refused("cannot verify the duration of the assigned iteration")
+        durations.add(matches[0])
+        if len(durations)!=1:
+            raise Refused("iteration duration changed during capacity measurement")
+        return node["items"]
+    assigned=set()
+    for row in collection(page(),page):
+        if (row["iteration"] or {}).get("iterationId")!=iteration:
+            continue
+        issue=row["content"]
+        if issue is None:
+            raise Refused("unreadable item in iteration capacity inventory")
+        if issue["__typename"]=="Issue" and (issue["issueType"] or {}).get("name")=="Task":
+            key=(issue["repository"]["nameWithOwner"].casefold(),issue["number"])
+            if key in assigned:
+                raise Refused("duplicate Task in iteration capacity inventory")
+            assigned.add(key)
+    additional=sorted(n for n in tasks if (binding["slug"].casefold(),n) not in assigned)
+    room=max(0,limit-len(assigned))
+    return dict(iteration=iteration,durationDays=durations.pop(),limit=limit,assigned=len(assigned),availableSlots=room,
+                additionalTasks=additional,fits=len(additional)<=room)
+
+
+def task_budget(sections):
+    rows=[m.group(1).strip() for text in sections for m in re.finditer(
+        r"^[ \t]*(?:[-*][ \t]+)?Budget:[ \t]*(.*)$",text,re.I|re.M)]
+    if len(rows)!=1:
+        return dict(status="missing" if not rows else "ambiguous",observations=rows)
+    value=rows[0]
+    if re.search(r"\bunmeasured\b",value,re.I):
+        return dict(status="unmeasured",observation=value)
+    match=re.match(r"^(\d+)[ \t]*(?:minutes?|mins?|m)\b",value,re.I)
+    if match and int(match[1])>0:
+        return dict(status="reported",minutes=int(match[1]),observation=value)
+    return dict(status="described",observation=value)
+
+
+def dependency_fit(slug,tasks):
+    open_tasks={row["number"]:row for row in tasks if row["state"]=="open"}
+    graph={}
+    minutes={}
+    for n,task in sorted(open_tasks.items()):
+        graph[n]=sorted({r["number"] for r in task["dependencies"] if r["rule"]=="same-parent-peer"
+                         and r["state"]=="open" and r["repository"].casefold()==slug.casefold() and r["number"] in open_tasks})
+        minutes[n]=task["budget"].get("minutes")
+    unknown=sorted(n for n in minutes if minutes[n] is None)
+    result=dict(unknown=unknown,totalMinutes=None if unknown else sum(minutes.values()))
+    try:
+        order=list(TopologicalSorter(graph).static_order())
+    except CycleError as error:
+        return dict(result,cycle=error.args[1],longestKnownChain=[],longestKnownMinutes=None)
+    paths={}
+    for n in order:
+        if minutes[n] is not None:
+            duration,path=max((paths[p] for p in graph[n] if p in paths),default=(0,[]))
+            paths[n]=(duration+minutes[n],path+[n])
+    duration,path=max(paths.values(),default=(None if unknown else 0,[]))
+    return dict(result,cycle=[],longestKnownChain=path,longestKnownMinutes=duration)

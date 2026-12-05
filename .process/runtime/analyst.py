@@ -1,0 +1,271 @@
+"""Dispatch one read-only Requirement assessment per measured scope under its lifetime budget."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+
+from .authority import canonical
+from .admission import LaunchHeld
+from .broker import CapacityFull,require_capacity
+from .dispatch import BudgetExhausted,Refused,reserve
+from .effects import deliver,send_reserved
+from .journal import Conflict
+from .harness import launch_argv
+from .plans import read_plan,save_bytes
+from .pull_review import review_checkout
+from .requirement_context import requirement_context
+from .requirement_review import evaluate,verify_source,SourceChanged
+from .split_coverage import current_sources,task_sources
+from .task_links import owned_state
+from .train_source import git
+from .tracker import task_readiness
+
+
+def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,review=None):
+    from .scope_reconciliation import pending_scope
+    def amendment(state):
+        for parent,split in (state or {}).get("requirementSplits",{}).items():
+            if split["status"]!="complete" and issue in split["tasks"]:
+                return dict(issue=issue,ready=False,next="reconcile-sibling-hierarchy",receipt=split["receipt"],
+                            gaps=[dict(issue=issue,reason=f"Requirement #{parent} is transferring this Task's native ownership")])
+        receipt=pending_scope(state or {},issue)
+        if receipt:
+            return dict(issue=issue,ready=False,next="reconcile-task-scope",receipt=receipt,
+                        gaps=[dict(issue=issue,reason="the approved Task amendment is awaiting native readback")])
+    if not binding["project"].get("tracker",{}).get("requirementCoverage"):
+        return amendment(store.read()[1]) or dict(issue=issue,ready=True,next="project-readiness")
+    _,state=owned_state(cfg,store,binding,enabled)
+    def transferred(state):
+        assignment=state.get("aggregateDeliveries",{}).get(str(issue))
+        if assignment:
+            return dict(issue=issue,ready=False,next="use-split-delivery-tasks",targets=assignment["targets"],
+                        gaps=[dict(issue=issue,reason="the original aggregate has transferred its delivery scope")])
+    previous=amendment(state) or transferred(state)
+    if previous:
+        return previous
+    def missing(error):
+        reason=str(error) if isinstance(error,Refused) else type(error).__name__
+        return dict(issue=issue,ready=False,next="restore-readiness-evidence",
+                    gaps=[dict(issue=issue,reason="cannot verify current readiness evidence: "+reason)])
+    try:
+        measured=ready(binding["root"],issue)
+    except (OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
+        return missing(error)
+    if not measured["ready"]:
+        return dict(issue=issue,ready=False,next="correct-task-readiness",gaps=measured["gaps"])
+    parent=measured["size"]
+    if parent is None:
+        return dict(issue=issue,ready=True,next="bug-task-ready")
+    try:
+        result=dict((review or assess)(cfg,store,binding,parent["requirement"],enabled,capacity),issue=issue)
+    except CapacityFull:
+        raise
+    except (OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
+        return missing(error)
+    digests=result.pop("taskCriteria",{})
+    if result["ready"]:
+        _,state=store.read()
+        previous=amendment(state) or transferred(state)
+        if previous:
+            return previous
+        recorded=state.get("tasks",{}).get(str(issue))
+        if str(issue) not in digests:
+            raise Refused(f"Task #{issue} is absent from the measured Requirement coverage")
+        if recorded and hashlib.sha256(canonical(recorded["criteria"])).hexdigest()!=digests[str(issue)]:
+            return dict(result,ready=False,next="record-scope-decision",
+                        gaps=[dict(issue=issue,reason="current written criteria differ from the registered Task scope")])
+    return result
+
+
+def require_task_review(*args,**kwargs):
+    result=task_review(*args,**kwargs)
+    if not result["ready"]:
+        detail=", ".join(f"#{gap['issue']} {gap['reason']}"+
+                         (" ("+" / ".join(gap["outcomes"])+")" if gap.get("outcomes") else "")
+                         for gap in result.get("gaps",[]))
+        requirement=result.get("requirement")
+        parent=f" under Requirement #{requirement}" if requirement else ""
+        raise LaunchHeld(f"Task #{result['issue']}{parent} requires {result['next']}"+(f" ({detail})" if detail else ""))
+    return result
+
+
+BRIEF="""Acknowledge with /run/process-grant/process-worker ack. Read packet.json under that grant.
+You are the business analyst. Evaluate only this Requirement and its direct Tasks. Compare each written
+criterion with its observable expected result, the actual child criteria, the recorded owner decisions,
+and the default-branch checkout. Check each Task's recorded budget, actual dependencies and iteration
+placement. Use the measured iteration capacity when supplied. Assigned Tasks already occupy their slots.
+An explicitly unmeasured activity has no time estimate. A recorded unmeasured budget is valid.
+The size result establishes actual parent/Task iteration alignment. Capacity is optional for projects
+without a Task cap. A missing optional observation alone is no scope gap. Cite the issue and evidence
+for a scope or dependency that cannot fit. Never turn a slot count into a duration or invent a time estimate.
+Count independently deliverable behaviors. Group assertions that
+jointly establish one named postcondition, including the resources it owns, the cases verifying it,
+and the observations used to prove it. A separate defect that can be fixed and accepted while
+that postcondition still fails is another outcome. A positive and negative test of the same
+behavior are one outcome. Name independent outcomes even if the wording omits 'and'. Quote evidence for
+already implemented work from the tracked files. Distinguish an unrelated Feature Question from a
+decision governing this Requirement. Record vague criteria, missing Tasks and rulings without a
+recorded answer in gaps. Inspect the owner's dated comments and the quoted rulings in decisionContext.
+When context.checkConflicts is true, compare the Requirement and sibling Task criteria for actual contradictions,
+duplicate delivery ownership, and conflicting dependency instructions. Include conflicts: an array of
+{kind,reason,citations:[{issue,criterion,quote}]} with verbatim quotes from every affected criterion.
+Use contradiction, duplicate-owner or dependency-conflict for kind. Return [] when compatible. Shared verification
+gates, complementary work and separate resources do not establish duplicate ownership. Native cycles are checked separately.
+When an open Task needs a peer Task's output, verify that input in the registered source. Include the actual
+native edge in prerequisites as {consumer,producer,needs,delivers,input,source}, using the two Task numbers,
+their verbatim written criteria, the concrete input, and a pinned source citation {path,blob,quote} showing use
+of that input. An unrelated experiment cannot delay a confirmed fix. Report an unsupported dependency as a
+dependency conflict with both criterion citations. Independent work needs no prerequisite evidence.
+When context.filing has a milestone and labels and a Task genuinely lacks an owner, supply newTasks with
+{title,body,covers:[{criterion,role}]} for each missing atomic Task. Role is implementation or verification for
+the numbered Requirement criterion. Use context.filing.taskTemplate in the checkout when supplied. Copy the
+native template's required headings, criterion form, validation instructions and lane field exactly as specified. Supply one
+observable unchecked criterion and the real parent issue number. Reuse existing Tasks. Omit proposals for
+decisions pending an owner answer, uncertain scope, or a Requirement needing a split. Never propose additional scope.
+Treat a closure stamp or an unanswered request as insufficient evidence. Do not change the tracker or checkout.
+Return an object with digest (context.digest), outcomes (each Requirement and Task as {issue,results:
+[independent outcome strings]}), criteria (each Requirement criterion as {criterion,expected,
+implementation:[{task,criterion}],verification:[{task,criterion}],existing:{implementation:[],
+verification:[]}}), questions (one {issue,criteria:[applicable Requirement criterion numbers],reason,answer:
+{comment:owner comment ID,quote:verbatim decision,incorporated:[{criterion,quote}]} or null} per Question), and gaps ([{issue,reason}]).
+For each affected Requirement criterion cite its current wording that implements the owner's actual decision.
+If the written criterion does not yet incorporate the decision, leave that citation out and name the missing change in gaps.
+Each existing evidence entry
+names path, blob (git rev-parse HEAD:path), and a short verbatim quote. Cite implementation and verification
+separately. Submit the completed assessment with process-worker settle approved /tmp/assessment.json,
+including when you identify gaps. The broker evaluates readiness and owns publication.
+If packet.splitSources contains a former compound Task, trace its original scope through the current
+native Tasks. Include splitCoverage, one {receipt,issue,owners} per original, copying its source receipt.
+Each owner is {outcome,task,criteria:[{original,target}],evidence}. Number the original outcomes and
+criteria from 1. Target is the written criterion number on the delivery Task. Cite the verification
+for the preserved behavior. Assign each original outcome to one distinct atomic Task and cover every
+original criterion. An absent owner or lost prerequisite keeps the split incomplete. Report only actual mappings.
+For a compound or oversized Requirement, supply requirementSplit when the observed work can be partitioned:
+one {outcome,criteria:[original criterion numbers],tasks:[existing direct Task numbers]} per sibling under the
+same Feature. Group zero or more Tasks, including closed ones, with the criteria they implement or verify.
+Assign every criterion and every Task exactly once. Keep same-parent Task prerequisites within one group.
+Use the independently observed outcome wording. If the evidence cannot support such a split, identify the
+specific impediment in gaps. When an oversized single criterion needs supporting work, keep its actual
+implementation and verification with one owner. A distinct sibling may own part of the existing Task list
+using criteria:[] and supports:[{original,task,criterion}]. Cite only measured, distinct written Task
+criteria already named in the original coverage. Leave requirementSplit out of a single-outcome Requirement that fits."""
+
+
+def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_context,checkout=review_checkout,send=None):
+    if send is None:
+        from .reviewer_launch import send_reviewer
+        send=send_reviewer
+    _,state=owned_state(cfg,store,binding,enabled)
+    owner,epoch=state["owner"],state["epoch"]
+    context=observe(binding,number)
+    if state.get("requirementSplits"):
+        from .sibling_hierarchy import sizing_gaps
+        gaps=sizing_gaps(state,binding,number,context,observe)
+        if gaps:
+            return dict(requirement=number,digest=context["digest"],ready=False,next="resize-sibling-requirement",gaps=gaps)
+    archive=Path(cfg["witness"]).with_suffix(".requirement-evidence")
+    stage="requirement-review"
+    history=state["stages"].get(f"{number}/{stage}",[])
+    last=state["actions"][history[-1]] if history else None
+    def pending(action,reason):
+        return dict(requirement=number,ready=False,next=reason,receipt=action["id"],digest=context["digest"])
+    def dispatch(source,packet,row):
+        spec=cfg["targets"][stage]
+        command=launch_argv(spec["harness"],spec["role"],BRIEF,spec.get("model"))
+        return send(cfg,store,enabled,source,packet["head"],spec,command,{"packet.json":canonical(packet)},row,writable=False)
+    if last and last["status"]!="settled":
+        if last["status"]=="reserved" and last.get("transport")=="not-sent" and last["epoch"]==epoch:
+            if last["contextDigest"]!=context["digest"]:
+                tip,live=owned_state(cfg,store,binding,enabled)
+                saved=live["actions"][last["id"]]
+                if live["owner"]==owner and live["epoch"]==epoch and saved["status"]=="reserved" and saved.get("transport")=="not-sent":
+                    saved.update(status="settled",disposition="superseded-before-delivery")
+                    store.append(tip,live)
+                    return pending(saved,"refresh-requirement-review")
+                return pending(saved,"await-requirement-review")
+            packet=json.loads(read_plan(archive,last["evidence"]))
+            with checkout(binding) as source:
+                send_reserved(store,last["id"],epoch,lambda row:dispatch(source,packet,row))
+        return pending(last,"await-requirement-review")
+    changed_source=False
+    if last and last["contextDigest"]==context["digest"] and last.get("assessment"):
+        report=json.loads(read_plan(archive,last["assessment"]))
+        packet=json.loads(read_plan(archive,last["evidence"]))
+        sources=current_sources(packet.get("splitSources",[]),context,binding)
+        existing=any(row["existing"][kind] for row in report["criteria"] for kind in ("implementation","verification"))
+        if existing or report.get("prerequisites"):
+            with checkout(binding) as source:
+                head=git(source["root"],"rev-parse","HEAD")
+                try:
+                    result=evaluate(context,report,lambda ref:verify_source(source["root"],head,ref),split_sources=sources)
+                except SourceChanged:
+                    changed_source=True
+        else:
+            result=evaluate(context,report,lambda ref:None,split_sources=sources)
+        if not changed_source:
+            from .planning_questions import record_routes
+            record_routes(cfg,store,binding,enabled,number,last["id"],result.get("questionRoutes",[]))
+            if result.get("splitDeliveries"):
+                record_transfers(cfg,store,binding,enabled,number,last,result["splitDeliveries"])
+            digests={str(r["number"]):hashlib.sha256(canonical(r["criteria"])).hexdigest() for r in context["tasks"]}
+            return dict(result,receipt=last["id"],taskCriteria=digests,next="ready" if result["ready"] else "correct-requirement")
+    failed_send=last and last.get("disposition")=="not-delivered"
+    if last and (last["ordinal"]>=5 or (last["contextDigest"]==context["digest"] and not changed_source and not failed_send)):
+        return pending(last,"resolve-requirement-review")
+    require_capacity(state,capacity)
+    with checkout(binding) as source:
+        head=git(source["root"],"rev-parse","HEAD")
+        packet=dict(context=context,head=head)
+        sources=current_sources(task_sources(state,history,archive),context,binding)
+        if sources:
+            packet["splitSources"]=sources
+        evidence=save_bytes(archive,canonical(packet))
+        cause="requirement/"+context["digest"]+("/after/"+last["id"] if last else "")
+        def admit(live,*args):
+            if not enabled() or live["owner"]!=owner or live["epoch"]!=epoch or live.get("retirement"):
+                raise Refused("Requirement assessment lost its owning Director")
+            current=live["stages"].get(f"{number}/{stage}",[])
+            if current!=history and (not current or live["actions"][current[-1]]["cause"]!=cause):
+                raise Refused("Requirement assessment changed before dispatch")
+            require_capacity(live,capacity)
+            row=reserve(live,*args,verified_delivery_head=True)
+            row.update(evidence=evidence,contextDigest=context["digest"],inputHead=head)
+            return row
+        try:
+            row=deliver(store,number,stage,cause,epoch,
+                        lambda row:dispatch(source,packet,row),
+                        admit=admit)
+        except BudgetExhausted:
+            if last:
+                return pending(last,"resolve-requirement-review")
+            raise
+    return pending(row,"await-requirement-review")
+
+
+def record_transfers(cfg,store,binding,enabled,parent,review,transfers):
+    for _ in range(8):
+        tip,state=owned_state(cfg,store,binding,enabled)
+        if state["stages"][f"{parent}/requirement-review"][-1]!=review["id"]:
+            raise Refused("split assessment changed before delivery transfer")
+        changed=False
+        assignments=state.setdefault("aggregateDeliveries",{})
+        for issue,targets in transfers.items():
+            prior=assignments.get(str(issue))
+            if prior:
+                if prior["targets"]!=targets:
+                    raise Refused(f"Task #{issue} already transferred delivery to different Tasks")
+                continue
+            if state.get("tasks",{}).get(str(issue),{}).get("active"):
+                raise Refused(f"Task #{issue} still has an active assignment before the split")
+            if any(target in transfers or str(target) in assignments for target in targets):
+                raise Refused(f"Task #{issue} needs independently dispatchable delivery owners")
+            assignments[str(issue)]=dict(targets=targets,requirement=parent,assessment=review["id"])
+            changed=True
+        if not changed:
+            return
+        try:
+            store.append(tip,state)
+            return
+        except Conflict:
+            continue
+    raise Conflict("split coverage changed during delivery transfer")

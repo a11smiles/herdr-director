@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Remove every temporary resource a run registered and prove each one is gone.
+# Usage: run-cleanup start | register <kind> <name> --by <who> | finish [--json]. The logic is in run-cleanup.py; its
+# docstring is the only definition of the usage, the inputs, every output line, every check and the exit codes.
+exec python3 -I -B "$(dirname "$0")/run-cleanup.py" "$@"

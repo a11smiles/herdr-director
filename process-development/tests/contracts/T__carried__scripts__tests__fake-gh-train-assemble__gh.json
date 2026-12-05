@@ -1,0 +1,41 @@
+{
+  "entry": "scripts/tests/fake-gh-train-assemble/gh",
+  "state": {
+    "prs": [
+      {
+        "number": 7,
+        "body": "fixture",
+        "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    ]
+  },
+  "argv": [
+    "api",
+    "graphql",
+    "-f",
+    "query=query { search(type: ISSUE, query: $search, first: 10) { nodes { number } } }"
+  ],
+  "reply": {
+    "data": {
+      "train": {
+        "pullRequests": {
+          "nodes": []
+        }
+      },
+      "prs": {
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": "10"
+        },
+        "nodes": [
+          {
+            "number": 7,
+            "body": "fixture",
+            "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ]
+      }
+    }
+  },
+  "unknownExit": 1
+}

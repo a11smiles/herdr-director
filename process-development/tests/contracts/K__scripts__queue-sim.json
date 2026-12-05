@@ -1,0 +1,13 @@
+{
+  "path": "K/scripts/queue-sim",
+  "effects": "project-native-suite",
+  "nativeSuite": "run_queue_sim.py",
+  "nativeCases": 44,
+  "refusal": {
+    "argv": [
+      "--invalid"
+    ],
+    "status": 2,
+    "usage": "usage: queue-sim"
+  }
+}

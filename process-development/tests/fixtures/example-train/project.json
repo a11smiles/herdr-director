@@ -1,0 +1,73 @@
+{
+  "train": {
+    "branchPrefix": "train/",
+    "promotions": [
+      "01:30",
+      "13:30"
+    ],
+    "timeZone": "America/New_York",
+    "exemptionCheck": ".claude/scripts/delivery_check.py",
+    "dropStatus": "Not Ready",
+    "generatedFiles": [
+      {
+        "path": "wiki/decisions/Decisions.md",
+        "command": [
+          "python3",
+          "-I",
+          "-B",
+          "wiki/tools/build_decisions_index.py",
+          "--write"
+        ]
+      },
+      {
+        "path": "wiki/decisions/ADR-*.md",
+        "keepBothRows": "## Change history"
+      }
+    ],
+    "messages": {
+      "conflict": "Conflicts with today's train ({train}) in {files} against PR #{against_pr}. Merge current main into your branch if main has it; otherwise coordinate with #{against_pr}'s owner.",
+      "build": "Build failed on today's train ({train}) at `{check}`:\n\n```\n{excerpt}\n```"
+    }
+  },
+  "sources": {
+    "train": "sample-policy-1"
+  },
+  "review": {
+    "queue": {
+      "needsReviewStatus": "Needs Review",
+      "notReadyStatus": "Not Ready"
+    }
+  },
+  "portability": {
+    "terms": [
+      "example-company",
+      "example-cloud-instance",
+      "example-private-account",
+      "example-internal-tool",
+      "example-staging-host",
+      "example-database"
+    ]
+  },
+  "tracker": {
+    "statuses": [
+      {
+        "name": "Ready",
+        "setBy": [
+          "sample-reviewer"
+        ]
+      },
+      {
+        "name": "Not Ready",
+        "setBy": []
+      }
+    ],
+    "statusField": "Sample stage"
+  },
+  "repository": {
+    "slug": "sample-farm/sample-store",
+    "defaultBranch": "sample-main"
+  },
+  "codex": {
+    "reviewer": "sample-reviewer"
+  }
+}

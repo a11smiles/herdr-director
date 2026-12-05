@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# The supplied task must be the PR's unique same-repository closing task. Then qa-gate-check passes on the PR,
+# and, for a Standard or High task, QA's PASS
+# is recorded in the PR body at the PR's full current head.
+# The nested success head must match; final PR/task reads must preserve the same snapshot.
+# Usage: complete-check <task number> <pr number>
+# Exit codes: 0 every check passes; 1 one line per failed check; 2 bad input.
+# The logic is in complete-check.py; see its docstring.
+# -X pycache_prefix=<nowhere> makes Python ignore every __pycache__ in the checkout (-B only stops writing them).
+exec python3 -I -B -X pycache_prefix=/nonexistent/complete-check-no-bytecode "$(dirname "$0")/complete-check.py" "$@"

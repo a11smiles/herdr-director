@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Promote a green merge train: check it, merge it, confirm the default branch holds every head and set each closing
+# issue to the merged status. Usage: train-promote <train pr> [--json].
+# The logic and the only definition (usage, inputs, output lines, checks, exit codes) are in train-promote.py.
+exec python3 -I -B "$(dirname "$0")/train-promote.py" "$@"

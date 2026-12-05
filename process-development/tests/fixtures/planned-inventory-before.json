@@ -1,0 +1,9 @@
+{
+  "sourceCommit": "20095c0255e1ae790cca4aab630b77137eed140b",
+  "cliBlob": "b7e8f0924aa91d940c5a6c96d7c8b865e282ac7c",
+  "entry": "kit/bin/process audit-planned",
+  "exit": 2,
+  "stderrExcerpt": "invalid choice: 'audit-planned'",
+  "returnedIssueSet": null,
+  "searchCount": 500
+}

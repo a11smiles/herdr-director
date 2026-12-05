@@ -1,0 +1,5 @@
+{
+  "entry": "scripts/tests/run_matrix_fixture_adapter.py",
+  "projectCase": "AdapterProvisionTests.test_the_fixture_installer_refuses_a_redirected_versioned_executable",
+  "projectRunner": ".process/project/tests/run_matrix_fixture_adapter.py"
+}

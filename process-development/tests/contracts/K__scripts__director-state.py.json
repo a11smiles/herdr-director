@@ -1,0 +1,34 @@
+{
+  "path": "K/scripts/director-state.py",
+  "effects": "read-only",
+  "cases": [
+    {
+      "name": "valid archived projection",
+      "files": {
+        "state.json": "{\"version\":1,\"assignments\":[],\"actions\":[]}"
+      },
+      "argv": [
+        "check",
+        "--state",
+        "state.json"
+      ],
+      "status": 0,
+      "stdout": "ok\n",
+      "stderr": ""
+    },
+    {
+      "name": "unsupported archive version",
+      "files": {
+        "state.json": "{\"version\":2,\"assignments\":[],\"actions\":[]}"
+      },
+      "argv": [
+        "check",
+        "--state",
+        "state.json"
+      ],
+      "status": 2,
+      "stdout": "",
+      "stderr": "director-state: state file state.json version must be 1\n"
+    }
+  ]
+}

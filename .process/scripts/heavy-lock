@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Hold one of the machine's heavy-run slots while a command runs, then release it on exit, failure or interrupt.
+# Usage: heavy-lock [--wait <seconds>] <argument>...
+# The command is the arguments, or the project's heavy-run wrapper (project.json heavyRuns.wrapper) with them.
+# Slots and the load-ceiling table come from project.json heavyRuns; heavy-lock.json in the Director's settings folder
+# ($DIRECTOR_SETTINGS_DIR, else ~/.config/director) may override them and name the lock folder. With neither, the total
+# is three: two development slots and one QA reservation. Only a verified native qa-matrix issuer receives QA admission;
+# environment markers grant nothing. Concurrent QA has priority for the next free development slot, without preemption.
+# Developer --load holds every development slot atomically; authenticated QA bypasses development load ceilings.
+# Exit codes: the command's own; 2 bad arguments, settings, project.json or lock folder; 3 the wait ran out; 127 no start. A command can exit those too: only the file HEAVY_LOCK_REFUSAL_FILE names (an absolute path) holds heavy-lock's own refusal line.
+# The logic is in heavy-lock.py; see its docstring.
+# -X pycache_prefix=<nowhere> makes Python ignore every __pycache__ in the checkout (-B only stops writing them), as a
+# project may run this wrapper outside its sandbox.
+exec python3 -I -B -X pycache_prefix=/nonexistent/heavy-lock-no-bytecode "$(dirname "$0")/heavy-lock.py" "$@"

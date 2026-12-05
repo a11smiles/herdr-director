@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Compare a merge train's failing QA matrix rows with the same rows on the default branch, by failing test name.
+# Usage: baseline-compare --evidence <qa-matrix evidence folder> [--json <file>]
+# The logic is in baseline-compare.py; its docstring is the only definition (inputs, output lines, checks, exit codes).
+exec python3 -I -B "$(dirname "$0")/baseline-compare.py" "$@"

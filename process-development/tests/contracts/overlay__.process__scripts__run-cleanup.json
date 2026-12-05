@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/run-cleanup",
+  "uses": "K__scripts__run-cleanup.json"
+}

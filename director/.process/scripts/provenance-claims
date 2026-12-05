@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# List every provenance claim in a pull request body, each with its exact text and position.
+# Usage: provenance-claims (--pr <n> | --body-file <path> [--head <sha>]). Prints one JSON object. Nothing is verified.
+# The logic is in provenance-claims.py; see its docstring for the claim kinds, the output and the exit codes.
+exec python3 -I -B "$(dirname "$0")/provenance-claims.py" "$@"

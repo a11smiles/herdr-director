@@ -1,0 +1,6 @@
+{
+  "entry": "scripts/tests/run_run_checks.py",
+  "projectCase": "ProjectChecksTests.test_custom_gate_command_and_working_folder_are_used",
+  "projectRunner": ".process/project/tests/run_run_checks.py",
+  "tests": 102
+}

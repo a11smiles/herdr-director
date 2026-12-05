@@ -1,0 +1,5 @@
+{
+  "entry": "scripts/tests/run_sql_pair_wrapper.py",
+  "projectCase": "CancellationTests.test_selection_is_optional_captured_before_launch_and_errors_prevent_launch",
+  "projectRunner": ".process/project/tests/run_sql_pair_wrapper.py"
+}

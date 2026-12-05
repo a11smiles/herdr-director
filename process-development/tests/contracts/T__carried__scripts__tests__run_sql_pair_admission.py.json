@@ -1,0 +1,5 @@
+{
+  "entry": "scripts/tests/run_sql_pair_admission.py",
+  "projectCase": "AdmissionTests.test_other_forms_remain_refused",
+  "projectRunner": ".process/project/tests/run_sql_pair_admission.py"
+}

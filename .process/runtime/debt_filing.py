@@ -1,0 +1,391 @@
+"""Prepare a separate architect assignment for a reported backlog improvement."""
+import json
+import hashlib
+from pathlib import Path
+import re
+import runpy
+import secrets
+import os
+import subprocess
+import tempfile
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from .authority import canonical
+from .dispatch import Refused,reserve
+from .plans import read_plan,save_bytes
+from .tracker import query
+from .task_create import creation_inputs,create_remote
+from .task_links import owned_state,requirement_lock
+from .journal import Conflict
+from .product_questions import advance_question_filing
+
+
+def filing_context(binding,source,read=query):
+    base="repos/"+binding["slug"]
+    issue=read(["api",f"{base}/issues/{source}"])
+    if issue.get("number")!=source or (issue.get("type") or {}).get("name")!="Task":
+        raise Refused("incidental report must cite a Task in the registered repository")
+    pages=read(["api","--paginate","--slurp",base+"/issues?state=open&per_page=100"])
+    features=[dict(number=row["number"],title=row["title"]) for page in pages for row in page
+              if (row.get("type") or {}).get("name")=="Feature"]
+    def names(endpoint,field):
+        pages=read(["api","--paginate","--slurp",base+endpoint])
+        return sorted({row[field] for page in pages for row in page})
+    return dict(source=dict(number=source,title=issue["title"],labels=[row["name"] for row in issue["labels"]],
+                            milestone=(issue.get("milestone") or {}).get("title")),
+                features=features,labels=names("/labels?per_page=100","name"),
+                milestones=names("/milestones?state=open&per_page=100","title"))
+
+
+def verify_filing(packet,action,spec,outcome):
+    if outcome!="approved" or not isinstance(spec,dict) or set(spec)!={"finding","feature","milestone","labels","requirement","tasks"}:
+        raise Refused("architect must provide a scoped debt Requirement with child Tasks")
+    context=packet["context"]
+    if (action["cause"]!=spec["finding"] or spec["finding"]!=packet["finding"] or action["issue"]!=context["source"]["number"]
+            or type(spec["feature"])!=int or spec["feature"] not in {row["number"] for row in context["features"]}
+            or spec["milestone"] not in context["milestones"] or not isinstance(spec["labels"],list)
+            or "debt" not in spec["labels"] or not set(spec["labels"])<=set(context["labels"])):
+        raise Refused("debt filing must identify its source, an open Feature, milestone and registered debt labels")
+    if not isinstance(spec["tasks"],list) or not 1<=len(spec["tasks"])<=10:
+        raise Refused("one debt outcome must fit one to ten direct Tasks")
+    parser=runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/criteria.py"))
+    seen=set()
+    for row in [spec["requirement"],*spec["tasks"]]:
+        if (not isinstance(row,dict) or set(row)!={"title","body"} or
+                any(not isinstance(value,str) or not value.strip() for value in row.values()) or
+                row["title"] in seen or "\n" in row["title"] or len(row["title"])>256):
+            raise Refused("each debt item needs a distinct title and a project-formatted body")
+        criteria=parser["parse"](row["body"])
+        if len(criteria)!=1 or criteria[0]["number"]!=1 or criteria[0]["ticked"]:
+            raise Refused("each filed debt item must have one unchecked observable criterion")
+        outcome=re.split(r"\bthen\b",criteria[0]["text"],maxsplit=1,flags=re.IGNORECASE)[-1]
+        if any(re.search(r"\band\b",text,re.IGNORECASE) for text in (row["title"],outcome)):
+            raise Refused("split compounded debt outcomes before filing")
+        seen.add(row["title"])
+    if not re.search(r"(?<!\w)#"+str(action["issue"])+r"\b",spec["requirement"]["body"]):
+        raise Refused("debt Requirement must cite the source Task")
+
+
+def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_context):
+    from .broker import require_capacity
+    from .effects import deliver
+    from .harness import launch_argv
+    from .pull_review import review_checkout
+    from .reviewer_launch import send_reviewer
+    from .train_source import git
+    _,state=store.read()
+    item=state["incidentalFindings"][identity]
+    if item["status"]!="awaiting-architect" or not enabled() or state["owner"]["machine"]!=cfg["machine"]:
+        return
+    stage="backlog-filing"
+    history=state["stages"].get(f'{item["issue"]}/{stage}',[])
+    if any(state["actions"][key]["cause"]==identity or state["actions"][key]["status"]!="settled" for key in history):
+        return
+    require_capacity(state,capacity)
+    storage=Path(cfg["witness"]).with_suffix(".incidental-evidence")
+    packet=dict(finding=identity,observation=json.loads(read_plan(storage,item["digest"])),
+                context=context(binding,item["issue"]))
+    evidence=save_bytes(storage,canonical(packet))
+    spec=cfg["targets"].get(stage) or cfg["targets"]["completion"]
+    brief=("Read /run/process-grant/packet.json and the project's issue templates. File one independently "
+           "verifiable debt outcome under the relevant open Feature. Submit settle approved <filing.json> "
+           "with finding, feature, milestone, labels including debt, requirement {title,body}, "
+           "and tasks [{title,body}]. Cite the originating Task. Each item needs one observable criterion. "
+           "Use the normal body templates. Write @requirement for the new parent number in child bodies. "
+           "The broker computes placement. Supply no iteration or blockers.")
+    command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
+    def admit(live,*args):
+        if not enabled() or live["owner"]!=state["owner"] or live["incidentalFindings"].get(identity)!=item:
+            raise Refused("backlog assignment lost its receipt or owner")
+        require_capacity(live,capacity)
+        action=reserve(live,*args)
+        action["evidence"]=evidence
+        return action
+    with review_checkout(binding) as checkout:
+        head=git(checkout["root"],"rev-parse","HEAD")
+        return deliver(store,item["issue"],stage,identity,state["epoch"],
+                       lambda action:send_reviewer(cfg,store,enabled,checkout,head,spec,command,
+                           {"packet.json":canonical(packet)},action,writable=False),admit=admit)
+
+
+def criterion_of(body):
+    parser=runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/criteria.py"))
+    rows=parser["parse"](body)
+    return " ".join(rows[0]["text"].split()) if len(rows)==1 else None
+
+
+def sibling_criteria(body):
+    from .requirement_context import native
+    rows=native("criteria.py")["parse"](body)
+    texts=[" ".join(r["text"].split()) for r in rows]
+    return texts[0] if len(texts)==1 else texts
+
+
+def requirement_children(binding,feature,read=query):
+    pages=read(["api","--paginate","--slurp",f'repos/{binding["slug"]}/issues/{feature}/sub_issues?per_page=100'])
+    return [row for page in pages for row in page if (row.get("type") or {}).get("name")=="Requirement"]
+
+
+def debt_children(binding,feature,read=query):
+    return [row for row in requirement_children(binding,feature,read) if "debt" in [label["name"] for label in row["labels"]]]
+
+
+def open_debt_requirement(cfg,store,binding,identity,proposal,enabled,*,children=debt_children,
+                          prepare=creation_inputs,send=create_remote):
+    """Recover the native writer's typed creation step without repeating a GitHub mutation."""
+    storage=Path(cfg["witness"]).with_suffix(".incidental-evidence")
+    _,state=owned_state(cfg,store,binding,enabled)
+    item=state.get("incidentalFindings",{}).get(identity,{})
+    if item.get("status") not in {"ready-to-file","filed"}:
+        raise Refused("debt filing requires a signed architect assessment")
+    spec=json.loads(read_plan(storage,item["assessment"]))
+    return reserve_requirement(cfg,store,binding,identity,proposal,enabled,spec,children,prepare,send)
+
+
+def reserve_requirement(cfg,store,binding,identity,proposal,enabled,spec,children,prepare,send,*,planning=False,guard=None,
+                        identify=criterion_of):
+    feature=spec["feature"]
+    req=spec["requirement"]
+    if (proposal.get("feature")!=feature or proposal.get("title")!=req["title"] or proposal.get("body")!=req["body"]
+            or sorted(proposal.get("labels",[]))!=sorted(spec["labels"]) or proposal.get("milestone")!=spec["milestone"]
+            or type(proposal.get("tasks"))!=int or proposal["tasks"]!=len(spec["tasks"])
+            or not (proposal.get("iteration") is None or isinstance(proposal["iteration"],str))):
+        raise Refused("native debt specification differs from the architect handoff")
+    criterion=identify(req["body"])
+    if not criterion:
+        raise Refused("debt outcome requires one written criterion")
+    key=hashlib.sha256(canonical([binding["slug"],feature,criterion])).hexdigest()
+    ledger="plannedRequirements" if planning else "debtRequirements"
+    prefix="<!-- process-planning:" if planning else "<!-- process-debt:"
+    with requirement_lock(cfg,feature):
+        for _ in range(12):
+            tip,state=owned_state(cfg,store,binding,enabled)
+            if guard:
+                guard(state)
+            entry=state.setdefault(ledger,{}).get(key)
+            observed=children(binding,feature)
+            if planning and "debt" in spec["labels"] and any(identify(row["body"])==criterion and
+                    "debt" not in {label["name"] for label in row.get("labels",[])} for row in observed):
+                raise Refused("matching Requirement lacks the debt classification required for placement")
+            if entry and entry.get("number"):
+                row=next((r for r in observed if r["number"]==entry["number"]),None)
+                if not row or identify(row["body"])!=criterion:
+                    raise Refused("original debt Requirement or its placement under the Feature changed")
+                return dict(entry,reuse=entry["finding"]!=identity or entry.get("adopted",False))
+            matches=[r for r in observed if identify(r["body"])==criterion]
+            if entry:
+                marker=prefix+entry["token"]+" -->\n\n"
+                matches=[r for r in matches if r["body"].startswith(marker) and r["user"]["id"]==entry["author"]]
+                if not matches:
+                    raise Refused("pending debt Requirement creation awaits hosted readback")
+            if len(matches)>1:
+                raise Refused("multiple existing Requirements claim the same debt outcome")
+            if matches:
+                record=dict(entry or dict(finding=identity,adopted=True),number=matches[0]["number"])
+                state[ledger][key]=record
+                try:
+                    store.append(tip,state)
+                    return dict(record,reuse=record["finding"]!=identity or record.get("adopted",False))
+                except Conflict:
+                    continue
+            author,fields=prepare(binding,feature,proposal,kind="Requirement",parent_kind="Feature")
+            entry=dict(finding=identity,author=author,token=secrets.token_hex(24),iteration=proposal["iteration"])
+            state[ledger][key]=entry
+            try:
+                store.append(tip,state)
+            except Conflict:
+                continue
+            _,live=owned_state(cfg,store,binding,enabled)
+            if guard:
+                guard(live)
+            if live["epoch"]!=state["epoch"] or live[ledger][key]!=entry:
+                raise Refused("debt filing reservation changed before creation")
+            send(binding,feature,fields,prefix+entry["token"]+" -->\n\n"+req["body"],kind="Requirement")
+    raise Conflict("debt Requirement needs journal reconciliation")
+
+
+def filing_child(binding,parent,body,read=query):
+    pages=read(["api","--paginate","--slurp",f'repos/{binding["slug"]}/issues/{parent}/sub_issues?per_page=100'])
+    wanted=criterion_of(body)
+    matches=[row["number"] for page in pages for row in page if (row.get("type") or {}).get("name")=="Task"
+             and wanted and criterion_of(row["body"])==wanted]
+    if len(matches)>1:
+        raise Refused("multiple existing Tasks claim the same debt outcome")
+    return matches[0] if matches else None
+
+
+def file_native(binding,identity,spec,kind,parent,row,*,check_only=False,planning=False,recover=False):
+    root=Path(binding["root"]).resolve(strict=True)
+    relative=Path(binding["project"]["scripts"]["newIssue"])
+    writer=(root/relative).resolve(strict=True)
+    if relative.is_absolute() or not writer.is_relative_to(root):
+        raise Refused("debt filing requires the registered issue writer")
+    with tempfile.TemporaryDirectory() as tmp:
+        body=Path(tmp)/"body.md"
+        body.write_text(row["body"])
+        args=[writer,row["title"],body,"Asked" if kind=="Question" else "Todo","--kind",kind,
+              "--milestone",spec["milestone"],"--parent",str(parent)]
+        if check_only:
+            args.insert(1,"--check-only")
+        if kind=="Question":
+            args[1:1]=["--product-question",identity]
+        for label in spec["labels"]:
+            args.extend(["--label",label])
+        if kind=="Requirement":
+            args.extend(["--tasks",str(len(spec["tasks"]))])
+        env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root))
+        env.pop("PROCESS_DEBT_FINDING",None)
+        env.pop("PROCESS_RESUME_PLANNED_TASK",None)
+        env.pop("PROCESS_PLANNED_REQUIREMENT",None)
+        if planning and kind=="Requirement":
+            env["PROCESS_PLANNED_REQUIREMENT"]=identity
+        if planning and recover and kind=="Task":
+            env["PROCESS_RESUME_PLANNED_TASK"]="1"
+        if kind!="Question" and not planning:
+            env["PROCESS_DEBT_FINDING"]=identity
+        result=subprocess.run(args,cwd=root,env=env,
+                              text=True,capture_output=True,timeout=900,stdin=subprocess.DEVNULL)
+        if result.returncode:
+            raise Refused(f"registered debt {kind} writer needs readback (exit {result.returncode})")
+        if check_only:
+            return
+        found=re.findall(r"^(?:Created #(\d+):|Reused (?:debt|planned) Requirement #(\d+) \()",result.stdout,re.MULTILINE)
+        if len(found)!=1:
+            raise Refused("registered issue writer did not identify one filed item")
+        return int(found[0][0] or found[0][1])
+
+
+def advance_filing(cfg,store,binding,identity,enabled,*,write=file_native,child=filing_child,measure=None,validate=file_native):
+    storage=Path(cfg["witness"]).with_suffix(".incidental-evidence")
+    tip,state=owned_state(cfg,store,binding,enabled)
+    initial=state["incidentalFindings"][identity]
+    if initial["status"]!="ready-to-file":
+        return
+    spec=json.loads(read_plan(storage,initial["assessment"]))
+    def current():
+        tip,state=owned_state(cfg,store,binding,enabled)
+        item=state["incidentalFindings"][identity]
+        if item["assessment"]!=initial["assessment"] or item["status"]!="ready-to-file":
+            raise Refused("backlog filing authorization changed")
+        return tip,state,item
+    def checkpoint(name,value):
+        for _ in range(8):
+            tip,state,item=current()
+            if item.get(name)==value:
+                return
+            item[name]=value
+            try:
+                store.append(tip,state)
+                return
+            except Conflict:
+                continue
+        raise Conflict("filing checkpoint needs journal reconciliation")
+    parent=initial.get("requirement")
+    if not parent:
+        validate(binding,identity,spec,"Requirement",spec["feature"],spec["requirement"],check_only=True)
+        for row in spec["tasks"]:
+            validate(binding,identity,spec,"Task",1,dict(row,body=row["body"].replace("@requirement","#1")),check_only=True)
+        current()
+        parent=write(binding,identity,spec,"Requirement",spec["feature"],spec["requirement"])
+        checkpoint("requirement",parent)
+    for index,row in enumerate(spec["tasks"]):
+        _,_,item=current()
+        numbers=item.get("tasks",[])
+        body=row["body"].replace("@requirement","#"+str(parent))
+        existing=child(binding,parent,body)
+        if index<len(numbers):
+            if existing!=numbers[index]:
+                raise Refused("an already filed child changed before the backlog handoff")
+            continue
+        pending=item.get("childIntent") or {}
+        if pending.get("index")!=index:
+            pending=dict(index=index,existing=existing)
+            checkpoint("childIntent",pending)
+        if pending["existing"]:
+            if existing!=pending["existing"]:
+                raise Refused("existing matching child changed during backlog filing")
+            number=existing
+        else:
+            # Native create-task reuses an interrupted creation and completes its project fields.
+            number=write(binding,identity,spec,"Task",parent,dict(row,body=body))
+        if child(binding,parent,body)!=number:
+            raise Refused("native child Task creation needs independent readback")
+        checkpoint("tasks",[*numbers,number])
+    if measure is None:
+        from .requirement_size import requirement_size
+        measure=requirement_size
+    actual=measure(binding,parent)
+    _,_,item=current()
+    if actual["overLimit"] or actual["otherIteration"] or not set(item["tasks"])<=set(actual["tasks"]):
+        raise Refused("filed debt Tasks must fit their parent Requirement and share its placement")
+    checkpoint("status","filed")
+
+
+class DebtService:
+    def __init__(self,cfg,store,enabled,capacity,session_enabled=None):
+        self.cfg,self.store,self.enabled,self.capacity=cfg,store,enabled,capacity
+        self.session_enabled=session_enabled
+        self.pool=ThreadPoolExecutor(max_workers=1)
+        self.future=None
+        self.next_at=0
+
+    def advance(self):
+        from .config import project_binding
+        from .pull_review import review_checkout
+        if not self.enabled():
+            return
+        _,state=self.store.read()
+        if not state or (state.get("owner") or {}).get("machine")!=self.cfg["machine"]:
+            return
+        if self.session_enabled and self.session_enabled():
+            from .question_sweep import advance_sweep
+            for slot,job in state.get("jobs",{}).items():
+                if job["job"]=="question-sweep" and job["state"]!="complete":
+                    try:
+                        advance_sweep(self.cfg,self.store,project_binding(self.cfg["worktree"]),slot,
+                                      self.session_enabled,self.capacity)
+                    except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
+                        print("Question sweep pending",slot,type(error).__name__,file=sys.stderr,flush=True)
+        for identity,item in state.get("productQuestions",{}).items():
+            if item["status"]=="filed":
+                continue
+            try:
+                binding=project_binding(self.cfg["worktree"])
+                if binding["slug"]!=state["project"]:
+                    raise Refused("Question filing belongs to another project")
+                with review_checkout(binding) as source:
+                    advance_question_filing(self.cfg,self.store,source,identity,self.enabled,file_native)
+            except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
+                print("Product Question filing pending",identity,type(error).__name__,file=sys.stderr,flush=True)
+        for identity,item in state.get("incidentalFindings",{}).items():
+            if item["status"]=="filed":
+                continue
+            binding=project_binding(self.cfg["worktree"])
+            if binding["slug"]!=state["project"]:
+                raise Refused("backlog filing belongs to another project")
+            if not binding["project"].get("scripts",{}).get("newIssue"):
+                return
+            try:
+                if item["status"]=="ready-to-file":
+                    with review_checkout(binding) as source:
+                        advance_filing(self.cfg,self.store,source,identity,self.enabled)
+                elif item["status"]=="awaiting-architect":
+                    assign_filing(self.cfg,self.store,binding,identity,self.enabled,self.capacity)
+            except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
+                print("Backlog filing pending",identity,type(error).__name__,file=sys.stderr,flush=True)
+
+    def poll(self):
+        if time.monotonic()<self.next_at or (self.future and not self.future.done()):
+            return
+        if self.future:
+            try:
+                self.future.result()
+            except Exception as error:
+                print("Backlog service pending",type(error).__name__,file=sys.stderr,flush=True)
+        self.next_at=time.monotonic()+15
+        self.future=self.pool.submit(self.advance)
+
+    def close(self):
+        self.pool.shutdown(wait=True)

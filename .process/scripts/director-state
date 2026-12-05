@@ -1,0 +1,2 @@
+#!/bin/sh
+exec python3 -IB -X pycache_prefix=/nonexistent/director-state-no-bytecode "$(dirname "$0")/director-state.py" "$@"

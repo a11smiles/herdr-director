@@ -1,0 +1,26 @@
+{
+  "repository": {
+    "slug": "example/project",
+    "defaultBranch": "main"
+  },
+  "prMetadata": {
+    "riskRules": [
+      {
+        "paths": [
+          ".claude/**",
+          ".process/adapters/**",
+          ".githooks/**",
+          ".codex/**",
+          "AGENTS.md",
+          "CLAUDE.md",
+          ".github/**",
+          ".coaching/**"
+        ],
+        "domains": [
+          "ci-cd"
+        ],
+        "minLevel": "R2"
+      }
+    ]
+  }
+}

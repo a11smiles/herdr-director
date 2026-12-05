@@ -1,0 +1,13 @@
+{
+  "path": "K/scripts/test_slot.py",
+  "effects": "project-native-suite",
+  "nativeSuite": "run_test_slot.py",
+  "nativeCases": 17,
+  "refusal": {
+    "argv": [
+      "--invalid"
+    ],
+    "status": 2,
+    "usage": "usage: test-slot"
+  }
+}

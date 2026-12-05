@@ -1,0 +1,20 @@
+{
+  "entry": ".process/adapters/claude/hooks/session-state.sh",
+  "cases": [
+    {
+      "name": "session resumes its assignment",
+      "event": {},
+      "status": 0,
+      "stream": "stdout",
+      "contains": "existing assignment"
+    },
+    {
+      "name": "invalid project scope is identified",
+      "event": {},
+      "status": 0,
+      "stream": "stdout",
+      "contains": "project.json",
+      "alter": "config"
+    }
+  ]
+}

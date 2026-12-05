@@ -1,0 +1,25 @@
+{
+  "path": "K/scripts/provenance-check.py",
+  "effects": "project-provenance",
+  "cases": [
+    {
+      "name": "resolve the supplied commit and report empty claims",
+      "claims": {
+        "pr": null,
+        "head": "CURRENT_COMMIT",
+        "body_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "claims": []
+      },
+      "status": 0,
+      "stdout": "{\n \"pr\": null,\n \"head\": \"CURRENT_COMMIT\",\n \"body_sha256\": \"0000000000000000000000000000000000000000000000000000000000000000\",\n \"claims\": []\n}\n",
+      "stderr": "provenance-check: location only; authorship is not checked\n"
+    },
+    {
+      "name": "reject malformed claims without tracker access",
+      "claims": {},
+      "status": 1,
+      "stdout": "",
+      "stderr": "provenance-check: the claims are not provenance-claims' format: the keys must be pr, head, body_sha256 and claims\n"
+    }
+  ]
+}

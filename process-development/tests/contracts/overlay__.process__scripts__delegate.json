@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/delegate",
+  "uses": "K__scripts__delegate.json"
+}

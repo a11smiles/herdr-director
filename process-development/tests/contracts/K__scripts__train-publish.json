@@ -1,0 +1,9 @@
+{
+  "path": "K/scripts/train-publish",
+  "effects": "project-train",
+  "invalidExit": 1,
+  "cases": [
+    "run_train_publish.Push.test_plain_push_creates_the_remote_branch",
+    "run_train_publish.Push.test_the_lease_is_refused_when_the_remote_moved"
+  ]
+}

@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/review-scope",
+  "uses": "K__scripts__review-scope.json"
+}

@@ -1,0 +1,177 @@
+import copy
+import hashlib
+import json
+import runpy
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from kit.runtime.authority import canonical
+from kit.runtime.dispatch import Refused
+from kit.runtime.plans import save_bytes,read_plan
+from kit.runtime.promotion_finish import finish
+from kit.runtime.promotion_record import final_description,promote_verified,publish_final_description
+
+
+class PromotionFinishTests(unittest.TestCase):
+    def test_train_requires_current_passing_jobs_after_superseded_runs(self):
+        from kit.runtime.promotion_record import current_train_checks
+        train = dict(pr=7,head="a"*40)
+        binding = dict(slug="o/r",project={})
+        for code,checks,expected in ((0,[("validate","pass")],True),(8,[("validate","pending")],False),
+                                     (1,[("validate","fail")],False),(0,[("CodeQL","skipping")],False),(0,[],False)):
+            with self.subTest(checks=checks):
+                observed = Mock(returncode=code,stdout=json.dumps([dict(name=n,bucket=b) for n,b in checks]))
+                self.assertEqual(current_train_checks(binding,train,Mock(return_value=observed)),expected)
+
+    def test_pending_or_failed_checks_and_unresolved_threads_keep_the_merge_writer_idle(self):
+        from contextlib import nullcontext
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            body = "independently verified report"
+            digest = hashlib.sha256(body.encode()).hexdigest()
+            train = dict(pr=4,head="a"*40,base="b"*40,body=digest)
+            packet = dict(train,report={"exit":0})
+            evidence = dict(verifiedProvenance=save_bytes(root,canonical(packet)),provenanceReport={"body":digest})
+            binding = dict(slug="o/r",branch="main",root=tmp)
+            observation = dict(branch="train/test",train=train)
+            good = dict(state="OPEN",base="main",headBranch="train/test",body=body,unresolved=[],draft=False,
+                        pendingChecks=[],checkRollup="SUCCESS",mergeState="CLEAN")
+            command = Mock()
+            with patch("kit.runtime.promotion_record.current_train_checks",return_value=False), \
+                    patch("kit.runtime.promotion_record.review_checkout",return_value=nullcontext(binding)), \
+                    patch("kit.runtime.promotion_record.git",return_value=train["base"]), \
+                    patch("kit.runtime.promotion_record.inspect_pull") as inspect:
+                for fields in (dict(checkRollup="FAILURE"),dict(pendingChecks=["CodeQL"]),dict(mergeState="BLOCKED")):
+                    inspect.return_value = dict(good,**fields)
+                    self.assertIsNone(promote_verified(binding,observation,evidence,root,3,run=command))
+                inspect.return_value = dict(good,unresolved=[{"thread":"unresolved"}])
+                with self.assertRaisesRegex(Refused,"unresolved"):
+                    promote_verified(binding,observation,evidence,root,3,run=command)
+                command.assert_not_called()
+                inspect.return_value = dict(good,draft=True)
+                self.assertIsNone(promote_verified(binding,observation,evidence,root,3,run=command))
+                self.assertEqual(command.call_args.args[0],["gh","pr","ready","4","--repo","o/r"])
+
+    def test_metadata_workflow_requires_a_successful_run_after_ready_on_the_same_head(self):
+        from kit.runtime.promotion_record import train_metadata_check_passed
+        changed = "2026-12-04T17:07:05Z"
+        train = dict(pr=16,head="a"*40,base="b"*40)
+        branch = "fixture/train-2026-12-04-1330"
+        row = dict(id=52,event="pull_request",head_sha=train["head"],head_branch=branch,created_at="2026-12-04T17:07:08Z",
+                   status="completed",conclusion="success",head_repository={"full_name":"o/r"},pull_requests=[])
+        def passed(*runs):
+            read = Mock(return_value={"workflow_runs":list(runs)})
+            return train_metadata_check_passed("o/r",branch,train,changed,read)
+        self.assertTrue(passed(row))
+        for difference in (dict(created_at="2026-12-04T17:07:04Z"),dict(conclusion="failure"),dict(status="in_progress"),
+                           dict(head_sha="c"*40),dict(head_branch="other"),dict(head_repository={"full_name":"other/r"}),
+                           dict(pull_requests=[{"number":12}])):
+            with self.subTest(difference=difference):
+                self.assertFalse(passed(dict(row,**difference)))
+        self.assertFalse(passed(dict(row,id=53,conclusion="failure"),row))
+        self.assertFalse(passed())
+
+    def test_hosted_metadata_selects_the_registered_train_and_checks_the_recorded_heads(self):
+        tool = runpy.run_path(str(Path(__file__).resolve().parents[2]/"kit/scripts/pr-metadata.py"))
+        validate = tool["validate"]
+        head, base, member = "a"*40, "b"*40, "c"*40
+        branch = "train/2026-12-04-1330"
+        record = dict(train=branch, head=head, base=base, included=[dict(pr=7,head=member,issue=8)])
+        meta = dict(schemaVersion=1,train=branch,prs=[dict(pr=7,head=member,issue=8)],agents=[],retained={},totals={})
+        def body():
+            return tool["render"]("train-record v1",record)+"\n"+tool["render"]("train-metadata:",meta)
+        pr = dict(number=9,headRefName=branch,baseRefName="main",headRefOid=head,headRepository={"nameWithOwner":"o/r"},body=body())
+        native = Mock(return_value=(copy.deepcopy(meta),pr["body"],[]))
+        with patch.dict(validate.__globals__,train_description=native):
+            def result(**changes):
+                return validate("o/r",dict(pr,**changes),"main",{},{"trainPrefix":"train/"})[0]
+            self.assertEqual(result(),0)
+            self.assertEqual(result(headRefName="task/7"),1)
+            self.assertEqual(result(headRepository={"nameWithOwner":"fork/r"}),1)
+            self.assertEqual(result(headRefOid=member),1)
+            meta["prs"][0]["head"]=base
+            self.assertEqual(result(body=body()),1)
+
+    def test_verified_description_is_written_once_and_each_later_step_uses_its_readback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = Path(tmp)
+            head,base = "a"*40,"b"*40
+            branch = "train/fixture"
+            hosted = dict(branch=branch,train=dict(pr=17,head=head,base=base,body="0"*64,merge=None))
+            binding = dict(slug="o/r")
+            state = {"actions":{}}
+            intent = dict(publication=dict(pr=17,branch=branch,head=head,promotion=True),body="1"*64,metadata="m",title="title")
+            packet = dict(pr=17,head=head,branch=branch,body=intent["body"],
+                          report=dict(exit=0,claims=[],manual=[],counts=dict(VERIFIED=0,FAILED=0,UNVERIFIABLE=0)))
+            final = dict(packet,body="2"*64)
+            seen = Mock(side_effect=lambda *_:copy.deepcopy(hosted))
+            def writer(*_):
+                hosted["train"]["body"]=intent["body"]
+                return intent["body"]
+            def worker(slot,prep,storage):
+                state["actions"]["action"]=dict(id="action",status="settled",disposition="approved",
+                                                evidence=prep["provenance"],assessment="signed")
+                return state["actions"]["action"]
+            def publish(*args,**kwargs):
+                hosted["train"]["body"]=final["body"]
+                return dict(body=final["body"],assessment="signed")
+            def merge(binding,obs,prep,storage,lock):
+                self.assertEqual(json.loads(read_plan(storage,prep["verifiedProvenance"])),final)
+                hosted["train"]["merge"]="d"*40
+                return dict(verified_merge="d"*40,left=[],verified_tasks=[])
+            send = Mock(side_effect=writer)
+            fence = Mock()
+            assess = Mock(side_effect=worker)
+            prep = dict(next="verify-promotion-provenance")
+            for _ in range(7):
+                obs,prep,receipt = finish(binding,copy.deepcopy(hosted),"slot",prep,state,storage,3,Mock(),seen,
+                     fence,assess,describe=Mock(return_value=intent),write=send,report=publish,merge=merge,
+                     measure=lambda *_:final if hosted["train"]["body"]==final["body"] else packet)
+            self.assertIsNone(prep)
+            self.assertEqual(receipt["verified_merge"],obs["train"]["merge"])
+            send.assert_called_once()
+            assess.assert_called_once()
+            self.assertEqual(fence.call_count,3)
+
+    def test_final_record_uses_measured_timing_and_named_baseline_bugs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = Path(tmp)
+            head,base="a"*40,"b"*40
+            entry = dict(pr=3,issue=8,head=head,added_at="now",added_by_run="build",exemption=None,resolutions=[])
+            record = dict(train="train/test",head=head,base=base,runs=[],matrix=None,dropped=[],included=[entry])
+            block = json.dumps(dict(prs=[dict(pr=3,head=head)]))
+            body = "Owner preamble\n## Included PRs\n\nold\n<!-- train-metadata:\n"+block+"\n-->\n"
+            repo = {"full_name":"o/r"}
+            pr = dict(number=17,state="open",draft=True,title="draft",body=body,base=dict(repo=repo,ref="main"),
+                      head=dict(repo=repo,ref="train/test",sha=head))
+            binding = dict(slug="o/r",branch="main",root=tmp,project=dict(train=dict(branchPrefix="train/")))
+            train = dict(pr=17,head=head,base=base,body=hashlib.sha256(body.encode()).hexdigest())
+            lines = ["# QA matrix evidence","",f"PR 17 at head {head}.",f"Matrix from base {base}.","## unit",
+                     "- Command: test unit","- Exit: 19","- Result: FAIL","- Output: unit.log","## Row timing",
+                     "| unit | 2026-12-01T12:00:00+00:00 | 2026-12-01T12:00:03+00:00 | 0 | 0.05 | FAIL |"]
+            def save(value):
+                return save_bytes(storage,canonical(value))
+            files = {"evidence.md":save_bytes(storage,"\n".join(lines).encode()),"unit.log":save_bytes(storage,b"failed test")}
+            rows = {"unit":"FAIL"}
+            matrix = save(dict(pr=17,head=head,base=base,rows=rows,files=files))
+            compared = save(dict(trainFailures=False,rows=[dict(id="unit",verdict="BASELINE",tests=["test_label"])]))
+            prep = dict(rows=["unit"],matrix=dict(evidence=matrix,rows=rows),baseline=dict(evidence=compared),
+                        bugs=save(dict(verified=True,bugs={"test_label":86})))
+            obs = dict(train=train,branch="train/test")
+            get = Mock(return_value=pr)
+            intent = final_description(binding,obs,prep,storage,record,read=get)
+            saved = json.loads(read_plan(storage,intent["publication"]["record"]))
+            self.assertEqual((saved["matrix"][0]["result"],saved["matrix"][0]["note"],saved["matrix"][0]["seconds"]),
+                             ("BASELINE","#86",3))
+            def update(argv,**kwargs):
+                pr.update(json.loads(kwargs["input"]))
+                return Mock(returncode=0)
+            edit = Mock(side_effect=update)
+            for _ in range(2):
+                publish_final_description(binding,intent,storage,3,read=get,run=edit)
+            edit.assert_called_once()
+            self.assertTrue(pr["body"].startswith("Owner preamble"))
+            self.assertIn("<!-- train-metadata:",pr["body"])
+            self.assertEqual(pr["title"],"[train] test: 1 PRs")

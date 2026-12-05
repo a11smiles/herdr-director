@@ -1,0 +1,24 @@
+{
+  "entry": ".process/adapters/claude/hooks/done-guard.py",
+  "cases": [
+    {
+      "name": "foreign event produces advisory",
+      "event": {
+        "hook_event_name": "PreToolUse"
+      },
+      "status": 0,
+      "stream": "stdout",
+      "contains": "incorrect hook_event_name"
+    },
+    {
+      "name": "missing checkout produces advisory",
+      "event": {
+        "hook_event_name": "SessionStart",
+        "cwd": "/missing-fixture"
+      },
+      "status": 0,
+      "stream": "stdout",
+      "contains": "not a directory"
+    }
+  ]
+}
