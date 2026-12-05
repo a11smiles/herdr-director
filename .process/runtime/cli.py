@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import hashlib
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -196,7 +197,16 @@ def main(argv=None):
             program=[sys.executable,"-IB",str(target)] if target.suffix==".py" else [str(target)]
             if args.name == "director-adapter":
                 program.append("--check-selector")
-            os.execv(program[0],[*program,*args.arguments])
+            with subprocess.Popen([*program,*args.arguments]) as child:
+                previous = {}
+                try:
+                    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+                        previous[sig] = signal.signal(sig, lambda number, frame: child.send_signal(number))
+                    code = child.wait()
+                finally:
+                    for sig, handler in previous.items():
+                        signal.signal(sig, handler)
+            return code if code >= 0 else 128 - code
         if args.operation=="handoff-send":
             transmit_handoff(Path.home()/".process",args.project_id,args.sha256,sys.stdout.buffer)
             return 0
