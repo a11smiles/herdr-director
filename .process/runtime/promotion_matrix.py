@@ -14,21 +14,21 @@ START = """
 set -eu
 git init --bare --quiet --template= /tmp/train-source
 git -C /tmp/train-source fetch -q --no-tags /input.bundle "$1:$1" "$2:$2"
-export PROCESS_PROJECT_ROOT=/tmp/train-source TMPDIR=/work
+export PROCESS_PROJECT_ROOT=/tmp/train-source TMPDIR=/var/tmp
 status=0
 if [ "$7" = baseline ]; then
     git -C /tmp/train-source remote add origin /tmp/train-source
     /process/scripts/qa-matrix.sh --ref "$4" --rows "$8" || status=$?
-    set -- /work/qa-matrix/ref-"$4"-*
+    set -- "$TMPDIR"/qa-matrix/ref-"$4"-*
 elif [ "$7" = probe ]; then
     git -C /tmp/train-source merge-base --is-ancestor "$4" "$5"
     git -C /tmp/train-source merge-base --is-ancestor "$5" "$2"
     git -C /tmp/train-source update-ref "$2" "$5"
     /process/scripts/qa-matrix.sh --offline-probe "$3" "$4" "$5" "$6" "$8" || status=$?
-    set -- "/work/qa-matrix/pr-$6-$5"
+    set -- "$TMPDIR/qa-matrix/pr-$6-$5"
 else
     /process/scripts/qa-matrix.sh --offline-train "$3" "$4" "$5" "$6" || status=$?
-    set -- "/work/qa-matrix/pr-$6-$5"
+    set -- "$TMPDIR/qa-matrix/pr-$6-$5"
 fi
 case "$status" in 0|1)
     [ "$#" -eq 1 ] && [ -f "$1/evidence.md" ] || exit 2
@@ -72,7 +72,7 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
         argv[pos:pos] = ["--mount",mount(bundle,"/input.bundle",True),
                          "--mount",mount(kit/"scripts","/process/scripts",True),
                          "--mount",mount(output,"/result.tar",False),
-                         "--tmpfs=/work:rw,exec,nosuid,nodev,mode=1777"]
+                         "--mount","type=volume,destination=/var/tmp"]
         code,log = run_container(argv,image,command)
         log_digest = archive(log)
         if code not in (0,1):
