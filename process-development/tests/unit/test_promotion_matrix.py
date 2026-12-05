@@ -29,8 +29,8 @@ class PromotionEvidenceTests(unittest.TestCase):
             raise Inspected
 
         train = dict(pr=17, head="a"*40, base="b"*40)
-        policy = dict(prMetadata=dict(requiredChecks=[dict(name="browser",source="qa-row",kind="e2e")]))
-        for row, browser in [("unit",False),("browser",True)]:
+        policy = dict(prMetadata=dict(requiredChecks=[dict(name="browser-*",source="qa-row",kind="e2e")]))
+        for row, browser in [("unit",False),("browser-chromium",True)]:
             with self.subTest(row=row), patch("kit.runtime.promotion_matrix.subprocess.run", side_effect=create_bundle), \
                     patch("kit.runtime.promotion_matrix.git", return_value=json.dumps(policy)) as read, \
                     patch("kit.runtime.promotion_matrix.run_container", side_effect=inspect), self.assertRaises(Inspected):
