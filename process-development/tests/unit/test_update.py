@@ -3,6 +3,8 @@ import hashlib
 import json
 import os
 import signal
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -16,6 +18,43 @@ class Trust:
 
 
 class UpdateTests(unittest.TestCase):
+    def test_running_entry_reads_one_release_across_an_update(self):
+        kit = Path(__file__).resolve().parents[2]/"kit"
+        self.user = self.root/"home/.process"
+        self.user.parent.mkdir()
+        (self.payload/"a").unlink()
+        for name in ("runtime/__init__.py","runtime/update.py","bin/process"):
+            target = self.payload/name
+            target.parent.mkdir(exist_ok=True)
+            shutil.copy2(kit/name,target)
+        (self.payload/"runtime/cli.py").write_text(
+            "def main():\n    from .first import value\n    print(value, flush=True)\n"
+            "    input()\n    from .second import value\n    print(value)\n")
+        def publish(version):
+            for name in ("first","second"):
+                (self.payload/"runtime"/(name+".py")).write_text(f"value={version!r}\n")
+            files = {str(p.relative_to(self.payload)):dict(mode=p.stat().st_mode & 0o777,
+                     sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in self.payload.rglob("*")
+                     if p.is_file() and p.name!="release-manifest.json"}
+            raw = json.dumps(dict(format=1,files=files)).encode()
+            (self.payload/"release-manifest.json").write_bytes(raw)
+            self.digest = hashlib.sha256(raw).hexdigest()
+            self.apply()
+        publish("first release")
+        env = dict(os.environ,HOME=str(self.user.parent),PYTHONDONTWRITEBYTECODE="1")
+        entry = self.user/"bin/process"
+        with subprocess.Popen([entry],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,env=env) as live:
+            try:
+                self.assertEqual(live.stdout.readline().strip(), "first release")
+                publish("second release")
+                output,_ = live.communicate("\n",timeout=10)
+                self.assertEqual((live.returncode,output.strip()),(0,"first release"))
+            finally:
+                if live.poll() is None:
+                    live.kill()
+        result = subprocess.run([entry],input="\n",text=True,capture_output=True,env=env,timeout=10)
+        self.assertEqual((result.returncode,result.stdout.splitlines()),(0,["second release"]*2),result.stderr)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
