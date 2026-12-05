@@ -84,9 +84,11 @@ class PromotionFinishTests(unittest.TestCase):
             return tool["render"]("train-record v1",record)+"\n"+tool["render"]("train-metadata:",meta)
         pr = dict(number=9,headRefName=branch,baseRefName="main",headRefOid=head,headRepository={"nameWithOwner":"o/r"},body=body())
         native = Mock(return_value=(copy.deepcopy(meta),pr["body"],[]))
-        with patch.dict(validate.__globals__,train_description=native):
+        with patch.dict(validate.__globals__,train_description=native, changed_paths=Mock(return_value=set()),
+                        verify_hosted_principal=Mock()):
             def result(**changes):
-                return validate("o/r",dict(pr,**changes),"main",{},{"trainPrefix":"train/"})[0]
+                return validate("o/r",dict(pr,**changes),"main",{},
+                                {"trainPrefix":"train/","riskRules":[],"security":{"principalMinLevel":"R2"}})[0]
             self.assertEqual(result(),0)
             self.assertEqual(result(headRefName="task/7"),1)
             self.assertEqual(result(headRepository={"nameWithOwner":"fork/r"}),1)

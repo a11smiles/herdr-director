@@ -288,10 +288,18 @@ def run(args):
             raise Refusal(ONLY_QA)
         with open(args[2],encoding="utf-8") as stream:
             report = json.load(stream)
+        if (not isinstance(report, dict) or type(report.get("issue")) is not int
+                or report["issue"] != int(args[1]) or not isinstance(report.get("head"), str)
+                or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", report["head"])
+                or not isinstance(report.get("criteria"), list)):
+            raise Refusal("QA report must identify the task, the reviewed commit and its criteria")
+        for entry in report["criteria"]:
+            if (not isinstance(entry, dict) or not isinstance(entry.get("criterion"), str)
+                    or not isinstance(entry.get("evidence"), str)):
+                raise Refusal("QA report entries must contain criterion and evidence text")
         body = issue_body(args[1])
         current = parse(body)
-        if (report.get("issue")!=int(args[1]) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}",report.get("head",""))
-                or not current or len({c["number"] for c in current})!=len(current)
+        if (not current or len({c["number"] for c in current})!=len(current)
                 or [c["text"] for c in current]!=[r["criterion"] for r in report["criteria"]]):
             raise Refusal("current criteria differ from the QA report")
         fresh = body

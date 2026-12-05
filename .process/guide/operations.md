@@ -32,7 +32,7 @@ At first admission the broker pins a verified new Task to the fetched default-br
 
 Projects with a registered task-start command run it after plan approval. The broker reads the signed approval, checks the current written criteria, and prepares the project's native plan record in a disposable checkout on the task branch. The project's command applies its normal ancestor and dependency rules. A confirmed board status releases the first developer turn. A refusal keeps the command output in private evidence and leaves the turn available.
 
-Run `process candidates --project <checkout>` to list open Tasks in the current tracker iteration. It reads every board page and lists Not Ready tasks first. When that queue is empty it lists Planned tasks. Within each queue the oldest task appears first. This command only reads the board. Readiness checks, scope registration and worker admission are separate operations.
+Run `process candidates --project <checkout>` to list open Tasks in the current tracker iteration. It reads every board page and lists Not Ready tasks before Planned tasks. The Director selects eligible repairs first. When all repairs are blocked or already claimed, eligible Planned work can proceed. Readiness checks, scope registration and worker admission are separate operations.
 
 Supply `--stream <project label>` for each selected stream. Only tasks carrying at least one selected label participate in queue priority.
 

@@ -250,7 +250,18 @@ class Listing(QueueCase):
         git(checkout,"remote","add","origin",origin)
         self.add(7, [pull(11)])
         self.add(8)
-        kit = os.environ["PROCESS_VETTING_KIT"] if IN_PROJECT else fx.KIT
+        kit = fx.KIT
+        if IN_PROJECT:
+            installed = "/run/process-kit" if os.path.isdir("/run/process-kit") else os.path.expanduser("~/.process/current")
+            kit = os.environ.get("PROCESS_VETTING_KIT", installed)
+            if "PROCESS_VETTING_KIT" not in os.environ and not os.path.lexists(kit):
+                # A standalone checkout supplies queue records. The release suite also exercises the hourly job.
+                result, document = self.queue_json()
+                self.assertEqual(result.code, 2, result.err)
+                self.assertEqual([(row["issue"], row["pr"]) for row in document["items"]], [(7, 11), (8, None)])
+                self.assertEqual(document["items"][0]["head"], pull(11)["head"])
+                self.assertEqual(document["items"][1]["reason"], "no-open-pr")
+                return
         entry = os.path.join(kit, "bin", "process-job")
         args = [entry, "queue", "--project", checkout, "--job", "completed-work-review"]
         result = subprocess.run(args, cwd=checkout, env=self.env(), capture_output=True, text=True)

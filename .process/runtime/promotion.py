@@ -243,9 +243,14 @@ def stamp_promotion(store,machine,epoch,slot,observation,report,preparation=None
             same = record.get("promotion") == observation
             if same and (preparation is None or preparation == record.get("preparation")):
                 return record
-            record.pop("preparation",None)
+            previous_preparation = record.pop("preparation", None) or {}
             if preparation is not None:
                 record.update(preparation=preparation,next=preparation["next"])
+                if preparation["next"] == "reload-rebuilt-record":
+                    publication = previous_preparation.get("publication") or {}
+                    if publication.get("pr") != train["pr"] or publication.get("head") != train["head"]:
+                        raise Refused("rebuilt metadata does not belong to the verified publication")
+                    record.update(publication=publication, metadata=preparation["metadata"])
                 if "matrix" in preparation:
                     matrix = preparation["matrix"]
                     record.setdefault("matrices",{})[matrix["input"]] = matrix

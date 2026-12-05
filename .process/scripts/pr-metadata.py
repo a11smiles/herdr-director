@@ -122,6 +122,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import agent_logs  # noqa: E402
@@ -1321,6 +1322,91 @@ def block_failures(value, computed, settings):
     return failures, warnings
 
 
+def verify_hosted_principal(slug, pr, default_branch, record, metadata, principal_required=True):
+    # The broker publishes the description just before it records the matching receipt.
+    for delay in (0, 2, 4, 8, 16):
+        if delay:
+            time.sleep(delay)
+        if hosted_principal_matches(slug, pr, default_branch, record, metadata, principal_required):
+            return
+    raise BadInput("authenticated principal evidence does not match this train and its members")
+
+
+def hosted_principal_matches(slug, pr, default_branch, record, metadata, principal_required):
+    """Check the broker's signed snapshot at the repository's current journal ref."""
+    from urllib.parse import quote
+
+    def canonical(value):
+        return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+
+    def ref(branch):
+        result = gh("api", f"repos/{slug}/git/ref/heads/{quote(branch, safe='/')}")
+        oid = result["object"]["sha"]
+        if result["object"]["type"] != "commit" or not SHA.fullmatch(oid):
+            raise ValueError("invalid branch head")
+        return oid
+
+    def contents(path, oid):
+        return gh("api", "-H", "Accept: application/vnd.github.raw+json",
+                  f"repos/{slug}/contents/{path}?ref={oid}", parse=False)
+
+    try:
+        trusted_base = ref(default_branch)
+        journal = ref("process-state")
+        envelope = json.loads(contents("state.json", journal))
+        event = envelope["event"]
+        parents = gh("api", f"repos/{slug}/git/commits/{journal}")["parents"]
+        state = event["state"]
+        if (event["purpose"] != "project-state" or event["version"] != 1 or event["project"] != slug
+                or state["project"] != slug or len(parents) > 1
+                or event["parent"] != (parents[0]["sha"] if parents else None)):
+            raise ValueError("invalid journal provenance")
+        with tempfile.NamedTemporaryFile() as anchor, tempfile.NamedTemporaryFile() as proof:
+            anchor.write(contents(".process/project/journal.allowed-signers", trusted_base))
+            anchor.flush()
+            proof.write(envelope["signature"].encode("ascii"))
+            proof.flush()
+            subprocess.run(["ssh-keygen", "-Y", "verify", "-I", "process-journal", "-n", "herdr-process-event-v1",
+                            "-f", anchor.name, "-s", proof.name], input=canonical(event),
+                           capture_output=True, timeout=15, check=True)
+        digest = hashlib.sha256(canonical(metadata)).hexdigest()
+        build_metadata = dict(metadata, prs=[{key: value for key, value in row.items() if key != "security"}
+                                              for row in metadata["prs"]])
+        build_digest = hashlib.sha256(canonical(build_metadata)).hexdigest()
+        included = [{"pr": row["pr"], "head": row["head"]} for row in record["included"]]
+        if record.get("base") != trusted_base:
+            return False
+        # A build signs the member list and the verified assembly head before principal review.
+        # Promotion rebuilds store the same pair in their assembly job.
+        if not any(job.get("job") in ("train-build", "train-promotion") and job.get("metadata") == build_digest
+                   and (job.get("publication") or {}).get("pr") == pr["number"]
+                   and job["publication"].get("branch") == pr["headRefName"]
+                   and job["publication"].get("head") == pr["headRefOid"]
+                   for job in state["jobs"].values()):
+            return False
+        if not principal_required:
+            return True
+        for job in state["jobs"].values():
+            if job.get("job") != "train-promotion":
+                continue
+            promotion = job.get("promotion") or {}
+            train = promotion.get("train") or {}
+            prepared = job.get("preparation") or {}
+            report = prepared.get("principalReport") or {}
+            action = state["actions"].get(prepared.get("principalAction")) or {}
+            if (promotion.get("branch") == pr["headRefName"] and train.get("pr") == pr["number"]
+                    and train.get("head") == pr["headRefOid"] and train.get("base") == trusted_base
+                    and prepared.get("included") == included and report.get("metadata") == digest
+                    and report.get("drops") == [] and action.get("stage") == "principal-review"
+                    and action.get("status") == "settled" and action.get("disposition") == "approved"
+                    and action.get("pr") == pr["number"] and action.get("head") == pr["headRefOid"]
+                    and action.get("assessment") and action["assessment"] == report.get("assessment")):
+                return True
+    except (Failure, KeyError, TypeError, AttributeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        raise BadInput("authenticated principal evidence unavailable or invalid") from error
+    return False
+
+
 def validate_train(slug, pr, default_branch, found, settings):
     """Check the train record and its measured member attribution at this PR head."""
     try:
@@ -1332,6 +1418,8 @@ def validate_train(slug, pr, default_branch, found, settings):
         _, metadata = blocks(pr["body"], TRAIN_BLOCK, "train-metadata")
         if not record or not metadata or (record.get("train"), record.get("head")) != (branch, head):
             raise BadInput("the train record or metadata is missing or belongs to a different train head")
+        if not isinstance(record.get("base"), str) or not SHA.fullmatch(record["base"]):
+            raise BadInput("the train record requires an exact base commit")
         included = record.get("included")
         if not isinstance(included, list) or not included:
             raise BadInput("the train record must include a pull request")
@@ -1364,6 +1452,11 @@ def validate_train(slug, pr, default_branch, found, settings):
                 del measured["security"]
         if drops or expected != metadata or any(r.get("security") == {"verdict": "not run"} for r in expected["prs"]):
             raise BadInput("train metadata differs from the measured members, attribution or principal review")
+        risk = risk_floor(changed_paths(record["base"], head), settings)[0]
+        principal_required = level(risk) >= level(settings["security"]["principalMinLevel"])
+        if principal_required and not findings:
+            raise BadInput("high-risk train changes require authenticated principal evidence")
+        verify_hosted_principal(slug, pr, default_branch, record, metadata, bool(findings) or principal_required)
     except (BadInput, Stale) as error:
         return 1, ["pr-metadata: invalid train metadata: "+str(error)]
     return 0, ["pr-metadata: #%d's train-metadata block is valid at %s" % (pr["number"], head)]

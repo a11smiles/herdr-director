@@ -457,7 +457,8 @@ def main(args):
             from train_project import project_file
             root=Path(project_file()).parent.parent
     except (OSError, RuntimeError, ValueError) as error:
-        print("%s:1: cannot resolve repository root: %s" % (args[0], error), file=sys.stderr)
+        source = args[0] if args else os.environ.get("PROCESS_PROJECT_ROOT", __file__)
+        print("%s:1: cannot resolve repository root: %s" % (source, error), file=sys.stderr)
         return 2
     if not root.is_dir():
         print("%s:1: repository root is not a directory" % (args[0] if args else root), file=sys.stderr)

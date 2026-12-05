@@ -110,6 +110,17 @@ class PromotionTests(unittest.TestCase):
             self.assertFalse(check()["matched"])
             self.assertEqual(screen.call_count,2)
 
+    def test_rebuilt_publication_binding_survives_loading_the_new_promotion_record(self):
+        observed = dict(branch=self.branch, train=dict(pr=17, head=self.head, merge=None))
+        publication = dict(pr=17, branch=self.branch, head=self.head, record="a"*64)
+        stamp_promotion(self.store, "local", 1, self.slot, observed, None,
+                        dict(next="read-promotion-metadata", publication=publication))
+        stamp_promotion(self.store, "local", 1, self.slot, observed, None,
+                        dict(next="reload-rebuilt-record", metadata="b"*64))
+        reloaded = stamp_promotion(self.store, "local", 1, self.slot, observed, None,
+                                   dict(next="screen-promotion-inventory"))
+        self.assertEqual((reloaded["publication"], reloaded["metadata"]), (publication, "b"*64))
+
     def test_already_merged_train_releases_matching_claims_once_after_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
