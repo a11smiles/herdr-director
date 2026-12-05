@@ -51,9 +51,9 @@ class HostedPrincipalTest(unittest.TestCase):
         settings = {"trainPrefix": "train/", "security": {"principalMinLevel": "R2"},
                     "riskRules": [{"paths": ["sensitive.py"], "minLevel": "R2", "domains": ["ci-cd"]}]}
         with patch.dict(validate.__globals__, train_description=lambda *args: (metadata, "", []), changed_paths=changed):
-            status, messages = validate("fixture/project", pr, "main", {}, settings)
-        self.assertEqual(status, 1)
-        self.assertIn("high-risk train changes require authenticated principal evidence", " ".join(messages))
+            with patch.dict(validate.__globals__, verify_hosted_principal=lambda *args:self.assertEqual(args[-2:],(True,True))):
+                status, messages = validate("fixture/project", pr, "main", {}, settings)
+            self.assertEqual(status, 0, messages)
 
     def test_signed_receipt_only_validates_its_exact_train_and_metadata(self):
         verify = runpy.run_path(str(METADATA))["verify_hosted_principal"]
@@ -87,6 +87,13 @@ class HostedPrincipalTest(unittest.TestCase):
             with patch.dict(verify.__globals__, {"gh": query}), patch("time.sleep"):
                 record = {"base": base, "included": included}
                 verify(slug, pr, "main", record, metadata)
+                with self.assertRaisesRegex(verify.__globals__["BadInput"], "principal evidence"):
+                    verify(slug, pr, "main", record, metadata, True, True)
+                report["aggregate"] = dict(base=base,head=head,passed=True)
+                proof = subprocess.run(["ssh-keygen","-Y","sign","-n","herdr-process-event-v1","-f",str(key),"-"],
+                                       input=canonical(event),capture_output=True,check=True).stdout.decode()
+                api[f"contents/state.json?ref={journal}"] = json.dumps(dict(event=event,signature=proof)).encode()
+                verify(slug, pr, "main", record, metadata, True, True)
                 verify(slug, pr, "main", record, {"prs": included}, False)
                 with self.assertRaisesRegex(verify.__globals__["BadInput"], "principal evidence"):
                     verify(slug, pr, "main", record, {"prs": []}, False)

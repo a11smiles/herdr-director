@@ -1322,17 +1322,17 @@ def block_failures(value, computed, settings):
     return failures, warnings
 
 
-def verify_hosted_principal(slug, pr, default_branch, record, metadata, principal_required=True):
+def verify_hosted_principal(slug, pr, default_branch, record, metadata, principal_required=True, aggregate_required=False):
     # The broker publishes the description just before it records the matching receipt.
     for delay in (0, 2, 4, 8, 16):
         if delay:
             time.sleep(delay)
-        if hosted_principal_matches(slug, pr, default_branch, record, metadata, principal_required):
+        if hosted_principal_matches(slug, pr, default_branch, record, metadata, principal_required, aggregate_required):
             return
     raise BadInput("authenticated principal evidence does not match this train and its members")
 
 
-def hosted_principal_matches(slug, pr, default_branch, record, metadata, principal_required):
+def hosted_principal_matches(slug, pr, default_branch, record, metadata, principal_required, aggregate_required=False):
     """Check the broker's signed snapshot at the repository's current journal ref."""
     from urllib.parse import quote
 
@@ -1397,6 +1397,7 @@ def hosted_principal_matches(slug, pr, default_branch, record, metadata, princip
             if (promotion.get("branch") == pr["headRefName"] and train.get("pr") == pr["number"]
                     and train.get("head") == pr["headRefOid"] and train.get("base") == trusted_base
                     and prepared.get("included") == included and report.get("metadata") == digest
+                    and (not aggregate_required or report.get("aggregate")==dict(base=trusted_base,head=train["head"],passed=True))
                     and report.get("drops") == [] and action.get("stage") == "principal-review"
                     and action.get("status") == "settled" and action.get("disposition") == "approved"
                     and action.get("pr") == pr["number"] and action.get("head") == pr["headRefOid"]
@@ -1454,9 +1455,7 @@ def validate_train(slug, pr, default_branch, found, settings):
             raise BadInput("train metadata differs from the measured members, attribution or principal review")
         risk = risk_floor(changed_paths(record["base"], head), settings)[0]
         principal_required = level(risk) >= level(settings["security"]["principalMinLevel"])
-        if principal_required and not findings:
-            raise BadInput("high-risk train changes require authenticated principal evidence")
-        verify_hosted_principal(slug, pr, default_branch, record, metadata, bool(findings) or principal_required)
+        verify_hosted_principal(slug, pr, default_branch, record, metadata, bool(findings) or principal_required, principal_required)
     except (BadInput, Stale) as error:
         return 1, ["pr-metadata: invalid train metadata: "+str(error)]
     return 0, ["pr-metadata: #%d's train-metadata block is valid at %s" % (pr["number"], head)]

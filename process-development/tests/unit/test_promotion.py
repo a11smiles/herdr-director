@@ -80,7 +80,7 @@ class PromotionTests(unittest.TestCase):
                       included=[dict(pr=i,head=str(i)*40) for i in [1,2]],matrix=[dict(id="lint",result="PASS")])
         def meta(binding,pr,head):
             return dict(pr=pr,head=head,current=True,valid=True,evidence=dict(risk=dict(floor={1:"R2",2:"R3"}[pr])))
-        checks = prepare_open_train(self.binding,found,record=lambda *args:record,metadata=meta)
+        checks = prepare_open_train(self.binding,found,record=lambda *args:record,metadata=meta,aggregate=lambda *_:None)
         self.assertEqual(checks["next"],"screen-promotion-inventory")
         self.assertEqual(checks["rows"],["lint","sql"])
         self.assertEqual(checks["principal"],[dict(pr=2,head="2"*40,risk="R3")])
