@@ -1,5 +1,6 @@
 from pathlib import Path
 import hashlib
+import fcntl
 import json
 import os
 import signal
@@ -8,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
-from kit.runtime.update import install, verify_current
+from kit.runtime.update import export_worker_payload, install, verify_current
 
 
 class Trust:
@@ -18,6 +19,18 @@ class Trust:
 
 
 class UpdateTests(unittest.TestCase):
+    def test_worker_export_holds_the_install_lock_until_its_copy_is_verified(self):
+        self.apply()
+        def inspect(root, destination):
+            with (root/".update.lock").open("r+b") as writer, self.assertRaises(BlockingIOError):
+                fcntl.flock(writer,fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return destination
+        target = self.root/"worker"
+        with patch("kit.runtime.update._export_worker_payload",side_effect=inspect):
+            self.assertEqual(export_worker_payload(self.user,target),target)
+        with (self.user/".update.lock").open("r+b") as writer:
+            fcntl.flock(writer,fcntl.LOCK_EX | fcntl.LOCK_NB)
+
     def test_running_entry_reads_one_release_across_an_update(self):
         kit = Path(__file__).resolve().parents[2]/"kit"
         self.user = self.root/"home/.process"

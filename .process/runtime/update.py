@@ -1,6 +1,7 @@
 """Install an authenticated payload directly in the machine process directory."""
 
 import fcntl
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -11,9 +12,25 @@ import tempfile
 
 INSTALL_LAYOUT = "flat"
 
+@contextmanager
+def stable_release(root):
+    guard = root/".update.lock"
+    if guard.is_file():
+        with guard.open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            yield
+    else:
+        yield
+
+
 def export_worker_payload(root, destination):
     """Materialize the public release files under the worker's private action directory."""
     root = Path(root).resolve(strict=True)
+    with stable_release(root):
+        return _export_worker_payload(root, destination)
+
+
+def _export_worker_payload(root, destination):
     manifest = root / "release-manifest.json"
     if manifest.exists():
         raw = manifest.read_bytes()
@@ -83,6 +100,11 @@ def verify_payload(root, manifest_bytes, *, installed=False):
 
 def verify_current(root, authority):
     root = Path(root).resolve(strict=True)
+    with stable_release(root):
+        return _verify_current(root, authority)
+
+
+def _verify_current(root, authority):
     manifest = root/"release-manifest.json"
     if manifest.is_symlink():
         raise ValueError("invalid active manifest")
