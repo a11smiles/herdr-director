@@ -237,6 +237,16 @@ class WrapperTests(unittest.TestCase):
         scan = writer["in_progress_page"]
         with patch.dict(scan.__globals__, gh=page):
             self.assertEqual(scan(None), ([], None))
+    def test_installed_status_writer_invokes_its_own_metadata_validator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)/".process"
+            project.mkdir()
+            (project/"project.json").write_text(json.dumps({"repository": {"slug": "owner/repo"}}))
+            with patch.dict(os.environ, PROCESS_PROJECT_ROOT=tmp):
+                writer = runpy.run_path(str(SCRIPTS/"set_status.py"))
+                self.assertEqual(Path(writer["PR_METADATA"]), SCRIPTS/"pr-metadata")
+                self.assertEqual(writer["metadata_failures"](0), (None, 2))
+
     def test_shared_criteria_requires_verifiable_qa_record(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
