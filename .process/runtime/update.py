@@ -95,6 +95,43 @@ def verify_current(root, authority):
     return {"release":digest, "files":len(json.loads(raw)["files"]), "publisher":"publisher"}
 
 
+def recover_update(root, scratch):
+    journal = root/".update-transaction"
+    if not journal.exists() and not journal.is_symlink():
+        return
+    if journal.is_symlink() or not journal.is_dir() or stat.S_IMODE(journal.stat().st_mode) != 0o700:
+        raise ValueError("unsafe update transaction")
+    record = json.loads((journal/"transaction.json").read_bytes())
+    manifest = root/"release-manifest.json"
+    committed = manifest.is_file() and hashlib.sha256(manifest.read_bytes()).hexdigest() == record["digest"]
+    if not committed:
+        for name in record["changed"]:
+            path = PurePosixPath(name)
+            target = root/path
+            if (not path.parts or path.is_absolute() or ".." in path.parts or
+                    path.as_posix() != name or target.parent.resolve() != target.parent):
+                raise ValueError("invalid transaction path")
+            backup = journal/"backup"/path
+            if backup.is_symlink():
+                if name != "bin/process" or os.readlink(backup) != "../current/bin/process":
+                    raise ValueError("invalid legacy entry backup")
+                restored = scratch/"restore-entry"
+                restored.symlink_to(os.readlink(backup))
+                os.replace(restored,target)
+            elif backup.is_file():
+                restored = scratch/"restore-file"
+                os.link(backup,restored)
+                os.replace(restored,target)
+                restored.unlink(missing_ok=True)  # rename of two links to one inode is a no-op
+            else:
+                target.unlink(missing_ok=True)
+        for name in ("current","releases"):
+            previous = journal/("legacy-"+name)
+            if os.path.lexists(previous):
+                os.replace(previous,root/name)
+    os.replace(journal,scratch/"finished-transaction")
+
+
 def install(payload, user_root, signature, trust, principal, *, publisher_keys=None):
     root = Path(user_root).absolute()
     if root.is_symlink():
@@ -109,6 +146,8 @@ def install(payload, user_root, signature, trust, principal, *, publisher_keys=N
             {"namespace": "process-release", "digest": digest}, signature, principal
         )
         verify_payload(Path(payload), raw)
+        with tempfile.TemporaryDirectory(dir=root.parent) as temp:
+            recover_update(root,Path(temp))
         manifest = root/"release-manifest.json"
         if manifest.is_symlink():
             raise ValueError("unsafe installed manifest")
@@ -155,39 +194,33 @@ def install(payload, user_root, signature, trust, principal, *, publisher_keys=N
                     tmp.write_bytes(data)
                     tmp.chmod(0o600)
                     os.replace(tmp,receipts/(digest+suffix))
-            backup = scratch/"backup"
-            saved, written = [], []
+            changed = sorted(name for name in old.keys() | new.keys() if old.get(name) != new.get(name))
+            prepared = scratch/"transaction"
+            prepared.mkdir(mode=0o700)
+            for name in changed:
+                target = root/name
+                backup = prepared/"backup"/name
+                if legacy_entry and target == entry:
+                    backup.parent.mkdir(parents=True,exist_ok=True)
+                    backup.symlink_to(os.readlink(entry))
+                elif name in old:
+                    backup.parent.mkdir(parents=True,exist_ok=True)
+                    os.link(target,backup)
+            (prepared/"transaction.json").write_text(json.dumps({"digest":digest,"changed":changed}))
+            journal = root/".update-transaction"
+            os.replace(prepared,journal)
             try:
-                for name in sorted(old.keys() | new.keys()):
-                    if name in old and old[name]==new.get(name):
-                        continue
+                for name in changed:
                     target = root/name
-                    if legacy_entry and target==entry:
-                        copy = backup/name
-                        copy.parent.mkdir(parents=True,exist_ok=True)
-                        copy.symlink_to(os.readlink(entry))
-                        saved.append((copy,target))
-                    elif name in old:
-                        copy = backup/name
-                        copy.parent.mkdir(parents=True,exist_ok=True)
-                        os.link(target,copy)
-                        saved.append((copy,target))
                     if name in new:
                         target.parent.mkdir(parents=True,exist_ok=True)
                         os.replace(staging/name,target)
-                        written.append(target)
                     else:
                         target.unlink()
                 if legacy_entry:
                     for name in ("current","releases"):
-                        copy = scratch/("legacy-"+name)
-                        os.replace(root/name,copy)
-                        saved.append((copy,root/name))
+                        os.replace(root/name,journal/("legacy-"+name))
                 os.replace(staging/"release-manifest.json",manifest)
-            except BaseException:
-                for target in reversed(written):
-                    target.unlink(missing_ok=True)
-                for copy,target in reversed(saved):
-                    os.replace(copy,target)
-                raise
+            finally:
+                recover_update(root,scratch)
         return digest
