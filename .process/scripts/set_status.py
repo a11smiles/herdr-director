@@ -173,7 +173,9 @@ def read_tracker(tracker, owners):
     number = tracker.get("number")
     if not isinstance(number, int) or isinstance(number, bool) or number < 1:
         raise ProjectError("tracker.number must be a positive integer")
-    values = {"kind": kind, "owner": owner, "number": number,
+    owner_type = text(tracker.get("ownerType", "Organization"), "tracker.ownerType",
+                      ("User", "Organization"), "GitHub board owner types")
+    values = {"kind": kind, "owner": owner, "owner_type": owner_type, "number": number,
               "field": text(tracker.get("statusField"), "tracker.statusField"),
               "statuses": read_statuses(tracker, owners),
               "iteration_field": text(tracker["iterationField"], "tracker.iterationField")
@@ -255,6 +257,7 @@ REPOSITORY = PROJECT_VALUES["repository"]
 # The suffix of a refusal that stems from the one-PR-one-task rule (#2331): it names the rule and the file that states it.
 ONE_TASK_RULE = 'by design: one PR, one task (.process/workflows/branching-and-queue.md, "One PR, one task")'
 OWNER = "" if TRACKER is None else TRACKER["owner"]
+OWNER_FIELD = "user" if TRACKER and TRACKER["owner_type"] == "User" else "organization"
 PROJECT = "" if TRACKER is None else str(TRACKER["number"])
 STATUS_FIELD = None if TRACKER is None else TRACKER["field"]
 ITERATION_FIELD = "Iteration" if TRACKER is None else TRACKER["iteration_field"]
@@ -277,20 +280,21 @@ CLOSING_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
 }"""
 # The project items whose Status is In Progress (#2307), 100 a page; the filter only saves points, in_progress_tasks
 # checks each node's Status and issue type itself.
-IN_PROGRESS = "In Progress"
+IN_PROGRESS = next((s["name"] for s in (TRACKER or {}).get("statuses", ())
+                    if s["name"].casefold() == "in progress"), "In Progress")
 UNREAD = object()
 TASK_TYPE = "Task"
 TASK_CAP = 10
 # The Statuses from which an issue is set In Progress (start-task, #2307): the only moves the cap gates.
 STARTABLE = ("Todo", "Planned", None)
 IN_PROGRESS_QUERY = """query($owner: String!, $number: Int!, $filter: String!, $field: String!, $cursor: String) {
-  organization(login: $owner) { projectV2(number: $number) {
+  %s(login: $owner) { projectV2(number: $number) {
     items(first: 100, after: $cursor, query: $filter) { pageInfo { hasNextPage endCursor } nodes {
       fieldValueByName(name: $field) { ... on ProjectV2ItemFieldSingleSelectValue { name } }
       content { __typename ... on Issue { number title issueType { name } repository { nameWithOwner } } }
     } }
   } }
-}"""
+}""" % OWNER_FIELD
 PR_STATES = ("OPEN", "MERGED", "CLOSED")
 COUNTED_PR_STATES = ("OPEN", "MERGED")
 # The open PRs, with the branches and body queued_prs reads (#1486) and the head commit delivery_check.own_commits
@@ -994,10 +998,10 @@ def review_gaps(prs):
 PROJECT_SELECTION = """id
     field(name: $statusField) { ... on ProjectV2SingleSelectField { id options { id name } } }"""
 PROJECT_QUERY = """query($owner: String!, $number: Int!, $statusField: String!) {
-  organization(login: $owner) { projectV2(number: $number) {
+  %s(login: $owner) { projectV2(number: $number) {
     %s
   } }
-}""" % PROJECT_SELECTION
+}""" % (OWNER_FIELD, PROJECT_SELECTION)
 PROJECT_IDS = []  # the project query's answer, read once per run (the options of the Status field come with it)
 
 
@@ -1005,7 +1009,7 @@ def project_ids():
     """The project's `projectV2` answer (its id and the Status field with every option), looked up once per run."""
     if not PROJECT_IDS:
         PROJECT_IDS.append(graphql(PROJECT_QUERY, {"owner": OWNER, "number": int(PROJECT), "statusField": STATUS_FIELD}
-                                   )["organization"]["projectV2"])
+                                   )[OWNER_FIELD]["projectV2"])
     return PROJECT_IDS[0]
 
 
@@ -1047,7 +1051,7 @@ def in_progress_page(cursor, timeout=None):
     try:
         if value.get("errors"):
             raise Failure("gh api graphql returned errors reading the In Progress items: %s" % value["errors"])
-        items = value["data"]["organization"]["projectV2"]["items"]
+        items = value["data"][OWNER_FIELD]["projectV2"]["items"]
         nodes, info = items["nodes"], items["pageInfo"]
         if not isinstance(nodes, list) or not isinstance(info["hasNextPage"], bool):
             raise TypeError("nodes %r, hasNextPage %r" % (nodes, info["hasNextPage"]))
