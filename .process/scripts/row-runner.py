@@ -108,6 +108,7 @@ class Row:
         self.split, self.environment = split, {}
         project = project or {}
         self.wrapper = (project.get("heavyRuns") or {}).get("wrapper")
+        self.checkout_sql_tools = sql and (project.get("codex") or {}).get("checkoutSqlRowTools") is True
         self.offset_variable = (project.get("codex") or {}).get("portOffsetVariable", PORT_OFFSET)
         groups = (project.get("codex") or {}).get("exclusiveRowGroups", {})
         self.exclusive = {("exclusive", name) for name, members in groups.items() if self.id in members}
@@ -165,9 +166,16 @@ def heavy_cap(project, environ, lock=None):
     return max(1, min(rows, slots))
 
 # G5: L167 -> L168-L168
-def fixture_step(checkout, in_place=False):
+def fixture_step(checkout, in_place=False, checkout_tools=False):
     """The words that run a command on test-environment's round fixture (#2640): row-runner on-fixture [--in-place] --."""
-    return [os.path.join(checkout, ROW_RUNNER), "on-fixture"] + (["--in-place"] if in_place else []) + ["--"]
+    return [sql_tool(checkout, ROW_RUNNER, checkout_tools), "on-fixture"] + (["--in-place"] if in_place else []) + ["--"]
+
+
+def sql_tool(checkout, entry, checkout_tools):
+    """Select the exact checkout launcher when the project's SQL supervisor authenticates that path."""
+    if checkout_tools:
+        return os.path.join(checkout, ".process", "scripts", os.path.basename(entry))
+    return os.path.join(checkout, entry)
 
 # G5: L172 -> L173-L177 L76-L76
 def fixture_arguments(args):
@@ -240,7 +248,7 @@ def on_fixture(args, environ=None):
 # G5: L227 -> L228-L229 L83-L83
 def timing_words(row, checkout, record):
     """The words that time the row into the record: ROW_TIMING run --record <record> --output <row log> --row <id> --."""
-    return [os.path.join(checkout, ROW_TIMING), "run", "--record", record, "--output", log_path(record, row.id, "log"),
+    return [sql_tool(checkout, ROW_TIMING, row.checkout_sql_tools), "run", "--record", record, "--output", log_path(record, row.id, "log"),
             "--row", row.id, "--"]
 
 # G5: L233 -> L234-L235 L84-L84
@@ -253,7 +261,7 @@ def split_launch(row, checkout, record, timing, offset):
 def sql_launch(row, checkout, timing):
     """The SQL row's argv: wrapper, test environment, fixture step, timing, wrapper and the row's command."""
     wrapper = os.path.join(checkout, row.wrapper)
-    return ([wrapper, os.path.join(checkout, TEST_ENVIRONMENT), "train", "--task", row.id] + fixture_step(checkout)
+    return ([wrapper, os.path.join(checkout, TEST_ENVIRONMENT), "train", "--task", row.id] + fixture_step(checkout, checkout_tools=row.checkout_sql_tools)
             + timing + [wrapper] + row.command)
 
 # G5: L246 -> L247-L247
