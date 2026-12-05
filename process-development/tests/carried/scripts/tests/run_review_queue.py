@@ -252,9 +252,10 @@ class Listing(QueueCase):
         self.add(8)
         kit = fx.KIT
         if IN_PROJECT:
-            installed = "/run/process-kit" if os.path.isdir("/run/process-kit") else os.path.expanduser("~/.process/current")
+            installed = "/run/process-kit" if os.path.isdir("/run/process-kit") else os.path.expanduser("~/.process")
             kit = os.environ.get("PROCESS_VETTING_KIT", installed)
-            if "PROCESS_VETTING_KIT" not in os.environ and not os.path.lexists(kit):
+            job = os.path.join(kit, "bin", "process-job")
+            if "PROCESS_VETTING_KIT" not in os.environ and not os.path.lexists(job):
                 # A standalone checkout supplies queue records. The release suite also exercises the hourly job.
                 result, document = self.queue_json()
                 self.assertEqual(result.code, 2, result.err)
