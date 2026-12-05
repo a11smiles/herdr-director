@@ -13,6 +13,21 @@ SCRIPTS=Path(__file__).resolve().parents[2]/"kit/scripts"
 
 
 class WrapperTests(unittest.TestCase):
+    def test_installed_sql_worker_uses_the_registered_checkout_chain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kit = Path(tmp)/".process"
+            scripts = kit/"scripts"
+            scripts.mkdir(parents=True)
+            (kit/"release-manifest.json").write_text("{}")
+            runner = runpy.run_path(str(shutil.copy2(SCRIPTS/"row-runner.py",scripts)))
+        root = "/project"
+        cfg = {"heavyRuns":{"wrapper":".claude/scripts/heavy-lane.sh"},"codex":{"checkoutSqlRowTools":True}}
+        row = runner["Row"](0,{"id":"sql","command":["check"],"heavy":True},True,project=cfg)
+        record = "/scratch/times.jsonl"
+        argv = runner["sql_launch"](row,root,runner["timing_words"](row,root,record))
+        self.assertEqual(argv[5:9],["/project/.process/scripts/row-runner","on-fixture","--",
+                                    "/project/.process/scripts/row-timing"])
+
     def test_project_provenance_reads_without_project_status_hooks(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
