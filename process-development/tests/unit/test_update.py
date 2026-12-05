@@ -134,6 +134,32 @@ class UpdateTests(unittest.TestCase):
             self.apply()
         self.assertEqual((self.user / "a").read_text(), "v1")
 
+    def test_signed_update_repairs_missing_and_damaged_managed_files(self):
+        self.apply()
+        path = self.user/"a"
+        for missing, upgrade in ((False,False),(True,False),(True,True)):
+            with self.subTest(missing=missing,upgrade=upgrade):
+                if missing:
+                    path.unlink()
+                else:
+                    path.write_text("damaged")
+                if upgrade:
+                    self.prepare_replacement()
+                self.apply()
+                self.assertEqual(path.read_bytes(),(self.payload/"a").read_bytes())
+
+    def test_untrusted_previous_manifest_cannot_claim_project_state(self):
+        self.apply()
+        data = self.user/"state.json"
+        data.write_text("keep")
+        manifest = self.user/"release-manifest.json"
+        previous = json.loads(manifest.read_bytes())
+        previous["files"]["state.json"] = dict(mode=0o644,sha256=hashlib.sha256(b"keep").hexdigest())
+        manifest.write_text(json.dumps(previous))
+        with self.assertRaises((ValueError,FileNotFoundError)):
+            self.apply()
+        self.assertEqual(data.read_text(),"keep")
+
     def prepare_replacement(self):
         (self.payload / "a").write_text("v2")
         manifest = self.payload / "release-manifest.json"
