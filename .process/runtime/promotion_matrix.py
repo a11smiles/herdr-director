@@ -1,5 +1,6 @@
 """Run the installed matrix supervisor against a captured promotion source."""
 from pathlib import Path
+import json
 import runpy
 import subprocess
 import tarfile
@@ -9,6 +10,7 @@ from .build_checks import run_container
 from .dispatch import Refused
 from .worker import worker_argv
 from .update import export_worker_payload
+from .train_source import git
 
 
 START = """
@@ -67,7 +69,10 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
         output.chmod(0o666)
         mode = "probe" if prefix is not None else "baseline" if baseline else "train"
         command = ["sh","-c",START,"promotion",base_ref,head_ref,branch,base,head,str(pr),mode,",".join(rows)]
-        argv = worker_argv(image,command)
+        policy = json.loads(git(source, "show", base+":.process/project.json"))
+        browser = any(check.get("source")=="qa-row" and check.get("kind")=="e2e" and check.get("name") in rows
+                      for check in policy.get("prMetadata",{}).get("requiredChecks",[]))
+        argv = worker_argv(image,command,browser=browser)
         pos = argv.index(image)
         kit = export_worker_payload(Path(__file__).resolve().parents[1], root/"worker-kit")
         argv[pos:pos] = ["--mount",mount(bundle,"/input.bundle",True),

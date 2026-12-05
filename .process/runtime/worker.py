@@ -7,7 +7,7 @@ from .credentials import accept_inference_grant
 from .dispatch import Refused
 
 
-def worker_argv(image, command, *, terminal=False):
+def worker_argv(image, command, *, terminal=False, browser=False):
     if not isinstance(image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
         raise ValueError("an immutable local worker image ID is required")
     if (
@@ -26,8 +26,8 @@ def worker_argv(image, command, *, terminal=False):
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         "--user=65534:65534",
-        "--pids-limit=64",
-        "--memory=1g",
+        "--pids-limit=256" if browser else "--pids-limit=64",
+        "--memory=2g" if browser else "--memory=1g",
         "--cpus=1",
         "--env=HOME=/tmp",
         ("--tmpfs=/tmp:rw,exec,nosuid,nodev,size=512m" if command[0] == "copilot"
