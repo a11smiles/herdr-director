@@ -121,6 +121,30 @@ class PromotionTests(unittest.TestCase):
                                    dict(next="screen-promotion-inventory"))
         self.assertEqual((reloaded["publication"], reloaded["metadata"]), (publication, "b"*64))
 
+    def test_interrupted_rebuilt_metadata_reuses_publication_only_on_same_refs(self):
+        train = dict(pr=17,head=self.head,base="b"*40,merge=None,body="1"*64)
+        original = dict(branch=self.branch,train=train)
+        published = dict(pr=17,branch=self.branch,head=self.head,record="a"*64,promotion=True)
+        pending = dict(next="read-promotion-metadata",publication=published)
+        stamp_promotion(self.store,"local",1,self.slot,original,None,pending)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = dict(worktree=tmp,witness=str(Path(tmp)/"witness"),machine="local",workerImage="image")
+            service = PromotionService(cfg,self.store,lambda:True)
+            self.addCleanup(service.close)
+            for changes in (dict(head="c"*40),dict(body="2"*64)):
+                updated = dict(branch=self.branch,train=dict(train,**changes))
+                prepare = Mock(side_effect=Refused("restart preparation"))
+                with patch("kit.runtime.promotion.project_binding",return_value=self.binding), \
+                     patch("kit.runtime.promotion_rebuild.rebuild",return_value=(updated,dict(next="reload-rebuilt-record",metadata="b"*64))) as rebuild:
+                    if "head" in changes:
+                        with self.assertRaisesRegex(Refused,"restart preparation"):
+                            service.advance(observe=lambda *_:updated,prepare=prepare)
+                        rebuild.assert_not_called()
+                    else:
+                        service.advance(observe=lambda *_:updated,prepare=prepare)
+                        self.assertEqual(rebuild.call_args.args[3]["publication"],published)
+                        prepare.assert_not_called()
+
     def test_already_merged_train_releases_matching_claims_once_after_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
