@@ -4,8 +4,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from kit.runtime.promotion_matrix import snapshot_matrix
+from kit.runtime.promotion_matrix import matrix_storage, snapshot_matrix
+from kit.runtime.build_checks import run_container
+from kit.runtime.worker import worker_argv
 from kit.runtime.promotion_record import matrix_record
 from kit.runtime.promotion_baseline import compare_baseline,isolate_matrix_failure
 from kit.runtime.plans import save_bytes
@@ -13,6 +16,30 @@ from kit.runtime.train_source import train_source
 
 
 class PromotionMatrixTests(unittest.TestCase):
+    def test_storage_limits_stop_worker_writes_before_the_container_exits(self):
+        image = subprocess.check_output(["docker","image","inspect","--format","{{.Id}}",
+                                         "process-vetting-native-director:disposable"],text=True).strip()
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)/"result.tar"
+            output.touch(mode=0o666)
+            output.chmod(0o666)
+            script = """
+set -eu
+dd if=/dev/zero of=/var/tmp/first bs=1M count=6 2>/dev/null
+if dd if=/dev/zero of=/var/tmp/second bs=1M count=6 2>/tmp/scratch-error; then exit 10; fi
+grep -q 'No space left' /tmp/scratch-error
+trap '' XFSZ
+if dd if=/dev/zero of=/result.tar bs=1M count=12 2>/tmp/file-error; then exit 11; fi
+grep -q 'File too large' /tmp/file-error
+"""
+            argv = worker_argv(image,["sh","-c",script])
+            index = argv.index(image)
+            with patch("kit.runtime.promotion_matrix.MATRIX_STORAGE_BYTES",8*1024**2):
+                argv[index:index] = matrix_storage(output,False)
+            code, log = run_container(argv,image,["sh","-c",script],wait_timeout=60)
+            self.assertEqual(code,0,log)
+            self.assertEqual(output.stat().st_size,8*1024**2)
+
     def test_native_matrix_measures_base_policy_against_train_head(self):
         image = subprocess.check_output(["docker","image","inspect","--format","{{.Id}}",
                                          "process-vetting-native-director:disposable"],text=True).strip()

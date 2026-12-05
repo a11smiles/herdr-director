@@ -49,6 +49,18 @@ def mount(path,target,readonly):
     return "type=bind,source="+path+",target="+target+(",readonly" if readonly else "")
 
 
+MATRIX_STORAGE_BYTES = 2 * 1024**3
+
+
+def matrix_storage(output,browser):
+    # Only the result file is writable on the host. Scratch pages can use the VM's
+    # swap file within the worker's explicit memory-plus-swap budget.
+    size = MATRIX_STORAGE_BYTES
+    return ["--mount",mount(output,"/result.tar",False),
+            f"--tmpfs=/var/tmp:rw,exec,nosuid,nodev,mode=1777,size={size}",
+            f"--ulimit=fsize={size}:{size}", "--memory-swap=4g" if browser else "--memory-swap=2g"]
+
+
 def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,prefix=None):
     """Return measured output for the exact source. Caller must reobserve the live PR."""
     branch = binding["branch"]
@@ -79,8 +91,7 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
         kit = export_worker_payload(Path(__file__).resolve().parents[1], root/"worker-kit")
         argv[pos:pos] = ["--mount",mount(bundle,"/input.bundle",True),
                          "--mount",mount(kit,"/process",True),
-                         "--mount",mount(output,"/result.tar",False),
-                         "--mount","type=volume,destination=/var/tmp"]
+                         *matrix_storage(output,browser)]
         code,log = run_container(argv,image,command)
         log_digest = archive(log)
         if code not in (0,1):
