@@ -7,6 +7,7 @@ import runpy
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPTS=Path(__file__).resolve().parents[2]/"kit/scripts"
 
@@ -210,6 +211,32 @@ class WrapperTests(unittest.TestCase):
                                     env=dict(os.environ,PROCESS_PROJECT_ROOT=tmp),capture_output=True,text=True)
             self.assertNotEqual(result.returncode,0)
             self.assertIn("project.json",result.stderr)
+
+    def test_personal_board_status_writer_uses_the_registered_owner_and_status_spelling(self):
+        statuses = ["In progress", "Complete", "Asked", "Resolved"]
+        config = dict(repository=dict(slug="owner/repo"), owners={"architect": []},
+                      tracker=dict(kind="github-project", owner="owner", ownerType="User", number=5,
+                                   statusField="Status", scriptSetBy=["architect"],
+                                   statuses=[dict(name=name, setBy=["architect"]) for name in statuses],
+                                   completion=dict(status="Complete", finished=["Complete"]),
+                                   questions=dict(type="Question", statuses=["Asked", "Resolved"])))
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)/".process"
+            project.mkdir()
+            (project/"project.json").write_text(json.dumps(config))
+            with patch.dict(os.environ, PROCESS_PROJECT_ROOT=tmp):
+                writer = runpy.run_path(str(SCRIPTS/"set_status.py"))
+        lookup = writer["project_ids"]
+        with patch.dict(lookup.__globals__, graphql=lambda query, args: {"user": {"projectV2": {"id": "board"}}}):
+            self.assertIn("user(login: $owner)", writer["PROJECT_QUERY"])
+            self.assertEqual(lookup(), {"id": "board"})
+        def page(*args, timeout=None):
+            self.assertIn('filter="Status":"In progress"', args)
+            self.assertIn("user(login: $owner)", args[3])
+            return {"data": {"user": {"projectV2": {"items": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}}
+        scan = writer["in_progress_page"]
+        with patch.dict(scan.__globals__, gh=page):
+            self.assertEqual(scan(None), ([], None))
     def test_shared_criteria_requires_verifiable_qa_record(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
