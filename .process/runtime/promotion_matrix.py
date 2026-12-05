@@ -1,6 +1,7 @@
 """Run the installed matrix supervisor against a captured promotion source."""
 from pathlib import Path
 import json
+import fnmatch
 import runpy
 import subprocess
 import tarfile
@@ -70,7 +71,8 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
         mode = "probe" if prefix is not None else "baseline" if baseline else "train"
         command = ["sh","-c",START,"promotion",base_ref,head_ref,branch,base,head,str(pr),mode,",".join(rows)]
         policy = json.loads(git(source, "show", base+":.process/project.json"))
-        browser = any(check.get("source")=="qa-row" and check.get("kind")=="e2e" and check.get("name") in rows
+        browser = any(check.get("source")=="qa-row" and check.get("kind")=="e2e"
+                      and any(fnmatch.fnmatchcase(row,check["name"]) for row in rows)
                       for check in policy.get("prMetadata",{}).get("requiredChecks",[]))
         argv = worker_argv(image,command,browser=browser)
         pos = argv.index(image)
