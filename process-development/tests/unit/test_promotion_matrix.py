@@ -5,13 +5,26 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock,patch
 
 from kit.runtime.dispatch import Refused
 from kit.runtime.promotion_matrix import archive_evidence, measured_rows, snapshot_matrix
 
 
 class PromotionEvidenceTests(unittest.TestCase):
+    def test_hosted_matrix_receipt_requires_the_same_pr_head_before_and_after_reading_checks(self):
+        from kit.runtime.promotion_matrix import scanning_receipt
+        train=dict(pr=12,base="b"*40,head="a"*40)
+        identity=dict(headRefOid=train["head"],baseRefOid=train["base"],headRepository=dict(nameWithOwner="example/repo"))
+        output="Analyze (python)\tpass\t1m\n"
+        observed=Mock(returncode=0,stdout=output)
+        read=Mock(side_effect=[identity,identity])
+        result=scanning_receipt("example/repo",train,read=read,run=Mock(return_value=observed))
+        self.assertEqual((result["pr"],result["head"],result["base"],result["output"]),(12,train["head"],train["base"],output))
+        with self.assertRaises(Refused):
+            scanning_receipt("example/repo",train,read=Mock(side_effect=[identity,dict(identity,headRefOid="f"*40)]),
+                             run=Mock(return_value=observed))
+
     def test_matrix_bounds_scratch_swap_and_the_disk_evidence_file(self):
         class Inspected(Exception):
             pass
