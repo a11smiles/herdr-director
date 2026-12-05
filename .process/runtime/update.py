@@ -126,6 +126,9 @@ def recover_update(root, scratch):
     record = json.loads((journal/"transaction.json").read_bytes())
     manifest = root/"release-manifest.json"
     committed = manifest.is_file() and hashlib.sha256(manifest.read_bytes()).hexdigest() == record["digest"]
+    previous = journal/"previous-manifest"
+    if committed and previous.exists() and previous.samefile(manifest):
+        committed = False
     if not committed:
         for name in record["changed"]:
             path = PurePosixPath(name)
@@ -176,7 +179,11 @@ def install(payload, user_root, signature, trust, principal, *, publisher_keys=N
         old = {}
         if manifest.exists():
             previous = manifest.read_bytes()
-            verify_payload(root,previous,installed=True)
+            if previous != raw:
+                old_digest = hashlib.sha256(previous).hexdigest()
+                previous_signature = root/"publisher-receipts"/(old_digest+".sig")
+                trust.verify({"namespace":"process-release","digest":old_digest},
+                             previous_signature.read_text(),principal)
             old = json.loads(previous)["files"]
         new = json.loads(raw)["files"]
         with tempfile.TemporaryDirectory(dir=root.parent) as temp:
@@ -204,28 +211,37 @@ def install(payload, user_root, signature, trust, principal, *, publisher_keys=N
                 target = root/name
                 if legacy_entry and target==entry and entry.parent.resolve()==entry.parent:
                     continue
-                if target.resolve() != target or (target.exists() and name not in old):
+                if (target.resolve() != target or (target.exists() and
+                        (name not in old or not target.is_file()))):
                     raise ValueError("unmanaged runtime path: "+name)
-            if publisher_keys is not None:
-                receipts = root/"publisher-receipts"
-                if receipts.is_symlink():
-                    raise ValueError("unsafe publisher receipt directory")
-                receipts.mkdir(mode=0o700,exist_ok=True)
-                for suffix, data in ((".allowed-signers",publisher_keys),(".sig",signature.encode())):
+            receipts = root/"publisher-receipts"
+            if receipts.is_symlink():
+                raise ValueError("unsafe publisher receipt directory")
+            receipts.mkdir(mode=0o700,exist_ok=True)
+            for suffix, data in ((".allowed-signers",publisher_keys),(".sig",signature.encode())):
+                if data is not None:
                     tmp = scratch/("receipt"+suffix)
                     tmp.write_bytes(data)
                     tmp.chmod(0o600)
                     os.replace(tmp,receipts/(digest+suffix))
-            changed = sorted(name for name in old.keys() | new.keys() if old.get(name) != new.get(name))
+            changed = []
+            for name in sorted(old.keys() | new.keys()):
+                target = root/name
+                if (old.get(name) != new.get(name) or not target.is_file()
+                        or stat.S_IMODE(target.stat().st_mode) != new[name]["mode"]
+                        or hashlib.sha256(target.read_bytes()).hexdigest() != new[name]["sha256"]):
+                    changed.append(name)
             prepared = scratch/"transaction"
             prepared.mkdir(mode=0o700)
+            if manifest.exists():
+                os.link(manifest,prepared/"previous-manifest")
             for name in changed:
                 target = root/name
                 backup = prepared/"backup"/name
                 if legacy_entry and target == entry:
                     backup.parent.mkdir(parents=True,exist_ok=True)
                     backup.symlink_to(os.readlink(entry))
-                elif name in old:
+                elif name in old and target.exists():
                     backup.parent.mkdir(parents=True,exist_ok=True)
                     os.link(target,backup)
             (prepared/"transaction.json").write_text(json.dumps({"digest":digest,"changed":changed}))
@@ -238,7 +254,7 @@ def install(payload, user_root, signature, trust, principal, *, publisher_keys=N
                         target.parent.mkdir(parents=True,exist_ok=True)
                         os.replace(staging/name,target)
                     else:
-                        target.unlink()
+                        target.unlink(missing_ok=True)
                 if legacy_entry:
                     for name in ("current","releases"):
                         os.replace(root/name,journal/("legacy-"+name))
