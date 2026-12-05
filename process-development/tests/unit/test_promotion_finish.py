@@ -1,7 +1,12 @@
 import copy
 import hashlib
 import json
+import os
 import runpy
+import shutil
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 import tempfile
 import unittest
@@ -15,6 +20,32 @@ from kit.runtime.promotion_record import final_description,promote_verified,publ
 
 
 class PromotionFinishTests(unittest.TestCase):
+    def test_hosted_template_runs_from_a_project_with_only_its_configuration(self):
+        kit = Path(__file__).resolve().parents[2]/"kit"
+        workflow = (kit/"templates/trusted-train.yml").read_text()
+        check = textwrap.dedent(workflow.split("        run: |\n",1)[1].split("\n  receipt:",1)[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git","init","-q",root],check=True)
+            (root/".process").mkdir()
+            (root/".process/project.json").write_text(json.dumps(dict(
+                repository=dict(slug="o/r",defaultBranch="main"),train=dict(branchPrefix="release/"))))
+            modules = root/".github/process-validator"
+            modules.mkdir(parents=True)
+            for name in ("pr-metadata.py","train_project.py","agent_logs.py"):
+                shutil.copy2(kit/"scripts"/name,modules/name)
+            subprocess.run(["git","add","."],cwd=root,check=True)
+            subprocess.run(["git","-c","user.name=Test","-c","user.email=test@localhost","commit","-qm","base"],cwd=root,check=True)
+            base = subprocess.check_output(["git","rev-parse","HEAD"],cwd=root,text=True).strip()
+            event = root/"event"
+            env = dict(os.environ,PROCESS_PROJECT_ROOT=str(root),GITHUB_EVENT_PATH=str(event),GITHUB_REPOSITORY="o/r")
+            for sha,expected in ((base,0),("a"*40,1)):
+                event.write_text(json.dumps(dict(pull_request=dict(base=dict(ref="main",sha=sha),head=dict(ref="topic")))))
+                result = subprocess.run([sys.executable,"-IB","-c",check],cwd=root,env=env,capture_output=True,text=True)
+                self.assertEqual(result.returncode,expected,result.stderr)
+                if expected:
+                    self.assertIn("trusted checkout differs",result.stderr)
+
     def test_train_requires_current_passing_jobs_after_superseded_runs(self):
         from kit.runtime.promotion_record import current_train_checks
         train = dict(pr=7,head="a"*40)
