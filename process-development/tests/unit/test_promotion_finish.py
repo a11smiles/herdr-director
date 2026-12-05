@@ -54,6 +54,31 @@ class PromotionFinishTests(unittest.TestCase):
                 self.assertIsNone(promote_verified(binding,observation,evidence,root,3,run=command))
                 self.assertEqual(command.call_args.args[0],["gh","pr","ready","4","--repo","o/r"])
 
+    def test_clean_train_without_a_metadata_workflow_still_requires_the_hosted_receipt(self):
+        from contextlib import nullcontext
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            body="verified build"
+            digest=hashlib.sha256(body.encode()).hexdigest()
+            train=dict(pr=4,base="b"*40,head="a"*40,body=digest)
+            evidence=dict(verifiedProvenance=save_bytes(root,canonical(dict(train,report={"exit":0}))),
+                          provenanceReport={"body":digest})
+            binding=dict(slug="o/r",branch="main",root=tmp)
+            branch="train/test"
+            ready="2026-12-04T17:07:05Z"
+            pull=dict(state="OPEN",base="main",headBranch=branch,body=body,unresolved=[],draft=False,
+                      mergeState="CLEAN",readyAt=ready,lastEditedAt=None)
+            merge=Mock(return_value=Mock(returncode=0,stdout=json.dumps(
+                dict(pr=train["pr"],train=branch,exit=0,verified_merge="c"*40))))
+            with patch("kit.runtime.promotion_record.review_checkout",return_value=nullcontext(binding)), \
+                    patch("kit.runtime.promotion_record.git",return_value=train["base"]), \
+                    patch("kit.runtime.promotion_record.inspect_pull",return_value=pull), \
+                    patch("kit.runtime.promotion_record.current_train_checks",return_value=True), \
+                    patch("kit.runtime.promotion_record.train_metadata_check_passed",return_value=False) as hosted:
+                self.assertIsNone(promote_verified(binding,dict(branch=branch,train=train),evidence,root,3,run=merge))
+                hosted.assert_called_once_with("o/r",branch,train,ready)
+                merge.assert_not_called()
+
     def test_metadata_workflow_requires_a_successful_run_after_ready_on_the_same_head(self):
         from kit.runtime.promotion_record import train_metadata_check_passed
         changed = "2026-12-04T17:07:05Z"
