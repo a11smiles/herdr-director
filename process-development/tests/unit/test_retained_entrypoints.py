@@ -13,6 +13,35 @@ SCRIPTS=Path(__file__).resolve().parents[2]/"kit/scripts"
 
 
 class WrapperTests(unittest.TestCase):
+    def test_start_task_resumes_partial_project_status_writes_and_preserves_finished_parent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = Path(tmp)/"kit/scripts"
+            shutil.copytree(SCRIPTS, scripts)
+            adapter = runpy.run_path(str(scripts/"set_status.py"))
+            env = adapter["start_registered_task"].__globals__
+            slug = "example/project"
+            statuses = {1:"Planned", 2:"Planned", 3:"Done"}
+            records = {n:dict(number=n,state="open",type={"name":"Task" if n==1 else "Requirement"},
+                              repository_url=f"https://api.github.com/repos/{slug}",
+                              parent_issue_url=f"https://api.github.com/repos/{slug}/issues/{n+1}" if n<3 else None)
+                       for n in statuses}
+            writes = []
+            def write(number, status):
+                writes.append(number)
+                if writes == [1,2]:
+                    return 3
+                statuses[number] = status
+                return 0
+            with patch.dict(env,REPOSITORY=slug,IN_PROGRESS="In progress",issue=records.__getitem__,
+                            project_item=lambda repo,n:{"status":statuses[n]},cap_refusal=lambda number:None,
+                            coverage_refusal=lambda n,s:None,set_status=write), patch("subprocess.run") as run:
+                run.return_value.returncode = 0
+                run.return_value.stdout = '{"issue":1,"result":"approved","version":1}'
+                self.assertEqual(adapter["start_registered_task"](1), 3)
+                self.assertEqual(adapter["start_registered_task"](1), 0)
+                self.assertEqual(writes,[1,2,2])
+                self.assertEqual(statuses,{1:"In progress",2:"In progress",3:"Done"})
+
     def test_installed_sql_worker_uses_the_registered_checkout_chain(self):
         with tempfile.TemporaryDirectory() as tmp:
             kit = Path(tmp)/".process"
