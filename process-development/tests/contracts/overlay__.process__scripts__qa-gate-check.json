@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/qa-gate-check",
+  "uses": "K__scripts__qa-gate-check.json"
+}

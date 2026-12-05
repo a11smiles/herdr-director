@@ -1,0 +1,349 @@
+#!/usr/bin/env node
+// A private, per-action grant signs exactly the worker's acknowledgment or disposition.
+const fs = require("node:fs");
+const path = require("node:path");
+const {spawnSync} = require("node:child_process");
+const {createHash, randomUUID} = require("node:crypto");
+
+try {
+  const [operation, outcome, findingPath, ...extra] = process.argv.slice(2);
+  if (operation==="test") {
+    const argv=process.argv.slice(3);
+    const grant=process.env.PROCESS_WORKER_GRANT || "/run/process-grant";
+    const out=process.env.PROCESS_WORKER_OUTBOX || "/run/process-outbox";
+    const assignment=JSON.parse(fs.readFileSync(path.join(grant,"assignment.json"),"utf8"));
+    if (assignment.stage!=="qa" || !argv.length) throw Error("expected a QA assignment and its admitted test command");
+    const commands=JSON.parse(fs.readFileSync(path.join(grant,"qa-commands.json"),"utf8"));
+    if (!commands.some(command=>require("node:util").isDeepStrictEqual(command,argv))) throw Error("command is outside the approved QA checks");
+    const run=randomUUID();
+    const receipt=assignment.cause;
+    const child=require("node:child_process").spawn(argv[0],argv.slice(1),{
+      stdio:"inherit",env:{...process.env,PROCESS_TEST_RUN:run,PROCESS_TEST_RECEIPT:receipt}
+    });
+    function record(state,exit) {
+      const tmp=path.join(out,"."+randomUUID());
+      fs.writeFileSync(tmp,JSON.stringify({run,receipt,pid:child.pid||null,state,exit}),{flag:"wx",mode:0o644});
+      fs.renameSync(tmp,path.join(out,"test-"+run+".json"));
+    }
+    child.once("spawn",()=>record("running",null));
+    child.once("error",()=>{record("exited",127);process.exitCode=127;});
+    child.once("exit",(code,signal)=>{record("exited",code??128);process.exitCode=code??128;});
+    for (const signal of ["SIGINT","SIGTERM"]) process.once(signal,()=>child.kill(signal));
+    return;
+  }
+  const reportOperation = ["incidental","choice","product-question","rate-limit"].includes(operation);
+  const dispositions = ["approved", "revision-required", "referred-to-owner"];
+  if (extra.length || !(operation === "ack" && outcome === undefined ||
+                         operation === "rulings" && outcome === undefined ||
+                         operation === "decision" && /^[0-9a-f]{64}$/.test(outcome) && !findingPath ||
+                         reportOperation && outcome && !findingPath ||
+                         operation === "settle" && dispositions.includes(outcome))) {
+    throw Error("expected ack, rulings, choice <file>, incidental <file>, product-question <file>, rate-limit <file>, or settle followed by a disposition");
+  }
+  const grant = process.env.PROCESS_WORKER_GRANT || "/run/process-grant";
+  const out = process.env.PROCESS_WORKER_OUTBOX || "/run/process-outbox";
+  const assignment = JSON.parse(fs.readFileSync(path.join(grant, "assignment.json"), "utf8"));
+  function decision(digest) {
+    const file = path.join(grant,"choice-"+digest+".json");
+    if (!fs.existsSync(file)) return null;
+    const ruling = JSON.parse(fs.readFileSync(file,"utf8"));
+    if (ruling.receipt !== assignment.cause || ruling.issue !== assignment.issue) throw Error("choice differs from assignment");
+    return {...ruling,request:digest};
+  }
+  if (operation === "decision") {
+    console.log(JSON.stringify(decision(outcome) || {route:"pending",request:outcome}));
+    process.exit(0);
+  }
+  if (operation === "rulings") {
+    const files = fs.readdirSync(grant).filter(name => /^governor-[0-9a-f]{64}\.json$/.test(name)).sort();
+    const rulings = files.map(name => {
+      const ruling = JSON.parse(fs.readFileSync(path.join(grant, name), "utf8"));
+      if (ruling.receipt !== assignment.cause || ruling.issue !== assignment.issue ||
+          name !== "governor-" + ruling.case + ".json") throw Error("ruling differs from worker assignment");
+      return ruling;
+    });
+    console.log(JSON.stringify(rulings));
+    process.exit(0);
+  }
+  const historyFile = path.join(grant,"review-history.json");
+  const caseFile=path.join(grant,"case-evidence.json");
+  if (operation==="settle" && assignment.stage==="plan" && outcome==="approved" && fs.existsSync(caseFile)) {
+    for (const [id,row] of Object.entries(JSON.parse(fs.readFileSync(caseFile,"utf8")))) {
+      if (row.status!=="verified") throw Error(JSON.stringify({...row,case:id}));
+    }
+  }
+  const planResolution = assignment.stage === "plan" && outcome === "approved" && fs.existsSync(historyFile);
+  const assignedProof = assignment.stage === "development" && outcome === "approved" && fs.existsSync(path.join(grant,"proof-assignment.json"));
+  const assessing = planResolution || assignedProof || ["security","delivery-review","train-provenance","promotion-provenance","principal-review","backlog-filing","question-sweep","coaching","coaching-qa","coaching-metadata","native-review","requirement-review","prior-work-review","iteration-conflict-review"].includes(assignment.stage)
+    || (["refinement","qa","completion"].includes(assignment.stage) && outcome === "approved");
+  if (findingPath && outcome !== "revision-required" && !assessing) {
+    throw Error("unexpected settlement file");
+  }
+  let target = operation === "ack" ? process.env.HC_TERMINAL_ID : outcome;
+  if (reportOperation) {
+    if (fs.existsSync(path.join(out,"settle.json"))) throw Error("submit the report before settling");
+    const raw = fs.readFileSync(outcome);
+    if (raw.length > 16384) throw Error("worker report is too large");
+    const report = JSON.parse(raw);
+    if (operation === "rate-limit" && (!report || Object.keys(report).sort().join() !== "bucket,wakeAt" ||
+        !["rest","graphql"].includes(report.bucket) || !Number.isSafeInteger(report.wakeAt) || report.wakeAt <= 0)) {
+      throw Error("a tracker hold needs its bucket and UTC reset timestamp");
+    }
+    if (operation === "product-question" && (!report || Object.keys(report).sort().join() !== "body,parent,title" ||
+        !Number.isSafeInteger(report.parent) || report.parent < 1 ||
+        ![report.title,report.body].every(value => typeof value === "string" && value.trim()))) {
+      throw Error("a product question needs a parent, title and completed project Question body");
+    }
+    if (operation === "incidental" && (!report || Object.keys(report).sort().join() !== "observed,outcome,title" ||
+        !Object.values(report).every(value => typeof value === "string" && value.trim()) ||
+        report.observed.trim() === report.outcome.trim())) throw Error("report title, observed behavior and a distinct observable outcome");
+    if (operation === "choice" && (!report || typeof report.criterion !== "string" || !Array.isArray(report.options))) {
+      throw Error("an implementation choice needs a written criterion and proposed options");
+    }
+    const bytes = JSON.stringify(report, Object.keys(report).sort());
+    target = createHash("sha256").update(bytes).digest("hex");
+    const file = path.join(out,target+".assessment");
+    try { fs.writeFileSync(file,bytes,{flag:"wx",mode:0o644}); }
+    catch (error) { if (error.code!=="EEXIST" || fs.readFileSync(file,"utf8")!==bytes) throw error; }
+  }
+  if (!target) throw Error("terminal identity required");
+  const request = {...assignment, operation, target, expires: Math.floor(Date.now()/1000) + 3600};
+  const coaching = path.join(grant, "coaching-source.json");
+  if (["ack","settle"].includes(operation) && fs.existsSync(coaching) && process.env.PROCESS_COACHING_HOME) {
+    const {harness} = JSON.parse(fs.readFileSync(coaching));
+    const previous = path.join(out, operation + ".json");
+    if (fs.existsSync(previous)) {
+      const prior = JSON.parse(fs.readFileSync(previous)).request;
+      if (prior.coaching) request.coaching = prior.coaching;
+    } else {
+      const script = 'require(process.argv[1]).collect(process.argv[2],process.argv[3])' +
+                     '.then(result=>process.stdout.write(JSON.stringify(result))).catch(()=>process.exit(1))';
+      let hosted = path.join(grant,"hosted-metrics.json");
+      if (fs.existsSync(path.join(grant,"hosted-interactive"))) {
+        hosted = path.join(grant,"hosted-coaching-"+operation+".json");
+        const request = path.join(out,"coaching-request-"+operation);
+        try { fs.writeFileSync(request,"",{flag:"wx"}); }
+        catch (error) { if (error.code!=="EEXIST") throw error; }
+        const until = Date.now()+25000, sleeper = new Int32Array(new SharedArrayBuffer(4));
+        while (!fs.existsSync(hosted) && Date.now()<until) Atomics.wait(sleeper,0,0,100);
+      }
+      const run = fs.existsSync(hosted) ? {status:0,stdout:fs.readFileSync(hosted)} :
+        spawnSync(process.execPath, ["--max-old-space-size=128", "-e", script,
+          path.join(grant,"coaching-events.js"), process.env.PROCESS_COACHING_HOME, harness],
+          {timeout:30000, maxBuffer:8*1024*1024});
+      const raw = run.status === 0 ? run.stdout : Buffer.from(JSON.stringify({harness,unread:1,sessions:[]}));
+      request.coaching = createHash("sha256").update(raw).digest("hex");
+      const record = path.join(out, request.coaching + ".assessment");
+      try { fs.writeFileSync(record,raw,{flag:"wx",mode:0o644}); }
+      catch (error) { if (error.code !== "EEXIST" || !fs.readFileSync(record).equals(raw)) throw error; }
+    }
+  }
+  if (operation === "settle" && assessing) {
+    if (!findingPath || !["approved","revision-required"].includes(outcome)) throw Error("supply a delivery assessment");
+    let data = fs.readFileSync(findingPath);
+    if (data.length > 131072) throw Error("delivery assessment exceeds its size limit");
+    const report = JSON.parse(data);
+    if (assignment.stage === "prior-work-review") {
+      const packet = JSON.parse(fs.readFileSync(path.join(grant,"packet.json"),"utf8"));
+      const keys = Object.keys(report || {}).sort().join();
+      if (packet.task !== assignment.issue || !Array.isArray(report?.criteria) ||
+          !/^[a-f0-9]{40}$/.test(packet.revision) || !/^[a-f0-9]{64}$/.test(packet.digest)) {
+        throw Error("prior-work settlement requires the assigned task packet and its criterion assessments");
+      }
+      if (keys === "criteria") {
+        data = Buffer.from(JSON.stringify({task:packet.task,revision:packet.revision,digest:packet.digest,criteria:report.criteria}));
+        if (data.length > 131072) throw Error("delivery assessment exceeds its size limit");
+      } else if (keys !== "criteria,digest,revision,task" || report.task !== packet.task ||
+                 report.revision !== packet.revision || report.digest !== packet.digest) {
+        throw Error("prior-work assessment differs from its assigned task packet");
+      }
+    }
+    if (assignment.stage==="qa" && outcome==="approved" && fs.existsSync(caseFile)) {
+      const measured=JSON.parse(fs.readFileSync(caseFile,"utf8"));
+      const cited=report.caseEvidence || {};
+      const equal=require("node:util").isDeepStrictEqual;
+      for (const [id,row] of Object.entries(measured)) {
+        if (row.status!=="verified" || !equal(row,cited[id])) {
+          throw Error(JSON.stringify({status:"unknown",case:id,owner:row.owner,criterion:row.criterion,
+            predicate:row.predicate,observed:row.observed,verification:row.verification}));
+        }
+      }
+      if (Object.keys(cited).length!==Object.keys(measured).length) throw Error("cite only the assigned QA cases");
+    }
+    if (planResolution) {
+      const expected = new Set(JSON.parse(fs.readFileSync(historyFile,"utf8")).flatMap(row => row.references));
+      const digest = createHash("sha256").update(fs.readFileSync(path.join(grant,"plan.md"))).digest("hex");
+      if (report?.plan !== digest || Object.keys(report).sort().join() !== "plan,resolutions" ||
+          !Array.isArray(report.resolutions) || report.resolutions.length !== expected.size ||
+          !report.resolutions.every(row => row && Object.keys(row).sort().join() === "evidence,reference" &&
+            typeof row.evidence === "string" && row.evidence.trim() && expected.delete(row.reference))) {
+        throw Error("resolve every prior finding on the assigned plan with observed evidence");
+      }
+    }
+    request.assessment = createHash("sha256").update(data).digest("hex");
+    const file = path.join(out, request.assessment + ".assessment");
+    try { fs.writeFileSync(file, data, {flag:"wx", mode:0o644}); }
+    catch (error) { if (error.code !== "EEXIST" || !fs.readFileSync(file).equals(data)) throw error; }
+  }
+  if (outcome === "revision-required" && ["plan","conformance","qa"].includes(assignment.stage)) {
+    if (!findingPath) throw Error("supply the written review finding as a JSON file");
+    const data = fs.readFileSync(findingPath);
+    if (data.length > 32768) throw Error("review finding exceeds its size limit");
+    const finding = JSON.parse(data);
+    const group = finding?.kind === "plan-findings";
+    const revised = assignment.stage === "plan" && fs.existsSync(historyFile);
+    const fields = revised ? ("resolutions" in finding ? "findings,kind,origins,resolutions" : "findings,kind,origins") : "findings,kind";
+    if (group && (assignment.stage !== "plan" || Object.keys(finding).sort().join() !== fields ||
+        !Array.isArray(finding.findings) || !finding.findings.length)) throw Error("invalid plan finding list");
+    if (revised) {
+      if (!group || !Array.isArray(finding.origins) || finding.origins.length !== finding.findings.length)
+        throw Error("classify each revised finding");
+      const prior = new Map();
+      for (const row of JSON.parse(fs.readFileSync(historyFile,"utf8"))) {
+        const entries = row.finding.findings || [row.finding];
+        row.references.forEach((ref,i) => prior.set(ref,entries[i]));
+      }
+      finding.origins.forEach((origin,i) => {
+        const entry = finding.findings[i];
+        const field = entry?.kind === "criterion-gap" ? "criterion" : "step";
+        if (["missed","introduced"].includes(origin) && [...prior.values()].some(old =>
+            ["kind",field,"expected","observed"].every(key => old[key] === entry?.[key])))
+          throw Error("a repeated finding must keep its original reference");
+        if (!["missed","introduced"].includes(origin) &&
+            (!entry || !prior.has(origin) || prior.get(origin).kind !== entry.kind || prior.get(origin)[field] !== entry[field]))
+          throw Error("use the matching original finding reference, introduced or missed");
+      });
+      const available = new Set([...prior.keys()].filter(ref => !finding.origins.includes(ref)));
+      const cleared = finding.resolutions === undefined ? [] : finding.resolutions;
+      if (!Array.isArray(cleared) || !cleared.every(row => row &&
+          Object.keys(row).sort().join() === "evidence,reference" && typeof row.evidence === "string" &&
+          row.evidence.trim() && available.delete(row.reference)))
+        throw Error("a cleared finding needs its distinct original reference and measured correction");
+    }
+    const identities = new Set();
+    for (const entry of group ? finding.findings : [finding]) {
+      const extraStep = entry?.kind === "extra-step";
+      const field = extraStep ? "step" : "criterion";
+      const findingFields = ["kind",field,"expected","observed"];
+      if (!extraStep && ["qa","conformance"].includes(assignment.stage) && entry && "proof" in entry) findingFields.push("proof");
+      if (!entry || !["criterion-gap","extra-step"].includes(entry.kind) ||
+          Object.keys(entry).sort().join() !== findingFields.sort().join() ||
+          !Object.values(entry).every(v => typeof v === "string" && v.trim()) ||
+          entry.expected.trim() === entry.observed.trim()) {
+        throw Error("provide a scoped finding with distinct expected and observed results");
+      }
+      const citations = JSON.parse(fs.readFileSync(path.join(grant,extraStep ? "review-steps.json" : "criteria.json"),"utf8"));
+      if (!citations.includes(entry[field])) throw Error("finding must cite the written criterion or exact plan step");
+      const id = JSON.stringify([entry.kind,entry[field],entry.expected,entry.observed]);
+      if (identities.has(id)) throw Error("duplicate plan finding");
+      identities.add(id);
+    }
+    request.finding = createHash("sha256").update(data).digest("hex");
+    const file = path.join(out, request.finding + ".finding");
+    try { fs.writeFileSync(file, data, {flag:"wx", mode:0o644}); }
+    catch (error) {
+      if (error.code !== "EEXIST" || !fs.readFileSync(file).equals(data)) throw error;
+    }
+  }
+  if (operation === "settle" && outcome === "approved" && assignment.stage === "development") {
+    const git = (...args) => {
+      const result = spawnSync("git", ["--no-replace-objects", ...args], {encoding:"utf8", timeout:30000});
+      if (result.status !== 0) throw Error("could not read developer checkout");
+      return result.stdout.trim();
+    };
+    if (git("status","--porcelain")) throw Error("commit pending work before submitting the developer head");
+    request.head = git("rev-parse","--verify","HEAD^{commit}");
+    const base = fs.readFileSync(path.join(grant, "base"), "utf8").trim();
+    if (![base, request.head].every(id => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(id))) {
+      throw Error("invalid developer source revision");
+    }
+    git("merge-base","--is-ancestor",base,request.head);
+    const notes = {};
+    const commits = git("rev-list",base+".."+request.head).split("\n").filter(Boolean);
+    const added = new Set(commits);
+    for (const line of git("notes","--ref=agent","list").split("\n").filter(Boolean)) {
+      const [blob,commit] = line.split(" ");
+      if (!added.has(commit)) continue;
+      const note = git("cat-file","blob",blob);
+      if (Buffer.byteLength(note)>16384) throw Error("agent note exceeds its size limit");
+      notes[commit] = note;
+    }
+    const noteBytes = Buffer.from(JSON.stringify(notes));
+    if (noteBytes.length>131072) throw Error("commit attribution exceeds the handoff size limit");
+    request.attribution = createHash("sha256").update(noteBytes).digest("hex");
+    const noteFile = path.join(out,request.attribution+".notes");
+    try { fs.writeFileSync(noteFile,noteBytes,{flag:"wx",mode:0o644}); }
+    catch(error) { if (error.code!=="EEXIST" || !fs.readFileSync(noteFile).equals(noteBytes)) throw error; }
+    const pack = path.join(out, request.head + ".pack");
+    const temp = path.join(out, "." + randomUUID());
+    try {
+      const fd = fs.openSync(temp, "wx", 0o644);
+      try {
+        const result = spawnSync("git", ["--no-replace-objects","pack-objects","--stdout","--revs"],
+          {input:request.head + "\n^" + base + "\n", stdio:["pipe",fd,"pipe"], timeout:120000});
+        if (result.status !== 0) throw Error("developer object export failed");
+        fs.fsyncSync(fd);
+      } finally { fs.closeSync(fd); }
+      try { fs.linkSync(temp, pack); }
+      catch (error) { if (error.code !== "EEXIST") throw error; }
+    } finally { fs.rmSync(temp, {force:true}); }
+  }
+  function publishSignedRequest() {
+    const bytes = JSON.stringify(request, Object.keys(request).sort());
+    const scratch = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "worker-key-"));
+    let proof;
+    try {
+      const key = path.join(scratch, "key");
+      fs.writeFileSync(key, fs.readFileSync(path.join(grant, "key")), {flag:"wx", mode:0o600});
+      proof = spawnSync("ssh-keygen", ["-Y", "sign", "-n", "herdr-process-event-v1",
+          "-f", key, "-"], {input: bytes, encoding: "utf8", timeout: 15000});
+    } finally {
+      fs.rmSync(scratch, {recursive:true, force:true});
+    }
+    if (proof.status !== 0) throw Error("worker signing failed");
+    const temp = path.join(out, "." + randomUUID());
+    const dest = path.join(out, operation + (reportOperation ? "-"+target : "") + ".json");
+    fs.writeFileSync(temp, JSON.stringify({request, signature: proof.stdout}), {flag:"wx", mode:0o644});
+    try {
+      fs.linkSync(temp, dest);
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      const prior = JSON.parse(fs.readFileSync(dest, "utf8")).request;
+      if (prior.target !== target || prior.cause !== request.cause || prior.operation !== operation ||
+          prior.head !== request.head || prior.finding !== request.finding || prior.assessment !== request.assessment ||
+          prior.attribution !== request.attribution) {
+        throw Error("conflicting worker response already exists");
+      }
+      if (operation === "rate-limit" && prior.expires < request.expires - 300) {
+        fs.renameSync(temp, dest);
+      }
+    } finally {
+      fs.rmSync(temp, {force:true});
+    }
+  }
+  publishSignedRequest();
+  if (operation === "rate-limit") {
+    const response = path.join(grant,"wake-"+target+".json");
+    const sleeper = new Int32Array(new SharedArrayBuffer(4));
+    while (!fs.existsSync(response)) {
+      Atomics.wait(sleeper,0,0,1000);
+      const now = Math.floor(Date.now()/1000);
+      if (request.expires <= now + 300 && !fs.existsSync(response)) {
+        request.expires = now + 3600;
+        publishSignedRequest();
+      }
+    }
+    const release = JSON.parse(fs.readFileSync(response,"utf8"));
+    if (release.receipt !== assignment.cause || release.request !== target) throw Error("wake differs from assignment");
+    console.log(JSON.stringify(release));
+  } else if (operation === "choice") {
+    const end = Date.now()+180000;
+    const sleeper = new Int32Array(new SharedArrayBuffer(4));
+    let result;
+    while (!(result=decision(target)) && Date.now()<end) Atomics.wait(sleeper,0,0,250);
+    console.log(JSON.stringify(result || {route:"pending",request:target}));
+  }
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+}

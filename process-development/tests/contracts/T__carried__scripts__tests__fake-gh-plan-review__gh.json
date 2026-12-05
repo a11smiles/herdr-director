@@ -1,0 +1,21 @@
+{
+  "entry": "scripts/tests/fake-gh-plan-review/gh",
+  "state": {
+    "title": "fixture",
+    "body": "expected"
+  },
+  "argv": [
+    "issue",
+    "view",
+    "7",
+    "--repo",
+    "org/project",
+    "--json",
+    "title,body"
+  ],
+  "reply": {
+    "title": "fixture",
+    "body": "expected"
+  },
+  "unknownExit": 2
+}

@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/check-test-switches.sh",
+  "uses": "K__scripts__check-test-switches.sh.json"
+}

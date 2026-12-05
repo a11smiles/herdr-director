@@ -1,0 +1,4 @@
+{
+  "entry": "scripts/tests/run_provenance_review_step.py",
+  "tests": 12
+}

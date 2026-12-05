@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""A fake `gh` for run_set_verdict.py. It answers only the four calls set-verdict makes, each from the scenario JSON
+file named by FAKE_GH_SCENARIO, and appends every call (also the refused ones) as one JSON line to the file named by
+FAKE_GH_LOG: {"kind", "args", "vars" (the -f and -F pairs), "body" (the --body-file's bytes, base64)}.
+
+Kinds: "read" (a graphql query naming repositoryOwner), "mutation", "readback" (a graphql query on node(id) ) and
+"comment" (gh issue comment). The scenario holds, per kind, a response: {"json": value} or {"stdout": text}, plus
+"stderr", "code" (exit code, default 0), "repeat" (stdout lines, to make large output) and "signal" (a signal name:
+the fake sends it to its parent, the script, and waits). `gh project ...` and any call the scenario doesn't script
+exit 98 and 99, so a test sees them. Nothing here opens a network connection."""
+import base64
+import json
+import os
+import signal
+import sys
+import time
+
+args = sys.argv[1:]
+query = next((a[len("query="):] for a in args if a.startswith("query=")), "")
+if args[:2] == ["issue", "comment"]:
+    kind = "comment"
+elif args[:2] == ["api", "graphql"] and "mutation" in query:
+    kind = "mutation"
+elif args[:2] == ["api", "graphql"] and "node(id" in query:
+    kind = "readback"
+elif args[:2] == ["api", "graphql"] and "repositoryOwner" in query:
+    kind = "read"
+else:
+    kind = "unscripted"
+variables = {}
+for flag, pair in zip(args, args[1:]):
+    if flag in ("-f", "-F") and "=" in pair and not pair.startswith("query="):
+        key, _, value = pair.partition("=")
+        variables[key] = value
+body = None
+if "--body-file" in args:
+    with open(args[args.index("--body-file") + 1], "rb") as f:
+        body = base64.b64encode(f.read()).decode()
+with open(os.environ["FAKE_GH_LOG"], "a") as log:
+    log.write(json.dumps({"kind": kind, "args": args, "vars": variables, "body": body}) + "\n")
+if args[:1] == ["project"]:
+    sys.stderr.write("fake gh: gh project is never called\n")
+    sys.exit(98)
+with open(os.environ["FAKE_GH_SCENARIO"]) as f:
+    response = json.load(f).get(kind)
+if response is None:
+    sys.stderr.write("fake gh: unscripted call %r\n" % args)
+    sys.exit(99)
+if response.get("signal"):
+    os.kill(os.getppid(), getattr(signal, response["signal"]))
+    time.sleep(30)
+sys.stderr.write(response.get("stderr", ""))
+if "json" in response:
+    sys.stdout.write(json.dumps(response["json"]))
+else:
+    sys.stdout.write(response.get("stdout", ""))
+    for number in range(response.get("repeat", 0)):
+        sys.stdout.write("large output line %d\n" % number)
+sys.exit(response.get("code", 0))

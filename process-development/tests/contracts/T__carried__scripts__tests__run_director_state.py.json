@@ -1,0 +1,4 @@
+{
+  "entry": "scripts/tests/run_director_state.py",
+  "tests": 3
+}

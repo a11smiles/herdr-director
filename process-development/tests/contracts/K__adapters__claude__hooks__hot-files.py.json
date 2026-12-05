@@ -1,0 +1,8 @@
+{
+  "path": "K/adapters/claude/hooks/hot-files.py",
+  "effects": "installed-claude-hook",
+  "events": "overlay__.process__adapters__claude__hooks__hot-files.py.json",
+  "unitCases": [
+    "test_claude_hook_entries.ClaudeHookTests.test_managed_hooks_use_release_commands_in_the_event_checkout"
+  ]
+}

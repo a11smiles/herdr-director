@@ -1,0 +1,13 @@
+{
+  "path": "K/scripts/row-timing.py",
+  "effects": "project-native-suite",
+  "nativeSuite": "run_row_timing.py",
+  "nativeCases": 51,
+  "refusal": {
+    "argv": [
+      "--invalid"
+    ],
+    "status": 2,
+    "usage": "usage: row-timing"
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "entry": "scripts/tests/run_test_environment.py",
+  "projectCase": "InventoryAndSkillTests.test_the_doc_names_every_variable_every_exit_code_and_the_modes",
+  "projectRunner": ".process/project/tests/run_test_environment.py"
+}

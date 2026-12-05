@@ -1,0 +1,43 @@
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from kit.runtime.journal import Journal, Conflict
+
+
+class JournalTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dir = Path(temp.name)
+        self.remote = self.dir / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(self.remote)], check=True)
+        self.first = Journal(self.dir / "one", str(self.remote))
+        self.second = Journal(self.dir / "two", str(self.remote))
+
+    def test_losing_writer_cannot_replace_winning_state(self):
+        self.assertEqual(self.first.read(), (None, None))
+        initial = self.first.append(None, {"version": 1, "count": 0})
+        self.assertEqual(self.second.read(), (initial, {"count": 0, "version": 1}))
+        winning = self.first.append(initial, {"count": 1, "version": 1})
+        with self.assertRaises(Conflict):
+            self.second.append(initial, {"count": 2, "version": 1})
+        self.assertEqual(self.second.read(), (winning, {"count": 1, "version": 1}))
+
+    def test_racing_initialization(self):
+        self.first.append(None, {"version": 1})
+        with self.assertRaises(Conflict):
+            self.second.append(None, {"version": 1, "other": True})
+
+    def test_identical_proposals_have_a_single_winner(self):
+        initial = self.first.append(None, {"count": 0})
+        self.second.read()
+        self.first.append(initial, {"count": 1})
+        with self.assertRaises(Conflict):
+            self.second.append(initial, {"count": 1})
+
+    def test_bad_revision_and_unavailable_store(self):
+        with self.assertRaises(ValueError):
+            self.first.append("-bad", {})
+        with self.assertRaises(RuntimeError):
+            Journal(self.dir / "third", str(self.dir / "absent")).read()

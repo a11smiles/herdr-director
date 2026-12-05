@@ -1,0 +1,13 @@
+{
+  "path": "K/scripts/hot-files",
+  "effects": "project-native-suite",
+  "nativeSuite": "run_hot_files.py",
+  "nativeCases": 54,
+  "refusal": {
+    "argv": [
+      "--invalid"
+    ],
+    "status": 2,
+    "usage": "usage: hot-files"
+  }
+}

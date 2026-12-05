@@ -1,0 +1,5 @@
+{
+  "entry": "scripts/tests/run_manual_ops_audit.py",
+  "tests": 88,
+  "fixture": "fixtures/manual-ops/inventory-82cc1f546.md"
+}

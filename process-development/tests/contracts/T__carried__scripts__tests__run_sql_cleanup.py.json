@@ -1,0 +1,5 @@
+{
+  "entry": "scripts/tests/run_sql_cleanup.py",
+  "projectCase": "Check.test_c2_a_refused_name_makes_no_docker_call",
+  "projectRunner": ".process/project/tests/run_sql_cleanup.py"
+}

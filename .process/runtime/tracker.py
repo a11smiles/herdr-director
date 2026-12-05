@@ -1,0 +1,245 @@
+"""Read a complete GitHub Project issue snapshot through the authenticated GitHub CLI."""
+import json
+import os
+import re
+import subprocess
+from datetime import date,timedelta
+from pathlib import Path
+
+from .dispatch import Refused
+
+
+ITEMS = """
+query($project:ID!, $field:String!, $cursor:String, $filter:String) {
+  node(id:$project) {
+    ... on ProjectV2 {
+      items(first:100, after:$cursor, query:$filter) {
+        totalCount pageInfo { hasNextPage endCursor }
+        nodes {
+          id isArchived
+          content { __typename ... on Issue { id number repository { nameWithOwner } } }
+          status: fieldValueByName(name:$field) { ... on ProjectV2ItemFieldSingleSelectValue { name updatedAt } }
+        }
+      }
+    }
+  }
+}"""
+
+SELECTION = """
+query($project:ID!, $field:String!, $iteration:String!, $cursor:String) {
+  node(id:$project) { ... on ProjectV2 {
+    iterationField: field(name:$iteration) { __typename ... on ProjectV2IterationField {
+      configuration { iterations {id title startDate duration} completedIterations {id title startDate duration} }
+    } }
+    items(first:100,after:$cursor) {
+      totalCount pageInfo {hasNextPage endCursor}
+      nodes {
+        id isArchived
+        content { __typename ... on Issue { number state createdAt updatedAt repository {nameWithOwner}
+          closedByPullRequestsReferences(first:1,includeClosedPrs:false){totalCount nodes{number updatedAt headRefOid state}}
+          labels(first:20) {totalCount nodes {name}}
+          issueType {name} parent {number repository {nameWithOwner}} } }
+        status: fieldValueByName(name:$field) { ... on ProjectV2ItemFieldSingleSelectValue {name} }
+        iteration: fieldValueByName(name:$iteration) { ... on ProjectV2ItemFieldIterationValue {iterationId} }
+      }
+    }
+  } }
+}"""
+
+
+def query(argv):
+    result = subprocess.run(["gh",*argv],capture_output=True,text=True,timeout=60)
+    if result.returncode:
+        raise Refused("GitHub Project inventory unavailable")
+    return json.loads(result.stdout)
+
+
+def project_items(binding,query_text,read,extra=(),*,status=None):
+    tracker = binding["project"]["tracker"]
+    if tracker["kind"] != "github-project" or type(tracker["number"]) is not int or tracker["number"] < 1:
+        raise Refused("invalid GitHub Project registration")
+    metadata = read(["project","view",str(tracker["number"]),"--owner",tracker["owner"],"--format","json"])
+    project = metadata["id"]
+    if not isinstance(project,str) or not project:
+        raise Refused("project identity unavailable")
+    seen, cursors, matches = set(),set(),[]
+    iteration_field = None
+    count, cursor = None,None
+    while True:
+        args = ["api","graphql","-f","query="+query_text,"-f","project="+project,"-f","field="+tracker["statusField"],*extra]
+        if status is not None:
+            args.extend(["-f","filter="+json.dumps(tracker["statusField"])+":"+json.dumps(status)])
+        if cursor is not None:
+            args.extend(["-f","cursor="+cursor])
+        page = read(args)
+        if page.get("errors"):
+            raise Refused("GitHub returned a partial Project inventory")
+        node = page["data"]["node"]
+        if extra:
+            if ("iterationField" not in node or (node["iterationField"] is None and "iterationField" in tracker)
+                    or (cursor and node["iterationField"] != iteration_field)):
+                raise Refused("Project iteration configuration missing or changed")
+            iteration_field = node["iterationField"]
+        items = node["items"]
+        if count is None:
+            count = items["totalCount"]
+        if type(count) is not int or count < 0 or items["totalCount"] != count or not isinstance(items["nodes"],list):
+            raise Refused("Project changed during pagination")
+        for row in items["nodes"]:
+            item_id = row["id"]
+            if not isinstance(item_id,str) or not item_id or item_id in seen:
+                raise Refused("duplicate or missing project item identity")
+            seen.add(item_id)
+            if row["isArchived"] is True:
+                continue
+            obj = row["content"]
+            if obj is None:
+                raise Refused("Project contains an unreadable item")
+            if obj["__typename"] != "Issue" or obj["repository"]["nameWithOwner"].casefold() != binding["slug"].casefold():
+                continue
+            matches.append(row)
+        info = items["pageInfo"]
+        if info["hasNextPage"] is False:
+            break
+        cursor = info["endCursor"]
+        if info["hasNextPage"] is not True or not cursor or cursor in cursors:
+            raise Refused("incomplete project pagination")
+        cursors.add(cursor)
+    if len(seen) != count:
+        raise Refused("Project inventory is incomplete")
+    return project,count,matches,iteration_field
+
+
+def status_queue(binding,status,*,read=query):
+    project,count,rows,_ = project_items(binding,ITEMS,read,status=status)
+    items = [{"issue":r["content"]["number"],"node":r["content"]["id"],"item":r["id"],
+              **({"statusUpdatedAt":r["status"]["updatedAt"]} if r["status"].get("updatedAt") else {})}
+             for r in rows if (r["status"] or {}).get("name") == status]
+    return {"project":project,"status":status,"scanned":count,"items":items}
+
+
+def issue_stream_matches(slug, issue, streams, read):
+    if not streams:
+        return True
+    labels = issue["labels"]
+    rows = labels["nodes"]
+    if len(rows) < labels["totalCount"]:
+        pages = read(["api", "--paginate", "--slurp",
+                      f"repos/{slug}/issues/{issue['number']}/labels?per_page=100"])
+        rows = [label for page in pages for label in page]
+    names = {row["name"] for row in rows}
+    if len(names) != labels["totalCount"]:
+        raise Refused("issue label inventory is incomplete or changed")
+    return bool(names.intersection(streams))
+
+
+def selection_queue(binding,today,*,streams=(),active=(),read=query,include_items=False,tracked=(),selected=None):
+    if streams and set(streams).difference(binding["project"]["labels"]["stream"]):
+        raise Refused("stream is not registered for this project")
+    field = binding["project"]["tracker"].get("iterationField","Iteration")
+    project,count,rows,metadata = project_items(binding,SELECTION,read,["-f","iteration="+field])
+    if metadata is not None and "configuration" not in metadata:
+        raise Refused("invalid Project iteration field")
+    config = metadata["configuration"] if metadata is not None else {"iterations":[],"completedIterations":[]}
+    current = [] if metadata is not None else [None]
+    for item in [*config["iterations"],*config["completedIterations"]]:
+        if selected is not None:
+            if item["title"]==selected:
+                current.append(item["id"])
+            continue
+        start = date.fromisoformat(item["startDate"])
+        if type(item["duration"]) is not int or item["duration"] < 1:
+            raise Refused("invalid Project iteration duration")
+        if start <= today < start+timedelta(days=item["duration"]):
+            current.append(item["id"])
+    if len(current) != 1 or (metadata is not None and not current[0]):
+        raise Refused("no unique current Project iteration")
+    candidates = []
+    existing = []
+    finished = []
+    active_parents = set()
+    for row in rows:
+        issue,parent = row["content"],row["content"].get("parent")
+        parent_number = None
+        if parent and parent["repository"]["nameWithOwner"].casefold() == binding["slug"].casefold():
+            parent_number = parent["number"]
+            if issue["number"] in active:
+                active_parents.add(parent_number)
+        status = (row["status"] or {}).get("name")
+        if (issue["number"] in tracked and (issue["issueType"] or {}).get("name")=="Task" and
+                status in {binding["project"]["tracker"]["doneStatus"],binding["project"]["train"]["mergedStatus"]}):
+            finished.append(issue["number"])
+        changes = {}
+        if include_items and issue.get("closedByPullRequestsReferences",{}).get("totalCount"):
+            changes = dict(issueUpdatedAt=issue["updatedAt"], closingPulls=issue["closedByPullRequestsReferences"])
+        if (include_items and issue["state"]=="OPEN" and (issue["issueType"] or {}).get("name")=="Task"
+                and (row["iteration"] or {}).get("iterationId")==current[0]
+                and status in set(binding["project"]["tracker"].get("openStatuses",[]))-{"Not Ready","Planned"}
+                and issue_stream_matches(binding["slug"],issue,streams,read)):
+            existing.append(dict(issue=issue["number"],status=status,parent=parent_number,item=row["id"],
+                                 project=project,iteration=current[0],**changes))
+        if (issue["state"] == "OPEN" and (issue["issueType"] or {}).get("name") == "Task"
+                and (row["iteration"] or {}).get("iterationId") == current[0]
+                and status in {"Not Ready","Planned"}
+                and issue_stream_matches(binding["slug"], issue, streams, read)):
+            candidate=dict(issue=issue["number"],status=status,parent=parent_number)
+            if include_items:
+                candidate.update(item=row["id"],project=project,iteration=current[0],**changes)
+            candidates.append((issue["createdAt"],candidate))
+    def priority(entry):
+        created,row=entry
+        parent=row["parent"]
+        return (row["status"]!="Not Ready",parent not in active_parents,parent is None,parent,created,row["issue"])
+    candidates.sort(key=priority)
+    return dict(project=project,iteration=current[0],scanned=count,issues=[row for _,row in candidates],
+                **({"existing":existing,"finished":finished} if include_items else {}))
+
+
+def recommend(queue, claimed, ready):
+    for row in queue["issues"]:
+        if row["issue"] in claimed:
+            continue
+        if ready(row["issue"]):
+            return dict(iteration=queue["iteration"], **row, next="register-scope")
+    return dict(iteration=queue["iteration"], next="no-eligible-task")
+
+
+def ready_in_checkout(root, issue):
+    return task_readiness(root,issue)["ready"]
+
+
+def task_readiness(root,issue):
+    executable = Path(__file__).resolve().parents[1] / "scripts/ready-check"
+    result = subprocess.run([executable, str(issue)], cwd=root,
+                            env=dict(os.environ, PROCESS_PROJECT_ROOT=str(root)),
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
+    lines = result.stdout.splitlines()
+    sizing=None
+    gaps=[]
+    if lines and result.returncode == 0 and lines[-1] == b"Ready: every checked condition holds.":
+        file=Path(root)/".process/project.json"
+        config=json.loads(file.read_bytes()).get("tracker",{}) if file.is_file() else {}
+        if config.get("requirementSizing") or config.get("requirementCoverage"):
+            from .config import project_binding
+            from .blockers import blocker_report
+            from .requirement_size import task_sizing
+            binding=project_binding(root)
+            sizing=task_sizing(binding,issue)
+            if sizing:
+                parent=sizing["requirement"]
+                if not sizing["ready"]:
+                    gaps.append(dict(issue=parent,reason=f"Requirement sizing failed ({sizing['proposedCount']} Tasks; other iteration {sizing['otherIteration']})"))
+                dependencies=[] if gaps else blocker_report(binding,parent)["relationships"]
+                for edge in dependencies:
+                    if edge["state"]=="open":
+                        if edge["rule"] in {"question","same-parent-peer"}:
+                            target=f" #{edge['number']}" if "number" in edge else ""
+                            gaps.append(dict(issue=parent,reason=f"open {edge['rule']} dependency{target}"))
+                        if edge["rule"] in {"unverified-type","unverified-parent","untyped-source"}:
+                            raise Refused("could not verify the Requirement's native dependency")
+    elif lines and result.returncode == 1 and re.fullmatch(rb"Not ready: conditions? [0-9]+(, [0-9]+)* failed\.", lines[-1]):
+        reasons=[line for line in lines if re.match(rb"Condition [0-9]+ failed:",line)]
+        gaps=[dict(issue=issue,reason=line.decode(errors="replace")) for line in reasons or lines[-1:]]
+    else:
+        raise Refused(f"readiness measurement unavailable for Task #{issue}")
+    return dict(issue=issue,ready=not gaps,gaps=gaps,size=sizing)

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Replay every open pull request's head onto the default branch's head in creation order, in a scratch repository
+# under $TMPDIR, and report each PR's first conflict with its files, git's result and the code host's mergeable
+# state. It changes no branch. Usage: queue-sim (from inside the repository). The logic and exit codes are in
+# queue-sim.py. -B and the pycache prefix keep Python from writing or loading bytecode in the checkout.
+exec python3 -I -B -X pycache_prefix=/nonexistent/queue-sim-no-bytecode "$(dirname "$0")/queue-sim.py" "$@"

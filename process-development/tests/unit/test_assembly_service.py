@@ -1,0 +1,55 @@
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import Mock
+
+from kit.runtime.assembly_service import AssemblyService
+from kit.runtime.assembly_publish import verify_drop_receipts
+from kit.runtime.dispatch import Refused
+from test_effects import MemoryStore
+
+
+class AssemblyServiceTests(unittest.TestCase):
+    def test_publication_verifies_each_dropped_pr_and_its_closing_issue(self):
+        record = dict(dropped=[dict(pr=2,reason="build",run="now"),dict(pr=5,reason="conflict",run="past")])
+        saved = dict(buildDrops={"2":dict(issue=17)})
+        row = dict(pr=2,issue=17,reason="build",result="already done")
+        verify_drop_receipts(record,"now",dict(dropped=[row]),saved)
+        for rows in ([],[row,row],[dict(row,issue=18)],[dict(row,result="marker, other status")]):
+            with self.subTest(rows=rows),self.assertRaises(Refused):
+                verify_drop_receipts(record,"now",dict(dropped=rows),saved)
+
+    def test_restart_runs_checks_on_saved_assembly_and_reuses_the_completed_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git","init","-q",root],check=True)
+            (root/".process").mkdir()
+            (root/".process/project.json").write_text(json.dumps(dict(repository=dict(slug="o/r",defaultBranch="main"))))
+            cfg = dict(machine="host",worktree=tmp,witness=str(root/"witness"),workerImage="image")
+            store = MemoryStore()
+            slot = "o/r/train-build/2026-12-03T06:17:00+00:00"
+            store.state.update(project="o/r",owner=dict(machine="host"),jobs={slot:dict(job="train-build",state="reserved",
+                               candidates=[{"pr":2}])})
+            record = dict(head="a"*40,base="b"*40,included=[dict(pr=2)])
+            def write(binding,packet,at,image,bundle):
+                bundle.write_bytes(b"fixture")
+                return dict(record=record)
+            capture = Mock(return_value=dict(prior=None,prs=[{"pr":2}]))
+            assemble = Mock(side_effect=write)
+            build = Mock(return_value=dict(project="o/r",head=record["head"],base=record["base"],image="image",passed=True))
+            publish = Mock(return_value=dict(pr=29,head=record["head"]))
+            metadata = Mock(return_value="verified")
+            provenance = Mock(return_value=dict(head=record["head"],report={"exit":0}))
+            for _ in range(5):
+                service = AssemblyService(cfg,store,lambda:True)
+                try:
+                    service.advance(capture=capture,assemble=assemble,build=build,publish=publish,metadata=metadata,
+                                    provenance=provenance)
+                finally:
+                    service.close()
+            self.assertEqual(store.state["jobs"][slot]["next"],"assess-train-provenance")
+            metadata.assert_called_once()
+            provenance.assert_called_once()
+            self.assertEqual((capture.call_count,assemble.call_count,build.call_count,publish.call_count),(2,1,1,1))

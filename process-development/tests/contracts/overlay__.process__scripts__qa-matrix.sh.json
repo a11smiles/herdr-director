@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/qa-matrix.sh",
+  "uses": "K__scripts__qa-matrix.sh.json"
+}

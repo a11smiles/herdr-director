@@ -1,0 +1,18 @@
+[
+  {
+    "project": "example/first",
+    "task": 7,
+    "kind": "stall",
+    "evidence": "terminal snapshot 1",
+    "owner": "architect",
+    "wake": "terminal advances"
+  },
+  {
+    "project": "example/second",
+    "task": 7,
+    "kind": "rate-limit",
+    "evidence": "graphql reset",
+    "owner": "reviewer",
+    "wake": "2026-11-01T07:01:00Z"
+  }
+]

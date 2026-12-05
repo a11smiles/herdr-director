@@ -1,0 +1,252 @@
+"""Deliver one correlated Herdr question for an owner-routed implementation decision."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+
+from .authority import canonical
+from .dispatch import Refused, check_epoch
+from .herdr import ask, find_launch, launched
+from .journal import Conflict
+from .plans import save_bytes, read_plan
+from .reviews import candidate, current_assignment
+
+
+def queue_question(cfg, store, epoch, packet, ruling,*,eligible=None):
+    if ruling.get("route") != "owner" or packet["category"] != "implementation":
+        return None
+    issue = packet["issue"]
+    key = hashlib.sha256(canonical([cfg["project"],issue,packet["action"],packet["measurement"]])).hexdigest()
+    first_key=key
+    root = Path(cfg["witness"]).with_suffix(".alerts")
+    details = dict(issue=issue, action=packet["action"], criteria=packet["criteria"], options=packet["options"],
+                   evidence=packet["evidence"],
+                   reason=ruling.get("reason") or ("implementation risk "+packet["risk"] if packet["risk"] not in {"low","medium"}
+                                                   else "the Governor could not decide from the available evidence"))
+    digest = save_bytes(root,canonical(details))
+    for _ in range(8):
+        tip,state = store.read()
+        check_epoch(state,epoch)
+        if state["project"] != packet["project"] or (state["owner"] or {}).get("machine") != cfg["machine"]:
+            raise Refused("Alert belongs to another Director")
+        if eligible is not None and not eligible(state):
+            return None
+        questions = state.setdefault("questions",{})
+        key=first_key
+        while (key in questions and packet["action"]=="parent-capacity"
+               and questions[key].get("placementReadback")):
+            key=hashlib.sha256(canonical([key,questions[key]["placementReadback"]])).hexdigest()
+        if key in questions:
+            if questions[key]["details"] != digest:
+                raise Refused("question changed after referral")
+            return key
+        questions[key] = dict(issue=issue,details=digest,state="pending",action=packet["action"])
+        try:
+            store.append(tip,state)
+            return key
+        except Conflict:
+            continue
+    raise Conflict("question referral busy")
+
+
+def refresh_placement(cfg,store,key,*,measure=None,binding=None):
+    """A pending placement referral can end when its actual direct-parent constraint clears."""
+    from .config import project_binding
+    from .requirement_size import requirement_size
+    for _ in range(8):
+        tip,state=store.read()
+        if state["project"]!=cfg["project"] or (state.get("owner") or {}).get("machine")!=cfg["machine"]:
+            raise Refused("placement readback requires current ownership")
+        row=state["questions"][key]
+        if row["state"]!="pending" or row.get("action","parent-capacity")!="parent-capacity":
+            return row
+        archive=Path(cfg["witness"]).with_suffix(".alerts")
+        details=json.loads(read_plan(archive,row["details"]))
+        if details["action"]!="parent-capacity":
+            return row
+        original=json.loads(details["evidence"])
+        parent=row["issue"]
+        project=binding or project_binding(cfg["worktree"])
+        if project["slug"]!=cfg["project"] or original["placement"]["parent"]!=parent:
+            raise Refused("placement readback belongs to another project or Requirement")
+        result=(measure or requirement_size)(project,parent,adding="new")
+        if (result["requirement"]!=parent or result["placementDecision"] or result["overLimit"]
+                or result["otherIteration"] or result["iteration"]!=original["iteration"]):
+            return row
+        row.update(state="superseded",released=True,placementReadback=save_bytes(archive,canonical(result)))
+        try:
+            store.append(tip,state)
+            return row
+        except Conflict:
+            continue
+    raise Conflict("placement readback changed during recovery")
+
+
+def advance_question(cfg,store,key,run=subprocess.run):
+    """One reservation precedes launch. An ambiguous send is recovered only from its Herdr label."""
+    root = Path(cfg["witness"]).with_suffix(".alerts")
+    for _ in range(8):
+        tip,state = store.read()
+        owner = (state or {}).get("owner") or {}
+        if owner.get("machine") != cfg["machine"] or state["project"] != cfg["project"]:
+            raise Refused("question requires current ownership")
+        epoch = state["epoch"]
+        check_epoch(state,epoch)
+        rec = state["questions"][key]
+        if rec["state"]=="superseded":
+            return rec
+        if rec["state"] == "answered":
+            if rec.get("released") or rec["machine"] != cfg["machine"]:
+                return rec
+            existing = find_launch(key,rec["parent"],cfg["worktree"],run)
+            if existing:
+                if existing != rec["terminal"]:
+                    raise Refused("answered question terminal changed")
+                run(["hc","rm",existing],text=True,capture_output=True,timeout=15,check=True)
+            rec["released"] = True
+            try:
+                store.append(tip,state)
+                return rec
+            except Conflict:
+                continue
+        if rec["state"] == "pending":
+            details = json.loads(read_plan(root,rec["details"]))
+            if details["action"]=="parent-capacity":
+                updated=refresh_placement(cfg,store,key)
+                if updated["state"]!="pending":
+                    return updated
+            if details["action"].startswith("task-recovery/"):
+                from .task_recovery import assignment
+                number=str(rec["issue"])
+                task=state.get("tasks",{}).get(number)
+                if (not task or number in state.get("landedTasks",{}) or task["stage"] in {"complete","done"}
+                        or details["action"]!="task-recovery/"+assignment(state,number,task)["source"]):
+                    rec.update(state="superseded",released=True)
+                    try:
+                        store.append(tip,state)
+                        return rec
+                    except Conflict:
+                        continue
+            if details["action"].startswith("overdue-review/") and not current_assignment(state,details["action"].split("/",1)[1]):
+                rec.update(state="superseded",released=True)
+                try:
+                    store.append(tip,state)
+                    return rec
+                except Conflict:
+                    continue
+            title = (f"Implementation decision for #{rec['issue']}" if rec["issue"] is not None
+                     else "Project coaching review requires a decision")
+            question = f"{details['reason']}. Which route satisfies the written criteria? " + " ".join(details["criteria"])
+            if len(details["evidence"]) <= 1200:
+                question += "\n\nEvidence\n" + details["evidence"]
+            else:
+                question += "\n\nFull evidence and options are in " + str(root/rec["details"])
+            cmd = ask(cfg["installedHerdr"],owner["terminal"],key[:20],title,question,details["options"],
+                      receipt=key,cwd=cfg["worktree"],log=root/(key+".answer"))
+            check = run([str(Path(cfg["installedHerdr"])/"director/bin/director-ask"),"--check-disposition",
+                         key[:20],title,question,*details["options"]],cwd=cfg["worktree"],
+                        text=True,capture_output=True,timeout=15)
+            if check.returncode == 5:
+                rec.update(state="superseded",released=True,reason="recorded project disposition")
+            else:
+                check.check_returncode()
+                rec.update(state="reserved",parent=owner["terminal"],machine=cfg["machine"])
+            try:
+                store.append(tip,state)
+            except Conflict:
+                continue
+            if rec["state"]=="superseded":
+                return rec
+            launched(run(cmd,text=True,capture_output=True,timeout=30,check=True).stdout)
+            continue
+        terminal = find_launch(key,rec["parent"],cfg["worktree"],run)
+        if not terminal:
+            return rec
+        if rec.get("terminal") and rec["terminal"] != terminal:
+            raise Refused("question terminal changed")
+        info = json.loads(run(["hc","get","--json",terminal],text=True,capture_output=True,timeout=15,check=True).stdout)
+        if info.get("state") == "live":
+            if rec.get("terminal"):
+                return rec
+            rec.update(state="open",terminal=terminal)
+        else:
+            if info.get("exit_code") != 0:
+                raise Refused("question ended without a confirmed reply")
+            log = (root/(key+".answer")).read_text()
+            match = re.fullmatch(r"\d\d:\d\d:\d\d EVENT ANSWER "+key[:20]+r": ([^\r\n]+)\n",log)
+            if not match:
+                raise Refused("question has no correlated reply")
+            answer = match[1]
+            rec.update(state="answered",terminal=terminal,answer=save_bytes(root,answer.encode()))
+            details = json.loads(read_plan(root,rec["details"]))
+            task = state.get("tasks",{}).get(str(rec["issue"]),{})
+            if details["action"].startswith("coaching-stop/") and rec["issue"] is None:
+                for job in state.get("jobs",{}).values():
+                    if (job.get("question")==key and job["state"]=="owner-decision"
+                            and details["action"]=="coaching-stop/"+job["stopEvidence"]):
+                        job.update(ownerAnswer=rec["answer"],responsible="product-owner")
+                        rec["applied"]=True
+            if details["action"].startswith("task-recovery/") and task:
+                from .task_recovery import assignment
+                number=str(rec["issue"])
+                row=state.get("taskRecovery",{}).get(number)
+                if (row and row["source"]==assignment(state,number,task)["source"]
+                        and details["action"]=="task-recovery/"+row["source"]
+                        and answer in details["options"] and task["stage"] not in {"complete","done"}
+                        and number not in state.get("landedTasks",{})):
+                    row.update(answer=rec["answer"],fallback=key)
+                    if answer==details["options"][0]:
+                        row.pop("escalation",None)
+                    else:
+                        row["owner"]="product-owner"
+                    rec["applied"]=True
+            stop = task.get("reviewStop")
+            if details["action"].startswith("overdue-review/"):
+                receipt=details["action"].removeprefix("overdue-review/")
+                if current_assignment(state,receipt):
+                    assignment=state["reviewAssignments"][receipt]
+                    assignment.update(answer=rec["answer"],owner="director")
+                    if stop and stop["receipt"]==receipt and answer in details["options"]:
+                        action=state["actions"][receipt]
+                        if (answer==details["options"][1] or action["ordinal"]>=5
+                                or task["stage"]=="adjudicate-review-scope"):
+                            task.setdefault("scopeReview",dict(issue=rec["issue"],stage=stop["stage"],receipt=receipt,
+                                            predecessor=receipt,candidate=assignment["candidate"],owner="director"))
+                            task["stage"]="adjudicate-review-scope"
+                        else:
+                            task.update(stage=stop["stage"],reviewRoute="return-for-correction",
+                                        adjudicatedCandidate=candidate(state,rec["issue"],stop["stage"]))
+                    rec["applied"]=True
+            decision=task.get("gateDecision")
+            if (decision and task.get("stage") in {"owner-decision","adjudicate-delivery-gate"}
+                    and details["action"]=="delivery-gate/"+decision["digest"]
+                    and task["publication"]["head"]==decision["head"] and answer in details["options"]):
+                if decision.get("gate")=="metadata" and answer=="remeasure-published-metadata" and not decision["exhausted"]:
+                    task.update(stage="verify-task-completion",metadataRemeasured=decision["digest"])
+                    task.pop("gateDecision")
+                    rec["applied"]=True
+                elif decision.get("gate")!="metadata" and answer=="correct-within-approved-scope" and not decision["exhausted"] and decision["reason"]!="stage limit":
+                    task.update(stage="development",gateCorrection=dict(head=decision["head"],digest=decision["digest"]),
+                                correction=decision["digest"])
+                    task.pop("gateDecision")
+                    rec["applied"]=True
+                elif answer=="retain-delivery-hold":
+                    task.update(stage="owner-decision",gateDecision=dict(decision,ownerAnswer=rec["answer"]))
+                    rec["applied"]=True
+            if stop and answer in details["options"] and task.get("stage") == stop["stage"]:
+                current = candidate(state,rec["issue"],stop["stage"])
+                expected = f"review/{stop['stage']}/{stop['receipt']}/{current}"
+                if current and details["action"] == expected and task.get("reviewRoute") == "owner":
+                    if answer in {"review-corrected-candidate","return-for-correction"}:
+                        task.update(adjudicatedCandidate=current,reviewRoute=answer)
+                        task.pop("reviewRouteReason",None)
+                        if answer == "review-corrected-candidate":
+                            task["reviewPermit"] = {"candidate":current,"receipt":stop["receipt"]}
+                        rec["applied"] = True
+        try:
+            store.append(tip,state)
+            return rec
+        except Conflict:
+            continue
+    raise Conflict("Alert readback busy")

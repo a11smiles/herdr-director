@@ -1,0 +1,22 @@
+{
+  "entry": "scripts/tests/fake-gh-commit-check/gh",
+  "state": {
+    "prs": {
+      "branch": {
+        "number": 7,
+        "body": "fixture",
+        "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    }
+  },
+  "argv": [
+    "pr",
+    "view",
+    "branch"
+  ],
+  "reply": {
+    "body": "fixture",
+    "number": 7
+  },
+  "unknownExit": 2
+}

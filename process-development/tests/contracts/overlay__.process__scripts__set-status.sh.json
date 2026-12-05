@@ -1,0 +1,5 @@
+{
+  "entry": ".process/scripts/set-status.sh",
+  "argv": [],
+  "usage": "usage: set-status.sh"
+}

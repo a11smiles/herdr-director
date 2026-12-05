@@ -1,0 +1,26 @@
+{
+  "entry": "scripts/tests/fake-gh-baseline-bugs/gh",
+  "state": {
+    "bb_raw": {
+      "one": "{\"source\":\"fixture\"}"
+    },
+    "bb_rules": [
+      {
+        "call": "other",
+        "nth": 1,
+        "exit": 2,
+        "stderr": "fixture-unsupported"
+      }
+    ]
+  },
+  "argv": [
+    "api",
+    "graphql",
+    "-f",
+    "query=query { bb_project: repositoryOwner { login } }"
+  ],
+  "reply": {
+    "source": "fixture"
+  },
+  "unknownExit": 2
+}

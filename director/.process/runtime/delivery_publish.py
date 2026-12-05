@@ -1,0 +1,119 @@
+"""Publish a settled review through the project's head-checked, idempotent status writer."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from .config import project_binding
+from .dispatch import Refused,check_epoch
+from .delivery_review import verify_assessment
+from .journal import Conflict
+from .jobs import finish_review_inventory
+from .plans import read_plan
+from .pull_review import ReviewEvidenceChanged,review_checkout,review_inputs,review_packet
+
+
+def verdict_name(binding,approved):
+    project = binding["project"]
+    reviewer = project["codex"]["reviewer"]
+    statuses = [s["name"] for s in project["tracker"]["statuses"] if reviewer in s["setBy"]]
+    negative = project["review"]["queue"]["notReadyStatus"]
+    if not statuses or negative not in statuses[1:] or statuses[0] != project["train"]["readyStatus"]:
+        raise Refused("project status ownership does not identify both reviewer verdicts")
+    return statuses[0] if approved else negative
+
+
+def write_verdict(binding,action,answer,verdict,approved):
+    command = Path(__file__).resolve().parents[1]/"adapters/codex/scripts/set-verdict"
+    with review_checkout(binding) as source, tempfile.TemporaryDirectory(prefix="delivery-verdict-") as tmp:
+        if verdict_name(source,approved) != verdict:
+            raise Refused("default-branch reviewer status ownership changed")
+        args = [command,str(action["issue"]),verdict,"--head",action["head"],"--expected-pr",str(action["pr"]),"--json"]
+        if not approved:
+            comment = Path(tmp)/"findings.md"
+            comment.write_text("\n".join(answer["findings"]+[""]+answer["checks"])+"\n")
+            args.extend(["--comment-file",comment])
+        result = subprocess.run(args,cwd=source["root"],env=dict(os.environ,PROCESS_PROJECT_ROOT=source["root"],
+                                TMPDIR=tmp),capture_output=True,text=True,stdin=subprocess.DEVNULL,timeout=300)
+    if result.returncode:
+        raise Refused(f"review verdict was not confirmed (exit {result.returncode})")
+    record = json.loads(result.stdout)
+    if ((record["issue"],record["verdict"],record["head"])!=(action["issue"],verdict,action["head"])
+            or record["pr"]!=[dict(number=action["pr"],head=action["head"])]
+            or not ((record["result"]=="done" and record.get("read_back")==verdict) or
+                    (record["result"]=="already set" and record.get("status_before")==verdict))):
+        raise Refused("tracker readback does not match the signed review")
+    return dict(status=verdict,head=action["head"],pr=action["pr"],issue=action["issue"])
+
+
+def publish(cfg,store,enabled,slot,row,action_id,*,measure=review_packet,write=write_verdict):
+    lock_path = Path(cfg["witness"]).with_suffix(".verdict-lock")
+    with lock_path.open("a+b") as lock:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return publish_locked(cfg,store,enabled,slot,row,action_id,measure,write)
+
+
+def publish_locked(cfg,store,enabled,slot,row,action_id,measure,write):
+    _,state = store.read()
+    epoch = state["epoch"]
+    if not enabled() or state["owner"]["machine"] != cfg["machine"]:
+        return False
+    job = state["jobs"][slot]
+    key = str(row["issue"])
+    prepared = job["preparations"][key]
+    if key in job.get("verdicts",{}):
+        return False
+    action = state["actions"][action_id]
+    if (action["epoch"]>epoch or action["stage"]!="delivery-review" or action["status"]!="settled"
+            or prepared["next"]!="review-evidence" or (prepared["pr"],prepared["head"])!=(row["pr"],row["head"])
+            or (action["issue"],action["pr"],action["head"]) != (row["issue"],row["pr"],row["head"])):
+        raise Refused("only a settled review of this candidate can publish")
+    storage = Path(cfg["witness"]).with_suffix(".review-evidence")
+    prior = json.loads(read_plan(storage,action["evidence"]))
+    answer = json.loads(read_plan(storage,action["assessment"]))
+    approved = action["disposition"] == "approved"
+    if not approved and action["disposition"] not in {"exhausted","revision-required"}:
+        raise Refused("review does not authorize a tracker verdict")
+    disposition = "approved" if approved else "revision-required"
+    verify_assessment(prior,action,answer,disposition)
+    binding = project_binding(cfg["worktree"])
+    if binding["slug"]!=cfg["project"]:
+        raise Refused("review publisher belongs to another project")
+    current = measure(binding,action["issue"],action["pr"],action["head"],prior["previousHead"])
+    if current["ownerReviewDependencies"] or current["trunk"].get("exit")==4:
+        return False
+    if review_inputs(prior) != review_inputs(current):
+        raise ReviewEvidenceChanged("delivery evidence changed since the signed verdict")
+    verify_assessment(current,action,answer,disposition)
+    verdict = verdict_name(binding,approved)
+    _,live = store.read()
+    check_epoch(live,epoch)
+    if not enabled() or live["owner"]["machine"]!=cfg["machine"] or live["actions"][action_id]!=action:
+        return False
+    receipt = write(binding,action,answer,verdict,approved)
+    receipt = dict(receipt,action=action_id,assessment=action["assessment"])
+    for _ in range(8):
+        revision,state = store.read()
+        check_epoch(state,epoch)
+        job = state["jobs"][slot]
+        if state["owner"]["machine"]!=cfg["machine"] or job["preparations"][key]!=prepared:
+            raise Refused("review ownership or source changed after tracker readback")
+        verdicts = job.setdefault("verdicts",{})
+        if key in verdicts:
+            if verdicts[key]!=receipt:
+                raise Refused("conflicting review verdict receipt")
+            return True
+        verdicts[key] = receipt
+        state.get("deliveryReviewStops",{}).pop(key,None)
+        finish_review_inventory(job)
+        try:
+            store.append(revision,state)
+            return True
+        except Conflict:
+            continue
+    raise Conflict("review verdict readback needs journal reconciliation")

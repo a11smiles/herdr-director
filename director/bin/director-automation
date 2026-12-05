@@ -23,6 +23,7 @@ and the worktree is removed unless the run changed something. Its branch stays, 
 resumed in the same folder later. The newest 20 runs are kept.
 """
 import json, os, re, shutil, subprocess, sys, time, uuid
+import hashlib
 from datetime import datetime, timedelta
 
 HOME = os.environ.get("HERDR_APP_HOME") or os.path.expanduser("~/.config/herdr-app")
@@ -188,6 +189,70 @@ def save_runs(aid, runs):
 
 def automations():
     return read_json(os.path.join(DIR, "automations.json"), {"items": []}).get("items", [])
+
+
+TRAIN_JOBS = ("completed-work-review", "train-build", "train-promotion")
+PROCESS_JOBS = (*TRAIN_JOBS, "question-sweep", "progress", "stall-watchdog", "review-repair", "coaching")
+
+
+def process_job_id(repo, job):
+    return "process-" + hashlib.sha256((repo + "/" + job).encode()).hexdigest()[:24]
+
+
+def process_clone(repo):
+    cfg = read_json(os.path.join(DIR, "config.json"), {})
+    record = next((r for r in cfg.get("repos", []) if r.get("repo") == repo), {})
+    path = record.get("machines", {}).get("", {}).get("clone")
+    if not path:
+        raise ValueError("scheduled project has no registered local checkout")
+    clone = os.path.realpath(expand(path))
+    with open(os.path.join(clone,".process","project.json"),encoding="utf-8") as data:
+        if json.load(data)["repository"]["slug"] != repo:
+            raise ValueError("scheduled checkout belongs to another project")
+    return clone
+
+
+def register_process(repo):
+    """Register paused delivery jobs and the project's optional Question sweep."""
+    clone = process_clone(repo)
+    with open(os.path.join(clone,".process","project","schedules.json"),encoding="utf-8") as data:
+        schedules = json.load(data)
+    with Lock():
+        path = os.path.join(DIR,"automations.json")
+        registry = read_json(path, None) if os.path.exists(path) else {"items":[]}
+        if not isinstance(registry,dict) or not isinstance(registry.get("items"),list):
+            raise ValueError("invalid existing automation registry")
+        for job in PROCESS_JOBS:
+            if job not in TRAIN_JOBS and job not in schedules["jobs"]:
+                continue
+            aid = process_job_id(repo,job)
+            same = [a for a in registry["items"] if a.get("id") == aid or
+                    (a.get("repo") == repo and a.get("processJob") == job)]
+            if same:
+                if len(same) != 1 or same[0].get("id") != aid or same[0].get("repo") != repo or same[0].get("processJob") != job:
+                    raise ValueError("ambiguous managed automation")
+                continue
+            slot = schedules["jobs"][job]
+            minutes = ",".join(map(str,slot["minutes"]))
+            hours = ",".join(map(str,slot["hours"])) if "hours" in slot else "*"
+            registry["items"].append(dict(id=aid,repo=repo,name=job,processJob=job,active=False,
+                created=now_ms(),kind="script",script="exit 3",schedule={"cron":f"{minutes} {hours} * * *"}))
+        write_json(path,registry)
+
+
+def process_tick(a, since):
+    job, repo = a.get("processJob"), a["repo"]
+    if job not in PROCESS_JOBS or a["id"] != process_job_id(repo,job):
+        raise ValueError("invalid managed automation identity")
+    argv = [expand("~/.process/bin/process"), "job-tick", "--project", process_clone(repo), "--job", job,
+            "--since-ms", str(since)]
+    code, out, error = sh(argv,timeout=370)
+    if code:
+        raise RuntimeError(error.strip() or "scheduled broker call failed")
+    rows = json.loads(out)
+    if not isinstance(rows,list) or any(row.get("job") != job for row in rows):
+        raise ValueError("unexpected scheduled broker receipt")
+    return rows
 
 
 def slug(s):
@@ -390,6 +455,8 @@ def archive_all():
 
 
 def tick():
+    managed = []
+    failed = False
     with Lock():
         archive_all()
         state = read_json(os.path.join(AUTO, "state.json"), {})
@@ -398,6 +465,10 @@ def tick():
         for a in automations():
             if not a.get("active"):
                 continue
+            if a.get("processJob") or a["id"].startswith("process-"):
+                start_at = max(state["checked"].get(a["id"],0),a.get("activeSince",0),now_ms()-LOOKBACK*1000)
+                managed.append((a,start_at,now_ms()))
+                continue
             if due(a, state):
                 start(a)
                 if (a.get("schedule") or {}).get("once") is not None:
@@ -405,12 +476,52 @@ def tick():
             state["checked"][a["id"]] = now_ms()
         state["tick"] = now_ms()
         write_json(os.path.join(AUTO, "state.json"), state)
+    for a,since,end in managed:
+        try:
+            rows = process_tick(a,since)
+        except (ValueError,RuntimeError,OSError,KeyError) as error:
+            failed = True
+            print(a["id"],str(error),file=sys.stderr)
+            if a.get("processJob") in PROCESS_JOBS and a["id"] == process_job_id(a.get("repo",""),a["processJob"]):
+                with Lock():
+                    runs = load_runs(a["id"])
+                    if not runs or runs[0].get("schedulerError") != str(error):
+                        runs.insert(0,dict(id=uuid.uuid4().hex,state="failed",started=end,ended=now_ms(),
+                                           exit=1,kind="script",repo=a["repo"],schedulerError=str(error),
+                                           screen=str(error)))
+                        save_runs(a["id"],prune(runs))
+            continue
+        with Lock():
+            path = os.path.join(AUTO,"state.json")
+            state = read_json(path,{})
+            checked = state.setdefault("checked",{})
+            if rows:
+                runs = load_runs(a["id"])
+                known = {r["id"] for r in runs}
+                for row in rows:
+                    if row["slot"] not in known:
+                        screen = ("Broker schedule receipt: "+row["state"]+" "+row["slot"])
+                        if row["job"] == "progress":
+                            screen += "\n"+json.dumps(row["report"],ensure_ascii=False,indent=2)
+                        runs.insert(0,dict(id=row["slot"],state="done",started=end,ended=now_ms(),
+                                           exit=0,kind="script",repo=a["repo"],processReceipt=row["slot"],
+                                           screen=screen))
+                save_runs(a["id"],prune(runs))
+            # A failed history write must leave the slot eligible for receipt recovery.
+            checked[a["id"]] = max(checked.get(a["id"],0),end)
+            write_json(path,state)
+    return int(failed)
 
 
 def run_now(aid):
     a = next((x for x in automations() if x.get("id") == aid), None)
     if not a:
         raise SystemExit(f"director-automation: no automation {aid}")
+    if a.get("processJob") or aid.startswith("process-"):
+        if not a.get("active"):
+            raise SystemExit("managed delivery is paused")
+        print(json.dumps(process_tick(a,now_ms()-60000)))
+        return
     with Lock():
         r = start(a, manual=True)
     print(json.dumps(r or {"skipped": True}))
@@ -493,12 +604,14 @@ def status():
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "tick"
     if cmd == "tick":
-        tick()
+        sys.exit(tick())
     elif cmd == "run" and len(sys.argv) > 2:
         run_now(sys.argv[2])
     elif cmd == "archive":
         with Lock():
             archive_all()
+    elif cmd == "register-process" and len(sys.argv) == 3:
+        register_process(sys.argv[2])
     elif cmd == "install":
         install()
     elif cmd == "uninstall":

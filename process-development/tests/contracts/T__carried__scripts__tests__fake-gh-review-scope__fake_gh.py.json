@@ -1,0 +1,4 @@
+{
+  "entry": "scripts/tests/fake-gh-review-scope/fake_gh.py",
+  "uses": "T__carried__scripts__tests__fake-gh-review-scope__gh.json"
+}

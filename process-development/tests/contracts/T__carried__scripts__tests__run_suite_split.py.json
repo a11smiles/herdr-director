@@ -1,0 +1,4 @@
+{
+  "entry": "scripts/tests/run_suite_split.py",
+  "tests": 85
+}

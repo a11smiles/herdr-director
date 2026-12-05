@@ -1,0 +1,5 @@
+{
+  "entry": "scripts/tests/run_sql_pair_composition.py",
+  "projectCase": "AdapterTests.test_actual_lease_reserves_durable_capacity_before_create",
+  "projectRunner": ".process/project/tests/run_sql_pair_composition.py"
+}

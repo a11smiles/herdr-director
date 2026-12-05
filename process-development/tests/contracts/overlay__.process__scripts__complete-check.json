@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/complete-check",
+  "uses": "K__scripts__complete-check.json"
+}

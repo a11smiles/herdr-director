@@ -1,0 +1,574 @@
+"""The real shell wrapper must forward literal arguments and the interpreter's exit status."""
+from pathlib import Path
+import os
+import json
+import shutil
+import runpy
+import subprocess
+import tempfile
+import unittest
+
+SCRIPTS=Path(__file__).resolve().parents[2]/"kit/scripts"
+
+
+class WrapperTests(unittest.TestCase):
+    def test_plan_tools_require_the_worktree_and_owning_herdr_terminal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            environment = dict(os.environ)
+            environment.pop("HC_TERMINAL_ID",None)
+            tab = subprocess.run([SCRIPTS/"plan-tab","submit","12"],cwd=root,env=environment,
+                                 text=True,capture_output=True)
+            self.assertEqual(tab.returncode,0,tab.stderr)
+            self.assertIn("not in Herdr",tab.stdout)
+            review = subprocess.run([SCRIPTS/"plan-review","store","12"],cwd=root,env=environment,
+                                    text=True,capture_output=True)
+            self.assertEqual(review.returncode,2)
+            self.assertIn("not in a git worktree",review.stderr)
+            self.assertEqual(list(root.iterdir()),[])
+    def test_audit_reports_the_exact_uncovered_project_instruction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git","init","-q",root],check=True)
+            config = root/".process/project/manual-ops.json"
+            config.parent.mkdir(parents=True)
+            config.write_text(json.dumps({"folders":["docs"],"covered":[]}))
+            (root/"docs").mkdir()
+            (root/"docs/tasks.md").write_text("Run `gh issue edit 1`.\n")
+            subprocess.run(["git","add","."],cwd=root,check=True)
+            result = subprocess.run([SCRIPTS/"manual-ops-audit","scan"],cwd=root,
+                                    env=dict(os.environ,PROCESS_PROJECT_ROOT=tmp),capture_output=True,text=True)
+            self.assertEqual(result.returncode,1,result.stderr)
+            self.assertIn("docs/tasks.md:1: gh issue edit NOT COVERED",result.stdout)
+    def test_loop_usage_reads_only_the_selected_project_and_disposable_session_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/".process").mkdir()
+            project = root/".process/project.json"
+            project.write_text("{}")
+            command = SCRIPTS.parent/"adapters/codex/scripts/loop-usage"
+            env = dict(os.environ, PROCESS_PROJECT_ROOT=tmp, HOME=tmp)
+            def measure():
+                return subprocess.run([command], cwd=root, env=env, capture_output=True, text=True, timeout=10)
+            absent = measure()
+            self.assertEqual(absent.returncode, 0, absent.stderr)
+            self.assertIn("nothing to measure", absent.stdout)
+            project.write_text(json.dumps({"loops":[{"scheduler":"Herdr","cwd":"(?P<loop>review)"}]}))
+            missing = measure()
+            self.assertEqual(missing.returncode, 1, missing.stderr)
+            sessions = root/".codex/sessions"
+            sessions.mkdir(parents=True)
+            record = dict(timestamp="2026-01-01T01:00:00Z",type="session_meta",payload={"cwd":"/work/review"})
+            (sessions/"example.jsonl").write_text(json.dumps(record)+"\n")
+            counted = measure()
+            self.assertEqual(counted.returncode, 0, counted.stderr)
+            self.assertIn("loop review (Herdr): 1 runs, 1 without token records", counted.stdout)
+
+    def test_installed_cleanup_stays_off_without_the_project_capability(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/".process").mkdir()
+            (root/".process/project.json").write_text("{}")
+            done=subprocess.run([SCRIPTS/"run-cleanup","start"],cwd=root,env=dict(os.environ,PROCESS_PROJECT_ROOT=tmp),
+                                text=True,capture_output=True)
+            self.assertEqual(done.returncode,0,done.stderr)
+            self.assertIn("cleanup is off",done.stdout)
+            self.assertEqual(list(root.iterdir()),[root/".process"])
+
+    def test_shared_heavy_and_complete_gates_reject_unreadable_project_data_before_external_work(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/".process").mkdir()
+            project=root/".process/project.json"
+            env=dict(os.environ,PROCESS_PROJECT_ROOT=tmp,TEST_SLOT_DIR=str(root/"slots"),TEST_SLOT_LOAD="0")
+            project.write_text("{")
+            for command in ([SCRIPTS/"complete-check","12","88"],[SCRIPTS/"heavy-lane.sh","sh","-c","touch executed"]):
+                with self.subTest(command=command[0]):
+                    done=subprocess.run(command,cwd=root,env=env,text=True,capture_output=True,timeout=20)
+                    self.assertEqual(done.returncode,2,done.stderr)
+                    self.assertIn("project.json",done.stderr)
+                    self.assertFalse((root/"executed").exists())
+            project.write_text(json.dumps({"name":"fixture","heavyRuns":"invalid configuration"}))
+            invalid=subprocess.run([SCRIPTS/"heavy-lane.sh","sh","-c","touch executed"],cwd=root,env=env,text=True,capture_output=True)
+            self.assertNotEqual(invalid.returncode,0)
+            self.assertIn("heavyRuns",invalid.stderr)
+            self.assertFalse((root/"executed").exists())
+
+    def test_installed_check_runner_resolves_project_callbacks_before_selecting_the_suite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/".process/project").mkdir(parents=True)
+            (root/".process/project.json").write_text("{}")
+            (root/".claude/scripts").mkdir(parents=True)
+            (root/".claude/scripts/preflight.py").write_text("RUNNERS='scripts/tests'\nHOOK_RUNNER='hooks'\n")
+            (root/".process/project/check_runtime.py").write_text(
+                "def use_pool(pool, caller):\n    return f'{caller} refused fixture pool {pool}'\n")
+            done=subprocess.run([SCRIPTS/"run-checks.sh","--pool","foreign"],cwd=root,env=dict(os.environ,PROCESS_PROJECT_ROOT=tmp),
+                                text=True,capture_output=True,timeout=15)
+            self.assertEqual(done.returncode,2,done.stderr)
+            self.assertIn("run-checks refused fixture pool foreign",done.stderr)
+
+    def test_instruction_checker_uses_the_selected_project_and_reports_its_broken_local_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            scripts=root/".process"
+            scripts.mkdir()
+            (scripts/"project.json").write_text("{}")
+            (scripts/"guide.md").write_text("[Required file](absent.md)\n")
+            runtime=runpy.run_path(str(SCRIPTS/"instruction_env.py"))
+            interpreter=runtime["parser_python"](root)
+            env=dict(os.environ,PROCESS_PROJECT_ROOT=tmp,PATH=str(Path(interpreter).parent)+os.pathsep+os.environ["PATH"])
+            result=subprocess.run([SCRIPTS/"check-instructions.sh"],cwd=root,env=env,capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,1,result.stderr)
+            self.assertIn("absent.md",result.stdout+result.stderr)
+
+    def test_installed_mirror_and_switch_checkers_read_the_named_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            installed=root/"release/scripts"
+            installed.mkdir(parents=True)
+            for entry in ("check-mirrors.sh","check_mirrors.py","check-test-switches.sh","check_test_switches.py","train_project.py"):
+                shutil.copy2(SCRIPTS/entry,installed/entry)
+            (root/".process").mkdir()
+            file=root/".process/project.json"
+            env=dict(os.environ,PROCESS_PROJECT_ROOT=tmp)
+            for name,field in (("check-mirrors.sh","mirrors"),("check-test-switches.sh","testSwitches")):
+                with self.subTest(entry=name):
+                    file.write_text(json.dumps({field:False}))
+                    bad=subprocess.run([installed/name],cwd=root,env=env,capture_output=True,text=True)
+                    self.assertEqual(bad.returncode,2,bad.stderr)
+                    self.assertIn(field,bad.stderr)
+                    file.write_text("{}")
+                    good=subprocess.run([installed/name],cwd=root,env=env,capture_output=True,text=True)
+                    self.assertEqual(good.returncode,0,good.stderr)
+                    self.assertFalse((installed/"__pycache__").exists(),"checker mutated its installed release")
+
+    def test_shared_test_slot_reads_project_admission_and_preserves_argv_and_exit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/".process").mkdir()
+            settings=root/".process/project.json"
+            env=dict(os.environ,PROCESS_PROJECT_ROOT=tmp,TEST_SLOT_DIR=str(root/"slots"),TEST_SLOT_LOAD="0")
+            args=[SCRIPTS/"test-slot","sh","-c",'echo "$1"; exit 17',"command","argument with spaces"]
+            settings.write_text(json.dumps(dict(testSuites=dict(slots=0))))
+            refused=subprocess.run(args,cwd=root,env=env,text=True,capture_output=True,timeout=15)
+            self.assertEqual(refused.returncode,2)
+            self.assertIn("testSuites.slots",refused.stderr)
+            self.assertEqual(refused.stdout,"")
+            settings.write_text(json.dumps(dict(testSuites=dict(slots=1,loadCeiling=1))))
+            ran=subprocess.run(args,cwd=root,env=env,text=True,capture_output=True,timeout=15)
+            self.assertEqual((ran.returncode,ran.stdout),(17,"argument with spaces\n"),ran.stderr)
+
+    def test_provenance_entries_use_the_selected_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root/".process"
+            folder.mkdir()
+            config = folder/"project.json"
+            config.write_text(json.dumps(dict(repository=dict(slug="o/r",defaultBranch="main"),
+                                              labels=dict(question="question",type=["bug"]))))
+            env = dict(os.environ,PROCESS_PROJECT_ROOT=tmp)
+            body = root/"body"
+            body.write_text("A simple change.\n")
+            claims = subprocess.run([SCRIPTS/"provenance-claims","--body-file",body],cwd=root,
+                                    env=env,text=True,capture_output=True)
+            self.assertEqual(claims.returncode,0,claims.stderr)
+            self.assertEqual(json.loads(claims.stdout)["claims"],[])
+            config.write_text("{}")
+            for name in ("provenance-check","provenance-locate"):
+                result = subprocess.run([SCRIPTS/name,"--pr","8","--json"],cwd=root,
+                                        env=env,text=True,capture_output=True)
+                self.assertEqual(result.returncode,1,result.stderr)
+                self.assertIn(str(config),result.stderr)
+    def test_shared_trunk_checker_reads_project_opt_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root/".process"
+            folder.mkdir()
+            (folder/"project.json").write_text(json.dumps({"repository":{"slug":"o/r","defaultBranch":"main"}}))
+            run = subprocess.run([SCRIPTS/"trunk-check","17","--json"],cwd=root,
+                env=dict(os.environ,PROCESS_PROJECT_ROOT=tmp),capture_output=True,text=True)
+            self.assertEqual(run.returncode,0,run.stderr)
+            self.assertIn("no review.noStackSince",run.stdout)
+
+    def test_shared_baseline_filing_respects_project_opt_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/".process").mkdir()
+            (root/".process/project.json").write_text("{}")
+            result = subprocess.run([SCRIPTS/"baseline-bugs","--detail","absent"],cwd=root,
+                                    env=dict(os.environ,PROCESS_PROJECT_ROOT=tmp),capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertIn("capability is off",result.stdout)
+
+    def test_shared_status_writer_rejects_malformed_project_configuration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/".process").mkdir()
+            (root/".process/project.json").write_text("{broken")
+            result = subprocess.run([SCRIPTS/"set-status.sh","1","Todo"],cwd=root,
+                                    env=dict(os.environ,PROCESS_PROJECT_ROOT=tmp),capture_output=True,text=True)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn("project.json",result.stderr)
+    def test_shared_criteria_requires_verifiable_qa_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/".process").mkdir()
+            (root/".process/project.json").write_text(json.dumps(dict(repository=dict(slug="example/own"))))
+            gh = root/"gh"
+            gh.write_text('#!/bin/sh\n[ "$*" = "api repos/example/own/issues/39" ] || exit 3\ncat "$PROCESS_PROJECT_ROOT/issue"\n')
+            gh.chmod(0o755)
+            (root/"issue").write_text(json.dumps(dict(body="### Acceptance criteria\n- [x] 1. Display the report.")))
+            env = dict(os.environ,PATH=tmp+os.pathsep+os.environ["PATH"],PROCESS_PROJECT_ROOT=tmp)
+            result = subprocess.run([SCRIPTS/"criteria","check","39"],env=env,text=True,capture_output=True)
+            self.assertEqual(result.returncode,2,result.stderr)
+            self.assertIn("criterion 1",result.stderr)
+
+    def test_shared_review_scope_uses_registered_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/".process").mkdir()
+            config = root/".process/project.json"
+            config.write_text(json.dumps(dict(repository=dict(slug="fixture/repo",defaultBranch="trunk"))))
+            env = dict(os.environ,PROCESS_PROJECT_ROOT=tmp)
+            result = subprocess.run([SCRIPTS/"review-scope","7"],env=env,text=True,capture_output=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertIn("the capability is off",result.stdout)
+            config.write_text(json.dumps(dict(review=dict(scopes="invalid"))))
+            result = subprocess.run([SCRIPTS/"review-scope","7"],env=env,text=True,capture_output=True)
+            self.assertEqual(result.returncode,1,result.stderr)
+
+    def test_shared_merge_replay_leaves_the_base_checkout_untouched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git","init","-qb","main",root],check=True)
+            subprocess.run(["git","-C",root,"-c","user.name=fixture","-c","user.email=fixture@example.test",
+                            "commit","--allow-empty","-qm","base"],check=True)
+            revision = subprocess.check_output(["git","-C",root,"rev-parse","HEAD"],text=True).strip()
+            run = subprocess.run([SCRIPTS/"merge-replay","--base",revision,"--main","HEAD"],
+                                 cwd=root,text=True,capture_output=True)
+            self.assertEqual(run.returncode,0,run.stderr)
+            self.assertIn(revision,run.stdout)
+            self.assertEqual(subprocess.check_output(["git","-C",root,"status","--porcelain"]),b"")
+            self.assertEqual(subprocess.check_output(["git","-C",root,"rev-parse","HEAD"],text=True).strip(),revision)
+
+    def test_shared_launch_rules_read_project_and_enforce_paged_task_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git","init","-q",root],check=True)
+            (root/".process").mkdir()
+            project = dict(repository=dict(host="github",slug="owner/repo"),
+                           tracker=dict(owner="owner",number=4,statusField="Status"),
+                           heavyRuns=dict(slots=2,timeZone="America/New_York"),
+                           director=dict(settings=dict(memoryFloorGiB=0,apiFloorPoints=0)))
+            (root/".process/project.json").write_text(json.dumps(project))
+            gh = root/"gh"
+            gh.write_text("""#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+def page(rows, cursor=None):
+    return dict(nodes=rows,pageInfo=dict(hasNextPage=cursor is not None,endCursor=cursor))
+if args == ["project","view","4","--owner","owner","--format","json"]:
+    value = dict(id="P")
+elif args == ["api","repos/owner/repo/issues/19"]:
+    value = dict(type=dict(name="Task"))
+elif args[:2] == ["api","graphql"]:
+    query = args[3]
+    if "pullRequests(" in query:
+        data = dict(repository=dict(pullRequests=page([])))
+    elif "projectItems(" in query:
+        item = dict(id="I19",isArchived=False,project=dict(id="P"),status=dict(name="Planned"))
+        data = dict(repository=dict(issue=dict(projectItems=page([item]))))
+    elif "items(first:" in query:
+        after = "cursor=second" in args
+        count = int(Path(__file__).with_name("count").read_text())
+        rows = [dict(id=str(i),isArchived=False,status=dict(name="In Progress"),
+                     content=dict(__typename="Issue",issueType=dict(name="Task"),repository=dict(nameWithOwner="owner/repo"),
+                                  number=i,title="Synthetic")) for i in (range(5,count) if after else range(5))]
+        data = dict(node=dict(items=page(rows,None if after else "second")))
+    elif "rateLimit{remaining}" in query:
+        data = dict(rateLimit=dict(remaining=5000))
+    else:
+        sys.exit(2)
+    value = dict(data=data)
+else:
+    sys.exit(2)
+print(json.dumps(value))
+""")
+            gh.chmod(0o755)
+            env = dict(os.environ, PROCESS_PROJECT_ROOT=tmp, DIRECTOR_SETTINGS_DIR=tmp,
+                       PATH=tmp+os.pathsep+os.environ["PATH"])
+            for count,expected in [(9,0),(10,1)]:
+                (root/"count").write_text(str(count))
+                run = subprocess.run([SCRIPTS/"launch-rules","19"],cwd=root,env=env,
+                                     capture_output=True,text=True,timeout=15)
+                self.assertEqual(run.returncode,expected,run.stderr)
+                if expected:
+                    self.assertIn("10 Tasks are In Progress",run.stderr)
+                else:
+                    self.assertEqual(run.stdout,"launch\n")
+
+    def test_baseline_compare_respects_the_registered_projects_opt_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git","init","-q",repo],check=True)
+            (repo/".process").mkdir()
+            (repo/".process/project.json").write_text("{}")
+            result = subprocess.run([SCRIPTS/"baseline-compare","--evidence",repo],cwd=repo,
+                                    env=dict(os.environ,PROCESS_PROJECT_ROOT=tmp),capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertIn("baselineCompare is missing",result.stdout)
+
+    def test_shared_qa_gate_uses_the_selected_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git","init","-q",root],check=True)
+            (root/".process").mkdir()
+            (root/".process/project.json").write_text('{"repository":{"slug":17}}')
+            run = subprocess.run([SCRIPTS/"qa-gate-check","12","--no-delivery-check"],cwd=root,
+                                 env=dict(os.environ,PROCESS_PROJECT_ROOT=tmp),capture_output=True,text=True)
+            self.assertEqual(run.returncode,2)
+            self.assertIn("repository.slug",run.stderr)
+            (root/".process/project.json").write_text('{"repository":{"slug":"example/test","defaultBranch":"main"}}')
+            gh = root/"gh"
+            gh.write_text("#!/bin/sh\nprintf '%s\\n' '"+json.dumps({"headRefOid":"a"*40})+"'\n")
+            gh.chmod(0o755)
+            env = dict(os.environ,PROCESS_PROJECT_ROOT=tmp,PATH=tmp+os.pathsep+os.environ["PATH"])
+            stale = subprocess.run([SCRIPTS/"qa-gate-check","--expected-head","b"*40,"12","--no-delivery-check"],
+                                   cwd=root,env=env,text=True,capture_output=True)
+            self.assertEqual(stale.returncode,2)
+            self.assertIn("expected head",stale.stderr)
+            self.assertFalse((root/".git/FETCH_HEAD").exists())
+
+    def test_queue_sim_leaves_an_empty_project_queue_and_checkout_intact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root/"source"
+            subprocess.run(["git","init","-q","-b","main",repo],check=True)
+            (repo/".process").mkdir()
+            (repo/".process/project.json").write_text('{"repository":{"slug":"fixture/project","defaultBranch":"main"}}')
+            subprocess.run(["git","-C",repo,"add","."],check=True)
+            subprocess.run(["git","-C",repo,"-c","user.name=Test","-c","user.email=test@example.test",
+                            "commit","-qm","base"],check=True)
+            subprocess.run(["git","-C",repo,"remote","add","origin",str(repo)],check=True)
+            fake = root/"gh"
+            fake.write_text("#!/bin/sh\ntest \"$1 $2\" = 'pr list' || exit 13\necho '[]'\n")
+            fake.chmod(0o755)
+            env = dict(os.environ,TMPDIR=tmp,PATH=tmp+os.pathsep+os.environ["PATH"])
+            before = subprocess.check_output(["git","-C",repo,"show-ref"])
+            run = subprocess.run([SCRIPTS/"queue-sim"],cwd=repo,env=env,capture_output=True,text=True)
+            self.assertEqual(run.returncode,0,run.stderr)
+            self.assertEqual(before,subprocess.check_output(["git","-C",repo,"show-ref"]))
+            self.assertFalse(list(root.glob("queue-sim-*")))
+
+    def test_shared_suite_split_refuses_duplicate_work(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/".process").mkdir()
+            (root/".process/project.json").write_text(json.dumps({"matrix":[{"id":"ui"}],
+                "codex":{"splitRows":{"ui":{"runner":"browser"}}}}))
+            report = root/"report.json"
+            spec = dict(title="opens",id="one",file="a",tests=[dict(projectName="ui",results=[dict(status="passed")])])
+            report.write_text(json.dumps({"suites":[dict(title="suite",file="a",specs=[spec],suites=[])]}))
+            args = [SCRIPTS/"suite-split","check","--row","ui","--before",report,"--worker",report]
+            ok = subprocess.run(args,cwd=root,text=True,capture_output=True)
+            self.assertEqual(ok.returncode,0,ok.stdout+ok.stderr)
+            duplicate = subprocess.run(args+["--worker",report],cwd=root,text=True,capture_output=True)
+            self.assertEqual(duplicate.returncode,1,duplicate.stdout+duplicate.stderr)
+
+    def test_shared_qa_matrix_clones_the_requested_commit_from_the_selected_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root/"source"
+            subprocess.run(["git","init","-q",repo],check=True)
+            (repo/".process").mkdir()
+            matrix = [{"id":"alpha","command":["echo","observed"]},
+                      {"id":"heavy","command":["echo","leased"],"heavy":True}]
+            policy = {"matrix":matrix,"heavyRuns":{"lockDir":str(root/"private-slots"),"slots":2}}
+            (repo/".process/project.json").write_text(json.dumps(policy))
+            subprocess.run(["git","-C",repo,"add","."],check=True)
+            subprocess.run(["git","-C",repo,"-c","user.name=Test","-c","user.email=test@example.test",
+                            "commit","-qm","matrix"],check=True)
+            subprocess.run(["git","-C",repo,"remote","add","origin",str(repo)],check=True)
+            head = subprocess.check_output(["git","-C",repo,"rev-parse","HEAD"],text=True).strip()
+            result = subprocess.run([SCRIPTS/"qa-matrix.sh","--ref",head,"--rows","alpha,heavy"],cwd=repo,
+                                    env=dict(os.environ,PROCESS_PROJECT_ROOT=str(repo),TMPDIR=tmp,
+                                             DIRECTOR_SETTINGS_DIR=str(root/"settings")),
+                                    capture_output=True,text=True,timeout=45)
+            self.assertEqual(result.returncode,0,result.stderr+result.stdout)
+            evidence = Path(result.stdout.splitlines()[-1]).read_text()
+            self.assertIn(head,evidence)
+            self.assertIn("observed",evidence)
+            self.assertIn("leased",evidence)
+            self.assertTrue((root/"private-slots/slot-1").is_file())
+            gh = root/"gh"
+            gh.write_text("#!/bin/sh\nprintf '%s\\n' '"+json.dumps({"headRefOid":head,"baseRefOid":head})+"'\n")
+            gh.chmod(0o755)
+            env = dict(os.environ,PATH=tmp+os.pathsep+os.environ["PATH"],TMPDIR=tmp,
+                       PROCESS_PROJECT_ROOT=str(repo),DIRECTOR_SETTINGS_DIR=str(root/"settings"))
+            command = [SCRIPTS/"qa-matrix.sh","--expected-head"]
+            stale = subprocess.run(command+["f"*40,"12"],cwd=repo,env=env,capture_output=True,text=True,timeout=45)
+            self.assertEqual(stale.returncode,2)
+            self.assertIn("expected head",stale.stderr)
+            self.assertFalse(any(root.rglob("pr-12-*")))
+            current = subprocess.run(command+[head,"12"],cwd=repo,env=env,capture_output=True,text=True,timeout=45)
+            self.assertEqual(current.returncode,0,current.stdout+current.stderr)
+            current_evidence = Path(current.stdout.splitlines()[-1])
+            self.assertIn(head,current_evidence.read_text())
+            policy.update(repository={"slug":"fixture/test","defaultBranch":"main"},labels={"type":["bug"]},
+                          baselineCompare={"qaMatrix":".process/scripts/qa-matrix.sh","bugLabel":"bug"})
+            (repo/".process/project.json").write_text(json.dumps(policy))
+            report = root/"comparison.json"
+            comparison = subprocess.run([SCRIPTS/"baseline-compare","--evidence",current_evidence.parent,
+                                         "--json",report],cwd=repo,env=env,capture_output=True,text=True)
+            self.assertEqual(comparison.returncode,0,comparison.stdout+comparison.stderr)
+            data = json.loads(report.read_text())
+            self.assertEqual((data["train_head"],data["passed"],data["rows"]),(head,2,[]))
+
+    def test_shared_runner_records_a_row_from_a_project_without_local_kit_scripts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git","init","-q",root],check=True)
+            subprocess.run(["git","-C",root,"-c","user.name=Fixture","-c","user.email=fixture@example.test",
+                            "commit","-qm","base","--allow-empty"],check=True)
+            head = subprocess.check_output(["git","-C",root,"rev-parse","HEAD"],text=True).strip()
+            (root/".process").mkdir()
+            (root/".process/project.json").write_text(json.dumps({"matrix":[{"id":"plain","command":["true"]}]}))
+            run = root/"results"
+            run.mkdir()
+            result = subprocess.run([SCRIPTS/"row-runner","run","--record",run/"timing.jsonl"],cwd=root,
+                                    env=dict(os.environ,PROCESS_PROJECT_ROOT=tmp,DIRECTOR_SETTINGS_DIR=str(root/"settings")),
+                                    capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,result.stderr+result.stdout)
+            self.assertIn("plain: PASS",result.stdout)
+            self.assertIn(head,(run/"results.json").read_text())
+
+    def test_shared_heavy_lock_runs_only_with_its_callers_project_policy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root/"repo"
+            subprocess.run(["git","init","-q",repo],check=True)
+            nested = repo/"nested"
+            nested.mkdir()
+            (repo/".process").mkdir()
+            (repo/".process/project.json").write_text('{"heavyRuns":{"slots":1}}')
+            env = dict(os.environ,DIRECTOR_SETTINGS_DIR=str(root/"settings"),TMPDIR=tmp)
+            env.pop("PROCESS_PROJECT_ROOT",None)
+            command = [SCRIPTS/"heavy-lock","--wait","0","sh","-c","exit 19"]
+            result = subprocess.run(command,cwd=nested,env=env,capture_output=True,text=True)
+            self.assertIn("slots",result.stderr)
+            self.assertEqual(result.returncode,2)
+            (repo/".process/project.json").write_text('{"heavyRuns":{}}')
+            env["PROCESS_PROJECT_ROOT"] = str(root/"foreign")
+            result = subprocess.run(command,cwd=nested,env=env,capture_output=True,text=True)
+            self.assertEqual(result.returncode,2)
+            self.assertIn("checkout",result.stderr)
+            env["PROCESS_PROJECT_ROOT"] = str(repo)
+            result = subprocess.run(command,cwd=nested,env=env,capture_output=True,text=True)
+            self.assertEqual(result.returncode,19,result.stderr)
+
+    def test_shared_sql_lease_selects_project_before_running_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git","init","-q",root],check=True)
+            nested = root/"nested"
+            nested.mkdir()
+            (root/".process").mkdir()
+            (root/".process/project.json").write_text("{}")
+            env = dict(os.environ,DIRECTOR_SETTINGS_DIR=str(root/"settings"))
+            env.pop("PROCESS_PROJECT_ROOT",None)
+            result = subprocess.run([SCRIPTS/"sql-lease","run","sh","-c","exit 19"],
+                                    cwd=nested,env=env,capture_output=True,text=True)
+            self.assertEqual(result.returncode,19,result.stderr)
+
+    def test_matrix_checkout_can_run_its_timing_wrapper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root/".process/scripts"
+            scripts.mkdir(parents=True)
+            (scripts.parent/"project.json").write_text('{"matrix":[{"id":"row"}]}')
+            for name in ("row-timing","row-timing.py"):
+                shutil.copy2(SCRIPTS/name,scripts/name)
+            record = root/"rows.jsonl"
+            env = dict(os.environ,HEAVY_LOCK_HOLDER="unverified")
+            result = subprocess.run([scripts/"row-timing","run","--record",record,"--row","row","--","true"],
+                                    env=env,cwd=root,capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertTrue(record.is_file())
+
+    def test_shared_metadata_validates_the_callers_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", root], check=True)
+            (root / ".process").mkdir()
+            (root / ".process/project.json").write_text('{"repository":{"slug":"invalid"}}')
+            nested = root / "nested"
+            nested.mkdir()
+            env = os.environ.copy()
+            env.pop("PROCESS_PROJECT_ROOT", None)
+            result = subprocess.run([SCRIPTS / "pr-metadata", "7", "--validate"], cwd=nested,
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("repository.slug must be", result.stderr)
+
+    def test_shared_verdict_uses_the_selected_project_without_an_actor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git","init","-q",root],check=True)
+            (root/".process").mkdir()
+            (root/".process/project.json").write_text("{}")
+            command = SCRIPTS.parent/"adapters/codex/scripts/set-verdict"
+            env = dict(os.environ,PROCESS_PROJECT_ROOT=tmp)
+            result = subprocess.run([command,"23","Ready"],env=env,cwd=root,capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertIn("project.json has no codex.reviewer",result.stdout)
+
+    def test_shared_train_assemble_uses_the_callers_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", root], check=True)
+            (root / ".process").mkdir()
+            (root / ".process/project.json").write_text("{}")
+            nested = root / "subdirectory"
+            nested.mkdir()
+            env = os.environ.copy()
+            env.pop("PROCESS_PROJECT_ROOT", None)
+            command = [SCRIPTS / "train-assemble", "--json"]
+            result = subprocess.run(command, cwd=nested, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("train assembly is off", result.stdout)
+            env["PROCESS_PROJECT_ROOT"] = "relative"
+            result = subprocess.run(command, cwd=nested, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("absolute checkout", result.stdout)
+
+    def test_shared_train_record_selects_the_callers_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git","init","-q",root],check=True)
+            (root/".process").mkdir()
+            (root/".process/project.json").write_text('{"repository":{"slug":"example/demo"}}')
+            nested = root/"nested"
+            nested.mkdir()
+            env = dict(os.environ)
+            env.pop("PROCESS_PROJECT_ROOT",None)
+            result = subprocess.run([SCRIPTS/"train-record","read","1"],cwd=nested,
+                                    env=env,capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertIn("train record is off",result.stdout)
+    def test_each_retained_wrapper_forwards_all_arguments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake=Path(tmp)/"python3"
+            fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\nexit 23\n');fake.chmod(0o755)
+            env=dict(os.environ,PATH=tmp+os.pathsep+os.environ["PATH"])
+            for wrapper,target in [("agent-note","agent_note.py"),("agent-ledger","agent_logs.py"),("pr-metadata","pr-metadata.py"),
+                                   ("train-record","train-record.py"),("train-assemble","train-assemble.py"),
+                                   ("train-publish","train-publish.py"),("train-promote","train-promote.py"),
+                                   ("commit-check","commit-check.py"),("review-queue","review-queue.py")]:
+                with self.subTest(wrapper=wrapper):
+                    r=subprocess.run([SCRIPTS/wrapper,"literal a","--not-evaluated=$x"],env=env,text=True,capture_output=True)
+                    self.assertEqual(r.returncode,23)
+                    args=r.stdout.splitlines()
+                    self.assertEqual(args[-2:],["literal a","--not-evaluated=$x"])
+                    self.assertIn(str(SCRIPTS/target),args)

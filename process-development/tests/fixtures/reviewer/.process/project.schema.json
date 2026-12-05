@@ -1,0 +1,18 @@
+{
+  "required": [],
+  "properties": {
+    "codex": {
+      "additionalProperties": false,
+      "properties": {
+        "reviewer": {
+          "type": "string",
+          "description": "Review owner."
+        },
+        "role": {
+          "type": "string"
+        }
+      },
+      "required": []
+    }
+  }
+}

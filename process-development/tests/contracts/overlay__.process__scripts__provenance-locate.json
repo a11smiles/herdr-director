@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/provenance-locate",
+  "uses": "K__scripts__provenance-locate.json"
+}

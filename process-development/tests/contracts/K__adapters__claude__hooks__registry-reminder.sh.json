@@ -1,0 +1,8 @@
+{
+  "path": "K/adapters/claude/hooks/registry-reminder.sh",
+  "effects": "installed-claude-hook",
+  "events": "overlay__.process__adapters__claude__hooks__registry-reminder.sh.json",
+  "unitCases": [
+    "test_claude_hook_entries.ClaudeHookTests.test_dispatch_and_registry_hooks_read_only_the_selected_project"
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "entry": "scripts/tests/run_heavy_lane.py",
+  "projectCase": "AdmitTests.test_a_freed_slot_is_the_one_the_next_holder_takes",
+  "projectRunner": ".process/project/tests/run_heavy_lane.py",
+  "tests": 232
+}

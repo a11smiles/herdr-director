@@ -1,0 +1,84 @@
+import unittest
+from types import SimpleNamespace
+from kit.runtime.herdr import start_director, helper, ask, launched, live_terminals, Refused
+
+
+class HerdrTests(unittest.TestCase):
+    def test_capacity_counts_local_legacy_and_idle_terminals_across_projects(self):
+        listing = '{"terminals":[{"address":"t1"},{"address":"t2","status":"idle"},{"address":"other/t1"}]}'
+        self.assertEqual(live_terminals(lambda *args, **kwargs: SimpleNamespace(stdout=listing)), {"t1", "t2"})
+
+    def test_different_project_and_worker_placement(self):
+        cmd = start_director(
+            "/installed", "/repo with spaces", "director-a", ["worker", "foo"]
+        )
+        self.assertEqual(
+            cmd,
+            [
+                "/installed/director/bin/director-session",
+                "--cwd",
+                "/repo with spaces",
+                "--name",
+                "director-a",
+                "--",
+                "worker",
+                "foo",
+            ],
+        )
+        cmd = helper("mini/t1", "task-1", "/repo", "1" * 64, ["worker"])
+        self.assertIn("mini/t1", cmd)
+        self.assertIn("process.action=" + "1" * 64, cmd)
+        self.assertEqual(launched('{"address":"t2af","state":"live"}'), "t2af")
+
+    def test_question_routes_to_owner_without_shell_interpolation(self):
+        cmd = ask("/installed", "t3", "m1", "a", 'quote " literal', ["ok"])
+        self.assertEqual(cmd[-4:], ["m1", "a", 'quote " literal', "ok"])
+        self.assertIn("--outlive-parent", cmd)
+
+    def test_bad_ids_are_refused(self):
+        with self.assertRaises(Refused):
+            helper("--help", "n", "/w", "0" * 64, ["x"])
+        with self.assertRaises(Refused):
+            ask("/installed", "t1", "x" * 33, "q", "why", [])
+        with self.assertRaises(Refused):
+            start_director("/tmp", "/w", "d", [])
+class ArchiveTerminalTests(unittest.TestCase):
+    def test_only_finished_settled_receipt_can_remove_its_terminal_and_replay(self):
+        import json
+        import subprocess
+        from kit.runtime.herdr import archive_session
+        from test_effects import MemoryStore
+        store=MemoryStore()
+        owner=dict(machine="m",terminal="t1")
+        cfg=dict(machine="m",project="r",worktree="/repo")
+        receipt="a"*64
+        store.state.update(owner=owner,actions={receipt:dict(epoch=1,issue=77,stage="qa",terminal="t2",status="settled")})
+        info=dict(address="t2",parent="t1",state="live",cwd="/repo",labels={"process.action":receipt})
+        removed=[]
+        def hc(args,**kwargs):
+            action=args[1]
+            if action=="ls":
+                value=dict(terminals=[] if removed else [{"address":"t2"}])
+            elif action=="get":
+                value=info
+            else:
+                self.assertEqual(args,["hc","rm","t2","--json"])
+                self.assertEqual(store.state["archivedWorkers"][receipt]["state"],"pending")
+                removed.append("t2")
+                # Process lost the acknowledgment after the actual deletion.
+                raise subprocess.TimeoutExpired(args,15)
+            return subprocess.CompletedProcess(args,0,json.dumps(value))
+        with self.assertRaises(Refused):
+            archive_session(cfg,store,owner,receipt,hc)
+        info["state"]="finished"
+        store.state["actions"][receipt]["status"]="acknowledged"
+        with self.assertRaises(Refused):
+            archive_session(cfg,store,owner,receipt,hc)
+        store.state["actions"][receipt]["status"]="settled"
+        self.assertFalse(removed)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            archive_session(cfg,store,owner,receipt,hc)
+        restored=archive_session(cfg,store,owner,receipt,hc)
+        self.assertEqual(restored,dict(state="archived",terminal="t2",epoch=1))
+        self.assertEqual(archive_session(cfg,store,owner,receipt,hc),restored)
+        self.assertEqual(removed,["t2"])

@@ -1,0 +1,119 @@
+"""Run the installed matrix supervisor against a captured promotion source."""
+from pathlib import Path
+import runpy
+import subprocess
+import tarfile
+import tempfile
+
+from .build_checks import run_container
+from .dispatch import Refused
+from .worker import worker_argv
+
+
+START = """
+set -eu
+git init --bare --quiet --template= /tmp/train-source
+git -C /tmp/train-source fetch -q --no-tags /input.bundle "$1:$1" "$2:$2"
+export PROCESS_PROJECT_ROOT=/tmp/train-source TMPDIR=/work
+status=0
+if [ "$7" = baseline ]; then
+    git -C /tmp/train-source remote add origin /tmp/train-source
+    /process/scripts/qa-matrix.sh --ref "$4" --rows "$8" || status=$?
+    set -- /work/qa-matrix/ref-"$4"-*
+elif [ "$7" = probe ]; then
+    git -C /tmp/train-source merge-base --is-ancestor "$4" "$5"
+    git -C /tmp/train-source merge-base --is-ancestor "$5" "$2"
+    git -C /tmp/train-source update-ref "$2" "$5"
+    /process/scripts/qa-matrix.sh --offline-probe "$3" "$4" "$5" "$6" "$8" || status=$?
+    set -- "/work/qa-matrix/pr-$6-$5"
+else
+    /process/scripts/qa-matrix.sh --offline-train "$3" "$4" "$5" "$6" || status=$?
+    set -- "/work/qa-matrix/pr-$6-$5"
+fi
+case "$status" in 0|1)
+    [ "$#" -eq 1 ] && [ -f "$1/evidence.md" ] || exit 2
+    tar -C "$1" -cf /result.tar .
+esac
+exit "$status"
+"""
+
+
+def mount(path,target,readonly):
+    path = str(path.resolve(strict=True))
+    if any(c in path for c in (",", '"', "\n", "\r")):
+        raise Refused("invalid promotion worker mount")
+    return "type=bind,source="+path+",target="+target+(",readonly" if readonly else "")
+
+
+def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,prefix=None):
+    """Return measured output for the exact source. Caller must reobserve the live PR."""
+    branch = binding["branch"]
+    pr,base,head = train["pr"],train["base"],train["head"]
+    if prefix is not None:
+        if baseline or len(rows)!=1:
+            raise Refused("a train prefix probe requires exactly one matrix row")
+        head = prefix
+    base_ref = "refs/remotes/origin/"+branch
+    head_ref = f"refs/pull/{pr}/head"
+    with tempfile.TemporaryDirectory(prefix="promotion-matrix-") as tmp:
+        root = Path(tmp)
+        bundle = root/"input.bundle"
+        subprocess.run(["git","--no-replace-objects","-C",source,"bundle","create",bundle,base_ref,head_ref],
+                       check=True,capture_output=True,timeout=300)
+        bundle.chmod(0o444)
+        output = root/"result.tar"
+        output.touch()
+        output.chmod(0o666)
+        mode = "probe" if prefix is not None else "baseline" if baseline else "train"
+        command = ["sh","-c",START,"promotion",base_ref,head_ref,branch,base,head,str(pr),mode,",".join(rows)]
+        argv = worker_argv(image,command)
+        pos = argv.index(image)
+        kit = Path(__file__).resolve().parents[1]
+        argv[pos:pos] = ["--mount",mount(bundle,"/input.bundle",True),
+                         "--mount",mount(kit/"scripts","/process/scripts",True),
+                         "--mount",mount(output,"/result.tar",False),
+                         "--tmpfs=/work:rw,exec,nosuid,nodev,mode=1777"]
+        code,log = run_container(argv,image,command)
+        log_digest = archive(log)
+        if code not in (0,1):
+            raise Refused(f"promotion matrix could not measure the train (exit {code}, log {log_digest})")
+        files,text = archive_evidence(output,archive)
+        results = measured_rows(text,dict(train,head=head),rows,baseline=baseline)
+        return dict(pr=pr,base=base,head=base if baseline else head,image=image,exit=code,log=log_digest,files=files,rows=results)
+
+
+def measured_rows(text,train,rows,*,baseline=False):
+    parser = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/baseline-compare.py"))
+    try:
+        head,results = parser["parse_evidence"](text,rows,"evidence.md")
+    except parser["Stop"] as error:
+        raise Refused(str(error)) from error
+    expected = train["base"] if baseline else train["head"]
+    identity = [f"Commit {expected}."] if baseline else [f'PR {train["pr"]} at head {expected}.',f'Matrix from base {train["base"]}.']
+    if head != expected or list(results) != rows or not rows or text.splitlines()[2:2+len(identity)] != identity:
+        raise Refused("matrix evidence does not cover the expected PR, base, head and rows")
+    return results
+
+
+def archive_evidence(output,archive):
+    files = {}
+    report = None
+    with tarfile.open(output,mode="r:") as package:
+        for member in package:
+            name = member.name.removeprefix("./")
+            if name == "." and member.isdir():
+                continue
+            if (not name or Path(name).is_absolute() or ".." in Path(name).parts
+                    or str(Path(name)) != name or name in files):
+                raise Refused("invalid promotion evidence path")
+            if member.isdir():
+                continue
+            if not member.isreg():
+                raise Refused("promotion evidence must contain regular files")
+            data = package.extractfile(member).read()
+            files[name] = archive(data)
+            if name == "evidence.md":
+                report = data.decode()
+    if report is None:
+        raise Refused("promotion matrix result is missing")
+    return files,report

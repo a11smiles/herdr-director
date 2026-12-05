@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/review-queue",
+  "uses": "K__scripts__review-queue.json"
+}

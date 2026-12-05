@@ -1,0 +1,31 @@
+{
+  "entry": ".process/adapters/claude/hooks/review-limit.py",
+  "cases": [
+    {
+      "name": "unrelated tool passes",
+      "event": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo fixture"
+        }
+      },
+      "status": 0,
+      "stream": "stdout",
+      "contains": "",
+      "quiet": true
+    },
+    {
+      "name": "project disposition suppresses repeated question",
+      "event": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "director-ask 2359 question"
+        }
+      },
+      "status": 2,
+      "stream": "stderr",
+      "contains": "recorded project disposition",
+      "alter": "disposition"
+    }
+  ]
+}

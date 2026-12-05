@@ -1,0 +1,4 @@
+{
+  "entry": "scripts/tests/run_sql_allocator_clock.py",
+  "tests": 2
+}

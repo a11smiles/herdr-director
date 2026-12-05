@@ -1,0 +1,489 @@
+"""Observe the train belonging to a promotion slot and reconcile an already merged train."""
+from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+import sys
+from zoneinfo import ZoneInfo
+
+from .admission import claimed_files,release_claims
+from .config import project_binding
+from .delivery import SHA
+from .dispatch import BudgetExhausted,Refused,check_epoch
+from .journal import Conflict
+from .pull_review import review_checkout,review_metadata
+from .train_candidates import train_inventory
+from .exemptions import screen_train
+from .principal_review import PrincipalUnavailable,principal_packet,verify_principal
+from .assembly_publish import train_metadata
+from . import promotion_finish,promotion_rebuild
+from .pull_review import ReviewEvidenceChanged
+from .authority import canonical
+from .plans import read_plan,save_bytes
+from .promotion_matrix import snapshot_matrix
+from .promotion_baseline import baseline_bugs,compare_baseline,file_baseline_bugs,isolate_matrix_failure
+from .tracker import query
+from .train_source import train_source
+
+
+TRAINS = """query($owner:String!,$repo:String!,$head:String!,$base:String!,$cursor:String) {
+  repository(owner:$owner,name:$repo) {nameWithOwner defaultBranchRef {name target {oid}}
+    pullRequests(headRefName:$head,baseRefName:$base,
+    states:[OPEN,MERGED],first:100,after:$cursor) { totalCount pageInfo {hasNextPage endCursor}
+    nodes {id number state body baseRefName headRefName headRefOid headRepository {nameWithOwner} merged mergeCommit {oid}}
+  } }
+}"""
+
+
+def observe_train(binding, slot, *, read=query):
+    slug = binding["slug"]
+    prefix = slug+"/train-promotion/"
+    if not slot.startswith(prefix):
+        raise Refused("promotion slot belongs to another project or job")
+    instant = datetime.fromisoformat(slot[len(prefix):])
+    if instant.tzinfo is None:
+        raise Refused("promotion slot must identify an instant")
+    config = binding["project"]["train"]
+    local = instant.astimezone(ZoneInfo(config["timeZone"]))
+    if local.strftime("%H:%M") not in config["promotions"]:
+        raise Refused("promotion slot and project train schedule disagree")
+    branch = config["branchPrefix"]+local.strftime("%Y-%m-%d-%H%M")
+    owner, repo = slug.split("/")
+    args = ["api","graphql","-f","query="+TRAINS,"-f","owner="+owner,"-f","repo="+repo,
+            "-f","head="+branch,"-f","base="+binding["branch"]]
+    seen, cursors, found = set(),set(),[]
+    cursor, count = None,None
+    while True:
+        reply = read(args+(["-f","cursor="+cursor] if cursor else []))
+        if reply.get("errors"):
+            raise Refused("partial promotion inventory")
+        repository = reply["data"]["repository"]
+        if repository["nameWithOwner"].casefold() != slug.casefold():
+            raise Refused("promotion inventory belongs to another repository")
+        page = repository["pullRequests"]
+        if count is None:
+            count = page["totalCount"]
+        if type(count) is not int or page["totalCount"] != count:
+            raise Refused("train inventory changed")
+        for pr in page["nodes"]:
+            if pr["id"] in seen or not pr["id"]:
+                raise Refused("duplicate or missing train PR identity")
+            seen.add(pr["id"])
+            if (pr["headRepository"] or {}).get("nameWithOwner","").casefold() != slug.casefold():
+                continue
+            if (pr["baseRefName"] != binding["branch"] or pr["headRefName"] != branch
+                    or pr["state"] not in {"MERGED","OPEN"} or (pr["state"] == "MERGED") != pr["merged"]
+                    or type(pr["number"]) is not int or pr["number"] < 1 or not SHA.fullmatch(pr["headRefOid"])):
+                raise Refused("invalid train PR evidence")
+            merged = (pr["mergeCommit"] or {}).get("oid") if pr["merged"] else None
+            if pr["merged"] and (not merged or not SHA.fullmatch(merged)):
+                raise Refused("missing train merge commit")
+            train = dict(pr=pr["number"],head=pr["headRefOid"],merge=merged)
+            if not merged:
+                base = repository["defaultBranchRef"]
+                if base["name"] != binding["branch"] or not SHA.fullmatch(base["target"]["oid"]):
+                    raise Refused("promotion default branch identity changed")
+                train.update(base=base["target"]["oid"],body=hashlib.sha256(pr["body"].encode()).hexdigest())
+            found.append(train)
+        info = page["pageInfo"]
+        if info["hasNextPage"] is False:
+            break
+        cursor = info["endCursor"]
+        if info["hasNextPage"] is not True or not cursor or cursor in cursors:
+            raise Refused("incomplete train inventory")
+        cursors.add(cursor)
+    if len(seen) != count or len(found) > 1:
+        raise Refused("incomplete or ambiguous promotion inventory")
+    return dict(branch=branch,train=found[0] if found else None)
+
+
+def read_record(binding,train):
+    program = Path(__file__).resolve().parents[1]/"scripts/train-record"
+    with tempfile.TemporaryDirectory(prefix="process-train-record-") as scratch:
+        reply = subprocess.run([program,"read",str(train["pr"]),"--json"],cwd=binding["root"],
+                               env=dict(os.environ,PROCESS_PROJECT_ROOT=binding["root"],TMPDIR=scratch),
+                               stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=120)
+    if reply.returncode:
+        raise Refused(f"train record unavailable (exit {reply.returncode})")
+    digest = re.search(r"description sha256 ([0-9a-f]{64});",reply.stderr)
+    if not digest or digest[1] != train["body"]:
+        raise Refused("train description changed during preparation")
+    return json.loads(reply.stdout)
+
+
+def prepare_open_train(binding, observation, *, record=read_record, metadata=review_metadata):
+    train = observation["train"]
+    value = record(binding,train)
+    if value["train"] != observation["branch"] or value["head"] != train["head"] or value["base"] != train["base"]:
+        return dict(next="refresh-train-assembly")
+    security = binding["project"].get("prMetadata",{}).get("security",{})
+    threshold = security.get("principalMinLevel","R2")
+    levels = ("R0","R1","R2","R3")
+    if threshold not in levels:
+        raise Refused("invalid project principal risk threshold")
+    principal, blocked = [], []
+    for change in value["included"]:
+        evidence = metadata(binding,change["pr"],change["head"])
+        if evidence["head"] != change["head"] or evidence["pr"] != change["pr"]:
+            raise Refused("metadata belongs to another included change")
+        if not evidence["current"] or not evidence["valid"]:
+            blocked.append(change["pr"])
+        risk = evidence["evidence"]["risk"]["floor"]
+        if risk not in levels:
+            raise Refused("included PR has no verified risk floor")
+        if levels.index(risk) >= levels.index(threshold):
+            principal.append(dict(pr=change["pr"],head=change["head"],risk=risk))
+    rows = [row["id"] for row in binding["project"]["matrix"]]
+    if not rows or len(set(rows)) != len(rows) or not all(isinstance(row,str) and row for row in rows):
+        raise Refused("invalid train matrix row inventory")
+    return dict(next="repair-included-metadata" if blocked else "screen-promotion-inventory",
+                included=[dict(pr=row["pr"],head=row["head"]) for row in value["included"]],
+                head=train["head"],base=train["base"],rows=rows,principal=principal,invalidMetadata=blocked)
+
+
+def promotion_screen(binding,branch,included,lock,storage,*,queue=train_inventory,screen=screen_train):
+    ready = queue(binding,binding["project"]["train"]["readyStatus"])
+    selected = [dict(pr=row["pr"],head=row["head"]) for row in ready["candidates"]]
+    with review_checkout(binding) as source:
+        result = screen(source,branch,selected,lock) if selected else dict(joined=[],report=None)
+    matched = included==result["joined"]
+    return dict(matched=matched,evidence=save_bytes(storage,canonical(dict(ready=ready,screen=result))))
+
+
+def publish_principal(binding,observation,prepared,action,storage,lock,*,record=read_record,metadata=train_metadata):
+    train = observation["train"]
+    if (action["status"]!="settled" or action["stage"]!="principal-review" or action["disposition"]!="approved"
+            or action["id"]!=prepared["principalAction"] or (action["pr"],action["head"])!=(train["pr"],train["head"])):
+        raise Refused("principal receipt does not match the promotion head")
+    packet = json.loads(read_plan(storage,action["evidence"]))
+    answer = json.loads(read_plan(storage,action["assessment"]))
+    verify_principal(packet,action,answer,"approved")
+    hosted = record(binding,train)
+    publication = dict(pr=train["pr"],head=train["head"],branch=observation["branch"],promotion=True,
+                       record=save_bytes(storage,canonical(hosted)))
+    digest = metadata(binding,publication,storage,lock,findings=answer["results"])
+    block = json.loads(read_plan(storage,digest))
+    entries = {row["pr"]:row for row in block["prs"]}
+    drops = []
+    for selected in packet["changes"]:
+        number = selected["pr"]
+        row = entries[number]
+        security = row["security"]
+        expected = answer["results"][str(number)]
+        if (row["head"]!=selected["head"] or security["assessor"]!=expected["assessor"]
+                or security["verdict"]!=expected["verdict"] or type(security["dropped"])!=bool):
+            raise Refused("published principal review differs from the signed assessor's result")
+        if security["dropped"]:
+            drops.append(number)
+    return dict(metadata=digest,drops=drops,assessment=action["assessment"])
+
+
+def reconcile_train(binding, observation, lock):
+    train = observation["train"]
+    if not train or not train["merge"]:
+        raise Refused("expected a merged train")
+    command = Path(__file__).resolve().parents[1]/"scripts/train-promote"
+    with tempfile.TemporaryDirectory(prefix="process-merged-train-") as directory:
+        clone = Path(directory)/"verification"
+        create = subprocess.run(["gh","repo","clone",binding["slug"],str(clone),"--","--no-checkout",
+                                 "--single-branch","--branch",binding["branch"]],stdin=subprocess.DEVNULL,
+                                capture_output=True,timeout=240,pass_fds=(lock,))
+        if create.returncode:
+            raise Refused("unable to create the train verification checkout")
+        run = subprocess.run([command,str(train["pr"]),"--json","--reconcile-only"],
+                             cwd=clone,env=dict(os.environ,PROCESS_PROJECT_ROOT=binding["root"]),
+                             stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=900,pass_fds=(lock,))
+    if run.returncode:
+        raise Refused(f"merged train reconciliation incomplete (exit {run.returncode})")
+    report = json.loads(run.stdout)
+    if (report["pr"] != train["pr"] or report["train"] != observation["branch"] or report["exit"] != 0
+            or report["verified_merge"] != train["merge"] or report["left"] or not isinstance(report["verified_tasks"],list)):
+        raise Refused("incomplete promotion reconciliation receipt")
+    return report
+
+
+def stamp_promotion(store,machine,epoch,slot,observation,report,preparation=None):
+    """Bind the trusted readback to this slot; release only matching idle task claims."""
+    evidence = hashlib.sha256(json.dumps([observation,report],sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    train = observation["train"]
+    if report is not None and (not train or not train["merge"]):
+        raise Refused("promotion receipt does not match the observed train state")
+    for _ in range(8):
+        revision,state = store.read()
+        check_epoch(state,epoch)
+        if (state["owner"] or {}).get("machine") != machine:
+            raise Refused("promotion ownership changed")
+        record = state["jobs"][slot]
+        if record["job"] != "train-promotion":
+            raise Refused("wrong promotion slot")
+        if record["state"] == "complete":
+            return record
+        previous = (record.get("promotion") or {}).get("train")
+        if previous and (not train or train["pr"] != previous["pr"]):
+            raise Refused("the previously observed promotion PR is missing or replaced")
+        if report is not None:
+            for row in report["verified_tasks"]:
+                task = state.get("tasks",{}).get(str(row["issue"]))
+                if not task:
+                    continue
+                files = claimed_files(task)
+                if files:
+                    artifact = state["actions"].get(task.get("artifact"),{})
+                    if not any(change["head"] == artifact.get("head") for change in row["changes"]):
+                        raise Refused("verified PR differs from the claimed task's delivered head")
+                    release_claims(task,files,"merged",evidence)
+        if train and report is None:
+            same = record.get("promotion") == observation
+            if same and (preparation is None or preparation == record.get("preparation")):
+                return record
+            record.pop("preparation",None)
+            if preparation is not None:
+                record.update(preparation=preparation,next=preparation["next"])
+                if "matrix" in preparation:
+                    matrix = preparation["matrix"]
+                    record.setdefault("matrices",{})[matrix["input"]] = matrix
+                    if "baseline" in preparation:
+                        record.setdefault("baselines",{})[matrix["input"]] = preparation["baseline"]
+            else:
+                record["next"] = "reconcile-merged-train" if train["merge"] else "verify-promotion-gates"
+            record["promotion"] = observation
+            if preparation and preparation["next"]=="empty-promotion":
+                record.update(state="complete",result="empty-train",receipt=preparation["emptyEvidence"])
+        else:
+            record.pop("next",None)
+            record.update(state="complete",promotion=observation,receipt=evidence)
+        try:
+            store.append(revision,state)
+            return record
+        except Conflict:
+            continue
+    raise Conflict("promotion slot journal busy")
+
+
+class PromotionService:
+    """Run potentially long readbacks outside the Director mail and worker receipt loop."""
+    def __init__(self,cfg,store,enabled,principal=None,provenance=None):
+        self.cfg,self.store,self.enabled = cfg,store,enabled
+        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.future = None
+        self.next_at = 0
+        self.principal = principal
+        self.provenance = provenance
+
+    def measured_preparation(self,binding,path,train,candidate,saved,measure):
+        image = self.cfg["workerImage"]
+        rows = candidate["rows"]
+        expected = (train["pr"],train["base"],train["head"],image)
+        key = hashlib.sha256(canonical([binding["slug"],*expected,rows])).hexdigest()
+        receipt = saved.get("matrices",{}).get(key)
+        if receipt is None:
+            storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
+            result = measure(binding,path,train,image,rows,lambda data:save_bytes(storage,data))
+            if (tuple(result[k] for k in ("pr","base","head","image")) != expected
+                    or list(result["rows"]) != rows or result["exit"] not in (0,1)
+                    or "evidence.md" not in result["files"]):
+                raise Refused("promotion matrix returned an unrelated or incomplete receipt")
+            receipt = dict(input=key,evidence=save_bytes(storage,canonical(result)),
+                           exit=result["exit"],rows=result["rows"])
+        step = "compare-matrix-baseline"
+        if receipt["exit"] == 0 and all(row == "PASS" for row in receipt["rows"].values()):
+            step = "assess-principal-security" if candidate["principal"] else "verify-promotion-exemptions"
+        return dict(candidate,matrix=receipt,next=step)
+
+    def advance(self, *, observe=observe_train, reconcile=reconcile_train, prepare=prepare_open_train,
+                source=train_source, measure=snapshot_matrix, compare=compare_baseline, bugs=baseline_bugs,
+                file_bugs=file_baseline_bugs,screen=promotion_screen,principal_source=principal_packet,principal_write=publish_principal):
+        if not self.enabled():
+            return
+        lock_path = Path(self.cfg["witness"]).with_suffix(".promotion-lock")
+        with lock_path.open("a+b") as lock:
+            try:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+            _,state = self.store.read()
+            if not state or (state.get("owner") or {}).get("machine") != self.cfg["machine"]:
+                return
+            pending = [slot for slot,record in state.get("jobs",{}).items()
+                       if record["job"] == "train-promotion" and record["state"] != "complete"]
+            if not pending:
+                return
+            binding = project_binding(self.cfg["worktree"])
+            if binding["slug"] != state["project"]:
+                raise Refused("promotion checkout belongs to another project")
+            for slot in sorted(pending):
+                if not self.enabled():
+                    return
+                observation = observe(binding,slot)
+                report = None
+                preparation = None
+                train = observation["train"]
+                if train and train["merge"]:
+                    if not self.enabled():
+                        return
+                    report = reconcile(binding,observation,lock.fileno())
+                elif train:
+                    saved = state["jobs"][slot]
+                    current = saved.get("preparation") or {}
+                    recorded = saved.get("promotion") or {}
+                    recovering_edit = (current.get("next") in promotion_finish.WRITES and
+                                       promotion_finish.matching_source(recorded,observation))
+                    if ((recorded != observation and not recovering_edit) or not current or current.get("next")=="reload-rebuilt-record"
+                            or saved["next"] == "repair-included-metadata"
+                            or (current.get("next") in {"screen-promotion-inventory","verify-promotion-exemptions"}
+                                and "included" not in current)):
+                        preparation = prepare(binding,observation)
+                    candidate = preparation or current
+                    if candidate["next"] in promotion_finish.STEPS|promotion_rebuild.STEPS:
+                        def fence():
+                            _,live = self.store.read()
+                            check_epoch(live,state["epoch"])
+                            if (not self.enabled() or live["owner"]["machine"]!=self.cfg["machine"]
+                                    or live["jobs"][slot]!=saved or observe(binding,slot)!=observation):
+                                raise Refused("promotion lost its source or owner before publication")
+                        storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
+                        try:
+                            if candidate["next"] in promotion_rebuild.STEPS:
+                                observation,preparation = promotion_rebuild.rebuild(binding,slot,observation,candidate,storage,
+                                    self.cfg["workerImage"],lock.fileno(),screen,observe,fence,record=read_record)
+                            else:
+                                observation,preparation,report = promotion_finish.finish(binding,observation,slot,candidate,state,
+                                    storage,lock.fileno(),read_record,observe,fence,self.provenance)
+                        except ReviewEvidenceChanged:
+                            observation = observe(binding,slot)
+                            if not observation["train"] or observation["train"]["merge"]:
+                                return
+                            preparation = prepare(binding,observation)
+                    elif candidate["next"] in {"screen-promotion-inventory","verify-promotion-exemptions"}:
+                        if not self.enabled() or observe(binding,slot)!=observation:
+                            return
+                        _,live = self.store.read()
+                        check_epoch(live,state["epoch"])
+                        if live["owner"]["machine"]!=self.cfg["machine"] or live["jobs"][slot]!=saved:
+                            return
+                        stage = candidate["next"]
+                        storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
+                        result = screen(binding,observation["branch"],candidate["included"],lock.fileno(),storage)
+                        following = "verify-train-matrix" if stage=="screen-promotion-inventory" else "verify-promotion-provenance"
+                        preparation = dict(candidate,screening=result["evidence"],
+                                           next=following if result["matched"] else "refresh-train-assembly")
+                    elif candidate["next"] == "verify-train-matrix":
+                        cache = Path(self.cfg["witness"]).with_suffix(".train-sources")
+                        path = source(cache,binding,train)
+                        identity = path.name
+                        if candidate.get("source") not in (None,identity):
+                            raise Refused("promotion source identity changed on recovery")
+                        preparation = dict(candidate,source=identity)
+                        if current == preparation and saved.get("promotion") == observation:
+                            _,live = self.store.read()
+                            check_epoch(live,state["epoch"])
+                            if (not self.enabled() or live["owner"]["machine"] != self.cfg["machine"]
+                                    or live["jobs"][slot] != saved):
+                                return
+                            preparation = self.measured_preparation(binding,path,train,preparation,saved,measure)
+                            if not self.enabled():
+                                return
+                    elif candidate["next"]=="assess-principal-security":
+                        storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
+                        try:
+                            packet = principal_source(binding,train,candidate["principal"],self.cfg["targets"]["principal-review"],storage)
+                            preparation = dict(candidate,next="review-principal-evidence",principalEvidence=save_bytes(storage,canonical(packet)))
+                        except PrincipalUnavailable as error:
+                            preparation = dict(candidate,next="select-independent-principal",reason=str(error))
+                    elif candidate["next"]=="review-principal-evidence" and self.principal:
+                        storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
+                        try:
+                            action = self.principal(slot,saved,storage,observe)
+                        except BudgetExhausted:
+                            preparation = dict(candidate,next="reconcile-principal-review-limit")
+                        else:
+                            if action and action["status"]=="settled":
+                                preparation = dict(candidate,next="publish-principal-findings",principalAction=action["id"])
+                    elif candidate["next"]=="publish-principal-findings":
+                        storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
+                        if not self.enabled() or observe(binding,slot)!=observation:
+                            return
+                        _,live = self.store.read()
+                        check_epoch(live,state["epoch"])
+                        if live["owner"]["machine"]!=self.cfg["machine"] or live["jobs"][slot]!=saved:
+                            return
+                        action = live["actions"][candidate["principalAction"]]
+                        result = principal_write(binding,observation,candidate,action,storage,lock.fileno())
+                        updated = observe(binding,slot)
+                        if updated["branch"]!=observation["branch"] or not updated["train"] or any(
+                                updated["train"].get(k)!=train.get(k) for k in ("pr","base","head","merge")):
+                            raise Refused("train changed during principal findings publication")
+                        observation = updated
+                        preparation = dict(candidate,principalReport=result,next="drop-principal-findings" if result["drops"]
+                                           else "verify-promotion-exemptions")
+                    elif candidate["next"] == "compare-matrix-baseline":
+                        matrix = candidate["matrix"]
+                        baseline = saved.get("baselines",{}).get(matrix["input"])
+                        if baseline is None:
+                            storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
+                            path = source(Path(self.cfg["witness"]).with_suffix(".train-sources"),binding,train)
+                            if path.name != candidate["source"]:
+                                raise Refused("baseline source differs from the train matrix")
+                            result = compare(binding,path,train,self.cfg["workerImage"],matrix,storage)
+                            baseline = dict(verdict=result["verdict"],evidence=save_bytes(storage,canonical(result)))
+                        following = {"blocked":"resolve-matrix-failures","verify-bugs":"verify-baseline-bugs",
+                                     "passed":"assess-principal-security" if candidate["principal"] else "verify-promotion-exemptions"}
+                        preparation = dict(candidate,baseline=baseline,next=following[baseline["verdict"]])
+                    elif candidate["next"]=="resolve-matrix-failures":
+                        storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
+                        path = source(Path(self.cfg["witness"]).with_suffix(".train-sources"),binding,train)
+                        preparation = isolate_matrix_failure(binding,path,train,self.cfg["workerImage"],candidate,
+                                                             read_record,storage,measure)
+                    elif candidate["next"] in {"verify-baseline-bugs","await-baseline-bugs"}:
+                        storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
+                        comparison = json.loads(read_plan(storage,candidate["baseline"]["evidence"]))
+                        matches = bugs(binding,comparison)
+                        following = "assess-principal-security" if candidate["principal"] else "verify-promotion-exemptions"
+                        if comparison.get("trainFailures"):
+                            following = "resolve-matrix-failures"
+                        if not matches["verified"]:
+                            following = "await-baseline-bugs" if candidate.get("filing") else "file-baseline-bugs"
+                        preparation = dict(candidate,bugs=save_bytes(storage,canonical(matches)),
+                                           next=following)
+                    elif candidate["next"]=="file-baseline-bugs":
+                        storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
+                        comparison = json.loads(read_plan(storage,candidate["baseline"]["evidence"]))
+                        matches = json.loads(read_plan(storage,candidate["bugs"]))
+                        if not self.enabled() or observe(binding,slot)!=observation:
+                            return
+                        _,live = self.store.read()
+                        check_epoch(live,state["epoch"])
+                        if live["owner"]["machine"]!=self.cfg["machine"] or live["jobs"][slot]!=saved:
+                            return
+                        journal = Path(self.cfg["witness"]).with_suffix(".baseline-filings")/candidate["matrix"]["input"]
+                        receipt = file_bugs(binding,train,comparison,matches,storage,journal,lock.fileno())
+                        preparation = dict(candidate,filing=receipt,next="await-baseline-bugs")
+                    if preparation is not None:
+                        if not self.enabled():
+                            return
+                        if observe(binding,slot) != observation:
+                            raise Refused("train changed while preparing the promotion")
+                stamp_promotion(self.store,self.cfg["machine"],state["epoch"],slot,observation,report,preparation)
+
+    def poll(self):
+        if time.monotonic() < self.next_at:
+            return
+        if self.future:
+            if not self.future.done():
+                return
+            try:
+                self.future.result()
+            except Exception as error:
+                print("Train reconciliation pending",type(error).__name__,file=sys.stderr,flush=True)
+        self.next_at = time.monotonic()+60
+        self.future = self.pool.submit(self.advance)
+
+    def close(self):
+        self.pool.shutdown(wait=True)

@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/ready-check.py",
+  "uses": "K__scripts__ready-check.py.json"
+}

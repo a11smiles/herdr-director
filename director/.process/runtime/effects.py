@@ -1,0 +1,132 @@
+"""Deliver only after successful durable reservation. Recovery may inspect but never resend uncertainty."""
+
+import time
+import subprocess
+from .dispatch import Refused, check_epoch,record_launch, reserve
+from .journal import Conflict
+from .herdr import launched
+
+
+class NotDelivered(Refused):
+    """The operating system refused to start the launch executable."""
+
+
+def send_herdr(argv):
+    try:
+        reply=subprocess.run(argv,text=True,capture_output=True,timeout=30,check=True)
+    except (FileNotFoundError,PermissionError) as error:
+        raise NotDelivered("host could not start the Herdr launch executable") from error
+    return launched(reply.stdout)
+
+
+def deliver(store, issue, stage, cause, epoch, send, *, admit=reserve,before_admit=None):
+    # send is a privileged destination that must enforce epoch fencing at its boundary.
+    for _ in range(8):
+        revision, state = store.read()
+        if state is None:
+            raise Refused("project not initialized")
+        if before_admit:
+            refusal=before_admit(state,issue,stage,cause,epoch)
+            if refusal:
+                try:
+                    store.append(revision,state)
+                except Conflict:
+                    continue
+                raise Refused(refusal)
+        existing_ids = set(state["actions"])
+        action = admit(state, issue, stage, cause, epoch)
+        if action["id"] in existing_ids:
+            break
+        action.update(transport="not-sent",reservedAt=int(time.time()))
+        try:
+            store.append(revision, state)
+        except Conflict:
+            continue
+        break
+    else:
+        raise Conflict("project journal busy")
+    return send_reserved(store,action["id"],epoch,send)
+
+
+def send_reserved(store,action_id,epoch,send):
+    """Acquire the only send right. A missing historical marker provides no right to retry."""
+    for _ in range(8):
+        revision,state=store.read()
+        check_epoch(state,epoch)
+        action=state["actions"][action_id]
+        if action["epoch"]!=epoch:
+            raise Refused("delivery belongs to another owner epoch")
+        if action["status"]!="reserved" or action.get("transport")!="not-sent":
+            return action
+        from .directions import require_released
+        require_released(state,action["issue"],action.get("reviewStage",action["stage"]))
+        action.update(transport="send-claimed",sendClaimedAt=int(time.time()))
+        try:
+            store.append(revision,state)
+            break
+        except Conflict:
+            continue
+    else:
+        raise Conflict("delivery send claim needs reconciliation")
+    try:
+        terminal = send(action)
+    except NotDelivered:
+        for _ in range(8):
+            revision,state=store.read()
+            check_epoch(state,epoch)
+            failed=state["actions"][action_id]
+            if failed["status"]!="reserved" or failed.get("transport")!="send-claimed" or failed.get("terminal"):
+                raise Refused("failed launch conflicts with the recorded worker identity")
+            failed.update(status="settled",disposition="not-delivered",transport="exec-refused",settledAt=int(time.time()))
+            task=state.get("tasks",{}).get(str(failed["issue"]),{})
+            if task.get("active")==action_id:
+                task["active"]=None
+                if "reviewAuthorization" in failed:
+                    authorization=failed["reviewAuthorization"]
+                    task.update(reviewStop=authorization["stop"],reviewPermit=authorization["permit"])
+                if failed["ordinal"]==5:
+                    task["stage"]="owner-decision"
+                    task["exhaustedLaunch"]=action_id
+                    from .reviews import assign_review
+                    assign_review(state,failed,1800)
+            try:
+                store.append(revision,state)
+                break
+            except Conflict:
+                continue
+        else:
+            raise Conflict("verified failed send needs admission reconciliation")
+        raise
+    for _ in range(8):
+        revision, state = store.read()
+        record_launch(state, action["id"], epoch, terminal)
+        try:
+            store.append(revision, state)
+        except Conflict:
+            continue
+        return state["actions"][action["id"]]
+    raise Conflict("delivery occurred; receipt needs reconciliation")
+
+
+def reconcile_launch(store, action_id, machine, observe):
+    """An observation may recover a lost launch receipt. It can never initiate a send or worker ack."""
+    for _ in range(8):
+        revision, state = store.read()
+        owner = (state or {}).get("owner")
+        if not owner or owner["machine"] != machine:
+            raise Refused("launch reconciliation belongs to the active owner machine")
+        action = state["actions"].get(action_id)
+        if action is None:
+            raise Refused("unknown reservation")
+        if action["status"] != "reserved":
+            return action
+        terminal = observe(action_id, owner["terminal"])
+        if terminal is None:
+            return action
+        record_launch(state, action_id, state["epoch"], terminal)
+        try:
+            store.append(revision, state)
+        except Conflict:
+            continue
+        return action
+    raise Conflict("project journal busy")

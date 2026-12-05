@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/criteria",
+  "uses": "K__scripts__criteria.json"
+}

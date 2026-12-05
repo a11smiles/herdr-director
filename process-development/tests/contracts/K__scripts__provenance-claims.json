@@ -1,0 +1,36 @@
+{
+  "path": "K/scripts/provenance-claims",
+  "effects": "read-only",
+  "cases": [
+    {
+      "name": "extract a commit claim from the supplied body",
+      "project": {
+        "repository": {
+          "slug": "fixture/project"
+        }
+      },
+      "files": {
+        "body text.md": "Commit abcdefa.\n"
+      },
+      "argv": [
+        "--body-file",
+        "body text.md",
+        "--head",
+        "abcdefa"
+      ],
+      "status": 0,
+      "stdout": "{\n \"pr\": null,\n \"head\": \"abcdefa\",\n \"body_sha256\": \"5e8071fcb337ad5e02281948dc010c55bd7f2238037bca154b600d38da599ed2\",\n \"claims\": [\n  {\n   \"id\": \"C1\",\n   \"kind\": \"sha\",\n   \"text\": \"abcdefa\",\n   \"start\": 7,\n   \"end\": 14,\n   \"line\": 1,\n   \"sentence\": \"Commit abcdefa.\",\n   \"role\": \"other\",\n   \"pr\": null\n  }\n ]\n}\n",
+      "stderr": ""
+    },
+    {
+      "name": "require a regular body file",
+      "argv": [
+        "--body-file",
+        "-"
+      ],
+      "status": 1,
+      "stdout": "",
+      "stderr": "usage: provenance-claims (--pr <n> | --body-file <path> [--head <sha>])\n"
+    }
+  ]
+}

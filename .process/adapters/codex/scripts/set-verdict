@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Write the Codex reviewer's verdict (a status only the reviewer sets) on an issue's project item, with its marker comment.
+# Usage: set-verdict <issue> <verdict> --head <40 hex> [--comment-file <path>] [--json]. The statuses, repository, tracker and
+# reviewer come from ../../../project.json; with no codex.reviewer, tracker or repository.slug it prints one line and exits 0.
+# The logic is in set-verdict.py; see its docstring for the checks, the output lines and the exit codes.
+exec python3 -I -B "$(dirname "$0")/set-verdict.py" "$@"

@@ -1,0 +1,46 @@
+import unittest
+from kit.runtime.backlog import Task, choose, merged_parent, requirement_fits, Refused
+
+
+class BacklogTests(unittest.TestCase):
+    def test_planned_work_waits_for_the_current_iterations_not_ready_queue(self):
+        tasks = [Task(1,9,"current","Not Ready",(99,),1),Task(2,10,"current","Planned",(),2)]
+        args = dict(iteration="current",active_requirements=set(),claimed=set(),available=1,all_pages_read=True)
+        self.assertIsNone(choose(tasks,**args))
+        tasks[0] = Task(1,9,"current","Not Ready",(),1)
+        args["claimed"] = {1}
+        self.assertIsNone(choose(tasks,**args))
+        tasks[0] = Task(1,9,"other","Not Ready",(),1)
+        self.assertEqual(choose(tasks,**args).number,2)
+
+    def test_existing_requirement_and_true_dependencies(self):
+        tasks = [
+            Task(2, 1, "A", "Planned", (), 1),
+            Task(3, 2, "A", "Planned", (), 1),
+            Task(4, 2, "A", "Planned", (9,), 0),
+        ]
+        args = dict(
+            iteration="A",
+            active_requirements={2},
+            claimed=set(),
+            available=1,
+            all_pages_read=True,
+        )
+        self.assertEqual(choose(tasks, **args).number, 3)
+        args["claimed"] = {3}
+        self.assertEqual(choose(tasks, **args).number, 2)
+        args["all_pages_read"] = False
+        with self.assertRaises(Refused):
+            choose(tasks, **args)
+
+    def test_size_and_rollup(self):
+        item = Task(2, 1, "A", "Planned", (), 0)
+        self.assertTrue(requirement_fits([item] * 10, "A"))
+        self.assertFalse(requirement_fits([item] * 11, "A"))
+        self.assertFalse(requirement_fits([item], "B"))
+        self.assertEqual(merged_parent(["Merged", "Done"], "In Progress"), "Merged")
+        self.assertEqual(
+            merged_parent(["Planned", "Done"], "In Progress"), "In Progress"
+        )
+        self.assertEqual(merged_parent([], "Planned"), "Planned")
+        self.assertEqual(merged_parent(["Merged"], "Done"), "Done")

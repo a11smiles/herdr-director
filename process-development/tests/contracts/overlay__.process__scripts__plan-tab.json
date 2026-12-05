@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/plan-tab",
+  "uses": "K__scripts__plan-tab.json"
+}

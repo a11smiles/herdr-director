@@ -1,0 +1,206 @@
+"""Argument-level Herdr integration. Only the trusted broker applies these effect plans."""
+
+import json
+from pathlib import Path
+import re
+import subprocess
+
+from .dispatch import Refused
+
+
+def label(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[a-z0-9_-]{1,32}", value):
+        raise Refused("invalid Herdr label")
+    return value
+
+
+def address(value):
+    if not isinstance(value, str) or not re.fullmatch(
+        r"(?:[A-Za-z0-9_.-]+/)?t[0-9a-z]+", value
+    ):
+        raise Refused("invalid terminal address")
+    return value
+
+
+def start_director(installed_home, cwd, name, worker, *, receipt=None):
+    if not worker:
+        raise Refused("worker argv required")
+    if receipt is not None and not re.fullmatch(r"[0-9a-f]{64}", receipt):
+        raise Refused("invalid Director launch receipt")
+    return [
+        str(Path(installed_home) / "director/bin/director-session"),
+        "--cwd",
+        str(cwd),
+        "--name",
+        label(name),
+        *(["--receipt", receipt] if receipt else []),
+        "--",
+        *worker,
+    ]
+
+
+def helper(parent, name, cwd, action_id, worker):
+    if not re.fullmatch(r"[0-9a-f]{64}", action_id) or not worker:
+        raise Refused("invalid worker request")
+    return [
+        "hc",
+        "run",
+        "--bg",
+        "--parent",
+        address(parent),
+        "--name",
+        label(name),
+        "--cwd",
+        str(cwd),
+        "--label",
+        "process.action=" + action_id,
+        "--",
+        *worker,
+    ]
+
+
+def ask(installed_home, parent, qid, title, question, options, *, receipt=None, cwd=None, log=None):
+    name = label("ask-" + qid)
+    if not title or not question or not all(isinstance(s, str) and s for s in options):
+        raise Refused("invalid question")
+    if receipt is not None and (not re.fullmatch("[a-f0-9]{64}",receipt) or not cwd or not log):
+        raise Refused("invalid correlated Alert")
+    return [
+        "hc",
+        "run",
+        "--bg",
+        "--outlive-parent",
+        *(["--json","--cwd",str(cwd),"--label","process.action="+receipt] if receipt else []),
+        "--parent",
+        address(parent),
+        "--name",
+        name,
+        "--",
+        str(Path(installed_home) / "director/bin/director-ask"),
+        *(["--log",str(log)] if receipt else []),
+        qid,
+        title,
+        question,
+        *options,
+    ]
+
+
+def launched(stdout):
+    return address(json.loads(stdout)["address"])
+
+
+def live_terminals(run=subprocess.run):
+    result = run(["hc", "ls", "--json"], capture_output=True, text=True, timeout=15, check=True)
+    rows = json.loads(result.stdout)["terminals"]
+    if not isinstance(rows, list):
+        raise Refused("Herdr returned an incomplete terminal listing")
+    terminals = {address(row["address"]) for row in rows}
+    return {terminal for terminal in terminals if "/" not in terminal}
+
+
+def verify_director_session(terminal, checkout, run=subprocess.run):
+    terminal = address(terminal)
+    reply = run(["hc","get","--json",terminal],capture_output=True,text=True,timeout=15,check=True)
+    info = json.loads(reply.stdout)
+    labels = info.get("labels") or {}
+    if (info.get("address") != terminal or info.get("state") != "live"
+            or not labels.get("herdr.space") or not labels.get("herdr.tab")
+            or Path(info["cwd"]).resolve() != Path(checkout).resolve()):
+        raise Refused("terminal is not a live Herdr project session for this checkout")
+
+
+def find_director(receipt, checkout, run=subprocess.run):
+    if not re.fullmatch(r"[0-9a-f]{64}", receipt):
+        raise Refused("invalid Director launch receipt")
+    listing = json.loads(run(["hc","ls","--all","--json","--label","process.director="+receipt],
+                             capture_output=True,text=True,timeout=15,check=True).stdout)
+    rows = listing["terminals"]
+    if not isinstance(rows,list) or len(rows)>1 or listing.get("hidden_finished",0):
+        raise Refused("Director launch has ambiguous receipts")
+    if not rows:
+        return None
+    terminal = address(rows[0]["address"])
+    verify_director_session(terminal,checkout,run)
+    return terminal
+
+
+def find_launch(action, owner, cwd, run=subprocess.run):
+    info=launch_info(action,owner,cwd,run)
+    return info["address"] if info else None
+
+
+def owned_session(cfg,state,owner,receipt,run=subprocess.run):
+    """Return a bounded observation of one worker owned by the live project Director."""
+    action=state["actions"].get(receipt)
+    if (state.get("project")!=cfg["project"] or state.get("owner")!=owner
+            or owner["machine"]!=cfg["machine"] or state.get("retirement") or not action
+            or action["epoch"]!=state["epoch"]):
+        raise Refused("worker observation requires a current project receipt")
+    observed=launch_info(receipt,owner["terminal"],cfg["worktree"],run)
+    terminal=observed["address"] if observed else None
+    if terminal and action.get("terminal") not in (None,terminal):
+        raise Refused("worker terminal differs from its delivery receipt")
+    return dict(project=state["project"],issue=action["issue"],stage=action["stage"],receipt=receipt,
+                delivery=action["status"],terminal=terminal,herdr=observed["state"] if observed else "absent")
+
+
+def archive_session(cfg,store,owner,receipt,run=subprocess.run):
+    """Archive a finished worker terminal after the owning broker has settled its action."""
+    from .journal import Conflict
+    for _ in range(8):
+        tip,state=store.read()
+        row=owned_session(cfg,state,owner,receipt,run)
+        if row["delivery"]!="settled" or row["herdr"] not in {"finished","absent"}:
+            raise Refused("archiving requires a settled action and a finished terminal")
+        archives=state.setdefault("archivedWorkers",{})
+        prior=archives.get(receipt)
+        if prior and prior["state"]=="archived":
+            if row["terminal"] is not None:
+                raise Refused("archived receipt still identifies a terminal")
+            return prior
+        if prior is None:
+            if not row["terminal"]:
+                raise Refused("no finished worker terminal to archive")
+            archives[receipt]=dict(state="pending",terminal=row["terminal"],epoch=state["epoch"])
+        elif row["terminal"] is None:
+            archives[receipt]=dict(prior,state="archived")
+        elif prior["terminal"]==row["terminal"] and prior["epoch"]==state["epoch"]:
+            removed=run(["hc","rm",row["terminal"],"--json"],capture_output=True,text=True,timeout=15)
+            if removed.returncode:
+                raise Refused("could not archive the recorded finished terminal")
+            # An interrupted caller resumes by measuring the same receipt again.
+            if owned_session(cfg,state,owner,receipt,run)["terminal"] is not None:
+                raise Refused("Herdr has not confirmed removal of the finished terminal")
+            archives[receipt]=dict(prior,state="archived")
+        else:
+            raise Refused("archive intent belongs to another terminal or epoch")
+        try:
+            store.append(tip,state)
+        except Conflict:
+            continue
+        if archives[receipt]["state"]=="archived":
+            return archives[receipt]
+    raise Conflict("worker archive journal changed during delivery")
+
+
+def launch_info(action, owner, cwd, run=subprocess.run):
+    if not re.fullmatch(r"[0-9a-f]{64}", action):
+        raise Refused("invalid action receipt")
+    def read(args):
+        reply = run(["hc", *args], capture_output=True, text=True, timeout=15, check=True)
+        return json.loads(reply.stdout)
+    listing = read(["ls", "--all", "--json", "--label", "process.action=" + action])
+    rows = listing["terminals"]
+    if not isinstance(rows, list) or listing.get("hidden_finished", 0):
+        raise Refused("incomplete Herdr delivery readback")
+    if not rows:
+        return None
+    if len(rows) != 1:
+        raise Refused("multiple Herdr receipts for one action")
+    terminal = address(rows[0]["address"])
+    info = read(["get", "--json", terminal])
+    if (info["address"] != terminal or info.get("parent") != address(owner)
+            or info.get("labels", {}).get("process.action") != action
+            or Path(info["cwd"]).resolve() != Path(cwd).resolve()):
+        raise Refused("Herdr receipt does not match owning session and checkout")
+    return info

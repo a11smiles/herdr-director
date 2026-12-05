@@ -1,0 +1,21 @@
+{
+  "entry": ".process/adapters/claude/hooks/guardrail-integrity.sh",
+  "cases": [
+    {
+      "name": "tracked guards pass",
+      "event": {},
+      "status": 0,
+      "stream": "stdout",
+      "contains": "",
+      "quiet": true
+    },
+    {
+      "name": "changed guard denies tool use",
+      "event": {},
+      "status": 0,
+      "stream": "stdout",
+      "contains": "\"deny\"",
+      "alter": "guard"
+    }
+  ]
+}

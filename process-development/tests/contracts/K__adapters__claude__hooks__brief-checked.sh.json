@@ -1,0 +1,22 @@
+{
+  "path": "K/adapters/claude/hooks/brief-checked.sh",
+  "effects": "read-only",
+  "cases": [
+    {
+      "name": "checked agent brief",
+      "argv": [],
+      "status": 0,
+      "stdout": "",
+      "stderr": "",
+      "stdin": "{\"tool_name\": \"Agent\", \"tool_input\": {\"prompt\": \"Implement.\\nChecked: no file claims\"}}"
+    },
+    {
+      "name": "missing checked line",
+      "argv": [],
+      "status": 2,
+      "stdout": "",
+      "stderr": "team-orchestration step 6: end every brief with a Checked: line (\"Checked: no file claims\" when it makes none).\n",
+      "stdin": "{\"tool_name\": \"Agent\", \"tool_input\": {\"prompt\": \"Implement.\"}}"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "entry": "scripts/tests/queue_sim_signal_launcher.py",
+  "nativeSuite": "run_queue_sim.py",
+  "boundaries": [
+    "before-return",
+    "after-return"
+  ]
+}

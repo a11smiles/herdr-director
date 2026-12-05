@@ -1,0 +1,22 @@
+[
+  {
+    "repository": {
+      "slug": "example/first",
+      "defaultBranch": "main"
+    },
+    "tracker": {
+      "owner": "example",
+      "number": 1
+    }
+  },
+  {
+    "repository": {
+      "slug": "example/second",
+      "defaultBranch": "trunk"
+    },
+    "tracker": {
+      "owner": "example",
+      "number": 2
+    }
+  }
+]

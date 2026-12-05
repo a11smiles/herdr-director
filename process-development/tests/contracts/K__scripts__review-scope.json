@@ -1,0 +1,13 @@
+{
+  "path": "K/scripts/review-scope",
+  "effects": "project-native-suite",
+  "nativeSuite": "run_review_scope.py",
+  "nativeCases": 49,
+  "refusal": {
+    "argv": [
+      "--invalid"
+    ],
+    "status": 1,
+    "usage": "usage: review-scope"
+  }
+}

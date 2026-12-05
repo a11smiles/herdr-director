@@ -1,0 +1,89 @@
+#!/usr/bin/env node
+// Request the project brief through the isolated Director's private mailbox.
+const fs = require("node:fs");
+const path = require("node:path");
+const {errno} = require("node:os").constants;
+const {createHash,randomUUID} = require("node:crypto");
+const {setTimeout: delay} = require("node:timers/promises");
+
+async function main() {
+  const [operation, rawIssue, ...extra] = process.argv.slice(2);
+  const dispatch = operation === "dispatch" || operation === "recover-development";
+  const roleDispatch = operation === "dispatch-role";
+  const reviewEvidence = ["review-evidence","completion-evidence"].includes(operation);
+  const blockers = operation === "blockers";
+  const answer = operation === "answer";
+  const session = ["session","archive-session","reap-session","coaching-report","ack-coaching"].includes(operation);
+  const ruling = operation === "ruling";
+  const direction = operation === "direction";
+  const acceptReview = operation === "accept-review";
+  const splitReview = operation === "split-review";
+  const listing = operation === "directions";
+  const permit = operation === "permit-review";
+  const selecting = operation === "next";
+  const issue = Number(rawIssue);
+  if (splitReview && (!/^[a-f0-9]{64}$/.test(rawIssue) || extra.length < 2 || extra.length > 10 ||
+      !extra.every(value => /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value))))) {
+    throw Error("expected split-review <review receipt> <existing Task> <existing Task> ...");
+  }
+  if (permit && (!rawIssue || extra.length)) throw Error("expected permit-review <decision.json>");
+  if (roleDispatch && (extra.length !== 1 || !/^[a-z][a-z0-9-]{0,63}$/.test(extra[0])
+      || !Number.isSafeInteger(issue) || issue < 1 || String(issue) !== rawIssue)) throw Error("expected dispatch-role <issue> <assigned-role>");
+  if (!permit && !selecting && !splitReview && !roleDispatch && (extra.length || !(dispatch || reviewEvidence || blockers ? Number.isSafeInteger(issue) && issue > 0 && String(issue) === rawIssue :
+                        answer || ruling || direction || acceptReview || session ? /^[a-f0-9]{64}$/.test(rawIssue) :
+                        listing ? rawIssue === undefined || Number.isSafeInteger(issue) && issue >= 0 && String(issue) === rawIssue :
+                        ["start", "resume","sessions","cleanup-candidates"].includes(operation) && rawIssue === undefined))) {
+    throw Error("expected start, resume, next [stream ...], dispatch <issue>, ruling <case-id>, direction <id>, or answer <question-id>");
+  }
+  const nonce = randomUUID();
+  const inbox = process.env.PROCESS_DIRECTOR_REQUESTS || "/run/process-requests";
+  const replies = process.env.PROCESS_DIRECTOR_REPLIES || "/run/process-replies";
+  const staged = path.join(inbox, nonce);
+  const packet = {nonce, operation};
+  if (permit) {
+    const bytes=fs.readFileSync(rawIssue);
+    if(bytes.length>16384) throw Error("review decision exceeds its size limit");
+    packet.id=createHash("sha256").update(bytes).digest("hex");
+    const file=path.join(inbox,"review-"+packet.id);
+    try {fs.writeFileSync(file,bytes,{flag:"wx",mode:0o644});}
+    catch(error) {if(error.code!=="EEXIST" || !fs.readFileSync(file).equals(bytes)) throw error;}
+  }
+  if (dispatch || reviewEvidence || blockers) packet.issue = issue;
+  if (roleDispatch) Object.assign(packet,{issue,role:extra[0]});
+  if (answer || ruling || direction || acceptReview || session) packet.id = rawIssue;
+  if (splitReview) Object.assign(packet,{id:rawIssue,targets:extra.map(Number)});
+  if (listing) packet.after = issue || 0;
+  if (selecting) packet.streams = process.argv.slice(3);
+  if (Buffer.byteLength(JSON.stringify(packet)) > 256) throw Error("Director request too large");
+  fs.writeFileSync(staged, JSON.stringify(packet),
+    {flag: "wx", mode: 0o644});
+  fs.renameSync(staged, path.join(inbox, "request"));
+  const end = Date.now() + (operation === "start" || operation === "resume" || selecting || splitReview || blockers ? 30 * 60000 : 60000);
+  do {
+    try {
+      let bytes;
+      try {
+        bytes = fs.readFileSync(path.join(replies, nonce), "utf8");
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+        bytes = fs.readFileSync(path.join(replies, "response"), "utf8");
+      }
+      const reply = JSON.parse(bytes);
+      if (reply.nonce === nonce) {
+        if (!reply.accepted && reply.stop) {
+          console.log(JSON.stringify(reply.stop));
+          process.exitCode = 5;
+          return;
+        }
+        if (!reply.accepted) throw Error("broker refused this Director request");
+        console.log(JSON.stringify(reply.result));
+        return;
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ESTALE" && error.errno !== -errno.ESTALE) throw error;
+    }
+    await delay(200);
+  } while (Date.now() < end);
+  throw Error("Director broker response timed out");
+}
+main().catch(error => {console.error(error.message); process.exitCode = 1;});

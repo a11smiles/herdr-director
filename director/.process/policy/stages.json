@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "defaultMaximumDeliveries": 5,
+  "stages": ["refinement", "plan", "development", "conformance", "qa", "completion", "backlog-filing", "question-sweep", "requirement-review", "prior-work-review", "iteration-conflict-review", "governor", "security", "delivery-review", "train-provenance", "principal-review", "promotion-provenance"],
+  "projectStages": {"coaching":1},
+  "closedDispositions": ["approved", "exhausted", "referred-to-owner"]
+}

@@ -1,0 +1,365 @@
+"""Coalesce repeated observations into durable incidents; observations alone never dispatch work."""
+
+import hashlib
+import json
+import time
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+from .dispatch import Refused
+from .effects import reconcile_launch,send_reserved
+from .journal import Conflict
+from .herdr import find_launch
+
+
+def observe(previous, *, project, task, kind, evidence, owner, wake):
+    if kind not in {
+        "stall",
+        "budget",
+        "rate-limit",
+        "dependency",
+        "uncertain-delivery",
+    }:
+        raise Refused("unknown monitored condition")
+    if not owner or not wake or not evidence or type(task) is not int or task <= 0:
+        raise Refused("incident needs an owner, wake condition and evidence")
+    key = hashlib.sha256(
+        json.dumps([project, task, kind], separators=(",", ":")).encode()
+    ).hexdigest()
+    record = {
+        "id": key,
+        "project": project,
+        "task": task,
+        "kind": kind,
+        "evidence": evidence,
+        "owner": owner,
+        "wake": wake,
+    }
+    return record, previous.get(key) != record
+
+
+def reconcile_ack(cfg,store,action_id,enabled,send,*,find=find_launch,now=time.time):
+    _,state=store.read()
+    owner=(state or {}).get("owner") or {}
+    if owner.get("machine")!=cfg["machine"] or state["project"]!=cfg["project"] or state.get("retirement"):
+        return
+    row=state["actions"][action_id]
+    if row["status"] not in {"reserved","launched"} or row["epoch"]!=state["epoch"]:
+        return
+    deadline=cfg.get("acknowledgmentDeadlineSeconds")
+    if not deadline:
+        return
+    started=row.get("reservedAt",row.get("firstObservedAt"))
+    if started is None:
+        # A historical reservation has no trustworthy send time or retry right.
+        tip,live=store.read()
+        current=live["actions"][action_id]
+        if (live["owner"]==owner and live["epoch"]==state["epoch"] and not live.get("retirement")
+                and current["status"] in {"reserved","launched"} and "firstObservedAt" not in current):
+            current["firstObservedAt"]=int(now())
+            store.append(tip,live)
+        return
+    if now()<started+deadline:
+        return
+    readable=True
+    try:
+        terminal=find(action_id,owner["terminal"],cfg["worktree"])
+    except (ValueError,RuntimeError,OSError,subprocess.SubprocessError):
+        terminal=None
+        readable=False
+    if terminal:
+        if row.get("terminal") and terminal!=row["terminal"]:
+            readable=False
+        else:
+            reconcile_launch(store,action_id,cfg["machine"],lambda *_:terminal)
+    task=state.get("tasks",{}).get(str(row["issue"]),{})
+    if (readable and not terminal and row["status"]=="reserved" and row.get("transport")=="not-sent"
+            and task.get("active")==action_id and enabled() and row["stage"] in send):
+        def deliver_current(action):
+            _,live=store.read()
+            if (not enabled() or live["owner"]!=owner or live["epoch"]!=state["epoch"]
+                    or live["tasks"][str(action["issue"])].get("active")!=action_id):
+                raise Refused("worker recovery authorization changed")
+            return send[action["stage"]](action)
+        send_reserved(store,action_id,state["epoch"],deliver_current)
+        return
+    for _ in range(8):
+        tip,live=store.read()
+        current=live["actions"][action_id]
+        if (live["owner"]!=owner or live["epoch"]!=state["epoch"] or live.get("retirement")
+                or current["status"] not in {"reserved","launched"}):
+            return
+        observation=dict(next="await-fresh-worker-ack",terminal=terminal,inventoryVerified=readable)
+        if current.get("unconfirmed")==observation:
+            return
+        current["unconfirmed"]=observation
+        try:
+            store.append(tip,live)
+            return
+        except Conflict:
+            continue
+    raise Conflict("worker acknowledgment reconciliation changed")
+
+
+def request_qa_result(terminal):
+    subprocess.run(["hc","send",terminal,"Your observed QA test exited. Submit its scoped QA result through process-worker."],
+                   stdin=subprocess.DEVNULL,capture_output=True,timeout=15,check=True)
+
+
+def active_rate_owner(cfg,state,receipt):
+    action = (state or {}).get("actions",{}).get(receipt)
+    return (action and state["project"] == cfg["project"] and not state.get("retirement")
+            and (state.get("owner") or {}).get("machine") == cfg["machine"]
+            and state["epoch"] == action["epoch"] and action["status"] == "acknowledged")
+
+
+def retain_rate_hold(cfg,store,area,receipt,path):
+    from .incidental import signed_report
+    request,digest,raw = signed_report(area,receipt,path,"rate-limit")
+    hold = json.loads(raw)
+    if (not isinstance(hold,dict) or set(hold) != {"bucket","wakeAt"} or hold["bucket"] not in ("graphql","rest")
+            or type(hold["wakeAt"]) is not int or not 0 < hold["wakeAt"] <= 2**53-1):
+        raise Refused("invalid tracker hold")
+    for _ in range(8):
+        tip,state = store.read()
+        if not active_rate_owner(cfg,state,receipt):
+            raise Refused("tracker hold requires its current worker")
+        action = state["actions"][receipt]
+        expected = dict(schema=1,operation="rate-limit",project=state["project"],epoch=state["epoch"],
+                        issue=action["issue"],stage=action["stage"],cause=receipt,target=digest)
+        expires = request.get("expires")
+        if type(expires) is not int or request != dict(expected,expires=expires):
+            raise Refused("tracker hold differs from the assigned receipt")
+        holds = action.setdefault("rateHolds",{})
+        if digest in holds:
+            return
+        if expires <= time.time():
+            raise Refused("tracker hold signature expired")
+        holds[digest] = dict(hold,observedAt=int(time.time()))
+        try:
+            store.append(tip,state)
+            return
+        except Conflict:
+            continue
+    raise Conflict("tracker hold changed during receipt collection")
+
+
+def release_rate_holds(cfg,store,receipt,enabled,now):
+    from .worker_receipts import action_area,publish_grant_reply
+    for _ in range(8):
+        tip,state = store.read()
+        if not active_rate_owner(cfg,state,receipt) or not enabled():
+            return
+        due = {k:h for k,h in state["actions"][receipt].get("rateHolds",{}).items() if h["wakeAt"] <= now}
+        if any("releasedAt" not in hold for hold in due.values()):
+            for hold in due.values():
+                hold.setdefault("releasedAt",now)
+            try:
+                store.append(tip,state)
+            except Conflict:
+                continue
+        for digest,hold in due.items():
+            path = action_area(cfg,receipt)/"grant"/("wake-"+digest+".json")
+            if not path.exists() and enabled():
+                publish_grant_reply(path,dict(receipt=receipt,request=digest,wakeAt=hold["wakeAt"]))
+        return
+    raise Conflict("tracker release changed during broker reconciliation")
+
+
+def observe_missing_verdict(cfg,store,receipt,enabled,*,read=None,clock=None,probe=None):
+    from .herdr import launch_info
+    from .reviews import assign_review
+    from .worker_receipts import action_area
+    clock=clock or time.time
+    _,snapshot=store.read()
+    owner=snapshot.get("owner") or {}
+    row=snapshot["actions"][receipt]
+    def pending(state):
+        action=state["actions"][receipt]
+        return (enabled() and owner.get("machine")==cfg["machine"] and state["owner"]==owner
+                and state["epoch"]==row["epoch"] and not state.get("retirement")
+                and row["stage"] in {"plan","conformance","qa"} and action["status"] in {"launched","acknowledged"}
+                and state["tasks"][str(row["issue"])].get("active")==receipt)
+    if not pending(snapshot):
+        return
+    area=action_area(cfg,receipt)
+    def awaiting():
+        return (area/"grant").is_dir() and (area/"outbox").is_dir() and not (area/"outbox/settle.json").exists()
+    if not awaiting():
+        return
+    info=(read or launch_info)(receipt,owner["terminal"],cfg["worktree"])
+    if not info or info.get("address")!=row["terminal"]:
+        return
+    stopped_test=None
+    if row["stage"]=="qa" and info.get("state")=="live":
+        from .qa_progress import command_state
+        interval=cfg.get("acknowledgmentDeadlineSeconds") or 1800
+        progress=row.get("qaProgress") or {}
+        now=int(clock())
+        if now<progress.get("checkAt",row.get("reservedAt",0)+interval):
+            return
+        observation=(probe or command_state)(cfg,receipt,progress.get("test"))
+        if observation["state"]=="unknown":
+            return
+        subject={k:observation[k] for k in ("run","pid","container")}
+        if observation["state"]=="running" or progress.get("state")!="collect-report":
+            next_state="verified-test" if observation["state"]=="running" else "collect-report"
+            tip,current=store.read()
+            if not pending(current) or current["actions"][receipt].get("qaProgress",{})!=progress or not awaiting():
+                return
+            current["actions"][receipt]["qaProgress"]=dict(state=next_state,test=subject,checkAt=now+interval,
+                                                            owner=row["terminal"],escalationOwner=owner)
+            store.append(tip,current)
+            if next_state=="collect-report":
+                request_qa_result(row["terminal"])
+            return
+        stopped_test=subject
+    elif info.get("state")!="finished":
+        return
+    for _ in range(8):
+        tip,state=store.read()
+        if not pending(state) or not awaiting():
+            return
+        action=state["actions"][receipt]
+        action.update(status="settled",disposition="referred-to-owner",settledAt=int(clock()),
+                      missingVerdict=dict(terminal=row["terminal"],exitCode=info.get("exit_code"),priorStatus=action["status"]))
+        if stopped_test:
+            action["missingVerdict"]["exitedTest"]=stopped_test
+        state["tasks"][str(row["issue"])].update(stage="owner-decision",active=None)
+        assignment=assign_review(state,action,cfg.get("acknowledgmentDeadlineSeconds") or 1800)
+        try:
+            store.append(tip,state)
+            return assignment
+        except Conflict:
+            continue
+    raise Conflict("review terminal readback changed")
+
+
+class DeliveryWatch:
+    def __init__(self,cfg,store,enabled,send,*,director=None,session_timers=None):
+        self.cfg,self.store,self.enabled,self.send=cfg,store,enabled,send
+        self.pool=ThreadPoolExecutor(max_workers=1)
+        self.future=None
+        self.next=0
+        self.next_cleanup=0
+        self.session_timers = session_timers or (lambda: cfg.get("sessionTimersEnabled") is True)
+        self.next_stall_check = 0
+        self.director=director if cfg.get("automaticSources") else None
+
+    def advance(self):
+        _,state=self.store.read()
+        if not state or (state.get("owner") or {}).get("machine")!=self.cfg["machine"]:
+            return
+        if time.monotonic() >= self.next_stall_check and self.session_timers() and not state.get("retirement"):
+            self.next_stall_check = time.monotonic()+15
+            from .config import project_binding
+            from .job_cli import schedules
+            from .stall_watch import policy,tick
+            binding = project_binding(self.cfg["worktree"])
+            if binding["slug"] != self.cfg["project"]:
+                raise Refused("stall chain project binding changed")
+            if "stall-watchdog" in schedules(binding)["jobs"]:
+                tick(self.cfg,self.store,state["epoch"],int(time.time()),*policy(binding))
+        if (self.director is not None and self.enabled() and not state.get("retirement")
+                and time.monotonic()>=self.next_cleanup and any(a["status"]=="settled" for a in state["actions"].values())):
+            from .guard_sessions import cleanup_candidates,reap_worker
+            from .herdr import owned_session
+            self.next_cleanup=time.monotonic()+60
+            owner=state["owner"]
+            try:
+                for receipt in cleanup_candidates(self.cfg,state,owner):
+                    if owned_session(self.cfg,state,owner,receipt)["herdr"] in {"absent","finished"}:
+                        reap_worker(self.cfg,self.store,owner,receipt,enabled=self.enabled)
+            except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
+                print("Worker cleanup pending",type(error).__name__,file=sys.stderr,flush=True)
+        for key,row in state["actions"].items():
+            if row.get("rateHolds") and row["status"] == "acknowledged":
+                release_rate_holds(self.cfg,self.store,key,self.enabled,int(time.time()))
+                if any(hold["wakeAt"] > time.time() for hold in row["rateHolds"].values()):
+                    continue
+            if row["stage"]=="qa" and row["status"]=="settled" and (row.get("missingVerdict") or {}).get("exitedTest"):
+                from .qa_progress import release_stalled_qa
+                try:
+                    release_stalled_qa(self.cfg,self.store,key,self.enabled)
+                except (OSError,RuntimeError,ValueError,subprocess.SubprocessError) as error:
+                    print("QA worker retirement pending",key,type(error).__name__,file=sys.stderr,flush=True)
+            if row["stage"] in {"plan","conformance","qa"} and row["status"] in {"launched","acknowledged"}:
+                try:
+                    observe_missing_verdict(self.cfg,self.store,key,self.enabled)
+                except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
+                    print("Reviewer readback pending",key,type(error).__name__,file=sys.stderr,flush=True)
+            started=row.get("reservedAt",row.get("firstObservedAt"))
+            if (self.cfg.get("acknowledgmentDeadlineSeconds") and row["epoch"]==state["epoch"] and row["stage"]!="governor" and row["status"] in {"reserved","launched"} and
+                    (started is None or time.time()>=started+self.cfg["acknowledgmentDeadlineSeconds"])):
+                try:
+                    reconcile_ack(self.cfg,self.store,key,self.enabled,self.send)
+                except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
+                    print("Worker acknowledgment reconciliation pending",key,type(error).__name__,file=sys.stderr,flush=True)
+        if self.director is not None and self.enabled():
+            from .refill import check_dependency_wait,dependency_waits,observe_release,refill
+            from .director_channel import mailbox
+            from .herdr import find_director
+            for key,row in state["actions"].items():
+                if row["stage"]=="development" and row["status"]=="acknowledged":
+                    try:
+                        observe_release(self.cfg,self.store,key,self.enabled)
+                    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+                        print("Worker release observation pending",key,type(error).__name__,file=sys.stderr,flush=True)
+            _,state=self.store.read()
+            owner=state.get("owner") or {}
+            if owner.get("machine")!=self.cfg["machine"] or not self.enabled():
+                return
+            for key in dependency_waits(state):
+                try:
+                    check_dependency_wait(self.director,key,owner,state["epoch"])
+                except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
+                    print("Dependency readback pending",key,type(error).__name__,file=sys.stderr,flush=True)
+            pending=[key for key,row in state.get("workerRefills",{}).items() if row["next"]=="select-replacement"]
+            launch=state.get("directorLaunch") or {}
+            if (pending and owner.get("machine")==self.cfg["machine"] and launch.get("state")=="launched"
+                    and find_director(launch["id"],self.cfg["worktree"])==owner["terminal"]):
+                for key in pending:
+                    refill(self.director,mailbox(self.cfg,launch["id"]),key,owner,state["epoch"])
+            from .task_recovery import reconcile_task_actions
+            reconcile_task_actions(self.director)
+            if self.session_timers() and state.get("repairQueue"):
+                from .review_repair import route_existing
+                route_existing(self.director)
+            if self.session_timers():
+                for slot,job in state.get("jobs",{}).items():
+                    if job["job"]=="coaching":
+                        try:
+                            self.advance_coaching(slot,job)
+                        except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
+                            print("Coaching window pending",slot,type(error).__name__,file=sys.stderr,flush=True)
+
+    def advance_coaching(self,slot,job):
+        from .coaching import launch_coaching_qa,launch_window
+        from .coaching_publish import publish_review
+        from .coaching_metadata import check_publication
+        def enabled():
+            return self.director.enabled() and self.session_timers()
+        if job["state"]=="correction-required" or job["state"]=="reserved" and not job.get("action"):
+            launch_window(self.director,slot,job,self.session_timers)
+        elif job["state"]=="awaiting-qa" and not job.get("qaAction"):
+            launch_coaching_qa(self.director,slot,job,self.session_timers)
+        elif job["state"]=="reviewed":
+            publish_review(self.director,slot,enabled)
+        elif job["state"]=="checking-publication":
+            check_publication(self.director,slot,enabled)
+
+    def poll(self):
+        if ((self.director is None and not self.cfg.get("acknowledgmentDeadlineSeconds") and not self.session_timers()) or
+                time.monotonic()<self.next or self.future and not self.future.done()):
+            return
+        if self.future:
+            try:
+                self.future.result()
+            except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
+                print("Worker acknowledgment inventory pending",type(error).__name__,file=sys.stderr,flush=True)
+        self.next=time.monotonic()+min(15,self.cfg.get("acknowledgmentDeadlineSeconds") or 15)
+        self.future=self.pool.submit(self.advance)
+
+    def close(self):
+        self.pool.shutdown(wait=True)

@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/merge-replay.py",
+  "uses": "K__scripts__merge-replay.py.json"
+}

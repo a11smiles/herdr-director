@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/done-guard",
+  "uses": "K__scripts__done-guard.json"
+}

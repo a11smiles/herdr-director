@@ -1,0 +1,13 @@
+{
+  "path": "K/scripts/heavy_lane.py",
+  "effects": "project-test-runner",
+  "nativeSuite": "run_heavy_lane.py",
+  "nativeCases": 232,
+  "refusal": {
+    "argv": [
+      "--pool"
+    ],
+    "status": 2,
+    "usage": "usage: heavy-lane.sh"
+  }
+}

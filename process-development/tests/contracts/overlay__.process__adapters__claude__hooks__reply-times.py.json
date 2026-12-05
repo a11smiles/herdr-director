@@ -1,0 +1,28 @@
+{
+  "entry": ".process/adapters/claude/hooks/reply-times.py",
+  "cases": [
+    {
+      "name": "unrelated tool passes",
+      "event": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo fixture"
+        }
+      },
+      "status": 0,
+      "stream": "stdout",
+      "contains": "",
+      "quiet": true
+    },
+    {
+      "name": "approximate time requests correction",
+      "event": {
+        "hook_event_name": "Stop",
+        "last_assistant_message": "Ended about 12:34."
+      },
+      "status": 0,
+      "stream": "stdout",
+      "contains": "\"block\""
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "repository": {
+    "slug": "example/project",
+    "defaultBranch": "main"
+  },
+  "tracker": {
+    "kind": "github-project",
+    "owner": "example",
+    "number": 1,
+    "statusField": "Status",
+    "statuses": [{"name": "Complete"}, {"name": "Needs Review"}, {"name": "Not Ready"}],
+    "completion": {"status": "Complete"}
+  },
+  "train": {
+    "readyStatus": "Ready"
+  },
+  "review": {
+    "queue": {
+      "notReadyStatus": "Not Ready",
+      "needsReviewStatus": "Needs Review"
+    }
+  }
+}

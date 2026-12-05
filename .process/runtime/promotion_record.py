@@ -1,0 +1,197 @@
+"""Render final train rows from archived matrix results and verified baseline Bugs."""
+from datetime import datetime
+import json
+import hashlib
+import os
+from pathlib import Path
+import runpy
+import subprocess
+from urllib.parse import urlencode
+
+from .dispatch import Refused
+from .plans import read_plan,save_bytes
+from .authority import canonical
+from .assembly_publish import read_draft
+from .pull_review import ReviewEvidenceChanged
+from .tracker import query
+from .pull_review import inspect_pull, review_checkout
+from .train_source import git
+from .promotion_matrix import measured_rows
+
+
+def matrix_record(record,train,prepared,storage):
+    receipt = prepared["matrix"]
+    matrix = json.loads(read_plan(storage,receipt["evidence"]))
+    if (matrix["pr"],matrix["head"],matrix["base"])!=(train["pr"],record["head"],record["base"]):
+        raise Refused("matrix evidence refers to a different train")
+    text = read_plan(storage,matrix["files"]["evidence.md"]).decode()
+    results = measured_rows(text,train,prepared["rows"])
+    if results!=matrix["rows"] or results!=receipt["rows"]:
+        raise Refused("matrix archive disagrees with the signed row results")
+    compared = {}
+    if "baseline" in prepared:
+        comparison = json.loads(read_plan(storage,prepared["baseline"]["evidence"]))
+        if comparison["trainFailures"]:
+            raise Refused("train has a new or unsettled matrix failure")
+        compared = {r["id"]:r for r in comparison["rows"]}
+    bugs = json.loads(read_plan(storage,prepared["bugs"])) if "bugs" in prepared else {}
+    timing = {}
+    detail = {}
+    current = None
+    in_timing = False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            section = line[3:]
+            in_timing = section=="Row timing"
+            current = section if section in results else None
+            if current:
+                detail[current]={}
+        elif current and line.startswith("- "):
+            key,sep,value = line[2:].partition(": ")
+            if sep:
+                detail[current][key] = value
+        elif in_timing and line.startswith("| "):
+            fields = line.strip("| ").split(" | ")
+            if len(fields)==6 and fields[0] in results:
+                row,start,end = fields[:3]
+                if row in timing:
+                    raise Refused("duplicate train row timing")
+                begin,finish = datetime.fromisoformat(start),datetime.fromisoformat(end)
+                if not begin.tzinfo or not finish.tzinfo or finish<begin:
+                    raise Refused("missing or invalid train row timing")
+                timing[row] = dict(start=start,end=end,seconds=(finish-begin).total_seconds())
+    if set(timing)!=set(results) or set(detail)!=set(results):
+        raise Refused("matrix timing or command evidence is incomplete")
+    rows,commands = [],[]
+    for row in prepared["rows"]:
+        result = results[row]
+        note = detail[row].get("Note")
+        if row in compared and compared[row]["verdict"]=="BASELINE":
+            numbers = {bugs.get("bugs",{}).get(test) for test in compared[row]["tests"]}
+            if not bugs.get("verified") or not numbers or any(type(n)!=int or n<1 for n in numbers):
+                raise Refused("baseline train row lacks a verified Bug")
+            result,note = "BASELINE"," ".join("#"+str(n) for n in sorted(numbers))
+        if result!="PASS" and result!="BASELINE" and "EXEMPT" not in result:
+            raise Refused("failing matrix row cannot enter the promotion record")
+        rows.append(dict(timing[row],id=row,result=result,note=note))
+        commands.append(dict(cmd=detail[row]["Command"],exit=int(detail[row]["Exit"]),seconds=timing[row]["seconds"],
+                             log=matrix["files"][detail[row]["Output"]]))
+    run_id = "matrix-"+receipt["evidence"]
+    at = min((datetime.fromisoformat(r["start"]) for r in rows)).isoformat()
+    run = dict(run=run_id,at=at,kind="matrix",head=record["head"],
+               result="PASS" if all(r["result"]=="PASS" for r in rows) else "PASS with documented exceptions",
+               commands=commands)
+    past = [r for r in record["runs"] if r.get("run")!=run_id]
+    return dict(record,matrix=rows,runs=[*past,run])
+
+
+def final_description(binding,observation,prepared,storage,record,*,read=query):
+    train = observation["train"]
+    pr = read_draft(binding,train["pr"],observation["branch"],train["head"],read,require_draft=False)
+    if hashlib.sha256(pr["body"].encode()).hexdigest()!=train["body"]:
+        raise ReviewEvidenceChanged("train body changed before preparing the matrix report")
+    scripts = Path(__file__).resolve().parents[1]/"scripts"
+    parser = runpy.run_path(str(scripts/"pr-metadata.py"))
+    mark,metadata = parser["blocks"](pr["body"],parser["TRAIN_BLOCK"],"train-metadata")
+    if metadata is None or [(r["pr"],r["head"]) for r in metadata["prs"]]!=[(r["pr"],r["head"]) for r in record["included"]]:
+        raise Refused("final train metadata does not cover the included heads")
+    if prepared.get("principal") and metadata!=json.loads(read_plan(storage,prepared["principalReport"]["metadata"])):
+        raise Refused("final train is missing its verified principal findings")
+    rendering = runpy.run_path(str(scripts/"train-record.py"))
+    updated = matrix_record(record,train,prepared,storage)
+    kept = rendering["kept_text"](pr["body"][:mark.start()]+pr["body"][mark.end():])
+    rendering["refuse_kept_block"](kept,train["pr"])
+    final,body = rendering["fit"](updated,rendering["preamble_of"](kept))
+    body = body.rstrip("\n")+"\n\n"+mark.group()+"\n"
+    if len(body)>65536:
+        raise Refused("final train description exceeds the hosted size limit")
+    number,branch,head = train["pr"],observation["branch"],train["head"]
+    title = f'[train] {branch.removeprefix(binding["project"]["train"]["branchPrefix"])}: {len(final["included"])} PRs'
+    return dict(publication=dict(pr=number,branch=branch,head=head,record=save_bytes(storage,canonical(final)),promotion=True),
+                title=title,body=save_bytes(storage,body.encode()),previous=train["body"],metadata=save_bytes(storage,canonical(metadata)))
+
+
+def publish_final_description(binding,intent,storage,lock,*,read=query,run=subprocess.run):
+    number,branch,head = (intent["publication"][k] for k in ("pr","branch","head"))
+    def current():
+        pr = read_draft(binding,number,branch,head,read,require_draft=False)
+        return pr["title"],hashlib.sha256(pr["body"].encode()).hexdigest()
+    wanted = (intent["title"],intent["body"])
+    seen = current()
+    if seen!=wanted:
+        if seen[1]!=intent["previous"]:
+            raise ReviewEvidenceChanged("unreviewed train changes predate the final matrix report")
+        data = dict(title=wanted[0],body=read_plan(storage,wanted[1]).decode())
+        reply = run(["gh","api","--method","PATCH",f'repos/{binding["slug"]}/pulls/{number}',"--input","-","--silent"],
+                    input=json.dumps(data),text=True,capture_output=True,pass_fds=(lock,),cwd=binding["root"],timeout=180)
+        if reply.returncode:
+            raise Refused("final train body publication needs readback")
+    if current()!=wanted:
+        raise ReviewEvidenceChanged("train body or title changed during final publication")
+    return wanted[1]
+
+
+def train_metadata_check_passed(slug, branch, train, changed, read=query):
+    filters = urlencode(dict(event="pull_request", branch=branch, head_sha=train["head"], per_page=100))
+    runs = read(["api", f"repos/{slug}/actions/workflows/pr-metadata.yml/runs?{filters}"])["workflow_runs"]
+    matching = [row for row in runs if row["event"]=="pull_request" and row["head_branch"]==branch
+                and row["head_sha"]==train["head"] and row["head_repository"]["full_name"].casefold()==slug.casefold()
+                and (not row["pull_requests"] or any(p["number"]==train["pr"] for p in row["pull_requests"]))]
+    if not matching or not changed:
+        return False
+    latest = max(matching, key=lambda row:row["id"])
+    return (latest["created_at"]>=changed and latest["status"]=="completed" and latest["conclusion"]=="success")
+
+
+def current_train_checks(binding, train, run=subprocess.run):
+    """Use the train PR's current job results. The commit rollup also counts superseded runs."""
+    gate = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/qa-gate-check.py"))
+    if any(row["id"]=="codeql" for row in binding["project"].get("matrix",[])):
+        return not gate["check_scanning"](str(train["pr"]),binding["slug"],train["head"],
+                                          binding["project"].get("codeScanningBillingException") is True)
+    result = run(["gh","pr","checks",str(train["pr"]),"--repo",binding["slug"],"--json","name,bucket"],
+                 text=True,capture_output=True,timeout=90)
+    if result.returncode not in (0,1,8) or not result.stdout.strip():
+        return False
+    checks = json.loads(result.stdout)
+    return bool(checks) and all(row["bucket"] in (("pass",) if gate["SCANNING"].fullmatch(row["name"])
+                                                  else gate["PASSING_CHECKS"]) for row in checks)
+
+
+def promote_verified(binding,observation,prepared,storage,lock,*,run=subprocess.run):
+    train = observation["train"]
+    packet = json.loads(read_plan(storage,prepared["verifiedProvenance"]))
+    if ((packet["pr"],packet["head"],packet["body"])!=(train["pr"],train["head"],train["body"])
+            or packet["report"]["exit"]!=0 or train["body"]!=prepared["provenanceReport"]["body"]):
+        raise Refused("the final provenance evidence differs from the train at merge time")
+    program = Path(__file__).resolve().parents[1]/"scripts/train-promote"
+    with review_checkout(binding) as source:
+        if git(source["root"],"rev-parse","HEAD")!=train["base"]:
+            raise ReviewEvidenceChanged("default branch advanced before the merge")
+        branch = observation["branch"]
+        pull = inspect_pull(binding,train["pr"],train["head"],include_body=True,promotion=True)
+        if (pull["state"]!="OPEN" or pull["base"]!=binding["branch"] or pull["headBranch"]!=branch
+                or hashlib.sha256(pull["body"].encode()).hexdigest()!=train["body"]):
+            raise ReviewEvidenceChanged("the hosted train changed after provenance review")
+        if pull["unresolved"]:
+            raise Refused("train has unresolved review threads")
+        if pull["draft"]:
+            run(["gh","pr","ready",str(train["pr"]),"--repo",binding["slug"]],check=True,cwd=source["root"],
+                pass_fds=(lock,),text=True,capture_output=True,timeout=90)
+            return None
+        if pull["mergeState"] not in ("CLEAN","HAS_HOOKS","UNSTABLE") or not current_train_checks(binding,train):
+            return None
+        if (Path(source["root"])/".github/workflows/pr-metadata.yml").is_file():
+            changed = max(filter(None,(pull["lastEditedAt"],pull["readyAt"])),default=None)
+            if not pull["readyAt"] or not train_metadata_check_passed(binding["slug"],branch,train,changed):
+                return None
+        reply = run([program,str(train["pr"]),"--json","--verified-body="+train["body"]],cwd=source["root"],
+                    env=dict(os.environ,PROCESS_PROJECT_ROOT=source["root"]),pass_fds=(lock,),stdin=subprocess.DEVNULL,
+                    text=True,capture_output=True,timeout=900)
+    if reply.returncode:
+        log = save_bytes(storage,(reply.stdout+"\n"+reply.stderr).encode())
+        raise Refused(f"promotion requires hosted reconciliation (exit {reply.returncode}, log {log})")
+    result = json.loads(reply.stdout)
+    if result["pr"]!=train["pr"] or result["train"]!=observation["branch"] or result["exit"]!=0 or not result["verified_merge"]:
+        raise Refused("promotion writer did not confirm the merged train")
+    return result

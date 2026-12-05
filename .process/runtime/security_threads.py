@@ -1,0 +1,65 @@
+"""Resolve the original security thread only after a signed independent recheck at the corrected head."""
+from .dispatch import Refused
+from .tracker import query
+
+
+THREAD="""query($id:ID!){node(id:$id){... on PullRequestReviewThread{id isResolved path
+  pullRequest{number headRefOid state repository{nameWithOwner}} comments(first:2){totalCount nodes{
+    fullDatabaseId body originalLine originalCommit{oid} author{login} pullRequestReview{fullDatabaseId}
+  }}}}}"""
+RESOLVE="""mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}"""
+
+
+def resolve_verified(binding,action,packet,report,unresolved,fence,*,read=query):
+    if action["disposition"]!="approved" or report["verdict"]!="pass" or report["head"]!=action["head"]:
+        raise Refused("verified corrected head required for security thread resolution")
+    prior=packet["rechecks"]
+    results=report["rechecks"]
+    if not all(r["fixed"] for r in results) or [r["id"] for r in results]!=[p["id"] for p in prior]:
+        raise Refused("security rechecks must verify every assigned finding")
+    targets={}
+    for item,result in zip(prior,results):
+        finding=item["finding"]
+        key=(str(item["review"]),item["head"],finding["path"],finding["line"],f'[{finding["level"]}] {finding["body"]}')
+        targets[key]=f'Verified at {action["head"]}. '+result["evidence"]
+    caller=read(["api","user"])["login"]
+    def observe(thread):
+        reply=read(["api","graphql","-f","query="+THREAD,"-f","id="+thread])
+        node=(reply.get("data") or {}).get("node") or {}
+        pr=node.get("pullRequest") or {}
+        if (reply.get("errors") or node.get("id")!=thread or pr.get("number")!=action["pr"] or pr["state"]!="OPEN"
+                or pr["headRefOid"]!=action["head"] or pr["repository"]["nameWithOwner"].casefold()!=binding["slug"].casefold()):
+            raise Refused("review thread no longer belongs to the expected open PR head")
+        return node
+    for row in unresolved:
+        if not any(item["finding"]["path"]==row["path"] for item in prior):
+            continue
+        thread=row["thread"]
+        node=observe(thread)
+        comments=node["comments"]
+        if node["isResolved"] or comments["totalCount"] not in (1,2) or len(comments["nodes"])!=comments["totalCount"]:
+            continue
+        original=comments["nodes"][0]
+        if (original.get("author") or {}).get("login")!=caller:
+            continue
+        key=(str(original["pullRequestReview"]["fullDatabaseId"]),original["originalCommit"]["oid"],
+             node["path"],original["originalLine"],original["body"])
+        body=targets.get(key)
+        if not body:
+            continue
+        if comments["totalCount"]==1:
+            fence()
+            if observe(thread)!=node:
+                raise Refused("security thread changed before replying")
+            endpoint=f'repos/{binding["slug"]}/pulls/{action["pr"]}/comments/{original["fullDatabaseId"]}/replies'
+            read(["api","--method","POST",endpoint,"-f","body="+body])
+        latest=observe(thread)
+        replies=latest["comments"]
+        if (latest["isResolved"] or replies["totalCount"]!=2 or len(replies["nodes"])!=2 or
+                replies["nodes"][0]!=original or (replies["nodes"][1].get("author") or {}).get("login")!=caller
+                or replies["nodes"][1]["body"]!=body):
+            continue
+        fence()
+        response=read(["api","graphql","-f","query="+RESOLVE,"-f","id="+thread])
+        if response.get("errors") or not observe(thread)["isResolved"]:
+            raise Refused("security thread resolution needs readback")

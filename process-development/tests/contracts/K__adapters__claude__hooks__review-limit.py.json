@@ -1,0 +1,8 @@
+{
+  "path": "K/adapters/claude/hooks/review-limit.py",
+  "effects": "installed-claude-hook",
+  "events": "overlay__.process__adapters__claude__hooks__review-limit.py.json",
+  "unitCases": [
+    "test_review_permit_policy.ReviewPermitPolicyTests.test_hook_leaves_unrelated_commands_alone_and_refuses_invalid_review_input"
+  ]
+}

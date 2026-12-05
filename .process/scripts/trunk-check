@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Check every mechanical Ready condition of a pull request: base, closing issue, clean merge onto the default branch,
+# no other open PR's commits, no train-generated files, checks, code scanning, alerts, threads, delivery, and an
+# unchanged head. Prints one PASS, FAIL or UNSETTLED line each.
+# Usage: trunk-check <pr> [--task <n> | --queue <queue.json>] [--json]. The logic is in trunk-check.py; see its docstring for the lines, the
+# inputs and the exit codes.
+exec python3 -I -B "$(dirname "$0")/trunk-check.py" "$@"

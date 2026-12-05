@@ -1,0 +1,6 @@
+{
+  "entry": ".process/scripts/check-mirrors.sh",
+  "pairs": 37,
+  "equivalentExit": 0,
+  "driftExit": 1
+}

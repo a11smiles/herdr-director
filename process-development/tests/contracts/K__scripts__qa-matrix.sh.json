@@ -1,0 +1,13 @@
+{
+  "path": "K/scripts/qa-matrix.sh",
+  "effects": "project-native-suite",
+  "nativeSuite": "run_qa_matrix.py",
+  "nativeCases": 139,
+  "refusal": {
+    "argv": [
+      "--invalid"
+    ],
+    "status": 2,
+    "usage": "usage: qa-matrix.sh"
+  }
+}

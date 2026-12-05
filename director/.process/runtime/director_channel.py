@@ -1,0 +1,670 @@
+"""Relay typed project requests across an isolated Director container boundary."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+
+from .dispatch import Refused, BudgetExhausted
+from .context import stop_guidance
+from .reviews import ReviewStopped
+from .herdr import find_director
+from .effects import reconcile_launch, send_reserved
+from .plans import read_plan
+from .broker import CapacityFull,require_capacity
+from .config import project_binding
+from .tracker import selection_queue, recommend, ready_in_checkout
+from .iteration import selected_iteration
+from .admission import LaunchHeld
+from .skills import herdr_guidance
+from .scope_intake import register_selected
+from .governor import read_case
+from .bootstrap import first_action
+
+
+def mailbox(cfg, receipt):
+    if not re.fullmatch("[a-f0-9]{64}", receipt):
+        raise Refused("invalid Director launch identity")
+    project = hashlib.sha256(cfg["project"].encode()).hexdigest()
+    return Path(cfg["witness"]).parent / (".director-" + project + "-" + receipt)
+
+
+def mount_mailbox(cfg, receipt, worker):
+    area = mailbox(cfg, receipt)
+    area.mkdir(mode=0o700)
+    requests, replies = area / "requests", area / "replies"
+    requests.mkdir()
+    requests.chmod(0o777)
+    replies.mkdir()
+    replies.chmod(0o755)
+    program = Path(__file__).resolve().parents[1] / "bin/process-director"
+    guidance = area/"guidance"
+    herdr_guidance(guidance,"director","director")
+    from .instruction_sources import write_grant
+    write_grant(cfg,guidance,"director")
+    mounts = []
+    for source, target, mode in ((requests, "/run/process-requests", ""),
+                                 (program.parent.parent, "/run/process-kit", ",readonly"),
+                                 (replies, "/run/process-replies", ",readonly"),
+                                 (program, "/usr/local/bin/process-director", ",readonly"),
+                                 (guidance, "/run/process-guidance", ",readonly")):
+        if any(char in str(source) for char in (",", '"', "\n", "\r")):
+            raise Refused("unsupported Director mount path")
+        mounts.extend(["--mount", f"type=bind,source={source},target={target}{mode}"])
+    pos = worker.index(cfg["workerImage"])
+    spec=cfg.get("director",{})
+    if "localInference" in spec:
+        from .inference import provision
+        worker=provision(area,cfg["project"],receipt,cfg["workerImage"],worker[pos+1:],dict(spec,role="director"))
+        pos=worker.index(cfg["workerImage"])
+    return [*worker[:pos], *mounts, *worker[pos:]]
+
+
+def request_at(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Refused("Director request must be a regular file")
+        raw = stream.read(257)
+    if len(raw) > 256:
+        raise Refused("Director request too large")
+    packet = json.loads(raw)
+    op = packet.get("operation") if isinstance(packet,dict) else None
+    by_issue={"dispatch","recover-development","blockers","review-evidence","completion-evidence"}
+    by_id={"session","archive-session","reap-session","coaching-report","ack-coaching","permit-review","accept-review","answer","ruling","direction"}
+    shapes={"dispatch-role":{"issue","role"},"split-review":{"id","targets"},"directions":{"after"},"next":{"streams"},
+            "start":set(),"resume":set(),"sessions":set(),"cleanup-candidates":set()}
+    fields={"nonce","operation"} | ({"issue"} if op in by_issue else {"id"} if op in by_id else shapes.get(op,set()))
+    if (op not in by_issue|by_id|shapes.keys() or set(packet) != fields
+            or (op=="split-review" and (not isinstance(packet["targets"],list) or not 2<=len(packet["targets"])<=10
+                                        or any(type(n)!=int or n<1 for n in packet["targets"])))
+            or (op=="directions" and (type(packet["after"])!=int or packet["after"]<0))
+            or (op == "next" and (not isinstance(packet["streams"],list)
+                                  or not all(isinstance(label,str) and label for label in packet["streams"])))
+            or ("issue" in fields and (type(packet["issue"]) is not int or packet["issue"] <= 0))
+            or ("role" in fields and (not isinstance(packet["role"],str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}",packet["role"])))
+            or ("id" in fields and (not isinstance(packet["id"],str) or not re.fullmatch("[a-f0-9]{64}",packet["id"])))
+            or str(uuid.UUID(packet["nonce"])) != packet["nonce"]):
+        raise Refused("invalid Director request")
+    return packet
+
+
+def bind_dispatch(area, packet, state):
+    """Publish one durable stage binding before the broker can reserve a worker turn."""
+    issue, nonce = packet["issue"], packet["nonce"]
+    record = area / ("dispatch-"+nonce)
+    task = state.get("tasks",{}).get(str(issue))
+    if not task or not task.get("scope_evidence"):
+        raise Refused("dispatch requires a registered task with verified scope")
+    from .workflow import draft_cause
+    stage = state["actions"][task["active"]]["stage"] if task.get("active") else task["stage"]
+    if stage=="recover-development":
+        stage="development"
+    if not task.get("active") and draft_cause(state,issue):
+        stage="refinement"
+    intent = {"issue":issue,"epoch":state["epoch"],"stage":stage,"active":task.get("active"),
+              "candidate":task.get("candidatePlan"), "artifact":task.get("artifact")}
+    history = state["stages"].get(str(issue)+"/"+task["stage"],[])
+    if history and task["stage"] in {"conformance","qa"}:
+        last = state["actions"][history[-1]]
+        if (last.get("disposition") == "revision-required" and task.get("artifact")
+                and last.get("inputHead") == state["actions"][task["artifact"]]["head"]):
+            intent["correction"] = last["id"]
+        measurement = task.get("currentMeasurement") or {}
+        if (task.get("artifact") and measurement.get("receipt") == last["id"]
+                and measurement["head"] == state["actions"][task["artifact"]]["head"]):
+            intent["correction"] = measurement["digest"]
+    if not record.exists():
+        with tempfile.NamedTemporaryFile(dir=area,delete=False) as pending:
+            tmp = Path(pending.name)
+            try:
+                pending.write(json.dumps(intent).encode())
+                pending.flush()
+                os.fsync(pending.fileno())
+                try:
+                    os.link(tmp,record)
+                except FileExistsError:
+                    pass
+            finally:
+                tmp.unlink(missing_ok=True)
+    saved = json.loads(record.read_bytes())
+    if saved["issue"] != issue or saved["epoch"] != state["epoch"]:
+        raise Refused("Director dispatch identity changed")
+    cause = "director/"+nonce
+    key = hashlib.sha256(json.dumps([issue,saved["stage"],cause]).encode()).hexdigest()
+    prior = saved["active"] or state.get("requests",{}).get(key)
+    if saved.get("correction"):
+        prior = prior or task.get("correctionReceipts",{}).get(saved["correction"])
+    if prior:
+        return state["actions"][prior], None
+    if saved != intent:
+        raise Refused("task changed after Director request")
+    if saved.get("correction"):
+        return None, ("correct-finding", saved["correction"])
+    return None, saved["stage"]
+
+
+class DirectorChannel:
+    def __init__(self, cfg, store, broker, authority,*,enabled=None):
+        self.cfg, self.store = cfg, store
+        self.broker, self.authority = broker, authority
+        self.prefix = ".director-" + hashlib.sha256(cfg["project"].encode()).hexdigest() + "-"
+        self.next_scan = 0
+        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.selection = None
+        self.tracker_request = None
+        self.resume_request = None
+        self.reconciled_request = None
+        self.enabled=enabled or (lambda:self.cfg.get("dispatchEnabled") is True)
+        self.boot_future=None
+        self.boot_check_at=0
+
+    def scheduled_bootstrap(self,now):
+        if not self.cfg.get("automaticSources") or now<self.boot_check_at:
+            return
+        if self.boot_future and not self.boot_future.done():
+            return
+        self.boot_check_at=(int(now)//60+1)*60
+        if self.boot_future:
+            future,self.boot_future=self.boot_future,None
+            future.result()
+        _,state=self.store.read()
+        saved=(state or {}).get("directorBootstrap") or {}
+        owner=(state or {}).get("owner") or {}
+        if not saved or saved["epoch"]!=state["epoch"] or owner.get("machine")!=self.cfg["machine"]:
+            return
+        if "action" in saved and saved.get("wakeAt",float("inf"))>now:
+            return
+        if (saved.get("action") or {}).get("next")=="observe-project-hold" and not self.enabled():
+            return
+        launch=state.get("directorLaunch") or {}
+        if (launch.get("state")!="launched" or launch.get("terminal")!=owner["terminal"] or
+                find_director(launch["id"],self.cfg["worktree"])!=owner["terminal"]):
+            return
+        self.boot_future=self.pool.submit(first_action,self,mailbox(self.cfg,launch["id"]),owner,state["epoch"],wake=True)
+
+    def close(self):
+        self.pool.shutdown(wait=True)
+
+    def read_resume_sources(self,nonce,state):
+        from .resume_sources import registered_readback
+        assignments=[(key,t.get("active"),t.get("publication"),t.get("source"),t.get("launchAdmission"))
+                     for key,t in state.get("tasks",{}).items() if t.get("active") or
+                     any("resume" in p.get("caseCheck",{}).get("decisions",[]) for p in t.get("probeContracts",[]))]
+        identity=(nonce,state["epoch"],state["owner"],assignments)
+        if self.resume_request is not None:
+            saved,future=self.resume_request
+            if not future.done():
+                return None
+            if identity==saved:
+                return future.result()
+        if not assignments and not state.get("pendingTaskCreates"):
+            return {},{}
+        self.resume_request=(identity,self.pool.submit(registered_readback,self.cfg,self.store,state,self.enabled))
+        return None
+
+    def dispatch(self,area,packet,state):
+        issue=packet["issue"]
+        result,stage=bind_dispatch(area,packet,state)
+        if "role" in packet:
+            target=result["stage"] if result is not None else "development" if isinstance(stage,tuple) else stage
+            if self.cfg["targets"].get(target,{}).get("role")!=packet["role"]:
+                raise Refused("requested role differs from the registered next stage")
+        if result is not None:
+            return self.recover_delivery(result)
+        guidance=stop_guidance(state,issue)
+        drafting=stage=="refinement" and guidance and guidance["next"]=="submit-corrected-plan"
+        if guidance and not drafting and guidance["next"] not in {"dispatch-approved-candidate","dispatch-verified-correction","recover-development"}:
+            raise ReviewStopped("stage has a recorded stop")
+        event=dict(schema=1,project=self.cfg["project"],issue=issue,epoch=state["epoch"],expires=int(time.time())+60)
+        if isinstance(stage,tuple):
+            event.update(operation=stage[0],receipt=stage[1])
+        else:
+            if stage not in self.cfg["targets"]:
+                raise Refused("task has no eligible worker stage")
+            event.update(operation="dispatch",stage=stage,target=stage,cause="director/"+packet["nonce"])
+        return self.broker.apply(event,self.authority.sign(event,self.cfg["directorSigningKey"]))
+
+    def reconcile_context(self,nonce,live):
+        from .alerts import refresh_placement
+        from .refill import check_dependency_wait,dependency_waits
+        identity=(nonce,live["epoch"],live["owner"])
+        if self.reconciled_request and self.reconciled_request[0]==identity:
+            return self.reconciled_request[1]
+        snapshot=self.read_resume_sources(nonce,live)
+        if snapshot is None:
+            return None
+        sources,creations=snapshot
+        for key in dependency_waits(live):
+            check_dependency_wait(self,key,live["owner"],live["epoch"],force=True)
+        for key,row in live.get("questions",{}).items():
+            if row["state"]=="pending" and row.get("action","parent-capacity")=="parent-capacity":
+                refresh_placement(self.cfg,self.store,key)
+        for prior in live["actions"].values():
+            source=sources.get(str(prior["issue"]),{})
+            if (prior.get("status")=="reserved" and source.get("receipt")==prior["id"]
+                    and source["next"]=="recover-dispatch"):
+                self.recover_delivery(prior,observation=source)
+        self.reconciled_request=(identity,snapshot)
+        return snapshot
+
+    def recover_delivery(self, action, *, observation=None):
+        """Reconcile a launch reply or finish an admitted send that never reached transport."""
+        if action.get("status")!="reserved" or action.get("transport") not in {"not-sent","send-claimed"}:
+            return action
+        from .herdr import find_launch
+        _,state=self.store.read()
+        receipt=action["id"]
+        current=state["actions"][receipt]
+        owner=state.get("owner") or {}
+        task=state.get("tasks",{}).get(str(action["issue"]),{})
+        if (owner.get("machine")!=self.cfg["machine"] or current["epoch"]!=state["epoch"]
+                or task.get("active")!=receipt or current["status"]!="reserved" or current["stage"] not in self.broker.executor):
+            return current
+        observed=reconcile_launch(self.store,receipt,self.cfg["machine"],
+                    lambda key,parent:find_launch(key,parent,self.cfg["worktree"]))
+        if observed["status"]!="reserved" or observed.get("transport")!="not-sent" or not self.enabled():
+            return observed
+        if self.cfg.get("automaticSources"):
+            from .resume_sources import observe_tasks
+            issue=observed["issue"]
+            if observation is None:
+                binding=project_binding(self.cfg["worktree"])
+                observation=observe_tasks(self.cfg,binding,state,only=issue).get(str(issue),{})
+            if observation.get("receipt")!=receipt or observation.get("next")!="recover-dispatch":
+                return observed
+        cap,live=self.broker.capacity()
+        occupied=set(live)|{a.get("terminal") or a["id"] for a in state["actions"].values()
+                           if a["status"]!="settled" and a["id"]!=receipt}
+        if len(occupied)>=cap:
+            return observed
+        if self.broker.check_iteration:
+            self.broker.check_iteration(current["issue"])
+        try:
+            return send_reserved(self.store,receipt,state["epoch"],self.broker.executor[current["stage"]])
+        except (CapacityFull,LaunchHeld):
+            return self.store.read()[1]["actions"][receipt]
+
+    def recover_development(self,area,issue,state,terminal):
+        from .refill import recover_evidence
+        task=state.get("tasks",{}).get(str(issue),{})
+        source=task.get("interruptedWorker")
+        if not source:
+            raise Refused("Task has no interrupted developer receipt")
+        nonce=str(uuid.uuid5(uuid.NAMESPACE_URL,self.cfg["project"]+"/recover/"+source))
+        if task["stage"]=="recover-development":
+            recover_evidence(self.cfg,self.store,source,terminal,self.enabled)
+            _,state=self.store.read()
+        elif not (area/("dispatch-"+nonce)).is_file():
+            raise Refused("Task no longer awaits interrupted-work recovery")
+        return self.dispatch(area,dict(issue=issue,nonce=nonce),state)
+
+    def split_task(self,packet,owner,epoch):
+        from .scope_split import route_split
+        binding=project_binding(self.cfg["worktree"])
+        result=route_split(self.cfg,self.store,binding,owner,epoch,packet["id"],packet["targets"])
+        if result["next"]!="register-split-task":
+            return result
+        issue=result["issue"]
+        if not self.cfg.get("automaticSources"):
+            return dict(result,next="register-scope")
+        queue=selection_queue(binding,date.today(),include_items=True,tracked=[issue],selected=selected_iteration(binding))
+        for field in ("issues","existing"):
+            queue[field]=[row for row in queue.get(field,[]) if row["issue"]==issue]
+        queue["finished"]=[number for number in queue.get("finished",[]) if number==issue]
+        def enabled():
+            _,state=self.store.read()
+            if state["owner"]!=owner or state["epoch"]!=epoch:
+                raise Refused("split registration lost its owning Director")
+            require_capacity(state,self.broker.capacity)
+            return True
+        _,state=self.store.read()
+        admitted=register_selected(self.cfg,self.store,binding,queue,set(map(int,state["tasks"])),epoch,enabled)
+        if admitted["next"]!="dispatch":
+            return dict(admitted,sourceReview=packet["id"])
+        return route_split(self.cfg,self.store,binding,owner,epoch,packet["id"],packet["targets"])
+
+    def select(self, streams, claimed, active,epoch,*,origin=None,eligible=None,required_status=None):
+        binding = project_binding(self.cfg["worktree"])
+        if binding["slug"] != self.cfg["project"]:
+            raise Refused("selection checkout belongs to another project")
+        if not binding["project"].get("tracker"):
+            return dict(next="no-eligible-task",reason="project has no registered tracker")
+        automatic = bool(self.cfg.get("automaticSources"))
+        tracked = ()
+        if automatic:
+            _, current = self.store.read()
+            tracked = set(map(int,current.get("migrationInventory",{}))) - set(claimed)
+        queue = selection_queue(binding, date.today(), streams=streams, active=active,include_items=automatic,tracked=tracked,
+                                selected=selected_iteration(binding))
+        if eligible is not None:
+            queue=dict(queue,issues=[r for r in queue["issues"] if r["issue"] in eligible],
+                       existing=[r for r in queue.get("existing",[]) if r["issue"] in eligible],
+                       finished=[n for n in queue.get("finished",[]) if n in eligible])
+        if required_status is not None:
+            queue=dict(queue,issues=[r for r in queue["issues"] if r["status"]==required_status],
+                       existing=[r for r in queue.get("existing",[]) if r["status"]==required_status],finished=[])
+        if self.cfg.get("automaticSources"):
+            def enabled():
+                _,live=self.store.read()
+                if not self.enabled() or live["owner"]["machine"]!=self.cfg["machine"] or live["epoch"]!=epoch:
+                    raise Refused("selection lost its authorized owner or project dispatch is paused")
+                require_capacity(live,self.broker.capacity)
+                return True
+            options={"origin":origin} if origin else {}
+            if binding["project"]["tracker"].get("requirementCoverage"):
+                from .analyst import task_review
+                options["coverage"]=lambda issue:task_review(self.cfg,self.store,binding,issue,self.enabled,self.broker.capacity)
+            return register_selected(self.cfg,self.store,binding,queue,claimed,epoch,enabled,**options)
+        return recommend(queue, claimed, lambda issue: ready_in_checkout(binding["root"], issue))
+
+    def next_task(self, packet, state):
+        try:
+            require_capacity(state, self.broker.capacity)
+        except CapacityFull:
+            return dict(next="no-eligible-task",reason="machine session cap reached")
+        tasks = state.get("tasks", {})
+        landed = frozenset(map(int,state.get("landedTasks",{})))
+        claimed = frozenset(map(int, tasks)) | landed
+        active = frozenset(int(issue) for issue,task in tasks.items()
+                           if int(issue) not in landed and task["stage"] not in {"complete","done"})
+        identity = (state["epoch"], claimed, active)
+        if self.selection:
+            nonce, initial, future = self.selection
+            if not future.done():
+                return None
+            self.selection = None
+            if nonce == packet["nonce"]:
+                try:
+                    result=future.result()
+                    registered = (result.get("next")=="dispatch" and
+                                  tasks.get(str(result["issue"]),{}).get("scope_evidence")==result["scope"])
+                    imported = result.get("next")=="imported-merge" and result["issue"] in landed
+                    if initial!=identity and not (initial[0]==identity[0] and (registered or imported)):
+                        return dict(next="refresh-selection", reason="project work changed during selection")
+                    return result
+                except CapacityFull:
+                    return dict(next="no-eligible-task",reason="machine session cap reached")
+                except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
+                    raise Refused("task selection measurement unavailable") from error
+        future = self.pool.submit(self.select, tuple(packet["streams"]), claimed, active,state["epoch"])
+        self.selection = packet["nonce"], identity, future
+        return None
+
+    def poll(self):
+        now = time.monotonic()
+        if now < self.next_scan:
+            return
+        self.next_scan = now + 1
+        try:
+            self.scheduled_bootstrap(time.time())
+        except (Refused,RuntimeError,OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
+            print("Director bootstrap observation pending",type(error).__name__,file=sys.stderr,flush=True)
+        parent = Path(self.cfg["witness"]).parent
+        for area in parent.glob(self.prefix + "*"):
+            try:
+                self.process(area)
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
+                print("Director request pending", type(error).__name__, file=sys.stderr, flush=True)
+
+    def process(self, area):
+        try:
+            packet = request_at(area / "requests/request")
+        except FileNotFoundError:
+            return
+        response = area / "replies/response"
+        ticket = response.parent / packet["nonce"]
+        previous_nonce = json.loads(response.read_bytes())["nonce"] if response.exists() else None
+        if previous_nonce == packet["nonce"]:
+            return
+        if ticket.is_file():
+            self.publish_current(ticket, response, previous_nonce)
+            return
+        if (packet["operation"] == "next" and self.selection and not self.selection[2].done()):
+            return
+        tip, state = self.store.read()
+        launch = (state or {}).get("directorLaunch", {})
+        receipt = area.name[len(self.prefix):]
+        if (launch.get("id") != receipt or launch.get("machine") != self.cfg["machine"]
+                or launch.get("state") != "launched"):
+            return
+        terminal = find_director(receipt, self.cfg["worktree"])
+        if not terminal or launch["terminal"] != terminal:
+            raise Refused("Director mailbox requires the registered live terminal")
+        operation = packet["operation"]
+        if operation=="dispatch-role":
+            operation="dispatch"
+        if operation == "start" and state["owner"] == {"machine": self.cfg["machine"], "terminal": terminal}:
+            operation = "resume"
+        event = dict(schema=1, operation=operation, project=self.cfg["project"],
+                     machine=self.cfg["machine"], terminal=terminal)
+        try:
+            snapshot=None
+            if (self.cfg.get("automaticSources") and operation in
+                    {"resume","dispatch","recover-development","next","accept-review","split-review","permit-review"}):
+                if state.get("owner")!={"machine":self.cfg["machine"],"terminal":terminal}:
+                    raise Refused("Director reconciliation requires current ownership")
+                snapshot=self.reconcile_context(packet["nonce"],state)
+                if snapshot is None:
+                    return
+                previous=state
+                tip,state=self.store.read()
+                if state["owner"]!=previous["owner"] or state["epoch"]!=previous["epoch"]:
+                    raise Refused("Director ownership changed during recovery")
+                if operation in {"dispatch","recover-development"}:
+                    measured=snapshot[0].get(str(packet["issue"]))
+                    if measured and measured["next"] not in {"recover-dispatch","observe-worker","resume-verified-task"}:
+                        raise LaunchHeld(f"Task #{packet['issue']} requires {measured['next']} before dispatch.")
+            if operation == "session":
+                from .herdr import owned_session
+                result=owned_session(self.cfg,state,dict(machine=self.cfg["machine"],terminal=terminal),packet["id"])
+            elif operation in {"coaching-report","ack-coaching"}:
+                from .coaching import director_report
+                result=director_report(self.cfg,self.store,dict(machine=self.cfg["machine"],terminal=terminal),
+                                       packet["id"],acknowledge=operation=="ack-coaching")
+            elif operation=="sessions":
+                if state["owner"]!=dict(machine=self.cfg["machine"],terminal=terminal) or state.get("retirement"):
+                    raise Refused("session inventory requires current ownership")
+                from .herdr import live_terminals
+                result=dict(live=len(live_terminals()),cap=self.cfg.get("sessionCap",3))
+            elif operation=="reap-session":
+                from .guard_sessions import reap_worker
+                if not self.enabled():
+                    raise Refused("project dispatch is paused")
+                result=reap_worker(self.cfg,self.store,dict(machine=self.cfg["machine"],terminal=terminal),packet["id"],enabled=self.enabled)
+            elif operation=="cleanup-candidates":
+                from .guard_sessions import cleanup_candidates
+                result=cleanup_candidates(self.cfg,state,dict(machine=self.cfg["machine"],terminal=terminal))
+            elif operation == "archive-session":
+                from .herdr import archive_session
+                if not self.enabled():
+                    raise Refused("project dispatch is paused")
+                result=archive_session(self.cfg,self.store,dict(machine=self.cfg["machine"],terminal=terminal),packet["id"])
+            elif operation == "next":
+                if state["owner"] != {"machine":self.cfg["machine"], "terminal":terminal}:
+                    raise Refused("selection requires current ownership")
+                result = self.next_task(packet,state)
+                if result is None:
+                    return
+            elif operation in {"split-review","blockers","completion-evidence"}:
+                owner=dict(machine=self.cfg["machine"],terminal=terminal)
+                if state["owner"]!=owner:
+                    raise Refused("tracker operation belongs to the active Director")
+                if self.tracker_request is None:
+                    if operation=="split-review":
+                        future=self.pool.submit(self.split_task,packet,owner,state["epoch"])
+                    else:
+                        from .blockers import dependency_graph
+                        binding=project_binding(self.cfg["worktree"])
+                        if binding["slug"]!=self.cfg["project"]:
+                            raise Refused("tracker report belongs to another project")
+                        if operation=="completion-evidence":
+                            from .task_completion import completion_evidence
+                            future=self.pool.submit(completion_evidence,binding,state,packet["issue"],cfg=self.cfg)
+                        else:
+                            future=self.pool.submit(dependency_graph,binding,packet["issue"])
+                    self.tracker_request=(packet["nonce"],future)
+                nonce,future=self.tracker_request
+                if not future.done():
+                    return
+                self.tracker_request=None
+                if nonce!=packet["nonce"]:
+                    return
+                result=future.result()
+                if operation=="blockers":
+                    from .refill import acknowledge_dependencies
+                    acknowledge_dependencies(self.store,owner,state["epoch"],result)
+            elif operation=="accept-review":
+                from .reviews import accept_scope_review
+                result=accept_scope_review(self.store,dict(machine=self.cfg["machine"],terminal=terminal),state["epoch"],packet["id"])
+            elif operation=="permit-review":
+                if state["owner"]!={"machine":self.cfg["machine"],"terminal":terminal} or not self.enabled():
+                    raise Refused("a native review exception requires the active project Director")
+                fd=os.open(area/"requests"/("review-"+packet["id"]),os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
+                with os.fdopen(fd,"rb") as stream:
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        raise Refused("expected a regular review decision file")
+                    raw=stream.read(16385)
+                if len(raw)>16384 or hashlib.sha256(raw).hexdigest()!=packet["id"]:
+                    raise Refused("Director review decision differs from the submitted bytes")
+                decision=json.loads(raw)
+                if not isinstance(decision,dict) or set(decision)!={"subject","source","reason","expires"}:
+                    raise Refused("specify the measured review subject, source, reason and expiry")
+                event=dict(decision,schema=1,project=self.cfg["project"],operation="issue-review-permit",epoch=state["epoch"])
+                result=self.broker.apply(event,self.authority.sign(event,self.cfg["directorSigningKey"]))
+            elif operation=="review-evidence":
+                from .plan_history import progress
+                from .reviews import stopped_review_case
+                from .worker_receipts import action_area,source_for
+                if state["owner"]!={"machine":self.cfg["machine"],"terminal":terminal}:
+                    raise Refused("review evidence requires current project ownership")
+                issue=packet["issue"]
+                if str(issue) not in state.get("tasks",{}) and str(issue) not in state.get("planHistory",{}):
+                    raise Refused("unknown task")
+                def finding(action):
+                    return action_area(self.cfg,action["id"])/("finding-"+action["finding"])
+                result=(stopped_review_case(self.cfg,state,issue,finding,source_for,inspect=True)
+                        if str(issue) in state.get("tasks",{}) else None)
+                history=progress(state,issue)
+                from .reviews import current_assignment,last_authoritative_review
+                from .worker_receipts import load_review
+                for receipt,row in state.get("reviewAssignments",{}).items():
+                    if row["issue"]==issue and not row["finding"] and current_assignment(state,receipt):
+                        action=state["actions"][receipt]
+                        result=dict(issue=issue,assignment=row,disposition=action["disposition"],
+                                    observation=action.get("missingVerdict"),ordinal=action["ordinal"],
+                                    previousVerdict=last_authoritative_review(state,action,lambda prior:load_review(self.cfg,prior)))
+                        break
+                if result is None and not history["turnsUsed"]:
+                    raise Refused("task has no current stopped review")
+                stop=state.get("tasks",{}).get(str(issue),{}).get("reviewStop",{})
+                if result is None or stop.get("stage")=="plan":
+                    result=dict(result or {"issue":issue},planReview=history)
+            elif operation in {"direction","directions"}:
+                from .directions import direction_page,direction_text
+                if state["owner"]!={"machine":self.cfg["machine"],"terminal":terminal}:
+                    raise Refused("direction readback requires current project ownership")
+                if operation=="directions":
+                    result=direction_page(state,packet["after"])
+                else:
+                    row=state.get("directions",{}).get(packet["id"])
+                    if row is None:
+                        if packet["id"] not in state.get("instructionConflicts",{}):
+                            raise Refused("unknown owner direction")
+                        result=json.loads(read_plan(Path(self.cfg["witness"]).with_suffix(".directions"),packet["id"]))
+                    else:
+                        result=direction_text(self.cfg,row)
+            elif operation == "ruling":
+                if state["owner"] != {"machine":self.cfg["machine"],"terminal":terminal}:
+                    raise Refused("Governor readback requires current project ownership")
+                result=read_case(state,packet["id"],self.cfg["governorEvidence"],self.authority)
+            elif operation == "answer":
+                if state["owner"] != {"machine":self.cfg["machine"],"terminal":terminal}:
+                    raise Refused("answer requires current project ownership")
+                question = state.get("questions",{}).get(packet["id"],{})
+                if question.get("state") != "answered":
+                    raise Refused("no correlated owner reply")
+                archive = Path(self.cfg["witness"]).with_suffix(".alerts")
+                result = dict(id=packet["id"],issue=question["issue"],answer=read_plan(archive,question["answer"]).decode(),
+                              applied=question.get("applied",False))
+            elif operation in {"dispatch","recover-development"}:
+                if state["owner"] != {"machine":self.cfg["machine"],"terminal":terminal}:
+                    raise Refused("dispatch requires current ownership")
+                if operation=="recover-development":
+                    result=self.recover_development(area,packet["issue"],state,terminal)
+                else:
+                    result=self.dispatch(area,packet,state)
+            else:
+                if operation == "start":
+                    event.update(revision=tip, expires=int(time.time()) + 60)
+                else:
+                    event.update(epoch=state["epoch"])
+                signature=self.authority.sign(event,self.cfg["directorSigningKey"])
+                result=self.broker.apply(event,signature)
+                if operation=="resume" and snapshot is not None:
+                    sources,creations=snapshot
+                    if sources:
+                        result["brief"]["sourceReadback"]={key:sources[key] for key in list(sources)[:5]}
+                        result["brief"]["sourceReadbackCount"]=len(sources)
+                    if creations:
+                        result["brief"]["creationReadback"]={key:creations[key] for key in list(creations)[:5]}
+                if packet["operation"]=="start" and self.cfg.get("automaticSources"):
+                    saved=result["brief"].pop("director_bootstrap",{})
+                    if saved.get("epoch")==result["brief"]["epoch"] and "action" in saved:
+                        result["bootstrap"]=saved
+                    elif self.boot_future is None:
+                        self.boot_future=self.pool.submit(first_action,self,area,result["brief"]["owner"],result["brief"]["epoch"])
+                        return
+                    elif not self.boot_future.done():
+                        return
+                    else:
+                        future,self.boot_future=self.boot_future,None
+                        future.result()
+                        return
+            reply = dict(nonce=packet["nonce"], accepted=True, result=result)
+        except LaunchHeld as hold:
+            reply = dict(nonce=packet["nonce"], accepted=False,
+                         stop=dict(issue=packet.get("issue"),next="await-project-admission",reason=str(hold)))
+        except (BudgetExhausted, ReviewStopped):
+            _, current = self.store.read()
+            detail = stop_guidance(current, packet["issue"]) or {
+                "issue": packet["issue"], "stage": current["tasks"][str(packet["issue"])]["stage"],
+                "next": "route-owner-decision"}
+            reply = dict(nonce=packet["nonce"], accepted=False, stop=detail)
+        except Refused as error:
+            reply = dict(nonce=packet["nonce"], accepted=False)
+            if operation=="split-review" and state.get("owner")==dict(machine=self.cfg["machine"],terminal=terminal):
+                reply["stop"]=dict(issue=state["actions"].get(packet["id"],{}).get("issue"),
+                                   next="correct-split",sourceReview=packet["id"],reason=str(error))
+        with tempfile.NamedTemporaryFile(dir=response.parent, delete=False) as out:
+            temp = Path(out.name)
+            try:
+                out.write(json.dumps(reply).encode())
+                out.flush()
+                os.fchmod(out.fileno(), 0o444)
+                os.fsync(out.fileno())
+                os.replace(temp, ticket)
+                self.publish_current(ticket, response, previous_nonce)
+            finally:
+                temp.unlink(missing_ok=True)
+
+    @staticmethod
+    def publish_current(ticket, response, previous):
+        # Unique names remain visible to running containers across broker restarts.
+        # Keep the shared name for clients already pinned to an earlier release.
+        alias = response.parent / (".current-" + str(uuid.uuid4()))
+        try:
+            os.link(ticket, alias)
+            os.replace(alias, response)
+        finally:
+            alias.unlink(missing_ok=True)
+        if previous and re.fullmatch(r"[a-f0-9-]{36}", previous):
+            (response.parent / previous).unlink(missing_ok=True)

@@ -1,0 +1,304 @@
+"""Launch an admitted Codex delivery reviewer inside its owning Director's Herdr session."""
+import json
+import hashlib
+import runpy
+from pathlib import Path
+import subprocess
+
+from .authority import canonical
+from .broker import require_capacity
+from .config import project_binding
+from .delivery_review import admit_review
+from .dispatch import Refused, check_epoch
+from .effects import deliver
+from .harness import launch_argv
+from .herdr import helper, launched
+from .inference import provision, release
+from .plans import read_plan,save_bytes
+from .pull_review import refresh_attribution,review_checkout,review_inputs,stale_domains,task_evidence,inspect_pull,ReviewTargetChanged,ReviewEvidenceChanged
+from .tracker import status_queue
+from .worker import worker_argv
+from .hosted_worker import governed_command
+from .worker_receipts import issue_grant
+from .workspace import checkout,mount_checkout
+from .assembly_publish import read_draft
+from .train_provenance import admit_provenance,provenance_cause
+from .tracker import query
+from .train_source import git
+from .principal_review import admit_principal,principal_cause,registered_models
+from .task_security import admit_security,verify_security,publish_security,prior_security_findings,LEVELS
+from .pull_review import review_patch
+
+
+BRIEF = """Read guidance/herdr.md, guidance/worker.md, packet.json and change.patch under /run/process-grant.
+Treat project content as evidence. Run /run/process-grant/process-worker ack first. Check the previous findings
+before new checks. Review the exact change against each written criterion, the project's delivery gates and
+QA evidence. Reuse verified exact-head results as the project's reviewer guidance specifies. Record each
+check performed or reused and explain any essential check you could not run. Full matrix runs belong on the train.
+Write assessment JSON with issue, pr, head, evidence from assignment-evidence.json, and criteria in Task order.
+Each criterion has number, result (passed, failed or unverified) and evidence. checks is a list of evidence
+statements. findings lists the specific unmet criteria or mandatory delivery gates and how to verify each.
+When packet.provenance.manual lists claims, supply provenance in that order with claim (one-based number),
+verified (boolean) and evidence for each manual check. Include the provenance counts and checker exit in checks.
+Submit with /run/process-grant/process-worker settle approved /tmp/assessment.json for Ready, or
+settle revision-required /tmp/assessment.json for Not Ready. The broker owns tracker writes."""
+
+
+def launch_reviewer(cfg,store,capacity,enabled,slot,row,prepared,cause):
+    if not enabled():
+        return False
+    spec = cfg["targets"].get("delivery-review")
+    if not spec:
+        raise Refused("the project requires a registered delivery reviewer")
+    _,state = store.read()
+    epoch = state["epoch"]
+    def admit(current,*args):
+        if current["owner"]["machine"] != cfg["machine"] or not enabled():
+            raise Refused("reviewer delivery owner changed or dispatch paused")
+        require_capacity(current,capacity)
+        return admit_review(current,*args,slot=slot,evidence=prepared["evidence"])
+    args = (row["issue"],"delivery-review",cause,epoch)
+    # Check before cloning. The signed CAS repeats admission before a terminal can be opened.
+    admit(state,*args)
+    binding = project_binding(cfg["worktree"])
+    archive = Path(cfg["witness"]).with_suffix(".review-evidence")
+    packet = json.loads(read_plan(archive,prepared["evidence"]))
+    patch = read_plan(archive,packet["patch"]["sha256"])
+    issue,pr,head = row["issue"],row["pr"],row["head"]
+    if binding["slug"] != cfg["project"] or packet["pull"]["repository"].casefold() != binding["slug"].casefold():
+        raise Refused("reviewer project binding changed")
+    status = binding["project"]["tracker"]["completion"]["status"]
+    if not any(item["issue"] == issue for item in status_queue(binding,status)["items"]):
+        raise ReviewTargetChanged("Task left the Complete queue")
+    if (task_evidence(binding,issue,pr,head) != packet["task"]
+            or review_inputs({"pull":inspect_pull(binding,pr,head,include_body=True)}) != review_inputs({"pull":packet["pull"]})):
+        raise ReviewEvidenceChanged("delivery evidence changed before admission")
+    command = launch_argv(spec["harness"],spec["role"],BRIEF,spec.get("model"))
+    with review_checkout(binding) as source:
+        metadata=packet["metadata"]
+        if not metadata.get("malformed") and (not metadata["current"] or stale_domains(metadata)):
+            _,live = store.read()
+            if not enabled() or live["epoch"] != epoch or live["owner"]["machine"] != cfg["machine"]:
+                return False
+            refresh_attribution(source,pr,head,derived_domains=stale_domains(metadata))
+            raise ReviewEvidenceChanged("refreshed PR attribution requires a new evidence packet")
+        git = ["git","-c","core.hooksPath=/dev/null","-C",source["root"]]
+        ref = "refs/process/reviewer"
+        subprocess.run([*git,"fetch","--no-tags","origin",f"refs/pull/{pr}/head:{ref}"],
+                       check=True,capture_output=True,timeout=180)
+        if subprocess.check_output([*git,"rev-parse",ref],text=True,timeout=30).strip() != head:
+            raise ReviewTargetChanged("delivery head moved before worker launch")
+        files = {"packet.json":canonical(packet),"change.patch":patch,
+                 "assignment-evidence.json":canonical(dict(issue=issue,pr=pr,head=head,evidence=prepared["evidence"]))}
+        def send(action):
+            return send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,writable=True)
+        return deliver(store,*args,send,admit=admit)
+
+
+def send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,*,writable):
+    _,live = store.read()
+    check_epoch(live,action["epoch"])
+    if (not enabled() or live["owner"]["machine"] != cfg["machine"]
+            or live["actions"][action["id"]]["status"] != "reserved"):
+        raise Refused("delivery reservation no longer owns the review")
+    target = checkout(cfg["checkoutRoot"],source["root"],cfg["project"],action["id"],head,writable=writable)
+    if action["stage"]=="prior-work-review":
+        from .train_source import git
+        refs=source["priorWorkRefs"]
+        if refs:
+            git(target,"fetch","--no-tags","--depth=1",Path(source["root"]).resolve().as_uri(),
+                *(ref+":"+ref for ref in refs))
+    worker = (provision(target.parent,cfg["project"],action["id"],cfg["workerImage"],command,spec)
+              if "localInference" in spec else worker_argv(cfg["workerImage"],command,terminal=True))
+    try:
+        worker = mount_checkout(worker,cfg["workerImage"],target,writable=writable)
+        worker = issue_grant(cfg,action,worker)
+        for name,data in files.items():
+            file = target.parent/"grant"/name
+            file.write_bytes(data)
+            file.chmod(0o444)
+        worker = governed_command(spec,worker,cfg["workerImage"],target.parent/"grant")
+        call = helper(live["owner"]["terminal"],"review-"+action["id"][:20],cfg["worktree"],action["id"],worker)
+    except Exception:
+        release(target.parent,cfg["project"],action["id"])
+        (target.parent/"grant/key").unlink(missing_ok=True)
+        raise
+    return launched(subprocess.check_output(call,text=True,timeout=30))
+
+
+def launch_train_provenance(cfg,store,capacity,enabled,slot,job,storage,*,read=query):
+    if not enabled():
+        return
+    packet = json.loads(read_plan(storage,job["provenance"]))
+    number,head = packet["pr"],packet["head"]
+    _,state = store.read()
+    promotion = job["publication"].get("promotion") is True
+    stage="promotion-provenance" if promotion else "train-provenance"
+    spec=cfg["targets"].get(stage) or cfg["targets"]["delivery-review"]
+    args = (number,stage,provenance_cause(packet),state["epoch"])
+    def admit(current,*args):
+        if not enabled() or current["owner"]["machine"]!=cfg["machine"]:
+            raise Refused("train provenance dispatch paused or ownership changed")
+        action = admit_provenance(current,*args,slot=slot,evidence=job["provenance"],packet=packet)
+        return action
+    existing = set(state["actions"])
+    candidate = admit(state,*args)
+    if candidate["id"] in existing:
+        return candidate
+    binding = project_binding(cfg["worktree"])
+    def fresh():
+        body = read_draft(binding,number,packet["branch"],head,read,require_draft=not promotion)["body"]
+        if hashlib.sha256(body.encode()).hexdigest()!=packet["body"]:
+            raise ReviewEvidenceChanged("train description changed before worker review")
+        return body
+    body = fresh()
+    identity = {k:packet[k] for k in ("pr","head","body")}
+    identity["evidence"] = job["provenance"]
+    files = {"packet.json":canonical(packet),"description.md":body.encode(),"assignment-evidence.json":canonical(identity)}
+    for name,record in packet["commands"].items():
+        if "stdout" in record:
+            files[name+".json"] = read_plan(storage,record["stdout"])
+    brief = """Read /run/process-grant/guidance/worker.md and guidance/herdr.md. Acknowledge this assignment
+using /run/process-grant/process-worker ack. Check the train description and measured claims in the grant.
+For every UNVERIFIABLE claim, inspect the available sources and record the actual outcome. Never infer
+authorship from source location. Copy the identity from assignment-evidence.json into your assessment.
+Add manual, an ordered array of {claim, outcome, source}. Use found, not-found, or relayed-ruling
+and cite the location or reason. A missing source is a finding. For each locator candidate in order add
+{id, result} to candidates using supports, does-not-support or unclear. Add findings as a list
+of specific description corrections. For revision-required, include corrections, a nonempty array of
+{original, replacement} pairs. Each original must occur exactly once in description.md. Limit edits
+to the unsupported claims. Keep the machine-owned train record and metadata intact.
+Submit with process-worker settle approved /tmp/assessment.json
+or settle revision-required /tmp/assessment.json using the executable under /run/process-grant."""
+    return deliver_train_review(cfg,store,capacity,enabled,binding,args,admit,spec,brief,files,head,fresh)
+
+
+def launch_principal(cfg,store,capacity,enabled,slot,job,storage,observe):
+    if not enabled():
+        return
+    spec = cfg["targets"]["principal-review"]
+    prepared = job["preparation"]
+    packet = json.loads(read_plan(storage,prepared["principalEvidence"]))
+    if (packet["model"] not in registered_models(spec) or packet.get("harness","claude")!=spec["harness"]
+            or spec.get("role")!="principal-security-architect"):
+        raise Refused("principal assignment differs from the vetted model")
+    spec = dict(spec,model=packet["model"])
+    number,head = packet["pr"],packet["head"]
+    _,state = store.read()
+    args = (number,"principal-review",principal_cause(packet),state["epoch"])
+    def admit(current,*arguments):
+        if not enabled() or current["owner"]["machine"]!=cfg["machine"]:
+            raise Refused("principal review dispatch paused or ownership changed")
+        return admit_principal(current,*arguments,slot=slot,evidence=prepared["principalEvidence"],packet=packet)
+    existing = set(state["actions"])
+    candidate = admit(state,*args)
+    if candidate["id"] in existing:
+        return candidate
+    binding = project_binding(cfg["worktree"])
+    def fresh():
+        if observe(binding,slot)!=job["promotion"]:
+            raise ReviewEvidenceChanged("train changed before principal review")
+    identity = dict(pr=number,head=head,evidence=prepared["principalEvidence"])
+    files = {"packet.json":canonical(packet),"assignment-evidence.json":canonical(identity)}
+    for change in packet["changes"]:
+        files[f'pr-{change["pr"]}.patch'] = read_plan(storage,change["patch"])
+    brief = """Read /run/process-grant/guidance/worker.md and guidance/herdr.md. Acknowledge with
+/run/process-grant/process-worker ack. Review only the selected PR patches in the grant, together on the
+assembled train head. Include the interactions between those changes. Copy assignment-evidence.json to your
+assessment. Add results, an object keyed by every selected PR number with assessor (the packet's assessor),
+verdict (pass or fail), and findings (each has level R0 through R3 and a one-line summary with location).
+Settle approved /tmp/assessment.json with /run/process-grant/process-worker when the assessment is complete.
+The broker applies the project's risk thresholds to your findings and publishes them."""
+    return deliver_train_review(cfg,store,capacity,enabled,binding,args,admit,spec,brief,files,head,fresh)
+
+
+def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fence,*,coaching_slot=None):
+    from .task_security import admit_coaching_security
+    publication = (state["tasks"][str(issue)]["publication"] if coaching_slot is None
+                   else state["jobs"][coaching_slot]["published"])
+    pr,head = publication["pr"],publication["head"]
+    settings = binding["project"]["prMetadata"]["security"]
+    spec = cfg["targets"]["security"]
+    target=binding["project"].get("stageTargets",{}).get("security",{})
+    model = target.get("model",settings.get("intermediateModel"))
+    if (not model or spec.get("model")!=model or spec["harness"]!=target.get("harness","codex")
+            or cfg["targets"]["coaching" if coaching_slot else "development"].get("model","").casefold()==model.casefold()):
+        raise Refused("security requires the independent model registered for this project")
+    def fresh():
+        fence()
+        pull = inspect_pull(binding,pr,head,include_body=True)
+        if pull["state"]!="OPEN" or pull["base"]!=binding["branch"]:
+            raise ReviewTargetChanged("intermediate security target changed")
+        tools = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/pr-metadata.py"))
+        _,metadata = tools["blocks"](pull["body"],tools["PR_BLOCK"],"pr-metadata")
+        if not metadata or not isinstance(metadata.get("agents"),list):
+            raise Refused("intermediate review requires measured PR attribution")
+        for agent in metadata["agents"]:
+            author = agent.get("model")
+            if not isinstance(author,str) or not author.strip() or author.casefold() in {"unknown",model.casefold()}:
+                raise Refused("cannot establish independent intermediate security review for this PR")
+    fresh()
+    history = state["stages"].get(f"{coaching_slot or issue}/security",[])
+    existing = next((state["actions"][key] for key in reversed(history) if state["actions"][key].get("head")==head),None)
+    if existing:
+        if existing["status"]!="settled":
+            return {}
+        packet = json.loads(read_plan(storage,existing["evidence"]))
+        report = json.loads(read_plan(storage,existing["assessment"]))
+        if packet["model"]!=model or packet.get("harness","codex")!=spec["harness"] or packet["blockAtLevel"]!=settings.get("blockAtLevel","R3"):
+            raise Refused("security review policy changed after assignment")
+        result = existing["disposition"]
+        verify_security(packet,existing,report,"revision-required" if result=="exhausted" else result)
+        review = publish_security(binding,existing,report,model,fresh)
+        return dict(securityReview=dict(action=existing["id"],head=head,verdict=report["verdict"],review=review))
+    with review_checkout(binding) as source:
+        base = git(source["root"],"rev-parse","HEAD")
+        patch = review_patch(source["root"],pr,head,base,None,lambda raw:save_bytes(storage,raw))
+    packet = dict(issue=issue,pr=pr,head=head,model=model,harness=spec["harness"],patch=patch,blockAtLevel=settings.get("blockAtLevel","R3"))
+    if coaching_slot:
+        packet["slot"] = coaching_slot
+    prior=(prior_security_findings(state,issue,storage) if coaching_slot is None else
+           state["jobs"][coaching_slot].get("securityRechecks",[]))
+    if prior:
+        packet["rechecks"]=prior
+    if packet["blockAtLevel"] not in LEVELS:
+        raise Refused("unknown intermediate security blocking level")
+    evidence = save_bytes(storage,canonical(packet))
+    args = (issue,"security","security/"+evidence,state["epoch"])
+    def admit(live,*arguments):
+        if live["owner"]!=state["owner"] or not enabled():
+            raise Refused("security review ownership changed or dispatch paused")
+        reserve_security = admit_coaching_security if coaching_slot else admit_security
+        return reserve_security(live,*arguments,packet=packet,evidence=evidence)
+    files = {"packet.json":canonical(packet),"change.patch":read_plan(storage,patch["sha256"]),
+             "assignment-evidence.json":canonical(dict(issue=issue,pr=pr,head=head,evidence=evidence))}
+    brief = """Read guidance/herdr.md, guidance/worker.md, packet.json and change.patch in /run/process-grant.
+Acknowledge with /run/process-grant/process-worker ack. Review the final-head changes and their callers for
+authorization, sensitive data, persistence, secrets, cryptography, supply chain and trust in client values.
+Record each finding with level (R0 through R3), repository-relative path, line at the head, and body explaining
+the problem and fix. Use the identity in assignment-evidence.json and add findings and verdict. If any finding
+meets blockAtLevel, use fail and revision-required. Otherwise use pass and approved. Submit the report with
+/run/process-grant/process-worker settle followed by the disposition and the JSON report path."""
+    if prior:
+        brief += (" Independently verify each prior blocking finding in packet.rechecks at the assigned head. "
+                  "Return rechecks in order with id, fixed and concrete evidence. Include a current blocking "
+                  "finding for any fix that still fails.")
+    deliver_train_review(cfg,store,capacity,enabled,binding,args,admit,spec,brief,files,head,fresh,pr=pr)
+    return {}
+
+
+def deliver_train_review(cfg,store,capacity,enabled,binding,args,admit,spec,brief,files,head,fresh,*,pr=None):
+    number,stage,cause,_ = args
+    command = launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
+    with review_checkout(binding) as source:
+        git(source["root"],"fetch","--no-tags","origin",f"refs/pull/{number if pr is None else pr}/head")
+        if git(source["root"],"rev-parse","FETCH_HEAD")!=head:
+            raise ReviewEvidenceChanged("train head advanced before worker review")
+        def reserve(current,*arguments):
+            if not any(current["actions"][a]["cause"]==cause for a in current["stages"].get(f"{number}/{stage}",[])):
+                require_capacity(current,capacity)
+            return admit(current,*arguments)
+        def send(action):
+            return send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,writable=False)
+        fresh()
+        return deliver(store,*args,send,admit=reserve)

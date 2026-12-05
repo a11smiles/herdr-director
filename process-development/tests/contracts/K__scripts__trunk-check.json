@@ -1,0 +1,13 @@
+{
+  "path": "K/scripts/trunk-check",
+  "effects": "project-native-suite",
+  "nativeSuite": "run_trunk_check.py",
+  "nativeCases": 81,
+  "refusal": {
+    "argv": [
+      "--invalid"
+    ],
+    "status": 1,
+    "usage": "usage: trunk-check"
+  }
+}

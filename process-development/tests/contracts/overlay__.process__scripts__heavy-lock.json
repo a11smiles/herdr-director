@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/heavy-lock",
+  "uses": "K__scripts__heavy-lock.json"
+}

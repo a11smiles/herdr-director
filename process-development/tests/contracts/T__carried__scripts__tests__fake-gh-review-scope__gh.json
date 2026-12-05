@@ -1,0 +1,18 @@
+{
+  "entry": "scripts/tests/fake-gh-review-scope/gh",
+  "state": {},
+  "argv": [
+    "api",
+    "graphql"
+  ],
+  "reply": {
+    "data": {
+      "pr": {
+        "pullRequest": {
+          "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    }
+  },
+  "unknownExit": 1
+}

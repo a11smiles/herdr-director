@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Run every row of Codex's full matrix run at the train head, rows that share no resource at the same time (#2104).
+# Usage, from the train checkout's root: row-runner run [--serial] --record <file>. The rules and exit codes are in
+# row-runner.py. -B and the pycache prefix keep Python from writing or loading bytecode in the checkout.
+exec python3 -I -B -X pycache_prefix=/nonexistent/row-runner-no-bytecode "$(dirname "$0")/row-runner.py" "$@"

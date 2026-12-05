@@ -1,0 +1,199 @@
+"""Git snapshot journal. Each write proposes a single child; the remote rejects divergent writers."""
+
+import json
+import fcntl
+from contextlib import contextmanager
+from pathlib import Path
+import re
+import secrets
+import subprocess
+
+
+class Conflict(RuntimeError):
+    pass
+
+
+REF = "refs/heads/process-state"
+
+
+class Journal:
+    def __init__(self, cache, remote):
+        self.cache = Path(cache).resolve()
+        self.remote = remote
+        github = re.fullmatch(
+            r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?", remote
+        )
+        rehearsal = re.fullmatch(
+            r"ssh://[A-Za-z0-9][A-Za-z0-9.-]*/Users/[A-Za-z0-9_-]+/\.process/vetting/scratch/[a-zA-Z0-9_-]+/project\.git",
+            remote,
+        )
+        if not (Path(remote).is_absolute() or github or rehearsal):
+            raise ValueError("unsupported journal location")
+        self.cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (self.cache / "process-init.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not (self.cache / "HEAD").is_file():
+                self._run("init", "-q", "--bare")
+
+    def _run(self, *args, stdin=None, check=True):
+        # Suppress user-installed Git hooks in the private journal cache.
+        cmd = [
+            "git",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "user.name=Process journal",
+            "-c",
+            "user.email=process@localhost",
+            "-C",
+            str(self.cache),
+            *args,
+        ]
+        p = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=60)
+        if check and p.returncode:
+            raise RuntimeError("journal Git operation failed: " + args[0])
+        return p
+
+    def head(self):
+        probe = self._run("ls-remote", "--exit-code", self.remote, REF, check=False)
+        if probe.returncode == 2:
+            return None
+        if probe.returncode:
+            raise RuntimeError("journal remote unavailable")
+        oid = probe.stdout.split()[0]
+        self._validate_oid(oid)
+        return oid
+
+    @staticmethod
+    def _validate_oid(oid):
+        if not isinstance(oid, str) or not re.fullmatch(
+            r"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid
+        ):
+            raise ValueError("invalid Git object ID")
+
+    def read(self):
+        oid = self.head()
+        if oid is None:
+            return None, None
+        # Readers share the bare cache. FETCH_HEAD can be truncated by another live reader.
+        # Fetch the exact observed commit without writing any mutable result ref.
+        self._run("fetch", "-q", "--no-tags", "--no-write-fetch-head", self.remote, oid)
+        contents = self._run("show", oid + ":state.json").stdout
+        return oid, json.loads(contents)
+
+    def append(self, parent, state):
+        if parent is not None:
+            self._validate_oid(parent)
+        payload = (
+            json.dumps(state, sort_keys=True, allow_nan=False, separators=(",", ":"))
+            + "\n"
+        )
+        blob = self._run("hash-object", "-w", "--stdin", stdin=payload).stdout.strip()
+        tree = self._run(
+            "mktree", stdin=f"100644 blob {blob}\tstate.json\n"
+        ).stdout.strip()
+        # Independent contenders can propose byte-identical state in the same second. Git treats
+        # pushing an already-present commit as success. Give each proposal its own receipt so
+        # exactly the winning writer is allowed to deliver an external effect.
+        receipt = secrets.token_hex(16)
+        args = (
+            "commit-tree",
+            tree,
+            *(() if parent is None else ("-p", parent)),
+            "-m",
+            "Record transition " + receipt,
+        )
+        proposal = self._run(*args).stdout.strip()
+        # Expected-old lease also rejects stale initialization/rollback; the proposed commit's sole
+        # parent is exactly that old ID. This cannot replace an unrelated successful writer.
+        installed = self._run(
+            "push",
+            "--porcelain",
+            "--force-with-lease=" + REF + ":" + (parent or ""),
+            self.remote,
+            proposal + ":" + REF,
+            check=False,
+        )
+        if installed.returncode:
+            actual = self.head()
+            if actual == proposal:
+                return proposal
+            if actual != parent:
+                raise Conflict("journal changed; read and recompute")
+            raise RuntimeError("journal write refused")
+        return proposal
+
+
+class SignedJournal:
+    """Bind each trusted snapshot to its project and actual parent commit."""
+
+    def __init__(self, journal, project, authority, signing_key=None, witness=None):
+        self.journal = journal
+        self.project = project
+        self.authority = authority
+        self.signing_key = signing_key
+        self.witness = witness
+
+    def _observe(self, head, *, commission=False):
+        if self.witness:
+            self.witness.observe(self.project, head, lambda old, new: self.journal._run(
+                "merge-base", "--is-ancestor", old, new, check=False
+            ).returncode == 0, commission=commission)
+
+    @contextmanager
+    def _observation_order(self):
+        if self.witness is None:
+            yield
+            return
+        # Compare and observe in the same host-local order as the remote reads. A newer
+        # local read must never publish its witness between an older read and its observation.
+        path = self.witness.path
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with path.with_name(path.name+".observation-lock").open("a+b") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            yield
+
+    def read(self):
+        with self._observation_order():
+            return self._read_verified()
+
+    def _read_verified(self):
+        head, envelope = self.journal.read()
+        if head is None:
+            self._observe(None)
+            return None, None
+        if not isinstance(envelope, dict) or set(envelope) != {"event", "signature"}:
+            raise ValueError("unsigned project state")
+        event = envelope["event"]
+        from .contracts import journal_event
+        journal_event(event)
+        self.authority.verify(event, envelope["signature"], "process-journal")
+        parents = self.journal._run("show", "-s", "--format=%P", head).stdout.strip().split()
+        if (event.get("version") != 1 or event.get("project") != self.project
+                or event.get("purpose") != "project-state" or len(parents) > 1
+                or event.get("parent") != next(iter(parents), None)
+                or event.get("state", {}).get("project") != self.project):
+            raise ValueError("invalid journal provenance")
+        self._observe(head)
+        return head, event["state"]
+
+    def append(self, parent, state):
+        with self._observation_order():
+            return self._append_verified(parent,state)
+
+    def _append_verified(self, parent, state):
+        if not self.signing_key or state.get("project") != self.project:
+            raise ValueError("journal signing authority required")
+        # Never sign state on top of an untrusted or unrelated predecessor.
+        observed, _ = self._read_verified()
+        if observed != parent:
+            raise Conflict("journal parent changed")
+        event = {"version": 1, "project": self.project, "purpose": "project-state",
+                 "parent": parent, "state": state}
+        from .contracts import journal_event
+        journal_event(event)
+        signature = self.authority.sign(event, self.signing_key)
+        self.authority.verify(event,signature,"process-journal")
+        head = self.journal.append(parent, {"event": event, "signature": signature})
+        self._observe(head, commission=parent is None)
+        return head

@@ -1,0 +1,13 @@
+{
+  "path": "K/scripts/run_checks.py",
+  "effects": "project-test-runner",
+  "nativeSuite": "run_run_checks.py",
+  "nativeCases": 102,
+  "refusal": {
+    "argv": [
+      "--pool"
+    ],
+    "status": 2,
+    "usage": "usage: run-checks.sh"
+  }
+}

@@ -1,0 +1,198 @@
+"""File only the atomic Task proposals covered by a settled Requirement assessment."""
+import json
+from pathlib import Path
+import re
+
+from .dispatch import Refused
+from .journal import Conflict
+from .plans import read_plan
+from .issue_ownership import check_ownership
+from .requirement_context import native
+from .task_links import owned_state,requirement_lock
+
+
+class FilingScopeChanged(Refused):
+    """A new native observation invalidated the signed proposal."""
+
+
+def atomic_item(item):
+    if not isinstance(item,dict) or any(not isinstance(item.get(k),str) or not item[k].strip() for k in ("title","body")):
+        raise Refused("a proposed issue needs its title and complete native body")
+    body=item["body"]
+    rows=native("criteria.py")["parse"](body)
+    outcome=re.search(r"^### Outcome\s*\n(.*?)(?=^### |\Z)",body,re.MULTILINE|re.DOTALL)
+    if (len(rows)!=1 or rows[0]["number"]!=1 or rows[0]["ticked"] or not outcome or not outcome[1].strip()
+            or "\n" in item["title"] or len(item["title"])>256 or
+            any(re.search(r"\band\b",part,re.IGNORECASE) for part in
+                (item["title"],outcome[1],re.split(r"\bthen\b",rows[0]["text"],flags=re.IGNORECASE)[-1]))):
+        raise Refused("proposed issue requires one independent outcome and one unchecked observable criterion")
+    return rows[0]["text"]
+
+
+def verify_tasks(context,report):
+    proposals=report.get("newTasks",[])
+    if not isinstance(proposals,list):
+        raise Refused("new Task proposals must be an array")
+    if not proposals:
+        return []
+    filing=context.get("filing") or {}
+    if not filing.get("labels") or not filing.get("milestone"):
+        raise Refused("a proposed Task needs the native parent's registered labels and milestone")
+    missing={(r["criterion"],role) for r in report["criteria"] for role in ("implementation","verification")
+             if not r[role] and not r["existing"][role]}
+    covered=set()
+    existing={" ".join(t.split()).casefold() for task in context["tasks"] for t in task["criteria"]}
+    for p in proposals:
+        if not isinstance(p,dict) or set(p)!={"title","body","covers"} or not isinstance(p["covers"],list) or not p["covers"]:
+            raise Refused("proposed Task needs explicit missing coverage")
+        text=" ".join(atomic_item(p).split()).casefold()
+        if text in existing:
+            raise Refused("reuse the existing Task criterion instead of proposing it again")
+        existing.add(text)
+        for ref in p["covers"]:
+            if (not isinstance(ref,dict) or set(ref)!={"criterion","role"} or type(ref["criterion"])!=int
+                    or ref["role"] not in {"implementation","verification"}):
+                raise Refused("proposed Task has invalid coverage")
+            target=(ref["criterion"],ref["role"])
+            if target not in missing or target in covered:
+                raise Refused("proposed Task must fill specific unowned Requirement coverage exactly once")
+            covered.add(target)
+    return proposals
+
+
+def verify_current_task(cfg,state,slug,parent,spec,criteria):
+    """Authorize a direct restatement or an independently assessed implementation or verification Task."""
+    def normalized(text):
+        return " ".join(text.split()).casefold().rstrip(".")
+    direct={normalized(text) for text in criteria}
+    body=spec["body"].strip()
+    # Free-form context can introduce another deliverable. Only the minimal literal form
+    # can establish its own scope without consulting the settled assessment.
+    literal=re.fullmatch(r"### Outcome\s*\n([^\n]+)\s*\n### Acceptance criteria\s*\n- \[ \] 1\. ([^\n]+)",body,re.I)
+    if literal and normalized(spec["title"])==normalized(literal[1])==normalized(literal[2]) in direct:
+        atomic_item(spec)
+        return
+    receipts=state.get("stages",{}).get(f"{parent}/requirement-review",[])
+    if receipts:
+        action=state["actions"][receipts[-1]]
+        if action.get("issue")==parent and action.get("status")=="settled" and action.get("disposition")=="approved":
+            archive=Path(cfg["witness"]).with_suffix(".requirement-evidence")
+            context=json.loads(read_plan(archive,action["evidence"]))["context"]
+            report=json.loads(read_plan(archive,action["assessment"]))
+            if (context["repository"]==slug and context["requirement"]["number"]==parent
+                    and context["requirement"]["criteria"]==criteria):
+                for proposal in verify_tasks(context,report):
+                    if proposal["title"]==spec["title"] and proposal["body"].strip()==body:
+                        return
+    raise Refused("current-iteration Task needs a written direct parent criterion or its settled Task proposal")
+
+
+def batch_scope(original,fresh,found,pending,repair=None):
+    for key in ("repository","decisionOwner","feature","requirement","questions","filing"):
+        if original.get(key)!=fresh.get(key):
+            raise FilingScopeChanged("Requirement or its owner decisions changed before Task filing")
+    baseline={t["number"]:t for t in original["tasks"]}
+    live={t["number"]:t for t in fresh["tasks"]}
+    if any(live.get(n)!=task for n,task in baseline.items()) or set(live)-set(baseline)!=set(found):
+        raise FilingScopeChanged("native Task ownership changed outside the signed batch")
+    size=fresh["size"]
+    capacity=fresh.get("capacity")
+    if (not size["iteration"] or original["size"]["iteration"]!=size["iteration"] or set(size["otherIteration"])-{repair}
+            or size.get("placementDecision") or len(live)+pending>10 or fresh.get("workload",{}).get("cycle")
+            or (capacity and (capacity["availableSlots"]<len(capacity["additionalTasks"])+pending or
+                (fresh.get("workload",{}).get("longestKnownMinutes") or 0)>capacity["durationDays"]*1440))):
+        raise Refused("proposed Tasks exceed the measured family or iteration capacity")
+
+
+def file_missing_tasks(cfg,store,binding,parent,receipt,enabled,**adapters):
+    with requirement_lock(cfg,f"planning-{parent}"):
+        return run_task_batch(cfg,store,binding,parent,receipt,enabled,**adapters)
+
+
+def run_task_batch(cfg,store,binding,parent,receipt,enabled,*,observe=None,find=None,write=None,checkout=None,ownership=check_ownership):
+    from .debt_filing import filing_child,file_native
+    from .requirement_context import requirement_context
+    from .pull_review import review_checkout
+    from .requirement_review import evaluate,verify_source
+    from .split_coverage import current_sources
+    from .train_source import git
+    observe=observe or requirement_context
+    find=find or filing_child
+    write=write or file_native
+    checkout=checkout or review_checkout
+    archive=Path(cfg["witness"]).with_suffix(".requirement-evidence")
+    _,state=owned_state(cfg,store,binding,enabled)
+    epoch=state["epoch"]
+    def current():
+        tip,live=owned_state(cfg,store,binding,enabled)
+        action=live["actions"].get(receipt,{})
+        if (live["epoch"]!=epoch or live.get("retirement") or live["stages"].get(f"{parent}/requirement-review",[])[-1:]!=[receipt]
+                or action.get("disposition")!="approved" or action.get("status")!="settled" or action.get("issue")!=parent):
+            raise Refused("missing Task filing requires the current signed Requirement assessment")
+        return tip,live,action
+    _,_,action=current()
+    packet=json.loads(read_plan(archive,action["evidence"]))
+    context=packet["context"]
+    report=json.loads(read_plan(archive,action["assessment"]))
+    proposals=verify_tasks(context,report)
+    if not proposals:
+        return []
+    spec=context["filing"]
+    def record(status,numbers,writing=None):
+        for _ in range(8):
+            tip,live,_=current()
+            batches=live.setdefault("plannedTaskBatches",{})
+            previous=batches.get(str(parent),{})
+            if previous.get("receipt")==receipt:
+                if previous["status"]=="complete":
+                    return previous
+                if set(previous["numbers"])-set(numbers):
+                    raise Refused("a previously filed Task needs native readback")
+            row=dict(receipt=receipt,status=status,numbers=numbers,writing=writing)
+            if row==previous:
+                return row
+            batches[str(parent)]=row
+            try:
+                store.append(tip,live)
+                return row
+            except Conflict:
+                continue
+        raise Conflict("missing Task filing needs journal reconciliation")
+    with checkout(binding) as source:
+        head=git(source["root"],"rev-parse","HEAD")
+        sources=current_sources(packet.get("splitSources",[]),context,binding)
+        ruling=evaluate(context,report,lambda ref:verify_source(source["root"],head,ref),split_sources=sources)
+        if ruling.get("taskProposals")!=len(proposals):
+            raise Refused("settled assessment has unresolved scope outside the proposed Tasks")
+        _,state,_=current()
+        prior=state.get("plannedTaskBatches",{}).get(str(parent),{})
+        interrupted=prior.get("writing") if prior.get("receipt")==receipt else None
+        def inspect():
+            fresh=observe(binding,parent)
+            matches=[find(binding,parent,p["body"]) for p in proposals]
+            found=[n for n in matches if n is not None]
+            repair=matches[interrupted] if interrupted is not None else None
+            batch_scope(context,fresh,found,len(proposals)-len(found),repair)
+            return matches,found
+        matches,found=inspect()
+        for p,n in zip(proposals,matches):
+            if n is None:
+                ownership(binding,"Task",parent,p)
+                write(source,receipt,spec,"Task",parent,p,check_only=True,planning=True)
+        if record("pending",found,interrupted)["status"]=="complete":
+            return found
+        for i,p in enumerate(proposals):
+            matches,found=inspect()
+            if matches[i] is None or i==interrupted:
+                record("pending",found,i)
+                current()
+                number=write(source,receipt,spec,"Task",parent,p,planning=True,recover=i==interrupted)
+                if find(binding,parent,p["body"])!=number:
+                    raise Refused("new Task has no matching native criterion and parent readback")
+                record("pending",sorted(set(found)|{number}))
+                if i==interrupted:
+                    interrupted=None
+        matches,found=inspect()
+        if None in matches:
+            raise Refused("missing native Task after filing the signed batch")
+        return record("complete",found)["numbers"]

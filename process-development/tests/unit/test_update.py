@@ -1,0 +1,74 @@
+from pathlib import Path
+import hashlib
+import json
+import tempfile
+import unittest
+from kit.runtime.update import install, verify_current
+
+
+class Trust:
+    def verify(self, event, sig, principal):
+        if sig != event["digest"] or principal != "publisher":
+            raise ValueError("bad signature")
+
+
+class UpdateTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.payload = self.root / "payload"
+        self.payload.mkdir()
+        p = self.payload / "a"
+        p.write_text("v1")
+        p.chmod(0o644)
+        raw = json.dumps(
+            {
+                "format": 1,
+                "files": {
+                    "a": {"mode": 0o644, "sha256": hashlib.sha256(b"v1").hexdigest()}
+                },
+            }
+        ).encode()
+        (self.payload / "release-manifest.json").write_bytes(raw)
+        self.digest = hashlib.sha256(raw).hexdigest()
+        self.user = self.root / "user"
+
+    def apply(self, sig=None):
+        return install(
+            self.payload, self.user, sig or self.digest, Trust(), "publisher"
+        )
+
+    def test_idempotent_and_does_not_overwrite_project_state(self):
+        self.assertEqual(self.apply(), self.digest)
+        (self.user / "state").mkdir()
+        (self.user / "state/spent").write_text("5")
+        self.assertEqual(self.apply(), self.digest)
+        self.assertEqual((self.user / "current/a").read_text(), "v1")
+        self.assertEqual((self.user / "state/spent").read_text(), "5")
+
+    def test_invalid_release_keeps_active_version(self):
+        self.apply()
+        (self.payload / "a").write_text("broken")
+        with self.assertRaises(ValueError):
+            self.apply()
+        self.assertEqual((self.user / "current/a").read_text(), "v1")
+
+    def test_verify_uses_installed_publisher_receipt_and_detects_tampering(self):
+        install(self.payload,self.user,self.digest,Trust(),"publisher",publisher_keys=b"fixture signer")
+        def trusted(path):
+            self.assertEqual(path.read_bytes(),b"fixture signer")
+            return Trust()
+        self.assertEqual(verify_current(self.user,trusted)["release"],self.digest)
+        receipt = self.user/"publisher-receipts"/(self.digest+".sig")
+        receipt.write_text("invalid")
+        with self.assertRaisesRegex(ValueError,"bad signature"):
+            verify_current(self.user,trusted)
+
+    def test_bad_signature_and_escape(self):
+        with self.assertRaises(ValueError):
+            self.apply("bad")
+        (self.payload / "outside").symlink_to(self.root)
+        with self.assertRaises(ValueError):
+            self.apply()
+        self.assertFalse((self.user / "current").exists())

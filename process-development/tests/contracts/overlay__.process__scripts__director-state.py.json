@@ -1,0 +1,15 @@
+{
+  "entry": ".process/scripts/director-state.py",
+  "kind": "trace",
+  "cases": [
+    {
+      "argv": [
+        "check",
+        "--state",
+        "task state.json"
+      ],
+      "status": 0,
+      "stdout": "ok\n"
+    }
+  ]
+}

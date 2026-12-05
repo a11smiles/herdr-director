@@ -1,0 +1,5 @@
+{
+  "entry": ".process/scripts/agent_note.py",
+  "runner": ".process/scripts/tests/run_agent_note.py",
+  "tests": 19
+}

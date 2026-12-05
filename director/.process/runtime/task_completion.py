@@ -1,0 +1,213 @@
+"""Apply independent QA evidence and confirm the project's Complete writer at the published head."""
+import json
+import hashlib
+import os
+import runpy
+from pathlib import Path
+import subprocess
+import tempfile
+
+from .authority import canonical
+from .dispatch import Refused
+from .plans import read_plan,save_bytes
+from .pull_review import (ReviewChecksPending,ReviewTargetChanged,inspect_pull,metadata_comment,refresh_attribution,review_checkout,
+                          review_metadata,review_packet,stale_domains,task_evidence)
+from .tracker import query
+from .train_source import git
+from .task_security import prior_security_findings
+from .security_threads import resolve_verified
+
+
+def task_status(binding,issue):
+    tracker = binding["project"]["tracker"]
+    board = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/board.py"))
+    result = board["project_item"](lambda *args:query(list(args)),tracker["owner"],str(tracker["number"]),
+                                   binding["slug"],issue,tracker["statusField"])
+    return (result or {}).get("status")
+
+
+def completion_evidence(binding,state,issue,*,inspect=inspect_pull,status=task_status,cfg=None):
+    """Read live final-head evidence for the published task without changing its tracker status."""
+    task=state.get("tasks",{}).get(str(issue),{})
+    adopted=state.get("migrationInventory",{}).get(str(issue),{})
+    publication=task.get("publication") or adopted
+    try:
+        board=status(binding,issue)
+    except (OSError,ValueError,Refused,subprocess.SubprocessError):
+        board=None
+    report=dict(issue=issue,trackerStatus=board,validation="unknown",checksVerified=False)
+    if not board:
+        return dict(report,reason="tracker status unavailable",owner="director",
+                    verification=f"Read Task #{issue} from the registered project board.")
+    if not publication.get("pr") or not publication.get("head"):
+        return dict(report,reason="no journaled task pull request",owner="director",
+                    verification=f"Verify the linked pull request and its head for Task #{issue}.")
+    pr,head=publication["pr"],publication["head"]
+    report.update(pr=pr,head=head)
+    try:
+        pull=inspect(binding,pr,head)
+    except ReviewTargetChanged:
+        return dict(report,reason="published head changed",owner="director",
+                    verification=f"Reconcile the current head of PR #{pr} with Task #{issue}.")
+    except (OSError,ValueError,Refused,subprocess.SubprocessError):
+        return dict(report,reason="pull request evidence unavailable",owner="director",
+                    verification=f"Read PR #{pr} and its checks at {head}.")
+    rollup=pull["checkRollup"]
+    report.update(checkRollup=rollup,pendingChecks=pull["pendingChecks"],unresolvedThreads=len(pull["unresolved"]))
+    if rollup in {"ERROR","FAILURE"}:
+        return dict(report,validation="failed")
+    if rollup in {"PENDING","EXPECTED"} or pull["pendingChecks"]:
+        return dict(report,validation="pending")
+    if rollup!="SUCCESS":
+        return dict(report,reason="final-head checks unavailable",owner="director",
+                    verification=f"Read the latest check results for PR #{pr} at {head}.")
+    checked=task.get("completionCheck") or adopted.get("completionCheck") or {}
+    from .case_evidence import decision_cases
+    premises=decision_cases(cfg,state,issue,"completion")
+    if premises:
+        report["premises"]=premises
+        for row in premises.values():
+            if row["status"]!="verified" or row.get("head")!=head:
+                return dict(report,owner=row["owner"],reason="completion premise lacks evidence at the published head",
+                            verification=row["verification"])
+    return dict(report,validation="passed",checksVerified=True,
+                completionRecorded=checked.get("head")==head and checked.get("next")=="complete")
+
+
+def write_qa(binding,issue,raw):
+    command = Path(__file__).resolve().parents[1]/"scripts/criteria"
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)/"qa.json"
+        path.write_bytes(raw)
+        result = subprocess.run([command,"apply-qa",str(issue),path,"--by","qa-analyst"],cwd=binding["root"],capture_output=True,
+                                stdin=subprocess.DEVNULL,env=dict(os.environ,PROCESS_PROJECT_ROOT=binding["root"]),timeout=180)
+        if result.returncode:
+            raise Refused(f"QA ledger update needs readback (exit {result.returncode})")
+
+
+def write_status(binding,issue,status,pr,head,fence):
+    path = Path(binding["project"]["scripts"]["setStatus"])
+    root = Path(binding["root"]).resolve(strict=True)
+    command = (root/path).resolve(strict=True)
+    if path.is_absolute() or not command.is_relative_to(root):
+        raise Refused("status writer must belong to the verified default branch")
+    git(root,"fetch","--no-tags","origin",f"refs/pull/{pr}/head")
+    if git(root,"rev-parse","FETCH_HEAD^{commit}")!=head:
+        raise Refused("task head changed before running the status writer")
+    # The writer is selected from the default branch. Its delivery check measures HEAD in its working directory.
+    with tempfile.TemporaryDirectory() as scratch:
+        worktree = Path(scratch)/"task"
+        git(root,"worktree","add","--detach",worktree,head)
+        try:
+            fence()
+            reply = subprocess.run([command,str(issue),status],cwd=worktree,capture_output=True,stdin=subprocess.DEVNULL,
+                                   env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),timeout=900)
+        finally:
+            git(root,"worktree","remove","--force",worktree)
+    if reply.returncode or f"#{issue} Status: {status}" not in reply.stdout.decode().splitlines():
+        raise Refused(f"project Complete writer needs readback (exit {reply.returncode})")
+
+
+def failed_completion_gates(packet):
+    pull = packet["pull"]
+    def satisfied(key):
+        return not packet[key].get("required") or packet[key]["passed"]
+    gates = dict(criteria=not packet["task"]["criterionProblems"], threads=not pull["unresolved"],
+                 mergeable=pull["mergeable"]=="MERGEABLE", reviewed=pull["reviewedHead"],
+                 metadata=packet["metadata"]["current"] and packet["metadata"]["valid"],
+                 qa=satisfied("qaGate"), trunk=satisfied("trunk"),
+                 exemptions=not packet["exemptions"]["required"] or packet["exemptions"]["eligible"],
+                 provenance=packet["provenance"].get("exit",0)==0)
+    return [name for name, passed in gates.items() if not passed]
+
+
+def metadata_finding(issue,pr,head,body,measurement,sticky,storage):
+    details=dict(issue=issue,pr=pr,head=head,body=body,validator=measurement["validationReport"],
+                 evidence=measurement["evidence"],comment=sticky)
+    finding=hashlib.sha256(canonical([head,measurement["validationReport"]])).hexdigest()
+    return dict(next="correct-task-metadata",head=head,pr=pr,finding=finding,digest=save_bytes(storage,canonical(details)))
+
+
+def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect_pull,evidence=task_evidence,
+                  ledger=write_qa,measure=review_packet,metadata=review_metadata,refresh=refresh_attribution,
+                  write=write_status,current_status=task_status,checkout=review_checkout,comment=metadata_comment):
+    task = state["tasks"][str(issue)]
+    pr,head = (task["publication"][k] for k in ("pr","head"))
+    signed = state["actions"][task["qaReceipt"]]
+    raw = read_plan(qa_storage,signed["assessment"])
+    qa = json.loads(raw)
+    if (signed["stage"]!="qa" or signed["disposition"]!="approved" or qa["head"]!=head or qa["issue"]!=issue
+            or qa["plan"]!=task["approvedPlan"]):
+        raise Refused("completion requires the QA report for this Task's published head and plan")
+    status = binding["project"]["tracker"]["completion"]["status"]
+    starting = current_status(binding,issue)
+    pull = inspect(binding,pr,head,include_body=True)
+    if qa["report"] not in pull["body"] or pull["state"]!="OPEN" or pull["base"]!=binding["branch"]:
+        raise Refused("PR changed after the architect handoff")
+    already_written = starting in binding["project"]["tracker"]["completion"]["finished"]
+    if not already_written and starting not in binding["project"]["tracker"].get("openStatuses",[]):
+        return dict(next="reconcile-task-status",head=head,status=starting)
+    task_source = evidence(binding,issue,pr,head)
+    if [r["text"] for r in task_source["criteria"]]!=[r["criterion"] for r in qa["criteria"]]:
+        return dict(next="reconcile-task-criteria",head=head)
+    with checkout(binding) as trusted:
+        if task_source["criterionProblems"] or any(
+                task_source["qaRecords"].get(str(r["number"]),{}).get("evidence")!=head+" "+signed_row["evidence"].strip()
+                for r,signed_row in zip(task_source["criteria"],qa["criteria"])):
+            fence()
+            ledger(trusted,issue,raw)
+        if pull["pendingChecks"]:
+            return dict(next="await-task-checks",checks=pull["pendingChecks"],head=head)
+        initial = metadata(trusted,pr,head)
+        if not initial.get("malformed") and (not initial["current"] or stale_domains(initial)):
+            fence()
+            refresh(trusted,pr,head,derived_domains=stale_domains(initial))
+            pull=inspect(trusted,pr,head,include_body=True)
+            if pull["state"]!="OPEN" or pull["base"]!=binding["branch"] or qa["report"] not in pull["body"]:
+                raise Refused("PR changed during metadata refresh")
+            initial = metadata(trusted,pr,head)
+            if not initial["current"]:
+                raise Refused("PR attribution differs after readback")
+        def correction():
+            sticky=comment(trusted,pr)
+            current=inspect(trusted,pr,head,include_body=True)
+            if current["state"]!="OPEN" or current["base"]!=binding["branch"] or current["body"]!=pull["body"]:
+                raise Refused("PR changed before preparing the metadata correction")
+            return metadata_finding(issue,pr,head,pull["body"],initial,sticky,storage)
+        if initial.get("malformed"):
+            return correction()
+        review = initial["evidence"]["risk"]["intermediate"]
+        recorded = task.get("securityReview") or {}
+        if recorded.get("head")==head and recorded.get("verdict")=="fail":
+            return dict(next="resolve-task-gates",head=head,failed=["security"],review=recorded["review"])
+        needs_review=review["verdict"]!="not required"
+        followup=prior_security_findings(state,issue,storage)
+        if (needs_review and review["verdict"]!="passed") or ((needs_review or followup) and
+                (recorded.get("head")!=head or recorded.get("verdict")!="pass")):
+            return dict(next="review-task-security",head=head,pr=pr)
+        if followup and pull["unresolved"]:
+            action=state["actions"][recorded["action"]]
+            packet=json.loads(read_plan(storage,action["evidence"]))
+            report=json.loads(read_plan(storage,action["assessment"]))
+            if packet.get("rechecks")!=followup:
+                raise Refused("security recheck assignment differs from the corrected artifact history")
+            resolve_verified(trusted,action,packet,report,pull["unresolved"],fence)
+        if initial.get("valid") is False:
+            return correction()
+        try:
+            packet = measure(trusted,issue,pr,head)
+        except ReviewChecksPending as pending:
+            return dict(next="await-task-checks",checks=pending.names,head=head)
+        pull = packet["pull"]
+        failed = failed_completion_gates(packet)
+        if failed:
+            return dict(next="resolve-task-gates",head=head,failed=failed,evidence=save_bytes(storage,canonical(packet)))
+        fence()
+        if inspect(trusted,pr,head,include_body=True)!=pull or current_status(trusted,issue)!=starting:
+            raise Refused("task PR changed before its Complete write")
+        if already_written:
+            return dict(next="complete",pr=pr,head=head,status=starting)
+        write(trusted,issue,status,pr,head,fence)
+    if current_status(binding,issue)!=status or inspect(binding,pr,head)["head"]!=head:
+        raise Refused("Complete was not confirmed on the verified task head")
+    return dict(next="complete",pr=pr,head=head,status=status)

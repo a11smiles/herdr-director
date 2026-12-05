@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Read, render and write the train record in a train PR's description (the hidden `train-record v1` block and the
+# human sections above it).
+# Usage: train-record read <pr> | render <json file> | write <pr> <json file> --expect-sha256 <sha256>. Reads
+# train.branchPrefix and repository.slug from ../project.json and the PR through gh.
+# The logic is in train-record.py; see its docstring for the outputs and exit codes.
+exec python3 -I -B "$(dirname "$0")/train-record.py" "$@"

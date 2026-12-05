@@ -1,0 +1,9 @@
+{
+  "path": "K/scripts/train-promote.py",
+  "effects": "project-train",
+  "invalidExit": 1,
+  "cases": [
+    "run_train_promote.Criteria1to6.test_pass_case_prints_the_exact_lines",
+    "run_train_promote.Criteria1to6.test_reconciliation_cannot_merge_an_open_train"
+  ]
+}

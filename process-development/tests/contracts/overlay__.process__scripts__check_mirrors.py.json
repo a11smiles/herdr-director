@@ -1,0 +1,6 @@
+{
+  "entry": ".process/scripts/check_mirrors.py",
+  "pairs": 37,
+  "equivalentExit": 0,
+  "driftExit": 1
+}

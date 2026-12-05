@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/sql-lease.py",
+  "uses": "K__scripts__sql-lease.py.json"
+}

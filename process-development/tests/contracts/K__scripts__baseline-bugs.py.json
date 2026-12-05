@@ -1,0 +1,13 @@
+{
+  "path": "K/scripts/baseline-bugs.py",
+  "effects": "project-baseline",
+  "nativeSuite": "run_baseline_bugs.py",
+  "nativeCases": 78,
+  "refusal": {
+    "argv": [
+      "--invalid"
+    ],
+    "status": 1,
+    "usage": "usage: baseline-bugs"
+  }
+}

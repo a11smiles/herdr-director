@@ -1,0 +1,120 @@
+"""Admit an independent hourly reviewer from the broker's measured Complete queue."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+
+from .plans import read_plan, save_bytes
+from .dispatch import Refused, check_epoch, reserve
+
+
+def review_cause(prepared):
+    cause = f'review/{prepared["pr"]}/{prepared["head"]}'
+    return cause + "/" + prepared["inputs"] if "inputs" in prepared else cause
+
+
+def admit_review(state,issue,stage,cause,epoch,*,slot,evidence):
+    check_epoch(state,epoch)
+    if str(issue) in state.get("landedTasks",{}):
+        raise Refused("task already landed")
+    if stage != "delivery-review":
+        raise Refused("hourly inventory admits only delivery reviewers")
+    job = state["jobs"][slot]
+    prepared = job.get("preparations",{}).get(str(issue),{})
+    row = next((candidate for candidate in job["candidates"] if candidate["issue"] == issue),None)
+    if (job["job"] != "completed-work-review" or job["state"] == "complete" or not row
+            or prepared.get("next") != "review-evidence" or prepared.get("evidence") != evidence
+            or (prepared["pr"],prepared["head"]) != (row["pr"],row["head"])
+            or cause != review_cause(prepared)):
+        raise Refused("delivery review must match the measured Task, PR and head")
+    history = state["stages"].get(f"{issue}/{stage}",[])
+    for key in history:
+        action = state["actions"][key]
+        if action["cause"] == cause:
+            return action
+    if row["claim"] != "free":
+        raise Refused("another reviewer holds this PR head")
+    task = state.get("tasks",{}).get(str(issue))
+    if task is None:
+        migrated=state.get("migrationInventory",{}).get(str(issue),{})
+        result=migrated.get("completionCheck") or {}
+        if (migrated.get("verifyCompletion") and migrated.get("completionSource")==migrated.get("evidence")
+                and result.get("next")=="complete" and all(
+                    migrated.get(k)==result.get(k)==row[k] for k in ("pr","head"))):
+            task=migrated.get("registration")
+    if not task or "historyBaseline" not in task:
+        raise Refused("commissioned review history required")
+    if task.get("active"):
+        raise Refused("task still has an active implementation stage")
+    if sum(a["stage"] == stage and a["status"] != "settled" for a in state["actions"].values()) >= 3:
+        raise Refused("three hourly reviews already admitted")
+    action = reserve(state,issue,stage,cause,epoch,verified_delivery_head=bool(history))
+    action.update(slot=slot,pr=row["pr"],head=row["head"],evidence=evidence)
+    return action
+
+
+def verify_assessment(packet,action,assessment,outcome):
+    if packet["pull"].get("pendingChecks") or packet["pull"].get("checkRollup") in {"PENDING","EXPECTED"}:
+        raise Refused("pending CI keeps the Task Complete")
+    keys = {"issue","pr","head","evidence","criteria","checks","findings"}
+    manual = packet["provenance"].get("manual",[])
+    if manual:
+        keys.add("provenance")
+    if (set(assessment) != keys
+            or (assessment["issue"],assessment["pr"],assessment["head"],assessment["evidence"]) !=
+               (action["issue"],action["pr"],action["head"],action["evidence"])):
+        raise Refused("delivery assessment must identify its assigned evidence and PR head")
+    if manual:
+        decisions = assessment["provenance"]
+        if (not isinstance(decisions,list) or [d["claim"] for d in decisions] != manual
+                or any(set(d) != {"claim","verified","evidence"} or type(d["verified"]) != bool
+                       or not isinstance(d["evidence"],str) or not d["evidence"].strip() for d in decisions)):
+            raise Refused("each unverifiable provenance claim needs an independent evidence citation")
+    criteria = packet["task"]["criteria"]
+    results = assessment["criteria"]
+    if not isinstance(results,list) or [r.get("number") for r in results] != [c["number"] for c in criteria]:
+        raise Refused("delivery assessment must cover every written criterion in order")
+    for row in results:
+        if (set(row) != {"number","result","evidence"} or row["result"] not in {"passed","failed","unverified"}
+                or not isinstance(row["evidence"],str) or not row["evidence"].strip()):
+            raise Refused("each reviewed criterion requires its result and evidence")
+    checks,findings = assessment["checks"],assessment["findings"]
+    if (not isinstance(checks,list) or not checks or not isinstance(findings,list)
+            or not all(isinstance(line,str) and line.strip() for line in checks+findings)):
+        raise Refused("delivery assessment must name the verified checks and findings")
+    if outcome == "approved":
+        qa,exempt,pr = packet["qaGate"],packet["exemptions"],packet["pull"]
+        trunk = packet["trunk"]
+        if (not results or any(row["result"] != "passed" for row in results) or findings or packet["task"]["criterionProblems"]
+                or pr["unresolved"] or pr["draft"] or pr["state"] != "OPEN" or pr["mergeable"] != "MERGEABLE"
+                or (qa["required"] and not qa["passed"]) or (exempt["required"] and not exempt["eligible"])
+                or (trunk["required"] and not trunk["passed"])
+                or packet["provenance"].get("exit",0) != 0
+                or (manual and not all(d["verified"] for d in assessment["provenance"]))
+                or not packet["metadata"]["current"] or not packet["metadata"]["valid"]):
+            raise Refused("Ready conflicts with the recorded review evidence")
+    elif outcome != "revision-required" or not findings:
+        raise Refused("Not Ready requires reported findings")
+
+
+def assessment_bytes(area,digest,*,limit=131072):
+    if not isinstance(digest,str) or not re.fullmatch("[a-f0-9]{64}",digest):
+        raise Refused("signed delivery assessment required")
+    fd = os.open(Path(area)/"outbox"/(digest+".assessment"),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as reply:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Refused("delivery assessment must be a regular file")
+        raw = reply.read(limit+1)
+    if len(raw)>limit or hashlib.sha256(raw).hexdigest() != digest:
+        raise Refused("delivery assessment differs from its signed receipt")
+    return raw
+
+
+def receive_assessment(area,archive,action,digest,outcome,*,validate=verify_assessment):
+    raw = assessment_bytes(area,digest)
+    packet = json.loads(read_plan(archive,action["evidence"]))
+    verified = validate(packet,action,json.loads(raw),outcome)
+    save_bytes(archive,raw)
+    return verified

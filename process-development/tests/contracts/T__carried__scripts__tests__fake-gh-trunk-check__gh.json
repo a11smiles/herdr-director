@@ -1,0 +1,16 @@
+{
+  "entry": "scripts/tests/fake-gh-trunk-check/gh",
+  "state": {
+    "main_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "argv": [
+    "api",
+    "repos/org/project/branches/main"
+  ],
+  "reply": {
+    "commit": {
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  "unknownExit": 1
+}

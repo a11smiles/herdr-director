@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# List the items to review with their pull requests, last reviewed head and review mode, and claim or release one review.
+# Usage: review-queue [--first <pr>] [--json] | --claim <pr> <head> | --release <pr> <head>. Reads project values from
+# ../project.json and the project and pull requests through gh.
+# The logic is in review-queue.py; its docstring is the only definition (usage, output lines, checks, exit codes).
+exec python3 -I -B "$(dirname "$0")/review-queue.py" "$@"

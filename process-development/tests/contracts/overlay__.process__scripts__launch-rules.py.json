@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/launch-rules.py",
+  "uses": "K__scripts__launch-rules.py.json"
+}

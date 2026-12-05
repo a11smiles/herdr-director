@@ -1,0 +1,7 @@
+{
+  "path": "K/scripts/plan_review.py",
+  "effects": "broker-review",
+  "operation": "submit",
+  "unregisteredExit": 5,
+  "localReviewerCalls": 0
+}

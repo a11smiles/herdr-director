@@ -1,0 +1,4 @@
+{
+  "entry": "scripts/tests/run_qa_slots.py",
+  "tests": 30
+}

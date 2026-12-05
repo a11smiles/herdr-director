@@ -1,0 +1,170 @@
+"""Task-lifetime stage guards. Execute mutations inside a single conditional journal write."""
+from .dispatch import Refused, check_epoch, reserve, settle
+from .reviews import correction_action
+
+NEXT={"plan":"development","development":"conformance","conformance":"qa","qa":"completion","completion":"publish-task-pr"}
+
+
+def begin_task(state,issue,criteria):
+    from .scope_reconciliation import pending_scope
+    if pending_scope(state,issue):
+        raise Refused("verify the pending Task scope amendment before registering delivery")
+    if str(issue) in state.get("landedTasks",{}):
+        raise Refused("task already landed")
+    if type(issue) is not int or issue<1 or not isinstance(criteria,list) or not criteria or not all(
+        isinstance(c,str) and c.strip() for c in criteria
+    ):raise Refused("written criteria required")
+    tasks=state.setdefault("tasks",{})
+    if str(issue) in tasks:
+        if tasks[str(issue)]["criteria"]!=criteria:raise Refused("criteria changed; explicit scope decision required")
+        return
+    tasks[str(issue)]={"stage":"plan","criteria":list(criteria),"resolved":[],"active":None,"correction":None}
+    restore_inherited_stop(state,issue)
+
+
+def restore_inherited_stop(state,issue):
+    task=state["tasks"][str(issue)]
+    inherited=state.get("splitReviewStops",{}).get(str(issue))
+    if (inherited and task["stage"]==inherited["stage"] and not task.get("reviewStop")
+            and task.get("handledSplitReview")!=inherited["receipt"]):
+        task["reviewStop"]=inherited
+
+
+def current(state,issue):
+    task=state.get("tasks",{}).get(str(issue))
+    if task is None:raise Refused("unregistered task")
+    return task
+
+
+def draft_cause(state,issue):
+    task=current(state,issue)
+    if task["stage"]!="plan" or task.get("approvedPlan"):
+        return None
+    plan=task.get("candidatePlan")
+    if not plan:
+        return "successor/"+task["scopeDecision"] if task.get("scopeDecision") else "initial"
+    history=state["stages"].get(f"{issue}/plan",[])
+    stop=task.get("reviewStop") or {}
+    if stop.get("sourceIssue") and stop["stage"]=="plan" and (
+            plan==state["actions"][stop["receipt"]].get("plan") or
+            (task.get("reviewRoute")=="return-for-correction" and task.get("adjudicatedCandidate")==plan)):
+        return "governor/"+plan
+    if history:
+        review=state["actions"][history[-1]]
+        if review.get("disposition")=="revision-required" and review.get("plan")==plan and review.get("finding"):
+            return "after/"+review["id"]
+        if (task.get("reviewRoute")=="return-for-correction" and task.get("adjudicatedCandidate")==plan
+                and task.get("reviewStop")):
+            return "governor/"+plan
+    return None
+
+
+def authorize_draft(state,issue,epoch):
+    task=current(state,issue)
+    cause=draft_cause(state,issue)
+    if not cause or task.get("active"):
+        raise Refused("Task does not need a new plan draft")
+    history=state["stages"].get(f"{issue}/refinement",[])
+    if history and state["actions"][history[-1]].get("disposition")=="not-delivered":
+        cause="transport-retry/"+history[-1]
+    action=reserve(state,issue,"refinement",cause,epoch,approved_correction=cause!="initial")
+    if action["status"]=="settled":
+        raise Refused("the architect already supplied this draft")
+    action["previousPlan"]=task.get("candidatePlan")
+    if action["previousPlan"]:
+        history=state["stages"].get(f"{issue}/plan",[])
+        review=state["actions"][history[-1] if history else task["reviewStop"]["receipt"]]
+        action.update(plan=action["previousPlan"],reviewReceipt=review["id"])
+    task["active"]=action["id"]
+    return action
+
+
+def authorize_stage(state,issue,stage,epoch):
+    check_epoch(state,epoch)
+    task=current(state,issue)
+    if task["stage"]!=stage or stage not in NEXT:
+        raise Refused("stage is not eligible")
+    if task["active"]:
+        return state["actions"][task["active"]]
+    history=state["stages"].get(f"{issue}/{stage}",[])
+    cause="after/"+history[-1] if history else "initial"
+    successor=task.get("scopeDecision")
+    if successor and history and state["actions"][history[-1]].get("disposition")=="approved":
+        cause="successor/"+successor
+    recheck = task.get("rechecks", {}).get(stage)
+    if recheck:
+        cause = "recheck/" + recheck
+    gate=task.get("gateCorrection") if stage=="development" else None
+    if gate:
+        if gate["head"]!=state["actions"][task["artifact"]]["head"] or gate["digest"]!=task["correction"]:
+            raise Refused("delivery gate correction belongs to another task head")
+        cause="correction/"+gate["digest"]
+    failed=state["actions"][history[-1]] if history else {}
+    interrupted=stage=="development" and failed.get("disposition")=="interrupted" and task.get("interruptedWorker")==failed["id"]
+    recovering=failed.get("disposition")=="not-delivered" or interrupted
+    if recovering:
+        current_plan=task.get("candidatePlan" if stage=="plan" else "approvedPlan")
+        current_head=(state["actions"].get(task.get("artifact")) or {}).get("head")
+        if failed.get("plan")!=current_plan or failed.get("inputHead")!=current_head:
+            if stage!="plan":
+                raise Refused("failed worker requires a new scope decision for the changed head or plan")
+            recovering=False
+        else:
+            cause=("resume-interruption/" if interrupted else "transport-retry/")+failed["id"]
+    action=reserve(state,issue,stage,cause,epoch,approved_correction=bool(recheck or gate))
+    if recovering:
+        for name in ("reviewReceipt","measurement","proofAssignment","metadataEvidence","metadataFinding","metadataArchitect",
+                     "gateEvidence","inputHead","plan","assignedAgent","interruptedWork"):
+            if name in failed:
+                action[name]=failed[name]
+        if "reviewReceipt" in failed:
+            receipt=failed.get("measurement",failed["reviewReceipt"])
+            if task.get("correctionReceipts",{}).get(receipt)==failed["id"]:
+                task["correctionReceipts"][receipt]=action["id"]
+    if gate:
+        action["gateEvidence"]=gate["digest"]
+    if stage=="completion" and task.get("metadataCorrection"):
+        repair=task["metadataCorrection"]
+        if (repair["digest"]!=recheck or repair["head"]!=state["actions"][task["artifact"]]["head"]
+                or any(task["publication"][key]!=repair[key] for key in ("head","pr"))):
+            raise Refused("metadata assignment differs from the published handoff")
+        action["metadataEvidence"]=repair["digest"]
+        action["metadataFinding"]=repair["finding"]
+        action["metadataArchitect"]=repair["actor"]
+        del task["metadataCorrection"]
+    if recheck:
+        del task["rechecks"][stage]
+    task["active"]=action["id"]
+    return action
+
+
+def authorize_correction(state,issue,correction,head,authorized,epoch):
+    check_epoch(state,epoch)
+    task=current(state,issue)
+    cause=correction_action(correction,active_head=head,allowed_criteria=task["criteria"],
+                            authorized_ids=authorized,resolved_ids=task["resolved"])
+    if task["stage"]=="development" and task["correction"]==cause and task["active"]:
+        return state["actions"][task["active"]]
+    if task["stage"] not in ("qa","conformance","completion") or task["active"]:
+        raise Refused("finish the active review before correction")
+    action=reserve(state,issue,"development","correction/"+cause,epoch,approved_correction=True)
+    task.update(stage="development",active=action["id"],correction=cause)
+    return action
+
+
+def finish_stage(state,issue,action_id,epoch,outcome):
+    task=current(state,issue)
+    if task["active"]!=action_id:raise Refused("action is not the current stage")
+    settle(state,action_id,epoch,outcome)
+    action=state["actions"][action_id]
+    task["active"]=None
+    if action["disposition"]=="approved":
+        if task["correction"]:
+            task["resolved"].append(task["correction"])
+            task["rechecks"] = {stage: action_id for stage in ("conformance", "qa")}
+            if task.pop("gateCorrection",None) or task.get("publication"):
+                task["rechecks"]["completion"]=action_id
+        task.update(stage=NEXT[action["stage"]],correction=None)
+        restore_inherited_stop(state,issue)
+    elif action["disposition"] in ("exhausted","referred-to-owner"):
+        task["stage"]="owner-decision"

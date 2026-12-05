@@ -1,0 +1,39 @@
+{
+  "path": "K/adapters/herdr/herdr-adapter",
+  "effects": "director-mailbox",
+  "cases": [
+    {
+      "argv": [
+        "alive",
+        "--pane",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "replies": {
+        "session": {
+          "herdr": "finished"
+        }
+      },
+      "calls": [
+        {
+          "operation": "session",
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "status": 0,
+      "result": {
+        "paneId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "alive": false
+      }
+    },
+    {
+      "argv": [
+        "alive",
+        "--pane",
+        "unowned"
+      ],
+      "replies": {},
+      "calls": [],
+      "status": 3
+    }
+  ]
+}
