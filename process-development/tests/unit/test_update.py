@@ -1,8 +1,11 @@
 from pathlib import Path
 import hashlib
 import json
+import os
+import signal
 import tempfile
 import unittest
+from unittest.mock import patch
 from kit.runtime.update import install, verify_current
 
 
@@ -55,6 +58,36 @@ class UpdateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.apply()
         self.assertEqual((self.user / "a").read_text(), "v1")
+
+    def test_update_recovers_after_installer_is_killed_mid_replacement(self):
+        self.apply()
+        private = self.user / "project-state"
+        private.write_text("keep")
+        (self.payload / "a").write_text("v2")
+        manifest = self.payload / "release-manifest.json"
+        data = json.loads(manifest.read_bytes())
+        data["files"]["a"]["sha256"] = hashlib.sha256(b"v2").hexdigest()
+        manifest.write_text(json.dumps(data))
+        self.digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        replace = os.replace
+
+        def interrupt(source, target):
+            replace(source, target)
+            if Path(target) == self.user.resolve() / "a":
+                os.kill(os.getpid(), signal.SIGKILL)
+
+        pid = os.fork()
+        if not pid:
+            try:
+                with patch("kit.runtime.update.os.replace", side_effect=interrupt):
+                    self.apply()
+            finally:
+                os._exit(1)
+        _, status = os.waitpid(pid, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(status), -signal.SIGKILL)
+        self.assertEqual(self.apply(), self.digest)
+        self.assertEqual((self.user / "a").read_text(), "v2")
+        self.assertEqual(private.read_text(), "keep")
 
     def test_verify_uses_installed_publisher_receipt_and_detects_tampering(self):
         install(self.payload,self.user,self.digest,Trust(),"publisher",publisher_keys=b"fixture signer")
