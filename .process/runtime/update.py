@@ -8,6 +8,7 @@ import os
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
+import subprocess
 import tempfile
 
 INSTALL_LAYOUT = "flat"
@@ -157,6 +158,28 @@ def recover_update(root, scratch):
     os.replace(journal,scratch/"finished-transaction")
 
 
+def require_legacy_drain(releases):
+    identifiers = subprocess.check_output(
+        ["docker","ps","--all","--quiet","--no-trunc","--filter","status=running",
+         "--filter","status=created","--filter","status=restarting","--filter","status=paused"],
+        text=True,timeout=30).split()
+    if identifiers:
+        containers = json.loads(subprocess.check_output(
+            ["docker","inspect","--type","container",*identifiers],text=True,timeout=30))
+        if len(containers) != len(identifiers):
+            raise ValueError("cannot verify legacy container drain")
+        for container in containers:
+            for mount in container["Mounts"]:
+                if mount["Type"] == "bind":
+                    path = mount["Source"]
+                    for prefix in ("/host_mnt","/run/desktop/mnt/host"):
+                        if path.startswith(prefix+"/"):
+                            path = path[len(prefix):]
+                    source = Path(path).resolve()
+                    if source.is_relative_to(releases) or releases.is_relative_to(source):
+                        raise ValueError("drain the container using the legacy runtime before updating")
+
+
 def install(payload, user_root, signature, trust, principal, *, publisher_keys=None):
     root = Path(user_root).absolute()
     if root.is_symlink():
@@ -200,6 +223,7 @@ def install(payload, user_root, signature, trust, principal, *, publisher_keys=N
                 releases = root/"releases"
                 if releases.is_symlink() or not (root/"current").resolve().is_dir():
                     raise ValueError("invalid legacy installation")
+                require_legacy_drain(releases)
                 for release in releases.iterdir():
                     if release.is_symlink() or not release.is_dir():
                         raise ValueError("unmanaged legacy path: "+release.name)
