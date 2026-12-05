@@ -8,6 +8,7 @@ import tempfile
 from .build_checks import run_container
 from .dispatch import Refused
 from .worker import worker_argv
+from .update import export_worker_payload
 
 
 START = """
@@ -68,9 +69,9 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
         command = ["sh","-c",START,"promotion",base_ref,head_ref,branch,base,head,str(pr),mode,",".join(rows)]
         argv = worker_argv(image,command)
         pos = argv.index(image)
-        kit = Path(__file__).resolve().parents[1]
+        kit = export_worker_payload(Path(__file__).resolve().parents[1], root/"worker-kit")
         argv[pos:pos] = ["--mount",mount(bundle,"/input.bundle",True),
-                         "--mount",mount(kit/"scripts","/process/scripts",True),
+                         "--mount",mount(kit,"/process",True),
                          "--mount",mount(output,"/result.tar",False),
                          "--mount","type=volume,destination=/var/tmp"]
         code,log = run_container(argv,image,command)

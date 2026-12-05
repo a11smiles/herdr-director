@@ -28,6 +28,7 @@ from .principal_review import verify_principal
 from .task_security import verify_security
 from .task_source import materialize_source
 from .incidental import retain_worker_report
+from .update import export_worker_payload
 
 
 def action_area(cfg, action):
@@ -151,8 +152,9 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
         shutil.copy2(Path(__file__).resolve().parents[1]/"scripts/coaching-events.js", grant/"coaching-events.js")
         (grant/"coaching-source.json").write_text(json.dumps({"harness":command[0], "role":spec.get("role")}))
         role.append("--env=PROCESS_COACHING_HOME=/tmp")
+    public_kit = export_worker_payload(Path(__file__).resolve().parents[1], area/"worker-kit")
     return [*argv[:pos],"--label","process.worker="+action["id"],"--label","process.worker.project="+cfg["project"],
-            "--mount",f"type=bind,source={Path(__file__).resolve().parents[1]},target=/run/process-kit,readonly",
+            "--mount",f"type=bind,source={public_kit},target=/run/process-kit,readonly",
             "--mount",f"type=bind,source={grant},target=/run/process-grant,readonly",
             "--mount",f"type=bind,source={out},target=/run/process-outbox",
             "--env=HC_TERMINAL_ID",*role,*argv[pos:]]

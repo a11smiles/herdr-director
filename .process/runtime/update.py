@@ -11,6 +11,42 @@ import tempfile
 
 INSTALL_LAYOUT = "flat"
 
+def export_worker_payload(root, destination):
+    """Materialize the public release files under the worker's private action directory."""
+    root = Path(root).resolve(strict=True)
+    manifest = root / "release-manifest.json"
+    if manifest.exists():
+        raw = manifest.read_bytes()
+        verify_payload(root, raw, installed=True)
+        files = json.loads(raw)["files"]
+    else:
+        if root == (Path.home() / ".process").resolve():
+            raise ValueError("installed runtime lacks its release manifest")
+        packaging = root.parent / ("packaging" if root.name == "kit" else "process-development/packaging")
+        files = json.loads((packaging / "bundle-files.json").read_bytes())
+        raw = None
+
+    public = {"adapters", "bin", "definitions", "guide", "policy", "roles", "runtime", "scripts",
+              "skills", "templates", "workflows", "pr-metadata-rubric.md", "security-review.md"}
+    destination.mkdir()
+    for name in files:
+        path = PurePosixPath(name)
+        source = root / path
+        if (not path.parts or path.parts[0] not in public or ".." in path.parts or path.as_posix() != name
+                or source.resolve(strict=True) != source or not source.is_file()):
+            raise ValueError("unexpected worker payload path: " + name)
+        target = destination / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        target.chmod(stat.S_IMODE(source.stat().st_mode))
+    if raw is not None:
+        (destination / manifest.name).write_bytes(raw)
+        (destination / manifest.name).chmod(0o644)
+        verify_payload(destination, raw)
+    for folder, _, _ in os.walk(destination):
+        os.chmod(folder, 0o755)
+    return destination
+
 def verify_payload(root, manifest_bytes, *, installed=False):
     root = Path(root).resolve(strict=True)
     manifest = json.loads(manifest_bytes)
