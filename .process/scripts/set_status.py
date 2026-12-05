@@ -347,7 +347,7 @@ REVIEW_PAGE_FIELDS = ("reviewThreads(first: 100, after: $after) { pageInfo { has
                       "path line originalLine } }")
 
 # pr-metadata, beside this script (#2457): fills a PR's pr-metadata block from the agent notes, git blame and the ledger.
-PR_METADATA = os.path.join(PROCESS, "scripts", "pr-metadata")
+PR_METADATA = os.path.join(HERE, "pr-metadata")
 
 def metadata_written(pr):
     """Whether `.process/scripts/pr-metadata <pr> --write` exited 0, so the PR's body now holds its pr-metadata block
