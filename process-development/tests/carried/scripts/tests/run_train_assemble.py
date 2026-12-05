@@ -475,6 +475,21 @@ class Which(Base):
 
     URL = "https://github.com/example/repo/pull/21#issuecomment-5"
 
+    def test_exemptions_disabled_admits_ordinary_pr_and_drops_owner_waiver(self):
+        project = copy.deepcopy(PROJECT)
+        del project["train"]["exemptionCheck"]
+        project["train"]["allowDeliveryExemptions"] = False
+        self.install(project)
+        one = self.pr(21, {"one.txt": "one"})
+        two = self.pr(22, {"two.txt": "two"})
+        waiver = exemption(["commit %s has no Refs #12 line" % two[:8]])
+        self.serve([node(21, one, created(21)), node(22, two, created(22),
+                    comments=[(self.URL, waiver, "owner-login")])])
+        done = self.run_script("--json")
+        self.assertEqual(done.rc, 2, done.out)
+        self.assertEqual([(item["pr"], item["exemption"]) for item in done.data["included"]], [(21, None)])
+        self.assertEqual([(item["pr"], item["reason"]) for item in done.data["dropped"]], [(22, "exemption")])
+
     def test_an_exemption_by_the_product_owner_with_an_own_commit_entry_is_recorded_with_its_url(self):
         def body(sha):
             return exemption(["commit %s has no Refs #12 line" % sha[:8]])
