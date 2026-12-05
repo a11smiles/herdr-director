@@ -13,6 +13,23 @@ SCRIPTS=Path(__file__).resolve().parents[2]/"kit/scripts"
 
 
 class WrapperTests(unittest.TestCase):
+    def test_gate_cannot_start_a_task_closed_or_retyped_during_review(self):
+        adapter = runpy.run_path(str(SCRIPTS/"set_status.py"))
+        env = adapter["start_registered_task"].__globals__
+        url = "https://api.github.com/repos/example/project"
+        for state, kind in (("closed","Task"), ("open","Bug")):
+            with self.subTest(state=state,kind=kind):
+                issue = dict(number=1,state="open",type={"name":"Task"},repository_url=url)
+                def gate(*args, **kwargs):
+                    issue.update(state=state,type={"name":kind})
+                    return subprocess.CompletedProcess(args,0,'{"issue":1,"result":"approved"}')
+                with patch.dict(env,REPOSITORY="example/project",ISSUES={},IN_PROGRESS="In progress",
+                                gh=lambda *a,**kw:issue.copy(),project_item=lambda *a:{"status":"Planned"},
+                                cap_refusal=lambda n:None,coverage_refusal=lambda n,s:None,
+                                set_status=lambda *a:self.fail("unexpected board write")), patch("subprocess.run",gate):
+                    with self.assertRaises(adapter["Failure"]):
+                        adapter["start_registered_task"](1)
+
     def test_start_task_resumes_partial_project_status_writes_and_preserves_finished_parent(self):
         with tempfile.TemporaryDirectory() as tmp:
             scripts = Path(tmp)/"kit/scripts"
