@@ -338,7 +338,7 @@ class PromotionService:
                     saved = state["jobs"][slot]
                     current = saved.get("preparation") or {}
                     recorded = saved.get("promotion") or {}
-                    recovering_edit = (current.get("next") in promotion_finish.WRITES and
+                    recovering_edit = (current.get("next") in (promotion_finish.WRITES | {"read-promotion-metadata"}) and
                                        promotion_finish.matching_source(recorded,observation))
                     if ((recorded != observation and not recovering_edit) or not current or current.get("next")=="reload-rebuilt-record"
                             or saved["next"] == "repair-included-metadata"
