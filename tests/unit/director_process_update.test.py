@@ -43,8 +43,15 @@ class MachineUpdateTests(unittest.TestCase):
             (machine / "bin").mkdir()
             entry = machine / "bin/process"
             entry.symlink_to("../current/bin/process")
+            commands = root / "fixture-bin"
+            commands.mkdir()
+            for tool, expected in (("docker","ps"),("ps","-Aww")):
+                stub = commands / tool
+                stub.write_text(f'#!/bin/sh\n[ "$1" = "{expected}" ] || exit 2\n')
+                stub.chmod(0o700)
+            env = dict(os.environ, HOME=str(home), PATH=str(commands)+os.pathsep+os.environ["PATH"])
             for _ in range(2):
-                result = subprocess.run([helper], env=dict(os.environ, HOME=str(home)), text=True,
+                result = subprocess.run([helper], env=env, text=True,
                                         capture_output=True, check=True)
                 self.assertEqual(result.stdout.strip(), digest)
                 self.assertFalse(entry.is_symlink())
@@ -52,7 +59,7 @@ class MachineUpdateTests(unittest.TestCase):
                 self.assertFalse(os.path.lexists(machine / "current"))
                 self.assertFalse((machine / "releases").exists())
             (payload / "bin/process").write_text("tampered")
-            self.assertNotEqual(subprocess.run([helper], env=dict(os.environ, HOME=str(home)),
+            self.assertNotEqual(subprocess.run([helper], env=env,
                                                capture_output=True).returncode, 0)
             self.assertEqual(entry.read_bytes(), (source / ".process/bin/process").read_bytes())
 
