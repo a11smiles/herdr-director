@@ -13,6 +13,26 @@ SCRIPTS=Path(__file__).resolve().parents[2]/"kit/scripts"
 
 
 class WrapperTests(unittest.TestCase):
+    def test_project_provenance_reads_without_project_status_hooks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root/".process/scripts"
+            scripts.mkdir(parents=True)
+            for name in ("provenance-check","provenance-check.py","commit-check.py","train_project.py","gh_process.py"):
+                shutil.copy2(SCRIPTS/name,scripts/name)
+            (scripts.parent/"project.json").write_text(json.dumps(dict(repository=dict(slug="acme/example",defaultBranch="main"),
+                                                                    labels=dict(question="question",type=["bug"]))))
+            gh = root/"gh"
+            gh.write_text("#!/bin/sh\nexit 75\n")
+            gh.chmod(0o755)
+            env = dict(os.environ,PROCESS_PROJECT_ROOT=tmp,PATH=tmp+os.pathsep+os.environ["PATH"])
+            for number,code in ((None,0),(7,75)):
+                claims = root/"claims.json"
+                claims.write_text(json.dumps(dict(pr=number,head=None,body_sha256="0"*64,claims=[])))
+                result = subprocess.run([scripts/"provenance-check","--claims",claims,"--json"],
+                                        cwd=root,env=env,capture_output=True,text=True)
+                self.assertEqual(result.returncode,code,result.stderr)
+
     def test_plan_tools_require_the_worktree_and_owning_herdr_terminal(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
