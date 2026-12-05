@@ -4,12 +4,32 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from kit.runtime.dispatch import Refused
-from kit.runtime.promotion_matrix import archive_evidence, measured_rows
+from kit.runtime.promotion_matrix import archive_evidence, measured_rows, snapshot_matrix
 
 
 class PromotionEvidenceTests(unittest.TestCase):
+    def test_matrix_keeps_dependency_files_on_a_private_disk_volume(self):
+        class Inspected(Exception):
+            pass
+
+        def create_bundle(argv, **kwargs):
+            Path(argv[argv.index("create") + 1]).touch()
+
+        def inspect(argv, image, command):
+            self.assertIn("type=volume,destination=/var/tmp", argv)
+            self.assertIn("--memory=1g", argv)
+            self.assertIn("--network=none", argv)
+            self.assertNotIn("--tmpfs=/work:rw,exec,nosuid,nodev,mode=1777", argv)
+            raise Inspected
+
+        train = dict(pr=17, head="a"*40, base="b"*40)
+        with patch("kit.runtime.promotion_matrix.subprocess.run", side_effect=create_bundle), \
+                patch("kit.runtime.promotion_matrix.run_container", side_effect=inspect), self.assertRaises(Inspected):
+            snapshot_matrix({"branch":"main"}, ".", train, "sha256:"+"f"*64, ["unit"], None)
+
     def test_wrong_base_or_omitted_row_invalidates_evidence(self):
         train = dict(pr=17,head="a"*40,base="b"*40)
         text = f'# QA matrix evidence\n\nPR 17 at head {train["head"]}.\nMatrix from base {train["base"]}.\n\n## unit\n- Result: PASS\n'
