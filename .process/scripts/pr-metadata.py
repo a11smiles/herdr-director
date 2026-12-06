@@ -31,7 +31,10 @@ pr-metadata <pr>:
   ~/.process/state, the days from the first session start to the last commit); with no ledger row, the wall time
   and tokens are null and the active time is the notes' activeSecondsAtCommit. An agentAuthors commit without a note
   adds one entry per author name, id `unknown-<name>-unknown`, with its commits and `git show --numstat` lines.
-- Confidence evidence, per requiredChecks entry (each check run or QA row counts for the first entry whose name
+- A check-run entry with a workflow path reads the latest GitHub Actions run for that workflow, PR and head.
+  The workflow must match its definition on the default branch. Each configured evidence kind can use the
+  same job from that run attempt when the job performs both checks.
+- Confidence evidence for entries without a workflow path (each check run or QA row counts for the first entry whose name
   matches): `check-run`, the newest run of each matching name on the head from the Checks API (success passed;
   failure, cancelled, timed_out or action_required failed; anything else not run), read only when `gh auth token`
   prints a token (else the ceiling is unknown); `qa-row`, the newest row of each matching id in a QA table of the
@@ -64,9 +67,9 @@ pr-metadata <pr>:
   head with a
   `<!-- security-review: {"level": "intermediate", "assessor": "codex:<security.intermediateModel>", ...} -->`
   marker is the security entry "Intermediate security review" (verdict pass passed, fail failed, none not run); a
-  marker on the head by another assessor (or with no intermediateModel, any) is listed as ignored and doesn't
-  count. securityReview is completed when a security entry
-  passed, or a human (not a Bot, not an agentAuthors match) APPROVED the PR while it carries the
+  configured assessor's marker must come from the configured product owner or match the broker's signed review
+  ID, head, assessor and verdict. A machine-inherited assignment requires the signed review. securityReview is
+  completed when a security entry passed, or a human (not a Bot, not an agentAuthors match) APPROVED the current head while the PR carries the
   `security-reviewed` label; else not-performed.
 - The block (`<!-- pr-metadata:`, newline, JSON, newline, `-->`) is updated in place; without one, the owner's
   placeholder is filled and appended. The script sets agents (merged), attribution, confidence.basis and
@@ -307,6 +310,9 @@ def settings_of(data):
                 and entry.get("kind") in KINDS and entry.get("source") in SOURCES
                 and (entry["source"] != "command" or strings(entry.get("command"), "requiredChecks[].command"))):
             raise ValueError("prMetadata.requiredChecks entries need a name, label, kind and source (and a command)")
+        if "workflow" in entry and (entry["source"] != "check-run" or not isinstance(entry["workflow"], str)
+                or not re.fullmatch(r"\.github/workflows/[\w.-]+\.ya?ml", entry["workflow"])):
+            raise ValueError("a workflow-bound check requires a .github/workflows YAML path")
     for rule in found["riskRules"] if isinstance(found["riskRules"], list) else [None]:
         if not (isinstance(rule, dict) and strings(rule.get("paths"), "riskRules[].paths")
                 and all(d in DOMAINS for d in strings(rule.get("domains"), "riskRules[].domains"))
@@ -829,6 +835,41 @@ def check_runs(slug, head):
     return results
 
 
+def workflow_jobs(slug, default_branch, head, number, path):
+    """Read this PR's job results from the configured workflow at its trusted definition."""
+    from urllib.parse import quote
+    prefix = f"repos/{slug}"
+    definition = f"{prefix}/contents/{path}?ref="
+    trusted = gh("api", definition + quote(default_branch, safe="")).get("sha")
+    if not trusted or gh("api", definition + head).get("sha") != trusted:
+        return {}
+    endpoint = f"{prefix}/actions/workflows/{path.split('/')[-1]}/runs?event=pull_request&head_sha={head}&per_page=100"
+    candidates = [run for run in gh("api", endpoint)["workflow_runs"]
+                  if run.get("head_sha") == head and run.get("event") == "pull_request"
+                  and run.get("path") == path and (run.get("head_repository") or {}).get("full_name") == slug
+                  and any(pr.get("number") == number for pr in run.get("pull_requests", []))]
+    if not candidates:
+        return {}
+    latest = max(candidates, key=lambda run: (run["run_number"], run["run_attempt"]))
+    run_id, attempt = latest["id"], latest["run_attempt"]
+    endpoint = f"{prefix}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+    results = {}
+    page = 1
+    while True:
+        batch = gh("api", endpoint + f"&page={page}")["jobs"]
+        for job in batch:
+            name = job["name"]
+            if (job.get("run_id"), job.get("run_attempt"), job.get("head_sha")) != (run_id, attempt, head):
+                raise BadInput("Actions returned a job outside its requested workflow attempt")
+            if name in results:
+                raise BadInput("workflow job names must identify one job per attempt")
+            conclusion = job.get("conclusion") if job.get("status") == "completed" else None
+            results[name] = "passed" if conclusion in PASSED else "failed" if conclusion in FAILED else "not run"
+        if len(batch) < 100:
+            return results
+        page += 1
+
+
 def cells(line):
     text = line.strip()
     if len(text) < 2 or not text.startswith("|") or not text.endswith("|"):
@@ -968,9 +1009,7 @@ def recorded_security_review(state, pr, head, review, marker):
 
 
 def intermediate_review(pr, head, settings):
-    """({"verdict": "passed", "failed" or "not run", "assessor"}, [ignored markers]) of the newest intermediate
-    security review on `head` whose assessor is codex:<security.intermediateModel>; a marker on the head by any
-    other assessor is ignored."""
+    """Return the newest authenticated intermediate verdict on the head and any ignored markers."""
     model = settings["security"].get("intermediateModel")
     expected = "%s:%s" % (settings.get("securityHarness","codex"),model) if model else None
     found, ignored = {"verdict": "not run", "assessor": None}, []
@@ -1024,18 +1063,27 @@ def confidence_of(slug, pr, head, settings, paths, needs_review):
     tests_changed = any(any_match(path, rule["paths"]) for rule in settings["riskRules"] if "tests" in rule["domains"]
                         for path in paths)
     runs = None
+    qualified_runs = {}
     if any(entry["source"] == "check-run" for entry in entries) and token_available():
-        runs = check_runs(slug, head)
+        runs = check_runs(slug, head) if any(e["source"] == "check-run" and "workflow" not in e for e in entries) else {}
+        for workflow in {e["workflow"] for e in entries if "workflow" in e}:
+            qualified_runs[workflow] = workflow_jobs(slug, settings["repository"].get("defaultBranch", "main"),
+                                                     head, pr["number"], workflow)
     no_token = runs is None and any(entry["source"] == "check-run" for entry in entries)
     found = {}  # entry index: [(name, result, exit code, the source it came from)]
     for source, origin, results in (("check-run", "check-run", runs or {}), ("qa-row", "qa-row", qa_rows(pr, head)),
                                     ("qa-row", "train-record", train_rows(pr, head, settings))):
         for name, result in sorted(results.items()):
-            first = next((i for i, e in enumerate(entries) if e["source"] == source and fnmatch.fnmatchcase(name, e["name"])), None)
+            first = next((i for i, e in enumerate(entries) if e["source"] == source and "workflow" not in e
+                          and fnmatch.fnmatchcase(name, e["name"])), None)
             if first is not None:
                 found.setdefault(first, []).append((name, result, None, origin))
     root = git("rev-parse", "--show-toplevel").stdout.strip()
     for index, entry in enumerate(entries):
+        if "workflow" in entry:
+            found[index] = [(name, result, None, "check-run")
+                            for name, result in qualified_runs.get(entry["workflow"], {}).items()
+                            if fnmatch.fnmatchcase(name, entry["name"])]
         if entry["source"] == "command":
             result, code = recorded_result(entry, pr, head) if pr.get("state") == "MERGED" else \
                 run_command(entry, pr, root)
