@@ -31,9 +31,10 @@ pr-metadata <pr>:
   ~/.process/state, the days from the first session start to the last commit); with no ledger row, the wall time
   and tokens are null and the active time is the notes' activeSecondsAtCommit. An agentAuthors commit without a note
   adds one entry per author name, id `unknown-<name>-unknown`, with its commits and `git show --numstat` lines.
-- A check-run entry with a workflow path reads the latest GitHub Actions run for that workflow, PR and head.
-  The workflow must match its definition on the default branch. Each configured evidence kind can use the
-  same job from that run attempt when the job performs both checks.
+- A check-run entry with a workflow path uses the latest attempt for the PR's current head and base.
+  The workflow files on both parents and GitHub's test merge must match the trusted default-branch definition.
+  A passed job must have a readable checkout log for that merge. Missing evidence leaves the job unverified.
+  A single job may supply both static and full-suite evidence when it performs both checks.
 - Confidence evidence for entries without a workflow path (each check run or QA row counts for the first entry whose name
   matches): `check-run`, the newest run of each matching name on the head from the Checks API (success passed;
   failure, cancelled, timed_out or action_required failed; anything else not run), read only when `gh auth token`
@@ -846,11 +847,25 @@ def workflow_jobs(slug, default_branch, head, number, path):
     trusted = gh("api", definition + quote(default_branch, safe="")).get("sha")
     if not trusted or gh("api", definition + head).get("sha") != trusted:
         return {}
+    pr = gh("api", f"{prefix}/pulls/{number}")
+    base = pr.get("base") or {}
+    merge = pr.get("merge_commit_sha") or ""
+    if ((pr.get("head") or {}).get("sha") != head or not base.get("ref")
+            or not re.fullmatch(r"[0-9a-f]{40}", base.get("sha") or "")
+            or not re.fullmatch(r"[0-9a-f]{40}", merge)):
+        return {}
+    parents = gh("api", f"{prefix}/git/commits/{merge}").get("parents", [])
+    if ([parent.get("sha") for parent in parents] != [base["sha"], head]
+            or any(gh("api", definition + sha).get("sha") != trusted for sha in (base["sha"], merge))):
+        return {}
     endpoint = f"{prefix}/actions/workflows/{path.split('/')[-1]}/runs?event=pull_request&head_sha={head}&per_page=100"
     candidates = [run for run in gh("api", endpoint)["workflow_runs"]
                   if run.get("head_sha") == head and run.get("event") == "pull_request"
                   and run.get("path") == path and (run.get("head_repository") or {}).get("full_name") == slug
-                  and any(pr.get("number") == number for pr in run.get("pull_requests", []))]
+                  and any(item.get("number") == number and (item.get("head") or {}).get("sha") == head
+                          and (item.get("base") or {}).get("ref") == base["ref"]
+                          and (item.get("base") or {}).get("sha") == base["sha"]
+                          for item in run.get("pull_requests", []))]
     if not candidates:
         return {}
     latest = max(candidates, key=lambda run: (run["run_number"], run["run_attempt"]))
@@ -867,10 +882,28 @@ def workflow_jobs(slug, default_branch, head, number, path):
             if name in results:
                 raise BadInput("workflow job names must identify one job per attempt")
             conclusion = job.get("conclusion") if job.get("status") == "completed" else None
+            if conclusion in PASSED and not checked_out_merge(slug, run_id, attempt, job, merge):
+                conclusion = None
             results[name] = "passed" if conclusion in PASSED else "failed" if conclusion in FAILED else "not run"
         if len(batch) < 100:
             return results
         page += 1
+
+
+def checked_out_merge(slug, run_id, attempt, job, merge):
+    """Corroborate the authenticated merge object with the checkout in this job attempt."""
+    if type(job.get("id")) is not int:
+        return False
+    try:
+        log = gh("run", "view", str(run_id), "--repo", slug, "--attempt", str(attempt),
+                 "--job", str(job["id"]), "--log", parse=False)
+    except Failure:
+        return False
+    lines = log.decode("utf-8", "replace").splitlines()
+    for command, output in zip(lines, lines[1:]):
+        if command.endswith("/git log -1 --format=%H") and output.endswith("Z " + merge):
+            return True
+    return False
 
 
 def cells(line):
@@ -1048,16 +1081,20 @@ def human_approval(pr, settings):
     """Whether a human approved the labeled PR at its current head."""
     if SECURITY_LABEL not in [node.get("name") for node in nodes(pr, "labels")]:
         return False
+    allowed = {name.casefold() for name in settings["securityApprovers"]}
+    latest = {}
     for review in nodes(pr, "reviews"):
         author = review.get("author") or {}
-        login = author.get("login") or ""
-        if (review.get("commit") or {}).get("oid") != pr["headRefOid"]:
+        login = (author.get("login") or "").casefold()
+        state = review.get("state")
+        if (login not in allowed or author.get("__typename") != "User" or agent_author(login, settings["agentAuthors"])
+                or (review.get("commit") or {}).get("oid") != pr["headRefOid"]
+                or state not in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")):
             continue
-        if (review.get("state") == "APPROVED" and author.get("__typename") == "User" and login
-                and login.casefold() in {name.casefold() for name in settings["securityApprovers"]}
-                and not agent_author(login, settings["agentAuthors"])):
-            return True
-    return False
+        order = (review.get("submittedAt") or "", review.get("databaseId") or 0)
+        if login not in latest or order >= latest[login][0]:
+            latest[login] = (order, state)
+    return any(state == "APPROVED" for _, state in latest.values())
 
 
 def confidence_of(slug, pr, head, settings, paths, needs_review):
