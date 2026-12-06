@@ -165,6 +165,15 @@ def require_legacy_drain(releases):
     reader = re.compile(r"^(?:(?:[^\s]+/)?(?:python[\d.]*|bash|sh|node)(?:\s+-[a-z]+)*\s+)?"
                         r"(/[^\n]*?/bin/process(?:-[\w-]+)?)(?:\s|$)",re.IGNORECASE)
     for command in processes.stdout.splitlines():
+        # An interpreter's flags can precede the script. Check all arguments for
+        # the old tree, including the current symlink and its resolved target.
+        roots = (releases, releases.parent/"current")
+        if any(str(root)+"/" in command for root in roots):
+            raise ValueError("drain the host process using the legacy runtime before updating")
+        for argument in command.split():
+            if argument.startswith("/") and any(part in argument for part in ("/current/", "/releases/")):
+                if Path(argument).resolve().is_relative_to(releases.resolve()):
+                    raise ValueError("drain the host process using the legacy runtime before updating")
         match = reader.match(command.lstrip())
         if match:
             program = Path(match[1]).resolve()
