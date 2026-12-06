@@ -31,6 +31,20 @@ class PromotionEvidenceTests(unittest.TestCase):
                 self.assertEqual(commissioned_dependencies("example/app", image), cache)
                 fetch.assert_called_once()
 
+    def test_incomplete_native_inputs_leave_no_published_installation(self):
+        from kit.runtime.promotion_matrix import commissioned_dependencies
+        image = "sha256:" + "4" * 64
+        with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {"HOME": directory}):
+            def incomplete(identity, destination):
+                with tarfile.open(destination, "w:gz") as package:
+                    file = tarfile.TarInfo("cache/index")
+                    file.size = 1
+                    package.addfile(file, io.BytesIO(b"x"))
+            with patch("kit.runtime.promotion_matrix.copy_native_archive", side_effect=incomplete), \
+                    self.assertRaisesRegex(Refused, "commissioned isolated executor"):
+                commissioned_dependencies("example/app", image)
+            self.assertFalse(any(Path(directory).rglob(image[7:])))
+
     def test_native_measurement_requires_dependencies_for_the_project_and_image(self):
         from kit.runtime.promotion_matrix import commissioned_dependencies
         with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {"HOME": directory}):
