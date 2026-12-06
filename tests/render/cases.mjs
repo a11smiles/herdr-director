@@ -5,7 +5,7 @@
 import { problems, reset, walk, count } from "./el.mjs";
 import * as H from "./stubs/herdr.mjs";
 import { spawnSync, execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -360,11 +360,14 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
   const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1", PYTHONDONTWRITEBYTECODE: "1" };
   process.once("exit", () => rmSync(home, { recursive: true, force: true }));
   execFileSync(update, [], { env });
-  execFileSync("git", ["init", "-q", clone], { env });
-  execFileSync("git", ["-C", clone, "remote", "add", "origin", "https://github.com/example/test.git"], { env });
-  mkdirSync(join(clone, ".process"));
-  const config = JSON.stringify({ repository: { slug: "example/test", defaultBranch: "trunk" }, stageTargets: {} });
-  writeFileSync(join(clone, ".process/project.json"), config);
+  execFileSync("git", ["init", "-q", "-b", "trunk", clone], { env });
+  execFileSync("git", ["-C", clone, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+    "commit", "--allow-empty", "-qm", "initial"], { env });
+  execFileSync("git", ["-C", clone, "remote", "add", "origin", "git@github.com:example/test.git"], { env });
+  // Use the checkout as a read-only Git server so default branch discovery runs offline.
+  const ssh = join(home, "git-transport");
+  writeFileSync(ssh, '#!/bin/sh\nexec git upload-pack "$TEST_GIT_SERVER"\n', { mode: 0o700 });
+  Object.assign(env, { GIT_SSH: ssh, GIT_SSH_VARIANT: "ssh", TEST_GIT_SERVER: clone });
   setCfg({ repos: [{ repo: "example/test", machines: { remote: { clone, worktrees: "/remote/trees" } } }] });
   globalThis.__machines = [{ name: "remote", layout: "ready" }];
   let invocation;
@@ -382,10 +385,23 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
     ["templates/trusted-train.yml", ".github/workflows/trusted-train.yml"],
     ...["agent_logs.py", "pr-metadata.py", "train_project.py"].map(name => ["scripts/" + name, ".github/process-validator/" + name]),
   ];
+  const configPath = join(clone, ".process/project.json");
+  const initial = JSON.parse(readFileSync(configPath, "utf8"));
+  const defaults = initial.repository.slug === "example/test" && initial.repository.defaultBranch === "trunk" &&
+    initial.director.settings.openPrLimit === 3 && initial.train.branchPrefix === "train/";
+  const installed = () => assets.every(([source, dest]) => readFileSync(join(kit, source)).equals(readFileSync(join(clone, dest))));
+  const fresh = defaults && installed();
+  console.log((fresh ? "ok   " : "FAIL ") + "repository Install creates project defaults and the bundled train validator");
+  if (!fresh) failures++;
+  initial.director.settings.openPrLimit = 2;
+  const config = JSON.stringify(initial);
+  writeFileSync(configPath, config);
+  rmSync(join(clone, ".github/workflows/trusted-train.yml"));
+  action?.({}, mkcx("restore project workflow"));
+  await new Promise((r) => setTimeout(r, 0));
   const ok = invocation?.[2]?.on === "remote" && invocation[1].includes(clone) &&
     invocation[1].includes("example/test") && invocation[1][1].includes("init-project") &&
-    readFileSync(join(clone, ".process/project.json"), "utf8") === config &&
-    assets.every(([source, dest]) => readFileSync(join(kit, source)).equals(readFileSync(join(clone, dest))));
+    readFileSync(configPath, "utf8") === config && installed();
   console.log((ok ? "ok   " : "FAIL ") + "repository Install preserves project.json and installs the bundled train validator");
   if (!ok) failures++;
   delete globalThis.__machines;
