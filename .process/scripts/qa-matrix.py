@@ -1150,7 +1150,7 @@ def run(number, environ, ref=None):
     started = current_time()
     parent = evidence_parent(environ)
     snapshot = environ.get("PROCESS_MATRIX_PROMOTION")
-    source = "/tmp/train-source" if snapshot else None
+    source = ROOT if snapshot else None
     if ref:
         head, base = ref[0], None
         path = os.path.join(parent, "ref-%s-%d" % (head, os.getpid()))
