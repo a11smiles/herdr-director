@@ -26,7 +26,8 @@ class PromotionEvidenceTests(unittest.TestCase):
             git("init","-qb","main","--template=")
             policy = source/".process/project.json"
             policy.parent.mkdir()
-            policy.write_text(json.dumps({"matrix":[{"id":"check","command":["git","rev-parse","HEAD"]},
+            (source/"check.sh").write_text("set -eu\nmkdir -p ../fixture\ntouch ../fixture/round.json\ngit rev-parse HEAD\n")
+            policy.write_text(json.dumps({"matrix":[{"id":"check","command":["sh","check.sh"]},
                                                     {"id":"scan","command":["gh","pr","checks","<pr number>"]}]}))
             git("add",".")
             git("-c","user.name=fixture","-c","user.email=fixture@localhost","commit","-qm","base")
@@ -53,7 +54,9 @@ class PromotionEvidenceTests(unittest.TestCase):
             run = subprocess.run(command,cwd=job,env=dict(env,PROCESS_MATRIX_JOB_ROOT=str(job)),
                                  capture_output=True,text=True,timeout=45)
             self.assertEqual(run.returncode,0,run.stderr)
-            _,evidence = archive_evidence(job/"result.tar",lambda data:hashlib.sha256(data).hexdigest())
+            files,evidence = archive_evidence(job/"result.tar",lambda data:hashlib.sha256(data).hexdigest())
+            self.assertTrue((job/"tmp/qa-matrix"/("pr-8-"+head)/"fixture/round.json").is_file())
+            self.assertNotIn("fixture/round.json",files)
             self.assertEqual(measured_rows(evidence,dict(pr=8,head=head,base=base),["check"]),{"check":"PASS"})
             scan_output = "Analyze (python)\tpass\t2s\n"
             captured = root/"process-scanning.json"
