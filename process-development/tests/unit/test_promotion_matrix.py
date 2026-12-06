@@ -14,6 +14,36 @@ from kit.runtime.promotion_matrix import archive_evidence, measured_rows, snapsh
 
 
 class PromotionEvidenceTests(unittest.TestCase):
+    def test_offline_probe_uses_the_captured_repository_at_its_installed_location(self):
+        import os
+        scripts = Path(__file__).resolve().parents[2]/"kit/scripts"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root/"captured source"
+            source.mkdir()
+            def git(*args):
+                return subprocess.check_output(["git","-C",source,*args],text=True).strip()
+            git("init","-qb","main","--template=")
+            policy = source/".process/project.json"
+            policy.parent.mkdir()
+            policy.write_text(json.dumps({"matrix":[{"id":"check","command":["git","rev-parse","HEAD"]}]}))
+            git("add",".")
+            git("-c","user.name=fixture","-c","user.email=fixture@localhost","commit","-qm","base")
+            base = git("rev-parse","HEAD")
+            git("-c","user.name=fixture","-c","user.email=fixture@localhost","commit","--allow-empty","-qm","train")
+            head = git("rev-parse","HEAD")
+            git("update-ref","refs/remotes/origin/main",base)
+            git("update-ref","refs/pull/8/head",head)
+            installed = root/"process/scripts"
+            shutil.copytree(scripts,installed)
+            env = dict(os.environ,PROCESS_PROJECT_ROOT=str(source),TMPDIR=tmp)
+            result = subprocess.run([installed/"qa-matrix.sh","--offline-probe","main",base,head,"8","check"],
+                                    env=env,cwd=source,capture_output=True,text=True,timeout=45)
+            self.assertEqual(result.returncode,0,result.stderr)
+            folder = root/"qa-matrix"/("pr-8-"+head)
+            self.assertEqual((folder/"check.log").read_text().strip(),head)
+            self.assertIn("Matrix from base "+base+".",(folder/"evidence.md").read_text())
+
     def test_an_uncommissioned_native_matrix_never_runs_in_the_linux_container(self):
         binding = dict(branch="main", matrixExecutor={"kind":"macos","image":"sha256:"+"a"*64})
         train = dict(pr=17, head="b"*40, base="c"*40)
