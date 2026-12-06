@@ -26,7 +26,8 @@ class PromotionEvidenceTests(unittest.TestCase):
             git("init","-qb","main","--template=")
             policy = source/".process/project.json"
             policy.parent.mkdir()
-            policy.write_text(json.dumps({"matrix":[{"id":"check","command":["git","rev-parse","HEAD"]}]}))
+            policy.write_text(json.dumps({"matrix":[{"id":"check","command":["git","rev-parse","HEAD"]},
+                                                    {"id":"scan","command":["gh","pr","checks","<pr number>"]}]}))
             git("add",".")
             git("-c","user.name=fixture","-c","user.email=fixture@localhost","commit","-qm","base")
             base = git("rev-parse","HEAD")
@@ -43,6 +44,22 @@ class PromotionEvidenceTests(unittest.TestCase):
             folder = root/"qa-matrix"/("pr-8-"+head)
             self.assertEqual((folder/"check.log").read_text().strip(),head)
             self.assertIn("Matrix from base "+base+".",(folder/"evidence.md").read_text())
+            scan_output = "Analyze (python)\tpass\t2s\n"
+            captured = installed.parent/"process-scanning.json"
+            captured.write_text(json.dumps(dict(pr=8,base=base,head=head,exit=0,output=scan_output)))
+            for label,expected in (("matching",0),("moved",2)):
+                scratch = root/label
+                scratch.mkdir()
+                if label == "moved":
+                    captured.write_text(json.dumps(dict(pr=8,base=head,head=head,exit=0,output=scan_output)))
+                result = subprocess.run([installed/"qa-matrix.sh","--offline-probe","main",base,head,"8","scan"],
+                                        env=dict(env,TMPDIR=str(scratch)),cwd=source,capture_output=True,text=True,timeout=45)
+                self.assertEqual(result.returncode,expected,result.stderr+result.stdout)
+                if label == "matching":
+                    log = scratch/"qa-matrix"/("pr-8-"+head)/"scan.log"
+                    self.assertEqual(log.read_text(),scan_output)
+                else:
+                    self.assertIn("hosted scanning receipt differs",result.stderr)
 
     def test_an_uncommissioned_native_matrix_never_runs_in_the_linux_container(self):
         binding = dict(branch="main", matrixExecutor={"kind":"macos","image":"sha256:"+"a"*64})
