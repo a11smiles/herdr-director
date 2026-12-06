@@ -56,9 +56,12 @@ class PromotionEvidenceTests(unittest.TestCase):
             for folder in ("store", "cache", "nuget", "wheels"):
                 (cache / folder).mkdir(parents=True)
             self.assertEqual(commissioned_dependencies(project, image), cache)
-            for slug, identity in ((project, "sha256:" + "2" * 64), ("example/other", image)):
-                with self.assertRaisesRegex(Refused, "commissioned isolated executor"):
-                    commissioned_dependencies(slug, identity)
+            with patch("kit.runtime.promotion_matrix.copy_native_archive",
+                       side_effect=Refused("no commissioned isolated executor image")) as missing:
+                for slug, identity in ((project, "sha256:" + "2" * 64), ("example/other", image)):
+                    with self.assertRaisesRegex(Refused, "commissioned isolated executor"):
+                        commissioned_dependencies(slug, identity)
+                self.assertEqual(missing.call_count, 2)
 
     def test_native_matrix_requires_the_host_issued_runner_record_before_starting(self):
         from kit.runtime.promotion_matrix import native_matrix_exec
