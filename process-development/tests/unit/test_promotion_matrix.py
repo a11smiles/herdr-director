@@ -32,13 +32,14 @@ class PromotionEvidenceTests(unittest.TestCase):
         def create_bundle(argv, **kwargs):
             Path(argv[argv.index("create") + 1]).touch()
 
-        def inspect(argv, image, command):
+        def inspect(argv, image, command, *, wait_timeout=3600):
+            self.assertEqual(wait_timeout,7200)
             self.assertIn("--tmpfs=/var/tmp:rw,exec,nosuid,nodev,mode=1777,size=2147483648", argv)
             self.assertIn("--ulimit=fsize=2147483648:2147483648", argv)
-            self.assertIn("--memory-swap=4g" if browser else "--memory-swap=2g", argv)
+            self.assertIn("--memory-swap=5g", argv)
             self.assertNotIn("type=volume,destination=/var/tmp",argv)
-            self.assertIn("--memory=2g" if browser else "--memory=1g", argv)
-            self.assertIn("--pids-limit=256" if browser else "--pids-limit=64", argv)
+            self.assertIn("--memory=3g", argv)
+            self.assertIn("--pids-limit=256", argv)
             self.assertIn("--cpus=1", argv)
             self.assertIn("--network=none", argv)
             self.assertNotIn("--tmpfs=/work:rw,exec,nosuid,nodev,mode=1777", argv)
@@ -46,7 +47,7 @@ class PromotionEvidenceTests(unittest.TestCase):
 
         train = dict(pr=17, head="a"*40, base="b"*40)
         policy = dict(prMetadata=dict(requiredChecks=[dict(name="browser-*",source="qa-row",kind="e2e")]))
-        for row, browser in [("unit",False),("browser-chromium",True)]:
+        for row in ("gate","browser-chromium"):
             with self.subTest(row=row), patch("kit.runtime.promotion_matrix.subprocess.run", side_effect=create_bundle), \
                     patch("kit.runtime.promotion_matrix.git", return_value=json.dumps(policy)) as read, \
                     patch("kit.runtime.promotion_matrix.run_container", side_effect=inspect), self.assertRaises(Inspected):
