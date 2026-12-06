@@ -267,9 +267,24 @@ def copy_native_archive(image, destination):
     if create.returncode or not re.fullmatch(r"[0-9a-f]{64}",container):
         raise Refused("the registered native matrix requires a commissioned isolated executor image")
     try:
-        result = subprocess.run(["docker","cp",container+":/opt/process-matrix-dependencies.tar.gz",destination],
-                                capture_output=True,timeout=600)
-        if result.returncode or destination.is_symlink() or not destination.is_file():
+        command = ["docker", "cp", container + ":/opt/process-matrix-dependencies.tar.gz", destination]
+        with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as copy:
+            size = 0
+            # The admitted matrix job also enforces a two-hour overall deadline.
+            for _ in range(12):
+                try:
+                    code = copy.wait(timeout=600)
+                    break
+                except subprocess.TimeoutExpired:
+                    current = destination.stat().st_size if destination.is_file() else 0
+                    if current <= size:
+                        copy.kill()
+                        raise Refused("the registered native matrix dependency transfer stalled")
+                    size = current
+            else:
+                copy.kill()
+                raise Refused("the registered native matrix dependency transfer exceeded two hours")
+        if code or destination.is_symlink() or not destination.is_file():
             raise Refused("the registered native matrix image lacks its dependency archive")
     finally:
         subprocess.run(["docker","rm","--volumes",container],capture_output=True,check=True,timeout=60)
