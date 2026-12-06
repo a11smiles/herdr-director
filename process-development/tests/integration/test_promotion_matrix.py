@@ -17,6 +17,26 @@ from kit.runtime.train_source import train_source
 
 
 class PromotionMatrixTests(unittest.TestCase):
+    def test_matrix_worker_reaps_an_exited_orphan(self):
+        image = subprocess.check_output(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", "process-vetting-native-director:disposable"],
+            text=True,
+        ).strip()
+        # The shell exits before its child. PID 1 must collect that child.
+        probe = """
+import pathlib, subprocess, time
+pid = subprocess.check_output(["sh", "-c", "sleep 0.2 >/dev/null 2>&1 & echo $!"], text=True).strip()
+status = pathlib.Path("/proc") / pid / "stat"
+deadline = time.monotonic() + 3
+while status.exists() and time.monotonic() < deadline:
+    time.sleep(0.05)
+if status.exists():
+    raise SystemExit(status.read_text())
+"""
+        command = ["python3", "-c", probe]
+        code, output = run_container(worker_argv(image, command, matrix=True), image, command)
+        self.assertEqual(code, 0, output.decode())
+
     def test_offline_worker_records_controller_scanning_output_for_its_exact_pr(self):
         image = subprocess.check_output(["docker","image","inspect","--format","{{.Id}}",
                                          "process-vetting-native-director:disposable"],text=True).strip()
