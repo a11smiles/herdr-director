@@ -256,6 +256,11 @@ class WrapperTests(unittest.TestCase):
                                 text=True,capture_output=True,timeout=15)
             self.assertEqual(done.returncode,2,done.stderr)
             self.assertIn("run-checks refused fixture pool foreign",done.stderr)
+            quota = root/"cpu.max"
+            quota.write_text("100000 100000")
+            with patch.dict(os.environ, PROCESS_PROJECT_ROOT=tmp), patch("os.cpu_count", return_value=24):
+                runner = runpy.run_path(str(SCRIPTS/"run_checks.py"))
+                self.assertEqual(runner["runner_cpu_count"](quota), 1)
 
     def test_instruction_checker_uses_the_selected_project_and_reports_its_broken_local_link(self):
         with tempfile.TemporaryDirectory() as tmp:
