@@ -1214,6 +1214,7 @@ class IntermediateSecurity(Values):
         self.assertEqual(evidence["confidence"]["ceiling"], "C0")
 
     def test_human_approval_with_the_label(self):
+        self.configure(riskRules=RULES, securityApprovers=["octocat"], security={"intermediateModel": "gpt-6.2-sol"})
         approval = {"body": "LGTM", "state": "APPROVED", "author": {"login": "octocat", "__typename": "User"},
                     "commit": {"oid": self.auth}}
         for labels, expected in ((["security-reviewed"], "completed"), ([], "not-performed")):

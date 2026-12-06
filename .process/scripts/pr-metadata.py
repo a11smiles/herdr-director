@@ -286,6 +286,8 @@ def settings_of(data):
     if "model" in assignment:
         security["intermediateModel"] = assignment["model"]
     found = {"enforceAttribution": raw.get("enforceAttribution", False),
+             "securityApprovers": strings(raw.get("securityApprovers", [data["productOwnerLogin"]]
+                            if data.get("productOwnerLogin") else []), "securityApprovers"),
              "agentAuthors": strings(raw.get("agentAuthors", []), "agentAuthors"),
              "excludePaths": strings(raw.get("excludePaths", []), "excludePaths"),
              "squash": squash, "requiredChecks": raw.get("requiredChecks", []), "riskRules": raw.get("riskRules", []),
@@ -1050,8 +1052,9 @@ def human_approval(pr, settings):
         login = author.get("login") or ""
         if (review.get("commit") or {}).get("oid") != pr["headRefOid"]:
             continue
-        if review.get("state") == "APPROVED" and author.get("__typename") != "Bot" and login and \
-                not agent_author(login, settings["agentAuthors"]):
+        if (review.get("state") == "APPROVED" and author.get("__typename") == "User" and login
+                and login.casefold() in {name.casefold() for name in settings["securityApprovers"]}
+                and not agent_author(login, settings["agentAuthors"])):
             return True
     return False
 
