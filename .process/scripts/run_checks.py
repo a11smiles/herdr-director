@@ -35,7 +35,7 @@ import time
 # Preflight stays at its old location until the integration task moves its callers.
 HERE = os.path.dirname(os.path.realpath(__file__))
 CHECKOUT = os.path.dirname(os.path.dirname(HERE))
-if os.path.basename(os.path.dirname(HERE))!=".process":
+if os.path.basename(os.path.dirname(HERE))!=".process" or os.path.isfile(os.path.join(HERE, "..", "release-manifest.json")):
     sys.path.insert(0,HERE)
     from train_project import checkout_for
     CHECKOUT=checkout_for(HERE)
