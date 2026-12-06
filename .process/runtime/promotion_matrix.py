@@ -185,6 +185,7 @@ def native_matrix_exec(job, executor, matrix_args):
     env = {
         "PATH": f"{job}/tools:/opt/homebrew/bin:/usr/local/share/dotnet:/usr/bin:/bin:/usr/sbin",
         "HOME": str(job / "home"), "TMPDIR": str(job / "exectmp") + "/",
+        "XDG_RUNTIME_DIR": str(job / "exectmp"),
         tools["HELD"]: slot, "PROCESS_MATRIX_JOB_ROOT": str(job),
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "PYTHONDONTWRITEBYTECODE": "1",
         "DEVELOPER_DIR": "/Applications/Xcode.app/Contents/Developer",
