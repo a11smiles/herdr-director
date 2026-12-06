@@ -13,6 +13,16 @@ METADATA = Path(__file__).resolve().parents[2]/"kit/scripts/pr-metadata.py"
 
 
 class HostedPrincipalTest(unittest.TestCase):
+    def test_human_security_approval_names_the_current_head(self):
+        approved = runpy.run_path(str(METADATA))["human_approval"]
+        review = {"state": "APPROVED", "author": {"__typename": "User", "login": "owner"},
+                  "commit": {"oid": "a" * 40}}
+        pr = {"headRefOid": "a" * 40, "reviews": {"nodes": [review]},
+              "labels": {"nodes": [{"name": "security-reviewed"}]}}
+        self.assertTrue(approved(pr, {"agentAuthors": []}))
+        pr["headRefOid"] = "b" * 40
+        self.assertFalse(approved(pr, {"agentAuthors": []}))
+
     def test_editable_metadata_without_independent_receipt_fails_validation(self):
         namespace = runpy.run_path(str(METADATA))
         validate = namespace["validate"]
