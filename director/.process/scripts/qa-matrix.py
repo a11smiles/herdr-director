@@ -136,7 +136,7 @@ TERMINATING = (signal.SIGTERM, signal.SIGHUP)  # handled like SIGINT: the row st
 CAUGHT = {signal.SIGINT} | set(TERMINATING)  # held while the clone is removed, so a second one can't cut it short
 HERE = os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-LOCAL_KIT = os.path.basename(os.path.dirname(HERE)) == ".process"
+LOCAL_KIT = os.path.basename(os.path.dirname(HERE)) == ".process" and not os.path.isfile(os.path.join(HERE, "..", "release-manifest.json"))
 if not LOCAL_KIT:
     sys.path.insert(0,HERE)
     from train_project import project_file
@@ -729,9 +729,12 @@ def run_row(entry, command, clone, folder, path, environ=None, interruptible=Tru
     if not os.path.isdir(cwd):
         return None, None, "BLOCKED: folder %s isn't at the head" % entry["cwd"], 0
     args = row_argv(entry, command, clone)
+    # A row may run a separate matrix for its own PR.
+    environ = dict(os.environ if environ is None else environ)
+    environ.pop("PROCESS_MATRIX_EXPECTED_HEAD", None)
+    environ.pop("PROCESS_MATRIX_PROMOTION", None)
     if not LOCAL_KIT:
         # Every row now runs inside its own checked-out head or its verified fixture checkout.
-        environ = dict(os.environ if environ is None else environ)
         environ.pop("PROCESS_PROJECT_ROOT",None)
     refusal = entry["id"] + ".refusal"
     if entry.get("heavy"):
@@ -1105,7 +1108,7 @@ def record_row(evidence, entry, command, outcome, exemptions):
     row_timings.append((entry["id"], start, end, waited, result))
 
 # G5: L854 -> L855-L877; L866 -> L867 L864-L877
-def run_entries(entries, fixture, exemptions, number, clone, folder, path, environ):
+def run_entries(entries, fixture, exemptions, number, clone, folder, path, environ, hosted_checks=None):
     """Execute ordered rows with a single fixture lifetime and no dirty-state reuse."""
     rows, passed, timings, row_timings = [], [], [], []
     consumers, last = fixture_span(fixture, entries)
@@ -1120,8 +1123,16 @@ def run_entries(entries, fixture, exemptions, number, clone, folder, path, envir
             if consumer and not attempted:
                 started, attempted = True, True  # from here a drop is owed, whatever the provisioning does
                 snapshot, blocked = provision_fixture(fixture, clone, folder, path, timings, environ, pooled)
-            *outcome, blocked = run_entry(entry, command, consumer, blocked, number, clone, folder, path, snapshot,
-                                          pooled)
+            if hosted_checks and command==PR_CHECKS+[number] and not consumer:
+                start=current_time()
+                text=hosted_checks["output"]
+                with os.fdopen(private_file(folder,path,entry["id"]+".log"),"wb") as output:
+                    output.write(text.encode())
+                code,summary,result,waited=row_result(command,hosted_checks["exit"],text,None)
+                outcome=(code,summary,result,start,current_time(),waited)
+            else:
+                *outcome, blocked = run_entry(entry, command, consumer, blocked, number, clone, folder, path, snapshot,
+                                              pooled)
             record_row((rows, passed, row_timings), entry, command, outcome, exemptions)
             if index == last and started:
                 started = False
@@ -1179,7 +1190,14 @@ def run(number, environ, ref=None):
             exemptions = read_exemptions(clone, [entry["id"] for entry in entries])
             selection = (base,capture[3:]) if snapshot and len(capture)>3 else ref
             entries = chosen_rows(entries, selection)
-            rows, passed, timings = run_entries(entries, fixture, exemptions, number, clone, folder, path, environ)
+            extra = {}
+            if snapshot and not ref and os.path.isfile("/run/process-scanning.json"):
+                with open("/run/process-scanning.json",encoding="utf-8") as file:
+                    checks=json.load(file)
+                if (checks["pr"],checks["base"],checks["head"])!=(int(number),base,head):
+                    raise Failure("qa-matrix: hosted scanning receipt differs from the measured PR")
+                extra["hosted_checks"]=checks
+            rows, passed, timings = run_entries(entries, fixture, exemptions, number, clone, folder, path, environ,**extra)
         finally:
             remove_clone(folder)
             signal.pthread_sigmask(signal.SIG_SETMASK, held)
@@ -1279,6 +1297,10 @@ def launch(args, environ):
         if "PROCESS_MATRIX_PROMOTION" in environ:
             environ = dict(environ)
             del environ["PROCESS_MATRIX_PROMOTION"]
+        options, args = take_options(args)
+        if options is None:
+            print(args, file=sys.stderr)
+            return 2
         if args[:1] in (["--offline-train"],["--offline-probe"]):
             probe = args[0]=="--offline-probe"
             if (len(args) != (6 if probe else 5) or (probe and not ROW_ID.fullmatch(args[5]))
@@ -1295,11 +1317,6 @@ def launch(args, environ):
                 return 2
             environ = dict(environ, PROCESS_MATRIX_EXPECTED_HEAD=args[1])
             args = args[2:]
-        options, rest = take_options(args)
-        if options is None:
-            print(rest, file=sys.stderr)
-            return 2
-        args = rest
         if options:
             environ = dict(environ, **{OPTIONS_VARIABLE: json.dumps(options)})
     path = os.path.join(HERE, "heavy-lock.py")

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import tempfile
 import time
@@ -30,7 +31,7 @@ from .plans import read_plan,save_bytes
 from .promotion_matrix import snapshot_matrix
 from .promotion_baseline import baseline_bugs,compare_baseline,file_baseline_bugs,isolate_matrix_failure
 from .tracker import query
-from .train_source import train_source
+from .train_source import git,train_source
 
 
 TRAINS = """query($owner:String!,$repo:String!,$head:String!,$base:String!,$cursor:String) {
@@ -118,7 +119,20 @@ def read_record(binding,train):
     return json.loads(reply.stdout)
 
 
-def prepare_open_train(binding, observation, *, record=read_record, metadata=review_metadata):
+def assembly_principal(binding,train,members):
+    tools = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/pr-metadata.py"))
+    with tempfile.TemporaryDirectory(prefix="process-train-risk-") as cache:
+        path = train_source(cache,binding,train)
+        config = json.loads(git(path,"show",train["base"]+":.process/project.json"))
+        settings = tools["settings_of"](config)
+        names = subprocess.check_output(["git","--no-replace-objects","-C",path,"diff","--no-renames",
+                                         "--name-only","-z",train["base"],train["head"],"--"],timeout=180)
+    floor = tools["risk_floor"]([os.fsdecode(p) for p in names.split(b"\0") if p],settings)[0]
+    if tools["level"](floor)>=tools["level"](settings["security"]["principalMinLevel"]):
+        return dict(pr=train["pr"],head=train["head"],risk=floor,members=members,blockAtLevel=settings["security"]["blockAtLevel"])
+
+
+def prepare_open_train(binding, observation, *, record=read_record, metadata=review_metadata, aggregate=assembly_principal):
     train = observation["train"]
     value = record(binding,train)
     if value["train"] != observation["branch"] or value["head"] != train["head"] or value["base"] != train["base"]:
@@ -143,8 +157,11 @@ def prepare_open_train(binding, observation, *, record=read_record, metadata=rev
     rows = [row["id"] for row in binding["project"]["matrix"]]
     if not rows or len(set(rows)) != len(rows) or not all(isinstance(row,str) and row for row in rows):
         raise Refused("invalid train matrix row inventory")
-    return dict(next="repair-included-metadata" if blocked else "screen-promotion-inventory",
-                included=[dict(pr=row["pr"],head=row["head"]) for row in value["included"]],
+    members = [dict(pr=row["pr"],head=row["head"]) for row in value["included"]]
+    whole = None if blocked else aggregate(binding,train,members)
+    if whole:
+        principal.append(whole)
+    return dict(next="repair-included-metadata" if blocked else "screen-promotion-inventory",included=members,
                 head=train["head"],base=train["base"],rows=rows,principal=principal,invalidMetadata=blocked)
 
 
@@ -163,12 +180,16 @@ def publish_principal(binding,observation,prepared,action,storage,lock,*,record=
             or action["id"]!=prepared["principalAction"] or (action["pr"],action["head"])!=(train["pr"],train["head"])):
         raise Refused("principal receipt does not match the promotion head")
     packet = json.loads(read_plan(storage,action["evidence"]))
+    if any(packet[k]!=train[k] for k in ("pr","base","head")):
+        raise Refused("principal review belongs to another train revision")
     answer = json.loads(read_plan(storage,action["assessment"]))
     verify_principal(packet,action,answer,"approved")
     hosted = record(binding,train)
     publication = dict(pr=train["pr"],head=train["head"],branch=observation["branch"],promotion=True,
                        record=save_bytes(storage,canonical(hosted)))
-    digest = metadata(binding,publication,storage,lock,findings=answer["results"])
+    findings = dict(answer["results"])
+    aggregate = findings.pop(str(train["pr"]),None)
+    digest = metadata(binding,publication,storage,lock,findings=findings)
     block = json.loads(read_plan(storage,digest))
     entries = {row["pr"]:row for row in block["prs"]}
     drops = []
@@ -182,7 +203,12 @@ def publish_principal(binding,observation,prepared,action,storage,lock,*,record=
             raise Refused("published principal review differs from the signed assessor's result")
         if security["dropped"]:
             drops.append(number)
-    return dict(metadata=digest,drops=drops,assessment=action["assessment"])
+    result = dict(metadata=digest,drops=drops,assessment=action["assessment"])
+    if aggregate:
+        threshold = packet["aggregate"]["blockAtLevel"]
+        passed = aggregate["verdict"]=="pass" and all(f["level"]<threshold for f in aggregate["findings"])
+        result["aggregate"] = dict(base=train["base"],head=train["head"],passed=passed)
+    return result
 
 
 def reconcile_train(binding, observation, lock):
@@ -243,9 +269,22 @@ def stamp_promotion(store,machine,epoch,slot,observation,report,preparation=None
             same = record.get("promotion") == observation
             if same and (preparation is None or preparation == record.get("preparation")):
                 return record
-            record.pop("preparation",None)
+            previous_preparation = record.pop("preparation", None) or {}
             if preparation is not None:
                 record.update(preparation=preparation,next=preparation["next"])
+                if previous_preparation.get("next") == "publish-final-description" and preparation["next"] == "review-train-provenance":
+                    intent = previous_preparation["descriptionIntent"]
+                    publication = intent["publication"]
+                    if (publication != preparation.get("publication") or intent["body"] != train["body"]
+                            or (publication["pr"],publication["head"],publication["branch"]) !=
+                               (train["pr"],train["head"],observation["branch"])):
+                        raise Refused("final train record differs from its confirmed publication")
+                    record["publication"] = publication
+                if preparation["next"] == "reload-rebuilt-record":
+                    publication = previous_preparation.get("publication") or {}
+                    if publication.get("pr") != train["pr"] or publication.get("head") != train["head"]:
+                        raise Refused("rebuilt metadata does not belong to the verified publication")
+                    record.update(publication=publication, metadata=preparation["metadata"])
                 if "matrix" in preparation:
                     matrix = preparation["matrix"]
                     record.setdefault("matrices",{})[matrix["input"]] = matrix
@@ -256,6 +295,8 @@ def stamp_promotion(store,machine,epoch,slot,observation,report,preparation=None
             record["promotion"] = observation
             if preparation and preparation["next"]=="empty-promotion":
                 record.update(state="complete",result="empty-train",receipt=preparation["emptyEvidence"])
+            if preparation and preparation["next"]=="resolve-train-security-findings":
+                record.update(state="complete",result="assembly-security-failed",receipt=preparation["principalReport"]["assessment"])
         else:
             record.pop("next",None)
             record.update(state="complete",promotion=observation,receipt=evidence)
@@ -333,7 +374,7 @@ class PromotionService:
                     saved = state["jobs"][slot]
                     current = saved.get("preparation") or {}
                     recorded = saved.get("promotion") or {}
-                    recovering_edit = (current.get("next") in promotion_finish.WRITES and
+                    recovering_edit = (current.get("next") in (promotion_finish.WRITES | {"read-promotion-metadata"}) and
                                        promotion_finish.matching_source(recorded,observation))
                     if ((recorded != observation and not recovering_edit) or not current or current.get("next")=="reload-rebuilt-record"
                             or saved["next"] == "repair-included-metadata"
@@ -422,6 +463,7 @@ class PromotionService:
                             raise Refused("train changed during principal findings publication")
                         observation = updated
                         preparation = dict(candidate,principalReport=result,next="drop-principal-findings" if result["drops"]
+                                           else "resolve-train-security-findings" if result.get("aggregate",{}).get("passed") is False
                                            else "verify-promotion-exemptions")
                     elif candidate["next"] == "compare-matrix-baseline":
                         matrix = candidate["matrix"]

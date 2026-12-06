@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import hashlib
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -21,7 +22,7 @@ from .herdr import address
 from .transport import submit
 from .authority import Authority
 from .update import verify_current
-from .registration import register
+from .registration import initialize_project, register
 from .migration import inspect_existing_task
 from .requirement_size import requirement_size
 from .handoff_transport import receive as receive_handoff,transmit as transmit_handoff
@@ -77,6 +78,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="process")
     commands = parser.add_subparsers(dest="operation", required=True)
     commands.add_parser("verify")
+    initialize = commands.add_parser("init-project", help="install project.json and the hosted train validator in a checkout")
+    initialize.add_argument("--project", type=Path, required=True)
+    initialize.add_argument("--repo", required=True)
     public_entries={
         "director-adapter":"adapters/herdr/herdr-adapter.py",
         "director-state":"scripts/director-state","director-state.py":"scripts/director-state.py",
@@ -193,7 +197,16 @@ def main(argv=None):
             program=[sys.executable,"-IB",str(target)] if target.suffix==".py" else [str(target)]
             if args.name == "director-adapter":
                 program.append("--check-selector")
-            os.execv(program[0],[*program,*args.arguments])
+            with subprocess.Popen([*program,*args.arguments]) as child:
+                previous = {}
+                try:
+                    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+                        previous[sig] = signal.signal(sig, lambda number, frame: child.send_signal(number))
+                    code = child.wait()
+                finally:
+                    for sig, handler in previous.items():
+                        signal.signal(sig, handler)
+            return code if code >= 0 else 128 - code
         if args.operation=="handoff-send":
             transmit_handoff(Path.home()/".process",args.project_id,args.sha256,sys.stdout.buffer)
             return 0
@@ -202,6 +215,9 @@ def main(argv=None):
             return 0
         if args.operation == "verify":
             print(json.dumps(verify_current(Path.home()/".process",Authority),sort_keys=True))
+            return 0
+        if args.operation == "init-project":
+            print(json.dumps(initialize_project(args.project, args.repo)))
             return 0
         binding = project_binding(args.project)
         if args.operation=="register":

@@ -130,11 +130,17 @@ def governed_command(spec, worker, image, grant, *, director=False):
     pos = worker.index(image)
     if worker[:2] != ["docker","run"] or "--network=none" not in worker[:pos] or worker[pos+1]!=spec["harness"]:
         raise ValueError("expected a disconnected registered worker")
+    mounts = [worker[i+1] for i in range(2,pos-1) if worker[i]=="--mount"]
+    kits = [match[1] for mount in mounts
+            if (match:=re.fullmatch(r"type=bind,source=(/[^,]+),target=/run/process-kit,readonly",mount))]
+    if len(kits)!=1:
+        raise ValueError("expected one read-only process kit for the hosted supervisor")
+    supervisor = (Path(kits[0])/"runtime/hosted_worker.py").resolve(strict=True)
     brief = grant/"hosted-brief.txt"
     brief.write_text(worker[-1])
     brief.chmod(0o444)
     options = [arg for arg in worker[2:pos] if arg!="--tty"]
-    return [sys.executable,"-IB",str(Path(__file__).resolve()),"director" if director else "worker",spec["harness"],spec.get("model",""),
+    return [sys.executable,"-IB",str(supervisor),"director" if director else "worker",spec["harness"],spec.get("model",""),
             str(grant.resolve()),image,*options]
 
 

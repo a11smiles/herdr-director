@@ -62,7 +62,7 @@ def run_container(argv,image,command,*,wait_timeout=3600):
                              check=True,timeout=30).stdout
         return state["ExitCode"],log
     finally:
-        subprocess.run(["docker","rm","--force",identity],capture_output=True,check=True,timeout=60)
+        subprocess.run(["docker","rm","--force","--volumes",identity],capture_output=True,check=True,timeout=60)
 
 
 def verify_build(binding,base,head,image,*,run=isolated_command,archive=None,selected=None):

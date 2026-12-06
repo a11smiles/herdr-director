@@ -151,7 +151,7 @@ import time  # noqa: E402
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
 PROJECT_FILE = os.path.join(os.path.dirname(HERE), "project.json")
-if os.path.basename(os.path.dirname(HERE)) != ".process":
+if os.path.basename(os.path.dirname(HERE)) != ".process" or os.path.isfile(os.path.join(HERE, "..", "release-manifest.json")):
     sys.path.insert(0,HERE)
     from train_project import project_file
     PROJECT_FILE = project_file(HERE)

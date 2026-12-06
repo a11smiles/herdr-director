@@ -11,7 +11,7 @@ from .authority import canonical
 from .dispatch import Refused
 from .plans import read_plan,save_bytes
 from .pull_review import (ReviewChecksPending,ReviewTargetChanged,inspect_pull,metadata_comment,refresh_attribution,review_checkout,
-                          review_metadata,review_packet,stale_domains,task_evidence)
+                          pull_facts,review_metadata,review_packet,stale_domains,task_evidence)
 from .tracker import query
 from .train_source import git
 from .task_security import prior_security_findings
@@ -203,7 +203,7 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
         if failed:
             return dict(next="resolve-task-gates",head=head,failed=failed,evidence=save_bytes(storage,canonical(packet)))
         fence()
-        if inspect(trusted,pr,head,include_body=True)!=pull or current_status(trusted,issue)!=starting:
+        if pull_facts(inspect(trusted,pr,head,include_body=True))!=pull_facts(pull) or current_status(trusted,issue)!=starting:
             raise Refused("task PR changed before its Complete write")
         if already_written:
             return dict(next="complete",pr=pr,head=head,status=starting)

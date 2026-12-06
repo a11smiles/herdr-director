@@ -141,9 +141,8 @@ def prior_security_findings(state,issue,storage):
     return result
 
 
-def publish_security(binding,action,report,model,fence,*,read=query,run=subprocess.run):
+def publish_security(binding,action,report,model,fence,*,harness="codex",read=query,run=subprocess.run):
     endpoint = f'repos/{binding["slug"]}/pulls/{action["pr"]}'
-    harness=binding.get("project",{}).get("stageTargets",{}).get("security",{}).get("harness","codex")
     marker = dict(level="intermediate",assessor=harness+":"+model,verdict=report["verdict"])
     body = "<!-- security-review: "+json.dumps(marker)+" -->\n<!-- process-assessment: "+action["assessment"]+" -->"
     caller = read(["api","user"])["login"]

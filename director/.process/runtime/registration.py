@@ -107,6 +107,71 @@ def registered_remote(binding,profile):
     raise Refused("checkout origin differs from the registered repository identity")
 
 
+def project_validator_files(root):
+    kit = Path(__file__).resolve().parents[1]
+    assets = {root/".github/process-validator"/name: (kit/"scripts"/name).read_bytes()
+              for name in ("agent_logs.py", "train_project.py", "pr-metadata.py")}
+    assets[root/".github/workflows/trusted-train.yml"] = (kit/"templates/trusted-train.yml").read_bytes()
+    for path, content in assets.items():
+        if path.resolve() != path or any(p.exists() and not p.is_dir() for p in (path.parent, root/".github")):
+            raise Refused("invalid project validator path: "+str(path.relative_to(root)))
+        if path.exists() and (not path.is_file() or path.read_bytes() != content):
+            raise Refused("project validator differs from the bundled file: "+str(path.relative_to(root)))
+    return assets
+
+
+def initialize_project(checkout, slug):
+    """Install project configuration and the hosted validator, publishing the workflow last."""
+    root = Path(git(checkout, "rev-parse", "--show-toplevel")).resolve(strict=True)
+    if root != Path(checkout).resolve(strict=True):
+        raise Refused("select the root of the repository checkout")
+    registered_remote({"root": root, "slug": slug}, {})
+    folder = root / ".process"
+    target = folder / "project.json"
+    if folder.is_symlink() or target.is_symlink():
+        raise Refused("project configuration must be inside the selected checkout")
+    assets = project_validator_files(root)
+    result = {"path": str(target), "created": False, "installed": []}
+    if not target.exists():
+        refs = git(root, "ls-remote", "--symref", "origin", "HEAD").splitlines()
+        branches = [line[len("ref: refs/heads/"):-len("\tHEAD")] for line in refs
+                    if line.startswith("ref: refs/heads/") and line.endswith("\tHEAD")]
+        if len(branches) != 1 or not branches[0]:
+            raise Refused("origin has no default branch yet")
+        defaults = {"repository": {"host": "github", "slug": slug, "defaultBranch": branches[0]},
+                    "stageTargets": {}, "director": {"settings": {"openPrLimit": 3}},
+                    "train": {"branchPrefix": "train/"}}
+        folder.mkdir(exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=folder, mode="w") as draft:
+            json.dump(defaults, draft, indent=2)
+            draft.write("\n")
+            draft.flush()
+            os.fsync(draft.fileno())
+            try:
+                os.link(draft.name, target)
+                result["created"] = True
+            except FileExistsError:
+                pass
+    if project_binding(root)["slug"].casefold() != slug.casefold():
+        raise Refused("existing project configuration belongs to another repository")
+    for path, content in assets.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.is_file() and not path.is_symlink() and path.read_bytes() == content:
+            continue
+        with tempfile.NamedTemporaryFile(dir=path.parent) as draft:
+            draft.write(content)
+            draft.flush()
+            os.fchmod(draft.fileno(), 0o644)
+            os.fsync(draft.fileno())
+            try:
+                os.link(draft.name, path)
+                result["installed"].append(path.relative_to(root).as_posix())
+            except FileExistsError:
+                if path.is_symlink() or not path.is_file() or path.read_bytes() != content:
+                    raise Refused("project validator differs from the bundled file: "+str(path.relative_to(root)))
+    return result
+
+
 BROKER_FIELDS = ("machine","allowedSigners","signingKey","directorSigningKey","governorSigningKey","installedHerdr","workerImage","director")
 
 

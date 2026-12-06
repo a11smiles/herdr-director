@@ -23,6 +23,8 @@ Inputs. Project values come only from ../project.json beside this folder:
   train.branchPrefix, train.promotions (sorted, distinct "HH:MM" texts), train.timeZone (an IANA zone name),
   train.generatedFiles (a list of {"path", and one of "command" or "keepBothRows"}) and train.exemptionCheck (the
   repository-relative path of the Python module holding the delivery exemption parser).
+  A project that grants no delivery exemptions may set train.allowDeliveryExemptions to false
+  and omit the parser. Assembly includes ordinary PRs and drops PRs claiming an exemption.
 The project node and the Status field are named in the read (`fieldValueByName(name: <statusField>)`); no ID is kept
 in the script or the config. productOwnerLogin comes from `git show origin/<defaultBranch>:.process/project.json` in the
 clone, through set_status.product_owner_login. A key of this task that is missing turns the capability off (below); a
@@ -391,7 +393,12 @@ def read_config(project):
     train = project.get("train", {})
     if not isinstance(train, dict):
         raise bad_config("train isn't an object")
+    deny_exemptions = train.get("allowDeliveryExemptions") is False
+    if deny_exemptions and ("exemptionCheck" in train or "exemptionVerifier" in train):
+        raise bad_config("a project denying delivery exemptions cannot configure an exemption verifier")
     for key in KEYS:
+        if key == "exemptionCheck" and deny_exemptions:
+            continue
         if key not in train:
             raise Exit(0, [OFF.format(key=key)])
     repository = section(project, "repository", "repository")
@@ -409,7 +416,7 @@ def read_config(project):
         ready=ready, marker=re.compile(MARKER_START + re.escape(ready) + MARKER_END),
         prefix=text_of(train, "branchPrefix", "train.branchPrefix"), promotions=promotions_of(train["promotions"]),
         zone=zone_of(train["timeZone"]), generated=generated_of(train["generatedFiles"]),
-        exemption_path=text_of(train, "exemptionCheck", "train.exemptionCheck"))
+        exemption_path=None if deny_exemptions else text_of(train, "exemptionCheck", "train.exemptionCheck"))
 
 
 def load_module(name, path):
@@ -420,6 +427,8 @@ def load_module(name, path):
 
 
 def exemption_module(config):
+    if config.exemption_path is None:
+        return None
     path = os.path.join(os.path.dirname(os.path.dirname(project_file())), config.exemption_path)
     if not os.path.isfile(path):
         raise bad_config("train.exemptionCheck %s isn't a file" % shown(config.exemption_path))
@@ -796,6 +805,19 @@ class Assembly:
 
     def screen(self, candidates):
         """The candidates whose exemption comments pass the delivery rules; the rest are dropped."""
+        if self.exemptions is None:
+            passed = []
+            for pr in candidates:
+                claimed = any(re.fullmatch(r"#{1,6}[ \t]+Product-owner delivery exemption[ \t]*",
+                                           next((line for line in comment["body"].splitlines() if line.strip()), ""))
+                              for comment in pr["comments"])
+                if claimed:
+                    self.drop(pr, "exemption")
+                    self.say(DROP_EXEMPTION, pr=pr["number"], head=pr["head"][:12],
+                             failure="project does not grant delivery exemptions")
+                else:
+                    passed.append(dict(pr, exemption=None))
+            return passed
         owner = None
         if any(self.exemptions.parse_exemption(comment["body"]) is not None for pr in candidates
                for comment in pr["comments"]):

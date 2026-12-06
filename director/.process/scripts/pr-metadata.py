@@ -31,7 +31,10 @@ pr-metadata <pr>:
   ~/.process/state, the days from the first session start to the last commit); with no ledger row, the wall time
   and tokens are null and the active time is the notes' activeSecondsAtCommit. An agentAuthors commit without a note
   adds one entry per author name, id `unknown-<name>-unknown`, with its commits and `git show --numstat` lines.
-- Confidence evidence, per requiredChecks entry (each check run or QA row counts for the first entry whose name
+- A check-run entry with a workflow path reads the latest GitHub Actions run for that workflow, PR and head.
+  The workflow must match its definition on the default branch. Each configured evidence kind can use the
+  same job from that run attempt when the job performs both checks.
+- Confidence evidence for entries without a workflow path (each check run or QA row counts for the first entry whose name
   matches): `check-run`, the newest run of each matching name on the head from the Checks API (success passed;
   failure, cancelled, timed_out or action_required failed; anything else not run), read only when `gh auth token`
   prints a token (else the ceiling is unknown); `qa-row`, the newest row of each matching id in a QA table of the
@@ -64,10 +67,11 @@ pr-metadata <pr>:
   head with a
   `<!-- security-review: {"level": "intermediate", "assessor": "codex:<security.intermediateModel>", ...} -->`
   marker is the security entry "Intermediate security review" (verdict pass passed, fail failed, none not run); a
-  marker on the head by another assessor (or with no intermediateModel, any) is listed as ignored and doesn't
-  count. securityReview is completed when a security entry
-  passed, or a human (not a Bot, not an agentAuthors match) APPROVED the PR while it carries the
-  `security-reviewed` label; else not-performed.
+  configured assessor's marker must come from the configured product owner or match the broker's signed review
+  ID, head, assessor and verdict. A machine-inherited assignment requires the signed review. securityReview is
+  completed when a security entry passed or an authorized human approved the current head while the PR carries
+  the `security-reviewed` label. Set prMetadata.securityApprovers to the permitted GitHub logins. It defaults
+  to productOwnerLogin. Accounts matching agentAuthors cannot grant human approval.
 - The block (`<!-- pr-metadata:`, newline, JSON, newline, `-->`) is updated in place; without one, the owner's
   placeholder is filled and appended. The script sets agents (merged), attribution, confidence.basis and
   risk.domains and risk.securityReview; confidence.limitations becomes its entries plus the block's other entries.
@@ -122,6 +126,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import agent_logs  # noqa: E402
@@ -199,7 +204,7 @@ PLACEHOLDER = {
 FIELDS = ("number body headRefOid headRefName baseRefName headRepository { nameWithOwner } state mergeCommit { oid } "
           "closingIssuesReferences(first: 10) { nodes { number body labels(first: 50) { nodes { name } } } } "
           "comments(last: 100) { nodes { body createdAt } } "
-          "reviews(last: 100) { nodes { body state submittedAt author { login __typename } commit { oid } } } "
+          "reviews(last: 100) { nodes { databaseId body state submittedAt author { login __typename } commit { oid } } } "
           "labels(first: 100) { nodes { name } }")
 FLAGS = ("--write", "--json", "--notes-only", "--check", "--evidence", "--validate")
 
@@ -282,10 +287,13 @@ def settings_of(data):
     if "model" in assignment:
         security["intermediateModel"] = assignment["model"]
     found = {"enforceAttribution": raw.get("enforceAttribution", False),
+             "securityApprovers": strings(raw.get("securityApprovers", [data["productOwnerLogin"]]
+                            if data.get("productOwnerLogin") else []), "securityApprovers"),
              "agentAuthors": strings(raw.get("agentAuthors", []), "agentAuthors"),
              "excludePaths": strings(raw.get("excludePaths", []), "excludePaths"),
              "squash": squash, "requiredChecks": raw.get("requiredChecks", []), "riskRules": raw.get("riskRules", []),
-             "security": security}
+             "security": security, "reviewPublisher": data.get("productOwnerLogin"),
+             "repository": data.get("repository", {})}
     if "harness" in assignment:
         if assignment["harness"] not in ("claude","codex","copilot"):
             raise ValueError("unknown project security harness")
@@ -305,6 +313,9 @@ def settings_of(data):
                 and entry.get("kind") in KINDS and entry.get("source") in SOURCES
                 and (entry["source"] != "command" or strings(entry.get("command"), "requiredChecks[].command"))):
             raise ValueError("prMetadata.requiredChecks entries need a name, label, kind and source (and a command)")
+        if "workflow" in entry and (entry["source"] != "check-run" or not isinstance(entry["workflow"], str)
+                or not re.fullmatch(r"\.github/workflows/[\w.-]+\.ya?ml", entry["workflow"])):
+            raise ValueError("a workflow-bound check requires a .github/workflows YAML path")
     for rule in found["riskRules"] if isinstance(found["riskRules"], list) else [None]:
         if not (isinstance(rule, dict) and strings(rule.get("paths"), "riskRules[].paths")
                 and all(d in DOMAINS for d in strings(rule.get("domains"), "riskRules[].domains"))
@@ -827,6 +838,41 @@ def check_runs(slug, head):
     return results
 
 
+def workflow_jobs(slug, default_branch, head, number, path):
+    """Read this PR's job results from the configured workflow at its trusted definition."""
+    from urllib.parse import quote
+    prefix = f"repos/{slug}"
+    definition = f"{prefix}/contents/{path}?ref="
+    trusted = gh("api", definition + quote(default_branch, safe="")).get("sha")
+    if not trusted or gh("api", definition + head).get("sha") != trusted:
+        return {}
+    endpoint = f"{prefix}/actions/workflows/{path.split('/')[-1]}/runs?event=pull_request&head_sha={head}&per_page=100"
+    candidates = [run for run in gh("api", endpoint)["workflow_runs"]
+                  if run.get("head_sha") == head and run.get("event") == "pull_request"
+                  and run.get("path") == path and (run.get("head_repository") or {}).get("full_name") == slug
+                  and any(pr.get("number") == number for pr in run.get("pull_requests", []))]
+    if not candidates:
+        return {}
+    latest = max(candidates, key=lambda run: (run["run_number"], run["run_attempt"]))
+    run_id, attempt = latest["id"], latest["run_attempt"]
+    endpoint = f"{prefix}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+    results = {}
+    page = 1
+    while True:
+        batch = gh("api", endpoint + f"&page={page}")["jobs"]
+        for job in batch:
+            name = job["name"]
+            if (job.get("run_id"), job.get("run_attempt"), job.get("head_sha")) != (run_id, attempt, head):
+                raise BadInput("Actions returned a job outside its requested workflow attempt")
+            if name in results:
+                raise BadInput("workflow job names must identify one job per attempt")
+            conclusion = job.get("conclusion") if job.get("status") == "completed" else None
+            results[name] = "passed" if conclusion in PASSED else "failed" if conclusion in FAILED else "not run"
+        if len(batch) < 100:
+            return results
+        page += 1
+
+
 def cells(line):
     text = line.strip()
     if len(text) < 2 or not text.startswith("|") or not text.endswith("|"):
@@ -950,15 +996,29 @@ def recorded_result(entry, pr, head):
     return "not run", None
 
 
+def recorded_security_review(state, pr, head, review, marker):
+    for work in (*state["tasks"].values(), *state["jobs"].values()):
+        receipt = work.get("securityReview") or {}
+        if (type(review.get("databaseId")) is not int or receipt.get("review") != review["databaseId"]
+                or receipt.get("head") != head or receipt.get("verdict") != marker["verdict"]
+                or receipt.get("assessor") != marker.get("assessor")):
+            continue
+        action = state["actions"].get(receipt.get("action")) or {}
+        if (action.get("stage") == "security" and action.get("status") == "settled"
+                and action.get("pr") == pr["number"] and action.get("head") == head
+                and (action.get("disposition") == "approved") == (marker["verdict"] == "pass")):
+            return True
+    return False
+
+
 def intermediate_review(pr, head, settings):
-    """({"verdict": "passed", "failed" or "not run", "assessor"}, [ignored markers]) of the newest intermediate
-    security review on `head` whose assessor is codex:<security.intermediateModel>; a marker on the head by any
-    other assessor is ignored."""
+    """Return the newest authenticated intermediate verdict on the head and any ignored markers."""
     model = settings["security"].get("intermediateModel")
     expected = "%s:%s" % (settings.get("securityHarness","codex"),model) if model else None
     found, ignored = {"verdict": "not run", "assessor": None}, []
+    signed = None
     for review in nodes(pr, "reviews"):
-        if ((review.get("commit") or {}).get("oid")) != head:
+        if (review.get("commit") or {}).get("oid") != head or review.get("state") != "COMMENTED":
             continue
         for match in REVIEW_MARKER.finditer(review.get("body") or ""):
             try:
@@ -968,22 +1028,34 @@ def intermediate_review(pr, head, settings):
             if not (isinstance(marker, dict) and marker.get("level") == "intermediate" and
                     marker.get("verdict") in ("pass", "fail")):
                 continue
-            if expected is None or marker.get("assessor") != expected:
+            assessor = marker.get("assessor")
+            publisher = settings.get("reviewPublisher")
+            author = (review.get("author") or {}).get("login", "")
+            trusted = bool(expected and assessor == expected and publisher and author.casefold() == publisher.casefold())
+            if not trusted and review.get("databaseId") and assessor and (not expected or assessor == expected):
+                repo = settings["repository"]
+                if signed is None:
+                    _, signed = signed_project_state(repo["slug"], repo.get("defaultBranch", "main"))
+                trusted = recorded_security_review(signed, pr, head, review, marker)
+            if not trusted:
                 ignored.append({"assessor": marker.get("assessor"), "verdict": marker["verdict"], "head": head})
                 continue
-            found = {"verdict": "passed" if marker["verdict"] == "pass" else "failed", "assessor": expected}
+            found = {"verdict": "passed" if marker["verdict"] == "pass" else "failed", "assessor": assessor}
     return found, ignored
 
 
 def human_approval(pr, settings):
-    """Whether a human approved the PR while it carries the security-reviewed label."""
+    """Whether a human approved the labeled PR at its current head."""
     if SECURITY_LABEL not in [node.get("name") for node in nodes(pr, "labels")]:
         return False
     for review in nodes(pr, "reviews"):
         author = review.get("author") or {}
         login = author.get("login") or ""
-        if review.get("state") == "APPROVED" and author.get("__typename") != "Bot" and login and \
-                not agent_author(login, settings["agentAuthors"]):
+        if (review.get("commit") or {}).get("oid") != pr["headRefOid"]:
+            continue
+        if (review.get("state") == "APPROVED" and author.get("__typename") == "User" and login
+                and login.casefold() in {name.casefold() for name in settings["securityApprovers"]}
+                and not agent_author(login, settings["agentAuthors"])):
             return True
     return False
 
@@ -995,18 +1067,27 @@ def confidence_of(slug, pr, head, settings, paths, needs_review):
     tests_changed = any(any_match(path, rule["paths"]) for rule in settings["riskRules"] if "tests" in rule["domains"]
                         for path in paths)
     runs = None
+    qualified_runs = {}
     if any(entry["source"] == "check-run" for entry in entries) and token_available():
-        runs = check_runs(slug, head)
+        runs = check_runs(slug, head) if any(e["source"] == "check-run" and "workflow" not in e for e in entries) else {}
+        for workflow in {e["workflow"] for e in entries if "workflow" in e}:
+            qualified_runs[workflow] = workflow_jobs(slug, settings["repository"].get("defaultBranch", "main"),
+                                                     head, pr["number"], workflow)
     no_token = runs is None and any(entry["source"] == "check-run" for entry in entries)
     found = {}  # entry index: [(name, result, exit code, the source it came from)]
     for source, origin, results in (("check-run", "check-run", runs or {}), ("qa-row", "qa-row", qa_rows(pr, head)),
                                     ("qa-row", "train-record", train_rows(pr, head, settings))):
         for name, result in sorted(results.items()):
-            first = next((i for i, e in enumerate(entries) if e["source"] == source and fnmatch.fnmatchcase(name, e["name"])), None)
+            first = next((i for i, e in enumerate(entries) if e["source"] == source and "workflow" not in e
+                          and fnmatch.fnmatchcase(name, e["name"])), None)
             if first is not None:
                 found.setdefault(first, []).append((name, result, None, origin))
     root = git("rev-parse", "--show-toplevel").stdout.strip()
     for index, entry in enumerate(entries):
+        if "workflow" in entry:
+            found[index] = [(name, result, None, "check-run")
+                            for name, result in qualified_runs.get(entry["workflow"], {}).items()
+                            if fnmatch.fnmatchcase(name, entry["name"])]
         if entry["source"] == "command":
             result, code = recorded_result(entry, pr, head) if pr.get("state") == "MERGED" else \
                 run_command(entry, pr, root)
@@ -1321,6 +1402,104 @@ def block_failures(value, computed, settings):
     return failures, warnings
 
 
+def verify_hosted_principal(slug, pr, default_branch, record, metadata, principal_required=True, aggregate_required=False):
+    # The broker publishes the description just before it records the matching receipt.
+    for delay in (0, 2, 4, 8, 16):
+        if delay:
+            time.sleep(delay)
+        if hosted_principal_matches(slug, pr, default_branch, record, metadata, principal_required, aggregate_required):
+            return
+    raise BadInput("authenticated principal evidence does not match this train and its members")
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+
+
+def signed_project_state(slug, default_branch):
+    """Read the journal at an exact commit and verify it against the default branch trust anchor."""
+    from urllib.parse import quote
+
+    def ref(branch):
+        result = gh("api", f"repos/{slug}/git/ref/heads/{quote(branch, safe='/')}")
+        oid = result["object"]["sha"]
+        if result["object"]["type"] != "commit" or not SHA.fullmatch(oid):
+            raise ValueError("invalid branch head")
+        return oid
+
+    def contents(path, oid):
+        return gh("api", "-H", "Accept: application/vnd.github.raw+json",
+                  f"repos/{slug}/contents/{path}?ref={oid}", parse=False)
+
+    try:
+        trusted_base = ref(default_branch)
+        journal = ref("process-state")
+        envelope = json.loads(contents("state.json", journal))
+        event = envelope["event"]
+        parents = gh("api", f"repos/{slug}/git/commits/{journal}")["parents"]
+        state = event["state"]
+        if (event["purpose"] != "project-state" or event["version"] != 1 or event["project"] != slug
+                or state["project"] != slug or len(parents) > 1
+                or event["parent"] != (parents[0]["sha"] if parents else None)):
+            raise ValueError("invalid journal provenance")
+        with tempfile.NamedTemporaryFile() as anchor, tempfile.NamedTemporaryFile() as proof:
+            anchor.write(contents(".process/project/journal.allowed-signers", trusted_base))
+            anchor.flush()
+            proof.write(envelope["signature"].encode("ascii"))
+            proof.flush()
+            subprocess.run(["ssh-keygen", "-Y", "verify", "-I", "process-journal", "-n", "herdr-process-event-v1",
+                            "-f", anchor.name, "-s", proof.name], input=canonical(event),
+                           capture_output=True, timeout=15, check=True)
+        return trusted_base, state
+    except (Failure, KeyError, TypeError, AttributeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        raise BadInput("authenticated principal evidence unavailable or invalid") from error
+
+
+def hosted_principal_matches(slug, pr, default_branch, record, metadata, principal_required, aggregate_required=False):
+    try:
+        trusted_base, state = signed_project_state(slug, default_branch)
+        digest = hashlib.sha256(canonical(metadata)).hexdigest()
+        build_metadata = dict(metadata, prs=[{key: value for key, value in row.items() if key != "security"}
+                                              for row in metadata["prs"]])
+        build_digest = hashlib.sha256(canonical(build_metadata)).hexdigest()
+        included = [{"pr": row["pr"], "head": row["head"]} for row in record["included"]]
+        if record.get("base") != trusted_base:
+            return False
+        # The build certifies the initial metadata. Promotion can publish a later
+        # record with the measured matrix while retaining the same train head.
+        publications = [job for job in state["jobs"].values()
+                        if job.get("job") in ("train-build", "train-promotion")
+                        and (job.get("publication") or {}).get("pr") == pr["number"]
+                        and job["publication"].get("branch") == pr["headRefName"]
+                        and job["publication"].get("head") == pr["headRefOid"]]
+        record_digest = hashlib.sha256(canonical(record)).hexdigest()
+        if (not any(job.get("metadata") == build_digest for job in publications)
+                or not any(job["publication"].get("record") == record_digest for job in publications)):
+            return False
+        if not principal_required:
+            return True
+        for job in state["jobs"].values():
+            if job.get("job") != "train-promotion":
+                continue
+            promotion = job.get("promotion") or {}
+            train = promotion.get("train") or {}
+            prepared = job.get("preparation") or {}
+            report = prepared.get("principalReport") or {}
+            action = state["actions"].get(prepared.get("principalAction")) or {}
+            if (promotion.get("branch") == pr["headRefName"] and train.get("pr") == pr["number"]
+                    and train.get("head") == pr["headRefOid"] and train.get("base") == trusted_base
+                    and prepared.get("included") == included and report.get("metadata") == digest
+                    and (not aggregate_required or report.get("aggregate")==dict(base=trusted_base,head=train["head"],passed=True))
+                    and report.get("drops") == [] and action.get("stage") == "principal-review"
+                    and action.get("status") == "settled" and action.get("disposition") == "approved"
+                    and action.get("pr") == pr["number"] and action.get("head") == pr["headRefOid"]
+                    and action.get("assessment") and action["assessment"] == report.get("assessment")):
+                return True
+    except (Failure, KeyError, TypeError, AttributeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        raise BadInput("authenticated principal evidence unavailable or invalid") from error
+    return False
+
+
 def validate_train(slug, pr, default_branch, found, settings):
     """Check the train record and its measured member attribution at this PR head."""
     try:
@@ -1332,6 +1511,8 @@ def validate_train(slug, pr, default_branch, found, settings):
         _, metadata = blocks(pr["body"], TRAIN_BLOCK, "train-metadata")
         if not record or not metadata or (record.get("train"), record.get("head")) != (branch, head):
             raise BadInput("the train record or metadata is missing or belongs to a different train head")
+        if not isinstance(record.get("base"), str) or not SHA.fullmatch(record["base"]):
+            raise BadInput("the train record requires an exact base commit")
         included = record.get("included")
         if not isinstance(included, list) or not included:
             raise BadInput("the train record must include a pull request")
@@ -1364,6 +1545,9 @@ def validate_train(slug, pr, default_branch, found, settings):
                 del measured["security"]
         if drops or expected != metadata or any(r.get("security") == {"verdict": "not run"} for r in expected["prs"]):
             raise BadInput("train metadata differs from the measured members, attribution or principal review")
+        risk = risk_floor(changed_paths(record["base"], head), settings)[0]
+        principal_required = level(risk) >= level(settings["security"]["principalMinLevel"])
+        verify_hosted_principal(slug, pr, default_branch, record, metadata, bool(findings) or principal_required, principal_required)
     except (BadInput, Stale) as error:
         return 1, ["pr-metadata: invalid train metadata: "+str(error)]
     return 0, ["pr-metadata: #%d's train-metadata block is valid at %s" % (pr["number"], head)]

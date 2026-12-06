@@ -353,6 +353,8 @@ def refill(channel,area,receipt,owner,epoch):
     issue=row.get("selectedIssue") or next((int(n) for n,t in tasks.items() if t.get("registrationOrigin")==origin),None)
     try:
         if issue is None:
+            if state.get("taskIntakePaused"):
+                return
             require_capacity(state,channel.broker.capacity)
             for task in tasks.values():
                 split=task.get("splitDelivery")

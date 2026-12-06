@@ -1,5 +1,6 @@
 """Run the installed matrix supervisor against a captured promotion source."""
 from pathlib import Path
+import json
 import runpy
 import subprocess
 import tarfile
@@ -8,27 +9,36 @@ import tempfile
 from .build_checks import run_container
 from .dispatch import Refused
 from .worker import worker_argv
+from .update import export_worker_payload
+from .train_source import git
+from .tracker import query
 
 
 START = """
 set -eu
 git init --bare --quiet --template= /tmp/train-source
 git -C /tmp/train-source fetch -q --no-tags /input.bundle "$1:$1" "$2:$2"
-export PROCESS_PROJECT_ROOT=/tmp/train-source TMPDIR=/work
+# A row's clone gets its origin tracking branch from the source's local branch.
+git -C /tmp/train-source update-ref "refs/heads/$3" "$1"
+export PROCESS_PROJECT_ROOT=/tmp/train-source TMPDIR=/var/tmp
+# Installed tools read the project's fixture variable names from this location.
+# The disconnected input is a bare repository, so publish its captured base policy.
+mkdir "$PROCESS_PROJECT_ROOT/.process"
+git -C "$PROCESS_PROJECT_ROOT" show "$4:.process/project.json" > "$PROCESS_PROJECT_ROOT/.process/project.json"
 status=0
 if [ "$7" = baseline ]; then
     git -C /tmp/train-source remote add origin /tmp/train-source
     /process/scripts/qa-matrix.sh --ref "$4" --rows "$8" || status=$?
-    set -- /work/qa-matrix/ref-"$4"-*
+    set -- "$TMPDIR"/qa-matrix/ref-"$4"-*
 elif [ "$7" = probe ]; then
     git -C /tmp/train-source merge-base --is-ancestor "$4" "$5"
     git -C /tmp/train-source merge-base --is-ancestor "$5" "$2"
     git -C /tmp/train-source update-ref "$2" "$5"
     /process/scripts/qa-matrix.sh --offline-probe "$3" "$4" "$5" "$6" "$8" || status=$?
-    set -- "/work/qa-matrix/pr-$6-$5"
+    set -- "$TMPDIR/qa-matrix/pr-$6-$5"
 else
     /process/scripts/qa-matrix.sh --offline-train "$3" "$4" "$5" "$6" || status=$?
-    set -- "/work/qa-matrix/pr-$6-$5"
+    set -- "$TMPDIR/qa-matrix/pr-$6-$5"
 fi
 case "$status" in 0|1)
     [ "$#" -eq 1 ] && [ -f "$1/evidence.md" ] || exit 2
@@ -45,6 +55,34 @@ def mount(path,target,readonly):
     return "type=bind,source="+path+",target="+target+(",readonly" if readonly else "")
 
 
+MATRIX_SCRATCH_BYTES = 3 * 1024**3
+MATRIX_FILE_BYTES = 2 * 1024**3
+
+
+def scanning_receipt(slug,train,*,read=query,run=subprocess.run):
+    fields = ["pr","view",str(train["pr"]),"--repo",slug,"--json","headRefOid,baseRefOid,headRepository"]
+    def confirm():
+        pr = read(fields)
+        if (pr.get("headRefOid")!=train["head"] or pr.get("baseRefOid")!=train["base"] or
+                (pr.get("headRepository") or {}).get("nameWithOwner","").casefold()!=slug.casefold()):
+            raise Refused("hosted scanning checks belong to a different train revision")
+    confirm()
+    result = run(["gh","pr","checks",str(train["pr"]),"--repo",slug],capture_output=True,text=True,
+                 stdin=subprocess.DEVNULL,timeout=90)
+    confirm()
+    if result.returncode not in (0,1,8) or not result.stdout.strip():
+        raise Refused("hosted scanning check inventory is unavailable")
+    return dict(pr=train["pr"],base=train["base"],head=train["head"],exit=result.returncode,output=result.stdout)
+
+
+def matrix_storage(output):
+    # Only the result file is writable on the host. Scratch pages can use the VM's
+    # swap file within the worker's explicit memory-plus-swap budget.
+    return ["--mount",mount(output,"/result.tar",False),
+            f"--tmpfs=/var/tmp:rw,exec,nosuid,nodev,mode=1777,size={MATRIX_SCRATCH_BYTES}",
+            f"--ulimit=fsize={MATRIX_FILE_BYTES}:{MATRIX_FILE_BYTES}", "--memory-swap=5g"]
+
+
 def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,prefix=None):
     """Return measured output for the exact source. Caller must reobserve the live PR."""
     branch = binding["branch"]
@@ -57,6 +95,21 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
     head_ref = f"refs/pull/{pr}/head"
     with tempfile.TemporaryDirectory(prefix="promotion-matrix-") as tmp:
         root = Path(tmp)
+        policy = json.loads(git(source, "show", base+":.process/project.json"))
+        hosted_mount = []
+        if not baseline and any(entry.get("id") in rows and entry.get("command")==["gh","pr","checks","<pr number>"]
+                                for entry in policy.get("matrix",[])):
+            if head!=train["head"]:
+                raise Refused("hosted scanning checks require the actual PR head")
+            receipt = scanning_receipt(binding["slug"],train)
+            scan = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/qa-matrix.py"))["scanning_result"]
+            summary,status = scan(receipt["output"].splitlines())
+            if status!="PASS":
+                raise Refused("hosted scanning checks at "+head+": "+summary)
+            captured = root/"scanning.json"
+            captured.write_text(json.dumps(receipt))
+            captured.chmod(0o444)
+            hosted_mount = ["--mount",mount(captured,"/run/process-scanning.json",True)]
         bundle = root/"input.bundle"
         subprocess.run(["git","--no-replace-objects","-C",source,"bundle","create",bundle,base_ref,head_ref],
                        check=True,capture_output=True,timeout=300)
@@ -66,14 +119,14 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
         output.chmod(0o666)
         mode = "probe" if prefix is not None else "baseline" if baseline else "train"
         command = ["sh","-c",START,"promotion",base_ref,head_ref,branch,base,head,str(pr),mode,",".join(rows)]
-        argv = worker_argv(image,command)
+        argv = worker_argv(image,command,matrix=True)
         pos = argv.index(image)
-        kit = Path(__file__).resolve().parents[1]
+        kit = export_worker_payload(Path(__file__).resolve().parents[1], root/"worker-kit")
         argv[pos:pos] = ["--mount",mount(bundle,"/input.bundle",True),
-                         "--mount",mount(kit/"scripts","/process/scripts",True),
-                         "--mount",mount(output,"/result.tar",False),
-                         "--tmpfs=/work:rw,exec,nosuid,nodev,mode=1777"]
-        code,log = run_container(argv,image,command)
+                         "--mount",mount(kit,"/process",True),
+                         "--mount",mount(kit,"/run/process-kit",True),
+                         *hosted_mount,*matrix_storage(output)]
+        code,log = run_container(argv,image,command,wait_timeout=7200)
         log_digest = archive(log)
         if code not in (0,1):
             raise Refused(f"promotion matrix could not measure the train (exit {code}, log {log_digest})")

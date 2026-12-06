@@ -32,7 +32,8 @@ import subprocess
 import sys
 import time
 
-if os.path.basename(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))) != ".process":
+_process_dir = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+if os.path.basename(_process_dir) != ".process" or os.path.isfile(os.path.join(_process_dir, "release-manifest.json")):
     sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
     from train_project import project_file
 else:
