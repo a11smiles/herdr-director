@@ -107,7 +107,13 @@ class PromotionEvidenceTests(unittest.TestCase):
             git("init","-qb","main","--template=")
             policy = source/".process/project.json"
             policy.parent.mkdir()
-            (source/"check.sh").write_text("set -eu\nmkdir -p ../fixture\ntouch ../fixture/round.json\ngit rev-parse HEAD\n")
+            (source/"check.sh").write_text(
+                'set -eu\n'
+                'if [ -n "${PROCESS_MATRIX_JOB_ROOT:-}" ]; then\n'
+                '  cmp "$HOME/.process/scripts/qa-matrix.sh" "$PROCESS_MATRIX_JOB_ROOT/process/scripts/qa-matrix.sh"\n'
+                '  printf "%s" "$HOME" > "$PROCESS_MATRIX_JOB_ROOT/observed-home"\n'
+                'fi\n'
+                'mkdir -p ../fixture\ntouch ../fixture/round.json\ngit rev-parse HEAD\n')
             policy.write_text(json.dumps({"matrix":[{"id":"check","command":["sh","check.sh"]},
                                                     {"id":"scan","command":["gh","pr","checks","<pr number>"]}]}))
             git("add",".")
@@ -132,9 +138,14 @@ class PromotionEvidenceTests(unittest.TestCase):
             shutil.copytree(installed,job/"process/scripts")
             command = ["sh","-c",START,"promotion","refs/remotes/origin/main","refs/pull/8/head",
                        "main",base,head,"8","probe","check"]
-            run = subprocess.run(command,cwd=job,env=dict(env,PROCESS_MATRIX_JOB_ROOT=str(job)),
+            caller_home = root / "caller home"
+            caller_home.mkdir()
+            run = subprocess.run(command,cwd=job,env=dict(env,HOME=str(caller_home),PROCESS_MATRIX_JOB_ROOT=str(job)),
                                  capture_output=True,text=True,timeout=45)
             self.assertEqual(run.returncode,0,run.stderr)
+            observed_home = Path((job/"observed-home").read_text())
+            self.assertTrue(observed_home.resolve().is_relative_to(job.resolve()))
+            self.assertEqual(list(caller_home.iterdir()), [])
             files,evidence = archive_evidence(job/"result.tar",lambda data:hashlib.sha256(data).hexdigest())
             self.assertTrue((job/"tmp/qa-matrix"/("pr-8-"+head)/"fixture/round.json").is_file())
             self.assertNotIn("fixture/round.json",files)
