@@ -14,6 +14,14 @@ from kit.runtime.promotion_matrix import archive_evidence, measured_rows, snapsh
 
 
 class PromotionEvidenceTests(unittest.TestCase):
+    def test_an_uncommissioned_native_matrix_never_runs_in_the_linux_container(self):
+        binding = dict(branch="main", matrixExecutor={"kind":"macos","image":"sha256:"+"a"*64})
+        train = dict(pr=17, head="b"*40, base="c"*40)
+        with patch("kit.runtime.promotion_matrix.run_container") as linux:
+            with self.assertRaisesRegex(Refused, "commissioned isolated executor"):
+                snapshot_matrix(binding, ".", train, binding["matrixExecutor"]["image"], ["gate"], None)
+            linux.assert_not_called()
+
     def test_offline_train_and_probe_pass_fixture_options_to_native_supervisor(self):
         scripts = Path(__file__).resolve().parents[2]/"kit/scripts"
         with tempfile.TemporaryDirectory() as tmp:

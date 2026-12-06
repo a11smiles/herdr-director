@@ -85,6 +85,8 @@ def matrix_storage(output):
 
 def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,prefix=None):
     """Return measured output for the exact source. Caller must reobserve the live PR."""
+    if "matrixExecutor" in binding:
+        raise Refused("the registered native matrix requires a commissioned isolated executor")
     branch = binding["branch"]
     pr,base,head = train["pr"],train["base"],train["head"]
     if prefix is not None:

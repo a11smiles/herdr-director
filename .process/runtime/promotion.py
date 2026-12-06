@@ -318,11 +318,24 @@ class PromotionService:
         self.principal = principal
         self.provenance = provenance
 
+    def matrix_image(self):
+        if "matrixExecutor" not in self.cfg:
+            return self.cfg["workerImage"]
+        executor = self.cfg["matrixExecutor"]
+        if (not isinstance(executor, dict) or executor.get("kind") != "macos"
+                or not isinstance(executor.get("image"), str)
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", executor["image"])):
+            raise Refused("invalid registered macOS matrix image")
+        return executor["image"]
+
     def measured_preparation(self,binding,path,train,candidate,saved,measure):
-        image = self.cfg["workerImage"]
+        image = self.matrix_image()
         rows = candidate["rows"]
         expected = (train["pr"],train["base"],train["head"],image)
-        key = hashlib.sha256(canonical([binding["slug"],*expected,rows])).hexdigest()
+        identity = [binding["slug"],*expected,rows]
+        if "matrixExecutor" in self.cfg:
+            identity.append("macos")
+        key = hashlib.sha256(canonical(identity)).hexdigest()
         receipt = saved.get("matrices",{}).get(key)
         if receipt is None:
             storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
@@ -359,6 +372,8 @@ class PromotionService:
             binding = project_binding(self.cfg["worktree"])
             if binding["slug"] != state["project"]:
                 raise Refused("promotion checkout belongs to another project")
+            if "matrixExecutor" in self.cfg:
+                binding["matrixExecutor"] = self.cfg["matrixExecutor"]
             for slot in sorted(pending):
                 if not self.enabled():
                     return
@@ -473,7 +488,7 @@ class PromotionService:
                             path = source(Path(self.cfg["witness"]).with_suffix(".train-sources"),binding,train)
                             if path.name != candidate["source"]:
                                 raise Refused("baseline source differs from the train matrix")
-                            result = compare(binding,path,train,self.cfg["workerImage"],matrix,storage)
+                            result = compare(binding,path,train,self.matrix_image(),matrix,storage)
                             baseline = dict(verdict=result["verdict"],evidence=save_bytes(storage,canonical(result)))
                         following = {"blocked":"resolve-matrix-failures","verify-bugs":"verify-baseline-bugs",
                                      "passed":"assess-principal-security" if candidate["principal"] else "verify-promotion-exemptions"}
@@ -481,7 +496,7 @@ class PromotionService:
                     elif candidate["next"]=="resolve-matrix-failures":
                         storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
                         path = source(Path(self.cfg["witness"]).with_suffix(".train-sources"),binding,train)
-                        preparation = isolate_matrix_failure(binding,path,train,self.cfg["workerImage"],candidate,
+                        preparation = isolate_matrix_failure(binding,path,train,self.matrix_image(),candidate,
                                                              read_record,storage,measure)
                     elif candidate["next"] in {"verify-baseline-bugs","await-baseline-bugs"}:
                         storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
