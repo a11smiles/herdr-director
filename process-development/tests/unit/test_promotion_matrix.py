@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -67,9 +68,8 @@ class PromotionEvidenceTests(unittest.TestCase):
                 native_matrix_exec(Path(directory), (), [])
             execute.assert_not_called()
 
-    @unittest.skipUnless(Path("/usr/bin/sandbox-exec").exists(), "macOS Seatbelt")
     def test_native_matrix_can_read_only_its_issued_slot_and_write_only_inside_job(self):
-        from kit.runtime.promotion_matrix import native_sandbox
+        from kit.runtime.promotion_matrix import native_sandbox, run_native_matrix
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             job = root / "job"
@@ -83,6 +83,12 @@ class PromotionEvidenceTests(unittest.TestCase):
             for path in (bundle, slot, secret, script):
                 path.write_text("unchanged")
             command = native_sandbox(job, slot, root / "xcrun_db", ())
+            if sys.platform != "darwin":
+                with self.assertRaisesRegex(Refused, "requires macOS"):
+                    run_native_matrix(job, root, {}, [])
+                self.assertEqual(command[:2], ["/usr/bin/sandbox-exec", "-p"])
+                self.assertIn("(deny default)", command[2])
+                return
             for path, action, allowed in (
                 (slot, "cat", True), (slot, "touch", False),
                 (secret, "cat", False), (bundle, "touch", False),
