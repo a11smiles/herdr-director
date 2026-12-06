@@ -34,7 +34,7 @@ class PromotionEvidenceTests(unittest.TestCase):
 
         def inspect(argv, image, command, *, wait_timeout=3600):
             self.assertEqual(wait_timeout,7200)
-            self.assertIn("--tmpfs=/var/tmp:rw,exec,nosuid,nodev,mode=1777,size=2147483648", argv)
+            self.assertIn("--tmpfs=/var/tmp:rw,exec,nosuid,nodev,mode=1777,size=3221225472", argv)
             self.assertIn("--ulimit=fsize=2147483648:2147483648", argv)
             self.assertIn("--memory-swap=5g", argv)
             self.assertNotIn("type=volume,destination=/var/tmp",argv)

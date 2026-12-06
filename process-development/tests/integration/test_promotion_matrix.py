@@ -65,7 +65,8 @@ grep -q 'File too large' /tmp/file-error
 """
             argv = worker_argv(image,["sh","-c",script],matrix=True)
             index = argv.index(image)
-            with patch("kit.runtime.promotion_matrix.MATRIX_STORAGE_BYTES",8*1024**2):
+            with patch("kit.runtime.promotion_matrix.MATRIX_SCRATCH_BYTES",8*1024**2), \
+                    patch("kit.runtime.promotion_matrix.MATRIX_FILE_BYTES",8*1024**2):
                 argv[index:index] = matrix_storage(output)
             code, log = run_container(argv,image,["sh","-c",script],wait_timeout=60)
             self.assertEqual(code,0,log)

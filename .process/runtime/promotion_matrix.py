@@ -51,7 +51,8 @@ def mount(path,target,readonly):
     return "type=bind,source="+path+",target="+target+(",readonly" if readonly else "")
 
 
-MATRIX_STORAGE_BYTES = 2 * 1024**3
+MATRIX_SCRATCH_BYTES = 3 * 1024**3
+MATRIX_FILE_BYTES = 2 * 1024**3
 
 
 def scanning_receipt(slug,train,*,read=query,run=subprocess.run):
@@ -73,10 +74,9 @@ def scanning_receipt(slug,train,*,read=query,run=subprocess.run):
 def matrix_storage(output):
     # Only the result file is writable on the host. Scratch pages can use the VM's
     # swap file within the worker's explicit memory-plus-swap budget.
-    size = MATRIX_STORAGE_BYTES
     return ["--mount",mount(output,"/result.tar",False),
-            f"--tmpfs=/var/tmp:rw,exec,nosuid,nodev,mode=1777,size={size}",
-            f"--ulimit=fsize={size}:{size}", "--memory-swap=5g"]
+            f"--tmpfs=/var/tmp:rw,exec,nosuid,nodev,mode=1777,size={MATRIX_SCRATCH_BYTES}",
+            f"--ulimit=fsize={MATRIX_FILE_BYTES}:{MATRIX_FILE_BYTES}", "--memory-swap=5g"]
 
 
 def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,prefix=None):
