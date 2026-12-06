@@ -174,6 +174,13 @@ def native_matrix_exec(job, executor, matrix_args):
             raise Refused("native matrix requires an issued test slot")
     finally:
         os.close(fd)
+    selected = subprocess.check_output(["/usr/bin/xcode-select", "--print-path"],
+                                       env={"PATH": "/usr/bin:/bin"}, text=True, timeout=30)
+    developer = Path(selected.strip()).resolve(strict=True)
+    git_binary = developer / "usr/bin/git"
+    if not git_binary.is_file() or not os.access(git_binary, os.X_OK):
+        raise Refused("the selected Apple developer tools do not provide Git")
+    (job / "tools/git").symlink_to(git_binary)
     cache = commissioned_dependencies(*executor)
     for name in ("store", "cache"):
         # macOS falls back to a regular copy when the workspace is on another volume.
@@ -188,7 +195,7 @@ def native_matrix_exec(job, executor, matrix_args):
         "XDG_RUNTIME_DIR": str(job / "exectmp"),
         tools["HELD"]: slot, "PROCESS_MATRIX_JOB_ROOT": str(job),
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "PYTHONDONTWRITEBYTECODE": "1",
-        "DEVELOPER_DIR": "/Applications/Xcode.app/Contents/Developer",
+        "DEVELOPER_DIR": str(developer),
         "DOTNET_ROOT": "/usr/local/share/dotnet", "DOTNET_CLI_HOME": str(job / "dotnet"),
         "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1",
         "NUGET_PACKAGES": str(job / "packages"), "RestoreSources": str(nuget), "NuGetAudit": "false",
@@ -321,7 +328,6 @@ def run_native_matrix(job, executor, policy, args):
     kit = export_worker_payload(Path(__file__).resolve().parents[1], job / "process")
     for name in ("exectmp", "home", "tools"):
         (job / name).mkdir(mode=0o700)
-    (job / "tools/git").symlink_to("/Applications/Xcode.app/Contents/Developer/usr/bin/git")
     registration = job / "registration"
     (registration / ".process").mkdir(parents=True)
     (registration / ".process/project.json").write_text(json.dumps(policy))
