@@ -118,6 +118,7 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
         kit = export_worker_payload(Path(__file__).resolve().parents[1], root/"worker-kit")
         argv[pos:pos] = ["--mount",mount(bundle,"/input.bundle",True),
                          "--mount",mount(kit,"/process",True),
+                         "--mount",mount(kit,"/run/process-kit",True),
                          *hosted_mount,*matrix_storage(output)]
         code,log = run_container(argv,image,command,wait_timeout=7200)
         log_digest = archive(log)
