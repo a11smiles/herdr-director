@@ -20,6 +20,7 @@ def worker_argv(image, command, *, terminal=False, browser=False, matrix=False):
         "docker",
         "run",
         "--rm",
+        *(["--init"] if matrix else []),
         "--pull=never",
         "--network=none",
         "--read-only",
