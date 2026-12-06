@@ -46,7 +46,8 @@ class PromotionEvidenceTests(unittest.TestCase):
                 '    out.mkdir(mode=0o700, exist_ok=True)\n'
                 '    with os.fdopen(os.open(out/"environment.json", os.O_CREAT|os.O_EXCL|os.O_WRONLY, 0o600), "w") as f:\n'
                 '        json.dump({"TEST_PRIVATE_ROW": "ready"}, f)\n')
-            policy = {"matrix": [{"id": "sql", "command": ["sh", "check.sh"]}],
+            policy = {"matrix": [{"id": "sql", "command": ["sh", "check.sh"]},
+                                 {"id": "version", "command": ["git", "rev-parse", "HEAD"]}],
                       "matrixFixture": {"rows": ["sql"], "projectScript": "project/fixture.py"}}
             (project.parent / "project.json").write_text(json.dumps(policy))
             (repo / "check.sh").write_text(
@@ -56,8 +57,13 @@ class PromotionEvidenceTests(unittest.TestCase):
             head = commit("candidate lease must never control the supervisor")
             git("update-ref", "refs/remotes/origin/main", base)
             git("update-ref", "refs/pull/8/head", head)
-            for label, row_exit, cleanup_exit, expected in (
-                    ("passed row", 0, 0, 0), ("failed row", 7, 0, 1), ("failed cleanup", 0, 32, 2)):
+            for label, mode, rows, row_exit, cleanup_exit, expected in (
+                    ("passed row", "probe", ["sql"], 0, 0, 0),
+                    ("failed row", "probe", ["sql"], 7, 0, 1),
+                    ("failed cleanup", "probe", ["sql"], 0, 32, 2),
+                    ("ordinary row", "probe", ["version"], 0, 32, 0),
+                    ("base comparison", "baseline", ["sql"], 0, 0, 0),
+                    ("full train", "train", ["sql", "version"], 0, 0, 0)):
                 with self.subTest(label=label):
                     job = Path(tmp) / label
                     job.mkdir()
@@ -66,18 +72,27 @@ class PromotionEvidenceTests(unittest.TestCase):
                     env = dict(os.environ, PROCESS_MATRIX_JOB_ROOT=str(job),
                                TEST_ROW_EXIT=str(row_exit), TEST_RELEASE_EXIT=str(cleanup_exit))
                     run = subprocess.run(["sh", "-c", START, "promotion", "refs/remotes/origin/main",
-                                          "refs/pull/8/head", "main", base, head, "8", "probe", "sql"],
+                                          "refs/pull/8/head", "main", base, head, "8", mode, ",".join(rows)],
                                          cwd=job, env=env, capture_output=True, text=True, timeout=45)
                     self.assertEqual(run.returncode, expected, run.stderr)
-                    self.assertEqual((job/"released").read_text().strip(), base)
-                    log = job/"tmp/qa-matrix"/("pr-8-"+head)/"sql.log"
-                    self.assertEqual(log.read_text().strip(), head)
-                    if cleanup_exit:
+                    if "sql" in rows:
+                        self.assertEqual((job/"released").read_text().strip(), base)
+                    else:
+                        self.assertFalse((job/"released").exists())
+                    if expected == 2:
                         self.assertFalse((job/"result.tar").exists())
                         continue
-                    files, evidence = archive_evidence(job/"result.tar", lambda data: hashlib.sha256(data).hexdigest())
-                    results = measured_rows(evidence, dict(pr=8, base=base, head=head), ["sql"])
-                    self.assertEqual(results, {"sql": "FAIL" if row_exit else "PASS"})
+                    blobs = {}
+                    def archive(data):
+                        digest = hashlib.sha256(data).hexdigest()
+                        blobs[digest] = data
+                        return digest
+                    files, evidence = archive_evidence(job/"result.tar", archive)
+                    results = measured_rows(evidence, dict(pr=8, base=base, head=head), rows,
+                                            baseline=mode == "baseline")
+                    self.assertEqual(results, {row: "FAIL" if row_exit else "PASS" for row in rows})
+                    for row in rows:
+                        self.assertEqual(blobs[files[row+".log"]].decode().strip(), base if mode == "baseline" else head)
                     self.assertNotIn("fixture/environment.json", files)
 
     def test_offline_probe_uses_the_captured_repository_at_its_installed_location(self):
