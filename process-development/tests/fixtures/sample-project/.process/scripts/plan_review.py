@@ -1249,13 +1249,19 @@ def approved_record(root, number, title, body):
 
 
 def command_gate(arguments):
+    for_start = arguments[-1:] == ["--for-start"]
+    if for_start:
+        arguments = arguments[:-1]
     number, root, title, body = issue_context(arguments, 1)
     path, record = approved_record(root, number, title, body)
     diff = task_diff(root, record_relative(root, path))
     if not diff.empty():
         require_scope(record, diff, root)
         require_conformance(number, record, diff)
-    print(json.dumps({"issue": number, "version": record["approved"]["version"], "result": "approved"}))
+    receipt = {"issue": number, "version": record["approved"]["version"], "result": "approved"}
+    if for_start:
+        receipt["criteria"] = record["criteria"]
+    print(json.dumps(receipt))
 
 
 CONFORM_PROMPT = """Decide whether the submitted work satisfies exactly the written task criteria within the approved

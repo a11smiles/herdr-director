@@ -272,6 +272,14 @@ def stamp_promotion(store,machine,epoch,slot,observation,report,preparation=None
             previous_preparation = record.pop("preparation", None) or {}
             if preparation is not None:
                 record.update(preparation=preparation,next=preparation["next"])
+                if previous_preparation.get("next") == "publish-final-description" and preparation["next"] == "review-train-provenance":
+                    intent = previous_preparation["descriptionIntent"]
+                    publication = intent["publication"]
+                    if (publication != preparation.get("publication") or intent["body"] != train["body"]
+                            or (publication["pr"],publication["head"],publication["branch"]) !=
+                               (train["pr"],train["head"],observation["branch"])):
+                        raise Refused("final train record differs from its confirmed publication")
+                    record["publication"] = publication
                 if preparation["next"] == "reload-rebuilt-record":
                     publication = previous_preparation.get("publication") or {}
                     if publication.get("pr") != train["pr"] or publication.get("head") != train["head"]:

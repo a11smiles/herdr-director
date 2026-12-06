@@ -68,6 +68,7 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 import subprocess
 import tempfile
 
@@ -1297,7 +1298,7 @@ def start_registered_task(number):
     refusal = coverage_refusal(number, IN_PROGRESS)
     if refusal:
         raise Failure(refusal)
-    checked = subprocess.run([os.path.join(HERE, "plan-review"), "gate", str(number)],
+    checked = subprocess.run([os.path.join(HERE, "plan-review"), "gate", str(number), "--for-start"],
                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=240)
     if checked.returncode:
         raise Failure("plan-review gate refused Task #%d: %s" % (number, checked.stderr.strip()))
@@ -1310,6 +1311,14 @@ def start_registered_task(number):
     task = issue(number)
     if task["state"] != "open" or type_name(task, number) != TASK_TYPE:
         raise Failure("Task #%d closed or changed type before starting" % number)
+    body = task.get("body") or ""
+    plan_reader = runpy.run_path(os.path.join(HERE, "plan_review.py"))
+    try:
+        current_criteria = [dict(number=k, text=text) for k, text in plan_reader["parse_criteria"](number, body)]
+    except plan_reader["Refused"] as error:
+        raise Failure(str(error)) from error
+    if current_criteria != receipt.get("criteria"):
+        raise Failure("Task #%d acceptance criteria differ from its approved plan" % number)
     for target in targets:
         record = issue(target)
         item = project_item(REPOSITORY, target)
