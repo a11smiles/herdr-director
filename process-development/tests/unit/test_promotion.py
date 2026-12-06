@@ -110,6 +110,33 @@ class PromotionTests(unittest.TestCase):
             self.assertFalse(check()["matched"])
             self.assertEqual(screen.call_count,2)
 
+    def test_hosted_validator_accepts_only_the_confirmed_final_record(self):
+        import hashlib
+        import runpy
+        validator = runpy.run_path(str(Path(__file__).resolve().parents[2]/"kit/scripts/pr-metadata.py"))
+        digest = lambda value: hashlib.sha256(validator["canonical"](value)).hexdigest()
+        member = dict(pr=2,head="c"*40)
+        final = dict(base="b"*40,included=[member],matrix=[dict(id="unit",result="PASS")])
+        metadata = dict(prs=[member])
+        pr = dict(number=17,headRefName=self.branch,headRefOid=self.head)
+        observed = dict(branch=self.branch,train=dict(pr=17,head=self.head,base=final["base"],merge=None,body="d"*64))
+        publication = dict(pr=17,head=self.head,branch=self.branch,record=digest(final))
+        earlier = dict(publication,record="e"*64)
+        self.store.state["jobs"]["build"] = dict(job="train-build",publication=earlier,metadata=digest(metadata))
+        intent = dict(publication=publication,body="f"*64)
+        stamp_promotion(self.store,"local",1,self.slot,observed,None,dict(next="publish-final-description",descriptionIntent=intent))
+        check = validator["hosted_principal_matches"]
+        with patch.dict(check.__globals__,signed_project_state=lambda *_:(final["base"],self.store.state)):
+            def accepted(record):
+                return check("example/repo",pr,"main",record,metadata,False)
+            self.assertFalse(accepted(final))
+            confirmed = dict(observed,train=dict(observed["train"],body=intent["body"]))
+            stamp_promotion(self.store,"local",1,self.slot,confirmed,None,
+                            dict(next="review-train-provenance",publication=publication))
+            self.assertTrue(accepted(final))
+            self.assertFalse(accepted(dict(final,matrix=[])))
+            self.assertEqual(self.store.state["jobs"]["build"]["metadata"],digest(metadata))
+
     def test_rebuilt_publication_binding_survives_loading_the_new_promotion_record(self):
         observed = dict(branch=self.branch, train=dict(pr=17, head=self.head, merge=None))
         publication = dict(pr=17, branch=self.branch, head=self.head, record="a"*64)

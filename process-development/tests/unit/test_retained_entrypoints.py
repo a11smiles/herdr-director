@@ -13,12 +13,43 @@ SCRIPTS=Path(__file__).resolve().parents[2]/"kit/scripts"
 
 
 class WrapperTests(unittest.TestCase):
+    def test_start_receipt_names_the_approved_criteria_even_if_the_live_issue_changed(self):
+        adapter = runpy.run_path(str(SCRIPTS/"plan_review.py"))
+        gate = adapter["command_gate"]
+        approved = [dict(number=1,text="Keep the original value")]
+        record = dict(criteria=approved,approved=dict(version=1))
+        from unittest.mock import Mock
+        diff = Mock()
+        diff.empty.return_value = True
+        with patch.dict(gate.__globals__,issue_context=lambda *_:(1,"root","title","different body"),
+                        approved_record=lambda *_:("path",record),record_relative=lambda *_:"path",task_diff=lambda *_:diff), \
+                patch("builtins.print") as output:
+            gate(["1","--for-start"])
+            self.assertEqual(json.loads(output.call_args.args[0])["criteria"],approved)
+
+    def test_start_rejects_a_criterion_changed_while_the_gate_runs(self):
+        adapter = runpy.run_path(str(SCRIPTS/"set_status.py"))
+        start = adapter["start_registered_task"]
+        url = "https://api.github.com/repos/example/project"
+        task = dict(number=1,state="open",type={"name":"Task"},repository_url=url,
+                    body="### Acceptance criteria\n- [ ] 1. Keep the original value")
+        def gate(argv, **kwargs):
+            task["body"] = "### Acceptance criteria\n- [ ] 1. Replace the original value"
+            receipt = dict(issue=1,result="approved",criteria=[dict(number=1,text="Keep the original value")])
+            return subprocess.CompletedProcess(argv,0,json.dumps(receipt))
+        with patch.dict(start.__globals__,REPOSITORY="example/project",ISSUES={},issue=lambda _:task.copy(),
+                        project_item=lambda *_:{"status":"Planned"},cap_refusal=lambda _:None,
+                        coverage_refusal=lambda *_:None,set_status=lambda *_:self.fail("stale criteria reached a status write")), \
+                patch("subprocess.run",gate), self.assertRaisesRegex(adapter["Failure"],"criteria"):
+            start(1)
+
     def test_start_observes_capacity_and_task_status_after_plan_review(self):
         adapter = runpy.run_path(str(SCRIPTS/"set_status.py"))
         start = adapter["start_registered_task"]
         url = "https://api.github.com/repos/example/project"
         records = {n:dict(number=n,state="open",type={"name":"Task" if n==1 else "Requirement"},
-                          repository_url=url,parent_issue_url=url+"/issues/2" if n==1 else None)
+                          repository_url=url,parent_issue_url=url+"/issues/2" if n==1 else None,
+                          body="### Acceptance criteria\n- [ ] 1. Keep the value")
                    for n in (1,2)}
         for initial in ("Planned","In progress"):
             with self.subTest(initial=initial):
@@ -29,7 +60,7 @@ class WrapperTests(unittest.TestCase):
                     reviewed = True
                     if initial == "In progress":
                         statuses[1] = "Complete"
-                    return subprocess.CompletedProcess(args,0,'{"issue":1,"result":"approved"}')
+                    return subprocess.CompletedProcess(args,0,'{"issue":1,"result":"approved","criteria":[{"number":1,"text":"Keep the value"}]}')
                 with patch.dict(start.__globals__,REPOSITORY="example/project",IN_PROGRESS="In progress",
                                 ISSUES={},issue=records.__getitem__,project_item=lambda repo,n:{"status":statuses[n]},
                                 cap_refusal=lambda n:"capacity reached" if reviewed else None,
@@ -81,7 +112,7 @@ class WrapperTests(unittest.TestCase):
             slug = "example/project"
             statuses = {1:"Planned", 2:"Planned", 3:"Done"}
             records = {n:dict(number=n,state="open",type={"name":"Task" if n==1 else "Requirement"},
-                              repository_url=f"https://api.github.com/repos/{slug}",
+                              repository_url=f"https://api.github.com/repos/{slug}",body="### Acceptance criteria\n- [ ] 1. Keep the value",
                               parent_issue_url=f"https://api.github.com/repos/{slug}/issues/{n+1}" if n<3 else None)
                        for n in statuses}
             writes = []
@@ -95,7 +126,7 @@ class WrapperTests(unittest.TestCase):
                             project_item=lambda repo,n:{"status":statuses[n]},cap_refusal=lambda number:None,
                             coverage_refusal=lambda n,s:None,set_status=write), patch("subprocess.run") as run:
                 run.return_value.returncode = 0
-                run.return_value.stdout = '{"issue":1,"result":"approved","version":1}'
+                run.return_value.stdout = '{"issue":1,"result":"approved","version":1,"criteria":[{"number":1,"text":"Keep the value"}]}'
                 self.assertEqual(adapter["start_registered_task"](1), 3)
                 self.assertEqual(adapter["start_registered_task"](1), 0)
                 self.assertEqual(writes,[1,2,2])
