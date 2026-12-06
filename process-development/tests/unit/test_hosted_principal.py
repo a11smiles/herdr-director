@@ -1,11 +1,13 @@
 """The hosted train check must authenticate principal review results."""
 import json
 import hashlib
+import io
 from pathlib import Path
 import runpy
 import subprocess
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 
@@ -40,18 +42,32 @@ class HostedPrincipalTest(unittest.TestCase):
         run = dict(id=17, run_number=3, run_attempt=2, head_sha=head, event="pull_request", path=path,
                    head_repository={"full_name": slug}, pull_requests=[association])
         job = dict(id=21, name="verify", status="completed", conclusion="failure", head_sha=head, run_id=17, run_attempt=2)
+        job["steps"] = [dict(number=1, name="Set up job"), dict(number=2, name="Initialize containers"),
+                        dict(number=3, name="Run actions/checkout@v4", conclusion="success", started_at="2026-01-01T00:00:00Z"),
+                        dict(number=4, name="Run actions/setup-node@v4", conclusion="success", started_at="2026-01-01T00:00:01Z")]
         merge_blob = "b"*40
         checkout = merge
         merged = False
         checkout_pr = 4
+        checkout_recorded = True
+        combined_only = False
         ancestry = "ahead"
         def api(*args, **kwargs):
             url = args[-1]
-            if args[0] == "run":
-                self.assertEqual(args[1:], ("view","17","--repo",slug,"--attempt","2","--job","21","--log"))
-                return (f"verify\tcheckout\t2026-01-01T00:00:00Z [command]/usr/bin/git fetch origin +{checkout}:refs/remotes/pull/{checkout_pr}/merge\n"
-                        "verify\tcheckout\t2026-01-01T00:00:00Z [command]/usr/bin/git log -1 --format=%H\n"
-                        "verify\tcheckout\t2026-01-01T00:00:00Z " + checkout + "\n").encode()
+            if url.endswith("/actions/runs/17/attempts/2/logs"):
+                lines = (f"2026-01-01T00:00:00Z [command]/usr/bin/git fetch origin +{checkout}:refs/remotes/pull/{checkout_pr}/merge\n"
+                         "2026-01-01T00:00:00Z [command]/usr/bin/git log -1 --format=%H\n"
+                         "2026-01-01T00:00:00Z " + checkout + "\n")
+                stream = io.BytesIO()
+                with zipfile.ZipFile(stream, "w") as archive:
+                    if not combined_only:
+                        archive.writestr("verify/3_Run actions_checkout@v4.txt", lines if checkout_recorded else "")
+                    archive.writestr("0_verify.txt",
+                        "2026-01-01T00:00:00.111Z ##[group]Run actions/checkout@v4\n"
+                        + (lines if checkout_recorded else "")
+                        + "2026-01-01T00:00:01.111Z ##[group]Run actions/setup-node@v4\n" + lines)
+                    archive.writestr("verify/4_Typecheck.txt", lines)
+                return stream.getvalue()
             if url.endswith("/pulls/4"):
                 return dict(base=dict(ref="main", sha="1"*40 if merged else base), head=dict(sha=head),
                             merge_commit_sha="2"*40 if merged else merge, merged=merged)
@@ -73,6 +89,15 @@ class HostedPrincipalTest(unittest.TestCase):
             self.assertEqual(measured(slug, "main", head, 4, path), {"verify": "failed"})
             job["conclusion"] = "success"
             self.assertEqual(measured(slug, "main", head, 4, path), {"verify": "passed"})
+            checkout_recorded = False
+            self.assertEqual(measured(slug, "main", head, 4, path), {"verify": "not run"})
+            checkout_recorded = True
+            combined_only = True
+            self.assertEqual(measured(slug, "main", head, 4, path), {"verify": "passed"})
+            checkout_recorded = False
+            self.assertEqual(measured(slug, "main", head, 4, path), {"verify": "not run"})
+            checkout_recorded = True
+            combined_only = False
             association["base"]["ref"] = "unrelated"
             self.assertEqual(measured(slug, "main", head, 4, path), {})
             association["base"]["ref"] = "main"
@@ -112,6 +137,12 @@ class HostedPrincipalTest(unittest.TestCase):
             self.assertEqual(review_result(pr, head, settings)[0]["verdict"], "not run")
             review["author"]["login"] = "owner"
             self.assertEqual(review_result(pr, head, settings)[0]["verdict"], "passed")
+            older = dict(review, submittedAt="2026-12-02T00:00:00Z")
+            newer = dict(review, databaseId=18, submittedAt="2026-12-03T00:00:00Z",
+                         body="<!-- security-review: " + json.dumps(dict(marker, verdict="fail")) + " -->")
+            pr["reviews"]["nodes"] = [newer, older]
+            self.assertEqual(review_result(pr, head, settings)[0]["verdict"], "failed")
+            pr["reviews"]["nodes"] = [review]
         settings["security"].pop("intermediateModel")
         review["author"]["login"] = "writer"
         receipt = dict(review=19, action="key", head=head, verdict="pass", assessor=marker["assessor"])
