@@ -1,6 +1,7 @@
 """Run the installed matrix supervisor against a captured promotion source."""
 from pathlib import Path
 import json
+import os
 import re
 import runpy
 import subprocess
@@ -152,6 +153,40 @@ def native_sandbox(job, slot_record, xcrun_cache, dependency_dirs):
         '(allow file-write-data (literal "/dev/null"))',
     ]
     return ["/usr/bin/sandbox-exec", "-p", "\n".join(profile)]
+
+
+def native_matrix_exec(job, dependency_dirs, matrix_args):
+    """Replace the admitted slot runner with the isolated, installed matrix command."""
+    tools = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/test_slot.py"))
+    slot = os.environ.get(tools["HELD"], "")
+    if not tools["SLOT_NAME"].fullmatch(slot) or "TEST_SLOT_DIR" in os.environ:
+        raise Refused("native matrix requires an issued test slot")
+    folder = Path(tools["LOCK_DIR"].replace("<uid>", str(os.getuid()))).resolve()
+    fd = tools["open_folder"](str(folder))
+    try:
+        if not tools["inside_a_held_slot"](fd, os.environ, tools["native_info"]()):
+            raise Refused("native matrix requires an issued test slot")
+    finally:
+        os.close(fd)
+    user_tmp = subprocess.check_output(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], text=True).strip()
+    prefix = native_sandbox(job, folder / (slot + ".runner"), (Path(user_tmp) / "xcrun_db").resolve(), dependency_dirs)
+    command = [*prefix, "/bin/sh", "-c", START, "promotion", *matrix_args]
+    nuget, wheels = dependency_dirs
+    env = {
+        "PATH": f"{job}/tools:/opt/homebrew/bin:/usr/local/share/dotnet:/usr/bin:/bin:/usr/sbin",
+        "HOME": str(job / "home"), "TMPDIR": str(job / "exectmp") + "/",
+        tools["HELD"]: slot, "PROCESS_MATRIX_JOB_ROOT": str(job),
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "PYTHONDONTWRITEBYTECODE": "1",
+        "DEVELOPER_DIR": "/Applications/Xcode.app/Contents/Developer",
+        "DOTNET_ROOT": "/usr/local/share/dotnet", "DOTNET_CLI_HOME": str(job / "dotnet"),
+        "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1",
+        "NUGET_PACKAGES": str(job / "packages"), "RestoreSources": str(nuget), "NuGetAudit": "false",
+        "PIP_NO_INDEX": "1", "PIP_FIND_LINKS": str(wheels), "PNPM_CONFIG_OFFLINE": "true",
+        "PNPM_CONFIG_STORE_DIR": str(job / "store"), "PNPM_CONFIG_CACHE_DIR": str(job / "cache"),
+        "PNPM_CONFIG_PM_ON_FAIL": "ignore", "CI": "1",
+    }
+    os.chdir(job)
+    os.execve(prefix[0], command, env)
 
 
 def matrix_image(config):
