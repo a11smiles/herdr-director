@@ -60,7 +60,8 @@ else
 fi
 case "$status" in 0|1)
     [ "$#" -eq 1 ] && [ -f "$1/evidence.md" ] || exit 2
-    tar -C "$1" -cf "$output" .
+    # The fixture directory holds private credentials and recovery manifests.
+    tar -C "$1" --exclude=./fixture -cf "$output" .
 esac
 exit "$status"
 """
