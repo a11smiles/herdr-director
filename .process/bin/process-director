@@ -21,6 +21,7 @@ async function main() {
   const listing = operation === "directions";
   const permit = operation === "permit-review";
   const selecting = operation === "next";
+  const noArgument = ["start", "resume", "sessions", "cleanup-candidates", "pause-intake", "resume-intake", "intake-status"];
   const issue = Number(rawIssue);
   if (splitReview && (!/^[a-f0-9]{64}$/.test(rawIssue) || extra.length < 2 || extra.length > 10 ||
       !extra.every(value => /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value))))) {
@@ -32,8 +33,8 @@ async function main() {
   if (!permit && !selecting && !splitReview && !roleDispatch && (extra.length || !(dispatch || reviewEvidence || blockers ? Number.isSafeInteger(issue) && issue > 0 && String(issue) === rawIssue :
                         answer || ruling || direction || acceptReview || session ? /^[a-f0-9]{64}$/.test(rawIssue) :
                         listing ? rawIssue === undefined || Number.isSafeInteger(issue) && issue >= 0 && String(issue) === rawIssue :
-                        ["start", "resume","sessions","cleanup-candidates","pause-intake","resume-intake","intake-status"].includes(operation) && rawIssue === undefined))) {
-    throw Error("expected start, resume, next [stream ...], dispatch <issue>, ruling <case-id>, direction <id>, or answer <question-id>");
+                        noArgument.includes(operation) && rawIssue === undefined))) {
+    throw Error("expected " + noArgument.join(", ") + ", next [stream ...], dispatch <issue>, ruling <case-id>, direction <id>, or answer <question-id>");
   }
   const nonce = randomUUID();
   const inbox = process.env.PROCESS_DIRECTOR_REQUESTS || "/run/process-requests";
