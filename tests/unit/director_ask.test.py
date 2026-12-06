@@ -65,6 +65,28 @@ class Ask(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertRegex(out, r"ANSWER q1: Amend the criterion \(received by \d\d:\d\d:\d\d\)")
 
+    def test_click_when_alert_becomes_visible_is_received(self):
+        # Deliver the option key synchronously at publication on a real terminal.
+        code = """import os, runpy, sys
+main = runpy.run_path(sys.argv[1])['main']
+def publish(state, extra=''):
+    if state == 'blocked':
+        os.write(int(sys.argv[2]), b'2')
+main.__globals__['report'] = publish
+sys.exit(main(['q1', 'Title', 'The question', *sys.argv[3:]]))
+"""
+        master, slave = pty.openpty()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                done = subprocess.run([sys.executable, "-I", "-c", code, ASK, str(master), *OPTS],
+                                      stdin=slave, capture_output=True, pass_fds=(master,), cwd=folder,
+                                      env=dict(os.environ, HC_TERMINAL_ID="fixture"), text=True, timeout=5)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("ANSWER q1: Amend the criterion", done.stdout)
+        finally:
+            os.close(slave)
+            os.close(master)
+
     def test_digit_then_enter_answers_the_same(self):
         _, out = ask("1\n")
         self.assertIn("ANSWER q1: Apply the ruling", out)
