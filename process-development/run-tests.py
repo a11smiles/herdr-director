@@ -44,11 +44,13 @@ def main():
             run(sys.executable,"-B","-m","unittest","discover","-s","tests/integration","-v")
         if args.suite in ("retained","offline","all"):
             bindings=json.loads((root/"kit/policy/executables.json").read_bytes())
-            names=sorted({case.removeprefix("retained.") for cases in bindings.values() for case in cases
-                          if case.startswith("retained.")})
-            for name in names:
-                carried=root/"tests/carried"
-                folder=carried/("adapters/codex/scripts/tests" if name=="set-verdict" else "scripts/tests")
+            bound_suites = {case.removeprefix("retained.") for cases in bindings.values() for case in cases
+                            if case.startswith("retained.")}
+            # The Codex usage entry also has a direct unit binding. Its full suite still ships.
+            codex_suites = {"loop-usage", "set-verdict"}
+            carried = root / "tests/carried"
+            for name in sorted(bound_suites | codex_suites):
+                folder = carried / ("adapters/codex/scripts/tests" if name in codex_suites else "scripts/tests")
                 run(sys.executable,"-IB",folder/("run_"+name.replace("-","_")+".py"))
         if args.suite in ("provider","all"):
             native = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", DISABLE_AUTOUPDATER="1",
