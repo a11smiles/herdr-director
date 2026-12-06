@@ -101,7 +101,7 @@ class WorkerToolTests(unittest.TestCase):
             pos = worker.index(image)
             worker[pos:pos] = ["--mount",f"type=bind,source={kit},target=/run/process-kit,readonly"]
             command = governed_command({"harness":"claude","hostedWorker":True},worker,image,grant)
-            self.assertEqual(Path(command[2]),kit/"runtime/hosted_worker.py")
+            self.assertTrue(Path(command[2]).samefile(kit/"runtime/hosted_worker.py"))
             self.assertTrue((Path(command[2]).parents[1]/"scripts/coaching-events.js").is_file())
             self.assertEqual((grant/"hosted-brief.txt").read_text(),worker[-1])
             self.assertNotIn(worker[-1],command)
