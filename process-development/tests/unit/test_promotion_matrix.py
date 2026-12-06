@@ -15,6 +15,20 @@ from kit.runtime.promotion_matrix import START, archive_evidence, measured_rows,
 
 
 class PromotionEvidenceTests(unittest.TestCase):
+    def test_native_startup_failure_preserves_the_worker_log_without_a_row_verdict(self):
+        image = "sha256:" + "f" * 64
+        binding = dict(branch="main", slug="example/repo", matrixExecutor=dict(kind="macos", image=image))
+        train = dict(pr=17, head="a" * 40, base="b" * 40)
+        archive = Mock(return_value="archived-log")
+        def create_bundle(argv, **kwargs):
+            Path(argv[argv.index("create") + 1]).touch()
+        with patch("kit.runtime.promotion_matrix.git", return_value="{}"), \
+                patch("kit.runtime.promotion_matrix.subprocess.run", side_effect=create_bundle), \
+                patch("kit.runtime.promotion_matrix.run_native_matrix", return_value=(1, b"startup failed")), \
+                self.assertRaisesRegex(Refused, "exit 1, log archived-log"):
+            snapshot_matrix(binding, ".", train, image, ["gate"], archive)
+        archive.assert_called_once_with(b"startup failed")
+
     def test_native_image_copy_can_span_multiple_windows_while_bytes_arrive(self):
         from kit.runtime.promotion_matrix import copy_native_archive
         with tempfile.TemporaryDirectory() as directory:
