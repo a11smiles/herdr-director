@@ -200,7 +200,7 @@ PLACEHOLDER = {
 FIELDS = ("number body headRefOid headRefName baseRefName headRepository { nameWithOwner } state mergeCommit { oid } "
           "closingIssuesReferences(first: 10) { nodes { number body labels(first: 50) { nodes { name } } } } "
           "comments(last: 100) { nodes { body createdAt } } "
-          "reviews(last: 100) { nodes { body state submittedAt author { login __typename } commit { oid } } } "
+          "reviews(last: 100) { nodes { databaseId body state submittedAt author { login __typename } commit { oid } } } "
           "labels(first: 100) { nodes { name } }")
 FLAGS = ("--write", "--json", "--notes-only", "--check", "--evidence", "--validate")
 
@@ -286,7 +286,8 @@ def settings_of(data):
              "agentAuthors": strings(raw.get("agentAuthors", []), "agentAuthors"),
              "excludePaths": strings(raw.get("excludePaths", []), "excludePaths"),
              "squash": squash, "requiredChecks": raw.get("requiredChecks", []), "riskRules": raw.get("riskRules", []),
-             "security": security}
+             "security": security, "reviewPublisher": data.get("productOwnerLogin"),
+             "repository": data.get("repository", {})}
     if "harness" in assignment:
         if assignment["harness"] not in ("claude","codex","copilot"):
             raise ValueError("unknown project security harness")
@@ -951,6 +952,21 @@ def recorded_result(entry, pr, head):
     return "not run", None
 
 
+def recorded_security_review(state, pr, head, review, marker):
+    for work in (*state["tasks"].values(), *state["jobs"].values()):
+        receipt = work.get("securityReview") or {}
+        if (type(review.get("databaseId")) is not int or receipt.get("review") != review["databaseId"]
+                or receipt.get("head") != head or receipt.get("verdict") != marker["verdict"]
+                or receipt.get("assessor") != marker.get("assessor")):
+            continue
+        action = state["actions"].get(receipt.get("action")) or {}
+        if (action.get("stage") == "security" and action.get("status") == "settled"
+                and action.get("pr") == pr["number"] and action.get("head") == head
+                and (action.get("disposition") == "approved") == (marker["verdict"] == "pass")):
+            return True
+    return False
+
+
 def intermediate_review(pr, head, settings):
     """({"verdict": "passed", "failed" or "not run", "assessor"}, [ignored markers]) of the newest intermediate
     security review on `head` whose assessor is codex:<security.intermediateModel>; a marker on the head by any
@@ -958,8 +974,9 @@ def intermediate_review(pr, head, settings):
     model = settings["security"].get("intermediateModel")
     expected = "%s:%s" % (settings.get("securityHarness","codex"),model) if model else None
     found, ignored = {"verdict": "not run", "assessor": None}, []
+    signed = None
     for review in nodes(pr, "reviews"):
-        if ((review.get("commit") or {}).get("oid")) != head:
+        if (review.get("commit") or {}).get("oid") != head or review.get("state") != "COMMENTED":
             continue
         for match in REVIEW_MARKER.finditer(review.get("body") or ""):
             try:
@@ -969,10 +986,19 @@ def intermediate_review(pr, head, settings):
             if not (isinstance(marker, dict) and marker.get("level") == "intermediate" and
                     marker.get("verdict") in ("pass", "fail")):
                 continue
-            if expected is None or marker.get("assessor") != expected:
+            assessor = marker.get("assessor")
+            publisher = settings.get("reviewPublisher")
+            author = (review.get("author") or {}).get("login", "")
+            trusted = bool(expected and assessor == expected and publisher and author.casefold() == publisher.casefold())
+            if not trusted and review.get("databaseId") and assessor and (not expected or assessor == expected):
+                repo = settings["repository"]
+                if signed is None:
+                    _, signed = signed_project_state(repo["slug"], repo.get("defaultBranch", "main"))
+                trusted = recorded_security_review(signed, pr, head, review, marker)
+            if not trusted:
                 ignored.append({"assessor": marker.get("assessor"), "verdict": marker["verdict"], "head": head})
                 continue
-            found = {"verdict": "passed" if marker["verdict"] == "pass" else "failed", "assessor": expected}
+            found = {"verdict": "passed" if marker["verdict"] == "pass" else "failed", "assessor": assessor}
     return found, ignored
 
 
@@ -1334,12 +1360,13 @@ def verify_hosted_principal(slug, pr, default_branch, record, metadata, principa
     raise BadInput("authenticated principal evidence does not match this train and its members")
 
 
-def hosted_principal_matches(slug, pr, default_branch, record, metadata, principal_required, aggregate_required=False):
-    """Check the broker's signed snapshot at the repository's current journal ref."""
-    from urllib.parse import quote
+def canonical(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
 
-    def canonical(value):
-        return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+
+def signed_project_state(slug, default_branch):
+    """Read the journal at an exact commit and verify it against the default branch trust anchor."""
+    from urllib.parse import quote
 
     def ref(branch):
         result = gh("api", f"repos/{slug}/git/ref/heads/{quote(branch, safe='/')}")
@@ -1371,6 +1398,14 @@ def hosted_principal_matches(slug, pr, default_branch, record, metadata, princip
             subprocess.run(["ssh-keygen", "-Y", "verify", "-I", "process-journal", "-n", "herdr-process-event-v1",
                             "-f", anchor.name, "-s", proof.name], input=canonical(event),
                            capture_output=True, timeout=15, check=True)
+        return trusted_base, state
+    except (Failure, KeyError, TypeError, AttributeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        raise BadInput("authenticated principal evidence unavailable or invalid") from error
+
+
+def hosted_principal_matches(slug, pr, default_branch, record, metadata, principal_required, aggregate_required=False):
+    try:
+        trusted_base, state = signed_project_state(slug, default_branch)
         digest = hashlib.sha256(canonical(metadata)).hexdigest()
         build_metadata = dict(metadata, prs=[{key: value for key, value in row.items() if key != "security"}
                                               for row in metadata["prs"]])

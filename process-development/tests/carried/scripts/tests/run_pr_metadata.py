@@ -18,7 +18,7 @@ import attribution_fixtures as fx  # noqa: E402
 
 FAKE_GH = os.path.join(fx.HERE, "fake-gh-pr-metadata")
 SLUG = "example-org/example-repo"
-PROJECT = {"repository": {"slug": SLUG, "defaultBranch": "main"}}
+PROJECT = {"repository": {"slug": SLUG, "defaultBranch": "main"}, "productOwnerLogin": "agent"}
 ASSESSMENTS = {"confidence": {"level": "high", "assessor": "qa-claude-code-claude-opus-5-5", "basis": ["matrix"],
                               "limitations": []},
                "risk": {"level": "low", "assessor": "x", "domains": [], "rationale": "r", "securityReview": "unknown"}}
