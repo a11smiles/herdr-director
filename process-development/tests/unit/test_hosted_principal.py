@@ -13,6 +13,28 @@ METADATA = Path(__file__).resolve().parents[2]/"kit/scripts/pr-metadata.py"
 
 
 class HostedPrincipalTest(unittest.TestCase):
+    def test_ci_evidence_uses_the_registered_workflow_and_its_latest_attempt(self):
+        module = runpy.run_path(str(METADATA))
+        measured = module["workflow_jobs"]
+        slug, head, path = "org/project", "a"*40, ".github/workflows/ci.yml"
+        run = dict(id=17, run_number=3, run_attempt=2, head_sha=head, event="pull_request", path=path,
+                   head_repository={"full_name": slug}, pull_requests=[{"number": 4}])
+        job = dict(name="verify", status="completed", conclusion="failure", head_sha=head, run_id=17, run_attempt=2)
+        def api(*args):
+            url = args[-1]
+            if "/contents/" in url:
+                return {"sha": "b"*40}
+            if "/workflows/ci.yml/runs?" in url:
+                return {"workflow_runs": [run]}
+            self.assertIn("/actions/runs/17/attempts/2/jobs?", url)
+            return {"jobs": [job], "total_count": 1}
+        with patch.dict(measured.__globals__, gh=api):
+            self.assertEqual(measured(slug, "main", head, 4, path), {"verify": "failed"})
+            job["conclusion"] = "success"
+            self.assertEqual(measured(slug, "main", head, 4, path), {"verify": "passed"})
+            run["path"] = ".github/workflows/another.yml"
+            self.assertEqual(measured(slug, "main", head, 4, path), {})
+
     def test_intermediate_review_requires_a_trusted_publisher_or_the_signed_review_identity(self):
         module = runpy.run_path(str(METADATA))
         review_result = module["intermediate_review"]
