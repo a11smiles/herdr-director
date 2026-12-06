@@ -120,6 +120,7 @@ Exit codes: 0 done; 1 with --notes-only, a block that is missing or stale, or wi
 (after the block is printed or written).
 """
 import fnmatch
+from datetime import datetime
 import hashlib
 import io
 import json
@@ -1525,6 +1526,36 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
 
 
+def verify_journal_protection(slug, proof, read):
+    if not isinstance(proof, dict) or type(proof.get("ruleset")) is not int or not proof.get("updatedAt"):
+        raise ValueError("the signed journal has no verified GitHub protection revision")
+    rule_id = proof["ruleset"]
+    rule = read(f"repos/{slug}/rulesets/{rule_id}")
+    def instant(value):
+        if not isinstance(value, str):
+            raise ValueError("missing ruleset timestamp")
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            raise ValueError("ruleset timestamp lacks a time zone")
+        return stamp
+    # A workflow token cannot see bypass actors. The commissioner's signature binds
+    # its privileged check of the empty bypass list to this exact ruleset revision.
+    if (rule.get("id") != rule_id or rule.get("source", "").casefold() != slug.casefold()
+            or rule.get("enforcement") != "active" or instant(rule.get("updated_at")) != instant(proof["updatedAt"])
+            or rule.get("bypass_actors", []) != []):
+        raise ValueError("the signed journal protection differs from the active GitHub policy")
+    rows = read(f"repos/{slug}/rules/branches/process-state")
+    effective = {row["type"] for row in rows if row.get("ruleset_id") == rule_id}
+    if not {"non_fast_forward", "deletion"} <= effective:
+        raise ValueError("the signed GitHub policy does not protect the project journal")
+
+
+def journal_policy_read(path):
+    if path.endswith("/rules/branches/process-state"):
+        return [row for page in gh("api", "--paginate", "--slurp", path) for row in page]
+    return gh("api", path)
+
+
 def signed_project_state(slug, default_branch):
     """Read the journal at an exact commit and verify it against the default branch trust anchor."""
     from urllib.parse import quote
@@ -1559,6 +1590,9 @@ def signed_project_state(slug, default_branch):
             subprocess.run(["ssh-keygen", "-Y", "verify", "-I", "process-journal", "-n", "herdr-process-event-v1",
                             "-f", anchor.name, "-s", proof.name], input=canonical(event),
                            capture_output=True, timeout=15, check=True)
+        verify_journal_protection(slug, state.get("journalProtection"), journal_policy_read)
+        if ref("process-state") != journal:
+            raise ValueError("journal head changed during hosted validation")
         return trusted_base, state
     except (Failure, KeyError, TypeError, AttributeError, ValueError, OSError, subprocess.SubprocessError) as error:
         raise BadInput("authenticated principal evidence unavailable or invalid") from error

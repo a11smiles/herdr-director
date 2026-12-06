@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
+import subprocess
 import tempfile
 
 from .authority import Authority
@@ -199,6 +201,74 @@ def broker_profile(home,profile_path):
     return private_configuration(target)
 
 
+def journal_rules_api(path, body=None):
+    command = ["gh", "api", path]
+    if body is not None:
+        command += ["--method", "POST", "--input", "-"]
+    elif path.endswith("/rulesets") or path.endswith("/rules/branches/process-state"):
+        command += ["--paginate", "--slurp"]
+    result = subprocess.run(command, input=json.dumps(body) if body is not None else None,
+                            text=True, capture_output=True, timeout=60)
+    if result.returncode:
+        raise Refused("unable to verify GitHub journal protection: " + result.stderr.strip())
+    value = json.loads(result.stdout)
+    return [row for page in value for row in page] if "--slurp" in command else value
+
+
+def protect_journal(slug, api=journal_rules_api, *, previous=None):
+    """Provision one repository-owned rule scoped to the journal. Do not edit existing rules."""
+    path = f"repos/{slug}/rulesets"
+    if previous is not None:
+        check = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/pr-metadata.py"))["verify_journal_protection"]
+        try:
+            check(slug, previous, api)
+            return previous
+        except ValueError:
+            # Registration can recertify changed settings only after verifying the
+            # independently witnessed journal head and the administrator-visible policy.
+            pass
+    policy = dict(name="Herdr process journal", target="branch", enforcement="active", bypass_actors=[],
+                  conditions={"ref_name": {"include": ["refs/heads/process-state"], "exclude": []}},
+                  rules=[{"type": "non_fast_forward"}, {"type": "deletion"}])
+    expected = {r["type"] for r in policy["rules"]}
+    effective_path = f"repos/{slug}/rules/branches/process-state"
+    groups = {}
+    for row in api(effective_path):
+        groups.setdefault(row["ruleset_id"], set()).add(row["type"])
+    for rule_id, types in groups.items():
+        if not expected <= types:
+            continue
+        rule = api(f"{path}/{rule_id}")
+        if (rule.get("source", "").casefold() == slug.casefold() and rule.get("target") == "branch"
+                and rule.get("enforcement") == "active" and rule.get("bypass_actors") == []
+                and type(rule_id) is int and isinstance(rule.get("updated_at"), str) and rule["updated_at"]):
+            return {"ruleset": rule_id, "updatedAt": rule["updated_at"]}
+    def matching():
+        return [r for r in api(path) if r.get("name") == policy["name"] and
+                r.get("source_type") == "Repository" and r.get("source", "").casefold() == slug.casefold()]
+    candidates = matching()
+    if not candidates:
+        try:
+            api(path, policy)
+        except Refused:
+            # Another registration may have created the rule while this request was in flight.
+            if not matching():
+                raise
+        candidates = matching()
+    if len(candidates) != 1:
+        raise Refused("the project requires one identifiable Herdr process journal ruleset")
+    rule_id = candidates[0]["id"]
+    rule = api(f"{path}/{rule_id}")
+    if any(rule.get(key) != policy[key] for key in ("target", "conditions", "enforcement", "bypass_actors")):
+        raise Refused("the journal ruleset must be active, branch-specific, and verifiable with no bypass actors")
+    effective = api(effective_path)
+    if not expected <= {r["type"] for r in effective if r.get("ruleset_id") == rule_id}:
+        raise Refused("GitHub has not applied journal protection against deletion and non-fast-forward updates")
+    if type(rule_id) is not int or not isinstance(rule.get("updated_at"), str) or not rule["updated_at"]:
+        raise Refused("GitHub did not identify the verified journal protection revision")
+    return {"ruleset": rule_id, "updatedAt": rule["updated_at"]}
+
+
 def register(binding,home,profile_path):
     profile = broker_profile(home,profile_path)
     remote = registered_remote(binding,profile)
@@ -272,7 +342,15 @@ def register(binding,home,profile_path):
             os.replace(out.name,name)
         store = SignedJournal(Journal(cfg["cache"],cfg["remote"]),slug,Authority(cfg["allowedSigners"]),
                               cfg["signingKey"],ObservedHead(cfg["witness"]))
-        head,_ = store.read()
-        if head is None:
-            head = store.append(None,new_state(slug))
+        head,state = store.read()
+        initial = head is None
+        if initial:
+            state = new_state(slug)
+        if re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)[\w.-]+/[\w.-]+/?", remote):
+            proof = protect_journal(slug, previous=state.get("journalProtection"))
+            if state.get("journalProtection") != proof:
+                state = dict(state, journalProtection=proof)
+                head = store.append(head, state)
+        elif initial:
+            head = store.append(None, state)
         return dict(project=slug,config=str(name),revision=head,machine=cfg["machine"])
