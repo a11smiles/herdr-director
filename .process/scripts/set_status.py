@@ -1284,8 +1284,7 @@ def start_registered_task(number):
                 refusal = cap_refusal(number)
                 if refusal:
                     raise Failure(refusal)
-        resuming = target == number and current == "Not Ready"
-        if record["state"] == "open" and item and kind != "Question" and (resuming or current in STARTABLE):
+        if target == number or (record["state"] == "open" and item and kind != "Question" and current in STARTABLE):
             targets.append(target)
         parent = record.get("parent_issue_url")
         parents[target] = parent
@@ -1317,8 +1316,13 @@ def start_registered_task(number):
         if not item:
             raise Failure("#%d left the registered board before starting" % target)
         current = item.get("status")
-        if target == number and current not in ("Planned", "Not Ready", IN_PROGRESS):
-            raise Failure("Task #%d changed status before starting" % number)
+        if target == number:
+            if current not in ("Planned", "Not Ready", IN_PROGRESS):
+                raise Failure("Task #%d changed status before starting" % number)
+            if current != IN_PROGRESS:
+                refusal = cap_refusal(number)
+                if refusal:
+                    raise Failure(refusal)
         if record["state"] == "open" and (current in STARTABLE or (target == number and current == "Not Ready")):
             code = set_status(target, IN_PROGRESS)
             if code:
