@@ -1297,6 +1297,10 @@ def launch(args, environ):
         if "PROCESS_MATRIX_PROMOTION" in environ:
             environ = dict(environ)
             del environ["PROCESS_MATRIX_PROMOTION"]
+        options, args = take_options(args)
+        if options is None:
+            print(args, file=sys.stderr)
+            return 2
         if args[:1] in (["--offline-train"],["--offline-probe"]):
             probe = args[0]=="--offline-probe"
             if (len(args) != (6 if probe else 5) or (probe and not ROW_ID.fullmatch(args[5]))
@@ -1313,11 +1317,6 @@ def launch(args, environ):
                 return 2
             environ = dict(environ, PROCESS_MATRIX_EXPECTED_HEAD=args[1])
             args = args[2:]
-        options, rest = take_options(args)
-        if options is None:
-            print(rest, file=sys.stderr)
-            return 2
-        args = rest
         if options:
             environ = dict(environ, **{OPTIONS_VARIABLE: json.dumps(options)})
     path = os.path.join(HERE, "heavy-lock.py")
