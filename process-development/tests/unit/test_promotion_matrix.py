@@ -14,6 +14,20 @@ from kit.runtime.promotion_matrix import START, archive_evidence, measured_rows,
 
 
 class PromotionEvidenceTests(unittest.TestCase):
+    def test_native_measurement_requires_dependencies_for_the_project_and_image(self):
+        from kit.runtime.promotion_matrix import commissioned_dependencies
+        with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {"HOME": directory}):
+            image = "sha256:" + "1" * 64
+            project = "example/app"
+            root = Path(directory) / ".process/state/projects" / hashlib.sha256(project.encode()).hexdigest()
+            cache = root / "matrix-dependencies" / image[7:]
+            for folder in ("store", "cache", "nuget", "wheels"):
+                (cache / folder).mkdir(parents=True)
+            self.assertEqual(commissioned_dependencies(project, image), cache)
+            for slug, identity in ((project, "sha256:" + "2" * 64), ("example/other", image)):
+                with self.assertRaisesRegex(Refused, "commissioned isolated executor"):
+                    commissioned_dependencies(slug, identity)
+
     def test_native_matrix_requires_the_host_issued_runner_record_before_starting(self):
         from kit.runtime.promotion_matrix import native_matrix_exec
         with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {}, clear=True), \
