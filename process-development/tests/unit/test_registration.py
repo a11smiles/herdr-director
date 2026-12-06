@@ -109,9 +109,13 @@ class RegistrationTests(unittest.TestCase):
             values["stageTargets"]={"director":{"harness":"copilot","model":"selected-director"},
                                     "promotion-provenance":{"harness":"claude","model":"selected-promotion"}}
             settings.write_text(json.dumps(values))
+            native = {"kind":"macos", "image":"sha256:"+"2"*64}
+            spec["matrixExecutor"] = native
+            profile.write_text(json.dumps(spec))
             updated=json.loads(run(cli,"register","--profile",profile,"--project",project).stdout)
             self.assertEqual(updated,results[0])
             selected=json.loads(Path(updated["config"]).read_bytes())
+            self.assertEqual(selected.get("matrixExecutor"),native)
             self.assertEqual((selected["sessionCap"],selected["acknowledgmentDeadlineSeconds"]),(5,75))
             self.assertEqual(selected["director"]["model"],"selected-director")
             self.assertEqual(selected["targets"]["promotion-provenance"]["model"],"selected-promotion")
