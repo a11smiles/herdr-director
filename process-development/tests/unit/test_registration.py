@@ -124,4 +124,14 @@ class RegistrationTests(unittest.TestCase):
             self.assertEqual((registered["value"],registered["source"]["field"]),(5,"director.settings.sessionCap"))
             run(cli,"register","--profile",profile,"--project",root/"second")
             self.assertEqual(json.loads(Path(updated["config"]).read_bytes()),selected)
+            # One user can run a native project's Director and a container-only project's Director.
+            del spec["matrixExecutor"]
+            spec["projectMatrixExecutors"] = {"o/other": native}
+            profile.write_text(json.dumps(spec))
+            run(cli, "register", "--profile", profile, "--project", project)
+            self.assertNotIn("matrixExecutor", json.loads(Path(updated["config"]).read_bytes()))
+            spec["projectMatrixExecutors"]["o/r"] = native
+            profile.write_text(json.dumps(spec))
+            run(cli, "register", "--profile", profile, "--project", project)
+            self.assertEqual(json.loads(Path(updated["config"]).read_bytes())["matrixExecutor"], native)
             self.assertEqual(run("git","for-each-ref","--format=%(refname)",cwd=repo).stdout.strip(),"refs/heads/process-state")
