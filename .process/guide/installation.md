@@ -30,6 +30,8 @@ Register a checkout once with `process register --project <checkout>`. Its broke
 
 The owner-private machine profile supplies the machine name, installed Herdr directory, immutable worker image, existing allowed-signers file, journal signing key, Director signing key, Governor signing key, Director launch settings and registered harnesses. Their JSON keys are `machine`, `installedHerdr`, `workerImage`, `allowedSigners`, `signingKey`, `directorSigningKey`, `governorSigningKey`, `director` and `harnesses`. Each harness entry contains its registered worker settings. An optional `stageTargets.development.harness` selects Claude, Codex or Copilot on that machine. Project-specific security and reviewer settings come from the project's configuration.
 
+The machine profile's optional `projectMatrixExecutors` object selects the executor by repository slug. A macOS entry uses `{"kind":"macos","image":"sha256:<digest>"}`. Other projects use the configured machine default. Without a native selection, the project uses its regular container worker.
+
 For a project registered with a macOS matrix executor, the existing Mac runs the captured checks under its normal test-suite slot limit. On first use, the broker reads the offline dependencies from the registered image into private project storage. Subsequent runs reuse the installation for that image digest. Each job receives its own writable workspace and home. The project checkout, personal home and Docker socket stay outside the native job.
 
 For a GitHub Project owned by a personal account, set `tracker.ownerType` to `User` in the project configuration. The shared status writer defaults to `Organization` for existing organization boards. Use the board's exact option spelling in `tracker.statuses`.
