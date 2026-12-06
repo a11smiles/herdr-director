@@ -93,10 +93,13 @@ class HostedPrincipalTest(unittest.TestCase):
                 with self.assertRaisesRegex(verify.__globals__["BadInput"], "principal evidence"):
                     verify(slug, pr, "main", record, metadata, True, True)
                 report["aggregate"] = dict(base=base,head=head,passed=True)
+                final_record = dict(record, matrix=[{"result": "PASS"}])
+                job["publication"] = dict(build["publication"], record=hashlib.sha256(canonical(final_record)).hexdigest())
                 proof = subprocess.run(["ssh-keygen","-Y","sign","-n","herdr-process-event-v1","-f",str(key),"-"],
                                        input=canonical(event),capture_output=True,check=True).stdout.decode()
                 api[f"contents/state.json?ref={journal}"] = json.dumps(dict(event=event,signature=proof)).encode()
                 verify(slug, pr, "main", record, metadata, True, True)
+                verify(slug, pr, "main", final_record, metadata, True, True)
                 verify(slug, pr, "main", record, {"prs": included}, False)
                 with self.assertRaisesRegex(verify.__globals__["BadInput"], "principal evidence"):
                     verify(slug, pr, "main", record, {"prs": []}, False)

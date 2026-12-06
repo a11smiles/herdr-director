@@ -1376,13 +1376,16 @@ def hosted_principal_matches(slug, pr, default_branch, record, metadata, princip
         included = [{"pr": row["pr"], "head": row["head"]} for row in record["included"]]
         if record.get("base") != trusted_base:
             return False
-        # A build signs the member list and the verified assembly head before principal review.
-        # Promotion rebuilds store the same pair in their assembly job.
-        if not any(job.get("job") in ("train-build", "train-promotion") and job.get("metadata") == build_digest
-                   and (job.get("publication") or {}).get("pr") == pr["number"]
-                   and job["publication"].get("branch") == pr["headRefName"]
-                   and job["publication"].get("head") == pr["headRefOid"]
-                   for job in state["jobs"].values()):
+        # The build certifies the initial metadata. Promotion can publish a later
+        # record with the measured matrix while retaining the same train head.
+        publications = [job for job in state["jobs"].values()
+                        if job.get("job") in ("train-build", "train-promotion")
+                        and (job.get("publication") or {}).get("pr") == pr["number"]
+                        and job["publication"].get("branch") == pr["headRefName"]
+                        and job["publication"].get("head") == pr["headRefOid"]]
+        record_digest = hashlib.sha256(canonical(record)).hexdigest()
+        if (not any(job.get("metadata") == build_digest for job in publications)
+                or not any(job["publication"].get("record") == record_digest for job in publications)):
             return False
         if not principal_required:
             return True
