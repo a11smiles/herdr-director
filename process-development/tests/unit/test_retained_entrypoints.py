@@ -13,6 +13,30 @@ SCRIPTS=Path(__file__).resolve().parents[2]/"kit/scripts"
 
 
 class WrapperTests(unittest.TestCase):
+    def test_start_observes_capacity_and_task_status_after_plan_review(self):
+        adapter = runpy.run_path(str(SCRIPTS/"set_status.py"))
+        start = adapter["start_registered_task"]
+        url = "https://api.github.com/repos/example/project"
+        records = {n:dict(number=n,state="open",type={"name":"Task" if n==1 else "Requirement"},
+                          repository_url=url,parent_issue_url=url+"/issues/2" if n==1 else None)
+                   for n in (1,2)}
+        for initial in ("Planned","In progress"):
+            with self.subTest(initial=initial):
+                statuses = {1:initial,2:"Planned"}
+                reviewed = False
+                def gate(*args, **kwargs):
+                    nonlocal reviewed
+                    reviewed = True
+                    if initial == "In progress":
+                        statuses[1] = "Complete"
+                    return subprocess.CompletedProcess(args,0,'{"issue":1,"result":"approved"}')
+                with patch.dict(start.__globals__,REPOSITORY="example/project",IN_PROGRESS="In progress",
+                                ISSUES={},issue=records.__getitem__,project_item=lambda repo,n:{"status":statuses[n]},
+                                cap_refusal=lambda n:"capacity reached" if reviewed else None,
+                                coverage_refusal=lambda *args:None,set_status=lambda *args:self.fail("unexpected write")), \
+                        patch("subprocess.run",gate), self.assertRaises(adapter["Failure"]):
+                    start(1)
+
     def test_gate_refuses_changed_parent_links_before_the_first_write(self):
         adapter = runpy.run_path(str(SCRIPTS/"set_status.py"))
         env = adapter["start_registered_task"].__globals__
