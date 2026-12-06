@@ -18,6 +18,8 @@ class SkillTests(unittest.TestCase):
             self.assertEqual(guide.stat().st_mode & 0o222,0)
             template=folder/"templates/pr-body.md"
             self.assertIn("Closes #<task>",template.read_text())
+            self.assertIn("rule 7 of",template.read_text())
+            self.assertNotIn("rule 10 of",template.read_text())
             self.assertTrue((folder/"definitions/definition-of-complete.md").is_file())
             self.assertTrue((folder/"pr-metadata-rubric.md").is_file())
             self.assertEqual(template.stat().st_mode & 0o222,0)
