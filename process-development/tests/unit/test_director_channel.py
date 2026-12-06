@@ -15,6 +15,13 @@ from kit.runtime.workflow import begin_task, finish_stage
 
 
 class DirectorChannelTests(unittest.TestCase):
+    def test_invalid_intake_command_lists_the_available_intake_operations(self):
+        program = Path(__file__).resolve().parents[2]/"kit/bin/process-director"
+        result = subprocess.run([program, "pause-intake", "unexpected"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        for operation in ("pause-intake", "resume-intake", "intake-status"):
+            self.assertIn(operation, result.stderr)
+
     def test_intake_drains_existing_work_and_survives_director_restart(self):
         from test_effects import MemoryStore
         from kit.runtime.journal import Conflict
