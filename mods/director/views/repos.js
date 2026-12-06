@@ -200,11 +200,12 @@ export const reposView = {
                   .child(div().truncate().text_color(t.dim).child(`worktrees: ${p.worktrees}`))
                 : div().flex_1().text_color(t.dim).child("Not set up on this machine"))
               .child(button(`rp-m-${r.repo}-${m.name ?? "here"}`, p ? "Edit" : "Set up", (_e, cx) => this.open("folder", cx, r.repo, m.name ?? null), p ? null : "primary", { h: 24, disabled: m.layout === "unavailable" }))
-              .when(Boolean(p), (el) => el.child(button(`rp-config-${r.repo}-${m.name ?? "here"}`, "Install project.json", (_e, cx) => cx.spawn(async () => {
+              .when(Boolean(p), (el) => el.child(button(`rp-config-${r.repo}-${m.name ?? "here"}`, "Install project process", (_e, cx) => cx.spawn(async () => {
                 try {
                   const result = await installProjectConfig(m.name, p.clone, r.repo);
-                  notify({ title: result.created ? "Project configuration installed" : "Project configuration already exists", body: result.path });
-                } catch (e) { toastError("Couldn't install project.json", e); }
+                  if (!Array.isArray(result.installed)) throw new Error("Update Agent Instructions on this machine to install the train validator.");
+                  notify({ title: result.created || result.installed.length ? "Project process installed" : "Project process already installed", body: p.clone });
+                } catch (e) { toastError("Couldn't install project process", e); }
               }), null, { h: 24, disabled: m.layout === "unavailable" })))
               .when(Boolean(p), (el) => el.child(button(`rp-mf-${r.repo}-${m.name ?? "here"}`, "Forget", () => forgetRepoMachine(r.repo, m.name ?? null).catch((e) => toastError("Couldn't change it", e)), null, { h: 24 })));
           }));

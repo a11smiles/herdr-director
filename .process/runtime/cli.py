@@ -78,7 +78,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="process")
     commands = parser.add_subparsers(dest="operation", required=True)
     commands.add_parser("verify")
-    initialize = commands.add_parser("init-project", help="install a starter project.json in a checkout")
+    initialize = commands.add_parser("init-project", help="install project.json and the hosted train validator in a checkout")
     initialize.add_argument("--project", type=Path, required=True)
     initialize.add_argument("--repo", required=True)
     public_entries={

@@ -49,12 +49,30 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual((root/workflow).read_text(), "project-owned workflow")
             self.assertFalse((root/".github/process-validator/agent_logs.py").exists())
             self.assertEqual(file.read_text(), original)
+            (root/workflow).write_bytes(assets[workflow].read_bytes())
+            self.assertEqual(initialize_project(root, "example/project")["installed"],
+                             [".github/process-validator/agent_logs.py"])
             with self.assertRaises(Refused):
                 initialize_project(root, "example/other")
             file.write_text("invalid existing file")
             with self.assertRaises(Refused):
                 initialize_project(root, "example/project")
             self.assertEqual(file.read_text(), "invalid existing file")
+
+    def test_install_refuses_a_linked_workflows_directory_before_writing_project_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/"project"
+            outside = Path(tmp)/"outside"
+            outside.mkdir()
+            subprocess.run(["git","init","-q",root],check=True)
+            git(root,"remote","add","origin","https://github.com/example/project.git")
+            (root/".github").mkdir()
+            (root/".github/workflows").symlink_to(outside)
+            with self.assertRaisesRegex(Refused, "validator path"):
+                initialize_project(root, "example/project")
+            self.assertEqual(list(outside.iterdir()), [])
+            self.assertFalse((root/".process/project.json").exists())
+            self.assertFalse((root/".github/process-validator").exists())
 
     def test_portable_project_rejects_private_values_and_accepts_shared_policy_patterns(self):
         with tempfile.TemporaryDirectory() as tmp:

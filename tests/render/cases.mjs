@@ -4,6 +4,11 @@
 // the cx the app would give that click. Run from the repository: node tests/render/run.mjs
 import { problems, reset, walk, count } from "./el.mjs";
 import * as H from "./stubs/herdr.mjs";
+import { spawnSync, execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 const store = await import(new URL("../../mods/director/lib/store.js", import.meta.url).href);
 const roi = await import(new URL("../../mods/director/lib/roi.js", import.meta.url).href);
 const M = await import(new URL("../../mods/director/lib/roi-math.js", import.meta.url).href);
@@ -348,25 +353,42 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
 }
 {
   const { reposView } = await import("../../mods/director/views/repos.js");
-  const clone = "/remote/projects/test checkout";
+  const home = mkdtempSync(join(tmpdir(), "director-install-"));
+  const kit = fileURLToPath(new URL("../../.process/", import.meta.url));
+  const clone = join(home, "test checkout");
+  const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1", PYTHONDONTWRITEBYTECODE: "1" };
+  symlinkSync(kit, join(home, ".process"));
+  execFileSync("git", ["init", "-q", clone], { env });
+  execFileSync("git", ["-C", clone, "remote", "add", "origin", "https://github.com/example/test.git"], { env });
+  mkdirSync(join(clone, ".process"));
+  const config = JSON.stringify({ repository: { slug: "example/test", defaultBranch: "trunk" }, stageTargets: {} });
+  writeFileSync(join(clone, ".process/project.json"), config);
   setCfg({ repos: [{ repo: "example/test", machines: { remote: { clone, worktrees: "/remote/trees" } } }] });
   globalThis.__machines = [{ name: "remote", layout: "ready" }];
   let invocation;
   globalThis.__exec = async (...args) => {
     invocation = args;
-    return { code: 0, stdout: JSON.stringify({ created: true, path: clone + "/.process/project.json" }) };
+    const run = spawnSync(args[0], args[1], { env, encoding: "utf8" });
+    return { code: run.status, stdout: run.stdout, stderr: run.stderr };
   };
   const tree = reposView.overview();
   let action;
   walk(tree, (el) => { if (el.id === "rp-config-example/test-remote") action = el.calls.find(([n]) => n === "on_click")?.[1][0]; });
   action?.({}, mkcx("install project configuration"));
   await new Promise((r) => setTimeout(r, 0));
+  const assets = [
+    ["templates/trusted-train.yml", ".github/workflows/trusted-train.yml"],
+    ...["agent_logs.py", "pr-metadata.py", "train_project.py"].map(name => ["scripts/" + name, ".github/process-validator/" + name]),
+  ];
   const ok = invocation?.[2]?.on === "remote" && invocation[1].includes(clone) &&
-    invocation[1].includes("example/test") && invocation[1][1].includes("init-project");
-  console.log((ok ? "ok   " : "FAIL ") + "repository setup installs project.json on the selected machine and checkout");
+    invocation[1].includes("example/test") && invocation[1][1].includes("init-project") &&
+    readFileSync(join(clone, ".process/project.json"), "utf8") === config &&
+    assets.every(([source, dest]) => readFileSync(join(kit, source)).equals(readFileSync(join(clone, dest))));
+  console.log((ok ? "ok   " : "FAIL ") + "repository Install preserves project.json and installs the bundled train validator");
   if (!ok) failures++;
   delete globalThis.__machines;
   delete globalThis.__exec;
+  rmSync(home, { recursive: true, force: true });
 }
 await new Promise((r) => setTimeout(r, 50));
 console.log("\n" + renders + " renders, " + failures + " failures");
