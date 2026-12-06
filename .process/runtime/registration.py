@@ -15,6 +15,7 @@ from .contracts import project_targets as configured_targets
 from .dispatch import Refused,new_state
 from .harness import launch_argv
 from .journal import Journal,SignedJournal
+from .promotion_matrix import matrix_image
 from .receipts import ObservedHead
 from .train_source import git
 
@@ -328,9 +329,14 @@ def register(binding,home,profile_path):
             deadline=settings["stallMinutes"]*60
         if deadline is not None and (type(deadline)!=int or deadline<1):
             raise Refused("worker acknowledgment deadline must be positive seconds")
-        if (cfg.get("targets")!=targets or cfg.get("director")!=director or cfg.get("acknowledgmentDeadlineSeconds")!=deadline
+        native_changed = "matrixExecutor" in profile and cfg.get("matrixExecutor") != profile["matrixExecutor"]
+        if "matrixExecutor" in profile:
+            matrix_image(profile)
+        if (native_changed or cfg.get("targets")!=targets or cfg.get("director")!=director or cfg.get("acknowledgmentDeadlineSeconds")!=deadline
                 or cfg.get("sessionCap")!=session_cap or cfg.get("instructionSources")!=instructions):
             cfg=dict(cfg,targets=targets,director=director,sessionCap=session_cap,instructionSources=instructions)
+            if native_changed:
+                cfg["matrixExecutor"] = profile["matrixExecutor"]
             if deadline is None:
                 cfg.pop("acknowledgmentDeadlineSeconds",None)
             else:

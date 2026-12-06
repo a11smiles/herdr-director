@@ -1,6 +1,7 @@
 """Run the installed matrix supervisor against a captured promotion source."""
 from pathlib import Path
 import json
+import re
 import runpy
 import subprocess
 import tarfile
@@ -76,6 +77,17 @@ def mount(path,target,readonly):
 
 MATRIX_SCRATCH_BYTES = 3 * 1024**3
 MATRIX_FILE_BYTES = 2 * 1024**3
+
+
+def matrix_image(config):
+    if "matrixExecutor" not in config:
+        return config["workerImage"]
+    executor = config["matrixExecutor"]
+    if (not isinstance(executor, dict) or executor.get("kind") != "macos"
+            or not isinstance(executor.get("image"), str)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", executor["image"])):
+        raise Refused("invalid registered macOS matrix image")
+    return executor["image"]
 
 
 def scanning_receipt(slug,train,*,read=query,run=subprocess.run):
