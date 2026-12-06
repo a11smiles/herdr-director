@@ -18,6 +18,8 @@ START = """
 set -eu
 git init --bare --quiet --template= /tmp/train-source
 git -C /tmp/train-source fetch -q --no-tags /input.bundle "$1:$1" "$2:$2"
+# A row's clone gets its origin tracking branch from the source's local branch.
+git -C /tmp/train-source update-ref "refs/heads/$3" "$1"
 export PROCESS_PROJECT_ROOT=/tmp/train-source TMPDIR=/var/tmp
 status=0
 if [ "$7" = baseline ]; then
