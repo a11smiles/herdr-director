@@ -160,6 +160,27 @@ def recover_update(root, scratch):
 
 
 def require_legacy_drain(releases):
+    # A process can use scripts relative to its cwd without naming the old
+    # tree anywhere in argv. Check the kernel's resolved working directories.
+    procfs = Path("/proc")
+    if (procfs/"self/cwd").is_symlink():
+        directories = []
+        for process in procfs.iterdir():
+            if process.name.isdecimal():
+                try:
+                    if process.stat().st_uid == os.getuid():
+                        directories.append(os.readlink(process/"cwd"))
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+    else:
+        listing = subprocess.run(["lsof", "-nP", "-a", "-u", str(os.getuid()), "-d", "cwd", "-Fn0"],
+                                 capture_output=True, check=True, timeout=30)
+        directories = [os.fsdecode(field[1:]) for field in listing.stdout.split(b"\0") if field.startswith(b"n/")]
+        if not directories:
+            raise ValueError("cannot verify legacy working directories")
+    release_root = releases.resolve()
+    if any(Path(directory).is_relative_to(release_root) for directory in directories):
+        raise ValueError("drain the host process using the legacy runtime before updating")
     processes = subprocess.run(["ps","-Aww","-o","command="],capture_output=True,
                                text=True,errors="replace",check=True,timeout=30)
     reader = re.compile(r"^(?:(?:[^\s]+/)?(?:python[\d.]*|bash|sh|node)(?:\s+-[a-z]+)*\s+)?"
