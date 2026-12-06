@@ -5,6 +5,9 @@ import json
 import os
 import re
 import runpy
+import shutil
+import signal
+import sys
 import subprocess
 import tarfile
 import tempfile
@@ -149,7 +152,8 @@ def native_sandbox(job, slot_record, xcrun_cache, dependency_dirs):
         '(process-attribute is-platform-binary) (process-path-regex #"^/usr/bin/(git|xcrun)$")))',
         '(allow file-read* (regex #"^/(opt/homebrew|usr/local)/etc/openssl(@[0-9]+)?/openssl[.]cnf$"))',
         f'(allow file-read* file-write* file-map-executable {paths("subpath", [job])})',
-        f'(deny file-write* {paths("subpath", [job / "process"])} {paths("literal", [job / "input.bundle"])})',
+        f'(deny file-write* {paths("subpath", [job / "process"])} '
+        f'{paths("literal", [job / "input.bundle", job / "process-scanning.json"])})',
         '(allow file-read* (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))',
         '(allow file-write-data (literal "/dev/null"))',
     ]
@@ -240,10 +244,54 @@ def matrix_storage(output):
             f"--ulimit=fsize={MATRIX_FILE_BYTES}:{MATRIX_FILE_BYTES}", "--memory-swap=5g"]
 
 
+def run_native_matrix(job, cache, policy, args):
+    """Use the same captured inputs and result archive as the container entry."""
+    if sys.platform != "darwin":
+        raise Refused("the registered macOS matrix requires macOS")
+    kit = export_worker_payload(Path(__file__).resolve().parents[1], job / "process")
+    for name in ("exectmp", "home", "tools"):
+        (job / name).mkdir(mode=0o700)
+    (job / "tools/git").symlink_to("/Applications/Xcode.app/Contents/Developer/usr/bin/git")
+    for name in ("store", "cache"):
+        shutil.copytree(cache / name, job / name, symlinks=True)
+    registration = job / "registration"
+    (registration / ".process").mkdir(parents=True)
+    (registration / ".process/project.json").write_text(json.dumps(policy))
+    bootstrap = (
+        "import sys; from pathlib import Path; job=Path(sys.argv[1]); "
+        "sys.path.insert(0,str(job/'process')); from runtime.promotion_matrix import native_matrix_exec; "
+        "native_matrix_exec(job,tuple(map(Path,sys.argv[2:4])),sys.argv[4:])"
+    )
+    environment = dict(HOME=str(job / "home"), TMPDIR=str(job / "exectmp") + "/",
+                       PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin", PROCESS_PROJECT_ROOT=str(registration))
+    command = [kit / "scripts/test-slot", "--same-group", sys.executable, "-IB", "-c", bootstrap,
+               job, cache / "nuget", cache / "wheels", *args]
+    with tempfile.TemporaryFile() as log, subprocess.Popen(
+            command, cwd=registration, env=environment, stdin=subprocess.DEVNULL, stdout=log,
+            stderr=subprocess.STDOUT, start_new_session=True) as proc:
+        try:
+            code = proc.wait(timeout=7200)
+        except BaseException:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+            except ProcessLookupError:
+                pass
+            raise
+        log.seek(0)
+        return code, log.read(2 * 1024**2)
+
+
 def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,prefix=None):
     """Return measured output for the exact source. Caller must reobserve the live PR."""
+    cache = None
     if "matrixExecutor" in binding:
-        raise Refused("the registered native matrix requires a commissioned isolated executor")
+        if image != matrix_image(binding):
+            raise Refused("verification requires the registered native matrix image")
+        cache = commissioned_dependencies(binding.get("slug"), image)
     branch = binding["branch"]
     pr,base,head = train["pr"],train["base"],train["head"]
     if prefix is not None:
@@ -253,7 +301,7 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
     base_ref = "refs/remotes/origin/"+branch
     head_ref = f"refs/pull/{pr}/head"
     with tempfile.TemporaryDirectory(prefix="promotion-matrix-") as tmp:
-        root = Path(tmp)
+        root = Path(tmp).resolve()
         policy = json.loads(git(source, "show", base+":.process/project.json"))
         hosted_mount = []
         if not baseline and any(entry.get("id") in rows and entry.get("command")==["gh","pr","checks","<pr number>"]
@@ -265,7 +313,7 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
             summary,status = scan(receipt["output"].splitlines())
             if status!="PASS":
                 raise Refused("hosted scanning checks at "+head+": "+summary)
-            captured = root/"scanning.json"
+            captured = root/"process-scanning.json"
             captured.write_text(json.dumps(receipt))
             captured.chmod(0o444)
             hosted_mount = ["--mount",mount(captured,"/process-scanning.json",True)]
@@ -278,18 +326,27 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
         output.chmod(0o666)
         mode = "probe" if prefix is not None else "baseline" if baseline else "train"
         command = ["sh","-c",START,"promotion",base_ref,head_ref,branch,base,head,str(pr),mode,",".join(rows)]
-        argv = worker_argv(image,command,matrix=True)
-        pos = argv.index(image)
-        kit = export_worker_payload(Path(__file__).resolve().parents[1], root/"worker-kit")
-        argv[pos:pos] = ["--mount",mount(bundle,"/input.bundle",True),
-                         "--mount",mount(kit,"/process",True),
-                         "--mount",mount(kit,"/run/process-kit",True),
-                         *hosted_mount,*matrix_storage(output)]
-        code,log = run_container(argv,image,command,wait_timeout=7200)
+        if cache is None:
+            argv = worker_argv(image,command,matrix=True)
+            pos = argv.index(image)
+            kit = export_worker_payload(Path(__file__).resolve().parents[1], root/"worker-kit")
+            argv[pos:pos] = ["--mount",mount(bundle,"/input.bundle",True),
+                             "--mount",mount(kit,"/process",True),
+                             "--mount",mount(kit,"/run/process-kit",True),
+                             *hosted_mount,*matrix_storage(output)]
+            code,log = run_container(argv,image,command,wait_timeout=7200)
+        else:
+            with output.open("rb") as original:
+                code,log = run_native_matrix(root,cache,policy,command[4:])
+                if output.is_symlink() or not os.path.samestat(os.fstat(original.fileno()), output.lstat()):
+                    raise Refused("native matrix result file was replaced")
+                if code in (0, 1):
+                    files,text = archive_evidence(original,archive)
         log_digest = archive(log)
         if code not in (0,1):
             raise Refused(f"promotion matrix could not measure the train (exit {code}, log {log_digest})")
-        files,text = archive_evidence(output,archive)
+        if cache is None:
+            files,text = archive_evidence(output,archive)
         results = measured_rows(text,dict(train,head=head),rows,baseline=baseline)
         return dict(pr=pr,base=base,head=base if baseline else head,image=image,exit=code,log=log_digest,files=files,rows=results)
 
@@ -310,7 +367,7 @@ def measured_rows(text,train,rows,*,baseline=False):
 def archive_evidence(output,archive):
     files = {}
     report = None
-    with tarfile.open(output,mode="r:") as package:
+    with tarfile.open(mode="r:", fileobj=output) if hasattr(output, "read") else tarfile.open(output, mode="r:") as package:
         for member in package:
             name = member.name.removeprefix("./")
             if name == "." and member.isdir():
