@@ -13,15 +13,45 @@ METADATA = Path(__file__).resolve().parents[2]/"kit/scripts/pr-metadata.py"
 
 
 class HostedPrincipalTest(unittest.TestCase):
+    def test_latest_decisive_security_review_controls_each_authorized_reviewer(self):
+        approved = runpy.run_path(str(METADATA))["human_approval"]
+        head = "a" * 40
+        def review(login, state, index):
+            return dict(state=state, author=dict(__typename="User", login=login), commit=dict(oid=head),
+                        submittedAt=f"2026-01-01T00:00:{index:02d}Z", databaseId=index)
+        settings = dict(agentAuthors=[], securityApprovers=["owner", "second"])
+        original = review("owner", "APPROVED", 1)
+        for withdrawal in ("CHANGES_REQUESTED", "DISMISSED"):
+            with self.subTest(withdrawal=withdrawal):
+                reviews = [review("Owner", withdrawal, 2), original, review("owner", "COMMENTED", 3)]
+                pr = dict(headRefOid=head, labels=dict(nodes=[dict(name="security-reviewed")]), reviews=dict(nodes=reviews))
+                self.assertFalse(approved(pr, settings))
+                reviews.append(review("second", "APPROVED", 4))
+                self.assertTrue(approved(pr, settings))
+
     def test_ci_evidence_uses_the_registered_workflow_and_its_latest_attempt(self):
         module = runpy.run_path(str(METADATA))
         measured = module["workflow_jobs"]
         slug, head, path = "org/project", "a"*40, ".github/workflows/ci.yml"
+        base, merge = "c"*40, "d"*40
+        association = dict(number=4, base=dict(ref="main", sha=base), head=dict(sha=head))
         run = dict(id=17, run_number=3, run_attempt=2, head_sha=head, event="pull_request", path=path,
-                   head_repository={"full_name": slug}, pull_requests=[{"number": 4}])
-        job = dict(name="verify", status="completed", conclusion="failure", head_sha=head, run_id=17, run_attempt=2)
-        def api(*args):
+                   head_repository={"full_name": slug}, pull_requests=[association])
+        job = dict(id=21, name="verify", status="completed", conclusion="failure", head_sha=head, run_id=17, run_attempt=2)
+        merge_blob = "b"*40
+        checkout = merge
+        def api(*args, **kwargs):
             url = args[-1]
+            if args[0] == "run":
+                self.assertEqual(args[1:], ("view","17","--repo",slug,"--attempt","2","--job","21","--log"))
+                return ("verify\tcheckout\t2026-01-01T00:00:00Z [command]/usr/bin/git log -1 --format=%H\n"
+                        "verify\tcheckout\t2026-01-01T00:00:00Z " + checkout + "\n").encode()
+            if url.endswith("/pulls/4"):
+                return dict(base=association["base"] | dict(ref="main"), head=dict(sha=head), merge_commit_sha=merge)
+            if url.endswith("/git/commits/" + merge):
+                return dict(parents=[dict(sha=base), dict(sha=head)])
+            if url.endswith("?ref=" + merge):
+                return {"sha": merge_blob}
             if "/contents/" in url:
                 return {"sha": "b"*40}
             if "/workflows/ci.yml/runs?" in url:
@@ -32,6 +62,15 @@ class HostedPrincipalTest(unittest.TestCase):
             self.assertEqual(measured(slug, "main", head, 4, path), {"verify": "failed"})
             job["conclusion"] = "success"
             self.assertEqual(measured(slug, "main", head, 4, path), {"verify": "passed"})
+            association["base"]["ref"] = "unrelated"
+            self.assertEqual(measured(slug, "main", head, 4, path), {})
+            association["base"]["ref"] = "main"
+            merge_blob = "e"*40
+            self.assertEqual(measured(slug, "main", head, 4, path), {})
+            merge_blob = "b"*40
+            checkout = head
+            self.assertEqual(measured(slug, "main", head, 4, path), {"verify": "not run"})
+            checkout = merge
             run["path"] = ".github/workflows/another.yml"
             self.assertEqual(measured(slug, "main", head, 4, path), {})
 
