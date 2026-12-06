@@ -27,6 +27,8 @@ def main():
         def run(*command):
             subprocess.run(command,cwd=root,env=env,check=True)
         if args.suite in ("unit","offline","all"):
+            subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests",
+                            "-p", "test_public_runner.py", "-v"], cwd=source, env=env, check=True)
             run(sys.executable,"-B","-m","unittest","discover","-s","tests/unit","-v")
         if args.suite in ("integration","offline","all"):
             # Keep Docker Desktop's selected endpoint and installed builder available
