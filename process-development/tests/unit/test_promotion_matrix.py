@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tarfile
 import tempfile
 import unittest
@@ -30,7 +29,7 @@ class PromotionEvidenceTests(unittest.TestCase):
             for mode,selection in [("--offline-train",[]),("--offline-probe",["sql"])]:
                 with self.subTest(mode=mode):
                     args = [mode,"main",base,head,"12",*selection,*[word for pair in pairs for word in pair]]
-                    result = subprocess.run([sys.executable,"-IB",copied/"qa-matrix.py",*args],
+                    result = subprocess.run([copied/"qa-matrix.sh",*args],
                                             text=True,capture_output=True,timeout=10)
                     self.assertEqual(result.returncode,0,result.stderr)
                     self.assertEqual(json.loads(result.stdout),[["12"],["main",base,head,*selection],pairs])
