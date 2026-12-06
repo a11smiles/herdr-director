@@ -135,7 +135,15 @@ def train_metadata_check_passed(slug, branch, train, changed, read=query):
     if not changed:
         return False
     filters = urlencode(dict(event="pull_request_target", created=">="+changed, per_page=100))
-    runs = read(["api", f"repos/{slug}/actions/workflows/trusted-train.yml/runs?{filters}"])["workflow_runs"]
+    endpoint = f"repos/{slug}/actions/workflows/trusted-train.yml/runs?{filters}"
+    runs = []
+    page = 1
+    while True:
+        batch = read(["api", f"{endpoint}&page={page}"])["workflow_runs"]
+        runs.extend(batch)
+        if len(batch) < 100:
+            break
+        page += 1
     matching = [row for row in runs if row["event"]=="pull_request_target"
                 and row["path"]==".github/workflows/trusted-train.yml"
                 and row["display_title"]==f"trusted-train-{train['pr']}"
