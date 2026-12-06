@@ -161,7 +161,7 @@ def native_sandbox(job, slot_record, xcrun_cache, dependency_dirs):
     return ["/usr/bin/sandbox-exec", "-p", "\n".join(profile)]
 
 
-def native_matrix_exec(job, dependency_dirs, matrix_args):
+def native_matrix_exec(job, executor, matrix_args):
     """Replace the admitted slot runner with the isolated, installed matrix command."""
     tools = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/test_slot.py"))
     slot = os.environ.get(tools["HELD"], "")
@@ -174,10 +174,14 @@ def native_matrix_exec(job, dependency_dirs, matrix_args):
             raise Refused("native matrix requires an issued test slot")
     finally:
         os.close(fd)
+    cache = commissioned_dependencies(*executor)
+    for name in ("store", "cache"):
+        # macOS falls back to a regular copy when the workspace is on another volume.
+        subprocess.run(["/bin/cp", "-cR", cache / name, job / name], check=True, timeout=600)
+    nuget, wheels = cache / "nuget", cache / "wheels"
     user_tmp = subprocess.check_output(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], text=True).strip()
-    prefix = native_sandbox(job, folder / (slot + ".runner"), (Path(user_tmp) / "xcrun_db").resolve(), dependency_dirs)
+    prefix = native_sandbox(job, folder / (slot + ".runner"), (Path(user_tmp) / "xcrun_db").resolve(), (nuget, wheels))
     command = [*prefix, "/bin/sh", "-c", START, "promotion", *matrix_args]
-    nuget, wheels = dependency_dirs
     env = {
         "PATH": f"{job}/tools:/opt/homebrew/bin:/usr/local/share/dotnet:/usr/bin:/bin:/usr/sbin",
         "HOME": str(job / "home"), "TMPDIR": str(job / "exectmp") + "/",
@@ -294,7 +298,7 @@ def matrix_storage(output):
             f"--ulimit=fsize={MATRIX_FILE_BYTES}:{MATRIX_FILE_BYTES}", "--memory-swap=5g"]
 
 
-def run_native_matrix(job, cache, policy, args):
+def run_native_matrix(job, executor, policy, args):
     """Use the same captured inputs and result archive as the container entry."""
     if sys.platform != "darwin":
         raise Refused("the registered macOS matrix requires macOS")
@@ -302,21 +306,20 @@ def run_native_matrix(job, cache, policy, args):
     for name in ("exectmp", "home", "tools"):
         (job / name).mkdir(mode=0o700)
     (job / "tools/git").symlink_to("/Applications/Xcode.app/Contents/Developer/usr/bin/git")
-    for name in ("store", "cache"):
-        # macOS falls back to a regular copy when the workspace is on another volume.
-        subprocess.run(["/bin/cp", "-cR", cache / name, job / name], check=True, timeout=600)
     registration = job / "registration"
     (registration / ".process").mkdir(parents=True)
     (registration / ".process/project.json").write_text(json.dumps(policy))
     bootstrap = (
         "import sys; from pathlib import Path; job=Path(sys.argv[1]); "
         "sys.path.insert(0,str(job/'process')); from runtime.promotion_matrix import native_matrix_exec; "
-        "native_matrix_exec(job,tuple(map(Path,sys.argv[2:4])),sys.argv[4:])"
+        "native_matrix_exec(job,sys.argv[2:4],sys.argv[4:])"
     )
-    environment = dict(HOME=str(job / "home"), TMPDIR=str(job / "exectmp") + "/",
-                       PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin", PROCESS_PROJECT_ROOT=str(registration))
+    environment = dict(HOME=str(Path.home()), TMPDIR=str(job / "exectmp") + "/",
+                       PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin", PROCESS_PROJECT_ROOT=str(registration))
+    if os.environ.get("DOCKER_HOST"):
+        environment["DOCKER_HOST"] = os.environ["DOCKER_HOST"]
     command = [kit / "scripts/test-slot", "--same-group", sys.executable, "-IB", "-c", bootstrap,
-               job, cache / "nuget", cache / "wheels", *args]
+               job, *executor, *args]
     with tempfile.TemporaryFile() as log, subprocess.Popen(
             command, cwd=registration, env=environment, stdin=subprocess.DEVNULL, stdout=log,
             stderr=subprocess.STDOUT, start_new_session=True) as proc:
@@ -338,11 +341,13 @@ def run_native_matrix(job, cache, policy, args):
 
 def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,prefix=None):
     """Return measured output for the exact source. Caller must reobserve the live PR."""
-    cache = None
+    executor = None
     if "matrixExecutor" in binding:
         if image != matrix_image(binding):
             raise Refused("verification requires the registered native matrix image")
-        cache = commissioned_dependencies(binding.get("slug"), image)
+        if not binding.get("slug"):
+            raise Refused("the registered native matrix requires a commissioned isolated executor")
+        executor = (binding["slug"], image)
     branch = binding["branch"]
     pr,base,head = train["pr"],train["base"],train["head"]
     if prefix is not None:
@@ -377,7 +382,7 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
         output.chmod(0o666)
         mode = "probe" if prefix is not None else "baseline" if baseline else "train"
         command = ["sh","-c",START,"promotion",base_ref,head_ref,branch,base,head,str(pr),mode,",".join(rows)]
-        if cache is None:
+        if executor is None:
             argv = worker_argv(image,command,matrix=True)
             pos = argv.index(image)
             kit = export_worker_payload(Path(__file__).resolve().parents[1], root/"worker-kit")
@@ -388,7 +393,7 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
             code,log = run_container(argv,image,command,wait_timeout=7200)
         else:
             with output.open("rb") as original:
-                code,log = run_native_matrix(root,cache,policy,command[4:])
+                code,log = run_native_matrix(root,executor,policy,command[4:])
                 if output.is_symlink() or not os.path.samestat(os.fstat(original.fileno()), output.lstat()):
                     raise Refused("native matrix result file was replaced")
                 if code in (0, 1):
@@ -396,7 +401,7 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
         log_digest = archive(log)
         if code not in (0,1):
             raise Refused(f"promotion matrix could not measure the train (exit {code}, log {log_digest})")
-        if cache is None:
+        if executor is None:
             files,text = archive_evidence(output,archive)
         results = measured_rows(text,dict(train,head=head),rows,baseline=baseline)
         return dict(pr=pr,base=base,head=base if baseline else head,image=image,exit=code,log=log_digest,files=files,rows=results)
