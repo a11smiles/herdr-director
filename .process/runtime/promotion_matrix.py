@@ -26,6 +26,12 @@ if [ -n "${PROCESS_MATRIX_JOB_ROOT:-}" ]; then
     output="$job/result.tar"
     TMPDIR="$job/tmp"
     mkdir -m 700 "$TMPDIR"
+    # Native project wrappers resolve the installed kit through the user's home.
+    # Give them the captured payload in a fresh private home for this job.
+    HOME="$TMPDIR/home"
+    mkdir -m 700 "$HOME"
+    ln -s "$kit" "$HOME/.process"
+    export HOME
 else
     source=/tmp/train-source
     kit=/process
