@@ -14,6 +14,14 @@ from kit.runtime.promotion_matrix import START, archive_evidence, measured_rows,
 
 
 class PromotionEvidenceTests(unittest.TestCase):
+    def test_native_matrix_requires_the_host_issued_runner_record_before_starting(self):
+        from kit.runtime.promotion_matrix import native_matrix_exec
+        with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {}, clear=True), \
+                patch("os.execve") as execute:
+            with self.assertRaisesRegex(Refused, "issued test slot"):
+                native_matrix_exec(Path(directory), (), [])
+            execute.assert_not_called()
+
     @unittest.skipUnless(Path("/usr/bin/sandbox-exec").exists(), "macOS Seatbelt")
     def test_native_matrix_can_read_only_its_issued_slot_and_write_only_inside_job(self):
         from kit.runtime.promotion_matrix import native_sandbox
