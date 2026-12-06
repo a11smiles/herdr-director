@@ -413,6 +413,8 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
                 if output.is_symlink() or not os.path.samestat(os.fstat(original.fileno()), output.lstat()):
                     raise Refused("native matrix result file was replaced")
                 if code in (0, 1):
+                    if not os.fstat(original.fileno()).st_size:
+                        raise Refused(f"native matrix returned no evidence (exit {code}, log {archive(log)})")
                     files,text = archive_evidence(original,archive)
         log_digest = archive(log)
         if code not in (0,1):
