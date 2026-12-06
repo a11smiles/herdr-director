@@ -20,6 +20,23 @@ class Trust:
 
 
 class UpdateTests(unittest.TestCase):
+    def test_relative_script_keeps_its_release_until_the_reader_exits(self):
+        from kit.runtime.update import require_legacy_drain
+        release = self.user/"releases"/self.digest
+        scripts = release/"scripts"
+        scripts.mkdir(parents=True)
+        (scripts/"qa-matrix.py").write_text("print('ready',flush=True)\ninput()\n")
+        with patch("subprocess.check_output", return_value=""):
+            with subprocess.Popen([sys.executable, "-I", "-B", "scripts/qa-matrix.py"], cwd=release,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+                try:
+                    self.assertEqual(proc.stdout.readline().strip(), "ready")
+                    with self.assertRaisesRegex(ValueError, "drain"):
+                        require_legacy_drain(release.parent)
+                finally:
+                    proc.communicate("\n", timeout=10)
+            require_legacy_drain(release.parent)
+
     def test_legacy_script_or_adapter_with_interpreter_options_delays_removal(self):
         from kit.runtime.update import require_legacy_drain
         release = self.user/"releases"/self.digest
