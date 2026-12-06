@@ -47,7 +47,7 @@ def _export_worker_payload(root, destination):
 
     public = {"adapters", "bin", "definitions", "guide", "policy", "roles", "runtime", "scripts",
               "skills", "templates", "workflows", "pr-metadata-rubric.md", "security-review.md"}
-    destination.mkdir()
+    destination.mkdir(parents=True, exist_ok=False)
     for name in files:
         path = PurePosixPath(name)
         source = root / path
