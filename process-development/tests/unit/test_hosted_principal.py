@@ -13,6 +13,30 @@ METADATA = Path(__file__).resolve().parents[2]/"kit/scripts/pr-metadata.py"
 
 
 class HostedPrincipalTest(unittest.TestCase):
+    def test_intermediate_review_requires_a_trusted_publisher_or_the_signed_review_identity(self):
+        module = runpy.run_path(str(METADATA))
+        review_result = module["intermediate_review"]
+        head = "a" * 40
+        marker = {"level": "intermediate", "assessor": "claude:review-model", "verdict": "pass"}
+        review = {"databaseId": 19, "author": {"login": "user"}, "commit": {"oid": head},
+                  "state": "COMMENTED", "body": "<!-- security-review: " + json.dumps(marker) + " -->"}
+        pr = {"number": 4, "reviews": {"nodes": [review]}}
+        settings = module["settings_of"]({"repository": {"slug": "org/project", "defaultBranch": "main"},
+                    "productOwnerLogin": "owner", "stageTargets": {"security": {"model": "review-model", "harness": "claude"}}})
+        with patch.dict(review_result.__globals__, signed_project_state=lambda *args: ("b"*40, {"tasks": {}, "jobs": {}, "actions": {}})):
+            self.assertEqual(review_result(pr, head, settings)[0]["verdict"], "not run")
+            review["author"]["login"] = "owner"
+            self.assertEqual(review_result(pr, head, settings)[0]["verdict"], "passed")
+        settings["security"].pop("intermediateModel")
+        review["author"]["login"] = "writer"
+        receipt = dict(review=19, action="key", head=head, verdict="pass", assessor=marker["assessor"])
+        action = dict(stage="security", status="settled", head=head, pr=4, disposition="approved")
+        state = {"tasks": {"9": {"securityReview": receipt}}, "jobs": {}, "actions": {"key": action}}
+        with patch.dict(review_result.__globals__, signed_project_state=lambda *args: ("b"*40, state)):
+            self.assertEqual(review_result(pr, head, settings)[0]["verdict"], "passed")
+            review["databaseId"] = 20
+            self.assertEqual(review_result(pr, head, settings)[0]["verdict"], "not run")
+
     def test_human_security_approval_names_the_current_head(self):
         approved = runpy.run_path(str(METADATA))["human_approval"]
         review = {"state": "APPROVED", "author": {"__typename": "User", "login": "owner"},
