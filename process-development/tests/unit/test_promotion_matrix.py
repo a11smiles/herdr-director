@@ -15,6 +15,38 @@ from kit.runtime.promotion_matrix import START, archive_evidence, measured_rows,
 
 
 class PromotionEvidenceTests(unittest.TestCase):
+    def test_native_image_copy_can_span_multiple_windows_while_bytes_arrive(self):
+        from kit.runtime.promotion_matrix import copy_native_archive
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / "archive"
+            process = Mock()
+            def wait(timeout):
+                if not destination.exists():
+                    destination.write_bytes(b"archive in transit")
+                    raise subprocess.TimeoutExpired("docker cp", timeout)
+                return 0
+            process.wait.side_effect = wait
+            created = subprocess.CompletedProcess([], 0, "a" * 64, "")
+            with patch("kit.runtime.promotion_matrix.subprocess.run", return_value=created), \
+                    patch("kit.runtime.promotion_matrix.subprocess.Popen") as launch:
+                launch.return_value.__enter__.return_value = process
+                copy_native_archive("sha256:" + "1" * 64, destination)
+            self.assertEqual(process.wait.call_count, 2)
+
+    def test_stalled_native_image_copy_releases_its_container(self):
+        from kit.runtime.promotion_matrix import copy_native_archive
+        with tempfile.TemporaryDirectory() as directory:
+            process = Mock()
+            process.wait.side_effect = subprocess.TimeoutExpired("docker cp", 600)
+            created = subprocess.CompletedProcess([], 0, "a" * 64, "")
+            with patch("kit.runtime.promotion_matrix.subprocess.run", return_value=created) as docker, \
+                    patch("kit.runtime.promotion_matrix.subprocess.Popen") as launch, \
+                    self.assertRaisesRegex(Refused, "stalled"):
+                launch.return_value.__enter__.return_value = process
+                copy_native_archive("sha256:" + "1" * 64, Path(directory) / "archive")
+            process.kill.assert_called_once()
+            self.assertEqual(docker.call_args.args[0][:2], ["docker", "rm"])
+
     def test_admitted_package_manager_creates_its_operation_lock_in_the_private_job(self):
         import os
         import runpy
