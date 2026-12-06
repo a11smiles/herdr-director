@@ -849,26 +849,51 @@ def workflow_jobs(slug, default_branch, head, number, path):
         return {}
     pr = gh("api", f"{prefix}/pulls/{number}")
     base = pr.get("base") or {}
-    merge = pr.get("merge_commit_sha") or ""
-    if ((pr.get("head") or {}).get("sha") != head or not base.get("ref")
-            or not re.fullmatch(r"[0-9a-f]{40}", base.get("sha") or "")
-            or not re.fullmatch(r"[0-9a-f]{40}", merge)):
-        return {}
-    parents = gh("api", f"{prefix}/git/commits/{merge}").get("parents", [])
-    if ([parent.get("sha") for parent in parents] != [base["sha"], head]
-            or any(gh("api", definition + sha).get("sha") != trusted for sha in (base["sha"], merge))):
+    if (pr.get("head") or {}).get("sha") != head or not base.get("ref"):
         return {}
     endpoint = f"{prefix}/actions/workflows/{path.split('/')[-1]}/runs?event=pull_request&head_sha={head}&per_page=100"
-    candidates = [run for run in gh("api", endpoint)["workflow_runs"]
-                  if run.get("head_sha") == head and run.get("event") == "pull_request"
-                  and run.get("path") == path and (run.get("head_repository") or {}).get("full_name") == slug
-                  and any(item.get("number") == number and (item.get("head") or {}).get("sha") == head
-                          and (item.get("base") or {}).get("ref") == base["ref"]
-                          and (item.get("base") or {}).get("sha") == base["sha"]
-                          for item in run.get("pull_requests", []))]
+    candidates = []
+    for run in gh("api", endpoint)["workflow_runs"]:
+        if (run.get("head_sha") != head or run.get("event") != "pull_request" or run.get("path") != path
+                or (run.get("head_repository") or {}).get("full_name") != slug):
+            continue
+        if pr.get("merged") and run.get("pull_requests") == []:
+            candidates.append((run, None))
+        for item in run.get("pull_requests", []):
+            run_base = item.get("base") or {}
+            sha = run_base.get("sha") or ""
+            if (item.get("number") == number and (item.get("head") or {}).get("sha") == head
+                    and run_base.get("ref") == base["ref"] and re.fullmatch(r"[0-9a-f]{40}", sha)
+                    and (pr.get("merged") or sha == base.get("sha"))):
+                candidates.append((run, sha))
     if not candidates:
         return {}
-    latest = max(candidates, key=lambda run: (run["run_number"], run["run_attempt"]))
+    latest, tested_base = max(candidates, key=lambda item: (item[0]["run_number"], item[0]["run_attempt"]))
+    if tested_base and gh("api", definition + tested_base).get("sha") != trusted:
+        return {}
+    def verified_merge(sha):
+        parents = gh("api", f"{prefix}/git/commits/{sha}").get("parents", [])
+        if len(parents) != 2 or parents[1].get("sha") != head:
+            return False
+        origin = parents[0].get("sha", "")
+        if tested_base is None:
+            # GitHub can clear run.pull_requests after merge. Anchor the source
+            # base to the target branch's parent immediately before integration.
+            integrated = pr.get("merge_commit_sha") or ""
+            if not all(re.fullmatch(r"[0-9a-f]{40}", ref) for ref in (origin, integrated)):
+                return False
+            target = gh("api", f"{prefix}/git/commits/{integrated}").get("parents", [])
+            if not target or gh("api", definition + origin).get("sha") != trusted:
+                return False
+            status = gh("api", f"{prefix}/compare/{origin}...{target[0]['sha']}").get("status")
+            if status not in ("ahead", "identical"):
+                return False
+        elif origin != tested_base:
+            return False
+        return gh("api", definition + sha).get("sha") == trusted
+    merge = None if pr.get("merged") else pr.get("merge_commit_sha") or ""
+    if merge is not None and (not re.fullmatch(r"[0-9a-f]{40}", merge) or not verified_merge(merge)):
+        return {}
     run_id, attempt = latest["id"], latest["run_attempt"]
     endpoint = f"{prefix}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
     results = {}
@@ -882,28 +907,38 @@ def workflow_jobs(slug, default_branch, head, number, path):
             if name in results:
                 raise BadInput("workflow job names must identify one job per attempt")
             conclusion = job.get("conclusion") if job.get("status") == "completed" else None
-            if conclusion in PASSED and not checked_out_merge(slug, run_id, attempt, job, merge):
-                conclusion = None
+            if conclusion in PASSED or tested_base is None:
+                checked_out = checkout_commits(slug, run_id, attempt, job, number if tested_base is None else None)
+                matched = merge in checked_out if merge is not None else any(verified_merge(sha) for sha in checked_out)
+                if not matched:
+                    conclusion = None
             results[name] = "passed" if conclusion in PASSED else "failed" if conclusion in FAILED else "not run"
         if len(batch) < 100:
             return results
         page += 1
 
 
-def checked_out_merge(slug, run_id, attempt, job, merge):
-    """Corroborate the authenticated merge object with the checkout in this job attempt."""
+def checkout_commits(slug, run_id, attempt, job, number=None):
+    """Commit IDs reported by checkout in this exact job attempt."""
     if type(job.get("id")) is not int:
-        return False
+        return set()
     try:
         log = gh("run", "view", str(run_id), "--repo", slug, "--attempt", str(attempt),
                  "--job", str(job["id"]), "--log", parse=False)
     except Failure:
-        return False
+        return set()
     lines = log.decode("utf-8", "replace").splitlines()
+    commits = set()
+    fetched = set()
     for command, output in zip(lines, lines[1:]):
-        if command.endswith("/git log -1 --format=%H") and output.endswith("Z " + merge):
-            return True
-    return False
+        if number is not None and "[command]" in command:
+            ref = re.search(r"/git .*\bfetch\b.* \+([0-9a-f]{40}):refs/remotes/pull/" + str(number) + r"/merge$", command)
+            if ref:
+                fetched.add(ref[1])
+        sha = re.search(r"Z ([0-9a-f]{40})$", output)
+        if command.endswith("/git log -1 --format=%H") and sha:
+            commits.add(sha[1])
+    return commits if number is None else commits & fetched
 
 
 def cells(line):
@@ -1088,13 +1123,12 @@ def human_approval(pr, settings):
         login = (author.get("login") or "").casefold()
         state = review.get("state")
         if (login not in allowed or author.get("__typename") != "User" or agent_author(login, settings["agentAuthors"])
-                or (review.get("commit") or {}).get("oid") != pr["headRefOid"]
                 or state not in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")):
             continue
         order = (review.get("submittedAt") or "", review.get("databaseId") or 0)
         if login not in latest or order >= latest[login][0]:
-            latest[login] = (order, state)
-    return any(state == "APPROVED" for _, state in latest.values())
+            latest[login] = (order, state, (review.get("commit") or {}).get("oid"))
+    return any(state == "APPROVED" and sha == pr["headRefOid"] for _, state, sha in latest.values())
 
 
 def confidence_of(slug, pr, head, settings, paths, needs_review):
