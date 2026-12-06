@@ -74,15 +74,23 @@ class PromotionEvidenceTests(unittest.TestCase):
             for name in ("store", "cache"):
                 (cache / name).mkdir(parents=True)
             job = root / "job"
-            job.mkdir()
+            (job / "tools").mkdir(parents=True)
+            developer = root / "CommandLineTools"
+            git = developer / "usr/bin/git"
+            git.parent.mkdir(parents=True)
+            git.touch(mode=0o755)
+            def selected(command, **kwargs):
+                return str(developer if command[0] == "/usr/bin/xcode-select" else root)
             with patch("kit.runtime.promotion_matrix.runpy.run_path", return_value=real), \
                     patch("kit.runtime.promotion_matrix.commissioned_dependencies", return_value=cache), \
                     patch("kit.runtime.promotion_matrix.subprocess.run"), \
-                    patch("kit.runtime.promotion_matrix.subprocess.check_output", return_value=str(root)), \
+                    patch("kit.runtime.promotion_matrix.subprocess.check_output", side_effect=selected), \
                     patch.dict(os.environ, {"TEST_SLOT_HELD":"slot-1", "DOCKER_HOST":"protected"}, clear=True), \
                     patch("os.chdir"), patch("os.execve") as launch:
                 native_matrix_exec(job, ("example/app","sha256:" + "a" * 64), [])
             environment = launch.call_args.args[2]
+            self.assertEqual(environment["DEVELOPER_DIR"], str(developer))
+            self.assertEqual((job / "tools/git").resolve(), git)
             self.assertEqual(environment["XDG_RUNTIME_DIR"], str(job / "exectmp"))
             self.assertNotIn("DOCKER_HOST", environment)
 
