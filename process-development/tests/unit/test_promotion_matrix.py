@@ -242,11 +242,13 @@ class PromotionEvidenceTests(unittest.TestCase):
             native = dict(kind="macos", image="sha256:" + "1" * 64)
             binding = dict(slug="example/app", branch="main", matrixExecutor=native)
             def native_result(directory, dependencies, policy, args):
+                self.assertEqual(dependencies, ("example/app", native["image"]))
                 self.assertEqual(args[-2:], ["probe", "check"])
                 self.assertEqual(policy["matrix"][0]["id"], "check")
                 shutil.copyfile(job / "result.tar", directory / "result.tar")
                 return 0, b"captured worker output"
-            with patch("kit.runtime.promotion_matrix.commissioned_dependencies", return_value=root), \
+            with patch("kit.runtime.promotion_matrix.commissioned_dependencies",
+                       side_effect=AssertionError("expensive preparation started outside the machine slot")), \
                     patch("kit.runtime.promotion_matrix.run_native_matrix", side_effect=native_result) as worker:
                 measured = snapshot_matrix(binding,source,dict(pr=8,base=base,head=head),native["image"],
                                            ["check"],lambda data:hashlib.sha256(data).hexdigest(),prefix=head)
