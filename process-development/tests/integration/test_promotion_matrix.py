@@ -89,16 +89,17 @@ grep -q 'File too large' /tmp/file-error
                                 baselineCompare=dict(qaMatrix="qa-matrix.sh",bugLabel="bug"),labels=dict(type=["bug"]))
             config.write_text(json.dumps(dict(registration,matrix=[dict(id="check",command=["bash","check.sh"],
                                    failures=dict(parser="unittest",path="check.log"))])))
-            (root/"check.sh").write_text("set -e\n/run/process-kit/bin/process --help >/dev/null\necho measured-default-branch\n")
+            check_base = 'set -e\ngit rev-parse --verify refs/remotes/origin/main\n'
+            (root/"check.sh").write_text(check_base+"/run/process-kit/bin/process --help >/dev/null\necho measured-default-branch\n")
             git("add",".")
             git("commit","-qm","Base policy")
             base = git("rev-parse","HEAD")
             git("switch","-qc","train")
-            (root/"check.sh").write_text("echo measured-intermediate-prefix\n")
+            (root/"check.sh").write_text(check_base+"echo measured-intermediate-prefix\n")
             git("commit","-qam","First candidate")
             prefix = git("rev-parse","HEAD")
             config.write_text(json.dumps(dict(registration,matrix=[dict(id="replacement",command=["false"])])))
-            (root/"check.sh").write_text("echo measured-train\necho 'FAIL: test_label (ui.Label)'\nexit 17\n")
+            (root/"check.sh").write_text(check_base+"echo measured-train\necho 'FAIL: test_label (ui.Label)'\nexit 17\n")
             git("add",".")
             git("commit","-qm","Train changes")
             train = dict(pr=7,head=git("rev-parse","HEAD"),base=base)
@@ -119,6 +120,8 @@ grep -q 'File too large' /tmp/file-error
             probe = snapshot_matrix(binding,source,train,image,["check"],archive,prefix=prefix)
             self.assertEqual((probe["head"],probe["rows"]),(prefix,{"check":"PASS"}))
             self.assertIn(b"measured-intermediate-prefix",logs[probe["files"]["check.log"]])
+            for run in (result,comparison,probe):
+                self.assertIn(base.encode(),logs[run["files"]["check.log"]].splitlines())
             self.assertEqual(subprocess.check_output(["git","-C",source,"rev-parse","refs/pull/7/head"],
                                                      text=True).strip(),train["head"])
             storage = root/"archived"
