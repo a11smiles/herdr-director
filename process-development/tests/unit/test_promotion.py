@@ -226,6 +226,28 @@ class PromotionTests(unittest.TestCase):
             with self.assertRaises(Refused):
                 service.advance(observe=Mock(return_value=found),prepare=paused,source=missing)
 
+    def test_matrix_cache_cannot_reuse_a_container_result_for_a_native_worker(self):
+        train = dict(pr=17, head=self.head, base="b"*40)
+        binding = dict(slug="example/repo")
+        candidate = dict(rows=["gate"], principal=[])
+        container_image = "sha256:" + "a"*64
+        native_image = "sha256:" + "c"*64
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = dict(workerImage=container_image, witness=str(Path(tmp)/"witness"))
+            service = PromotionService(cfg, self.store, lambda: True)
+            self.addCleanup(service.close)
+            def measure(binding, path, source, image, rows, save):
+                return dict(source, image=image, exit=0, rows={"gate":"PASS"},
+                            files={"evidence.md":save(b"measured")})
+            first = service.measured_preparation(binding, Path(tmp), train, candidate, {}, measure)["matrix"]
+            saved = {"matrices":{first["input"]:first}}
+            cfg["matrixExecutor"] = dict(kind="macos", image=native_image)
+            observed = Mock(side_effect=measure)
+            second = service.measured_preparation(binding, Path(tmp), train, candidate, saved, observed)["matrix"]
+            observed.assert_called_once()
+            self.assertEqual(observed.call_args.args[3], native_image)
+            self.assertNotEqual(first["input"], second["input"])
+
     def test_scheduler_records_measured_matrix_once_then_routes_by_actual_result(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
