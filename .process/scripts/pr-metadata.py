@@ -121,6 +121,7 @@ Exit codes: 0 done; 1 with --notes-only, a block that is missing or stale, or wi
 """
 import fnmatch
 import hashlib
+import io
 import json
 import os
 import re
@@ -128,6 +129,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import agent_logs  # noqa: E402
@@ -919,13 +921,21 @@ def workflow_jobs(slug, default_branch, head, number, path):
 
 
 def checkout_commits(slug, run_id, attempt, job, number=None):
-    """Commit IDs reported by checkout in this exact job attempt."""
-    if type(job.get("id")) is not int:
+    """Read the runner's checkout-step archive member for this exact job attempt."""
+    steps = [s for s in job.get("steps", []) if s.get("conclusion") == "success"
+             and re.fullmatch(r"Run actions/checkout@[A-Za-z0-9._-]+", s.get("name", ""))]
+    if len(steps) != 1 or type(steps[0].get("number")) is not int or "/" in job["name"]:
         return set()
+    step = steps[0]
+    member = f"{job['name']}/{step['number']}_{step['name'].replace('/', '_')}.txt"
     try:
-        log = gh("run", "view", str(run_id), "--repo", slug, "--attempt", str(attempt),
-                 "--job", str(job["id"]), "--log", parse=False)
-    except Failure:
+        data = gh("api", f"repos/{slug}/actions/runs/{run_id}/attempts/{attempt}/logs", parse=False)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            occurrences = archive.namelist().count(member)
+            if occurrences > 1:
+                return set()
+            log = archive.read(member) if occurrences else combined_checkout_step(archive, job, step)
+    except (Failure, zipfile.BadZipFile):
         return set()
     lines = log.decode("utf-8", "replace").splitlines()
     commits = set()
@@ -939,6 +949,34 @@ def checkout_commits(slug, run_id, attempt, job, number=None):
         if command.endswith("/git log -1 --format=%H") and sha:
             commits.add(sha[1])
     return commits if number is None else commits & fetched
+
+
+def combined_checkout_step(archive, job, checkout):
+    """Older archives can retain only the combined runner log. Isolate the first action
+    between two runner headers whose timestamps agree with the Jobs API."""
+    steps = job["steps"]
+    index = steps.index(checkout)
+    if (index + 1 >= len(steps) or [s["name"] for s in steps[:index]] not in
+            (["Set up job"], ["Set up job", "Initialize containers"])):
+        return b""
+    following = steps[index + 1]
+    if not re.fullmatch(r"Run [\w.-]+/[\w./-]+@[\w.-]+", following["name"]):
+        return b""
+    members = [name for name in archive.namelist() if re.fullmatch(r"\d+_" + re.escape(job["name"]) + r"\.txt", name)]
+    if len(members) != 1:
+        return b""
+    lines = archive.read(members[0]).decode("utf-8-sig", "replace").splitlines()
+    bounds = []
+    for step in (checkout, following):
+        stamp = step.get("started_at") or ""
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", stamp):
+            return b""
+        pattern = re.compile(re.escape(stamp[:-1]) + r"(?:\.\d+)?Z ##\[group\]" + re.escape(step["name"]))
+        matches = [i for i, line in enumerate(lines) if pattern.fullmatch(line)]
+        if len(matches) != 1:
+            return b""
+        bounds.append(matches[0])
+    return "\n".join(lines[bounds[0]+1:bounds[1]]).encode()
 
 
 def cells(line):
@@ -1085,7 +1123,7 @@ def intermediate_review(pr, head, settings):
     expected = "%s:%s" % (settings.get("securityHarness","codex"),model) if model else None
     found, ignored = {"verdict": "not run", "assessor": None}, []
     signed = None
-    for review in nodes(pr, "reviews"):
+    for review in sorted(nodes(pr, "reviews"), key=lambda r: (r.get("submittedAt") or "", r.get("databaseId") or 0)):
         if (review.get("commit") or {}).get("oid") != head or review.get("state") != "COMMENTED":
             continue
         for match in REVIEW_MARKER.finditer(review.get("body") or ""):
