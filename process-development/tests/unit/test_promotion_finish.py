@@ -115,7 +115,7 @@ class PromotionFinishTests(unittest.TestCase):
         changed = "2026-12-04T17:07:05Z"
         train = dict(pr=16,head="a"*40,base="b"*40,body="d"*64)
         branch = "fixture/train-2026-12-04-1330"
-        row = dict(id=52,event="pull_request_target",path=".github/workflows/trusted-train.yml",display_title="trusted-train-16",created_at="2026-12-04T17:07:08Z",
+        row = dict(id=52,run_number=9,run_attempt=1,event="pull_request_target",path=".github/workflows/trusted-train.yml",display_title="trusted-train-16",created_at="2026-12-04T17:07:08Z",
                    status="completed",conclusion="success",head_repository={"full_name":"o/r"},pull_requests=[])
         receipt = "train-16-{base}-{head}-{body}".format(**train)
         def passed(*runs,job=receipt):
@@ -127,7 +127,9 @@ class PromotionFinishTests(unittest.TestCase):
                            dict(head_repository={"full_name":"other/r"}),dict(display_title="trusted-train-12")):
             with self.subTest(difference=difference):
                 self.assertFalse(passed(dict(row,**difference)))
-        self.assertFalse(passed(dict(row,id=53,conclusion="failure"),row))
+        self.assertFalse(passed(row,dict(row,id=50,run_number=10,conclusion="failure")))
+        self.assertFalse(passed(row,dict(row,run_attempt=2,status="in_progress")))
+        self.assertTrue(passed(dict(row,id=63,run_number=8,conclusion="failure"),row))
         self.assertFalse(passed())
         for component in ("base","head","body"):
             self.assertFalse(passed(row,job=receipt.replace(train[component],"0"*len(train[component]))))
