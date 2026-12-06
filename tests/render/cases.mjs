@@ -5,7 +5,7 @@
 import { problems, reset, walk, count } from "./el.mjs";
 import * as H from "./stubs/herdr.mjs";
 import { spawnSync, execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -354,10 +354,12 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
 {
   const { reposView } = await import("../../mods/director/views/repos.js");
   const home = mkdtempSync(join(tmpdir(), "director-install-"));
-  const kit = fileURLToPath(new URL("../../.process/", import.meta.url));
+  const kit = join(home, ".process");
+  const update = fileURLToPath(new URL("../../director/bin/director-process-update", import.meta.url));
   const clone = join(home, "test checkout");
   const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1", PYTHONDONTWRITEBYTECODE: "1" };
-  symlinkSync(kit, join(home, ".process"));
+  process.once("exit", () => rmSync(home, { recursive: true, force: true }));
+  execFileSync(update, [], { env });
   execFileSync("git", ["init", "-q", clone], { env });
   execFileSync("git", ["-C", clone, "remote", "add", "origin", "https://github.com/example/test.git"], { env });
   mkdirSync(join(clone, ".process"));
@@ -388,7 +390,6 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
   if (!ok) failures++;
   delete globalThis.__machines;
   delete globalThis.__exec;
-  rmSync(home, { recursive: true, force: true });
 }
 await new Promise((r) => setTimeout(r, 50));
 console.log("\n" + renders + " renders, " + failures + " failures");
