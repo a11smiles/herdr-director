@@ -44,19 +44,55 @@ export PROCESS_PROJECT_ROOT="$source" TMPDIR
 # The disconnected input is a bare repository, so publish its captured base policy.
 mkdir "$PROCESS_PROJECT_ROOT/.process"
 git -C "$source" show "$base:.process/project.json" > "$source/.process/project.json"
+lease=
+if [ -n "${PROCESS_MATRIX_JOB_ROOT:-}" ]; then
+    lease_path=.process/project/test-environment
+    entry=$(git -C "$source" ls-tree "$base" -- "$lease_path")
+    if [ -n "$entry" ]; then
+        needs_lease=$(python3 -IB -c '
+import json, sys
+with open(sys.argv[1]) as stream:
+    fixture_rows = json.load(stream).get("matrixFixture", {}).get("rows", [])
+selected = fixture_rows if sys.argv[2] == "train" else sys.argv[3].split(",")
+print(int(bool(set(selected).intersection(fixture_rows))))
+' "$source/.process/project.json" "$mode" "$rows")
+        if [ "$needs_lease" = 1 ]; then
+            case "$entry" in "100755 blob "*) ;; *) exit 2 ;; esac
+            git -C "$source" worktree add --quiet --detach "$job/lease-source" "$base"
+            lease="$job/lease-source/$lease_path"
+        fi
+    fi
+fi
+measure_matrix() {
+    if [ -z "$lease" ]; then
+        "$kit/scripts/qa-matrix.sh" "$@"
+        return
+    fi
+    # Let the project clean up a measured failure. Preserve its original matrix
+    # status separately because the lease wrapper maps failed commands to its own exits.
+    "$lease" daily-merge --task "$pr" sh -c '
+        record=$1
+        shift
+        rc=0
+        "$@" || rc=$?
+        case "$rc" in 0|1) echo "$rc" > "$record" ;; *) exit "$rc" ;; esac
+    ' measure "$job/matrix-status" "$kit/scripts/qa-matrix.sh" "$@" || return 2
+    rc=$(cat "$job/matrix-status") || return 2
+    case "$rc" in 0|1) return "$rc" ;; *) return 2 ;; esac
+}
 status=0
 if [ "$mode" = baseline ]; then
     git -C "$source" remote add origin "$source"
-    "$kit/scripts/qa-matrix.sh" --ref "$base" --rows "$rows" "$@" || status=$?
+    measure_matrix --ref "$base" --rows "$rows" "$@" || status=$?
     set -- "$TMPDIR"/qa-matrix/ref-"$base"-*
 elif [ "$mode" = probe ]; then
     git -C "$source" merge-base --is-ancestor "$base" "$head"
     git -C "$source" merge-base --is-ancestor "$head" "$head_ref"
     git -C "$source" update-ref "$head_ref" "$head"
-    "$kit/scripts/qa-matrix.sh" --offline-probe "$branch" "$base" "$head" "$pr" "$rows" "$@" || status=$?
+    measure_matrix --offline-probe "$branch" "$base" "$head" "$pr" "$rows" "$@" || status=$?
     set -- "$TMPDIR/qa-matrix/pr-$pr-$head"
 else
-    "$kit/scripts/qa-matrix.sh" --offline-train "$branch" "$base" "$head" "$pr" "$@" || status=$?
+    measure_matrix --offline-train "$branch" "$base" "$head" "$pr" "$@" || status=$?
     set -- "$TMPDIR/qa-matrix/pr-$pr-$head"
 fi
 case "$status" in 0|1)

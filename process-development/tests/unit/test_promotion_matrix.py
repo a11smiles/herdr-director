@@ -18,11 +18,9 @@ class PromotionEvidenceTests(unittest.TestCase):
         import os
         scripts = Path(__file__).resolve().parents[2] / "kit/scripts"
         with tempfile.TemporaryDirectory() as tmp:
-            job = Path(tmp) / "matrix job"
             repo = Path(tmp) / "source"
             project = repo / ".process/project"
             project.mkdir(parents=True)
-            job.mkdir()
 
             def git(*args):
                 return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
@@ -37,7 +35,8 @@ class PromotionEvidenceTests(unittest.TestCase):
             lease.write_text(
                 '#!/bin/sh\nset -eu\n[ "$1" = daily-merge ] && [ "$2" = --task ] && [ "$3" = 8 ] || exit 2\n'
                 'shift 3\nexport TEST_PRIVATE_POOL=leased\n"$@"\n'
-                'git -C "$(dirname "$0")" rev-parse HEAD > "$PROCESS_MATRIX_JOB_ROOT/released"\n')
+                'git -C "$(dirname "$0")" rev-parse HEAD > "$PROCESS_MATRIX_JOB_ROOT/released"\n'
+                'exit "$TEST_RELEASE_EXIT"\n')
             lease.chmod(0o755)
             (project / "fixture.py").write_text(
                 'import json, os, sys\nfrom pathlib import Path\n'
@@ -50,25 +49,36 @@ class PromotionEvidenceTests(unittest.TestCase):
             policy = {"matrix": [{"id": "sql", "command": ["sh", "check.sh"]}],
                       "matrixFixture": {"rows": ["sql"], "projectScript": "project/fixture.py"}}
             (project.parent / "project.json").write_text(json.dumps(policy))
-            (repo / "check.sh").write_text('set -eu\n[ "$TEST_PRIVATE_ROW" = ready ]\ngit rev-parse HEAD\n')
+            (repo / "check.sh").write_text(
+                'set -eu\n[ "$TEST_PRIVATE_ROW" = ready ]\ngit rev-parse HEAD\nexit "$TEST_ROW_EXIT"\n')
             base = commit("fixture and lease")
             lease.write_text("#!/bin/sh\nexit 73\n")
             head = commit("candidate lease must never control the supervisor")
             git("update-ref", "refs/remotes/origin/main", base)
             git("update-ref", "refs/pull/8/head", head)
-            git("bundle", "create", str(job/"input.bundle"), "refs/remotes/origin/main", "refs/pull/8/head")
-            shutil.copytree(scripts, job/"process/scripts")
-            run = subprocess.run(["sh", "-c", START, "promotion", "refs/remotes/origin/main",
-                                  "refs/pull/8/head", "main", base, head, "8", "probe", "sql"],
-                                 cwd=job, env=dict(os.environ, PROCESS_MATRIX_JOB_ROOT=str(job)),
-                                 capture_output=True, text=True, timeout=45)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            self.assertEqual((job/"released").read_text().strip(), base)
-            log = job/"tmp/qa-matrix"/("pr-8-"+head)/"sql.log"
-            self.assertEqual(log.read_text().strip(), head)
-            files, evidence = archive_evidence(job/"result.tar", lambda data: hashlib.sha256(data).hexdigest())
-            self.assertEqual(measured_rows(evidence, dict(pr=8, base=base, head=head), ["sql"]), {"sql":"PASS"})
-            self.assertNotIn("fixture/environment.json", files)
+            for label, row_exit, cleanup_exit, expected in (
+                    ("passed row", 0, 0, 0), ("failed row", 7, 0, 1), ("failed cleanup", 0, 32, 2)):
+                with self.subTest(label=label):
+                    job = Path(tmp) / label
+                    job.mkdir()
+                    git("bundle", "create", str(job/"input.bundle"), "refs/remotes/origin/main", "refs/pull/8/head")
+                    shutil.copytree(scripts, job/"process/scripts")
+                    env = dict(os.environ, PROCESS_MATRIX_JOB_ROOT=str(job),
+                               TEST_ROW_EXIT=str(row_exit), TEST_RELEASE_EXIT=str(cleanup_exit))
+                    run = subprocess.run(["sh", "-c", START, "promotion", "refs/remotes/origin/main",
+                                          "refs/pull/8/head", "main", base, head, "8", "probe", "sql"],
+                                         cwd=job, env=env, capture_output=True, text=True, timeout=45)
+                    self.assertEqual(run.returncode, expected, run.stderr)
+                    self.assertEqual((job/"released").read_text().strip(), base)
+                    log = job/"tmp/qa-matrix"/("pr-8-"+head)/"sql.log"
+                    self.assertEqual(log.read_text().strip(), head)
+                    if cleanup_exit:
+                        self.assertFalse((job/"result.tar").exists())
+                        continue
+                    files, evidence = archive_evidence(job/"result.tar", lambda data: hashlib.sha256(data).hexdigest())
+                    results = measured_rows(evidence, dict(pr=8, base=base, head=head), ["sql"])
+                    self.assertEqual(results, {"sql": "FAIL" if row_exit else "PASS"})
+                    self.assertNotIn("fixture/environment.json", files)
 
     def test_offline_probe_uses_the_captured_repository_at_its_installed_location(self):
         import os
