@@ -142,7 +142,7 @@ def train_metadata_check_passed(slug, branch, train, changed, read=query):
                 and row["head_repository"]["full_name"].casefold()==slug.casefold()]
     if not matching:
         return False
-    latest = max(matching, key=lambda row:row["id"])
+    latest = max(matching, key=lambda row: (row["run_number"], row["run_attempt"]))
     if latest["created_at"]<changed or latest["status"]!="completed" or latest["conclusion"]!="success":
         return False
     receipt = "train-{pr}-{base}-{head}-{body}".format(**train)
