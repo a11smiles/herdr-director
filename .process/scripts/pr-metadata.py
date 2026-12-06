@@ -69,8 +69,9 @@ pr-metadata <pr>:
   marker is the security entry "Intermediate security review" (verdict pass passed, fail failed, none not run); a
   configured assessor's marker must come from the configured product owner or match the broker's signed review
   ID, head, assessor and verdict. A machine-inherited assignment requires the signed review. securityReview is
-  completed when a security entry passed, or a human (not a Bot, not an agentAuthors match) APPROVED the current head while the PR carries the
-  `security-reviewed` label; else not-performed.
+  completed when a security entry passed or an authorized human approved the current head while the PR carries
+  the `security-reviewed` label. Set prMetadata.securityApprovers to the permitted GitHub logins. It defaults
+  to productOwnerLogin. Accounts matching agentAuthors cannot grant human approval.
 - The block (`<!-- pr-metadata:`, newline, JSON, newline, `-->`) is updated in place; without one, the owner's
   placeholder is filled and appended. The script sets agents (merged), attribution, confidence.basis and
   risk.domains and risk.securityReview; confidence.limitations becomes its entries plus the block's other entries.
