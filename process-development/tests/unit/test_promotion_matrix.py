@@ -2,6 +2,9 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -12,6 +15,26 @@ from kit.runtime.promotion_matrix import archive_evidence, measured_rows, snapsh
 
 
 class PromotionEvidenceTests(unittest.TestCase):
+    def test_offline_train_and_probe_pass_fixture_options_to_native_supervisor(self):
+        scripts = Path(__file__).resolve().parents[2]/"kit/scripts"
+        with tempfile.TemporaryDirectory() as tmp:
+            copied = Path(tmp)/"scripts"
+            shutil.copytree(scripts,copied)
+            (copied/"heavy-lock.py").write_text(
+                'import json\ndef supervised(args,env,path):\n'
+                '    print(json.dumps([args,json.loads(env["PROCESS_MATRIX_PROMOTION"]),'
+                'json.loads(env["QA_MATRIX_ADAPTER_OPTIONS"])]))\n    return 0\n')
+            base,head = "a"*40,"b"*40
+            pairs = [["--pool","pool-1"],["--worker-metadata","/private/w.json"],
+                     ["--repository-metadata","/private/r.json"]]
+            for mode,selection in [("--offline-train",[]),("--offline-probe",["sql"])]:
+                with self.subTest(mode=mode):
+                    args = [mode,"main",base,head,"12",*selection,*[word for pair in pairs for word in pair]]
+                    result = subprocess.run([sys.executable,"-IB",copied/"qa-matrix.py",*args],
+                                            text=True,capture_output=True,timeout=10)
+                    self.assertEqual(result.returncode,0,result.stderr)
+                    self.assertEqual(json.loads(result.stdout),[["12"],["main",base,head,*selection],pairs])
+
     def test_hosted_matrix_receipt_requires_the_same_pr_head_before_and_after_reading_checks(self):
         from kit.runtime.promotion_matrix import scanning_receipt
         train=dict(pr=12,base="b"*40,head="a"*40)
