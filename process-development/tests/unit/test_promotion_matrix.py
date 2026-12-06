@@ -198,6 +198,20 @@ class PromotionEvidenceTests(unittest.TestCase):
             self.assertTrue((job/"tmp/qa-matrix"/("pr-8-"+head)/"fixture/round.json").is_file())
             self.assertNotIn("fixture/round.json",files)
             self.assertEqual(measured_rows(evidence,dict(pr=8,head=head,base=base),["check"]),{"check":"PASS"})
+            # Use the registered path through snapshot_matrix, including its supervisor selection.
+            native = dict(kind="macos", image="sha256:" + "1" * 64)
+            binding = dict(slug="example/app", branch="main", matrixExecutor=native)
+            def native_result(directory, dependencies, policy, args):
+                self.assertEqual(args[-2:], ["probe", "check"])
+                self.assertEqual(policy["matrix"][0]["id"], "check")
+                shutil.copyfile(job / "result.tar", directory / "result.tar")
+                return 0, b"captured worker output"
+            with patch("kit.runtime.promotion_matrix.commissioned_dependencies", return_value=root), \
+                    patch("kit.runtime.promotion_matrix.run_native_matrix", side_effect=native_result) as worker:
+                measured = snapshot_matrix(binding,source,dict(pr=8,base=base,head=head),native["image"],
+                                           ["check"],lambda data:hashlib.sha256(data).hexdigest(),prefix=head)
+                self.assertEqual(measured["rows"], {"check":"PASS"})
+                worker.assert_called_once()
             scan_output = "Analyze (python)\tpass\t2s\n"
             captured = root/"process-scanning.json"
             captured.write_text(json.dumps(dict(pr=8,base=base,head=head,exit=0,output=scan_output)))
