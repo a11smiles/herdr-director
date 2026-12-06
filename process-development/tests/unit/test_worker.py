@@ -26,8 +26,10 @@ class WorkerTests(unittest.TestCase):
             digest = hashlib.sha256(module.read_bytes()).hexdigest()
             manifest = {"format": 1, "files": {"runtime/example.py": {"sha256": digest, "mode": 0o644}}}
             (root / "release-manifest.json").write_text(json.dumps(manifest))
-            snapshot = Path(area) / "worker-kit"
+            snapshot = Path(area) / "action" / "worker-kit"
             export_worker_payload(root, snapshot)
+            with self.assertRaises(FileExistsError):
+                export_worker_payload(root, snapshot)
             self.assertEqual(module.read_bytes(), (snapshot / "runtime/example.py").read_bytes())
             self.assertEqual(snapshot.stat().st_mode & 0o777, 0o755)
             self.assertEqual((snapshot / "runtime").stat().st_mode & 0o777, 0o755)
