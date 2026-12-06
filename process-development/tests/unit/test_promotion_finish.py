@@ -122,6 +122,11 @@ class PromotionFinishTests(unittest.TestCase):
             read = Mock(side_effect=[{"workflow_runs":list(runs)},{"jobs":[dict(name=job,status="completed",conclusion="success")]}])
             return train_metadata_check_passed("o/r",branch,train,changed,read)
         self.assertTrue(passed(row))
+        unrelated = dict(row, display_title="trusted-train-99")
+        pages = Mock(side_effect=[{"workflow_runs":[unrelated] * 100}, {"workflow_runs":[row]},
+                                  {"jobs":[dict(name=receipt, status="completed", conclusion="success")]}])
+        self.assertTrue(train_metadata_check_passed("o/r",branch,train,changed,pages))
+        self.assertIn("page=2", pages.call_args_list[1].args[0][-1])
         for difference in (dict(created_at="2026-12-04T17:07:04Z"),dict(conclusion="failure"),dict(status="in_progress"),
                            dict(event="pull_request"),dict(path=".github/workflows/other.yml"),
                            dict(head_repository={"full_name":"other/r"}),dict(display_title="trusted-train-12")):
