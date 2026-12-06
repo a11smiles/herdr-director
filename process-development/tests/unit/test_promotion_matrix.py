@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock,patch
 
 from kit.runtime.dispatch import Refused
-from kit.runtime.promotion_matrix import archive_evidence, measured_rows, snapshot_matrix
+from kit.runtime.promotion_matrix import START, archive_evidence, measured_rows, snapshot_matrix
 
 
 class PromotionEvidenceTests(unittest.TestCase):
@@ -44,6 +44,17 @@ class PromotionEvidenceTests(unittest.TestCase):
             folder = root/"qa-matrix"/("pr-8-"+head)
             self.assertEqual((folder/"check.log").read_text().strip(),head)
             self.assertIn("Matrix from base "+base+".",(folder/"evidence.md").read_text())
+            job = root/"isolated job"
+            job.mkdir()
+            git("bundle","create",str(job/"input.bundle"),"refs/remotes/origin/main","refs/pull/8/head")
+            shutil.copytree(installed,job/"process/scripts")
+            command = ["sh","-c",START,"promotion","refs/remotes/origin/main","refs/pull/8/head",
+                       "main",base,head,"8","probe","check"]
+            run = subprocess.run(command,cwd=job,env=dict(env,PROCESS_MATRIX_JOB_ROOT=str(job)),
+                                 capture_output=True,text=True,timeout=45)
+            self.assertEqual(run.returncode,0,run.stderr)
+            _,evidence = archive_evidence(job/"result.tar",lambda data:hashlib.sha256(data).hexdigest())
+            self.assertEqual(measured_rows(evidence,dict(pr=8,head=head,base=base),["check"]),{"check":"PASS"})
             scan_output = "Analyze (python)\tpass\t2s\n"
             captured = root/"process-scanning.json"
             captured.write_text(json.dumps(dict(pr=8,base=base,head=head,exit=0,output=scan_output)))
