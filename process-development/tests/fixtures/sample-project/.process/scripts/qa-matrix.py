@@ -1105,7 +1105,7 @@ def record_row(evidence, entry, command, outcome, exemptions):
     row_timings.append((entry["id"], start, end, waited, result))
 
 # G5: L854 -> L855-L877; L866 -> L867 L864-L877
-def run_entries(entries, fixture, exemptions, number, clone, folder, path, environ):
+def run_entries(entries, fixture, exemptions, number, clone, folder, path, environ, hosted_checks=None):
     """Execute ordered rows with a single fixture lifetime and no dirty-state reuse."""
     rows, passed, timings, row_timings = [], [], [], []
     consumers, last = fixture_span(fixture, entries)
@@ -1120,8 +1120,16 @@ def run_entries(entries, fixture, exemptions, number, clone, folder, path, envir
             if consumer and not attempted:
                 started, attempted = True, True  # from here a drop is owed, whatever the provisioning does
                 snapshot, blocked = provision_fixture(fixture, clone, folder, path, timings, environ, pooled)
-            *outcome, blocked = run_entry(entry, command, consumer, blocked, number, clone, folder, path, snapshot,
-                                          pooled)
+            if hosted_checks and command==PR_CHECKS+[number] and not consumer:
+                start=current_time()
+                text=hosted_checks["output"]
+                with os.fdopen(private_file(folder,path,entry["id"]+".log"),"wb") as output:
+                    output.write(text.encode())
+                code,summary,result,waited=row_result(command,hosted_checks["exit"],text,None)
+                outcome=(code,summary,result,start,current_time(),waited)
+            else:
+                *outcome, blocked = run_entry(entry, command, consumer, blocked, number, clone, folder, path, snapshot,
+                                              pooled)
             record_row((rows, passed, row_timings), entry, command, outcome, exemptions)
             if index == last and started:
                 started = False
@@ -1179,7 +1187,14 @@ def run(number, environ, ref=None):
             exemptions = read_exemptions(clone, [entry["id"] for entry in entries])
             selection = (base,capture[3:]) if snapshot and len(capture)>3 else ref
             entries = chosen_rows(entries, selection)
-            rows, passed, timings = run_entries(entries, fixture, exemptions, number, clone, folder, path, environ)
+            extra = {}
+            if snapshot and not ref and os.path.isfile("/run/process-scanning.json"):
+                with open("/run/process-scanning.json",encoding="utf-8") as file:
+                    checks=json.load(file)
+                if (checks["pr"],checks["base"],checks["head"])!=(int(number),base,head):
+                    raise Failure("qa-matrix: hosted scanning receipt differs from the measured PR")
+                extra["hosted_checks"]=checks
+            rows, passed, timings = run_entries(entries, fixture, exemptions, number, clone, folder, path, environ,**extra)
         finally:
             remove_clone(folder)
             signal.pthread_sigmask(signal.SIG_SETMASK, held)

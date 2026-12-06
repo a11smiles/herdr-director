@@ -12,6 +12,7 @@ from .dispatch import Refused
 from .worker import worker_argv
 from .update import export_worker_payload
 from .train_source import git
+from .tracker import query
 
 
 START = """
@@ -52,6 +53,22 @@ def mount(path,target,readonly):
 MATRIX_STORAGE_BYTES = 2 * 1024**3
 
 
+def scanning_receipt(slug,train,*,read=query,run=subprocess.run):
+    fields = ["pr","view",str(train["pr"]),"--repo",slug,"--json","headRefOid,baseRefOid,headRepository"]
+    def confirm():
+        pr = read(fields)
+        if (pr.get("headRefOid")!=train["head"] or pr.get("baseRefOid")!=train["base"] or
+                (pr.get("headRepository") or {}).get("nameWithOwner","").casefold()!=slug.casefold()):
+            raise Refused("hosted scanning checks belong to a different train revision")
+    confirm()
+    result = run(["gh","pr","checks",str(train["pr"]),"--repo",slug],capture_output=True,text=True,
+                 stdin=subprocess.DEVNULL,timeout=90)
+    confirm()
+    if result.returncode not in (0,1,8) or not result.stdout.strip():
+        raise Refused("hosted scanning check inventory is unavailable")
+    return dict(pr=train["pr"],base=train["base"],head=train["head"],exit=result.returncode,output=result.stdout)
+
+
 def matrix_storage(output,browser):
     # Only the result file is writable on the host. Scratch pages can use the VM's
     # swap file within the worker's explicit memory-plus-swap budget.
@@ -73,6 +90,21 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
     head_ref = f"refs/pull/{pr}/head"
     with tempfile.TemporaryDirectory(prefix="promotion-matrix-") as tmp:
         root = Path(tmp)
+        policy = json.loads(git(source, "show", base+":.process/project.json"))
+        hosted_mount = []
+        if not baseline and any(entry.get("id") in rows and entry.get("command")==["gh","pr","checks","<pr number>"]
+                                for entry in policy.get("matrix",[])):
+            if head!=train["head"]:
+                raise Refused("hosted scanning checks require the actual PR head")
+            receipt = scanning_receipt(binding["slug"],train)
+            scan = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/qa-matrix.py"))["scanning_result"]
+            summary,status = scan(receipt["output"].splitlines())
+            if status!="PASS":
+                raise Refused("hosted scanning checks at "+head+": "+summary)
+            captured = root/"scanning.json"
+            captured.write_text(json.dumps(receipt))
+            captured.chmod(0o444)
+            hosted_mount = ["--mount",mount(captured,"/run/process-scanning.json",True)]
         bundle = root/"input.bundle"
         subprocess.run(["git","--no-replace-objects","-C",source,"bundle","create",bundle,base_ref,head_ref],
                        check=True,capture_output=True,timeout=300)
@@ -82,7 +114,6 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
         output.chmod(0o666)
         mode = "probe" if prefix is not None else "baseline" if baseline else "train"
         command = ["sh","-c",START,"promotion",base_ref,head_ref,branch,base,head,str(pr),mode,",".join(rows)]
-        policy = json.loads(git(source, "show", base+":.process/project.json"))
         browser = any(check.get("source")=="qa-row" and check.get("kind")=="e2e"
                       and any(fnmatch.fnmatchcase(row,check["name"]) for row in rows)
                       for check in policy.get("prMetadata",{}).get("requiredChecks",[]))
@@ -91,7 +122,7 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
         kit = export_worker_payload(Path(__file__).resolve().parents[1], root/"worker-kit")
         argv[pos:pos] = ["--mount",mount(bundle,"/input.bundle",True),
                          "--mount",mount(kit,"/process",True),
-                         *matrix_storage(output,browser)]
+                         *hosted_mount,*matrix_storage(output,browser)]
         code,log = run_container(argv,image,command)
         log_digest = archive(log)
         if code not in (0,1):

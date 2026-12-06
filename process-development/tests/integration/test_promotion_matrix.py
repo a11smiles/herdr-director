@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from kit.runtime.promotion_matrix import matrix_storage, snapshot_matrix
 from kit.runtime.build_checks import run_container
+from kit.runtime.dispatch import Refused
 from kit.runtime.worker import worker_argv
 from kit.runtime.promotion_record import matrix_record
 from kit.runtime.promotion_baseline import compare_baseline,isolate_matrix_failure
@@ -16,6 +17,36 @@ from kit.runtime.train_source import train_source
 
 
 class PromotionMatrixTests(unittest.TestCase):
+    def test_offline_worker_records_controller_scanning_output_for_its_exact_pr(self):
+        image = subprocess.check_output(["docker","image","inspect","--format","{{.Id}}",
+                                         "process-vetting-native-director:disposable"],text=True).strip()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            def git(*args):
+                return subprocess.check_output(["git","-C",root,*args],text=True).strip()
+            git("init","-qb","main","--template=")
+            config=root/".process/project.json"
+            config.parent.mkdir()
+            config.write_text(json.dumps(dict(repository=dict(slug="example/repo",defaultBranch="main"),
+                              matrix=[dict(id="codeql",command=["gh","pr","checks","<pr number>"])])))
+            git("add",".")
+            git("-c","user.name=fixture","-c","user.email=fixture@localhost","commit","-qm","Scanning policy")
+            head=git("rev-parse","HEAD")
+            for ref in ("refs/pull/7/head","refs/remotes/origin/main"):
+                git("update-ref",ref,head)
+            binding=dict(slug="example/repo",branch="main")
+            train=dict(pr=7,base=head,head=head)
+            output="Analyze (python)\tpass\t3s\n"
+            with patch("kit.runtime.promotion_matrix.scanning_receipt",return_value=dict(train,exit=0,output=output)):
+                result=snapshot_matrix(binding,root,train,image,["codeql"],lambda data:save_bytes(root/"evidence",data))
+            self.assertEqual(result["rows"],{"codeql":"PASS"})
+            self.assertEqual(result["files"]["codeql.log"],hashlib.sha256(output.encode()).hexdigest())
+            for observed in ("Analyze (python)\tpending\t0\n","Analyze (python)\tfail\t2s\n"):
+                with patch("kit.runtime.promotion_matrix.scanning_receipt",return_value=dict(train,exit=1,output=observed)), \
+                        patch("kit.runtime.promotion_matrix.run_container") as launch,self.assertRaises(Refused):
+                    snapshot_matrix(binding,root,train,image,["codeql"],None)
+                launch.assert_not_called()
+
     def test_storage_limits_stop_worker_writes_before_the_container_exits(self):
         image = subprocess.check_output(["docker","image","inspect","--format","{{.Id}}",
                                          "process-vetting-native-director:disposable"],text=True).strip()
