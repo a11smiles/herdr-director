@@ -156,11 +156,13 @@
   "scripts/row-runner": ["test_retained_entrypoints.WrapperTests.test_shared_runner_records_a_row_from_a_project_without_local_kit_scripts"],
   "scripts/row-runner.py": ["test_retained_entrypoints.WrapperTests.test_shared_runner_records_a_row_from_a_project_without_local_kit_scripts"],
   "scripts/qa-matrix.sh": [
+    "test_promotion_matrix.PromotionEvidenceTests.test_native_fixture_probe_uses_the_base_lease_and_measures_the_pull_head",
     "test_retained_entrypoints.WrapperTests.test_shared_qa_matrix_clones_the_requested_commit_from_the_selected_checkout",
     "test_promotion_matrix.PromotionEvidenceTests.test_offline_train_and_probe_pass_fixture_options_to_native_supervisor",
     "test_promotion_matrix.PromotionEvidenceTests.test_offline_probe_uses_the_captured_repository_at_its_installed_location"
   ],
   "scripts/qa-matrix.py": [
+    "test_promotion_matrix.PromotionEvidenceTests.test_native_fixture_probe_uses_the_base_lease_and_measures_the_pull_head",
     "test_retained_entrypoints.WrapperTests.test_shared_qa_matrix_clones_the_requested_commit_from_the_selected_checkout",
     "test_train_source.TrainSourceTests.test_offline_matrix_reads_its_base_and_head_from_the_pinned_repository",
     "test_promotion_matrix.PromotionEvidenceTests.test_offline_train_and_probe_pass_fixture_options_to_native_supervisor",
