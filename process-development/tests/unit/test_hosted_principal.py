@@ -26,6 +26,8 @@ class HostedPrincipalTest(unittest.TestCase):
                 reviews = [review("Owner", withdrawal, 2), original, review("owner", "COMMENTED", 3)]
                 pr = dict(headRefOid=head, labels=dict(nodes=[dict(name="security-reviewed")]), reviews=dict(nodes=reviews))
                 self.assertFalse(approved(pr, settings))
+                reviews[0]["commit"] = dict(oid="b" * 40)
+                self.assertFalse(approved(pr, settings))
                 reviews.append(review("second", "APPROVED", 4))
                 self.assertTrue(approved(pr, settings))
 
@@ -40,16 +42,25 @@ class HostedPrincipalTest(unittest.TestCase):
         job = dict(id=21, name="verify", status="completed", conclusion="failure", head_sha=head, run_id=17, run_attempt=2)
         merge_blob = "b"*40
         checkout = merge
+        merged = False
+        checkout_pr = 4
+        ancestry = "ahead"
         def api(*args, **kwargs):
             url = args[-1]
             if args[0] == "run":
                 self.assertEqual(args[1:], ("view","17","--repo",slug,"--attempt","2","--job","21","--log"))
-                return ("verify\tcheckout\t2026-01-01T00:00:00Z [command]/usr/bin/git log -1 --format=%H\n"
+                return (f"verify\tcheckout\t2026-01-01T00:00:00Z [command]/usr/bin/git fetch origin +{checkout}:refs/remotes/pull/{checkout_pr}/merge\n"
+                        "verify\tcheckout\t2026-01-01T00:00:00Z [command]/usr/bin/git log -1 --format=%H\n"
                         "verify\tcheckout\t2026-01-01T00:00:00Z " + checkout + "\n").encode()
             if url.endswith("/pulls/4"):
-                return dict(base=association["base"] | dict(ref="main"), head=dict(sha=head), merge_commit_sha=merge)
+                return dict(base=dict(ref="main", sha="1"*40 if merged else base), head=dict(sha=head),
+                            merge_commit_sha="2"*40 if merged else merge, merged=merged)
             if url.endswith("/git/commits/" + merge):
                 return dict(parents=[dict(sha=base), dict(sha=head)])
+            if url.endswith("/git/commits/" + "2"*40):
+                return dict(parents=[dict(sha="3"*40), dict(sha=head)])
+            if url.endswith("/compare/" + base + "..." + "3"*40):
+                return dict(status=ancestry)
             if url.endswith("?ref=" + merge):
                 return {"sha": merge_blob}
             if "/contents/" in url:
@@ -71,6 +82,19 @@ class HostedPrincipalTest(unittest.TestCase):
             checkout = head
             self.assertEqual(measured(slug, "main", head, 4, path), {"verify": "not run"})
             checkout = merge
+            merged = True
+            self.assertEqual(measured(slug, "main", head, 4, path), {"verify": "passed"})
+            run["pull_requests"] = []
+            self.assertEqual(measured(slug, "main", head, 4, path), {"verify": "passed"})
+            checkout_pr = 5
+            self.assertNotIn("passed", measured(slug, "main", head, 4, path).values())
+            checkout_pr = 4
+            ancestry = "diverged"
+            self.assertNotIn("passed", measured(slug, "main", head, 4, path).values())
+            ancestry = "ahead"
+            merge_blob = "e"*40
+            self.assertNotIn("passed", measured(slug, "main", head, 4, path).values())
+            merged = False
             run["path"] = ".github/workflows/another.yml"
             self.assertEqual(measured(slug, "main", head, 4, path), {})
 
