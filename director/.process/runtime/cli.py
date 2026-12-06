@@ -11,7 +11,7 @@ import stat
 import subprocess
 import sys
 
-from .config import project_binding
+from .config import broker_config, project_binding
 from .tracker import selection_queue
 from .jobs import MANAGED_JOBS
 from .iteration import selected_iteration
@@ -26,11 +26,6 @@ from .registration import initialize_project, register
 from .migration import inspect_existing_task
 from .requirement_size import requirement_size
 from .handoff_transport import receive as receive_handoff,transmit as transmit_handoff
-
-
-def broker_config(slug):
-    project_id = hashlib.sha256(slug.encode()).hexdigest()
-    return Path.home() / ".process" / "brokers" / (project_id + ".json")
 
 
 def agent_socket(slug):

@@ -1,6 +1,7 @@
 """Run the installed matrix supervisor against a captured promotion source."""
 from pathlib import Path
 import json
+import re
 import runpy
 import subprocess
 import tarfile
@@ -16,33 +17,88 @@ from .tracker import query
 
 START = """
 set -eu
-git init --bare --quiet --template= /tmp/train-source
-git -C /tmp/train-source fetch -q --no-tags /input.bundle "$1:$1" "$2:$2"
+if [ -n "${PROCESS_MATRIX_JOB_ROOT:-}" ]; then
+    cd "$PROCESS_MATRIX_JOB_ROOT"
+    job=$(pwd -P)
+    source="$job/train-source"
+    kit="$job/process"
+    bundle="$job/input.bundle"
+    output="$job/result.tar"
+    TMPDIR="$job/tmp"
+    mkdir -m 700 "$TMPDIR"
+else
+    source=/tmp/train-source
+    kit=/process
+    bundle=/input.bundle
+    output=/result.tar
+    TMPDIR=/var/tmp
+fi
+base_ref=$1 head_ref=$2 branch=$3 base=$4 head=$5 pr=$6 mode=$7 rows=$8
+shift 8
+git init --bare --quiet --template= "$source"
+git -C "$source" fetch -q --no-tags "$bundle" "$base_ref:$base_ref" "$head_ref:$head_ref"
 # A row's clone gets its origin tracking branch from the source's local branch.
-git -C /tmp/train-source update-ref "refs/heads/$3" "$1"
-export PROCESS_PROJECT_ROOT=/tmp/train-source TMPDIR=/var/tmp
+git -C "$source" update-ref "refs/heads/$branch" "$base_ref"
+export PROCESS_PROJECT_ROOT="$source" TMPDIR
 # Installed tools read the project's fixture variable names from this location.
 # The disconnected input is a bare repository, so publish its captured base policy.
 mkdir "$PROCESS_PROJECT_ROOT/.process"
-git -C "$PROCESS_PROJECT_ROOT" show "$4:.process/project.json" > "$PROCESS_PROJECT_ROOT/.process/project.json"
+git -C "$source" show "$base:.process/project.json" > "$source/.process/project.json"
+lease=
+if [ -n "${PROCESS_MATRIX_JOB_ROOT:-}" ]; then
+    lease_path=.process/project/test-environment
+    entry=$(git -C "$source" ls-tree "$base" -- "$lease_path")
+    if [ -n "$entry" ]; then
+        needs_lease=$(python3 -IB -c '
+import json, sys
+with open(sys.argv[1]) as stream:
+    fixture_rows = json.load(stream).get("matrixFixture", {}).get("rows", [])
+selected = fixture_rows if sys.argv[2] == "train" else sys.argv[3].split(",")
+print(int(bool(set(selected).intersection(fixture_rows))))
+' "$source/.process/project.json" "$mode" "$rows")
+        if [ "$needs_lease" = 1 ]; then
+            case "$entry" in "100755 blob "*) ;; *) exit 2 ;; esac
+            git -C "$source" worktree add --quiet --detach "$job/lease-source" "$base"
+            lease="$job/lease-source/$lease_path"
+        fi
+    fi
+fi
+measure_matrix() {
+    if [ -z "$lease" ]; then
+        "$kit/scripts/qa-matrix.sh" "$@"
+        return
+    fi
+    # Let the project clean up a measured failure. Preserve its original matrix
+    # status separately because the lease wrapper maps failed commands to its own exits.
+    "$lease" daily-merge --task "$pr" sh -c '
+        record=$1
+        shift
+        rc=0
+        "$@" || rc=$?
+        case "$rc" in 0|1) echo "$rc" > "$record" ;; *) exit "$rc" ;; esac
+    ' measure "$job/matrix-status" "$kit/scripts/qa-matrix.sh" "$@" || return 2
+    rc=$(cat "$job/matrix-status") || return 2
+    case "$rc" in 0|1) return "$rc" ;; *) return 2 ;; esac
+}
 status=0
-if [ "$7" = baseline ]; then
-    git -C /tmp/train-source remote add origin /tmp/train-source
-    /process/scripts/qa-matrix.sh --ref "$4" --rows "$8" || status=$?
-    set -- "$TMPDIR"/qa-matrix/ref-"$4"-*
-elif [ "$7" = probe ]; then
-    git -C /tmp/train-source merge-base --is-ancestor "$4" "$5"
-    git -C /tmp/train-source merge-base --is-ancestor "$5" "$2"
-    git -C /tmp/train-source update-ref "$2" "$5"
-    /process/scripts/qa-matrix.sh --offline-probe "$3" "$4" "$5" "$6" "$8" || status=$?
-    set -- "$TMPDIR/qa-matrix/pr-$6-$5"
+if [ "$mode" = baseline ]; then
+    git -C "$source" remote add origin "$source"
+    measure_matrix --ref "$base" --rows "$rows" "$@" || status=$?
+    set -- "$TMPDIR"/qa-matrix/ref-"$base"-*
+elif [ "$mode" = probe ]; then
+    git -C "$source" merge-base --is-ancestor "$base" "$head"
+    git -C "$source" merge-base --is-ancestor "$head" "$head_ref"
+    git -C "$source" update-ref "$head_ref" "$head"
+    measure_matrix --offline-probe "$branch" "$base" "$head" "$pr" "$rows" "$@" || status=$?
+    set -- "$TMPDIR/qa-matrix/pr-$pr-$head"
 else
-    /process/scripts/qa-matrix.sh --offline-train "$3" "$4" "$5" "$6" || status=$?
-    set -- "$TMPDIR/qa-matrix/pr-$6-$5"
+    measure_matrix --offline-train "$branch" "$base" "$head" "$pr" "$@" || status=$?
+    set -- "$TMPDIR/qa-matrix/pr-$pr-$head"
 fi
 case "$status" in 0|1)
     [ "$#" -eq 1 ] && [ -f "$1/evidence.md" ] || exit 2
-    tar -C "$1" -cf /result.tar .
+    # The fixture directory holds private credentials and recovery manifests.
+    tar -C "$1" --exclude=./fixture -cf "$output" .
 esac
 exit "$status"
 """
@@ -57,6 +113,17 @@ def mount(path,target,readonly):
 
 MATRIX_SCRATCH_BYTES = 3 * 1024**3
 MATRIX_FILE_BYTES = 2 * 1024**3
+
+
+def matrix_image(config):
+    if "matrixExecutor" not in config:
+        return config["workerImage"]
+    executor = config["matrixExecutor"]
+    if (not isinstance(executor, dict) or executor.get("kind") != "macos"
+            or not isinstance(executor.get("image"), str)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", executor["image"])):
+        raise Refused("invalid registered macOS matrix image")
+    return executor["image"]
 
 
 def scanning_receipt(slug,train,*,read=query,run=subprocess.run):
@@ -85,6 +152,8 @@ def matrix_storage(output):
 
 def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,prefix=None):
     """Return measured output for the exact source. Caller must reobserve the live PR."""
+    if "matrixExecutor" in binding:
+        raise Refused("the registered native matrix requires a commissioned isolated executor")
     branch = binding["branch"]
     pr,base,head = train["pr"],train["base"],train["head"]
     if prefix is not None:
@@ -109,7 +178,7 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
             captured = root/"scanning.json"
             captured.write_text(json.dumps(receipt))
             captured.chmod(0o444)
-            hosted_mount = ["--mount",mount(captured,"/run/process-scanning.json",True)]
+            hosted_mount = ["--mount",mount(captured,"/process-scanning.json",True)]
         bundle = root/"input.bundle"
         subprocess.run(["git","--no-replace-objects","-C",source,"bundle","create",bundle,base_ref,head_ref],
                        check=True,capture_output=True,timeout=300)
