@@ -977,12 +977,14 @@ def intermediate_review(pr, head, settings):
 
 
 def human_approval(pr, settings):
-    """Whether a human approved the PR while it carries the security-reviewed label."""
+    """Whether a human approved the labeled PR at its current head."""
     if SECURITY_LABEL not in [node.get("name") for node in nodes(pr, "labels")]:
         return False
     for review in nodes(pr, "reviews"):
         author = review.get("author") or {}
         login = author.get("login") or ""
+        if (review.get("commit") or {}).get("oid") != pr["headRefOid"]:
+            continue
         if review.get("state") == "APPROVED" and author.get("__typename") != "Bot" and login and \
                 not agent_author(login, settings["agentAuthors"]):
             return True
