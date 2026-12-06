@@ -256,6 +256,13 @@ class WrapperTests(unittest.TestCase):
                                 text=True,capture_output=True,timeout=15)
             self.assertEqual(done.returncode,2,done.stderr)
             self.assertIn("run-checks refused fixture pool foreign",done.stderr)
+            flat = root/"machine"/".process"
+            shutil.copytree(SCRIPTS, flat/"scripts")
+            (flat/"release-manifest.json").write_text("{}")
+            installed = subprocess.run([flat/"scripts/run-checks.sh","--pool","foreign"],cwd=root,
+                                       env=dict(os.environ,PROCESS_PROJECT_ROOT=tmp),text=True,capture_output=True,timeout=15)
+            self.assertIn("run-checks refused fixture pool foreign", installed.stderr)
+            self.assertEqual(installed.returncode, 2)
             quota = root/"cpu.max"
             quota.write_text("100000 100000")
             with patch.dict(os.environ, PROCESS_PROJECT_ROOT=tmp), patch("os.cpu_count", return_value=24):
