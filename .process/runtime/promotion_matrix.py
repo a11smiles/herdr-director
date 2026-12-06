@@ -303,7 +303,8 @@ def run_native_matrix(job, cache, policy, args):
         (job / name).mkdir(mode=0o700)
     (job / "tools/git").symlink_to("/Applications/Xcode.app/Contents/Developer/usr/bin/git")
     for name in ("store", "cache"):
-        shutil.copytree(cache / name, job / name, symlinks=True)
+        # macOS falls back to a regular copy when the workspace is on another volume.
+        subprocess.run(["/bin/cp", "-cR", cache / name, job / name], check=True, timeout=600)
     registration = job / "registration"
     (registration / ".process").mkdir(parents=True)
     (registration / ".process/project.json").write_text(json.dumps(policy))
