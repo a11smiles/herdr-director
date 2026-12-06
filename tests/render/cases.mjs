@@ -9,6 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { fixtureUpdater } from "./signed-fixture.mjs";
 const store = await import(new URL("../../mods/director/lib/store.js", import.meta.url).href);
 const roi = await import(new URL("../../mods/director/lib/roi.js", import.meta.url).href);
 const M = await import(new URL("../../mods/director/lib/roi-math.js", import.meta.url).href);
@@ -355,10 +356,10 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
   const { reposView } = await import("../../mods/director/views/repos.js");
   const home = mkdtempSync(join(tmpdir(), "director-install-"));
   const kit = join(home, ".process");
-  const update = fileURLToPath(new URL("../../director/bin/director-process-update", import.meta.url));
   const clone = join(home, "test checkout");
   const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1", PYTHONDONTWRITEBYTECODE: "1" };
   process.once("exit", () => rmSync(home, { recursive: true, force: true }));
+  const update = fixtureUpdater(fileURLToPath(new URL("../../", import.meta.url)), home);
   execFileSync(update, [], { env });
   execFileSync("git", ["init", "-q", "-b", "trunk", clone], { env });
   execFileSync("git", ["-C", clone, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
