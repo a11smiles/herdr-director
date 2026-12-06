@@ -729,9 +729,12 @@ def run_row(entry, command, clone, folder, path, environ=None, interruptible=Tru
     if not os.path.isdir(cwd):
         return None, None, "BLOCKED: folder %s isn't at the head" % entry["cwd"], 0
     args = row_argv(entry, command, clone)
+    # A row may run a separate matrix for its own PR.
+    environ = dict(os.environ if environ is None else environ)
+    environ.pop("PROCESS_MATRIX_EXPECTED_HEAD", None)
+    environ.pop("PROCESS_MATRIX_PROMOTION", None)
     if not LOCAL_KIT:
         # Every row now runs inside its own checked-out head or its verified fixture checkout.
-        environ = dict(os.environ if environ is None else environ)
         environ.pop("PROCESS_PROJECT_ROOT",None)
     refusal = entry["id"] + ".refusal"
     if entry.get("heavy"):
