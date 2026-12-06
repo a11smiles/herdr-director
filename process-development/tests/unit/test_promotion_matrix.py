@@ -14,6 +14,23 @@ from kit.runtime.promotion_matrix import START, archive_evidence, measured_rows,
 
 
 class PromotionEvidenceTests(unittest.TestCase):
+    def test_first_matrix_use_installs_inputs_from_its_exact_image_once(self):
+        from kit.runtime.promotion_matrix import commissioned_dependencies
+        with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {"HOME": directory}):
+            image = "sha256:" + "3" * 64
+            def supply(identity, destination):
+                self.assertEqual(identity, image)
+                with tarfile.open(destination, "w:gz") as source:
+                    for name in ("nuget/pkg", "wheels/parser", "cache/index", "store/content"):
+                        entry = tarfile.TarInfo(name)
+                        entry.size = 2
+                        source.addfile(entry, io.BytesIO(b"ok"))
+            with patch("kit.runtime.promotion_matrix.copy_native_archive", side_effect=supply) as fetch:
+                cache = commissioned_dependencies("example/app", image)
+                self.assertEqual((cache / "nuget/pkg").read_bytes(), b"ok")
+                self.assertEqual(commissioned_dependencies("example/app", image), cache)
+                fetch.assert_called_once()
+
     def test_native_measurement_requires_dependencies_for_the_project_and_image(self):
         from kit.runtime.promotion_matrix import commissioned_dependencies
         with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {"HOME": directory}):
