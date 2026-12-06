@@ -1,7 +1,6 @@
 """Run the installed matrix supervisor against a captured promotion source."""
 from pathlib import Path
 import json
-import fnmatch
 import runpy
 import subprocess
 import tarfile
@@ -69,13 +68,13 @@ def scanning_receipt(slug,train,*,read=query,run=subprocess.run):
     return dict(pr=train["pr"],base=train["base"],head=train["head"],exit=result.returncode,output=result.stdout)
 
 
-def matrix_storage(output,browser):
+def matrix_storage(output):
     # Only the result file is writable on the host. Scratch pages can use the VM's
     # swap file within the worker's explicit memory-plus-swap budget.
     size = MATRIX_STORAGE_BYTES
     return ["--mount",mount(output,"/result.tar",False),
             f"--tmpfs=/var/tmp:rw,exec,nosuid,nodev,mode=1777,size={size}",
-            f"--ulimit=fsize={size}:{size}", "--memory-swap=4g" if browser else "--memory-swap=2g"]
+            f"--ulimit=fsize={size}:{size}", "--memory-swap=5g"]
 
 
 def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,prefix=None):
@@ -114,16 +113,13 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
         output.chmod(0o666)
         mode = "probe" if prefix is not None else "baseline" if baseline else "train"
         command = ["sh","-c",START,"promotion",base_ref,head_ref,branch,base,head,str(pr),mode,",".join(rows)]
-        browser = any(check.get("source")=="qa-row" and check.get("kind")=="e2e"
-                      and any(fnmatch.fnmatchcase(row,check["name"]) for row in rows)
-                      for check in policy.get("prMetadata",{}).get("requiredChecks",[]))
-        argv = worker_argv(image,command,browser=browser)
+        argv = worker_argv(image,command,matrix=True)
         pos = argv.index(image)
         kit = export_worker_payload(Path(__file__).resolve().parents[1], root/"worker-kit")
         argv[pos:pos] = ["--mount",mount(bundle,"/input.bundle",True),
                          "--mount",mount(kit,"/process",True),
-                         *hosted_mount,*matrix_storage(output,browser)]
-        code,log = run_container(argv,image,command)
+                         *hosted_mount,*matrix_storage(output)]
+        code,log = run_container(argv,image,command,wait_timeout=7200)
         log_digest = archive(log)
         if code not in (0,1):
             raise Refused(f"promotion matrix could not measure the train (exit {code}, log {log_digest})")
