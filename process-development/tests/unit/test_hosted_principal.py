@@ -68,8 +68,10 @@ class HostedPrincipalTest(unittest.TestCase):
         report = {"metadata": hashlib.sha256(canonical(metadata)).hexdigest(), "drops": [], "assessment": action["assessment"]}
         job = {"job": "train-promotion", "promotion": {"branch": pr["headRefName"], "train": {"pr": 24, "head": head, "base": base}},
                "preparation": {"included": included, "principalReport": report, "principalAction": "sample"}}
+        record = {"base": base, "included": included, "matrix": [], "runs": []}
         build = {"job": "train-build", "metadata": hashlib.sha256(canonical({"prs": included})).hexdigest(),
-                 "publication": {"pr": 24, "branch": pr["headRefName"], "head": head}}
+                 "publication": {"pr": 24, "branch": pr["headRefName"], "head": head,
+                                 "record": hashlib.sha256(canonical(record)).hexdigest()}}
         event = {"purpose": "project-state", "version": 1, "project": slug, "parent": None,
                  "state": {"project": slug, "jobs": {"slot": job, "build": build}, "actions": {"sample": action}}}
         with tempfile.TemporaryDirectory() as folder:
@@ -85,8 +87,9 @@ class HostedPrincipalTest(unittest.TestCase):
             def query(*args, **kwargs):
                 return api[args[-1].removeprefix(f"repos/{slug}/")]
             with patch.dict(verify.__globals__, {"gh": query}), patch("time.sleep"):
-                record = {"base": base, "included": included}
                 verify(slug, pr, "main", record, metadata)
+                with self.assertRaisesRegex(verify.__globals__["BadInput"], "principal evidence"):
+                    verify(slug, pr, "main", dict(record, runs=[{"run": "different"}]), metadata)
                 with self.assertRaisesRegex(verify.__globals__["BadInput"], "principal evidence"):
                     verify(slug, pr, "main", record, metadata, True, True)
                 report["aggregate"] = dict(base=base,head=head,passed=True)
