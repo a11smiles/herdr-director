@@ -20,6 +20,25 @@ class Trust:
 
 
 class UpdateTests(unittest.TestCase):
+    def test_legacy_script_or_adapter_with_interpreter_options_delays_removal(self):
+        from kit.runtime.update import require_legacy_drain
+        release = self.user/"releases"/self.digest
+        release.mkdir(parents=True)
+        (self.user/"current").symlink_to(release)
+        for prefix, name in ((self.user/"current","scripts/qa-matrix.py"),
+                             (release,"adapters/codex/review.py")):
+            program = prefix/name
+            program.parent.mkdir(parents=True)
+            program.write_text("print('ready',flush=True)\ninput()\n")
+            with subprocess.Popen([sys.executable,"-I","-B","-X","utf8",program],
+                                  stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as proc:
+                try:
+                    self.assertEqual(proc.stdout.readline().strip(),"ready")
+                    with patch("subprocess.check_output",return_value=""), self.assertRaisesRegex(ValueError,"drain"):
+                        require_legacy_drain(release.parent)
+                finally:
+                    proc.communicate("\n",timeout=10)
+
     def test_compatibility_entry_releases_its_snapshot_after_an_error_exit(self):
         kit = Path(__file__).resolve().parents[2]/"kit"
         self.user = self.root/"home/.process"
