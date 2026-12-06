@@ -1,6 +1,7 @@
 """Run the installed matrix supervisor against a captured promotion source."""
 from pathlib import Path
 import hashlib
+import fcntl
 import json
 import os
 import re
@@ -212,12 +213,61 @@ def commissioned_dependencies(slug, image):
     home = Path.home().resolve()
     project = hashlib.sha256(slug.encode()).hexdigest()
     cache = home / ".process/state/projects" / project / "matrix-dependencies" / image[7:]
-    ancestors = (home / part for part in cache.relative_to(home).parents if part != Path("."))
-    inputs = (cache / name for name in ("store", "cache", "nuget", "wheels"))
-    for path in (*ancestors, cache, *inputs):
-        if not path.is_dir() or path.is_symlink() or path.stat().st_mode & 0o022 or path.stat().st_uid != os.getuid():
+    def owner_directory(path):
+        if (not path.is_dir() or path.is_symlink() or path.stat().st_mode & 0o022
+                or path.stat().st_uid != os.getuid()):
             raise Refused(reason)
+    for ancestor in reversed(cache.relative_to(home).parents):
+        if ancestor != Path("."):
+            path = home / ancestor
+            path.mkdir(mode=0o700, exist_ok=True)
+            owner_directory(path)
+    names = ("store", "cache", "nuget", "wheels")
+    with (cache.parent / ".install-lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not os.path.lexists(cache):
+            with tempfile.TemporaryDirectory(dir=cache.parent) as tmp:
+                package = Path(tmp) / "dependencies.tar.gz"
+                copy_native_archive(image, package)
+                staging = Path(tmp) / "inputs"
+                staging.mkdir(mode=0o700)
+                with tarfile.open(package, "r|gz") as archive:
+                    for member in archive:
+                        relative = Path(member.name)
+                        if (relative.is_absolute() or ".." in relative.parts or not relative.parts
+                                or relative.parts[0] not in names or not (member.isdir() or member.isreg())):
+                            raise Refused("invalid native matrix dependency archive")
+                        target = staging / relative
+                        if member.isdir():
+                            target.mkdir(mode=0o700, parents=True, exist_ok=True)
+                        else:
+                            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                            with target.open("xb") as output:
+                                shutil.copyfileobj(archive.extractfile(member), output)
+                                os.fchmod(output.fileno(), 0o700 if member.mode & 0o111 else 0o600)
+                for name in names:
+                    owner_directory(staging / name)
+                staging.rename(cache)
+        for path in (cache, *(cache / name for name in names)):
+            owner_directory(path)
     return cache
+
+
+def copy_native_archive(image, destination):
+    """Read the native dependency archive from a stopped container with no host mounts."""
+    create = subprocess.run(["docker","create","--pull=never","--network=none","--read-only",
+                             "--cap-drop=ALL","--entrypoint=/bin/true",image],
+                            capture_output=True,text=True,timeout=90)
+    container = create.stdout.strip()
+    if create.returncode or not re.fullmatch(r"[0-9a-f]{64}",container):
+        raise Refused("the registered native matrix requires a commissioned isolated executor image")
+    try:
+        result = subprocess.run(["docker","cp",container+":/opt/process-matrix-dependencies.tar.gz",destination],
+                                capture_output=True,timeout=600)
+        if result.returncode or destination.is_symlink() or not destination.is_file():
+            raise Refused("the registered native matrix image lacks its dependency archive")
+    finally:
+        subprocess.run(["docker","rm","--volumes",container],capture_output=True,check=True,timeout=60)
 
 
 def scanning_receipt(slug,train,*,read=query,run=subprocess.run):
