@@ -25,10 +25,29 @@ class ConfigTests(unittest.TestCase):
             self.assertTrue(result["created"])
             data = json.loads(file.read_bytes())
             self.assertEqual(data["repository"]["defaultBranch"], "trunk")
+            self.assertEqual(data["train"]["branchPrefix"], "train/")
+            kit = Path(__file__).resolve().parents[2]/"kit"
+            workflow = ".github/workflows/trusted-train.yml"
+            assets = {workflow: kit/"templates/trusted-train.yml"}
+            for name in ("agent_logs.py", "train_project.py", "pr-metadata.py"):
+                assets[".github/process-validator/"+name] = kit/"scripts"/name
+            self.assertEqual(set(result["installed"]), set(assets))
+            for path, source in assets.items():
+                self.assertEqual((root/path).read_bytes(), source.read_bytes())
             data["director"]["settings"]["openPrLimit"] = 1
             original = json.dumps(data)
             file.write_text(original)
             self.assertFalse(initialize_project(root, "example/project")["created"])
+            self.assertEqual(file.read_text(), original)
+            self.assertEqual(initialize_project(root, "example/project")["installed"], [])
+            (root/workflow).unlink()
+            self.assertEqual(initialize_project(root, "example/project")["installed"], [workflow])
+            (root/workflow).write_text("project-owned workflow")
+            (root/".github/process-validator/agent_logs.py").unlink()
+            with self.assertRaisesRegex(Refused, "trusted-train.yml"):
+                initialize_project(root, "example/project")
+            self.assertEqual((root/workflow).read_text(), "project-owned workflow")
+            self.assertFalse((root/".github/process-validator/agent_logs.py").exists())
             self.assertEqual(file.read_text(), original)
             with self.assertRaises(Refused):
                 initialize_project(root, "example/other")
