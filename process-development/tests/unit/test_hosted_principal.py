@@ -65,9 +65,13 @@ class HostedPrincipalTest(unittest.TestCase):
                   "commit": {"oid": "a" * 40}}
         pr = {"headRefOid": "a" * 40, "reviews": {"nodes": [review]},
               "labels": {"nodes": [{"name": "security-reviewed"}]}}
-        self.assertTrue(approved(pr, {"agentAuthors": []}))
+        settings = {"agentAuthors": [], "securityApprovers": ["owner"]}
+        self.assertTrue(approved(pr, settings))
+        review["author"]["login"] = "other"
+        self.assertFalse(approved(pr, settings))
+        review["author"]["login"] = "owner"
         pr["headRefOid"] = "b" * 40
-        self.assertFalse(approved(pr, {"agentAuthors": []}))
+        self.assertFalse(approved(pr, settings))
 
     def test_editable_metadata_without_independent_receipt_fails_validation(self):
         namespace = runpy.run_path(str(METADATA))
