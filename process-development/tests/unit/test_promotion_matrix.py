@@ -14,6 +14,32 @@ from kit.runtime.promotion_matrix import START, archive_evidence, measured_rows,
 
 
 class PromotionEvidenceTests(unittest.TestCase):
+    @unittest.skipUnless(Path("/usr/bin/sandbox-exec").exists(), "macOS Seatbelt")
+    def test_native_matrix_can_read_only_its_issued_slot_and_write_only_inside_job(self):
+        from kit.runtime.promotion_matrix import native_sandbox
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            job = root / "job"
+            job.mkdir()
+            kit = job / "process"
+            kit.mkdir()
+            bundle = job / "input.bundle"
+            slot = root / "0.runner"
+            secret = root / "private"
+            script = kit / "script"
+            for path in (bundle, slot, secret, script):
+                path.write_text("unchanged")
+            command = native_sandbox(job, slot, root / "xcrun_db", ())
+            for path, action, allowed in (
+                (slot, "cat", True), (slot, "touch", False),
+                (secret, "cat", False), (bundle, "touch", False),
+                (script, "touch", False), (job / "output", "touch", True),
+            ):
+                with self.subTest(path=path.name, action=action):
+                    tool = "/bin/cat" if action == "cat" else "/usr/bin/touch"
+                    result = subprocess.run([*command, tool, path], capture_output=True)
+                    self.assertEqual(result.returncode == 0, allowed, result.stderr)
+
     def test_native_fixture_probe_uses_the_base_lease_and_measures_the_pull_head(self):
         import os
         scripts = Path(__file__).resolve().parents[2] / "kit/scripts"
