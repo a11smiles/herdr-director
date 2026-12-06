@@ -16,33 +16,51 @@ from .tracker import query
 
 START = """
 set -eu
-git init --bare --quiet --template= /tmp/train-source
-git -C /tmp/train-source fetch -q --no-tags /input.bundle "$1:$1" "$2:$2"
+if [ -n "${PROCESS_MATRIX_JOB_ROOT:-}" ]; then
+    cd "$PROCESS_MATRIX_JOB_ROOT"
+    job=$(pwd -P)
+    source="$job/train-source"
+    kit="$job/process"
+    bundle="$job/input.bundle"
+    output="$job/result.tar"
+    TMPDIR="$job/tmp"
+    mkdir -m 700 "$TMPDIR"
+else
+    source=/tmp/train-source
+    kit=/process
+    bundle=/input.bundle
+    output=/result.tar
+    TMPDIR=/var/tmp
+fi
+base_ref=$1 head_ref=$2 branch=$3 base=$4 head=$5 pr=$6 mode=$7 rows=$8
+shift 8
+git init --bare --quiet --template= "$source"
+git -C "$source" fetch -q --no-tags "$bundle" "$base_ref:$base_ref" "$head_ref:$head_ref"
 # A row's clone gets its origin tracking branch from the source's local branch.
-git -C /tmp/train-source update-ref "refs/heads/$3" "$1"
-export PROCESS_PROJECT_ROOT=/tmp/train-source TMPDIR=/var/tmp
+git -C "$source" update-ref "refs/heads/$branch" "$base_ref"
+export PROCESS_PROJECT_ROOT="$source" TMPDIR
 # Installed tools read the project's fixture variable names from this location.
 # The disconnected input is a bare repository, so publish its captured base policy.
 mkdir "$PROCESS_PROJECT_ROOT/.process"
-git -C "$PROCESS_PROJECT_ROOT" show "$4:.process/project.json" > "$PROCESS_PROJECT_ROOT/.process/project.json"
+git -C "$source" show "$base:.process/project.json" > "$source/.process/project.json"
 status=0
-if [ "$7" = baseline ]; then
-    git -C /tmp/train-source remote add origin /tmp/train-source
-    /process/scripts/qa-matrix.sh --ref "$4" --rows "$8" || status=$?
-    set -- "$TMPDIR"/qa-matrix/ref-"$4"-*
-elif [ "$7" = probe ]; then
-    git -C /tmp/train-source merge-base --is-ancestor "$4" "$5"
-    git -C /tmp/train-source merge-base --is-ancestor "$5" "$2"
-    git -C /tmp/train-source update-ref "$2" "$5"
-    /process/scripts/qa-matrix.sh --offline-probe "$3" "$4" "$5" "$6" "$8" || status=$?
-    set -- "$TMPDIR/qa-matrix/pr-$6-$5"
+if [ "$mode" = baseline ]; then
+    git -C "$source" remote add origin "$source"
+    "$kit/scripts/qa-matrix.sh" --ref "$base" --rows "$rows" "$@" || status=$?
+    set -- "$TMPDIR"/qa-matrix/ref-"$base"-*
+elif [ "$mode" = probe ]; then
+    git -C "$source" merge-base --is-ancestor "$base" "$head"
+    git -C "$source" merge-base --is-ancestor "$head" "$head_ref"
+    git -C "$source" update-ref "$head_ref" "$head"
+    "$kit/scripts/qa-matrix.sh" --offline-probe "$branch" "$base" "$head" "$pr" "$rows" "$@" || status=$?
+    set -- "$TMPDIR/qa-matrix/pr-$pr-$head"
 else
-    /process/scripts/qa-matrix.sh --offline-train "$3" "$4" "$5" "$6" || status=$?
-    set -- "$TMPDIR/qa-matrix/pr-$6-$5"
+    "$kit/scripts/qa-matrix.sh" --offline-train "$branch" "$base" "$head" "$pr" "$@" || status=$?
+    set -- "$TMPDIR/qa-matrix/pr-$pr-$head"
 fi
 case "$status" in 0|1)
     [ "$#" -eq 1 ] && [ -f "$1/evidence.md" ] || exit 2
-    tar -C "$1" -cf /result.tar .
+    tar -C "$1" -cf "$output" .
 esac
 exit "$status"
 """
