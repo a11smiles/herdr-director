@@ -1,5 +1,6 @@
 """Run the installed matrix supervisor against a captured promotion source."""
 from pathlib import Path
+import hashlib
 import json
 import os
 import re
@@ -198,6 +199,21 @@ def matrix_image(config):
             or not re.fullmatch(r"sha256:[0-9a-f]{64}", executor["image"])):
         raise Refused("invalid registered macOS matrix image")
     return executor["image"]
+
+
+def commissioned_dependencies(slug, image):
+    reason = "the registered native matrix requires a commissioned isolated executor"
+    if not slug or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        raise Refused(reason)
+    home = Path.home().resolve()
+    project = hashlib.sha256(slug.encode()).hexdigest()
+    cache = home / ".process/state/projects" / project / "matrix-dependencies" / image[7:]
+    ancestors = (home / part for part in cache.relative_to(home).parents if part != Path("."))
+    inputs = (cache / name for name in ("store", "cache", "nuget", "wheels"))
+    for path in (*ancestors, cache, *inputs):
+        if not path.is_dir() or path.is_symlink() or path.stat().st_mode & 0o022 or path.stat().st_uid != os.getuid():
+            raise Refused(reason)
+    return cache
 
 
 def scanning_receipt(slug,train,*,read=query,run=subprocess.run):

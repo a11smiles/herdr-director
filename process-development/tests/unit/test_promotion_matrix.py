@@ -19,7 +19,7 @@ class PromotionEvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {"HOME": directory}):
             image = "sha256:" + "1" * 64
             project = "example/app"
-            root = Path(directory) / ".process/state/projects" / hashlib.sha256(project.encode()).hexdigest()
+            root = Path(directory).resolve() / ".process/state/projects" / hashlib.sha256(project.encode()).hexdigest()
             cache = root / "matrix-dependencies" / image[7:]
             for folder in ("store", "cache", "nuget", "wheels"):
                 (cache / folder).mkdir(parents=True)
