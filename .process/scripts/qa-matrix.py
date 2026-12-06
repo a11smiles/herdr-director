@@ -1191,8 +1191,9 @@ def run(number, environ, ref=None):
             selection = (base,capture[3:]) if snapshot and len(capture)>3 else ref
             entries = chosen_rows(entries, selection)
             extra = {}
-            if snapshot and not ref and os.path.isfile("/run/process-scanning.json"):
-                with open("/run/process-scanning.json",encoding="utf-8") as file:
+            captured = os.path.join(os.path.dirname(os.path.dirname(HERE)), "process-scanning.json")
+            if snapshot and not ref and os.path.isfile(captured):
+                with open(captured,encoding="utf-8") as file:
                     checks=json.load(file)
                 if (checks["pr"],checks["base"],checks["head"])!=(int(number),base,head):
                     raise Failure("qa-matrix: hosted scanning receipt differs from the measured PR")

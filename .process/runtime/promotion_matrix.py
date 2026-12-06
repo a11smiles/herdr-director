@@ -111,7 +111,7 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
             captured = root/"scanning.json"
             captured.write_text(json.dumps(receipt))
             captured.chmod(0o444)
-            hosted_mount = ["--mount",mount(captured,"/run/process-scanning.json",True)]
+            hosted_mount = ["--mount",mount(captured,"/process-scanning.json",True)]
         bundle = root/"input.bundle"
         subprocess.run(["git","--no-replace-objects","-C",source,"bundle","create",bundle,base_ref,head_ref],
                        check=True,capture_output=True,timeout=300)

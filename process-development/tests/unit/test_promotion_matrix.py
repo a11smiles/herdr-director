@@ -45,7 +45,7 @@ class PromotionEvidenceTests(unittest.TestCase):
             self.assertEqual((folder/"check.log").read_text().strip(),head)
             self.assertIn("Matrix from base "+base+".",(folder/"evidence.md").read_text())
             scan_output = "Analyze (python)\tpass\t2s\n"
-            captured = installed.parent/"process-scanning.json"
+            captured = root/"process-scanning.json"
             captured.write_text(json.dumps(dict(pr=8,base=base,head=head,exit=0,output=scan_output)))
             for label,expected in (("matching",0),("moved",2)):
                 scratch = root/label
