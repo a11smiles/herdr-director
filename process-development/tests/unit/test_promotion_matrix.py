@@ -15,6 +15,31 @@ from kit.runtime.promotion_matrix import START, archive_evidence, measured_rows,
 
 
 class PromotionEvidenceTests(unittest.TestCase):
+    def test_admitted_package_manager_creates_its_operation_lock_in_the_private_job(self):
+        import os
+        import runpy
+        from kit.runtime.promotion_matrix import native_matrix_exec
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            real = runpy.run_path(str(Path(__file__).resolve().parents[2] / "kit/scripts/test_slot.py"))
+            real.update(LOCK_DIR=str(root), open_folder=lambda _: os.open(root, os.O_RDONLY),
+                        native_info=lambda: None, inside_a_held_slot=lambda *args: True)
+            cache = root / "inputs"
+            for name in ("store", "cache"):
+                (cache / name).mkdir(parents=True)
+            job = root / "job"
+            job.mkdir()
+            with patch("kit.runtime.promotion_matrix.runpy.run_path", return_value=real), \
+                    patch("kit.runtime.promotion_matrix.commissioned_dependencies", return_value=cache), \
+                    patch("kit.runtime.promotion_matrix.subprocess.run"), \
+                    patch("kit.runtime.promotion_matrix.subprocess.check_output", return_value=str(root)), \
+                    patch.dict(os.environ, {"TEST_SLOT_HELD":"slot-1", "DOCKER_HOST":"protected"}, clear=True), \
+                    patch("os.chdir"), patch("os.execve") as launch:
+                native_matrix_exec(job, ("example/app","sha256:" + "a" * 64), [])
+            environment = launch.call_args.args[2]
+            self.assertEqual(environment["XDG_RUNTIME_DIR"], str(job / "exectmp"))
+            self.assertNotIn("DOCKER_HOST", environment)
+
     def test_first_matrix_use_installs_inputs_from_its_exact_image_once(self):
         from kit.runtime.promotion_matrix import commissioned_dependencies
         with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {"HOME": directory}):
