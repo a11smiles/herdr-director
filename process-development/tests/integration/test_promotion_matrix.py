@@ -89,7 +89,7 @@ grep -q 'File too large' /tmp/file-error
                                 baselineCompare=dict(qaMatrix="qa-matrix.sh",bugLabel="bug"),labels=dict(type=["bug"]))
             config.write_text(json.dumps(dict(registration,matrix=[dict(id="check",command=["bash","check.sh"],
                                    failures=dict(parser="unittest",path="check.log"))])))
-            (root/"check.sh").write_text("echo measured-default-branch\n")
+            (root/"check.sh").write_text("set -e\n/run/process-kit/bin/process --help >/dev/null\necho measured-default-branch\n")
             git("add",".")
             git("commit","-qm","Base policy")
             base = git("rev-parse","HEAD")
