@@ -13,6 +13,14 @@ SCRIPTS=Path(__file__).resolve().parents[2]/"kit/scripts"
 
 
 class WrapperTests(unittest.TestCase):
+    def test_launch_manual_gets_load_limits_from_the_owning_project(self):
+        manual = (SCRIPTS / "launch-rules.md").read_text()
+        load_rule = next(line for line in manual.splitlines() if line.startswith("| Load |"))
+        self.assertIn("heavyRuns.loadCeilings", load_rule)
+        self.assertNotRegex(load_rule, r"\b\d{2}:\d{2}\b")
+        self.assertIn("Readiness is checked upstream", manual)
+        self.assertNotIn("select-next", manual)
+
     def test_start_receipt_names_the_approved_criteria_even_if_the_live_issue_changed(self):
         adapter = runpy.run_path(str(SCRIPTS/"plan_review.py"))
         gate = adapter["command_gate"]
