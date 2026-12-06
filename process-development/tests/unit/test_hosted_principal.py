@@ -228,12 +228,17 @@ class HostedPrincipalTest(unittest.TestCase):
                                  "record": hashlib.sha256(canonical(record)).hexdigest()}}
         event = {"purpose": "project-state", "version": 1, "project": slug, "parent": None,
                  "state": {"project": slug, "jobs": {"slot": job, "build": build}, "actions": {"sample": action}}}
+        updated = "2026-01-01T00:00:00Z"
+        event["state"]["journalProtection"] = {"ruleset": 23, "updatedAt": updated}
         with tempfile.TemporaryDirectory() as folder:
             key = Path(folder) / "journal"
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
             signature = subprocess.run(["ssh-keygen", "-Y", "sign", "-n", "herdr-process-event-v1", "-f", str(key), "-"],
                                        input=canonical(event), capture_output=True, check=True).stdout.decode()
             api = {"git/ref/heads/main": {"object": {"type": "commit", "sha": base}},
+                   "rulesets/23": {"id": 23, "source": slug, "enforcement": "active", "updated_at": updated},
+                   "rules/branches/process-state": [[{"ruleset_id": 23, "type": kind}
+                                                      for kind in ("non_fast_forward", "deletion")]],
                    "git/ref/heads/process-state": {"object": {"type": "commit", "sha": journal}},
                    f"contents/state.json?ref={journal}": json.dumps({"event": event, "signature": signature}).encode(),
                    f"git/commits/{journal}": {"parents": []},
