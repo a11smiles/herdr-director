@@ -121,6 +121,39 @@ MATRIX_SCRATCH_BYTES = 3 * 1024**3
 MATRIX_FILE_BYTES = 2 * 1024**3
 
 
+def native_sandbox(job, slot_record, xcrun_cache, dependency_dirs):
+    """Build the Seatbelt invocation from paths selected by the trusted supervisor."""
+    def paths(kind, items):
+        return " ".join(f"({kind} {json.dumps(str(path))})" for path in items)
+
+    system = tuple(map(Path, (
+        "/System", "/usr/bin", "/bin", "/usr/lib", "/usr/share", "/usr/libexec",
+        "/private/etc", "/private/var/select", "/Library/Developer", "/Applications/Xcode.app/Contents",
+        "/opt/homebrew/Cellar", "/opt/homebrew/lib", "/opt/homebrew/share", "/opt/homebrew/opt",
+        "/opt/homebrew/bin", "/usr/local/share/dotnet", "/dev/fd",
+    )))
+    readable = (*system, *dependency_dirs)
+    parents = sorted({ancestor for entry in (*readable, job, slot_record, xcrun_cache)
+                      for ancestor in entry.parents})
+    profile = [
+        '(version 1)', '(deny default)', '(import "system.sb")',
+        '(allow process-exec process-fork)', '(allow sysctl-read)',
+        '(deny sysctl-read (sysctl-name-prefix "kern.procargs") (sysctl-name-prefix "kern.procenv"))',
+        '(allow signal (target same-sandbox))',
+        f'(allow file-read* file-map-executable {paths("subpath", readable)})',
+        f'(allow file-read-metadata {paths("literal", parents)})',
+        f'(allow file-read* {paths("literal", [slot_record.parent, slot_record, "/Library/Preferences/com.apple.dt.Xcode.plist"])})',
+        f'(allow file-read* (require-all {paths("literal", [xcrun_cache])} '
+        '(process-attribute is-platform-binary) (process-path-regex #"^/usr/bin/(git|xcrun)$")))',
+        '(allow file-read* (regex #"^/(opt/homebrew|usr/local)/etc/openssl(@[0-9]+)?/openssl[.]cnf$"))',
+        f'(allow file-read* file-write* file-map-executable {paths("subpath", [job])})',
+        f'(deny file-write* {paths("subpath", [job / "process"])} {paths("literal", [job / "input.bundle"])})',
+        '(allow file-read* (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))',
+        '(allow file-write-data (literal "/dev/null"))',
+    ]
+    return ["/usr/bin/sandbox-exec", "-p", "\n".join(profile)]
+
+
 def matrix_image(config):
     if "matrixExecutor" not in config:
         return config["workerImage"]
