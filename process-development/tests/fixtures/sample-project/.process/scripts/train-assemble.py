@@ -173,7 +173,7 @@ import zoneinfo
 
 SCRIPTS = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, SCRIPTS)  # python3 -I leaves this folder off
-from train_project import project_file
+from train_project import effective_project, project_file
 
 READ_LIMIT = 1 << 20
 MAX_LINES = 40
@@ -329,7 +329,7 @@ def read_project():
         raise bad_config("can't read project.json: %s" % shown(error))
     if not isinstance(value, dict):
         raise bad_config("project.json isn't a JSON object")
-    return value
+    return effective_project(value)
 
 
 def section(parent, key, where):

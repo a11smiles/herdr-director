@@ -1,5 +1,7 @@
 [
   "config.json",
+  "scripts/pnpm-offline-check",
+  "templates/pnpm-worker.Dockerfile",
   "runtime/settings.py",
   "scripts/director-state",
   "scripts/director-state.py",

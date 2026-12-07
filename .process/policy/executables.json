@@ -1,4 +1,5 @@
 {
+  "scripts/pnpm-offline-check": ["test_pnpm_offline_check.OfflineCheckTests.test_uses_private_linked_store_and_preserves_failure_status"],
   "scripts/coaching-events.js": ["test_hosted_worker_tool.WorkerToolTests.test_hosted_event_stream_preserves_tool_counts_without_publishing_prompt_text"],
   "runtime/hosted_worker.py": ["test_hosted_worker_tool.WorkerToolTests.test_governed_launch_keeps_dynamic_instructions_in_the_readonly_grant", "test_hosted_worker_tool.WorkerToolTests.test_http_endpoint_rejects_unowned_access_and_refuses_a_missing_worker", "test_hosted_worker_tool.WorkerToolTests.test_provider_receives_only_its_assigned_remote_tool", "test_hosted_worker_tool.WorkerToolTests.test_interactive_controller_checks_the_effective_tools_before_starting", "test_hosted_worker_tool.WorkerToolTests.test_interactive_snapshots_count_only_the_assigned_codex_thread", "test_hosted_worker_tool.WorkerToolTests.test_controller_waits_for_the_assigned_containers_tool_before_launch"],
   "runtime/worker-tool.cjs": ["test_hosted_worker_tool.WorkerToolTests.test_stdio_server_exposes_only_the_assigned_shell_and_returns_its_real_output"],
