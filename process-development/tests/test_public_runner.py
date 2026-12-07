@@ -1,14 +1,63 @@
 """Check which shipped adapter suites the public retained command invokes."""
 from pathlib import Path
 import json
+import os
 import runpy
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 
 class RetainedCommandTests(unittest.TestCase):
+    def test_four_retained_shards_partition_the_actual_inventory_and_balance_slow_groups(self):
+        runner = Path(__file__).resolve().parents[1] / "run-tests.py"
+        script = runpy.run_path(str(runner))
+        def selected(*flags):
+            with patch.object(sys, "argv", [str(runner), "--suite", "retained", *flags]), patch("subprocess.run") as launch:
+                script["main"]()
+            return [Path(call.args[0][-1]).stem for call in launch.call_args_list]
+        all_groups = selected()
+        shards = [selected("--shard", f"{index}/4") for index in range(1, 5)]
+        self.assertCountEqual(sum(shards, []), all_groups)
+        slow = {"run_train_publish","run_train_promote","run_pr_metadata","run_train_assemble"}
+        self.assertTrue(all(len(set(group) & slow) == 1 for group in shards))
+        self.assertEqual(shards[1], selected("--shard", "2/4"))
+        for suite, value in (("retained","0/4"),("retained","5/4"),("unit","1/4")):
+            result=subprocess.run([sys.executable,runner,"--suite",suite,"--shard",value],capture_output=True,text=True)
+            self.assertEqual(result.returncode,2)
+
+    def test_shared_deadline_reaps_a_nested_process_without_retry(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as temporary:
+            base=Path(temporary)
+            dev=base/"process-development"
+            directory=dev/"tests/carried/adapters/codex/scripts/tests"
+            directory.mkdir(parents=True)
+            (base/".process/policy").mkdir(parents=True)
+            (base/".process/policy/executables.json").write_text("{}")
+            (dev/"packaging").mkdir()
+            for name in ("audit-executables.py","model-check.py"):
+                (dev/name).touch()
+            runner=dev/"run-tests.py"
+            shutil.copy2(Path(__file__).resolve().parents[1]/runner.name, runner)
+            marker=base/"attempt"
+            finished=base/"child-finished"
+            (directory/"run_loop_usage.py").write_text("import time\ntime.sleep(1)\n")
+            (directory/"run_set_verdict.py").write_text("import subprocess,sys,time\nfrom pathlib import Path\n"
+                + f"with Path({str(marker)!r}).open('a') as stream: stream.write('attempt\\n')\n"
+                + f"subprocess.Popen([sys.executable,'-c',\"import time; from pathlib import Path; time.sleep(4); Path({str(finished)!r}).touch()\"])\n"
+                + "time.sleep(30)\n")
+            start=time.monotonic()
+            result=subprocess.run([sys.executable,runner,"--suite","retained","--timeout-seconds","3"],capture_output=True,text=True,timeout=9)
+            self.assertEqual(result.returncode,124,result.stderr)
+            self.assertLess(time.monotonic()-start,4.0)
+            self.assertEqual(marker.read_text(),"attempt\n")
+            time.sleep(2.5)
+            self.assertFalse(finished.exists())
+
     def test_release_inventory_contains_every_shipped_runtime_file(self):
         development = Path(__file__).resolve().parents[1]
         kit = development.parent / ".process"
@@ -32,7 +81,7 @@ class RetainedCommandTests(unittest.TestCase):
         for suite in ("unit", "offline", "all", "retained"):
             with self.subTest(suite=suite), patch.object(sys, "argv", [str(runner), "--suite", suite]), \
                     patch("subprocess.check_output", return_value="[]"), patch("subprocess.run") as invoke:
-                runpy.run_path(str(runner), run_name="__main__")
+                runpy.run_path(str(runner))["main"]()
                 calls = [call for call in invoke.call_args_list if "test_public_runner.py" in call.args[0]]
                 self.assertEqual(len(calls), int(suite != "retained"))
                 if calls:
@@ -50,5 +99,5 @@ class RetainedCommandTests(unittest.TestCase):
 
         with patch.object(sys, "argv", [str(runner), "--suite", "retained"]):
             with patch("subprocess.run", side_effect=record):
-                runpy.run_path(str(runner), run_name="__main__")
+                runpy.run_path(str(runner))["main"]()
         self.assertCountEqual(observed, ["run_loop_usage.py", "run_set_verdict.py"])
