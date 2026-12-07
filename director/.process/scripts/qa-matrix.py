@@ -32,7 +32,9 @@ no row run); the rows run in matrix order. Its evidence folder is $TMPDIR/qa-mat
 (an existing one is refused; one left empty because the run was refused before any row ran is removed), its evidence.md head line is `Commit <sha>.`, it makes no gh call and has no head-moved
 check, and it isn't supervised: a heavy row runs as an ordinary development run. A command holding PLACEHOLDER is
 BLOCKED (needs a PR number). The fixture lifecycle covers only the chosen rows that consume it. A row may declare
-`failures: {parser, path}`, which qa-matrix accepts and never reads (baseline-compare reads it).
+`failures: {parser, path}` selects the report for baseline-compare. For playwright-json with
+`<row-id>.playwright.json`, qa-matrix gives the row a fresh report file. It uses the row's configured
+split manifest variable or PLAYWRIGHT_JSON_OUTPUT_FILE when the project has no custom variable.
 
 In the PR form, the rows are the `matrix` entries of .process/project.json at the PR's base commit (#1851), read once
 with `git cat-file blob <base>:.process/project.json`, in their order, and run against the head: the head's own
@@ -236,8 +238,7 @@ def entry_problem(entry, seen):
 
 
 def failures_shape(value):
-    """Whether `value` is {"parser": <non-empty string>, "path": <non-empty string>} and nothing else. qa-matrix only
-    accepts it; baseline-compare reads it."""
+    """Whether the declaration contains a nonempty parser name and report path."""
     return (isinstance(value, dict) and set(value) == {"parser", "path"}
             and all(isinstance(text, str) and text for text in value.values()))
 
@@ -264,12 +265,21 @@ def read_matrix(project, where):
     if not (isinstance(entries, list) and entries):
         raise Failure("qa-matrix: %s %s: matrix must be a non-empty list" % (PROJECT, where))
     seen = []
+    checked = []
     for number, entry in enumerate(entries, 1):
         problem = entry_problem(entry, seen)
         if problem:
             raise Failure("qa-matrix: %s %s: matrix entry %d: %s" % (PROJECT, where, number, problem))
         seen.append(entry["id"])
-    return entries
+        name = entry["id"] + ".playwright.json"
+        if entry.get("failures") == {"parser": "playwright-json", "path": name}:
+            split = project.get("codex", {}).get("splitRows", {}).get(entry["id"], {})
+            variable = split.get("manifest", "PLAYWRIGHT_JSON_OUTPUT_FILE")
+            if not isinstance(variable, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", variable):
+                raise Failure("qa-matrix: invalid Playwright manifest environment variable for " + entry["id"])
+            entry = {**entry, "reportVariable": variable}
+        checked.append(entry)
+    return checked
 
 
 def read_exemptions(clone, ids):
@@ -733,6 +743,10 @@ def run_row(entry, command, clone, folder, path, environ=None, interruptible=Tru
     environ = dict(os.environ if environ is None else environ)
     environ.pop("PROCESS_MATRIX_EXPECTED_HEAD", None)
     environ.pop("PROCESS_MATRIX_PROMOTION", None)
+    if "reportVariable" in entry:
+        name = entry["failures"]["path"]
+        os.close(private_file(folder, path, name))
+        environ[entry["reportVariable"]] = os.path.join(path, name)
     if not LOCAL_KIT:
         # Every row now runs inside its own checked-out head or its verified fixture checkout.
         environ.pop("PROCESS_PROJECT_ROOT",None)
