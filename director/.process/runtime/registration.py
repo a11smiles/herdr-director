@@ -114,9 +114,11 @@ def previous_validator(root, path):
     previous = {
         ".github/process-validator/agent_logs.py": {"41e1a7ff009b97eae0da151d028a952c7d3e393e5b86128bbf499e60b00901dd"},
         ".github/process-validator/train_project.py": {"445b21b1b0570f415cf8f806fc16602b983e2d60dc2738136c6bfb0ae4af8959",
-                                                    "cdb290f884d8db7f52bd446936fbc284d30650b1ba2a76a268c60579bcf41c86"},
+                                                    "cdb290f884d8db7f52bd446936fbc284d30650b1ba2a76a268c60579bcf41c86",
+                                                    "7f8310af63999a8f5d3eac03ff2b567d534b3491fe14301ddff7cf1039a5cf6d"},
         ".github/process-validator/pr-metadata.py": {"66e59cf563bed5fd28995c66995749c67e2d3f29163b6537182aba41751e903d",
-                                                   "9d9be11d8af8868f3033108e853c52dd86546afccb54071dd9882764c892451e"},
+                                                   "9d9be11d8af8868f3033108e853c52dd86546afccb54071dd9882764c892451e",
+                                                   "1b5a9f023dc22b10adba018dd1831579e7c28e3bb11b62f85233b5b8e1bcee68"},
     }
     digests = previous.get(path.relative_to(root).as_posix(), set())
     return bool(digests and path.is_file() and not path.is_symlink() and hashlib.sha256(path.read_bytes()).hexdigest() in digests)

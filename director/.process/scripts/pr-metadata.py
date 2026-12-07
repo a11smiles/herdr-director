@@ -68,8 +68,8 @@ pr-metadata <pr>:
   head with a
   `<!-- security-review: {"level": "intermediate", "assessor": "codex:<security.intermediateModel>", ...} -->`
   marker is the security entry "Intermediate security review" (verdict pass passed, fail failed, none not run); a
-  configured assessor's marker must come from the configured product owner or match the broker's signed review
-  ID, head, assessor and verdict. A machine-inherited assignment requires the signed review. securityReview is
+  configured assessor's marker must match the broker's signed review ID, head, assessor and verdict.
+  securityReview is
   completed when a security entry passed or an authorized human approved the current head while the PR carries
   the `security-reviewed` label. Set prMetadata.securityApprovers to the permitted GitHub logins. It defaults
   to productOwnerLogin. Accounts matching agentAuthors cannot grant human approval.
@@ -1141,7 +1141,12 @@ def intermediate_review(pr, head, settings):
             if type(review.get("databaseId")) is int and assessor and (not expected or assessor == expected):
                 repo = settings["repository"]
                 if signed is None:
-                    _, signed = signed_project_state(repo["slug"], repo.get("defaultBranch", "main"))
+                    try:
+                        _, signed = signed_project_state(repo["slug"], repo.get("defaultBranch", "main"))
+                    except BadInput:
+                        if not human_approval(pr, settings):
+                            raise
+                        signed = {}
                 trusted = recorded_security_review(signed, pr, head, review, marker)
             if not trusted:
                 ignored.append({"assessor": marker.get("assessor"), "verdict": marker["verdict"], "head": head})
