@@ -109,6 +109,8 @@ class Row:
         project = project or {}
         self.wrapper = (project.get("heavyRuns") or {}).get("wrapper")
         self.checkout_sql_tools = sql and (project.get("codex") or {}).get("checkoutSqlRowTools") is True
+        fixture = (project.get("matrixFixture") or {}).get("projectScript", "")
+        self.test_environment = "tools/test-environment" if fixture.startswith("tools/") else TEST_ENVIRONMENT
         self.offset_variable = (project.get("codex") or {}).get("portOffsetVariable", PORT_OFFSET)
         groups = (project.get("codex") or {}).get("exclusiveRowGroups", {})
         self.exclusive = {("exclusive", name) for name, members in groups.items() if self.id in members}
@@ -261,7 +263,7 @@ def split_launch(row, checkout, record, timing, offset):
 def sql_launch(row, checkout, timing):
     """The SQL row's argv: wrapper, test environment, fixture step, timing, wrapper and the row's command."""
     wrapper = os.path.join(checkout, row.wrapper)
-    return ([wrapper, os.path.join(checkout, TEST_ENVIRONMENT), "train", "--task", row.id] + fixture_step(checkout, checkout_tools=row.checkout_sql_tools)
+    return ([wrapper, os.path.join(checkout, row.test_environment), "train", "--task", row.id] + fixture_step(checkout, checkout_tools=row.checkout_sql_tools)
             + timing + [wrapper] + row.command)
 
 # G5: L246 -> L247-L247

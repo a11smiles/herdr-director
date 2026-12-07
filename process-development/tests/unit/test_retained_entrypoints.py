@@ -13,6 +13,48 @@ SCRIPTS=Path(__file__).resolve().parents[2]/"kit/scripts"
 
 
 class WrapperTests(unittest.TestCase):
+    def test_sql_row_enters_project_environment_using_installed_timing_and_runner(self):
+        scripts = SCRIPTS if SCRIPTS.is_dir() else Path(__file__).resolve().parents[3] / ".process/scripts"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            project, run = root / "source", root / "run"
+            run.mkdir(mode=0o700)
+            subprocess.run(["git", "init", "-q", project], check=True)
+            (project / "tools").mkdir()
+            config = project / ".process/project.json"
+            config.parent.mkdir()
+            config.write_text(json.dumps({"name":"fixture", "repository":{"slug":"fixture/project"},
+                "matrix":[{"id":"sql", "command":["python3","-c","print('SQL row verified')"], "heavy":True}],
+                "heavyRuns":{"wrapper":"tools/wrapper","slots":2},
+                "matrixFixture":{"projectScript":"tools/fixture.py","rows":["sql"]}}))
+            wrapper = project / "tools/wrapper"
+            wrapper.write_text('#!/bin/sh\nexec "$@"\n')
+            wrapper.chmod(0o755)
+            supervisor = project / "tools/test-environment"
+            supervisor.write_text("#!/usr/bin/env python3\n"
+                "import json,os,pathlib,sys,tempfile\n"
+                "from pathlib import Path\n"
+                "cwd=Path.cwd(); work=Path(tempfile.mkdtemp(dir=cwd))\n"
+                "assert sys.argv[1:4] == ['train','--task','sql']\n"
+                "pathlib.Path(os.environ['SEEN']).write_text(json.dumps(sys.argv[4:]))\n"
+                "(work/'clone').symlink_to(cwd); (work/'fixture').mkdir(mode=0o700)\n"
+                "env=work/'fixture/environment.json'; env.write_text('{}'); env.chmod(0o600)\n"
+                "os.environ['PROCESS_FIXTURE_RUN_DIRECTORY']=str(work); os.execv(sys.argv[4],sys.argv[4:])\n")
+            supervisor.chmod(0o755)
+            (project / "tools/fixture.py").write_text("pass\n")
+            subprocess.run(["git","-C",project,"add","."],check=True)
+            subprocess.run(["git","-C",project,"-c","user.name=fixture","-c","user.email=fixture@example.test",
+                            "commit","-qm","fixture"],check=True)
+            seen = root / "seen.json"
+            p = subprocess.run([scripts / "row-runner", "run", "--serial", "--record", run / "timing.jsonl"],
+                               cwd=project,env=dict(os.environ,PROCESS_PROJECT_ROOT=str(project),SEEN=str(seen)),
+                               capture_output=True,text=True,timeout=30)
+            self.assertEqual(0, p.returncode, (p.stdout,p.stderr))
+            command = json.loads(seen.read_text())
+            self.assertEqual([str(scripts / "row-runner"),"on-fixture","--",str(scripts / "row-timing")],command[:4])
+            self.assertIn("SQL row verified", (run / "sql.log").read_text())
+
+
     def test_installed_exemption_commands_and_hosted_script_boundary(self):
         scripts = SCRIPTS if SCRIPTS.is_dir() else Path(__file__).resolve().parents[3] / ".process/scripts"
         with tempfile.TemporaryDirectory() as temp:
@@ -63,6 +105,12 @@ class WrapperTests(unittest.TestCase):
             self.assertEqual(["bash", str(scripts / "check-test-switches.sh")], argv)
             with self.assertRaises(matrix["Failure"]):
                 matrix["row_argv"]({}, ["bash", "@process/scripts/../secret"], str(repo))
+            runner = runpy.run_path(str(scripts / "row-runner.py"))
+            for adapter, entry in (("tools/fixture.py", "tools/test-environment"),
+                                   ("project/fixture.py", ".process/project/test-environment")):
+                policy = {"heavyRuns": {"wrapper": "wrapper"}, "matrixFixture": {"projectScript": adapter}}
+                row = runner["Row"](0, {"id": "sql", "command": ["check"]}, True, project=policy)
+                self.assertEqual(str(repo / entry), runner["sql_launch"](row, str(repo), [])[1])
 
     def test_browser_failure_is_baseline_only_when_both_matrix_reports_name_it(self):
         parser = runpy.run_path(str(SCRIPTS / "baseline-compare.py"))
