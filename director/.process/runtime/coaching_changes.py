@@ -18,7 +18,7 @@ def metadata_rules():
 
 
 def coaching_lane(config,paths):
-    settings = config.get("prMetadata",{})
+    settings = metadata_rules()["settings_of"](config)
     if not settings.get("riskRules") or any("/skills/" in path for path in paths):
         return "High"
     floor,_,matched = metadata_rules()["risk_floor"](paths,settings)

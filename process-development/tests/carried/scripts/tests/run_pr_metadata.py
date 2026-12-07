@@ -1247,6 +1247,15 @@ class IntermediateSecurity(Values):
         self.assertEqual([r["assessor"] for r in evidence["risk"]["ignoredReviews"]], [CODEX])
         evidence = self.evidence([self.pr(head=self.auth, reviews=[self.signed_review(self.auth, assessor="codex:gpt-7-sol")])])
         self.assertEqual(evidence["risk"]["securityReview"], "completed")
+        shutil.copyfile(Path(fx.KIT)/"config.json", Path(self.scripts).parent/"config.json")
+        paths = {"R2": {"authentication": ["api/**"]}}
+        self.configure(riskPaths=paths)
+        override = self.signed_review(self.auth, assessor="claude:registered-model")
+        self.assertEqual(self.evidence([self.pr(head=self.auth,reviews=[override])])["risk"]["securityReview"], "completed")
+        forged = dict(override, databaseId=72)
+        self.assertEqual(self.evidence([self.pr(head=self.auth,reviews=[forged])])["risk"]["securityReview"], "not-performed")
+        self.configure(riskPaths=paths, security={"intermediateModel":"pinned-model"})
+        self.assertEqual(self.evidence([self.pr(head=self.auth,reviews=[override])])["risk"]["securityReview"], "not-performed")
 
     def test_another_assessor_is_ignored(self):
         other = self.signed_review(self.auth, assessor="reviewer-claude-code-claude-opus-5-5")

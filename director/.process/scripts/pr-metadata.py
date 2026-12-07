@@ -280,14 +280,78 @@ def strings(value, name):
     return value
 
 
+def path_patterns(entries, prefix=""):
+    """Expand explicit directory groups without changing the configured glob patterns."""
+    if not isinstance(entries, list):
+        raise ValueError("riskPaths entries must be lists")
+    for entry in entries:
+        if isinstance(entry, str) and entry:
+            yield prefix + entry
+        elif isinstance(entry, dict) and entry:
+            for directory, children in entry.items():
+                if not isinstance(directory, str) or not directory or directory.endswith("/"):
+                    raise ValueError("riskPaths requires a directory without a trailing slash")
+                yield from path_patterns(children, prefix + directory + "/")
+        else:
+            raise ValueError("riskPaths requires a glob or a directory group")
+
+
+def expand_metadata(raw):
+    checks = raw.get("requiredChecks", [])
+    if not isinstance(checks, list):
+        raise ValueError("prMetadata.requiredChecks must be a list")
+    compact = "riskPaths" in raw or raw.get("agentAuthors") == "@process" or any(isinstance(c, str) for c in checks)
+    if compact:
+        from train_project import metadata_policy
+        policy = metadata_policy()
+    result = dict(raw)
+    if raw.get("agentAuthors") == "@process":
+        result["agentAuthors"] = policy["agentAuthors"]
+    if "riskPaths" in raw:
+        if "riskRules" in raw:
+            raise ValueError("choose either prMetadata.riskRules or riskPaths")
+        rules = []
+        for table in (policy["riskPaths"], raw["riskPaths"]):
+            if not isinstance(table, dict):
+                raise ValueError("riskPaths must map levels to domain groups")
+            for risk, groups in table.items():
+                if not isinstance(groups, dict):
+                    raise ValueError("riskPaths must map each domain group to paths")
+                for domains, paths in groups.items():
+                    rules.append({"minLevel": risk, "domains": domains.split(","), "paths": list(path_patterns(paths))})
+        result["riskRules"] = rules
+        result["defaultSecurityTarget"] = policy["securityTarget"]
+    expanded = []
+    for check in checks:
+        if isinstance(check, str):
+            if check not in policy["checks"]:
+                raise ValueError("unknown shared PR check: " + check)
+            expanded.append({"name": check, **policy["checks"][check]})
+        elif isinstance(check, dict) and "results" in check:
+            if set(check) != {"name", "workflow", "results"} or not isinstance(check["results"], dict) or not check["results"]:
+                raise ValueError("workflow results require name, workflow and a kind-to-label mapping")
+            expanded.extend({"name": check["name"], "workflow": check["workflow"], "source": "check-run",
+                             "kind": kind, "label": label} for kind, label in check["results"].items())
+        else:
+            expanded.append(check)
+    result["requiredChecks"] = expanded
+    return result
+
+
 def settings_of(data):
     """prMetadata with its defaults; a value of the wrong shape is a ValueError."""
     raw = data.get("prMetadata", {})
     if not isinstance(raw, dict):
         raise ValueError("prMetadata must be an object")
+    raw = expand_metadata(raw)
     squash = dict({"minShare": 0.8, "minLines": 200}, **raw.get("squash", {}))
     security = dict(SECURITY_DEFAULTS, **raw.get("security", {}))
     assignment = data.get("stageTargets", {}).get("security", {})
+    default_target = raw["defaultSecurityTarget"] if "riskPaths" in raw else {}
+    harness = assignment.get("harness", default_target.get("harness"))
+    fixed_model = assignment.get("model", security.get("intermediateModel"))
+    if default_target and harness == default_target["harness"]:
+        security.setdefault("intermediateModel", default_target["model"])
     if "model" in assignment:
         security["intermediateModel"] = assignment["model"]
     found = {"enforceAttribution": raw.get("enforceAttribution", False),
@@ -298,10 +362,13 @@ def settings_of(data):
              "squash": squash, "requiredChecks": raw.get("requiredChecks", []), "riskRules": raw.get("riskRules", []),
              "security": security,
              "repository": data.get("repository", {})}
-    if "harness" in assignment:
-        if assignment["harness"] not in ("claude","codex","copilot"):
+    if default_target:
+        # The broker can select a machine-profile override. Only project-pinned fields restrict its signed receipt.
+        found["securityAssessorConstraints"] = (assignment.get("harness"), fixed_model)
+    if harness is not None:
+        if harness not in ("claude","codex","copilot"):
             raise ValueError("unknown project security harness")
-        found["securityHarness"] = assignment["harness"]
+        found["securityHarness"] = harness
     if not isinstance(found["enforceAttribution"], bool):
         raise ValueError("prMetadata.enforceAttribution must be true or false")
     if not all(isinstance(squash[k], (int, float)) and not isinstance(squash[k], bool) for k in ("minShare", "minLines")):
@@ -342,12 +409,12 @@ def settings_of(data):
 def project():
     try:
         with open(project_config_path(), encoding="utf-8") as f:
-            data = json.load(f)
+            data = effective_project(json.load(f))
         slug = data["repository"]["slug"]
         branch = data["repository"].get("defaultBranch", "main")
         if not isinstance(slug, str) or not SLUG.fullmatch(slug) or not isinstance(branch, str) or not branch:
             raise ValueError("repository.slug must be <owner>/<name>")
-        settings = settings_of(effective_project(data))
+        settings = settings_of(data)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise BadInput("can't read project.json: %s" % error)
     return slug, branch, settings
@@ -1138,7 +1205,14 @@ def intermediate_review(pr, head, settings):
                 continue
             assessor = marker.get("assessor")
             trusted = False
-            if type(review.get("databaseId")) is int and assessor and (not expected or assessor == expected):
+            eligible = isinstance(assessor, str) and bool(assessor) and (not expected or assessor == expected)
+            if "securityAssessorConstraints" in settings and isinstance(assessor, str):
+                pinned_harness, pinned_model = settings["securityAssessorConstraints"]
+                source, _, identifier = assessor.partition(":")
+                eligible = (source in ("claude", "codex", "copilot") and bool(identifier)
+                            and (not pinned_harness or source == pinned_harness)
+                            and (not pinned_model or identifier == pinned_model))
+            if type(review.get("databaseId")) is int and eligible:
                 repo = settings["repository"]
                 if signed is None:
                     try:

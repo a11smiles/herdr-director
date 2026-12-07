@@ -1,10 +1,21 @@
 """Select the project checkout for installed and repository-local train commands."""
 import os
+import json
 from pathlib import Path
 import re
 import runpy
 
 HOSTED_TRAIN_PREFIX = None
+HOSTED_PR_POLICY = None
+HOSTED_REPOSITORY = None
+
+
+def metadata_policy():
+    if HOSTED_PR_POLICY is not None:
+        return HOSTED_PR_POLICY
+    path = Path(__file__).resolve().parents[1] / "config.json"
+    config = json.loads(path.read_bytes())
+    return {**config["prMetadataPolicy"], "securityTarget": config["stageDefaults"]["security"]}
 
 
 def shared_argument(word):
@@ -26,7 +37,9 @@ def effective_project(value):
     directory = Path(__file__).resolve().parent
     if directory.name != "scripts":
         if HOSTED_TRAIN_PREFIX is not None:
-            return {**value, "train": {"branchPrefix": HOSTED_TRAIN_PREFIX, **value.get("train", {})}}
+            value = {**value, "train": {"branchPrefix": HOSTED_TRAIN_PREFIX, **value.get("train", {})}}
+        if HOSTED_REPOSITORY is not None and isinstance(value.get("repository"), dict):
+            value = {**value, "repository": {**HOSTED_REPOSITORY, **value["repository"]}}
         return value
     kit = directory.parent
     if not (kit / "config.json").is_file() or not (kit / "runtime/settings.py").is_file():

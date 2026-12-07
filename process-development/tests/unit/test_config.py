@@ -25,14 +25,18 @@ class ConfigTests(unittest.TestCase):
                 path.write_bytes(content)
             inspect = """import json,runpy,sys
 tool=runpy.run_path(sys.argv[1])
-settings=tool['settings_of'](json.loads(sys.argv[2]))
+project=json.loads(sys.argv[2])
+settings=tool['settings_of'](project)
+personal=tool['settings_of']({**project,'prMetadata':{**project['prMetadata'],'security':{'intermediateModel':'explicit'}}})
+stage=tool['settings_of']({**project,'stageTargets':{'security':{'harness':'claude','model':'assigned'}}})
 print(json.dumps([tool['risk_floor']([p],settings)[:2] for p in ['README.md','app/api/session.py','other/session.py']]
-    + [settings['requiredChecks'][0]['name'],settings['agentAuthors']]))"""
+    + [settings['requiredChecks'][0]['name'],settings['agentAuthors'],settings['security']['intermediateModel'],
+       settings['securityHarness'],personal['security']['intermediateModel'],stage['securityHarness'],stage['security']['intermediateModel']]))"""
             for script in (kit/"scripts/pr-metadata.py",root/".github/process-validator/pr-metadata.py"):
                 output = subprocess.check_output([sys.executable, "-IB", "-c", inspect, script, json.dumps(project)])
                 self.assertEqual(json.loads(output), [["R0", ["documentation"]],
                     ["R2", ["authentication","authorization"]], ["R0", []], "criteria",
-                    shared_settings()["prMetadataPolicy"]["agentAuthors"]])
+                    shared_settings()["prMetadataPolicy"]["agentAuthors"], "gpt-6.2-sol", "codex", "explicit", "claude", "assigned"])
             self.assertEqual(coaching_lane(project, ["README.md"]), "Standard")
             self.assertEqual(coaching_lane(project, ["app/api/session.py"]), "High")
 
