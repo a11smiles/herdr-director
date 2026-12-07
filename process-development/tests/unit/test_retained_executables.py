@@ -12,6 +12,25 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class RetainedContractTests(unittest.TestCase):
+    def test_review_queue_inherits_status_names_and_preserves_a_board_override(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".process").mkdir()
+            config = root / ".process/project.json"
+            sample = ROOT / "tests/fixtures/sample-project/.process/project.json"
+            values = json.loads(sample.read_bytes())
+            del values["review"]["queue"]
+            with patch.dict(os.environ, PROCESS_PROJECT_ROOT=directory):
+                queue = runpy.run_path(str(ROOT / "kit/scripts/review-queue.py"))
+                config.write_text(json.dumps(values))
+                self.assertEqual(queue["read_project"]()["needsReviewStatus"], "Needs Review")
+                values["tracker"]["statuses"].append({"name": "Triage"})
+                values["review"]["queue"] = {"needsReviewStatus": "Triage"}
+                config.write_text(json.dumps(values))
+                resolved = queue["read_project"]()
+                self.assertEqual((resolved["needsReviewStatus"], resolved["notReadyStatus"]),
+                                 ("Triage", "Not Ready"))
+
     def test_shared_delivery_check_runs_without_project_scripts(self):
         scripts = ROOT / "kit/scripts"
         with tempfile.TemporaryDirectory() as directory:
