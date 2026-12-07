@@ -17,7 +17,8 @@ class ProjectBoardDefaultsTests(unittest.TestCase):
                               if key in settings}, choice)
 
     def test_inheriting_the_watchdog_interval_keeps_acknowledgment_opt_in(self):
-        inherited = project_settings({})["director"]["settings"]
+        self.assertNotIn("director", project_settings({}))
+        inherited = project_settings({"director": {}})["director"]["settings"]
         self.assertEqual(inherited["stallMinutes"], 30)
         self.assertNotIn("acknowledgmentDeadlineSeconds", inherited)
         explicit = project_settings({"director": {"settings": {"stallMinutes": 10}}})

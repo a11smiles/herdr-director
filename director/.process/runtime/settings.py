@@ -17,7 +17,7 @@ def project_settings(project):
     defaults = shared_settings()
     if "baselineCompare" not in project:
         defaults.pop("baselineCompare", None)
-    for section in ("tracker", "baselineBugs", "testSuites"):
+    for section in ("tracker", "baselineBugs", "testSuites", "director"):
         if section not in project:
             defaults.pop(section, None)
     runs = project.get("heavyRuns")
