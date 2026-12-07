@@ -314,9 +314,8 @@ CLOSING = re.compile(r"(?<![A-Za-z0-9_])(?a:close[sd]?|fix(?:e[sd])?|resolve[sd]
                      r"(?:(?:(?P<repository>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#(?P<number>[0-9]+))"
                      r"|https?://(?:www\.)?github\.com/(?P<url_repository>[^/\s]+/[^/\s]+)"
                      r"/issues/(?P<url_number>[0-9]+))", re.IGNORECASE)
-# delivery-check.sh, in .claude/scripts beside the project root (a known Claude path, like the hook library, until it
-# moves); the completion status runs it on the task's open PR (delivery_gaps, #1756).
-DELIVERY_CHECK = os.path.join(os.path.dirname(PROCESS), ".claude", "scripts", "delivery-check.sh")
+# The completion gate uses the delivery checker shipped alongside this status command.
+DELIVERY_CHECK = os.path.join(HERE, "delivery-check.sh")
 # A pushed head as gh gives it: a full commit SHA, 40 lowercase hex digits (pushed_head).
 COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 # The one line delivery-check.sh prints, alone, when it finds no problem (delivery_check.PASSED, which imports this
