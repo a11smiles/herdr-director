@@ -302,6 +302,8 @@
   "scripts/board.py",
   "scripts/set-status.sh",
   "scripts/set_status.py",
+  "scripts/delivery-check.sh",
+  "scripts/delivery_check.py",
   "scripts/baseline-compare.py",
   "scripts/coaching-events.js",
   "scripts/commit-check",
