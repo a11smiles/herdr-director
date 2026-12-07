@@ -12,6 +12,18 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class RetainedContractTests(unittest.TestCase):
+    def test_enabled_baseline_uses_shared_matrix_and_project_bug_label(self):
+        parser = runpy.run_path(str(ROOT / "kit/scripts/baseline-compare.py"))
+        project = {"repository": {"slug": "fixture/project", "defaultBranch": "main"},
+                   "labels": {"type": ["bug", "defect"]}, "matrix": [], "baselineCompare": {}}
+        config = parser["configure"](project)
+        self.assertEqual((config["qa_matrix"], config["bug_label"]), ("@process", "bug"))
+        project["baselineCompare"]["bugLabel"] = "defect"
+        self.assertEqual(parser["configure"](project)["bug_label"], "defect")
+        del project["baselineCompare"]
+        with self.assertRaises(parser["Off"]):
+            parser["configure"](project)
+
     def test_review_queue_inherits_status_names_and_preserves_a_board_override(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
