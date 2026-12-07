@@ -10,6 +10,14 @@ from kit.runtime.dispatch import Refused
 
 
 class RegistrationTests(unittest.TestCase):
+    def test_shared_security_model_allows_project_and_profile_overrides(self):
+        profile = {"harnesses": {"claude": {}, "codex": {}, "copilot": {}}}
+        self.assertEqual(worker_targets(profile, {})["security"]["model"], "gpt-6.2-sol")
+        profile["stageTargets"] = {"security": {"model": "machine-model"}}
+        self.assertEqual(worker_targets(profile, {})["security"]["model"], "machine-model")
+        project = {"stageTargets": {"security": {"model": "project-model"}}}
+        self.assertEqual(worker_targets(profile, project)["security"]["model"], "project-model")
+
     def test_sharing_endpoints_alone_never_creates_a_broker_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
             home=Path(tmp)

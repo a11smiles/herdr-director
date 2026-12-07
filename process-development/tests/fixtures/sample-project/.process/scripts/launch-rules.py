@@ -151,7 +151,10 @@ def open_prs(project):
 
 def set_status_module():
     """Read-only project Task-cap policy, resolved against the current checkout."""
-    return TaskLimit(STATE.read_json(PROJECT, "project.json"), READY.gh)
+    project = STATE.read_json(PROJECT, "project.json")
+    if os.path.isfile(os.path.join(HERE, "..", "config.json")):
+        project = load("train_project").effective_project(project)
+    return TaskLimit(project, READY.gh)
 
 
 def task_cap(task):
@@ -344,10 +347,10 @@ def main(argv):
         project = STATE.read_json(PROJECT, "project.json")
         if not isinstance(project, dict):
             raise Failure("project.json %s is not an object" % PROJECT)
-        if "director" not in project:
-            return 0
         if os.path.isfile(os.path.join(HERE, "..", "config.json")):
             project = load("train_project").effective_project(project)
+        if "director" not in project:
+            return 0
         if not isinstance(project["director"], dict):
             raise Failure("project.json %s: director must be an object" % PROJECT)
         limits = settings()

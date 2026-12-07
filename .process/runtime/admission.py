@@ -56,7 +56,7 @@ def check_files(binding,state,issue,names):
         prior = task.get("launchAdmission") or {}
         if str(issue)==number or number in state.get("landedTasks",{}):
             continue
-        if wanted.intersection(prior.get("hotFiles",[])):
+        if files.intersection(prior.get("hotFiles",[])):
             raise LaunchHeld(f"hot-file claim held by task #{number}")
         prior_files=prior.get("writeFiles",[])
         active=state.get("actions",{}).get(task.get("active"),{})

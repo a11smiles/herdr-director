@@ -136,7 +136,7 @@ import types
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
-from train_project import project_file
+from train_project import effective_project, project_file
 
 OK, BAD, AGENT, FAILED, RATE, INTERRUPTED = 0, 1, 2, 3, 75, 130
 LIMIT = 40  # stdout lines
@@ -240,6 +240,7 @@ def read_config():
         raise Stop(BAD, ["can't read project.json: %s" % shown(error)])
     if not isinstance(data, dict):
         raise Stop(BAD, ["project.json isn't a JSON object"])
+    data = effective_project(data)
     train = data.get("train")
     if train is not None and not isinstance(train, dict):
         raise Stop(BAD, ["train in project.json isn't an object"])
