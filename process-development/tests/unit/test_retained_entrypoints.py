@@ -13,6 +13,38 @@ SCRIPTS=Path(__file__).resolve().parents[2]/"kit/scripts"
 
 
 class WrapperTests(unittest.TestCase):
+    def test_browser_failure_is_baseline_only_when_both_matrix_reports_name_it(self):
+        parser = runpy.run_path(str(SCRIPTS / "baseline-compare.py"))
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp) / "source"
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            (repo / ".process").mkdir()
+            report = {"suites": [{"file": "phone.spec.ts", "title": "", "specs": [
+                {"title": "phone layout", "tests": [{"results": [{"status": "failed"}]}]}]}]}
+            (repo / "report.json").write_text(json.dumps(report))
+            command = ["python3", "-c", "import os, shutil; shutil.copyfile('report.json', os.environ['BROWSER_MANIFEST']); raise SystemExit(1)"]
+            row = {"id": "browser", "command": command,
+                   "failures": {"parser": "playwright-json", "path": "browser.playwright.json"}}
+            project = {"matrix": [row], "codex": {"splitRows": {"browser": {"manifest": "BROWSER_MANIFEST"}}}}
+            (repo / ".process/project.json").write_text(json.dumps(project))
+            subprocess.run(["git", "-C", repo, "add", "."], check=True)
+            subprocess.run(["git", "-C", repo, "remote", "add", "origin", str(repo)], check=True)
+            folders = []
+            for revision in ("default", "train"):
+                subprocess.run(["git", "-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.test",
+                                "commit", "--allow-empty", "-qm", revision], check=True)
+                head = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+                result = subprocess.run([SCRIPTS / "qa-matrix.sh", "--ref", head, "--rows", "browser"], cwd=repo,
+                                        env={**os.environ, "PROCESS_PROJECT_ROOT": str(repo), "TMPDIR": temp},
+                                        capture_output=True, text=True, timeout=45)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                folders.append(Path(result.stdout.splitlines()[-1]).parent)
+            config = {"ids": {"browser"}, "parsers": parser["parser_map"](project)}
+            tests, problem = parser["failing_tests"](config, folders[1], "browser", "train")
+            self.assertIsNone(problem)
+            self.assertEqual(parser["compare_rows"](config, {"browser": tests}, folders[0])["browser"],
+                             ("BASELINE", ["phone.spec.ts > phone layout"], None))
+
     def test_launch_manual_gets_load_limits_from_the_owning_project(self):
         manual = (SCRIPTS / "launch-rules.md").read_text()
         load_rule = next(line for line in manual.splitlines() if line.startswith("| Load |"))
