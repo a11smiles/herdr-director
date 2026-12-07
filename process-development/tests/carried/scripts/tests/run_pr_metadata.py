@@ -1241,7 +1241,7 @@ class IntermediateSecurity(Values):
 
     def test_the_model_comes_from_project_json(self):
         self.configure(riskRules=RULES, security={"intermediateModel": "gpt-7-sol"})
-        evidence = self.evidence([self.pr(head=self.auth, reviews=[security_review(self.auth)])])
+        evidence = self.evidence([self.pr(head=self.auth, reviews=[self.signed_review(self.auth)])])
         self.assertEqual(evidence["risk"]["securityReview"], "not-performed")
         self.assertEqual(evidence["risk"]["intermediate"], {"verdict": "not run", "assessor": None})
         self.assertEqual([r["assessor"] for r in evidence["risk"]["ignoredReviews"]], [CODEX])
@@ -1249,14 +1249,14 @@ class IntermediateSecurity(Values):
         self.assertEqual(evidence["risk"]["securityReview"], "completed")
 
     def test_another_assessor_is_ignored(self):
-        other = security_review(self.auth, assessor="reviewer-claude-code-claude-opus-5-5")
+        other = self.signed_review(self.auth, assessor="reviewer-claude-code-claude-opus-5-5")
         evidence = self.evidence([self.pr(head=self.auth, reviews=[other])])
         self.assertEqual(evidence["risk"]["securityReview"], "not-performed")
         self.assertEqual([r["assessor"] for r in evidence["risk"]["ignoredReviews"]],
                          ["reviewer-claude-code-claude-opus-5-5"])
 
     def test_pass_on_an_older_head_does_not(self):
-        meta = self.meta(self.run_tool(["12"], [self.pr(head=self.auth, reviews=[security_review(self.head)])]))
+        meta = self.meta(self.run_tool(["12"], [self.pr(head=self.auth, reviews=[self.signed_review(self.head)])]))
         self.assertEqual(meta["assessments"]["risk"]["securityReview"], "not-performed")
         self.assertIn("Intermediate security review not run", meta["assessments"]["confidence"]["limitations"])
 
