@@ -646,6 +646,30 @@ class WrapperTests(unittest.TestCase):
             self.assertEqual(run.returncode,0,run.stderr)
             self.assertIn("no review.noStackSince",run.stdout)
 
+    def test_trunk_checker_accepts_empty_generated_files_only_as_a_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / ".process" / "project.json"
+            config.parent.mkdir()
+            for train, expected in (
+                ({"buildCommands": [["true"]]}, "--queue"),
+                ({"generatedFiles": {}}, "train.generatedFiles must be"),
+                ({"generatedFiles": [""]}, "train.generatedFiles[0] must be"),
+            ):
+                with self.subTest(train=train):
+                    config.write_text(json.dumps({
+                        "repository": {"slug": "fixture/project"},
+                        "review": {"noStackSince": "2026-01-01T00:00:00Z"},
+                        "train": train,
+                    }))
+                    result = subprocess.run(
+                        [SCRIPTS / "trunk-check", "17", "--queue", root / "missing-queue.json"],
+                        cwd=root, env=dict(os.environ, PROCESS_PROJECT_ROOT=tmp),
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(expected, result.stderr)
+
     def test_shared_baseline_filing_respects_project_opt_in(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
