@@ -318,9 +318,9 @@ def read_sandbox(data):
 def script_name(name):
     """`name`, heavyRuns.projectScript, when it is a relative path of plain parts under project/; else a Failure."""
     parts = name.split("/") if isinstance(name, str) else []
-    if (len(parts) < 2 or parts[0] != PROJECT_FOLDER or not all(part and part not in (".", "..") for part in parts)
+    if (len(parts) < 2 or parts[0] not in (PROJECT_FOLDER, "tools") or not all(part and part not in (".", "..") for part in parts)
             or not RELATIVE.fullmatch(name)):
-        raise Failure("project.json heavyRuns.projectScript must be a file name under %s/" % PROJECT_FOLDER)
+        raise Failure("project.json heavyRuns.projectScript must be a file name under project/ or tools/")
     return name
 
 
@@ -330,9 +330,10 @@ def load_hooks(name):
     if name is None:
         return {}
     parts = name.split("/")
-    path = os.path.join(KIT, *parts)
+    base = os.path.dirname(KIT) if parts[0] == "tools" else KIT
+    path = os.path.join(base, *parts)
     try:
-        if os.path.realpath(path) != os.path.join(os.path.realpath(KIT), *parts) or not stat.S_ISREG(
+        if os.path.realpath(path) != os.path.join(os.path.realpath(base), *parts) or not stat.S_ISREG(
                 os.lstat(path).st_mode):
             raise Failure("not an ordinary file with no link in its path")
         module = types.ModuleType("project_script")
@@ -916,7 +917,8 @@ def required():
     kit = os.path.basename(KIT)
     pairs = [("./%s/scripts" % kit, "Edit(/%s/scripts/**)" % kit), ("./%s/project.json" % kit, "Edit(/%s/project.json)" % kit),
              ("./%s/project" % kit, "Edit(/%s/project/**)" % kit)]
-    pairs += [(entry, "Edit(/%s/**)" % entry[2:] if entry.startswith("./") else None)
+    pairs += [(entry, "Edit(/%s)" % entry[2:] if entry.startswith("./tools/") else
+               "Edit(/%s/**)" % entry[2:] if entry.startswith("./") else None)
               for entry in list(EXTRA_PROTECTED) + list(WRITE_PROTECTED)]
     found = {}
     for entry, rule in pairs:
@@ -948,12 +950,28 @@ def protection_refusal():
     settings = read_settings(os.path.join(os.path.dirname(KIT), SETTINGS))
     sandbox = settings.get("sandbox")
     denied, rules = listed(settings, "sandbox", "filesystem", "denyWrite"), listed(settings, "permissions", "deny")
+    local_file = ".claude/settings.local.json"
+    if "./" + local_file in denied and "Edit(/" + local_file + ")" in rules:
+        path = os.path.join(os.path.dirname(KIT), local_file)
+        if os.path.lexists(path):
+            if os.path.realpath(path) != path or not os.path.isfile(path):
+                return "refused: invalid " + local_file
+            local = read_settings(path)
+            local_sandbox = local.get("sandbox", {})
+            if not isinstance(local_sandbox, dict) or any(local_sandbox.get(key, True) is not True
+                    for key in ("enabled", "failIfUnavailable")):
+                return "refused: sandbox disabled in " + local_file
+            denied = denied + listed(local, "sandbox", "filesystem", "denyWrite")
+            rules = rules + listed(local, "permissions", "deny")
     pairs = required()
+    if SCRIPT and SCRIPT.startswith("tools/"):
+        pairs.append(("./" + SCRIPT, "Edit(/" + SCRIPT + ")"))
     missing = ["%s in sandbox.filesystem.denyWrite" % entry for entry, rule in pairs if entry not in denied]
     missing += ["%s in permissions.deny" % rule for entry, rule in pairs if rule and rule not in rules]
     for path in command_paths():
         folders = ["/".join(path.split("/")[:count]) for count in range(1, len(path.split("/")))]
-        if not any("./" + folder in denied and "Edit(/%s/**)" % folder in rules for folder in folders):
+        if not ("./" + path in denied and "Edit(/%s)" % path in rules) and not any(
+                "./" + folder in denied and "Edit(/%s/**)" % folder in rules for folder in folders):
             missing.append("%s under no folder in sandbox.filesystem.denyWrite and permissions.deny" % path)
     missing += ["true in sandbox." + key for key in ("enabled", "failIfUnavailable")
                 if not (isinstance(sandbox, dict) and sandbox.get(key) is True)]

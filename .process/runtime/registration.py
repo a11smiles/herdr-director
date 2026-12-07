@@ -140,6 +140,63 @@ def project_validator_files(root):
     return assets
 
 
+def install_tool_protections(root, project):
+    """Add project-selected external heavy-run files to Claude's local file protections."""
+    runs = project.get("heavyRuns", {})
+    candidates = list(project.get("sandbox", {}).get("writeProtected", []))
+    candidates.append(runs.get("projectScript", ""))
+    for words in runs.get("commands", []):
+        candidates.extend(words)
+    names = set()
+    for word in candidates:
+        if not isinstance(word, str):
+            continue
+        name = word.removeprefix("./")
+        if not name.startswith("tools/"):
+            continue
+        file = root / name
+        if not re.fullmatch(r"tools/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+", name) or ".." in name.split("/") or file.resolve() != file or not file.is_file():
+            raise Refused("invalid heavy-run project file: " + name)
+        names.add(name)
+    if not names:
+        return False
+    path = root / ".claude/settings.local.json"
+    if path.resolve() != path or (path.exists() and not path.is_file()):
+        raise Refused("unsafe local Claude settings path")
+    path.parent.mkdir(exist_ok=True)
+    # Serialize repeated installs without creating a second settings file.
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        original = path.read_bytes() if path.exists() else None
+        settings = json.loads(original) if original is not None else {}
+        deny_write = settings.setdefault("sandbox", {}).setdefault("filesystem", {}).setdefault("denyWrite", [])
+        deny_edit = settings.setdefault("permissions", {}).setdefault("deny", [])
+        if not isinstance(deny_write, list) or not isinstance(deny_edit, list):
+            raise Refused("invalid local Claude file protections")
+        changed = False
+        for name in sorted(names):
+            for entries, rule in ((deny_write, "./" + name), (deny_edit, "Edit(/" + name + ")")):
+                if rule not in entries:
+                    entries.append(rule)
+                    changed = True
+        if not changed:
+            return False
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+            tmp.write((json.dumps(settings, indent=2) + "\n").encode())
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        try:
+            if (path.read_bytes() if path.exists() else None) != original:
+                raise Refused("local Claude settings changed during installation")
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+        return True
+    finally:
+        os.close(directory)
+
+
 def initialize_project(checkout, slug):
     """Install project configuration and the hosted validator, publishing the workflow last."""
     root = Path(git(checkout, "rev-parse", "--show-toplevel")).resolve(strict=True)
@@ -172,6 +229,8 @@ def initialize_project(checkout, slug):
                 pass
     if project_binding(root)["slug"].casefold() != slug.casefold():
         raise Refused("existing project configuration belongs to another repository")
+    if install_tool_protections(root, json.loads(target.read_bytes())):
+        result["installed"].append(".claude/settings.local.json")
     for path, content in assets.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists() and path.is_file() and not path.is_symlink() and path.read_bytes() == content:
