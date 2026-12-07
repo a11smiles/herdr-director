@@ -206,6 +206,14 @@ def read_cleanup():
     named(project, dict, run_resources.PROJECT_FILE, "a JSON object")
     if "cleanup" not in project:
         return None
+    settings = os.path.join(HERE, "..", "runtime", "settings.py")
+    if isinstance(project["cleanup"], dict) and os.path.isfile(settings):
+        import runpy
+        resolver = runpy.run_path(settings)
+        try:
+            project["cleanup"] = resolver["cleanup_settings"](project, resolver["shared_settings"]().get("cleanupKinds", {}))
+        except (KeyError, TypeError, ValueError) as error:
+            raise Stop(1, "run-cleanup: invalid cleanup configuration: %s" % error) from error
     cleanup = named(project["cleanup"], dict, "cleanup", "an object")
     kinds = named(cleanup.get("kinds"), dict, "cleanup.kinds", "an object")
     config = {"kinds": {k: read_kind(v, "cleanup.kinds." + k) for k, v in kinds.items()},

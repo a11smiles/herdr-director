@@ -13,6 +13,34 @@ SCRIPTS=Path(__file__).resolve().parents[2]/"kit/scripts"
 
 
 class WrapperTests(unittest.TestCase):
+    def test_compact_rows_preserve_ordered_argv_and_explicit_admission(self):
+        from kit.runtime.settings import project_settings
+        project = {"streamTests": {"command": ["bash", "tools/stream"]}, "offlinePnpmStore": "/offline",
+                   "matrix": [{"id": "one", "stream": "unit"}, {"id": "pkg", "offlineScript": "check"},
+                              {"id": "inspect", "command": ["inspect"]}],
+                   "heavyRuns": {"additionalStreamCommands": ["task"], "commands": [["native"]]}}
+        effective = project_settings(project)
+        self.assertEqual([r["command"] for r in effective["matrix"]], [
+            ["bash", "tools/stream", "unit"], ["@process/scripts/pnpm-offline-check", "check", "/offline"], ["inspect"]])
+        self.assertEqual(effective["heavyRuns"]["commands"], [
+            ["bash", "tools/stream", "unit"], ["bash", "tools/stream", "task"], ["native"]])
+        self.assertEqual(project_settings(effective)["matrix"], effective["matrix"])
+        with self.assertRaisesRegex(ValueError, "argv list"):
+            project_settings({**project, "heavyRuns": {"additionalStreamCommands": [], "commands": None}})
+
+    def test_constant_load_ceiling_and_machine_overrides_use_the_same_slots(self):
+        from datetime import datetime
+        scripts = SCRIPTS if SCRIPTS.is_dir() else Path(__file__).resolve().parents[3] / ".process/scripts"
+        tool = runpy.run_path(str(scripts / "heavy-lock.py"))
+        scalar = {"loadCeiling": 200}
+        windows = {"loadCeilings": [{"from":"07:00","to":"23:00","ceiling":60}]}
+        self.assertIsNone(tool["check_tuning"](scalar,""))
+        self.assertIsNotNone(tool["check_tuning"]({**scalar, **windows},""))
+        for hour in (0, 8, 16, 23):
+            now = datetime(2026, 1, 1, hour)
+            self.assertEqual(tool["ceiling"](tool["tuning"](scalar,windows),now),60)
+            self.assertEqual(tool["ceiling"](tool["tuning"](windows,scalar),now),200)
+
     def test_sql_row_enters_project_environment_using_installed_timing_and_runner(self):
         scripts = SCRIPTS if SCRIPTS.is_dir() else Path(__file__).resolve().parents[3] / ".process/scripts"
         with tempfile.TemporaryDirectory() as tmp:

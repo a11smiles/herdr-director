@@ -138,7 +138,10 @@ def term_filters(command, n):
 def filters(split, command, n):
     """The --filter of each of the dotnet split's workers (None: no filter)."""
     if "classes" in split:
-        return class_filters(split["classes"], n)
+        names = split["classes"]
+        if "namespace" in split:
+            names = [split["namespace"] + "." + name for name in names]
+        return class_filters(names, n)
     return term_filters(command, n)
 
 

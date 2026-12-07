@@ -261,6 +261,12 @@ def relative_folder(value):
 def read_matrix(project, where):
     """The checked matrix entries of the project.json read `where` ("at the head" or "at the base <sha>"); a Failure
     naming the first bad one."""
+    settings = os.path.join(HERE, "..", "runtime", "settings.py")
+    if os.path.isfile(settings):
+        try:
+            project = runpy.run_path(settings)["expand_qa"](project)
+        except ValueError as error:
+            raise Failure("qa-matrix: %s: %s" % (where, error)) from error
     entries = project.get("matrix")
     if not (isinstance(entries, list) and entries):
         raise Failure("qa-matrix: %s %s: matrix must be a non-empty list" % (PROJECT, where))

@@ -122,7 +122,7 @@ REFUSAL_VARIABLE = "HEAVY_LOCK_REFUSAL_FILE"  # the caller's absolute path for h
 REFUSAL_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK  # a FIFO with no reader fails
 STOPPING = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)  # the signals that end a run (main and run)
 REVIEWER_SLOTS = 1  # reviewer runs at once with no reviewerSlots
-TUNING_KEYS = ("slots", "reviewerSlots", "timeZone", "loadCeilings")  # heavyRuns keys the settings may override
+TUNING_KEYS = ("slots", "reviewerSlots", "timeZone", "loadCeiling", "loadCeilings")
 MARKER_RULE = "heavyRuns.reviewerEnv must be an object of at least one variable name and its value"
 SETTINGS_KEYS = TUNING_KEYS + ("lockDir",)
 WINDOW_KEYS = ("from", "to", "ceiling")
@@ -228,6 +228,9 @@ def check_tuning(found, prefix):
             zone(found["timeZone"])
         except ValueError:
             return "%stimeZone must be an IANA time zone" % prefix
+    if "loadCeiling" in found:
+        if "loadCeilings" in found or type(found["loadCeiling"]) not in (int, float) or not found["loadCeiling"] > 0:
+            return "%sloadCeiling must be a number above 0 and replaces loadCeilings" % prefix
     if "loadCeilings" in found:
         windows = found["loadCeilings"]
         if not isinstance(windows, list) or not windows:
@@ -391,6 +394,10 @@ def same_script(candidate, expected):
 def tuning(runs, settings):
     """The TUNING_KEYS that apply: each from the settings when they have it, else from heavyRuns `runs`."""
     found = {key: runs[key] for key in TUNING_KEYS if key in runs}
+    if "loadCeiling" in settings:
+        found.pop("loadCeilings", None)
+    if "loadCeilings" in settings:
+        found.pop("loadCeiling", None)
     found.update((key, settings[key]) for key in TUNING_KEYS if key in settings)
     return found
 
@@ -413,7 +420,7 @@ def ceiling(settings, now):
     when none does, None when there is no table."""
     windows = settings.get("loadCeilings")
     if not windows:
-        return None
+        return settings.get("loadCeiling")
     minute = now.hour * 60 + now.minute
     for window in windows:
         start, end = minutes(window["from"]), minutes(window["to"])

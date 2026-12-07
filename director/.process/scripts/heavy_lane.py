@@ -105,6 +105,7 @@ import json
 import os
 import pwd
 import re
+import runpy
 import shlex
 import signal
 import stat
@@ -361,7 +362,19 @@ def configure(path=None):
     try:
         suite = (), ""
         data = read_json(path or os.path.join(KIT, "project.json"))
-        name = data.get("name")
+        runs, sandbox = data.get("heavyRuns"), data.get("sandbox")
+        installed = os.path.isfile(os.path.join(SCRIPT_FOLDER, "..", "config.json"))
+        if ((installed and isinstance(runs, dict) and "commands" in runs)
+                or isinstance(runs, dict) and "additionalStreamCommands" in runs
+                or isinstance(sandbox, dict) and "additionalWriteProtected" in sandbox):
+            settings = os.path.join(SCRIPT_FOLDER, "..", "runtime", "settings.py")
+            try:
+                data = runpy.run_path(settings)["project_settings"](data)
+            except (OSError, ValueError) as error:
+                raise Failure("invalid project stream configuration: %s" % error) from error
+        repository = data.get("repository")
+        slug = repository.get("slug") if isinstance(repository, dict) else None
+        name = data.get("name", slug.rsplit("/", 1)[-1] if isinstance(slug, str) else None)
         if not isinstance(name, str) or not SAFE_NAME.fullmatch(name):
             raise Failure("project.json name must be a plain name of letters, digits, - and _")
         runs = section(data, "heavyRuns")
