@@ -5,6 +5,31 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import time
+
+
+def send_when_ready(hc, terminal, text, env, *, deadline_seconds=30):
+    """Only repeat an explicitly undelivered send while Herdr is starting the terminal."""
+    deadline = time.monotonic() + deadline_seconds
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Herdr terminal did not become ready within the delivery deadline")
+        result = subprocess.run([hc,"send",terminal,text],env=env,capture_output=True,text=True,timeout=remaining)
+        if result.returncode != 5:
+            return result
+        try:
+            error = json.loads(result.stderr)["error"]
+        except (ValueError,TypeError,KeyError):
+            return result
+        if (not isinstance(error,dict) or error.get("kind") != "unavailable"
+                or error.get("message") != f"{terminal} is still starting: its output has not settled"
+                or not str(error.get("hint","")).startswith("nothing was typed;")):
+            return result
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return result
+        time.sleep(min(0.25,remaining))
 
 
 def stop_private_core(env):
