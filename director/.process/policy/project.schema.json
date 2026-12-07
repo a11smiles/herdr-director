@@ -151,9 +151,18 @@
       "description": "Board used by this project's issue and status operations.",
       "properties": {
         "iterationTaskCap": {"type": "integer", "minimum": 1},
+        "statuses": {
+          "description": "An ordered status list, or shared board policy with board-specific capitalization. An empty object selects the shared policy.",
+          "oneOf": [
+            {"type": "array", "items": {"type": "object"}},
+            {"type": "object", "properties": {
+              "names": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}}
+            }, "additionalProperties": false}
+          ]
+        },
         "iterationField": {"type": "string", "minLength": 1, "description": "Name of the board field used for iteration placement. Defaults to Iteration."},
         "number":{"type":"integer","minimum":1,"description":"Board number."},
-        "owner":{"type":"string","description":"Account or organization owning the board."},
+        "owner":{"type":"string","description":"Account or organization owning the board. Shared board policy defaults to the repository owner."},
         "statusField":{"type":"string","description":"Board field containing the issue status."},
         "openStatuses":{"type":"array","items":{"type":"string"},"description":"Statuses eligible for dispatch. The default when absent is to omit the board status check. An empty list permits no dispatch."}
       }
@@ -161,10 +170,7 @@
     "repository": {
       "description": "Repository that owns the project's issues and pull requests.",
       "type": "object",
-      "required": [
-        "slug",
-        "defaultBranch"
-      ],
+      "required": ["slug"],
       "properties": {
         "slug": {
           "description": "Owner and repository name separated by a slash.",

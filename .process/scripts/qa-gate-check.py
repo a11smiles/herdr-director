@@ -205,7 +205,13 @@ def repository(root):
             text = f.read().decode("utf-8")
     except (OSError, UnicodeDecodeError) as error:
         raise BadInput("%s can't be read: %s" % (path, getattr(error, "strerror", None) or error))
-    found = project_json(text, path).get("repository")
+    project = project_json(text, path)
+    scripts = os.path.dirname(os.path.realpath(__file__))
+    if os.path.isfile(os.path.join(scripts, "..", "config.json")):
+        sys.path.insert(0, scripts)
+        from train_project import effective_project
+        project = effective_project(project)
+    found = project.get("repository")
     if found is None:
         found = need(gh("repo", "view", "--json", "nameWithOwner,defaultBranchRef"), dict, "gh repo view")
         branch = need(found.get("defaultBranchRef"), dict, "defaultBranchRef").get("name")

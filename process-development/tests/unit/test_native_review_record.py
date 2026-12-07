@@ -9,6 +9,23 @@ from unittest.mock import patch
 
 
 class NativeWriterTests(unittest.TestCase):
+    def test_registered_rulings_follow_the_moved_project_file(self):
+        kit = Path(__file__).resolve().parents[2] / "kit"
+        read = runpy.run_path(str(kit / "scripts/plan_review.py"))["review_dispositions"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git = ["git", "-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost",
+                   "-c", "core.hooksPath=/dev/null"]
+            subprocess.run([*git, "init", "-q"], check=True)
+            moved = root / "tools/review-dispositions.json"
+            moved.parent.mkdir()
+            moved.write_text('{"42":4}')
+            subprocess.run([*git, "add", "."], check=True)
+            subprocess.run([*git, "commit", "-qm", "Project ruling"], check=True)
+            subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+            moved.write_text('{"42":1}')
+            self.assertEqual(read(root), {"42": 4})
+
     def test_worker_and_project_client_read_the_same_verdict_line(self):
         from kit.runtime.dispatch import Refused
         from kit.runtime.native_review_worker import verify_verdict

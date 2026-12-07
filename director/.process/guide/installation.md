@@ -34,7 +34,7 @@ The machine profile's optional `projectMatrixExecutors` object selects the execu
 
 For a project registered with a macOS matrix executor, the existing Mac runs the captured checks under its normal test-suite slot limit. On first use, the broker reads the offline dependencies from the registered image into private project storage. Subsequent runs reuse the installation for that image digest. Each job receives its own writable workspace and home. The project checkout, personal home and Docker socket stay outside the native job.
 
-For a GitHub Project owned by a personal account, set `tracker.ownerType` to `User` in the project configuration. The shared status writer defaults to `Organization` for existing organization boards. Use the board's exact option spelling in `tracker.statuses`.
+For a GitHub Project owned by a personal account, set `tracker.ownerType` to `User`. Set `tracker.statuses` to `{}` to select the shared board rules, role duties, requirement sizing and coverage checks. The board owner defaults to the repository owner. For a board with different capitalization, supply the exact spelling in `tracker.statuses.names`, for example `{"In Progress":"In progress"}`. Add local duties or optional roles in `owners`. Projects with custom status rules can provide their complete ordered list of statuses and their role assignments.
 
 Store the project's public journal signer in `.process/journal.allowed-signers` on its default branch. Each OpenSSH allowed-signers entry contains the principal `process-journal`, key type and public key. Hosted train validation reads the signer at the pinned default-branch commit. The private signing key stays in the machine profile.
 

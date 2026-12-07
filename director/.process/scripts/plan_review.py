@@ -813,9 +813,11 @@ def review_dispositions(root):
     """Read the project ruling at the default-branch ref before contacting a reviewer."""
     ref = git_output(root, "--no-replace-objects", "rev-parse", "--verify",
                      default_ref(root)+"^{tree}").decode("ascii").strip()
-    path = ".process/project/review-dispositions.json"
-    entry = git_output(root, "--no-replace-objects", "ls-tree", ref, "--", path)
-    if not entry:
+    for path in ("tools/review-dispositions.json", ".process/project/review-dispositions.json"):
+        entry = git_output(root, "--no-replace-objects", "ls-tree", ref, "--", path)
+        if entry:
+            break
+    else:
         return {}
     if not entry.startswith(b"100644 blob "):
         raise Refused("plan-review: recorded disposition must be a regular project file")

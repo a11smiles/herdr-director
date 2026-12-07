@@ -27,15 +27,24 @@ def check_disposition(argv):
     config = root / ".process/project.json"
     if not config.exists():
         return
-    branch = json.loads(config.read_bytes())["repository"].get("defaultBranch", "main")
+    repository = json.loads(config.read_bytes())["repository"]
+    machine = Path.home() / ".process/config.json"
+    if "defaultBranch" in repository:
+        branch = repository["defaultBranch"]
+    elif machine.is_file():
+        branch = json.loads(machine.read_bytes())["repository"]["defaultBranch"]
+    else:
+        branch = "main"
     ref = "refs/remotes/origin/" + branch
-    path = ".process/project/review-dispositions.json"
     tree = git("rev-parse", "--verify", ref + "^{tree}")
     if tree.returncode:
         raise ValueError("cannot verify the registered default branch")
-    entry = git("ls-tree", tree.stdout.strip(), "--", ":(top,literal)" + path)
-    entry.check_returncode()
-    if not entry.stdout:
+    for path in ("tools/review-dispositions.json", ".process/project/review-dispositions.json"):
+        entry = git("ls-tree", tree.stdout.strip(), "--", ":(top,literal)" + path)
+        entry.check_returncode()
+        if entry.stdout:
+            break
+    else:
         return
     if not entry.stdout.startswith("100644 blob "):
         raise ValueError("invalid project review dispositions")

@@ -63,7 +63,8 @@ def project_binding(cwd):
             raise Refused("project config escaped worktree")
         data = json.loads(resolved.read_text())
         slug = data["repository"]["slug"]
-        branch = data["repository"]["defaultBranch"]
+        effective = project_settings(data)
+        branch = effective["repository"]["defaultBranch"]
     except (OSError, KeyError, ValueError, TypeError) as error:
         raise Refused("invalid project configuration") from error
     if not isinstance(slug, str) or not re.fullmatch(
@@ -75,5 +76,4 @@ def project_binding(cwd):
     from .contracts import project_values,project_targets
     project_values(data)
     project_targets(data)
-    data = project_settings(data)
-    return {"slug": slug, "root": str(root), "branch": branch, "project": data}
+    return {"slug": slug, "root": str(root), "branch": branch, "project": effective}

@@ -108,7 +108,11 @@ def owner_branch_endpoint():
     if set_status.PROJECT_ERROR:
         return None
     with open(set_status.PROJECT_FILE, encoding="utf-8") as source:
-        branch = json.load(source).get("repository", {}).get("defaultBranch", "main")
+        project = json.load(source)
+    if os.path.isfile(os.path.join(os.path.dirname(__file__), "..", "config.json")):
+        from train_project import effective_project
+        project = effective_project(project)
+    branch = project.get("repository", {}).get("defaultBranch", "main")
     return "repos/%s/branches/%s" % (set_status.REPOSITORY, quote(branch, safe=""))
 
 
