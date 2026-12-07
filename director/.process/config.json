@@ -1,4 +1,65 @@
 {
+  "stageDefaults": {"security": {"harness": "codex", "model": "gpt-6.2-sol"}},
+  "state": {"file": ".plans/STATE.md"},
+  "legacyPlanDirectories": [".process-records/plans", ".process/plans"],
+  "loops": [{"scheduler": "Director Automations", "cwd": "\\.worktrees/auto-(?P<loop>[a-z0-9-]+)-\\d{8}t\\d{6}"}],
+  "cleanupKinds": {
+    "docker-container": {"remove": ["docker", "rm", "-f", "{name}"], "check": ["docker", "container", "inspect", "--format", "{{.Id}}", "{name}"], "absent": {"exit": 1, "stderr": "(?i)no such (container|object)"}},
+    "docker-volume": {"remove": ["docker", "volume", "rm", "{name}"], "check": ["docker", "volume", "inspect", "{name}"], "absent": {"exit": 1, "stderr": "(?i)no such volume"}}
+  },
+  "prMetadataPolicy": {
+    "agentAuthors": ["*[[]bot]*", "*noreply@anthropic.com*", "Copilot *"],
+    "riskPaths": {
+      "R0": {"documentation": ["**/*.md"], "tests": ["**/*.test.*", "**/tests/**"]},
+      "R1": {"dependencies": ["**/package.json", "pnpm-lock.yaml"], "ci-cd": [".process/**", ".github/**"]},
+      "R2": {"ci-cd": [".github/workflows/**"]}
+    },
+    "checks": {
+      "check": {"source": "check-run", "kind": "static", "label": "Agent instruction checks"},
+      "CodeQL": {"source": "check-run", "kind": "security", "label": "CodeQL code scanning"},
+      "Analyze (*)": {"source": "check-run", "kind": "security", "label": "CodeQL analysis"},
+      "gate": {"source": "qa-row", "kind": "static", "label": "Gate (script tests, lint, typecheck, build)"},
+      "check-mirrors": {"source": "qa-row", "kind": "static", "label": "Adapter mirrors"},
+      "unit-all": {"source": "qa-row", "kind": "full-suite", "label": "All stream unit tests"},
+      "unit-*": {"source": "qa-row", "kind": "targeted-test", "label": "Task stream unit tests"},
+      "run_*": {"source": "qa-row", "kind": "targeted-test", "label": "Changed scripts' test runners"},
+      "pnpm-test": {"source": "qa-row", "kind": "full-suite", "label": "pnpm test"},
+      "dotnet-test-*": {"source": "qa-row", "kind": "full-suite", "label": ".NET test suites"},
+      "sql-gate": {"source": "qa-row", "kind": "full-suite", "label": "SQL schema tests"},
+      "pnpm-test-e2e": {"source": "qa-row", "kind": "e2e", "label": "Playwright e2e"},
+      "delivery-check": {"source": "command", "command": ["bash", "@process/scripts/delivery-check.sh", "<pr>"], "kind": "process", "label": "delivery-check"},
+      "criteria": {"source": "command", "command": ["python3", "-I", "-B", "@process/scripts/criteria.py", "check", "<issue>"], "kind": "acceptance", "label": "Acceptance criteria ticked by QA"}
+    }
+  },
+  "repository": {"host": "github", "defaultBranch": "main"},
+  "boardPolicy": {
+    "owners": {
+      "product-owner": ["business decisions and answers to question issues", "sets Done"],
+      "application-architect": ["routes issue planning, implementation and fixes", "the only role that dispatches specialists"],
+      "business-analyst": ["issue content"],
+      "project-manager": ["labels", "dependencies", "status", "closing"],
+      "codex-reviewer": ["reviews Complete items and sets Ready or Not Ready"],
+      "codex-train-operator": ["builds and promotes the merge train; sets Not Ready on a dropped PR's issue and Merged on a promoted one"]
+    },
+    "requirementSizing": true,
+    "optionalOwners": {"qa-analyst": ["independent approval for the Standard and High lanes"]},
+    "requirementCoverage": true,
+    "openStatuses": ["In Progress", "Not Ready"],
+    "statuses": [
+      {"name": "Todo", "setBy": ["application-architect", "project-manager"]},
+      {"name": "Planned", "setBy": ["application-architect", "project-manager"]},
+      {"name": "In Progress", "setBy": ["application-architect", "project-manager"]},
+      {"name": "Complete", "setBy": ["application-architect", "project-manager"]},
+      {"name": "Ready", "setBy": ["codex-reviewer"], "refusal": "Only Codex sets Ready."},
+      {"name": "Not Ready", "setBy": ["codex-reviewer", "codex-train-operator"], "refusal": "Only Codex sets Not Ready."},
+      {"name": "Needs Review", "setBy": ["application-architect", "project-manager"]},
+      {"name": "Merged", "setBy": ["codex-train-operator"], "refusal": "Only Codex sets Merged."},
+      {"name": "Done", "setBy": ["product-owner"], "refusal": "Only the user sets Done."},
+      {"name": "Asked", "setBy": ["business-analyst"]},
+      {"name": "Answered", "setBy": ["product-owner"], "refusal": "Only the product owner sets Answered."},
+      {"name": "Resolved", "setBy": ["business-analyst"]}
+    ]
+  },
   "scripts": {
     "state": "@process",
     "openPr": "@process",
@@ -14,9 +75,11 @@
     "stallCheckMinutes": 15, "sessionCap": 3
   }},
   "review": {"codeReviewer": "copilot-pull-request-reviewer[bot]", "deliveryCheck": ["bash", "@process/scripts/delivery-check.sh", "<pr>"], "queue": {"needsReviewStatus": "Needs Review", "notReadyStatus": "Not Ready"}},
-  "heavyRuns": {"wrapper": "@process"},
+  "heavyRuns": {"wrapper": "@process", "slots": 3, "waitSeconds": 1800, "lockDir": "/tmp/claude/heavy-lock-<uid>"},
+  "sqlPools": {"leaseDir": "/tmp/claude/sql-lease-<uid>"},
   "labels": {"question": "question"},
-  "codex": {"reviewer": "codex-reviewer", "heavyRows": 2},
+  "codex": {"reviewer": "codex-reviewer", "heavyRows": 2, "sets": ["Ready", "Not Ready"]},
+  "testSwitches": {"pattern": "Enable*Tests", "argument": "-p:{name}=true"},
   "baselineCompare": {"qaMatrix": "@process", "bugLabel": "bug"},
   "baselineBugs": {"bugTemplate": "@process", "taskTemplate": "@process", "status": "Todo", "bugKind": "Bug", "taskKind": "Task", "taskLane": "Standard", "taskBudgetMinutes": 60},
   "coaching": {"folder": ".coaching/", "changelog": ".coaching/CHANGELOG.md", "maxInstructionEdits": 5, "maxActiveItems": 15},
@@ -41,6 +104,14 @@
     "scriptSetBy": ["application-architect", "project-manager", "business-analyst"]
   },
   "train": {
+    "allowDeliveryExemptions": false,
+    "exemptionCheck": "@process/scripts/delivery_check.py",
+    "exemptionVerifier": "@process",
+    "messages": {
+      "conflict": "Train {train} found conflicts in {files} against PR #{against_pr}.",
+      "build": "Train {train} failed {check}.\n\n```\n{excerpt}\n```"
+    },
+    "generatedFiles": [],
     "branchPrefix": "train/",
     "promotions": ["01:30", "13:30"],
     "timeZone": "America/New_York",

@@ -10,6 +10,7 @@ import time
 from .authority import canonical
 from .delivery import SHA
 from .dispatch import Refused
+from .settings import project_settings
 from .worker import worker_argv
 from .workspace import checkout, mount_checkout
 
@@ -23,7 +24,10 @@ def build_policy(repository,base,head):
     result = subprocess.run([*git,"show",base+":.process/project.json"],capture_output=True,timeout=60)
     if result.returncode:
         raise Refused("project build commands unavailable on the default branch")
-    policy = json.loads(result.stdout)
+    try:
+        policy = project_settings(json.loads(result.stdout))
+    except (TypeError, ValueError, KeyError) as error:
+        raise Refused("invalid default-branch train configuration: " + str(error)) from error
     commands = policy.get("train",{}).get("buildCommands")
     if (not isinstance(commands,list) or not commands
             or not all(isinstance(cmd,list) and cmd and all(isinstance(arg,str) and arg and "\0" not in arg

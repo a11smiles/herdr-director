@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from kit.runtime.dispatch import Refused
+from kit.runtime.build_checks import build_policy
 from kit.runtime.train_source import train_source, confirm_train_refs
 
 
@@ -16,6 +17,23 @@ def git(repo, *args):
 
 
 class TrainSourceTests(unittest.TestCase):
+    def test_train_resolves_each_named_build_row_only_from_its_base_commit(self):
+        config = self.repo / ".process/project.json"
+        config.parent.mkdir()
+        document = {"train": {"buildRows": ["checks", "compile"]},
+                    "matrix": [{"id": "checks", "command": ["pnpm", "typecheck"]}],
+                    "gate": [{"id": "compile", "command": ["pnpm", "build"]}]}
+        config.write_text(json.dumps(document))
+        git(self.repo, "add", ".process/project.json")
+        base = self.commit("configured checks")
+        document["gate"][0]["id"] = "checks"
+        config.write_text(json.dumps(document))
+        git(self.repo, "add", ".process/project.json")
+        candidate = self.commit("duplicate check in candidate")
+        self.assertEqual(build_policy(self.repo, base, candidate), [["pnpm", "typecheck"], ["pnpm", "build"]])
+        with self.assertRaisesRegex(Refused, "unambiguous"):
+            build_policy(self.repo, candidate, candidate)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

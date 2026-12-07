@@ -17,6 +17,7 @@ from .harness import launch_argv
 from .journal import Journal,SignedJournal
 from .promotion_matrix import matrix_image
 from .receipts import ObservedHead
+from .settings import shared_settings
 from .train_source import git
 
 
@@ -50,6 +51,7 @@ def overlay_target(base, selection):
 
 def worker_targets(profile,project):
     registered = profile["harnesses"]
+    stage_defaults = shared_settings().get("stageDefaults", {})
     overrides = profile.get("stageTargets",{})
     project_targets=configured_targets(project)
     provenance={"train-provenance","promotion-provenance"}
@@ -77,6 +79,9 @@ def worker_targets(profile,project):
         if "localInference" not in spec:
             spec["hostedWorker"] = True
         model = selected.get("model",spec.get("model"))
+        fallback = stage_defaults.get(stage, {})
+        if model is None and fallback.get("harness") == harness:
+            model = fallback.get("model")
         if stage=="governor":
             model=chosen.get("model","gpt-6.2-astra" if harness=="codex" else model)
             if not model:
@@ -115,10 +120,12 @@ def previous_validator(root, path):
         ".github/process-validator/agent_logs.py": {"41e1a7ff009b97eae0da151d028a952c7d3e393e5b86128bbf499e60b00901dd"},
         ".github/process-validator/train_project.py": {"445b21b1b0570f415cf8f806fc16602b983e2d60dc2738136c6bfb0ae4af8959",
                                                     "cdb290f884d8db7f52bd446936fbc284d30650b1ba2a76a268c60579bcf41c86",
-                                                    "7f8310af63999a8f5d3eac03ff2b567d534b3491fe14301ddff7cf1039a5cf6d"},
+                                                    "7f8310af63999a8f5d3eac03ff2b567d534b3491fe14301ddff7cf1039a5cf6d",
+                                                    "5a25229c5a0596021d0f47868d3fb1cfce48974e77103de3233119f71fd99959"},
         ".github/process-validator/pr-metadata.py": {"66e59cf563bed5fd28995c66995749c67e2d3f29163b6537182aba41751e903d",
                                                    "9d9be11d8af8868f3033108e853c52dd86546afccb54071dd9882764c892451e",
-                                                   "1b5a9f023dc22b10adba018dd1831579e7c28e3bb11b62f85233b5b8e1bcee68"},
+                                                   "1b5a9f023dc22b10adba018dd1831579e7c28e3bb11b62f85233b5b8e1bcee68",
+                                                   "c0a7006ce8557c08813573a2b55c1ed19efcda695a0597694808490beb30cc2f"},
     }
     digests = previous.get(path.relative_to(root).as_posix(), set())
     return bool(digests and path.is_file() and not path.is_symlink() and hashlib.sha256(path.read_bytes()).hexdigest() in digests)
@@ -128,14 +135,16 @@ def project_validator_files(root):
     kit = Path(__file__).resolve().parents[1]
     assets = {root/".github/process-validator"/name: (kit/"scripts"/name).read_bytes()
               for name in ("agent_logs.py", "train_project.py", "pr-metadata.py")}
-    # Hosted GitHub runners have no machine install. Pin the validator's one shared
-    # setting into its generated adapter from the release being installed.
+    # Hosted runners have no machine install. Pin their shared settings from this release.
     helper = root / ".github/process-validator/train_project.py"
-    marker = b"\nHOSTED_TRAIN_PREFIX = None\n"
-    if assets[helper].count(marker) != 1:
-        raise Refused("unexpected hosted configuration adapter")
-    prefix = json.loads((kit / "config.json").read_bytes())["train"]["branchPrefix"]
-    assets[helper] = assets[helper].replace(marker, f"\nHOSTED_TRAIN_PREFIX = {prefix!r}\n".encode())
+    config = json.loads((kit / "config.json").read_bytes())
+    for name, value in (("HOSTED_TRAIN_PREFIX", config["train"]["branchPrefix"]),
+                        ("HOSTED_REPOSITORY", config["repository"]),
+                        ("HOSTED_PR_POLICY", {**config["prMetadataPolicy"], "securityTarget": config["stageDefaults"]["security"]})):
+        marker = f"\n{name} = None\n".encode()
+        if assets[helper].count(marker) != 1:
+            raise Refused("unexpected hosted configuration adapter")
+        assets[helper] = assets[helper].replace(marker, f"\n{name} = {value!r}\n".encode())
     assets[root/".github/workflows/trusted-train.yml"] = (kit/"templates/trusted-train.yml").read_bytes()
     for path, content in assets.items():
         if path.resolve() != path or any(p.exists() and not p.is_dir() for p in (path.parent, root/".github")):
@@ -228,7 +237,9 @@ def initialize_project(checkout, slug):
                     if line.startswith("ref: refs/heads/") and line.endswith("\tHEAD")]
         if len(branches) != 1 or not branches[0]:
             raise Refused("origin has no default branch yet")
-        defaults = {"repository": {"host": "github", "slug": slug, "defaultBranch": branches[0]}}
+        defaults = {"repository": {"slug": slug}}
+        if branches[0] != shared_settings()["repository"]["defaultBranch"]:
+            defaults["repository"]["defaultBranch"] = branches[0]
         folder.mkdir(exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=folder, mode="w") as draft:
             json.dump(defaults, draft, indent=2)
