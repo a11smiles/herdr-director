@@ -175,7 +175,7 @@ class RealTreeTests(unittest.TestCase):
                               capture_output=True, text=True, timeout=20)
         kit = "/run/process-kit" if os.path.isdir("/run/process-kit") else os.path.expanduser("~/.process")
         library = os.path.join(kit, "adapters", "claude", "hooks", "lib", "library.py")
-        self.assertEqual(done.stdout.strip(), os.path.join(os.path.dirname(library), "board.py"))
+        self.assertEqual(done.stdout.strip(), os.path.realpath(os.path.join(os.path.dirname(library), "board.py")))
 
 
 class RunnerWrapperTests(StubCase):
