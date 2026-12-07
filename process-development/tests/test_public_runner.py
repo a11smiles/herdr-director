@@ -1,5 +1,6 @@
 """Check which shipped adapter suites the public retained command invokes."""
 from pathlib import Path
+import json
 import runpy
 import subprocess
 import sys
@@ -8,6 +9,14 @@ from unittest.mock import patch
 
 
 class RetainedCommandTests(unittest.TestCase):
+    def test_release_inventory_contains_every_shipped_runtime_file(self):
+        development = Path(__file__).resolve().parents[1]
+        kit = development.parent / ".process"
+        allowlist = json.loads((development / "packaging/bundle-files.json").read_bytes())
+        runtime_files = [path.relative_to(kit).as_posix() for path in kit.rglob("*")
+                         if path.is_file() and "__pycache__" not in path.parts]
+        self.assertCountEqual(allowlist, runtime_files)
+
     def test_focused_unit_case_runs_once_and_unknown_method_fails(self):
         runner = Path(__file__).resolve().parents[1] / "run-tests.py"
         cli = [sys.executable,"-B",runner,"--suite","unit","--case"]
