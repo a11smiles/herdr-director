@@ -1,0 +1,74 @@
+name: Director tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: director-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.lane }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [director, unit, retained-1, retained-2, retained-3, retained-4, integration]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Install instruction parser
+        run: python3 -m pip install --require-hashes -r .process/scripts/requirements-instructions.txt
+      - name: Prepare integration and Herdr tools
+        if: "!startsWith(matrix.lane, 'retained-')"
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir -p herdr-bin
+          curl --fail --silent --show-error --location -o core.tgz https://releases.herdr.dev/core/0.1.21/herdr-core-linux-x86_64.tar.gz
+          curl --fail --silent --show-error --location -o app.tgz https://releases.herdr.dev/app/0.1.20/herdr-app-linux-x86_64.tar.gz
+          sha256sum --check <<'DIGESTS'
+          78424755c10a40dde38a0bdb55c20ac19706e9ae05ed68fc2acf1fcff0d941c1  core.tgz
+          d52ba97b72b319e0457bccf97489cbea5b636fdbfbf8e50732fb7d17c2bcd2d4  app.tgz
+          DIGESTS
+          tar xzf core.tgz herdr-core
+          tar xzf app.tgz herdr-app/herdr-app
+          install -m 755 herdr-core herdr-bin/hc
+          install -m 755 herdr-app/herdr-app herdr-bin/herdr-app
+          echo "$RUNNER_TEMP/herdr-bin" >> "$GITHUB_PATH"
+      - name: Prepare integration images
+        if: matrix.lane == 'integration'
+        run: |
+          docker pull python:3.14-slim
+          docker build -f process-development/tests/fixtures/harness.Dockerfile -t process-vetting-harnesses:disposable process-development/tests/fixtures
+          docker build -t process-vetting-native-director:disposable process-development/tests/native
+      - name: Run tests
+        env:
+          LANE: ${{ matrix.lane }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$LANE" in
+            director)
+              node tests/run.mjs
+              xvfb-run -a herdr-app check mods/director
+              ;;
+            retained-*) python3 -B process-development/run-tests.py --suite retained --shard "${LANE#retained-}/4" ;;
+            unit|integration) python3 -B process-development/run-tests.py --suite "$LANE" ;;
+          esac
