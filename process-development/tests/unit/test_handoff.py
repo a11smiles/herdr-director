@@ -52,6 +52,15 @@ class HandoffTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused,"successor"):
             restore(dict(self.b,machine="different"),self.state,record,archive)
 
+    def test_restarted_local_director_restores_signed_archive_without_ssh(self):
+        sha = save_bytes(self.root / "first.plans", b"approved plan")
+        self.state["retirement"]["successor"] = "first"
+        record = package(self.a, self.state, "c"*40, "first")
+        (self.root / "first.plans" / sha).unlink()
+        with patch("kit.runtime.handoff_transport.subprocess.run", side_effect=AssertionError("unexpected SSH")):
+            restore_retirement(self.a, self.state, record, home=self.root)
+        self.assertEqual(read_plan(self.root / "first.plans", sha), b"approved plan")
+
     def test_failed_proof_leaves_original_evidence_intact(self):
         sha=save_bytes(self.root/"first.plans",b"original")
         record=package(self.a,self.state,"c"*40,"second")

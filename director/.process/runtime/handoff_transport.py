@@ -66,6 +66,11 @@ def restore_retirement(cfg,state,record,*,home=None):
     home=home or Path.home()/".process"
     project=project_key(cfg["project"])
     digest=record["sha256"]
+    if state["retirement"]["owner"]["machine"] == cfg["machine"]:
+        archive = Path(cfg["witness"]).with_suffix(".handoffs") / digest
+        addresses(project, digest)
+        restore(cfg, state, record, archive)
+        return
     local=incoming(home,project,digest)
     if not local.exists():
         old=state["retirement"]["owner"]["machine"]
