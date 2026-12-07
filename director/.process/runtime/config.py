@@ -12,6 +12,12 @@ from .dispatch import Refused
 from .settings import project_settings
 
 
+def board_action_enabled(project, role):
+    """The shared board writer requires configured statuses. Explicit project writers retain their own contract."""
+    program = project.get("scripts", {}).get(role)
+    return bool(program and (program != "@process" or project.get("tracker", {}).get("statuses")))
+
+
 def registered_program(binding, role):
     """Resolve a fixed installed role or a project-owned program in the trusted checkout."""
     value = binding["project"].get("scripts", {}).get(role)

@@ -13,7 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .authority import canonical
-from .config import registered_program
+from .config import board_action_enabled, registered_program
 from .dispatch import Refused,reserve
 from .plans import read_plan,save_bytes
 from .tracker import query
@@ -363,7 +363,7 @@ class DebtService:
             binding=project_binding(self.cfg["worktree"])
             if binding["slug"]!=state["project"]:
                 raise Refused("backlog filing belongs to another project")
-            if not binding["project"].get("scripts",{}).get("newIssue"):
+            if not board_action_enabled(binding["project"], "newIssue"):
                 return
             try:
                 if item["status"]=="ready-to-file":

@@ -8,7 +8,7 @@ import tempfile
 from datetime import datetime, timezone
 
 from .coaching_changes import inspect_changes
-from .config import project_binding, registered_program
+from .config import board_action_enabled, project_binding, registered_program
 from .dispatch import Refused
 from .journal import Conflict
 from .plans import read_plan
@@ -155,9 +155,7 @@ def publish_tree(binding,intent,report,policy,*,read=query,fence):
             existing = matched()
         if existing is None:
             fence()
-            project = source["project"]
-            opener = project.get("scripts", {}).get("openPr")
-            if opener and (opener != "@process" or "tracker" in project):
+            if board_action_enabled(source["project"], "openPr"):
                 open_project_review(source,head,intent,fence)
             else:
                 read(["api","--method","POST",endpoint,"-f","head="+branch,"-f","base="+binding["branch"],
