@@ -32,6 +32,7 @@ import math
 import os
 import pwd
 import re
+import runpy
 import shlex
 import subprocess
 import sys
@@ -695,10 +696,14 @@ def exhausted(record):
 
 
 def needs_review_status(root):
-    """project.json's review.queue.needsReviewStatus, else NEEDS_REVIEW."""
+    """Resolve the board override against the installed review defaults."""
     try:
         with open(os.path.join(root, PROJECT_FILE), encoding="utf-8") as f:
-            status = json.load(f).get("review", {}).get("queue", {}).get("needsReviewStatus")
+            project = json.load(f)
+        scripts = os.path.dirname(os.path.realpath(__file__))
+        if os.path.isfile(os.path.join(scripts, "..", "config.json")):
+            project = runpy.run_path(os.path.join(scripts, "train_project.py"))["effective_project"](project)
+        status = project.get("review", {}).get("queue", {}).get("needsReviewStatus")
     except (OSError, ValueError, AttributeError):
         status = None
     return status if isinstance(status, str) and status else NEEDS_REVIEW

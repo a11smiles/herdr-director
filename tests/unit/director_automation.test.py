@@ -82,7 +82,8 @@ class ManagedRegistrationTests(unittest.TestCase):
             self.assertNotEqual(wrong.returncode,0)
             self.assertIn("belongs to another project",wrong.stderr)
             self.assertEqual(items(),[unrelated])
-            binding.write_text(json.dumps({"repository":{"slug":slug}}))
+            binding.write_text(json.dumps({"repository":{"slug":slug},
+                                           "review":{"queue":{"needsReviewStatus":"Triage","notReadyStatus":"Not Ready"}}}))
             first = register()
             self.assertEqual(first.returncode,0,first.stderr)
             registered = items()
@@ -91,6 +92,7 @@ class ManagedRegistrationTests(unittest.TestCase):
             self.assertEqual({entry["processJob"] for entry in registered[1:]}, expected)
             self.assertTrue(all(entry["active"] for entry in registered[1:]))
             self.assertEqual(json.loads(binding.read_bytes())["schedules"], {"jobs":{"train-build":{"minutes":[15]}}})
+            self.assertEqual(json.loads(binding.read_bytes())["review"], {"queue":{"needsReviewStatus":"Triage"}})
             self.assertFalse((project/"project/schedules.json").exists())
             self.assertEqual(next(e["schedule"]["cron"] for e in registered[1:] if e["processJob"]=="train-build"),"15 * * * *")
             second = register()

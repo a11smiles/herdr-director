@@ -258,9 +258,15 @@ def register_process(repo, selected=None):
         ):
             raise ValueError("conflicting project job schedules")
         sys.path.insert(0, os.path.expanduser("~/.process"))
-        from runtime.settings import migrate_schedules, schedule_settings
+        from runtime.settings import migrate_schedules, overrides, schedule_settings, shared_settings
         initial = json.dumps(config,sort_keys=True)
         migrate_schedules(config,schedules)
+        if isinstance(config.get("review"), dict):
+            review = overrides(shared_settings()["review"], config["review"])
+            if review:
+                config["review"] = review
+            else:
+                del config["review"]
         slots = schedule_settings(config)["jobs"]
         path = os.path.join(DIR,"automations.json")
         registry = read_json(path, None) if os.path.exists(path) else {"items":[]}
