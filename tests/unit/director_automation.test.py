@@ -82,11 +82,18 @@ class ManagedRegistrationTests(unittest.TestCase):
             self.assertEqual(first.returncode,0,first.stderr)
             registered = items()
             self.assertEqual(registered[0],unrelated)
-            self.assertEqual({entry["processJob"] for entry in registered[1:]},set(jobs))
-            self.assertTrue(all(entry["active"] is False for entry in registered[1:]))
+            expected = {*jobs, "question-sweep", "progress", "stall-watchdog", "review-repair", "coaching"}
+            self.assertEqual({entry["processJob"] for entry in registered[1:]}, expected)
+            self.assertTrue(all(entry["active"] for entry in registered[1:]))
+            self.assertEqual(set(json.loads((project/"project/schedules.json").read_bytes())["jobs"]), expected)
+            self.assertEqual(next(e["schedule"]["cron"] for e in registered[1:] if e["processJob"]=="train-build"),"15 * * * *")
             second = register()
             self.assertEqual(second.returncode,0,second.stderr)
             self.assertEqual(items(),registered)
+            settings = json.loads((repo/".claude/settings.local.json").read_text())
+            hooks = settings["hooks"]["UserPromptSubmit"]
+            self.assertEqual(len(hooks),1)
+            self.assertIn("director-start",hooks[0]["hooks"][0]["command"])
 
 
 if __name__ == "__main__":

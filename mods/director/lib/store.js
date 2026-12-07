@@ -439,7 +439,7 @@ export async function expandPath(machine, path) {
 
 export async function installProjectConfig(machine, clone, repo) {
   const folder = await expandPath(machine, clone);
-  const command = 'exec "$HOME/.process/bin/process" init-project --project "$1" --repo "$2"';
+  const command = 'result=$("$HOME/.process/bin/process" init-project --project "$1" --repo "$2") || exit $?; "${HERDR_APP_HOME:-$HOME/.config/herdr-app}/director/bin/director-automation" onboard-process "$2" "$1" >&2 || exit $?; printf "%s\\n" "$result"';
   const result = await exec("sh", ["-c", command, "director-project", folder, repo], { on: machine ?? undefined, timeout: 60000 });
   if (result.code !== 0) throw new Error((result.stderr || "Project setup failed").trim());
   return JSON.parse(result.stdout);
