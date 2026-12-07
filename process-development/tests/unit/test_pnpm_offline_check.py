@@ -23,7 +23,7 @@ class OfflineCheckTests(unittest.TestCase):
         entry = Path(__file__).resolve().parents[2] / "kit/scripts/pnpm-offline-check"
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            cache = root / "cache"
+            cache = root / "cache with spaces"
             for name in ("files", "index"):
                 (cache / "v10" / name).mkdir(parents=True)
             fake = root / "pnpm"
@@ -32,8 +32,8 @@ set -eu
 echo "$1" >> calls
 if [ "$1" = install ]; then
     test "$CI" = true && test "$2 $3 $4" = "--offline --frozen-lockfile --store-dir"
-    test "$(readlink "$5/v10/files")" = "$CACHE/v10/files"
-    test "$(readlink "$5/v10/index")" = "$CACHE/v10/index"
+    test "$5/v10/files" -ef "$CACHE/v10/files"
+    test "$5/v10/index" -ef "$CACHE/v10/index"
     echo "$5" > store
     exit "$INSTALL_RESULT"
 fi
@@ -48,6 +48,10 @@ exit 7
                 self.assertEqual(run.returncode, expected)
                 self.assertEqual((root / "calls").read_text().splitlines(), calls)
                 self.assertFalse(Path((root / "store").read_text().strip()).exists())
+            for arguments in (["typecheck", cache.name], ["typecheck"]):
+                run = subprocess.run([entry, *arguments], cwd=root,
+                                     env=dict(env, INSTALL_RESULT="0", PROCESS_PNPM_STORE=cache.name))
+                self.assertEqual(run.returncode, 7)
             absent = subprocess.run([entry, "typecheck", root / "missing"], capture_output=True)
             self.assertNotEqual(absent.returncode, 0)
             self.assertIn(b"Missing worker dependency cache", absent.stderr)

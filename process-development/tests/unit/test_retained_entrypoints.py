@@ -13,6 +13,29 @@ SCRIPTS=Path(__file__).resolve().parents[2]/"kit/scripts"
 
 
 class WrapperTests(unittest.TestCase):
+    def test_row_runner_executes_offline_script_from_the_installed_kit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            checkout = root/"project"
+            subprocess.run(["git", "init", "-q", checkout], check=True)
+            (checkout/".process").mkdir()
+            store = root/"cache"
+            for name in ("files", "index"):
+                (store/"v10"/name).mkdir(parents=True)
+            project = {"offlinePnpmStore":str(store), "matrix":[{"id":"offline","offlineScript":"typecheck"}]}
+            (checkout/".process/project.json").write_text(json.dumps(project))
+            subprocess.run(["git","-C",checkout,"-c","user.name=fixture","-c","user.email=fixture@example.test",
+                            "commit","--allow-empty","-qm","fixture"], check=True)
+            pnpm = root/"pnpm"
+            pnpm.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "$SEEN"\n')
+            pnpm.chmod(0o755)
+            seen=root/"seen"
+            env=dict(os.environ,PATH=str(root)+os.pathsep+os.environ["PATH"],SEEN=str(seen))
+            result=subprocess.run([SCRIPTS/"row-runner","run","--serial","--record",root/"result.jsonl"],
+                                  cwd=checkout,env=env,capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,(result.stdout,result.stderr))
+            self.assertEqual(seen.read_text().splitlines(),["install","run"])
+
     def test_compact_rows_preserve_ordered_argv_and_explicit_admission(self):
         from kit.runtime.settings import project_settings
         project = {"streamTests": {"command": ["bash", "tools/stream"]}, "offlinePnpmStore": "/offline",
@@ -63,7 +86,7 @@ class WrapperTests(unittest.TestCase):
                 "import json,os,pathlib,sys,tempfile\n"
                 "from pathlib import Path\n"
                 "cwd=Path.cwd(); work=Path(tempfile.mkdtemp(dir=cwd))\n"
-                "assert sys.argv[1:4] == ['train','--task','sql']\n"
+                "assert sys.argv[1:3] == ['train','--task'] and sys.argv[3] in ('sql','sql-w1')\n"
                 "pathlib.Path(os.environ['SEEN']).write_text(json.dumps(sys.argv[4:]))\n"
                 "(work/'clone').symlink_to(cwd); (work/'fixture').mkdir(mode=0o700)\n"
                 "env=work/'fixture/environment.json'; env.write_text('{}'); env.chmod(0o600)\n"
@@ -81,6 +104,18 @@ class WrapperTests(unittest.TestCase):
             command = json.loads(seen.read_text())
             self.assertEqual([str(scripts / "row-runner"),"on-fixture","--",str(scripts / "row-timing")],command[:4])
             self.assertIn("SQL row verified", (run / "sql.log").read_text())
+            data = json.loads(config.read_text())
+            data["codex"] = {"splitRows":{"sql":{"classes":[]}}}
+            config.write_text(json.dumps(data))
+            builder=root/"dotnet"
+            builder.write_text('#!/bin/sh\ntest "$1" = build\n')
+            builder.chmod(0o755)
+            result=subprocess.run([scripts/"suite-split","run","--row","sql","--record",run/"split.jsonl"],
+                                  cwd=project,env=dict(os.environ,PROCESS_PROJECT_ROOT=str(project),SEEN=str(seen),
+                                  PATH=str(root)+os.pathsep+os.environ["PATH"]),capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,(result.stdout,result.stderr))
+            self.assertEqual(json.loads(seen.read_text())[:4],[str(scripts/"row-runner"),"on-fixture","--in-place","--"])
+            self.assertIn("SQL row verified",(run/"sql.w1.log").read_text())
 
 
     def test_installed_exemption_commands_and_hosted_script_boundary(self):
