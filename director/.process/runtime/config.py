@@ -9,7 +9,7 @@ import stat
 import subprocess
 
 from .dispatch import Refused
-from .settings import project_settings
+from .settings import installed_program, project_settings
 
 
 def board_action_enabled(project, role):
@@ -24,9 +24,7 @@ def registered_program(binding, role):
     if not isinstance(value, str) or not value or Path(value).is_absolute() or ".." in Path(value).parts:
         raise Refused("invalid registered project program: " + role)
     if value == "@process":
-        installed = {"planRecord": "plan_review.py", "startTask": "set-status.sh", "setStatus": "set-status.sh",
-                     "openPr": "open-pr.sh", "state": "state.sh", "newIssue": "new-issue.sh", "editIssue": "edit-issue.sh"}
-        return Path(__file__).resolve().parents[1] / "scripts" / installed[role]
+        return installed_program(role)
     root = Path(binding["root"]).resolve(strict=True)
     relative = Path(value)
     program = (root / relative).resolve(strict=True)

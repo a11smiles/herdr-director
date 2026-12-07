@@ -47,7 +47,13 @@ def read_project(core_file, os):
             raise ValueError("not an object")
         kit = Path(__file__).resolve().parents[4]
         if (kit / "config.json").is_file() and (kit / "runtime/settings.py").is_file():
-            root = runpy.run_path(str(kit / "runtime/settings.py"))["project_settings"](root)
+            settings = runpy.run_path(str(kit / "runtime/settings.py"))
+            root = settings["project_settings"](root)
+            commands = root.get("scripts")
+            if isinstance(commands, dict):
+                for role, value in commands.items():
+                    if value == "@process":
+                        commands[role] = str(settings["installed_program"](role))
         return root
     except Exception as error:
         raise ProjectError("can't read " + path) from error

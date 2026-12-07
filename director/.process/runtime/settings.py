@@ -3,6 +3,12 @@ import json
 from pathlib import Path
 
 
+def installed_program(role):
+    names = {"planRecord": "plan_review.py", "startTask": "set-status.sh", "setStatus": "set-status.sh",
+             "openPr": "open-pr.sh", "state": "state.sh", "newIssue": "new-issue.sh", "editIssue": "edit-issue.sh"}
+    return Path(__file__).resolve().parents[1] / "scripts" / names[role]
+
+
 def shared_settings():
     return json.loads((Path(__file__).resolve().parents[1] / "config.json").read_bytes())
 

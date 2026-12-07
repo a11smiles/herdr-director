@@ -128,11 +128,37 @@
         }
       }
     },
+    "commitCheck": {
+      "type": "object", "description": "Optional project commit-check rules.",
+      "properties": {"branch": {"type": "string", "description": "Full-match branch expression with one capture group for the task number. A claimed path requires this expression to establish task identity."}}
+    },
+    "state": {
+      "type": "object", "description": "Project session registry settings.",
+      "properties": {"file": {"type": "string", "default": ".plans/STATE.md", "description": "Session registry path. When absent, registry reminders skip the file."}}
+    },
+    "scripts": {
+      "type": "object", "description": "Optional project overrides for registered commands.",
+      "properties": {
+        "state": {"type":"string","default":"@process","description":"Registry command. When absent, the shared kit supplies state.sh."},
+        "openPr": {"type":"string","default":"@process","description":"Pull request command. When absent, the shared kit supplies open-pr.sh."},
+        "newIssue": {"type":"string","default":"@process","description":"Issue creation command. When absent, the shared kit supplies new-issue.sh."},
+        "editIssue": {"type":"string","default":"@process","description":"Issue editing command. When absent, the shared kit supplies edit-issue.sh."},
+        "setStatus": {"type":"string","default":"@process","description":"Status command. When absent, the shared kit supplies set-status.sh."}
+      }
+    },
     "tracker": {
       "type": "object",
-      "properties": {"iterationTaskCap": {"type": "integer", "minimum": 1}}
+      "description": "Board used by this project's issue and status operations.",
+      "properties": {
+        "iterationTaskCap": {"type": "integer", "minimum": 1},
+        "number":{"type":"integer","minimum":1,"description":"Board number."},
+        "owner":{"type":"string","description":"Account or organization owning the board."},
+        "statusField":{"type":"string","description":"Board field containing the issue status."},
+        "openStatuses":{"type":"array","items":{"type":"string"},"description":"Statuses eligible for dispatch. The default when absent is to omit the board status check. An empty list permits no dispatch."}
+      }
     },
     "repository": {
+      "description": "Repository that owns the project's issues and pull requests.",
       "type": "object",
       "required": [
         "slug",
@@ -140,6 +166,7 @@
       ],
       "properties": {
         "slug": {
+          "description": "Owner and repository name separated by a slash.",
           "type": "string",
           "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
         },

@@ -917,6 +917,10 @@ def required():
     kit = os.path.basename(KIT)
     pairs = [("./%s/scripts" % kit, "Edit(/%s/scripts/**)" % kit), ("./%s/project.json" % kit, "Edit(/%s/project.json)" % kit),
              ("./%s/project" % kit, "Edit(/%s/project/**)" % kit)]
+    if SCRIPT and SCRIPT.startswith("tools/"):
+        installed = os.path.dirname(SCRIPT_FOLDER)
+        pairs = [("./%s/project.json" % kit, "Edit(/%s/project.json)" % kit),
+                 (installed, "Edit(/%s/**)" % installed)]
     pairs += [(entry, "Edit(/%s)" % entry[2:] if entry.startswith("./") and
                os.path.isfile(os.path.join(os.path.dirname(KIT), entry[2:])) else
                "Edit(/%s/**)" % entry[2:] if entry.startswith("./") else None)
