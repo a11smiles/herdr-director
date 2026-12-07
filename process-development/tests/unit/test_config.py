@@ -80,7 +80,10 @@ print(json.dumps([tool['risk_floor']([p],settings)[:2] for p in ['README.md','ap
                 if args == ("ls-remote", "--symref", "origin", "HEAD"):
                     return "ref: refs/heads/trunk\tHEAD"
                 return git(repo, *args)
-            with patch("kit.runtime.registration.git", side_effect=read):
+            signers = root/"publisher-signers"
+            signers.write_text("process-journal ssh-ed25519 fixture-journal\ngovernor ssh-ed25519 fixture-governor\n")
+            with patch("kit.runtime.registration.git", side_effect=read), patch(
+                    "kit.runtime.registration.broker_profile", return_value={"allowedSigners": str(signers)}):
                 result = initialize_project(root, "example/project")
             file = Path(result["path"])
             self.assertTrue(result["created"])
@@ -93,7 +96,8 @@ print(json.dumps([tool['risk_floor']([p],settings)[:2] for p in ['README.md','ap
             assets = {workflow: kit/"templates/trusted-train.yml"}
             for name in ("agent_logs.py", "train_project.py", "pr-metadata.py"):
                 assets[".github/process-validator/"+name] = kit/"scripts"/name
-            self.assertEqual(set(result["installed"]), set(assets))
+            self.assertEqual(set(result["installed"]), {*assets, ".process/journal.allowed-signers"})
+            self.assertEqual((file.parent/"journal.allowed-signers").read_text(), "process-journal ssh-ed25519 fixture-journal\n")
             for path, source in assets.items():
                 if source.name == "train_project.py":
                     import runpy

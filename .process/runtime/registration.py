@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 from .authority import Authority
-from .config import private_configuration,project_binding
+from .config import broker_config,private_configuration,project_binding
 from .contracts import project_targets as configured_targets
 from .dispatch import Refused,new_state
 from .harness import launch_argv
@@ -251,9 +251,19 @@ def initialize_project(checkout, slug):
                 result["created"] = True
             except FileExistsError:
                 pass
-    if project_binding(root)["slug"].casefold() != slug.casefold():
+    binding = project_binding(root)
+    if binding["slug"].casefold() != slug.casefold():
         raise Refused("existing project configuration belongs to another repository")
-    if install_tool_protections(root, json.loads(target.read_bytes())):
+    anchor = folder / "journal.allowed-signers"
+    if anchor.is_symlink() or (anchor.exists() and not anchor.is_file()):
+        raise Refused("invalid project journal signer path")
+    if not anchor.is_file():
+        registered = broker_config(binding["slug"])
+        profile = (private_configuration(registered) if registered.exists() or registered.is_symlink()
+                   else broker_profile(Path.home()/".process", None))
+        install_journal_anchor(root, profile["allowedSigners"])
+        result["installed"].append(".process/journal.allowed-signers")
+    if install_tool_protections(root, binding["project"]):
         result["installed"].append(".claude/settings.local.json")
     for path, content in assets.items():
         path.parent.mkdir(parents=True, exist_ok=True)
