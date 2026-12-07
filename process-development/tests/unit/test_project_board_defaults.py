@@ -10,6 +10,12 @@ from kit.runtime.settings import project_settings
 
 
 class ProjectBoardDefaultsTests(unittest.TestCase):
+    def test_a_connected_tracker_enables_only_the_requirements_checks_selected_by_its_project(self):
+        for choice in ({}, {"requirementSizing": True}, {"requirementCoverage": True}):
+            settings = project_settings({"tracker": {"owner": "example", "number": 1, **choice}})["tracker"]
+            self.assertEqual({key: settings[key] for key in ("requirementSizing", "requirementCoverage")
+                              if key in settings}, choice)
+
     def test_inheriting_the_watchdog_interval_keeps_acknowledgment_opt_in(self):
         inherited = project_settings({})["director"]["settings"]
         self.assertEqual(inherited["stallMinutes"], 30)

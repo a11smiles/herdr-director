@@ -35,8 +35,6 @@
     "iterationTaskCap": 150,
     "statusField": "Status",
     "iterationField": "Iteration",
-    "requirementSizing": true,
-    "requirementCoverage": true,
     "doneStatus": "Done",
     "completion": {"status": "Complete", "finished": ["Complete", "Ready", "Merged", "Done"]},
     "questions": {"type": "Question", "statuses": ["Asked", "Resolved"]},
