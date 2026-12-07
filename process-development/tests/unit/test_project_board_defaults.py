@@ -10,6 +10,13 @@ from kit.runtime.settings import project_settings
 
 
 class ProjectBoardDefaultsTests(unittest.TestCase):
+    def test_inheriting_the_watchdog_interval_keeps_acknowledgment_opt_in(self):
+        inherited = project_settings({})["director"]["settings"]
+        self.assertEqual(inherited["stallMinutes"], 30)
+        self.assertNotIn("acknowledgmentDeadlineSeconds", inherited)
+        explicit = project_settings({"director": {"settings": {"stallMinutes": 10}}})
+        self.assertEqual(explicit["director"]["settings"]["acknowledgmentDeadlineSeconds"], 600)
+
     def test_project_board_overrides_and_shared_authority_reach_the_status_command(self):
         owners = ["product-owner", "project-manager", "business-analyst", "application-architect"]
         statuses = ["Complete", "Ready", "Merged", "Done", "Asked", "Resolved"]

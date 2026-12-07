@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import runpy
 
 class ProjectError(Exception):
     """project.json can't be read, or a key this script reads is wrong; the message names the key."""
@@ -96,6 +97,9 @@ def read_project(path):
     except (OSError, ValueError) as error:
         raise ProjectError("can't read %s: %s" % (os.path.basename(path), error))
     data = section(data, "project.json")
+    scripts = os.path.dirname(os.path.realpath(__file__))
+    if os.path.isfile(os.path.join(scripts, "..", "config.json")):
+        data = runpy.run_path(os.path.join(scripts, "train_project.py"))["effective_project"](data)
     values = {"repository": "", "tracker": None, "label": None, "reviewer": None}
     if "repository" in data:
         slug = text(section(data["repository"], "repository").get("slug"), "repository.slug")

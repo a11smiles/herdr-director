@@ -107,7 +107,7 @@ PROCESS = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 sys.path.insert(0, os.path.join(PROCESS, "scripts"))
 import status_write
 import tracker_project
-from train_project import project_file
+from train_project import effective_project, project_file
 set_status = status_write.set_status
 Failure, RateLimited, Mismatch = set_status.Failure, status_write.RateLimited, status_write.Mismatch
 ProjectError = tracker_project.ProjectError
@@ -176,7 +176,7 @@ def read_config(path):
             data = json.load(f)
     except (OSError, ValueError) as error:
         raise ProjectError("can't read %s: %s" % (os.path.basename(path), error))
-    data = tracker_project.section(data, "project.json")
+    data = effective_project(tracker_project.section(data, "project.json"))
     codex = tracker_project.section(data["codex"], "codex") if "codex" in data else {}
     if "reviewer" not in codex:
         return "codex.reviewer"

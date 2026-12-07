@@ -139,7 +139,9 @@ class ConfigTests(unittest.TestCase):
                 result = project_binding(folder)
                 self.assertEqual(result["root"], str(root))
                 self.assertEqual(result["slug"],project["repository"]["slug"])
-                self.assertEqual(result["project"]["tracker"],project["tracker"])
+                tracker = result["project"]["tracker"]
+                self.assertEqual({key: tracker[key] for key in project["tracker"]}, project["tracker"])
+                self.assertEqual(tracker["iterationTaskCap"], 150)
             file.write_text("{}")
             with self.assertRaises(Refused):
                 project_binding(folder)

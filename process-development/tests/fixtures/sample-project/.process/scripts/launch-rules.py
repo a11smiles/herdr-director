@@ -346,6 +346,8 @@ def main(argv):
             raise Failure("project.json %s is not an object" % PROJECT)
         if "director" not in project:
             return 0
+        if os.path.isfile(os.path.join(HERE, "..", "config.json")):
+            project = load("train_project").effective_project(project)
         if not isinstance(project["director"], dict):
             raise Failure("project.json %s: director must be an object" % PROJECT)
         limits = settings()
