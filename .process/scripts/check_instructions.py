@@ -44,6 +44,8 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from check_test_switches import Failure, LIMIT, read_file  # noqa: E402
 
 POINTER = "Follow [`copilot-instructions.md`](../.process/adapters/copilot/copilot-instructions.md)."
+INSTALLED_POINTER = ("Read the installed Copilot adapter at `~/.process/adapters/copilot/copilot-instructions.md` "
+                     "on the host or `/run/process-kit/adapters/copilot/copilot-instructions.md` in a managed worker.")
 # Plan-review writes a hash-stamped copy of each task's plan here, quoting it word for word. That is generated
 # data, not instructions, so no check reads it (the same reason #2408's commit 2c10c385e gives for
 # run_codex_full_matrix.py's kit_files).
@@ -149,10 +151,10 @@ def files(root):
     return found, errors
 
 
-def pointer(root):
+def pointer(root, expected=POINTER):
     path = root / ".github/copilot-instructions.md"
     value, errors = checked_text(root, path)
-    if not errors and value.replace("\r\n", "\n").rstrip("\n") != POINTER:
+    if not errors and value.replace("\r\n", "\n").rstrip("\n") != expected:
         errors.append(diagnostic(root, path, "expected exact Copilot adapter pointer"))
     return errors
 
@@ -282,8 +284,8 @@ def link_problem(root, source, target):
         return "cannot resolve relative link %s: %s" % (target, error)
 
 
-def relative_links(root):
-    paths, errors = files(root)
+def relative_links(root, paths=None):
+    paths, errors = files(root) if paths is None else (paths, [])
     for path in paths:
         if path.suffix.casefold() not in (".md", ".markdown"):
             continue
@@ -356,8 +358,8 @@ def python_schedules(value):
     return lines
 
 
-def schedules(root):
-    paths, errors = files(root)
+def schedules(root, paths=None):
+    paths, errors = files(root) if paths is None else (paths, [])
     for path in paths:
         value, failed = checked_text(root, path)
         errors.extend(failed)
@@ -410,7 +412,7 @@ def exclusions(root, items):
     return items
 
 
-def portability(root):
+def portability(root, kit=None, documents=None):
     path = root / ".process/project.json"
     value, errors = checked_text(root, path)
     if errors:
@@ -419,31 +421,66 @@ def portability(root):
         data = json.loads(value, object_pairs_hook=unique_object)
         if not isinstance(data, dict):
             raise ValueError("project data must be an object")
-        if "portability" not in data:
+        if kit is None and "portability" not in data:
             return []
-        config = data["portability"]
+        config = data.get("portability", {"terms": []})
         if not isinstance(config, dict) or not isinstance(config.get("terms"), list):
             raise ValueError("portability.terms must be a list")
         terms = config["terms"]
         if any(not isinstance(term, str) or not term.strip() for term in terms):
             raise ValueError("portability.terms must hold nonempty strings")
         excluded = exclusions(root, config.get("exclude", []))
+        identifiers = []
+        if kit is not None:
+            checkout = str(root.resolve())
+            end = r"(?![\w-]|\.[\w.-])"
+            identifiers.append((checkout, re.compile(r"(?<![\w./-])" + re.escape(checkout) + end)))
+            repo = data.get("repository", {})
+            slug = repo.get("slug") if isinstance(repo, dict) else None
+            if isinstance(slug, str) and re.fullmatch(r"[\w.-]+/[\w.-]+", slug):
+                identifiers.append((slug, re.compile(r"(?<![\w.-])" + re.escape(slug) + r"(?:\.git)?" + end, re.I)))
     except (Failure, ValueError, UnicodeError, RecursionError) as error:
         return [diagnostic(root, path, str(error))]
-    paths, errors = files(root)
+    paths, errors = files(root) if documents is None else (documents, [])
+    boundary = kit or root
     for entry in paths:
-        relative = entry.relative_to(root / ".process")
+        relative = entry.relative_to(kit or root / ".process")
         if relative == Path("project.json") or relative.parts[0] == "project":
             continue
-        named = entry.relative_to(root).as_posix()
+        named = (Path(".process") / relative).as_posix()
         if any(named == item or (item.endswith("/") and named.startswith(item)) for item in excluded):
             continue
-        value, failed = checked_text(root, entry)
+        value, failed = checked_text(boundary, entry)
         errors.extend(failed)
         for line, content in enumerate(value.splitlines(), 1):
             for term in terms:
                 if term.casefold() in content.casefold():
-                    errors.append(diagnostic(root, entry, "project-specific term: " + term, line))
+                    errors.append(diagnostic(boundary, entry, "project-specific term: " + term, line))
+            for identifier, pattern in identifiers:
+                if pattern.search(content):
+                    errors.append(diagnostic(boundary, entry, "project-specific identifier: " + identifier, line))
+    return errors
+
+
+def installed_instructions(root, kit):
+    errors = pointer(root, INSTALLED_POINTER) + word_limits(root)
+    mandatory = [kit / "definitions" / name for name in DEFINITIONS]
+    mandatory.append(kit / "adapters/copilot/copilot-instructions.md")
+    for path in mandatory:
+        _, failed = checked_text(kit, path)
+        errors.extend(failed)
+    # Only traverse published instruction directories. A machine install can also contain
+    # user-owned state, project evidence, cached environments and temporary worktrees.
+    documents = [path for name in ("adapters", "definitions", "guide", "roles", "skills", "workflows")
+                 for path in (kit / name).rglob("*") if path.suffix.lower() in (".md", ".markdown")]
+    documents.extend(kit.glob("*.md"))
+    errors.extend(relative_links(kit, documents))
+    programs = [path for name in ("bin", "adapters", "runtime", "scripts", "skills", "brokers")
+                for path in (kit / name).rglob("*") if path.is_file() and
+                (path.suffix in (".py", ".sh", ".json") or not path.suffix and os.access(path, os.X_OK))]
+    errors.extend(schedules(kit, documents + programs))
+    errors.extend(portability(root, kit, documents))
+    errors.extend(relative_links(root, [root / "AGENTS.md", root / "CLAUDE.md"]))
     return errors
 
 
@@ -453,7 +490,7 @@ def main(args):
         return 2
     try:
         root = Path(args[0]).resolve() if args else Path(__file__).resolve().parents[2]
-        if not args and Path(__file__).resolve().parents[1].name!=".process":
+        if not args and (os.environ.get("PROCESS_PROJECT_ROOT") or not (root / ".process/project.json").is_file()):
             from train_project import project_file
             root=Path(project_file()).parent.parent
     except (OSError, RuntimeError, ValueError) as error:
@@ -463,15 +500,18 @@ def main(args):
     if not root.is_dir():
         print("%s:1: repository root is not a directory" % (args[0] if args else root), file=sys.stderr)
         return 2
-    errors = []
-    for check in (pointer, definitions, word_limits, relative_links, schedules, portability):
-        errors.extend(check(root))
+    if (root / ".process/journal.allowed-signers").is_file() and not (root / ".process/scripts").exists():
+        errors = installed_instructions(root, Path(__file__).resolve().parents[1])
+    else:
+        errors = []
+        for check in (pointer, definitions, word_limits, relative_links, schedules, portability):
+            errors.extend(check(root))
     for error in dict.fromkeys(errors):
         print(error, file=sys.stderr)
     if errors:
         return 1
     data = json.loads(text(root / ".process/project.json"))
-    if "portability" not in data:
+    if "portability" not in data and not (root / ".process/journal.allowed-signers").is_file():
         print("skipped: optional portability terms are absent")
     print("check-instructions: all checks passed")
     return 0

@@ -7,7 +7,7 @@ restates no rule.
 
 The documentation folder is the one `project.json` lists under `owners` for
 `document-writer`. This project's page layout, index files and naming rules
-are in [`../project/documentation.md`](../project/documentation.md).
+are in the checkout’s `.process-records/notes/documentation.md`, when present.
 
 ## Ownership
 

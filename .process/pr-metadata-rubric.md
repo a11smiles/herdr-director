@@ -74,6 +74,13 @@ The highest match wins.
 - `R3`: cryptography, secrets handling, security controls, regulated data (PHI, PCI), irreversible migrations,
   release signing or supply chain.
 
+Projects using `prMetadata.riskPaths` inherit the machine's standard path rules and add their own.
+Each risk level maps domain names to paths. Separate multiple domains with a comma. A directory
+object such as `{"src/api": ["login.ts", "roles.ts"]}` expands to two exact paths.
+The validator also accepts existing `riskRules` lists. A check name in `requiredChecks` selects
+its shared definition. A workflow can supply multiple check kinds in a `results` mapping from
+kind to display label. The project installer pins these shared settings for GitHub's validator.
+
 The floor is the highest `minLevel` of the `riskRules` matching any changed path (deleted files and rename
 sources included); with none it is R0. The assessor may raise the level for behavior the paths don't show,
 never lower it.

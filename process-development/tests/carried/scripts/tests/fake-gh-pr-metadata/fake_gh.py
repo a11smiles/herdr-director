@@ -44,6 +44,8 @@ def main(argv):
         data = {"repository": repository}
         if "closedByPullRequestsReferences(" in query:
             data = {"repository":state["packetTask"]}
+        elif "blockedBy(" in query and "packetTask" in state:
+            data = {"repository":state["packetTask"]}
         elif "reviewThreads(" in query:
             data = {"repository":state["packetReview"]}
         elif "pr: repository(" in query:
@@ -51,6 +53,9 @@ def main(argv):
         if "trains: search(" in query:
             data["trains"] = {"nodes": state.get("trains", [])}
         print(json.dumps({"data": data}))
+    elif argv[0] == "api" and argv[-1] in state.get("journal", {}):
+        response = state["journal"][argv[-1]]
+        print(response if isinstance(response, str) else json.dumps(response))
     elif argv == ["auth", "token"]:
         if state.get("token"):
             print(state["token"])

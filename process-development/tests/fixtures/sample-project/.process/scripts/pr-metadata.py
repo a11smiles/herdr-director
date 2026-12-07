@@ -31,7 +31,11 @@ pr-metadata <pr>:
   ~/.process/state, the days from the first session start to the last commit); with no ledger row, the wall time
   and tokens are null and the active time is the notes' activeSecondsAtCommit. An agentAuthors commit without a note
   adds one entry per author name, id `unknown-<name>-unknown`, with its commits and `git show --numstat` lines.
-- Confidence evidence, per requiredChecks entry (each check run or QA row counts for the first entry whose name
+- A check-run entry with a workflow path uses the latest attempt for the PR's current head and base.
+  The workflow files on both parents and GitHub's test merge must match the trusted default-branch definition.
+  A passed job must have a readable checkout log for that merge. Missing evidence leaves the job unverified.
+  A single job may supply both static and full-suite evidence when it performs both checks.
+- Confidence evidence for entries without a workflow path (each check run or QA row counts for the first entry whose name
   matches): `check-run`, the newest run of each matching name on the head from the Checks API (success passed;
   failure, cancelled, timed_out or action_required failed; anything else not run), read only when `gh auth token`
   prints a token (else the ceiling is unknown); `qa-row`, the newest row of each matching id in a QA table of the
@@ -64,10 +68,11 @@ pr-metadata <pr>:
   head with a
   `<!-- security-review: {"level": "intermediate", "assessor": "codex:<security.intermediateModel>", ...} -->`
   marker is the security entry "Intermediate security review" (verdict pass passed, fail failed, none not run); a
-  marker on the head by another assessor (or with no intermediateModel, any) is listed as ignored and doesn't
-  count. securityReview is completed when a security entry
-  passed, or a human (not a Bot, not an agentAuthors match) APPROVED the PR while it carries the
-  `security-reviewed` label; else not-performed.
+  configured assessor's marker must match the broker's signed review ID, head, assessor and verdict.
+  securityReview is
+  completed when a security entry passed or an authorized human approved the current head while the PR carries
+  the `security-reviewed` label. Set prMetadata.securityApprovers to the permitted GitHub logins. It defaults
+  to productOwnerLogin. Accounts matching agentAuthors cannot grant human approval.
 - The block (`<!-- pr-metadata:`, newline, JSON, newline, `-->`) is updated in place; without one, the owner's
   placeholder is filled and appended. The script sets agents (merged), attribution, confidence.basis and
   risk.domains and risk.securityReview; confidence.limitations becomes its entries plus the block's other entries.
@@ -115,7 +120,9 @@ Exit codes: 0 done; 1 with --notes-only, a block that is missing or stale, or wi
 (after the block is printed or written).
 """
 import fnmatch
+from datetime import datetime
 import hashlib
+import io
 import json
 import os
 import re
@@ -123,10 +130,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import agent_logs  # noqa: E402
-from train_project import project_file  # noqa: E402
+from train_project import effective_project, project_file, shared_argument  # noqa: E402
 
 USAGE = ("usage: pr-metadata <pr> [--notes-only] [--write] [--json] | pr-metadata <pr> --notes-only --check | "
          "pr-metadata <pr> [--notes-only] --evidence | pr-metadata <pr> [--notes-only] --validate | "
@@ -200,7 +208,7 @@ PLACEHOLDER = {
 FIELDS = ("number body headRefOid headRefName baseRefName headRepository { nameWithOwner } state mergeCommit { oid } "
           "closingIssuesReferences(first: 10) { nodes { number body labels(first: 50) { nodes { name } } } } "
           "comments(last: 100) { nodes { body createdAt } } "
-          "reviews(last: 100) { nodes { body state submittedAt author { login __typename } commit { oid } } } "
+          "reviews(last: 100) { nodes { databaseId body state submittedAt author { login __typename } commit { oid } } } "
           "labels(first: 100) { nodes { name } }")
 FLAGS = ("--write", "--json", "--notes-only", "--check", "--evidence", "--validate")
 
@@ -272,25 +280,95 @@ def strings(value, name):
     return value
 
 
+def path_patterns(entries, prefix=""):
+    """Expand explicit directory groups without changing the configured glob patterns."""
+    if not isinstance(entries, list):
+        raise ValueError("riskPaths entries must be lists")
+    for entry in entries:
+        if isinstance(entry, str) and entry:
+            yield prefix + entry
+        elif isinstance(entry, dict) and entry:
+            for directory, children in entry.items():
+                if not isinstance(directory, str) or not directory or directory.endswith("/"):
+                    raise ValueError("riskPaths requires a directory without a trailing slash")
+                yield from path_patterns(children, prefix + directory + "/")
+        else:
+            raise ValueError("riskPaths requires a glob or a directory group")
+
+
+def expand_metadata(raw):
+    checks = raw.get("requiredChecks", [])
+    if not isinstance(checks, list):
+        raise ValueError("prMetadata.requiredChecks must be a list")
+    compact = "riskPaths" in raw or raw.get("agentAuthors") == "@process" or any(isinstance(c, str) for c in checks)
+    if compact:
+        from train_project import metadata_policy
+        policy = metadata_policy()
+    result = dict(raw)
+    if raw.get("agentAuthors") == "@process":
+        result["agentAuthors"] = policy["agentAuthors"]
+    if "riskPaths" in raw:
+        if "riskRules" in raw:
+            raise ValueError("choose either prMetadata.riskRules or riskPaths")
+        rules = []
+        for table in (policy["riskPaths"], raw["riskPaths"]):
+            if not isinstance(table, dict):
+                raise ValueError("riskPaths must map levels to domain groups")
+            for risk, groups in table.items():
+                if not isinstance(groups, dict):
+                    raise ValueError("riskPaths must map each domain group to paths")
+                for domains, paths in groups.items():
+                    rules.append({"minLevel": risk, "domains": domains.split(","), "paths": list(path_patterns(paths))})
+        result["riskRules"] = rules
+        result["defaultSecurityTarget"] = policy["securityTarget"]
+    expanded = []
+    for check in checks:
+        if isinstance(check, str):
+            if check not in policy["checks"]:
+                raise ValueError("unknown shared PR check: " + check)
+            expanded.append({"name": check, **policy["checks"][check]})
+        elif isinstance(check, dict) and "results" in check:
+            if set(check) != {"name", "workflow", "results"} or not isinstance(check["results"], dict) or not check["results"]:
+                raise ValueError("workflow results require name, workflow and a kind-to-label mapping")
+            expanded.extend({"name": check["name"], "workflow": check["workflow"], "source": "check-run",
+                             "kind": kind, "label": label} for kind, label in check["results"].items())
+        else:
+            expanded.append(check)
+    result["requiredChecks"] = expanded
+    return result
+
+
 def settings_of(data):
     """prMetadata with its defaults; a value of the wrong shape is a ValueError."""
     raw = data.get("prMetadata", {})
     if not isinstance(raw, dict):
         raise ValueError("prMetadata must be an object")
+    raw = expand_metadata(raw)
     squash = dict({"minShare": 0.8, "minLines": 200}, **raw.get("squash", {}))
     security = dict(SECURITY_DEFAULTS, **raw.get("security", {}))
     assignment = data.get("stageTargets", {}).get("security", {})
+    default_target = raw["defaultSecurityTarget"] if "riskPaths" in raw else {}
+    harness = assignment.get("harness", default_target.get("harness"))
+    fixed_model = assignment.get("model", security.get("intermediateModel"))
+    if default_target and harness == default_target["harness"]:
+        security.setdefault("intermediateModel", default_target["model"])
     if "model" in assignment:
         security["intermediateModel"] = assignment["model"]
     found = {"enforceAttribution": raw.get("enforceAttribution", False),
+             "securityApprovers": strings(raw.get("securityApprovers", [data["productOwnerLogin"]]
+                            if data.get("productOwnerLogin") else []), "securityApprovers"),
              "agentAuthors": strings(raw.get("agentAuthors", []), "agentAuthors"),
              "excludePaths": strings(raw.get("excludePaths", []), "excludePaths"),
              "squash": squash, "requiredChecks": raw.get("requiredChecks", []), "riskRules": raw.get("riskRules", []),
-             "security": security}
-    if "harness" in assignment:
-        if assignment["harness"] not in ("claude","codex","copilot"):
+             "security": security,
+             "repository": data.get("repository", {})}
+    if default_target:
+        # The broker can select a machine-profile override. Only project-pinned fields restrict its signed receipt.
+        found["securityAssessorConstraints"] = (assignment.get("harness"), fixed_model)
+    if harness is not None:
+        if harness not in ("claude","codex","copilot"):
             raise ValueError("unknown project security harness")
-        found["securityHarness"] = assignment["harness"]
+        found["securityHarness"] = harness
     if not isinstance(found["enforceAttribution"], bool):
         raise ValueError("prMetadata.enforceAttribution must be true or false")
     if not all(isinstance(squash[k], (int, float)) and not isinstance(squash[k], bool) for k in ("minShare", "minLines")):
@@ -306,6 +384,9 @@ def settings_of(data):
                 and entry.get("kind") in KINDS and entry.get("source") in SOURCES
                 and (entry["source"] != "command" or strings(entry.get("command"), "requiredChecks[].command"))):
             raise ValueError("prMetadata.requiredChecks entries need a name, label, kind and source (and a command)")
+        if "workflow" in entry and (entry["source"] != "check-run" or not isinstance(entry["workflow"], str)
+                or not re.fullmatch(r"\.github/workflows/[\w.-]+\.ya?ml", entry["workflow"])):
+            raise ValueError("a workflow-bound check requires a .github/workflows YAML path")
     for rule in found["riskRules"] if isinstance(found["riskRules"], list) else [None]:
         if not (isinstance(rule, dict) and strings(rule.get("paths"), "riskRules[].paths")
                 and all(d in DOMAINS for d in strings(rule.get("domains"), "riskRules[].domains"))
@@ -328,7 +409,7 @@ def settings_of(data):
 def project():
     try:
         with open(project_config_path(), encoding="utf-8") as f:
-            data = json.load(f)
+            data = effective_project(json.load(f))
         slug = data["repository"]["slug"]
         branch = data["repository"].get("defaultBranch", "main")
         if not isinstance(slug, str) or not SLUG.fullmatch(slug) or not isinstance(branch, str) or not branch:
@@ -828,6 +909,144 @@ def check_runs(slug, head):
     return results
 
 
+def workflow_jobs(slug, default_branch, head, number, path):
+    """Read this PR's job results from the configured workflow at its trusted definition."""
+    from urllib.parse import quote
+    prefix = f"repos/{slug}"
+    definition = f"{prefix}/contents/{path}?ref="
+    trusted = gh("api", definition + quote(default_branch, safe="")).get("sha")
+    if not trusted or gh("api", definition + head).get("sha") != trusted:
+        return {}
+    pr = gh("api", f"{prefix}/pulls/{number}")
+    base = pr.get("base") or {}
+    if (pr.get("head") or {}).get("sha") != head or not base.get("ref"):
+        return {}
+    endpoint = f"{prefix}/actions/workflows/{path.split('/')[-1]}/runs?event=pull_request&head_sha={head}&per_page=100"
+    candidates = []
+    for run in gh("api", endpoint)["workflow_runs"]:
+        if (run.get("head_sha") != head or run.get("event") != "pull_request" or run.get("path") != path
+                or (run.get("head_repository") or {}).get("full_name") != slug):
+            continue
+        if pr.get("merged") and run.get("pull_requests") == []:
+            candidates.append((run, None))
+        for item in run.get("pull_requests", []):
+            run_base = item.get("base") or {}
+            sha = run_base.get("sha") or ""
+            if (item.get("number") == number and (item.get("head") or {}).get("sha") == head
+                    and run_base.get("ref") == base["ref"] and re.fullmatch(r"[0-9a-f]{40}", sha)
+                    and (pr.get("merged") or sha == base.get("sha"))):
+                candidates.append((run, sha))
+    if not candidates:
+        return {}
+    latest, tested_base = max(candidates, key=lambda item: (item[0]["run_number"], item[0]["run_attempt"]))
+    if tested_base and gh("api", definition + tested_base).get("sha") != trusted:
+        return {}
+    def verified_merge(sha):
+        parents = gh("api", f"{prefix}/git/commits/{sha}").get("parents", [])
+        if len(parents) != 2 or parents[1].get("sha") != head:
+            return False
+        origin = parents[0].get("sha", "")
+        if tested_base is None:
+            # GitHub can clear run.pull_requests after merge. Anchor the source
+            # base to the target branch's parent immediately before integration.
+            integrated = pr.get("merge_commit_sha") or ""
+            if not all(re.fullmatch(r"[0-9a-f]{40}", ref) for ref in (origin, integrated)):
+                return False
+            target = gh("api", f"{prefix}/git/commits/{integrated}").get("parents", [])
+            if not target or gh("api", definition + origin).get("sha") != trusted:
+                return False
+            status = gh("api", f"{prefix}/compare/{origin}...{target[0]['sha']}").get("status")
+            if status not in ("ahead", "identical"):
+                return False
+        elif origin != tested_base:
+            return False
+        return gh("api", definition + sha).get("sha") == trusted
+    merge = None if pr.get("merged") else pr.get("merge_commit_sha") or ""
+    if merge is not None and (not re.fullmatch(r"[0-9a-f]{40}", merge) or not verified_merge(merge)):
+        return {}
+    run_id, attempt = latest["id"], latest["run_attempt"]
+    endpoint = f"{prefix}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+    results = {}
+    page = 1
+    while True:
+        batch = gh("api", endpoint + f"&page={page}")["jobs"]
+        for job in batch:
+            name = job["name"]
+            if (job.get("run_id"), job.get("run_attempt"), job.get("head_sha")) != (run_id, attempt, head):
+                raise BadInput("Actions returned a job outside its requested workflow attempt")
+            if name in results:
+                raise BadInput("workflow job names must identify one job per attempt")
+            conclusion = job.get("conclusion") if job.get("status") == "completed" else None
+            if conclusion in PASSED or tested_base is None:
+                checked_out = checkout_commits(slug, run_id, attempt, job, number if tested_base is None else None)
+                matched = merge in checked_out if merge is not None else any(verified_merge(sha) for sha in checked_out)
+                if not matched:
+                    conclusion = None
+            results[name] = "passed" if conclusion in PASSED else "failed" if conclusion in FAILED else "not run"
+        if len(batch) < 100:
+            return results
+        page += 1
+
+
+def checkout_commits(slug, run_id, attempt, job, number=None):
+    """Read the runner's checkout-step archive member for this exact job attempt."""
+    steps = [s for s in job.get("steps", []) if s.get("conclusion") == "success"
+             and re.fullmatch(r"Run actions/checkout@[A-Za-z0-9._-]+", s.get("name", ""))]
+    if len(steps) != 1 or type(steps[0].get("number")) is not int or "/" in job["name"]:
+        return set()
+    step = steps[0]
+    member = f"{job['name']}/{step['number']}_{step['name'].replace('/', '_')}.txt"
+    try:
+        data = gh("api", f"repos/{slug}/actions/runs/{run_id}/attempts/{attempt}/logs", parse=False)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            occurrences = archive.namelist().count(member)
+            if occurrences > 1:
+                return set()
+            log = archive.read(member) if occurrences else combined_checkout_step(archive, job, step)
+    except (Failure, zipfile.BadZipFile):
+        return set()
+    lines = log.decode("utf-8", "replace").splitlines()
+    commits = set()
+    fetched = set()
+    for command, output in zip(lines, lines[1:]):
+        if number is not None and "[command]" in command:
+            ref = re.search(r"/git .*\bfetch\b.* \+([0-9a-f]{40}):refs/remotes/pull/" + str(number) + r"/merge$", command)
+            if ref:
+                fetched.add(ref[1])
+        sha = re.search(r"Z ([0-9a-f]{40})$", output)
+        if command.endswith("/git log -1 --format=%H") and sha:
+            commits.add(sha[1])
+    return commits if number is None else commits & fetched
+
+
+def combined_checkout_step(archive, job, checkout):
+    """Older archives can retain only the combined runner log. Isolate the first action
+    between two runner headers whose timestamps agree with the Jobs API."""
+    steps = job["steps"]
+    index = steps.index(checkout)
+    if (index + 1 >= len(steps) or [s["name"] for s in steps[:index]] not in
+            (["Set up job"], ["Set up job", "Initialize containers"])):
+        return b""
+    following = steps[index + 1]
+    if not re.fullmatch(r"Run [\w.-]+/[\w./-]+@[\w.-]+", following["name"]):
+        return b""
+    members = [name for name in archive.namelist() if re.fullmatch(r"\d+_" + re.escape(job["name"]) + r"\.txt", name)]
+    if len(members) != 1:
+        return b""
+    lines = archive.read(members[0]).decode("utf-8-sig", "replace").splitlines()
+    bounds = []
+    for step in (checkout, following):
+        stamp = step.get("started_at") or ""
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", stamp):
+            return b""
+        pattern = re.compile(re.escape(stamp[:-1]) + r"(?:\.\d+)?Z ##\[group\]" + re.escape(step["name"]))
+        matches = [i for i, line in enumerate(lines) if pattern.fullmatch(line)]
+        if len(matches) != 1:
+            return b""
+        bounds.append(matches[0])
+    return "\n".join(lines[bounds[0]+1:bounds[1]]).encode()
+
+
 def cells(line):
     text = line.strip()
     if len(text) < 2 or not text.startswith("|") or not text.endswith("|"):
@@ -922,8 +1141,9 @@ def run_command(entry, pr, root):
             return "not run", None
         argv.append(arg.replace("<pr>", str(pr["number"])).replace("<issue>", str(issue)))
     try:
+        argv = [shared_argument(word) for word in argv]
         done = subprocess.run(argv, cwd=root, capture_output=True, timeout=1800)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return "not run", None
     if done.returncode == 0:
         return "passed", 0
@@ -951,15 +1171,29 @@ def recorded_result(entry, pr, head):
     return "not run", None
 
 
+def recorded_security_review(state, pr, head, review, marker):
+    for work in (*state.get("tasks", {}).values(), *state.get("jobs", {}).values()):
+        receipt = work.get("securityReview") or {}
+        if (type(review.get("databaseId")) is not int or receipt.get("review") != review["databaseId"]
+                or receipt.get("head") != head or receipt.get("verdict") != marker["verdict"]
+                or receipt.get("assessor") != marker.get("assessor")):
+            continue
+        action = state["actions"].get(receipt.get("action")) or {}
+        if (action.get("stage") == "security" and action.get("status") == "settled"
+                and action.get("pr") == pr["number"] and action.get("head") == head
+                and (action.get("disposition") == "approved") == (marker["verdict"] == "pass")):
+            return True
+    return False
+
+
 def intermediate_review(pr, head, settings):
-    """({"verdict": "passed", "failed" or "not run", "assessor"}, [ignored markers]) of the newest intermediate
-    security review on `head` whose assessor is codex:<security.intermediateModel>; a marker on the head by any
-    other assessor is ignored."""
+    """Return the newest authenticated intermediate verdict on the head and any ignored markers."""
     model = settings["security"].get("intermediateModel")
     expected = "%s:%s" % (settings.get("securityHarness","codex"),model) if model else None
     found, ignored = {"verdict": "not run", "assessor": None}, []
-    for review in nodes(pr, "reviews"):
-        if ((review.get("commit") or {}).get("oid")) != head:
+    signed = None
+    for review in sorted(nodes(pr, "reviews"), key=lambda r: (r.get("submittedAt") or "", r.get("databaseId") or 0)):
+        if (review.get("commit") or {}).get("oid") != head or review.get("state") != "COMMENTED":
             continue
         for match in REVIEW_MARKER.finditer(review.get("body") or ""):
             try:
@@ -969,24 +1203,49 @@ def intermediate_review(pr, head, settings):
             if not (isinstance(marker, dict) and marker.get("level") == "intermediate" and
                     marker.get("verdict") in ("pass", "fail")):
                 continue
-            if expected is None or marker.get("assessor") != expected:
+            assessor = marker.get("assessor")
+            trusted = False
+            eligible = isinstance(assessor, str) and bool(assessor) and (not expected or assessor == expected)
+            if "securityAssessorConstraints" in settings and isinstance(assessor, str):
+                pinned_harness, pinned_model = settings["securityAssessorConstraints"]
+                source, _, identifier = assessor.partition(":")
+                eligible = (source in ("claude", "codex", "copilot") and bool(identifier)
+                            and (not pinned_harness or source == pinned_harness)
+                            and (not pinned_model or identifier == pinned_model))
+            if type(review.get("databaseId")) is int and eligible:
+                repo = settings["repository"]
+                if signed is None:
+                    try:
+                        _, signed = signed_project_state(repo["slug"], repo.get("defaultBranch", "main"))
+                    except BadInput:
+                        if not human_approval(pr, settings):
+                            raise
+                        signed = {}
+                trusted = recorded_security_review(signed, pr, head, review, marker)
+            if not trusted:
                 ignored.append({"assessor": marker.get("assessor"), "verdict": marker["verdict"], "head": head})
                 continue
-            found = {"verdict": "passed" if marker["verdict"] == "pass" else "failed", "assessor": expected}
+            found = {"verdict": "passed" if marker["verdict"] == "pass" else "failed", "assessor": assessor}
     return found, ignored
 
 
 def human_approval(pr, settings):
-    """Whether a human approved the PR while it carries the security-reviewed label."""
+    """Whether a human approved the labeled PR at its current head."""
     if SECURITY_LABEL not in [node.get("name") for node in nodes(pr, "labels")]:
         return False
+    allowed = {name.casefold() for name in settings["securityApprovers"]}
+    latest = {}
     for review in nodes(pr, "reviews"):
         author = review.get("author") or {}
-        login = author.get("login") or ""
-        if review.get("state") == "APPROVED" and author.get("__typename") != "Bot" and login and \
-                not agent_author(login, settings["agentAuthors"]):
-            return True
-    return False
+        login = (author.get("login") or "").casefold()
+        state = review.get("state")
+        if (login not in allowed or author.get("__typename") != "User" or agent_author(login, settings["agentAuthors"])
+                or state not in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")):
+            continue
+        order = (review.get("submittedAt") or "", review.get("databaseId") or 0)
+        if login not in latest or order >= latest[login][0]:
+            latest[login] = (order, state, (review.get("commit") or {}).get("oid"))
+    return any(state == "APPROVED" and sha == pr["headRefOid"] for _, state, sha in latest.values())
 
 
 def confidence_of(slug, pr, head, settings, paths, needs_review):
@@ -996,18 +1255,27 @@ def confidence_of(slug, pr, head, settings, paths, needs_review):
     tests_changed = any(any_match(path, rule["paths"]) for rule in settings["riskRules"] if "tests" in rule["domains"]
                         for path in paths)
     runs = None
+    qualified_runs = {}
     if any(entry["source"] == "check-run" for entry in entries) and token_available():
-        runs = check_runs(slug, head)
+        runs = check_runs(slug, head) if any(e["source"] == "check-run" and "workflow" not in e for e in entries) else {}
+        for workflow in {e["workflow"] for e in entries if "workflow" in e}:
+            qualified_runs[workflow] = workflow_jobs(slug, settings["repository"].get("defaultBranch", "main"),
+                                                     head, pr["number"], workflow)
     no_token = runs is None and any(entry["source"] == "check-run" for entry in entries)
     found = {}  # entry index: [(name, result, exit code, the source it came from)]
     for source, origin, results in (("check-run", "check-run", runs or {}), ("qa-row", "qa-row", qa_rows(pr, head)),
                                     ("qa-row", "train-record", train_rows(pr, head, settings))):
         for name, result in sorted(results.items()):
-            first = next((i for i, e in enumerate(entries) if e["source"] == source and fnmatch.fnmatchcase(name, e["name"])), None)
+            first = next((i for i, e in enumerate(entries) if e["source"] == source and "workflow" not in e
+                          and fnmatch.fnmatchcase(name, e["name"])), None)
             if first is not None:
                 found.setdefault(first, []).append((name, result, None, origin))
     root = git("rev-parse", "--show-toplevel").stdout.strip()
     for index, entry in enumerate(entries):
+        if "workflow" in entry:
+            found[index] = [(name, result, None, "check-run")
+                            for name, result in qualified_runs.get(entry["workflow"], {}).items()
+                            if fnmatch.fnmatchcase(name, entry["name"])]
         if entry["source"] == "command":
             result, code = recorded_result(entry, pr, head) if pr.get("state") == "MERGED" else \
                 run_command(entry, pr, root)
@@ -1332,12 +1600,55 @@ def verify_hosted_principal(slug, pr, default_branch, record, metadata, principa
     raise BadInput("authenticated principal evidence does not match this train and its members")
 
 
-def hosted_principal_matches(slug, pr, default_branch, record, metadata, principal_required, aggregate_required=False):
-    """Check the broker's signed snapshot at the repository's current journal ref."""
-    from urllib.parse import quote
+def canonical(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
 
-    def canonical(value):
-        return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+
+def verify_journal_protection(slug, proof, read):
+    if not isinstance(proof, dict) or type(proof.get("ruleset")) is not int or not proof.get("updatedAt"):
+        raise ValueError("the signed journal has no verified GitHub protection revision")
+    rule_id = proof["ruleset"]
+    rule = read(f"repos/{slug}/rulesets/{rule_id}")
+    def instant(value):
+        if not isinstance(value, str):
+            raise ValueError("missing ruleset timestamp")
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            raise ValueError("ruleset timestamp lacks a time zone")
+        return stamp
+    # A workflow token cannot see bypass actors. The commissioner's signature binds
+    # its privileged check of the empty bypass list to this exact ruleset revision.
+    if (rule.get("id") != rule_id or rule.get("source", "").casefold() != slug.casefold()
+            or rule.get("enforcement") != "active" or instant(rule.get("updated_at")) != instant(proof["updatedAt"])
+            or rule.get("bypass_actors", []) != []):
+        raise ValueError("the signed journal protection differs from the active GitHub policy")
+    rows = read(f"repos/{slug}/rules/branches/process-state")
+    effective = {row["type"] for row in rows if row.get("ruleset_id") == rule_id}
+    if not {"non_fast_forward", "deletion"} <= effective:
+        raise ValueError("the signed GitHub policy does not protect the project journal")
+    if "writer" in proof:
+        writer = proof["writer"]
+        if not isinstance(writer, dict) or type(writer.get("ruleset")) != int:
+            raise ValueError("invalid journal writer policy binding")
+        writer_id = writer["ruleset"]
+        policy = read(f"repos/{slug}/rulesets/{writer_id}")
+        allowed = [{"actor_type": "DeployKey", "actor_id": None, "bypass_mode": "always"}]
+        if (writer_id == rule_id or policy.get("id") != writer_id or policy.get("source","").casefold() != slug.casefold()
+                or policy.get("enforcement") != "active" or instant(policy.get("updated_at")) != instant(writer.get("updatedAt"))
+                or policy.get("bypass_actors", allowed) != allowed
+                or not any(r.get("ruleset_id") == writer_id and r.get("type") == "update" for r in rows)):
+            raise ValueError("the project journal writer policy is missing or has changed")
+
+
+def journal_policy_read(path):
+    if path.endswith("/rules/branches/process-state"):
+        return [row for page in gh("api", "--paginate", "--slurp", path) for row in page]
+    return gh("api", path)
+
+
+def signed_project_state(slug, default_branch):
+    """Read the journal at an exact commit and verify it against the default branch trust anchor."""
+    from urllib.parse import quote
 
     def ref(branch):
         result = gh("api", f"repos/{slug}/git/ref/heads/{quote(branch, safe='/')}")
@@ -1362,13 +1673,30 @@ def hosted_principal_matches(slug, pr, default_branch, record, metadata, princip
                 or event["parent"] != (parents[0]["sha"] if parents else None)):
             raise ValueError("invalid journal provenance")
         with tempfile.NamedTemporaryFile() as anchor, tempfile.NamedTemporaryFile() as proof:
-            anchor.write(contents(".process/project/journal.allowed-signers", trusted_base))
+            directory = gh("api", f"repos/{slug}/contents/.process?ref={trusted_base}")
+            if not isinstance(directory, list):
+                raise ValueError("invalid process directory")
+            anchor_path = ".process/journal.allowed-signers"
+            if not any(entry["path"] == anchor_path for entry in directory):
+                anchor_path = ".process/project/journal.allowed-signers"
+            anchor.write(contents(anchor_path, trusted_base))
             anchor.flush()
             proof.write(envelope["signature"].encode("ascii"))
             proof.flush()
             subprocess.run(["ssh-keygen", "-Y", "verify", "-I", "process-journal", "-n", "herdr-process-event-v1",
                             "-f", anchor.name, "-s", proof.name], input=canonical(event),
                            capture_output=True, timeout=15, check=True)
+        verify_journal_protection(slug, state.get("journalProtection"), journal_policy_read)
+        if ref("process-state") != journal:
+            raise ValueError("journal head changed during hosted validation")
+        return trusted_base, state
+    except (Failure, KeyError, TypeError, AttributeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        raise BadInput("authenticated principal evidence unavailable or invalid") from error
+
+
+def hosted_principal_matches(slug, pr, default_branch, record, metadata, principal_required, aggregate_required=False):
+    try:
+        trusted_base, state = signed_project_state(slug, default_branch)
         digest = hashlib.sha256(canonical(metadata)).hexdigest()
         build_metadata = dict(metadata, prs=[{key: value for key, value in row.items() if key != "security"}
                                               for row in metadata["prs"]])
@@ -1376,13 +1704,16 @@ def hosted_principal_matches(slug, pr, default_branch, record, metadata, princip
         included = [{"pr": row["pr"], "head": row["head"]} for row in record["included"]]
         if record.get("base") != trusted_base:
             return False
-        # A build signs the member list and the verified assembly head before principal review.
-        # Promotion rebuilds store the same pair in their assembly job.
-        if not any(job.get("job") in ("train-build", "train-promotion") and job.get("metadata") == build_digest
-                   and (job.get("publication") or {}).get("pr") == pr["number"]
-                   and job["publication"].get("branch") == pr["headRefName"]
-                   and job["publication"].get("head") == pr["headRefOid"]
-                   for job in state["jobs"].values()):
+        # The build certifies the initial metadata. Promotion can publish a later
+        # record with the measured matrix while retaining the same train head.
+        publications = [job for job in state["jobs"].values()
+                        if job.get("job") in ("train-build", "train-promotion")
+                        and (job.get("publication") or {}).get("pr") == pr["number"]
+                        and job["publication"].get("branch") == pr["headRefName"]
+                        and job["publication"].get("head") == pr["headRefOid"]]
+        record_digest = hashlib.sha256(canonical(record)).hexdigest()
+        if (not any(job.get("metadata") == build_digest for job in publications)
+                or not any(job["publication"].get("record") == record_digest for job in publications)):
             return False
         if not principal_required:
             return True

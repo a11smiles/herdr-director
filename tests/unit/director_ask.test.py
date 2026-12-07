@@ -1,6 +1,7 @@
 # Tests for director/bin/director-ask: a question for the person in Herdr's Alerts view, answered by a digit or text.
 # Run: python3 -I tests/unit/director_ask.test.py
 import os, pty, select, subprocess, sys, tempfile, time, unittest
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ASK = os.path.join(HERE, "..", "..", "director", "bin", "director-ask")
@@ -44,6 +45,29 @@ def ask(typed, env_id="t1", extra=(), args=("q1", "Title", "The question", *OPTS
 
 
 class Ask(unittest.TestCase):
+    def test_relocated_project_ruling_takes_precedence_in_the_registered_tree(self):
+        import json
+        code = "import runpy,sys; print(runpy.run_path(sys.argv[1])['check_disposition'](['#42']))"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            git = ["git", "-C", folder, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost",
+                   "-c", "core.hooksPath=/dev/null"]
+            subprocess.run([*git, "init", "-q"], check=True)
+            legacy = root / ".process/project/review-dispositions.json"
+            legacy.parent.mkdir(parents=True)
+            (root / ".process/project.json").write_text(json.dumps({"repository": {"defaultBranch": "trunk"}}))
+            legacy.write_text('{"42":1}')
+            moved = root / "tools/review-dispositions.json"
+            moved.parent.mkdir()
+            for update, expected in ((False, "42"), (True, "None")):
+                if update:
+                    moved.write_text('{"43":2}')
+                subprocess.run([*git, "add", "."], check=True)
+                subprocess.run([*git, "commit", "-qm", "Ruling"], check=True)
+                subprocess.run([*git, "update-ref", "refs/remotes/origin/trunk", "HEAD"], check=True)
+                result = subprocess.check_output([sys.executable, "-IB", "-c", code, ASK], cwd=root, text=True)
+                self.assertEqual(result.strip(), expected)
+
     def test_refuses_outside_herdr(self):
         code, out = ask(None, env_id=None)
         self.assertEqual(code, 2)

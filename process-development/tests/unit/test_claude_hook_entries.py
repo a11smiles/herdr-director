@@ -11,6 +11,19 @@ HOOKS = Path(__file__).resolve().parents[2]/"kit/adapters/claude/hooks"
 
 
 class ClaudeHookTests(unittest.TestCase):
+    def test_registry_reminder_resolves_the_default_and_custom_state_programs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / ".process/project.json"
+            config.parent.mkdir()
+            for extra, expected in (({}, str(HOOKS.parents[2] / "scripts/state.sh")),
+                                    ({"scripts":{"state":"tools/custom-state"}}, "tools/custom-state")):
+                config.write_text(json.dumps({"state":{"file":".plans/STATE.md"}, **extra}))
+                result = self.invoke("registry-reminder.sh", {}, project=directory)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                message = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+                self.assertIn(expected, message)
+                self.assertNotIn("@process", message)
+
     def test_session_start_routes_the_existing_assignment_to_its_director(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

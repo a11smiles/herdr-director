@@ -167,7 +167,7 @@ def due(a, state):
     d = datetime.fromtimestamp(since / 1000).replace(second=0, microsecond=0) + timedelta(minutes=1)
     end = datetime.fromtimestamp(now / 1000)
     while d <= end:
-        if cron_match(c, d):
+        if cron_match(c, d) and ("times" not in sch or d.strftime("%H:%M") in sch["times"]):
             return True
         d += timedelta(minutes=1)
     return False
@@ -199,10 +199,10 @@ def process_job_id(repo, job):
     return "process-" + hashlib.sha256((repo + "/" + job).encode()).hexdigest()[:24]
 
 
-def process_clone(repo):
+def process_clone(repo, selected=None):
     cfg = read_json(os.path.join(DIR, "config.json"), {})
     record = next((r for r in cfg.get("repos", []) if r.get("repo") == repo), {})
-    path = record.get("machines", {}).get("", {}).get("clone")
+    path = selected or record.get("machines", {}).get("", {}).get("clone")
     if not path:
         raise ValueError("scheduled project has no registered local checkout")
     clone = os.path.realpath(expand(path))
@@ -212,39 +212,110 @@ def process_clone(repo):
     return clone
 
 
-def register_process(repo):
-    """Register paused delivery jobs and the project's optional Question sweep."""
-    clone = process_clone(repo)
-    with open(os.path.join(clone,".process","project","schedules.json"),encoding="utf-8") as data:
-        schedules = json.load(data)
+def install_start_hook(clone):
+    settings = os.path.join(clone,".claude","settings.local.json")
+    if os.path.realpath(settings) != settings:
+        raise ValueError("Claude settings path escapes the selected project")
+    if os.path.exists(settings):
+        with open(settings,encoding="utf-8") as file:
+            config = json.load(file)
+    else:
+        config = {}
+    groups = config.setdefault("hooks",{}).setdefault("UserPromptSubmit",[])
+    hook = {"type":"command","command":'"${HERDR_APP_HOME:-$HOME/.config/herdr-app}/director/bin/director-start" --claude-prompt',"timeout":180}
+    if not any(h == hook for group in groups for h in group["hooks"]):
+        groups.append({"hooks":[hook]})
+        import tempfile
+        os.makedirs(os.path.dirname(settings),exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w",dir=os.path.dirname(settings),delete=False) as out:
+            os.chmod(out.name,os.stat(settings).st_mode & 0o777 if os.path.exists(settings) else 0o600)
+            json.dump(config,out,indent=2)
+            out.write("\n")
+        os.replace(out.name,settings)
+
+
+def register_process(repo, selected=None):
+    """Fill missing project slots and register each job once on the selected machine."""
+    clone = process_clone(repo, selected)
+    schedule_path = os.path.join(clone,".process","project","schedules.json")
+    config_path = os.path.join(clone,".process","project.json")
+    if os.path.realpath(schedule_path) != schedule_path or os.path.realpath(config_path) != config_path:
+        raise ValueError("schedule path escapes the selected project")
     with Lock():
+        with open(config_path,encoding="utf-8") as data:
+            config = json.load(data)
+        legacy = os.path.exists(schedule_path)
+        previous = read_json(schedule_path, None) if legacy else None
+        if legacy and not isinstance(previous,dict):
+            raise ValueError("invalid legacy schedules")
+        schedules = config.get("schedules", previous or {})
+        if legacy and "schedules" in config and any(
+                value != schedules.get(key) for key,value in previous.items() if key != "jobs"
+        ):
+            raise ValueError("conflicting project schedule settings")
+        if legacy and "schedules" in config and any(
+                settings != schedules["jobs"].get(job) for job,settings in previous["jobs"].items()
+        ):
+            raise ValueError("conflicting project job schedules")
+        sys.path.insert(0, os.path.expanduser("~/.process"))
+        from runtime.settings import migrate_schedules, overrides, schedule_settings, shared_settings
+        initial = json.dumps(config,sort_keys=True)
+        migrate_schedules(config,schedules)
+        defaults = shared_settings()
+        if isinstance(config.get("review"), dict):
+            review = overrides(defaults["review"], config["review"])
+            if review:
+                config["review"] = review
+            else:
+                del config["review"]
+        if isinstance(config.get("baselineCompare"), dict):
+            baseline = config["baselineCompare"]
+            if baseline.get("qaMatrix") == ".process/scripts/qa-matrix.sh":
+                baseline["qaMatrix"] = "@process"
+            # An empty object enables baseline comparison with the shared defaults.
+            config["baselineCompare"] = overrides(defaults["baselineCompare"], baseline)
+        slots = schedule_settings(config)["jobs"]
         path = os.path.join(DIR,"automations.json")
         registry = read_json(path, None) if os.path.exists(path) else {"items":[]}
         if not isinstance(registry,dict) or not isinstance(registry.get("items"),list):
             raise ValueError("invalid existing automation registry")
         for job in PROCESS_JOBS:
-            if job not in TRAIN_JOBS and job not in schedules["jobs"]:
-                continue
             aid = process_job_id(repo,job)
             same = [a for a in registry["items"] if a.get("id") == aid or
                     (a.get("repo") == repo and a.get("processJob") == job)]
+            slot = slots[job]
+            times = slot.get("times")
+            minutes = ",".join(map(str,sorted({int(t[3:]) for t in times}) if times else slot["minutes"]))
+            hours = (",".join(map(str,sorted({int(t[:2]) for t in times}))) if times else
+                     ",".join(map(str,slot["hours"])) if "hours" in slot else "*")
+            schedule = {"cron":f"{minutes} {hours} * * *"}
+            if times:
+                schedule["times"] = times
             if same:
                 if len(same) != 1 or same[0].get("id") != aid or same[0].get("repo") != repo or same[0].get("processJob") != job:
                     raise ValueError("ambiguous managed automation")
-                continue
-            slot = schedules["jobs"][job]
-            minutes = ",".join(map(str,slot["minutes"]))
-            hours = ",".join(map(str,slot["hours"])) if "hours" in slot else "*"
-            registry["items"].append(dict(id=aid,repo=repo,name=job,processJob=job,active=False,
-                created=now_ms(),kind="script",script="exit 3",schedule={"cron":f"{minutes} {hours} * * *"}))
+                row = same[0]
+                row["schedule"] = schedule
+            else:
+                now = now_ms()
+                row = dict(id=aid,repo=repo,name=job,processJob=job,active=True,activeSince=now,
+                           created=now,kind="script",script="exit 3",schedule=schedule)
+                registry["items"].append(row)
+            if selected:
+                row["checkout"] = clone
+        if initial != json.dumps(config,sort_keys=True):
+            write_json(config_path,config)
+        install_start_hook(clone)
         write_json(path,registry)
+        if legacy:
+            os.unlink(schedule_path)
 
 
 def process_tick(a, since):
     job, repo = a.get("processJob"), a["repo"]
     if job not in PROCESS_JOBS or a["id"] != process_job_id(repo,job):
         raise ValueError("invalid managed automation identity")
-    argv = [expand("~/.process/bin/process"), "job-tick", "--project", process_clone(repo), "--job", job,
+    argv = [expand("~/.process/bin/process"), "job-tick", "--project", process_clone(repo,a.get("checkout")), "--job", job,
             "--since-ms", str(since)]
     code, out, error = sh(argv,timeout=370)
     if code:
@@ -612,6 +683,10 @@ def main():
             archive_all()
     elif cmd == "register-process" and len(sys.argv) == 3:
         register_process(sys.argv[2])
+    elif cmd == "onboard-process" and len(sys.argv) == 4:
+        register_process(sys.argv[2],sys.argv[3])
+        if not status()["installed"]:
+            install()
     elif cmd == "install":
         install()
     elif cmd == "uninstall":

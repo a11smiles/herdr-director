@@ -102,6 +102,7 @@ export const reposView = {
       w.busy = "Saving…"; cx.notify();
       await excludeWorktrees(w.machine, clone, worktrees).catch(() => {});
       await saveRepo({ repo: w.repo, machine: w.machine, clone, worktrees });
+      await installProjectConfig(w.machine, clone, w.repo);
       w.busy = null;
       // A new repo goes on to its project; setting up another machine is done here.
       if (!w.existing && !repoEntry(w.repo)?.project) { w.step = "project"; this.loadProjects(cx); } else this.w = null;

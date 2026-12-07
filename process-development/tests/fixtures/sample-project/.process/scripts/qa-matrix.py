@@ -32,7 +32,9 @@ no row run); the rows run in matrix order. Its evidence folder is $TMPDIR/qa-mat
 (an existing one is refused; one left empty because the run was refused before any row ran is removed), its evidence.md head line is `Commit <sha>.`, it makes no gh call and has no head-moved
 check, and it isn't supervised: a heavy row runs as an ordinary development run. A command holding PLACEHOLDER is
 BLOCKED (needs a PR number). The fixture lifecycle covers only the chosen rows that consume it. A row may declare
-`failures: {parser, path}`, which qa-matrix accepts and never reads (baseline-compare reads it).
+`failures: {parser, path}` selects the report for baseline-compare. For playwright-json with
+`<row-id>.playwright.json`, qa-matrix gives the row a fresh report file. It uses the row's configured
+split manifest variable or PLAYWRIGHT_JSON_OUTPUT_FILE when the project has no custom variable.
 
 In the PR form, the rows are the `matrix` entries of .process/project.json at the PR's base commit (#1851), read once
 with `git cat-file blob <base>:.process/project.json`, in their order, and run against the head: the head's own
@@ -236,8 +238,7 @@ def entry_problem(entry, seen):
 
 
 def failures_shape(value):
-    """Whether `value` is {"parser": <non-empty string>, "path": <non-empty string>} and nothing else. qa-matrix only
-    accepts it; baseline-compare reads it."""
+    """Whether the declaration contains a nonempty parser name and report path."""
     return (isinstance(value, dict) and set(value) == {"parser", "path"}
             and all(isinstance(text, str) and text for text in value.values()))
 
@@ -260,16 +261,31 @@ def relative_folder(value):
 def read_matrix(project, where):
     """The checked matrix entries of the project.json read `where` ("at the head" or "at the base <sha>"); a Failure
     naming the first bad one."""
+    settings = os.path.join(HERE, "..", "runtime", "settings.py")
+    if os.path.isfile(settings):
+        try:
+            project = runpy.run_path(settings)["expand_qa"](project)
+        except ValueError as error:
+            raise Failure("qa-matrix: %s: %s" % (where, error)) from error
     entries = project.get("matrix")
     if not (isinstance(entries, list) and entries):
         raise Failure("qa-matrix: %s %s: matrix must be a non-empty list" % (PROJECT, where))
     seen = []
+    checked = []
     for number, entry in enumerate(entries, 1):
         problem = entry_problem(entry, seen)
         if problem:
             raise Failure("qa-matrix: %s %s: matrix entry %d: %s" % (PROJECT, where, number, problem))
         seen.append(entry["id"])
-    return entries
+        name = entry["id"] + ".playwright.json"
+        if entry.get("failures") == {"parser": "playwright-json", "path": name}:
+            split = project.get("codex", {}).get("splitRows", {}).get(entry["id"], {})
+            variable = split.get("manifest", "PLAYWRIGHT_JSON_OUTPUT_FILE")
+            if not isinstance(variable, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", variable):
+                raise Failure("qa-matrix: invalid Playwright manifest environment variable for " + entry["id"])
+            entry = {**entry, "reportVariable": variable}
+        checked.append(entry)
+    return checked
 
 
 def read_exemptions(clone, ids):
@@ -653,7 +669,15 @@ def row_folder(entry, clone, cwd=None):
 def row_argv(entry, command, clone):
     """The row's command, after the head's heavy-lock when the row is heavy."""
     admission = os.path.join(clone,HEAVY_LOCK) if LOCAL_KIT else os.path.join(HERE,"heavy-lock")
-    return ([admission] if entry.get("heavy") else []) + command
+    argv = []
+    for word in command:
+        if word.startswith("@process/"):
+            match = re.fullmatch(r"@process/scripts/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)", word)
+            if not match:
+                raise Failure("qa-matrix: invalid installed script reference: " + word)
+            word = os.path.join(HERE, match.group(1))
+        argv.append(word)
+    return ([admission] if entry.get("heavy") else []) + argv
 
 # G5: L419-L420 -> L421-L422
 def start_row(args, cwd, out, environ):
@@ -733,6 +757,10 @@ def run_row(entry, command, clone, folder, path, environ=None, interruptible=Tru
     environ = dict(os.environ if environ is None else environ)
     environ.pop("PROCESS_MATRIX_EXPECTED_HEAD", None)
     environ.pop("PROCESS_MATRIX_PROMOTION", None)
+    if "reportVariable" in entry:
+        name = entry["failures"]["path"]
+        os.close(private_file(folder, path, name))
+        environ[entry["reportVariable"]] = os.path.join(path, name)
     if not LOCAL_KIT:
         # Every row now runs inside its own checked-out head or its verified fixture checkout.
         environ.pop("PROCESS_PROJECT_ROOT",None)
@@ -842,6 +870,19 @@ def cell(text):
         "\r", "\\r").replace("\n", "\\n")
 
 
+def fixture_path(clone, script):
+    """Resolve a project tool in the selected revision, including pre-migration checkouts."""
+    if not isinstance(script, str) or not re.fullmatch(r"(?:tools|project)/[A-Za-z0-9_-]+\.py", script):
+        raise Failure("qa-matrix: matrixFixture projectScript must name a Python file under tools/ or project/")
+    folder, filename = script.split("/")
+    root = os.path.realpath(clone)
+    parent = os.path.join(root, "tools") if folder == "tools" else os.path.join(root, ".process", "project")
+    source = os.path.join(parent, filename)
+    if os.path.commonpath([os.path.realpath(source), parent]) != parent:
+        raise Failure("qa-matrix: matrixFixture projectScript resolves outside " + folder + "/")
+    return source
+
+
 def read_fixture(project, entries, clone):
     """The optional project fixture contract, validated before any row starts."""
     if "matrixFixture" not in project:
@@ -857,12 +898,7 @@ def read_fixture(project, entries, clone):
     if (not isinstance(rows, list) or not all(isinstance(value, str) and value in ids for value in rows)
             or len(set(rows)) != len(rows)):
         raise Failure("qa-matrix: matrixFixture rows must be unique matrix IDs")
-    if not (isinstance(script, str) and re.fullmatch(r"project/[A-Za-z0-9_-]+\.py", script)):
-        raise Failure("qa-matrix: matrixFixture projectScript must name a Python file under project/")
-    source = os.path.join(clone, ".process", script)
-    project_root = os.path.join(os.path.realpath(clone), ".process", "project")
-    if os.path.commonpath([os.path.realpath(source), project_root]) != project_root:
-        raise Failure("qa-matrix: matrixFixture projectScript resolves outside project/")
+    source = fixture_path(clone, script)
     try:
         with regular_file(source, source):
             pass
@@ -975,7 +1011,7 @@ def take_options(args):
 def fixture_stage(action, fixture, clone, folder, path, timings, environ=None):
     """Run the project adapter in an owned process group and record its actual elapsed time."""
     repo = os.path.realpath(clone)
-    script = os.path.join(repo, ".process", fixture["projectScript"])
+    script = fixture_path(repo, fixture["projectScript"])
     admission = runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "heavy-lock.py"))
     interpreter = admission["native_process"](os.getpid())[0]
     options = adapter_options(action, environ)

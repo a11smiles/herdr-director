@@ -26,6 +26,7 @@ unexpected output (one line, never a traceback), or the output pipe closed; 130,
 import json
 import os
 import re
+import runpy
 import signal
 import subprocess
 import sys
@@ -117,6 +118,9 @@ def settings(top):
     try:
         with open(path, encoding="utf-8") as f:
             project = json.load(f)
+        scripts = os.path.dirname(os.path.realpath(__file__))
+        if isinstance(project.get("repository"), dict) and os.path.isfile(os.path.join(scripts, "..", "config.json")):
+            project = runpy.run_path(os.path.join(scripts, "train_project.py"))["effective_project"](project)
         tracker = project.get("tracker")
         if tracker is None and "tracker" not in project:
             return None

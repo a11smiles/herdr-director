@@ -218,7 +218,8 @@ def task_readiness(root,issue):
     gaps=[]
     if lines and result.returncode == 0 and lines[-1] == b"Ready: every checked condition holds.":
         file=Path(root)/".process/project.json"
-        config=json.loads(file.read_bytes()).get("tracker",{}) if file.is_file() else {}
+        from .settings import project_settings
+        config=project_settings(json.loads(file.read_bytes())).get("tracker",{}) if file.is_file() else {}
         if config.get("requirementSizing") or config.get("requirementCoverage"):
             from .config import project_binding
             from .blockers import blocker_report

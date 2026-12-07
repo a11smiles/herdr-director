@@ -21,9 +21,13 @@ def due(project, instant, *, schedules, train_enabled, session_timers=False):
     for name, config in schedules["jobs"].items():
         if config["group"] not in active:
             raise ValueError("invalid job group")
-        minutes = _times(config["minutes"], 59)
-        hours = _times(config["hours"], 23) if "hours" in config else range(24)
-        if not active[config["group"]] or local.minute not in minutes or local.hour not in hours:
+        if "times" in config:
+            matches = local.strftime("%H:%M") in config["times"]
+        else:
+            minutes = _times(config["minutes"], 59)
+            hours = _times(config["hours"], 23) if "hours" in config else range(24)
+            matches = local.minute in minutes and local.hour in hours
+        if not active[config["group"]] or not matches:
             continue
         if local.fold and config.get("oncePerWallTime", False):
             continue

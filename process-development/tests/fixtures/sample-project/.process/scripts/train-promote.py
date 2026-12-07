@@ -174,7 +174,7 @@ import types  # noqa: E402
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)  # python3 -I leaves this folder off
-from train_project import project_file
+from train_project import effective_project, project_file
 
 MAX_LINES = 40  # stdout lines
 LEFT_LINES = 10  # left: lines before the fold
@@ -264,7 +264,7 @@ def read_project():
             value = json.load(f)
     except (OSError, ValueError) as error:
         raise Stop(1, ["can't read project.json: %s" % shown(error)])
-    return section(value, "project.json")
+    return effective_project(section(value, "project.json"))
 
 
 def missing_key(project):

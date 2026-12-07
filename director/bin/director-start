@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Route a Herdr user's plain start prompt to the broker-owned project Director."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+
+def command(argv, **kwargs):
+    return subprocess.check_output(argv, text=True, timeout=90, **kwargs)
+
+
+def route(cwd, source):
+    kit = Path.home() / ".process"
+    sys.path.insert(0, str(kit))
+    from runtime.config import broker_config, private_configuration, project_binding
+    from runtime.authority import Authority
+    from runtime.herdr import address
+
+    root = project_binding(cwd)
+    config = broker_config(root["slug"])
+    cfg = private_configuration(config)
+    caller = json.loads(command(["hc","get","--json",address(source)]))
+    if (caller["state"] != "live" or caller["address"] != source or
+            project_binding(caller["cwd"])["root"] != root["root"] or
+            (caller.get("labels") or {}).get("process.action")):
+        raise ValueError("Start requires a live project terminal")
+    if Path(cfg["worktree"]).resolve() != Path(root["root"]).resolve():
+        raise ValueError("Start requires the registered checkout")
+    def broker(operation, **kwargs):
+        return json.loads(command([kit/"bin/process-broker",operation,"--config",config],**kwargs))
+    snapshot = broker("state")
+    state = snapshot["state"]
+    owner = state.get("owner")
+    if owner and owner["machine"] == cfg["machine"]:
+        previous = json.loads(command(["hc","get","--json",address(owner["terminal"])]))
+        if previous["state"] == "finished":
+            launch = state["directorLaunch"]
+            if (previous["address"] != launch["terminal"] or launch["terminal"] != owner["terminal"]
+                    or (previous.get("labels") or {}).get("process.director") != launch["id"]
+                    or Path(previous["cwd"]).resolve() != Path(cfg["worktree"]).resolve()):
+                raise ValueError("Finished Director does not match its registered launch receipt")
+            request = dict(schema=1,operation="retire",project=cfg["project"],revision=snapshot["revision"],
+                           machine=cfg["machine"],terminal=owner["terminal"],successor=cfg["machine"],
+                           expires=int(time.time())+120)
+            authority = Authority(cfg["allowedSigners"])
+            key = Path(cfg.get("retirementSigningKey",Path(cfg["allowedSigners"]).with_name("retirement")))
+            signature = authority.sign(request,key)
+            authority.verify(request,signature,"director-retirement")
+            broker("apply",input=json.dumps(dict(request=request,signature=signature)))
+    result = broker("open-director")
+    if result.get("machine") != cfg["machine"] or result.get("state") not in ("owned","launched"):
+        raise ValueError("Broker could not confirm a local Director for this project")
+    terminal = address(result["terminal"])
+    if terminal == source:
+        raise ValueError("Use process-director start inside the managed Director")
+    state = broker("state")["state"]
+    launch = state["directorLaunch"]
+    target = json.loads(command(["hc","get","--json",terminal]))
+    if (target["state"]!="live" or target["address"]!=terminal or launch["terminal"]!=terminal or
+            (target.get("labels") or {}).get("process.director")!=launch["id"] or
+            Path(target["cwd"]).resolve()!=Path(cfg["worktree"]).resolve()):
+        raise ValueError("Director terminal no longer matches the signed project launch")
+    command(["hc","send",terminal,"Start. Run process-director start and continue this project's eligible work through its configured gates."])
+    return f"Start delivered to {cfg['project']} Director ({terminal})."
+
+
+def main():
+    hook = sys.argv[1:] == ["--claude-prompt"]
+    source = os.environ.get("HC_TERMINAL_ID")
+    if hook:
+        event = json.load(sys.stdin)
+        if (event.get("prompt","").strip().casefold() != "start" or not source
+                or Path("/run/process-requests").is_dir() or Path("/run/process-grant").is_dir()):
+            return 0
+        cwd = event["cwd"]
+    else:
+        if sys.argv[1:] or not source:
+            sys.exit("Run director-start in an ordinary Herdr project terminal")
+        cwd = os.getcwd()
+    message = route(cwd,source)
+    if hook:
+        print(json.dumps({"decision":"block","reason":message}))
+    else:
+        print(message)
+    return 0
+
+
+if __name__=="__main__":
+    try:
+        sys.exit(main())
+    except (KeyError, ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        print(str(exc),file=sys.stderr)
+        sys.exit(2)

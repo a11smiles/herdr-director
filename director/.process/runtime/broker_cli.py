@@ -14,7 +14,7 @@ from .admission import project_admission
 from .iteration import check_iteration
 from .task_source import prepare_source
 from .scope_intake import check_registration_target
-from .config import project_binding,private_configuration as configuration
+from .config import board_action_enabled,project_binding,private_configuration as configuration
 from .manual_merge import import_landed_task
 from .task_publication import TaskPublication
 from .promotion import PromotionService
@@ -348,7 +348,7 @@ def main(argv=None):
         measurements = Path(cfg["witness"]).with_suffix(".measurements")
         def admission(state,issue):
             result = project_admission(cfg,state,issue)
-            if project_binding(cfg["worktree"])["project"].get("scripts",{}).get("startTask"):
+            if board_action_enabled(project_binding(cfg["worktree"])["project"], "startTask"):
                 result["requiresStart"]=True
             if cfg.get("automaticSources") and str(issue) not in cfg.get("taskSources",{}):
                 result["source"] = prepare_source(cfg,state,issue,project_binding(cfg["worktree"]))

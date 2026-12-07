@@ -2,6 +2,8 @@
 
 Run these commands from the repository root. The runner copies the shipped `.process` tree into a temporary installation and creates a disposable home for the test commands.
 
+Pull requests and pushes to `main` run the Director tests, unit suite, four partitions of the retained suite, and Docker integration suite in parallel on GitHub-hosted Linux runners. Each job has a 55-minute budget including setup. Pushing a newer revision cancels the superseded run on the same pull request. A timeout fails its job. GitHub reports queue time separately from execution. Provider qualification uses existing authenticated harnesses on the release machine. The hosted tests require only read access to the repository.
+
     python3 process-development/run-tests.py --suite unit
 
 During development, select a test by its module, class and method. Repeat

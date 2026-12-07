@@ -133,6 +133,11 @@ def read_settings(project, folder=None):
     if not isinstance(found, dict):
         raise Failure("project.json %s is not a JSON object" % project)
     settings = dict(DEFAULTS)
+    shared = os.path.join(HERE, "..", "config.json")
+    if os.path.isfile(shared):
+        machine = read_json(shared, "shared config.json")["director"]["settings"]
+        check_settings(machine, "shared director.settings")
+        settings.update(machine)
     for setting, (section, key) in SHARED.items():
         values = found.get(section) or {}
         if isinstance(values, dict) and key in values:

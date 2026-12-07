@@ -8,6 +8,8 @@ import json
 import math
 import re
 import stat
+import runpy
+from pathlib import Path
 
 TAIL = 4 * 1024 * 1024
 TASK_LINE = re.compile(r"Task: #([1-9][0-9]*)")
@@ -43,6 +45,15 @@ def read_project(core_file, os):
         root = json.loads(data.decode("utf-8"))
         if not isinstance(root, dict):
             raise ValueError("not an object")
+        kit = Path(__file__).resolve().parents[4]
+        if (kit / "config.json").is_file() and (kit / "runtime/settings.py").is_file():
+            settings = runpy.run_path(str(kit / "runtime/settings.py"))
+            root = settings["project_settings"](root)
+            commands = root.get("scripts")
+            if isinstance(commands, dict):
+                for role, value in commands.items():
+                    if value == "@process":
+                        commands[role] = str(settings["installed_program"](role))
         return root
     except Exception as error:
         raise ProjectError("can't read " + path) from error

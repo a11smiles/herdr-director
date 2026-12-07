@@ -136,7 +136,7 @@ import time  # noqa: E402
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
-from train_project import project_file
+from train_project import effective_project, project_file
 USAGE = "usage: review-queue [--first <pr>] [--json] | --claim <pr> <head> | --release <pr> <head>"
 PR_NUMBER = re.compile(r"[1-9][0-9]{0,8}")
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
@@ -230,6 +230,7 @@ def read_project():
     except (OSError, ValueError) as error:
         raise Stop(1, "review-queue: %s can't be read as JSON: %s" % (config, error))
     named(project, dict, config, "a JSON object")
+    project = effective_project(project)
     for key in ("repository", "tracker"):
         if key not in project:
             return key

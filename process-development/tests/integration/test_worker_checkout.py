@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -396,5 +397,15 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="example/worker",i
                 self.assertEqual(store.read()[1]["incidentalFindings"][identity]["status"],"ready-to-file")
                 self.assertEqual(set(store.read()[1]["incidentalFindings"][identity]["sources"]),{review["id"],receipt["id"]})
             finally:
-                self.doCleanups()
-                stop_private_core(env)
+                try:
+                    self.doCleanups()
+                    stop_private_core(env)
+                finally:
+                    # Linux bind mounts retain the container writer's UID. Hand
+                    # only this fixture's clones back to TemporaryDirectory.
+                    clones = root / "checkouts"
+                    if sys.platform == "linux" and clones.is_dir() and not clones.is_symlink():
+                        subprocess.run([docker, "run", "--rm", "--network", "none",
+                                        "--mount", f"type=bind,src={clones},dst=/fixture",
+                                        "--entrypoint", "/bin/chown", image, "-hRP",
+                                        f"{os.getuid()}:{os.getgid()}", "/fixture"], check=True, timeout=30)

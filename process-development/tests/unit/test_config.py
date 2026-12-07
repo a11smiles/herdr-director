@@ -1,15 +1,76 @@
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from kit.runtime.config import project_binding, Refused
+from kit.runtime.config import project_binding, registered_program, Refused
 from kit.runtime.registration import initialize_project
 from kit.runtime.train_source import git
 
 
 class ConfigTests(unittest.TestCase):
+    def test_installed_and_hosted_pr_policy_classify_the_same_paths_and_checks(self):
+        from kit.runtime.registration import project_validator_files
+        from kit.runtime.coaching_changes import coaching_lane
+        from kit.runtime.settings import shared_settings
+        kit = Path(__file__).resolve().parents[2] / "kit"
+        project = {"prMetadata": {"agentAuthors": "@process", "requiredChecks": ["criteria"],
+            "riskPaths": {"R2": {"authentication,authorization": [{"app/api": ["session.py"]}]}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for path, content in project_validator_files(root).items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+            inspect = """import json,runpy,sys
+tool=runpy.run_path(sys.argv[1])
+project=json.loads(sys.argv[2])
+settings=tool['settings_of'](project)
+personal=tool['settings_of']({**project,'prMetadata':{**project['prMetadata'],'security':{'intermediateModel':'explicit'}}})
+stage=tool['settings_of']({**project,'stageTargets':{'security':{'harness':'claude','model':'assigned'}}})
+print(json.dumps([tool['risk_floor']([p],settings)[:2] for p in ['README.md','app/api/session.py','other/session.py']]
+    + [settings['requiredChecks'][0]['name'],settings['agentAuthors'],settings['security']['intermediateModel'],
+       settings['securityHarness'],personal['security']['intermediateModel'],stage['securityHarness'],stage['security']['intermediateModel']]))"""
+            for script in (kit/"scripts/pr-metadata.py",root/".github/process-validator/pr-metadata.py"):
+                output = subprocess.check_output([sys.executable, "-IB", "-c", inspect, script, json.dumps(project)])
+                self.assertEqual(json.loads(output), [["R0", ["documentation"]],
+                    ["R2", ["authentication","authorization"]], ["R0", []], "criteria",
+                    shared_settings()["prMetadataPolicy"]["agentAuthors"], "gpt-6.2-sol", "codex", "explicit", "claude", "assigned"])
+            self.assertEqual(coaching_lane(project, ["README.md"]), "Standard")
+            self.assertEqual(coaching_lane(project, ["app/api/session.py"]), "High")
+
+    def test_partial_train_override_drives_both_real_promotion_slots(self):
+        from datetime import datetime, timezone
+        from kit.runtime.settings import migrate_schedules, schedule_settings
+        from kit.runtime.scheduler import due
+        project = {"train": {"timeZone": "UTC", "promotions": ["07:05", "15:40"]}}
+        plan = schedule_settings(project)
+        for hour, minute, expected in [(7, 5, True), (15, 40, True), (7, 40, False), (15, 5, False)]:
+            at = datetime(2026, 12, 7, hour, minute, tzinfo=timezone.utc)
+            self.assertEqual(any(job == "train-promotion" for job, _ in due(
+                "example/project", at, schedules=plan, train_enabled=True)), expected)
+        migrated = {}
+        migrate_schedules(migrated, {"jobs": {"train-build": {"minutes": [17]},
+                          "train-promotion": {"minutes": [30], "hours": [1, 13]}}})
+        self.assertEqual(migrated, {})
+
+    def test_shared_programs_work_without_checkout_wrappers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            roles = {"startTask": "set-status.sh", "setStatus": "set-status.sh", "planRecord": "plan_review.py"}
+            scripts = dict.fromkeys(roles, "@process")
+            binding = {"root": str(root), "project": {"scripts": scripts}}
+            installed = Path(__file__).resolve().parents[2] / "kit/scripts"
+            for role, filename in roles.items():
+                program = registered_program(binding, role)
+                self.assertEqual(program, installed / filename)
+                self.assertTrue(program.is_file())
+            (root / "escape").symlink_to(installed / "set-status.sh")
+            scripts["setStatus"] = "escape"
+            with self.assertRaises(Refused):
+                registered_program(binding, "setStatus")
+
     def test_initialize_from_origin_keeps_existing_project_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -19,22 +80,33 @@ class ConfigTests(unittest.TestCase):
                 if args == ("ls-remote", "--symref", "origin", "HEAD"):
                     return "ref: refs/heads/trunk\tHEAD"
                 return git(repo, *args)
-            with patch("kit.runtime.registration.git", side_effect=read):
+            signers = root/"publisher-signers"
+            signers.write_text("process-journal ssh-ed25519 fixture-journal\ngovernor ssh-ed25519 fixture-governor\n")
+            with patch("kit.runtime.registration.git", side_effect=read), patch(
+                    "kit.runtime.registration.broker_profile", return_value={"allowedSigners": str(signers)}):
                 result = initialize_project(root, "example/project")
             file = Path(result["path"])
             self.assertTrue(result["created"])
             data = json.loads(file.read_bytes())
             self.assertEqual(data["repository"]["defaultBranch"], "trunk")
-            self.assertEqual(data["train"]["branchPrefix"], "train/")
+            self.assertEqual(set(data), {"repository"})
+            self.assertEqual(project_binding(root)["project"]["train"]["branchPrefix"], "train/")
             kit = Path(__file__).resolve().parents[2]/"kit"
             workflow = ".github/workflows/trusted-train.yml"
             assets = {workflow: kit/"templates/trusted-train.yml"}
             for name in ("agent_logs.py", "train_project.py", "pr-metadata.py"):
                 assets[".github/process-validator/"+name] = kit/"scripts"/name
-            self.assertEqual(set(result["installed"]), set(assets))
+            self.assertEqual(set(result["installed"]), {*assets, ".process/journal.allowed-signers"})
+            self.assertEqual((file.parent/"journal.allowed-signers").read_text(), "process-journal ssh-ed25519 fixture-journal\n")
             for path, source in assets.items():
-                self.assertEqual((root/path).read_bytes(), source.read_bytes())
-            data["director"]["settings"]["openPrLimit"] = 1
+                if source.name == "train_project.py":
+                    import runpy
+                    adapter = runpy.run_path(str(root/path))["effective_project"]
+                    self.assertEqual(adapter({})["train"]["branchPrefix"], project_binding(root)["project"]["train"]["branchPrefix"])
+                    self.assertEqual(adapter({"train": {"branchPrefix": "release/"}})["train"]["branchPrefix"], "release/")
+                else:
+                    self.assertEqual((root/path).read_bytes(), source.read_bytes())
+            data["director"] = {"settings": {"openPrLimit": 1}}
             original = json.dumps(data)
             file.write_text(original)
             self.assertFalse(initialize_project(root, "example/project")["created"])
@@ -101,7 +173,9 @@ class ConfigTests(unittest.TestCase):
                 result = project_binding(folder)
                 self.assertEqual(result["root"], str(root))
                 self.assertEqual(result["slug"],project["repository"]["slug"])
-                self.assertEqual(result["project"]["tracker"],project["tracker"])
+                tracker = result["project"]["tracker"]
+                self.assertEqual({key: tracker[key] for key in project["tracker"]}, project["tracker"])
+                self.assertEqual(tracker["iterationTaskCap"], 150)
             file.write_text("{}")
             with self.assertRaises(Refused):
                 project_binding(folder)

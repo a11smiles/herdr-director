@@ -103,3 +103,8 @@ class DirectorHandoffTests(unittest.TestCase):
             self.assertNotEqual(denied.returncode, 0)
             self.assertIn("active project broker", denied.stderr)
             self.assertEqual(call("second", "state")["revision"], taken["revision"])
+            retired_locally = apply("second", "retire", taken["revision"], "director-retirement", successor="second")
+            (root / "second/head.plans" / plan).unlink()
+            restarted = apply("second", "start", retired_locally["revision"], "process-owner")
+            self.assertEqual(restarted["brief"]["owner"]["machine"], "second")
+            self.assertEqual(read_plan(root / "second/head.plans", plan), b"Existing plan and concrete criteria")

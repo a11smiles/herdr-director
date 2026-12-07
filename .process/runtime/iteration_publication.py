@@ -1,5 +1,6 @@
 """Publish verified preparation through the project's conditional status writer."""
 import hashlib
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -122,11 +123,10 @@ def owner_signoff(cfg,state,binding,plan,read=query):
 
 def native_planned(source,n):
     root=Path(source["root"]).resolve(strict=True)
-    path=Path(source["project"]["scripts"]["setStatus"])
-    writer=(root/path).resolve(strict=True)
-    if path.is_absolute() or not writer.is_relative_to(root):
-        raise Refused("iteration publication requires the registered project status writer")
-    run=subprocess.run([writer,"--plan-if-todo",str(n)],cwd=root,stdin=subprocess.DEVNULL,text=True,capture_output=True,timeout=900)
+    from .config import registered_program
+    writer = registered_program(source, "setStatus")
+    run=subprocess.run([writer,"--plan-if-todo",str(n)],cwd=root,stdin=subprocess.DEVNULL,text=True,capture_output=True,
+                       env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),timeout=900)
     if run.returncode:
         raise Refused(f"conditional status writer refused #{n} (exit {run.returncode})")
 

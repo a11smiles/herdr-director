@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 from .authority import canonical
+from .config import registered_program
 from .dispatch import Refused
 from .journal import Conflict
 from .plans import read_plan
@@ -40,9 +41,7 @@ def report_for(cfg,item):
 def check_placement(binding,spec):
     with review_checkout(binding) as source,tempfile.TemporaryDirectory() as tmp:
         root=Path(source["root"])
-        writer=(root/source["project"]["scripts"]["newIssue"]).resolve(strict=True)
-        if not writer.is_relative_to(root):
-            raise Refused("Question placement requires the registered project writer")
+        writer=registered_program(source, "newIssue")
         body=Path(tmp)/"question.md"
         body.write_text(spec["body"])
         command=[writer,"--check-question-placement",spec["title"],body,"Asked","--kind","Question",

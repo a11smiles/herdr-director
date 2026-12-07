@@ -7,6 +7,8 @@ Usage: python3 -I -B run_pr_metadata.py
 """
 import json
 import os
+from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -98,7 +100,7 @@ class Metadata(unittest.TestCase):
         with open(state_file, "w", encoding="utf-8") as f:
             json.dump({"prs": {str(p["number"]): p for p in prs}, "bodyAfterFirstRead": after or {},
                        "headAfterFirstRead": new_head or {}, "token": token, "checkRuns": check_runs or {}, "trains": list(trains),
-                       **(packet or {})}, f)
+                       "journal": getattr(self, "journal", {}), **(packet or {})}, f)
         log = os.path.join(self.root, "gh-log.jsonl")
         open(log, "w").close()
         env = fx.environment(self.home, {"FAKE_GH_STATE": state_file, "FAKE_GH_LOG": log,
@@ -455,7 +457,9 @@ class NotesOnlyCheck(NotesMetadata):
         fx.git(self.repo,self.env,"commit","-qm","Register review scope")
         base = fx.git(self.repo,self.env,"rev-parse","HEAD").stdout.strip()
         fx.git(self.repo,self.env,"push","-q","origin","main",self.head+":refs/pull/12/head")
-        task = dict(number=40,id="I40",body="### Acceptance criteria\n- [ ] 1. Display the result.",
+        task = dict(number=40,id="I40",parent=None,
+                    blockedBy=dict(totalCount=0,nodes=[],pageInfo=dict(hasNextPage=False,endCursor=None)),
+                    body="### Acceptance criteria\n- [ ] 1. Display the result.",
                     issueType=dict(name="Task"),closedByPullRequestsReferences=dict(totalCount=1,nodes=[
                         dict(number=12,headRefOid=self.head,baseRefOid=self.human_commit,
                              baseRef=dict(target=dict(oid=base)),repository=dict(nameWithOwner=SLUG))]))
@@ -710,6 +714,42 @@ def security_review(head, verdict="pass", level="intermediate", assessor=CODEX):
 
 class Values(Metadata):
     """Fixtures for the computed values: project.json's prMetadata and fresh PR branches from main."""
+
+    def signed_review(self, head, assessor=CODEX, verdict="pass"):
+        """Serve an independently signed broker receipt through the same REST reads as GitHub."""
+        key = Path(self.root) / "journal-key"
+        if not key.exists():
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+        signer = "process-journal " + key.with_suffix(".pub").read_text()
+        anchor = Path(self.root) / "allowed-signers"
+        anchor.write_text(signer)
+        authority = runpy.run_path(str(Path(fx.KIT) / "runtime/authority.py"))["Authority"](anchor)
+        timestamp = "2026-12-01T12:00:00Z"
+        proof = dict(ruleset=4, updatedAt=timestamp, writer=dict(ruleset=5, updatedAt=timestamp))
+        receipt = dict(action="security-1", review=71, head=head, verdict=verdict, assessor=assessor)
+        action = dict(stage="security", status="settled", pr=12, head=head,
+                      disposition="approved" if verdict == "pass" else "revision-required")
+        state = dict(project=SLUG, tasks={"40": {"securityReview": receipt}}, actions={"security-1": action},
+                     journalProtection=proof)
+        event = dict(purpose="project-state", version=1, project=SLUG, parent=None, state=state)
+        envelope = json.dumps(dict(event=event, signature=authority.sign(event, key)))
+        journal = "a" * 40
+        api = "repos/" + SLUG
+        source = dict(source=SLUG, enforcement="active", updated_at=timestamp)
+        self.journal = {
+            api+"/git/ref/heads/main": {"object": {"sha": self.head, "type": "commit"}},
+            api+"/git/ref/heads/process-state": {"object": {"sha": journal, "type": "commit"}},
+            api+"/git/commits/"+journal: {"parents": []},
+            api+"/contents/state.json?ref="+journal: envelope,
+            api+"/contents/.process?ref="+self.head: [{"path": ".process/journal.allowed-signers"}],
+            api+"/contents/.process/journal.allowed-signers?ref="+self.head: signer,
+            api+"/rulesets/4": dict(source, id=4, bypass_actors=[]),
+            api+"/rulesets/5": dict(source, id=5, bypass_actors=[
+                dict(actor_type="DeployKey", actor_id=None, bypass_mode="always")]),
+            api+"/rules/branches/process-state": [[dict(type="deletion", ruleset_id=4),
+                dict(type="non_fast_forward", ruleset_id=4), dict(type="update", ruleset_id=5)]],
+        }
+        return dict(security_review(head, assessor=assessor, verdict=verdict), databaseId=71)
 
     def configure(self, train=None, **values):
         """project.json with prMetadata `values` and, when given, `train` as its train section."""
@@ -1027,7 +1067,7 @@ class Validate(Values):
         review on it, with the assessor's fields set: R2 unless `risk` says otherwise."""
         head = head or self.auth
         meta = self.meta(self.run_tool(["12"], [self.pr(head=head, body=self.body(None, "High"),
-                                                         reviews=[security_review(head)])]))
+                                                         reviews=[self.signed_review(head)])]))
         meta["assessments"]["confidence"].update(level="C0", assessor=DEV)
         meta["assessments"]["risk"].update(level="R2", assessor="human:@octocat", rationale="Login changes; not R3.")
         meta["assessments"]["risk"].update(risk)
@@ -1037,7 +1077,7 @@ class Validate(Values):
         """--validate on the block in a body with `lane`'s Lane line (none for None) and `reviews` (default: a passed
         Codex review on the head)."""
         head = head or self.auth
-        reviews = [security_review(head)] if reviews is None else reviews
+        reviews = [self.signed_review(head)] if reviews is None else reviews
         return self.run_tool(["12", "--validate"], [self.pr(head=head, body=self.body(meta, lane), reviews=reviews)])
 
     def test_accepts_a_valid_block(self):
@@ -1183,35 +1223,56 @@ class IntermediateSecurity(Values):
                          ("not-performed", {"verdict": "not required", "assessor": None}))
 
     def test_pass_on_the_head_completes(self):
-        evidence = self.evidence([self.pr(head=self.auth, reviews=[security_review(self.auth)])])
+        review = self.signed_review(self.auth)
+        evidence = self.evidence([self.pr(head=self.auth, reviews=[review])])
         self.assertEqual(evidence["risk"]["securityReview"], "completed")
         self.assertEqual(evidence["risk"]["intermediate"], {"verdict": "passed", "assessor": CODEX})
         self.assertEqual(evidence["risk"]["ignoredReviews"], [])
+        forged = dict(review, databaseId=72)
+        refused = self.evidence([self.pr(head=self.auth, reviews=[forged])])
+        self.assertEqual(refused["risk"]["securityReview"], "not-performed")
+        key = next(path for path in self.journal if "/contents/state.json?" in path)
+        envelope = json.loads(self.journal[key])
+        envelope["event"]["state"]["tasks"]["40"]["securityReview"]["review"] = 72
+        self.journal[key] = json.dumps(envelope)
+        invalid = self.run_tool(["12", "--evidence"], [self.pr(head=self.auth, reviews=[forged])])
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertIn("authenticated principal evidence unavailable", invalid.stderr)
 
     def test_the_model_comes_from_project_json(self):
         self.configure(riskRules=RULES, security={"intermediateModel": "gpt-7-sol"})
-        evidence = self.evidence([self.pr(head=self.auth, reviews=[security_review(self.auth)])])
+        evidence = self.evidence([self.pr(head=self.auth, reviews=[self.signed_review(self.auth)])])
         self.assertEqual(evidence["risk"]["securityReview"], "not-performed")
         self.assertEqual(evidence["risk"]["intermediate"], {"verdict": "not run", "assessor": None})
         self.assertEqual([r["assessor"] for r in evidence["risk"]["ignoredReviews"]], [CODEX])
-        evidence = self.evidence([self.pr(head=self.auth, reviews=[security_review(self.auth, assessor="codex:gpt-7-sol")])])
+        evidence = self.evidence([self.pr(head=self.auth, reviews=[self.signed_review(self.auth, assessor="codex:gpt-7-sol")])])
         self.assertEqual(evidence["risk"]["securityReview"], "completed")
+        shutil.copyfile(Path(fx.KIT)/"config.json", Path(self.scripts).parent/"config.json")
+        paths = {"R2": {"authentication": ["api/**"]}}
+        self.configure(riskPaths=paths)
+        override = self.signed_review(self.auth, assessor="claude:registered-model")
+        self.assertEqual(self.evidence([self.pr(head=self.auth,reviews=[override])])["risk"]["securityReview"], "completed")
+        forged = dict(override, databaseId=72)
+        self.assertEqual(self.evidence([self.pr(head=self.auth,reviews=[forged])])["risk"]["securityReview"], "not-performed")
+        self.configure(riskPaths=paths, security={"intermediateModel":"pinned-model"})
+        self.assertEqual(self.evidence([self.pr(head=self.auth,reviews=[override])])["risk"]["securityReview"], "not-performed")
 
     def test_another_assessor_is_ignored(self):
-        other = security_review(self.auth, assessor="reviewer-claude-code-claude-opus-5-5")
+        other = self.signed_review(self.auth, assessor="reviewer-claude-code-claude-opus-5-5")
         evidence = self.evidence([self.pr(head=self.auth, reviews=[other])])
         self.assertEqual(evidence["risk"]["securityReview"], "not-performed")
         self.assertEqual([r["assessor"] for r in evidence["risk"]["ignoredReviews"]],
                          ["reviewer-claude-code-claude-opus-5-5"])
 
     def test_pass_on_an_older_head_does_not(self):
-        meta = self.meta(self.run_tool(["12"], [self.pr(head=self.auth, reviews=[security_review(self.head)])]))
+        meta = self.meta(self.run_tool(["12"], [self.pr(head=self.auth, reviews=[self.signed_review(self.head)])]))
         self.assertEqual(meta["assessments"]["risk"]["securityReview"], "not-performed")
         self.assertIn("Intermediate security review not run", meta["assessments"]["confidence"]["limitations"])
 
     def test_fail_on_the_head_is_c0(self):
-        evidence = self.evidence([self.pr(head=self.auth, reviews=[security_review(self.auth, verdict="fail")])])
+        evidence = self.evidence([self.pr(head=self.auth, reviews=[self.signed_review(self.auth, verdict="fail")])])
         self.assertEqual(evidence["confidence"]["ceiling"], "C0")
+        self.assertEqual(evidence["risk"]["intermediate"]["verdict"], "failed")
 
     def test_human_approval_with_the_label(self):
         self.configure(riskRules=RULES, securityApprovers=["octocat"], security={"intermediateModel": "gpt-6.2-sol"})
@@ -1221,6 +1282,16 @@ class IntermediateSecurity(Values):
             with self.subTest(labels):
                 evidence = self.evidence([self.pr(head=self.auth, reviews=[approval], labels=labels)])
                 self.assertEqual(evidence["risk"]["securityReview"], expected)
+        machine_review = self.signed_review(self.auth)
+        self.journal = {}
+        reviews = [machine_review, approval]
+        evidence = self.evidence([self.pr(head=self.auth, labels=["security-reviewed"], reviews=reviews)])
+        self.assertEqual(evidence["risk"]["securityReview"], "completed")
+        self.assertEqual(evidence["risk"]["intermediate"]["verdict"], "not run")
+        self.assertEqual([item["assessor"] for item in evidence["risk"]["ignoredReviews"]], [CODEX])
+        unsigned = self.run_tool(["12", "--evidence"], [self.pr(head=self.auth, reviews=reviews)])
+        self.assertNotEqual(unsigned.returncode, 0)
+        self.assertIn("authenticated principal evidence unavailable", unsigned.stderr)
 
 
 class PrincipalSecurity(Values):

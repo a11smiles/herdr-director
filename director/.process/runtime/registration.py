@@ -10,13 +10,14 @@ import subprocess
 import tempfile
 
 from .authority import Authority
-from .config import private_configuration,project_binding
+from .config import broker_config,private_configuration,project_binding
 from .contracts import project_targets as configured_targets
 from .dispatch import Refused,new_state
 from .harness import launch_argv
 from .journal import Journal,SignedJournal
 from .promotion_matrix import matrix_image
 from .receipts import ObservedHead
+from .settings import shared_settings
 from .train_source import git
 
 
@@ -50,6 +51,7 @@ def overlay_target(base, selection):
 
 def worker_targets(profile,project):
     registered = profile["harnesses"]
+    stage_defaults = shared_settings().get("stageDefaults", {})
     overrides = profile.get("stageTargets",{})
     project_targets=configured_targets(project)
     provenance={"train-provenance","promotion-provenance"}
@@ -77,6 +79,9 @@ def worker_targets(profile,project):
         if "localInference" not in spec:
             spec["hostedWorker"] = True
         model = selected.get("model",spec.get("model"))
+        fallback = stage_defaults.get(stage, {})
+        if model is None and fallback.get("harness") == harness:
+            model = fallback.get("model")
         if stage=="governor":
             model=chosen.get("model","gpt-6.2-astra" if harness=="codex" else model)
             if not model:
@@ -110,17 +115,108 @@ def registered_remote(binding,profile):
     raise Refused("checkout origin differs from the registered repository identity")
 
 
+def previous_validator(root, path):
+    previous = {
+        ".github/process-validator/agent_logs.py": {"41e1a7ff009b97eae0da151d028a952c7d3e393e5b86128bbf499e60b00901dd"},
+        ".github/process-validator/train_project.py": {"445b21b1b0570f415cf8f806fc16602b983e2d60dc2738136c6bfb0ae4af8959",
+                                                    "cdb290f884d8db7f52bd446936fbc284d30650b1ba2a76a268c60579bcf41c86",
+                                                    "7f8310af63999a8f5d3eac03ff2b567d534b3491fe14301ddff7cf1039a5cf6d",
+                                                    "5a25229c5a0596021d0f47868d3fb1cfce48974e77103de3233119f71fd99959"},
+        ".github/process-validator/pr-metadata.py": {"66e59cf563bed5fd28995c66995749c67e2d3f29163b6537182aba41751e903d",
+                                                   "9d9be11d8af8868f3033108e853c52dd86546afccb54071dd9882764c892451e",
+                                                   "1b5a9f023dc22b10adba018dd1831579e7c28e3bb11b62f85233b5b8e1bcee68",
+                                                   "c0a7006ce8557c08813573a2b55c1ed19efcda695a0597694808490beb30cc2f"},
+    }
+    digests = previous.get(path.relative_to(root).as_posix(), set())
+    return bool(digests and path.is_file() and not path.is_symlink() and hashlib.sha256(path.read_bytes()).hexdigest() in digests)
+
+
 def project_validator_files(root):
     kit = Path(__file__).resolve().parents[1]
     assets = {root/".github/process-validator"/name: (kit/"scripts"/name).read_bytes()
               for name in ("agent_logs.py", "train_project.py", "pr-metadata.py")}
+    # Hosted runners have no machine install. Pin their shared settings from this release.
+    helper = root / ".github/process-validator/train_project.py"
+    config = json.loads((kit / "config.json").read_bytes())
+    for name, value in (("HOSTED_TRAIN_PREFIX", config["train"]["branchPrefix"]),
+                        ("HOSTED_REPOSITORY", config["repository"]),
+                        ("HOSTED_PR_POLICY", {**config["prMetadataPolicy"], "securityTarget": config["stageDefaults"]["security"]})):
+        marker = f"\n{name} = None\n".encode()
+        if assets[helper].count(marker) != 1:
+            raise Refused("unexpected hosted configuration adapter")
+        assets[helper] = assets[helper].replace(marker, f"\n{name} = {value!r}\n".encode())
     assets[root/".github/workflows/trusted-train.yml"] = (kit/"templates/trusted-train.yml").read_bytes()
     for path, content in assets.items():
         if path.resolve() != path or any(p.exists() and not p.is_dir() for p in (path.parent, root/".github")):
             raise Refused("invalid project validator path: "+str(path.relative_to(root)))
-        if path.exists() and (not path.is_file() or path.read_bytes() != content):
+        if path.exists() and (not path.is_file() or (path.read_bytes() != content and not previous_validator(root, path))):
             raise Refused("project validator differs from the bundled file: "+str(path.relative_to(root)))
     return assets
+
+
+def install_tool_protections(root, project):
+    """Add project-selected external heavy-run files to Claude's local file protections."""
+    runs = project.get("heavyRuns", {})
+    protected = project.get("sandbox", {}).get("writeProtected", [])
+    candidates = list(protected)
+    candidates.append(runs.get("projectScript", ""))
+    for words in runs.get("commands", []):
+        candidates.extend(words)
+    names = set()
+    for word in candidates:
+        if not isinstance(word, str):
+            continue
+        name = word.removeprefix("./")
+        file = root / name
+        declared = word in protected and word.startswith("./") and file.is_file()
+        if not name.startswith("tools/") and not declared:
+            continue
+        if not re.fullmatch(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+", name) or ".." in name.split("/") or file.resolve() != file or not file.is_file():
+            raise Refused("invalid heavy-run project file: " + name)
+        names.add(name)
+    if not names:
+        return False
+    path = root / ".claude/settings.local.json"
+    if path.resolve() != path or (path.exists() and not path.is_file()):
+        raise Refused("unsafe local Claude settings path")
+    path.parent.mkdir(exist_ok=True)
+    # Serialize repeated installs without creating a second settings file.
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        original = path.read_bytes() if path.exists() else None
+        settings = json.loads(original) if original is not None else {}
+        deny_write = settings.setdefault("sandbox", {}).setdefault("filesystem", {}).setdefault("denyWrite", [])
+        deny_edit = settings.setdefault("permissions", {}).setdefault("deny", [])
+        if not isinstance(deny_write, list) or not isinstance(deny_edit, list):
+            raise Refused("invalid local Claude file protections")
+        changed = False
+        for name in sorted(names):
+            for entries, rule in ((deny_write, "./" + name), (deny_edit, "Edit(/" + name + ")")):
+                if rule not in entries:
+                    entries.append(rule)
+                    changed = True
+        # In the host's Claude sandbox, protect the code used by outside-sandbox test entry points.
+        installed = str(Path.home().resolve() / ".process")
+        for entries, rule in ((deny_write, installed), (deny_edit, "Edit(/" + installed + "/**)")):
+            if rule not in entries:
+                entries.append(rule)
+                changed = True
+        if not changed:
+            return False
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+            tmp.write((json.dumps(settings, indent=2) + "\n").encode())
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        try:
+            if (path.read_bytes() if path.exists() else None) != original:
+                raise Refused("local Claude settings changed during installation")
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+        return True
+    finally:
+        os.close(directory)
 
 
 def initialize_project(checkout, slug):
@@ -141,9 +237,9 @@ def initialize_project(checkout, slug):
                     if line.startswith("ref: refs/heads/") and line.endswith("\tHEAD")]
         if len(branches) != 1 or not branches[0]:
             raise Refused("origin has no default branch yet")
-        defaults = {"repository": {"host": "github", "slug": slug, "defaultBranch": branches[0]},
-                    "stageTargets": {}, "director": {"settings": {"openPrLimit": 3}},
-                    "train": {"branchPrefix": "train/"}}
+        defaults = {"repository": {"slug": slug}}
+        if branches[0] != shared_settings()["repository"]["defaultBranch"]:
+            defaults["repository"]["defaultBranch"] = branches[0]
         folder.mkdir(exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=folder, mode="w") as draft:
             json.dump(defaults, draft, indent=2)
@@ -155,8 +251,20 @@ def initialize_project(checkout, slug):
                 result["created"] = True
             except FileExistsError:
                 pass
-    if project_binding(root)["slug"].casefold() != slug.casefold():
+    binding = project_binding(root)
+    if binding["slug"].casefold() != slug.casefold():
         raise Refused("existing project configuration belongs to another repository")
+    anchor = folder / "journal.allowed-signers"
+    if anchor.is_symlink() or (anchor.exists() and not anchor.is_file()):
+        raise Refused("invalid project journal signer path")
+    if not anchor.is_file():
+        registered = broker_config(binding["slug"])
+        profile = (private_configuration(registered) if registered.exists() or registered.is_symlink()
+                   else broker_profile(Path.home()/".process", None))
+        install_journal_anchor(root, profile["allowedSigners"])
+        result["installed"].append(".process/journal.allowed-signers")
+    if install_tool_protections(root, binding["project"]):
+        result["installed"].append(".claude/settings.local.json")
     for path, content in assets.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists() and path.is_file() and not path.is_symlink() and path.read_bytes() == content:
@@ -170,6 +278,15 @@ def initialize_project(checkout, slug):
                 os.link(draft.name, path)
                 result["installed"].append(path.relative_to(root).as_posix())
             except FileExistsError:
+                if previous_validator(root, path):
+                    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as update:
+                        update.write(content)
+                        update.flush()
+                        os.fchmod(update.fileno(),0o644)
+                        os.fsync(update.fileno())
+                    os.replace(update.name,path)
+                    result["installed"].append(path.relative_to(root).as_posix())
+                    continue
                 if path.is_symlink() or not path.is_file() or path.read_bytes() != content:
                     raise Refused("project validator differs from the bundled file: "+str(path.relative_to(root)))
     return result
@@ -206,7 +323,7 @@ def journal_rules_api(path, body=None):
     command = ["gh", "api", path]
     if body is not None:
         command += ["--method", "POST", "--input", "-"]
-    elif path.endswith("/rulesets") or path.endswith("/rules/branches/process-state"):
+    elif path.endswith(("/rulesets", "/rules/branches/process-state", "/keys")):
         command += ["--paginate", "--slurp"]
     result = subprocess.run(command, input=json.dumps(body) if body is not None else None,
                             text=True, capture_output=True, timeout=60)
@@ -270,6 +387,69 @@ def protect_journal(slug, api=journal_rules_api, *, previous=None):
     return {"ruleset": rule_id, "updatedAt": rule["updated_at"]}
 
 
+def protect_writer(slug, api=journal_rules_api):
+    """Restrict updates separately so the writer cannot bypass append-only protection."""
+    endpoint = f"repos/{slug}/rulesets"
+    name = "Herdr process journal writer"
+    scope = {"ref_name": {"include": ["refs/heads/process-state"], "exclude": []}}
+    bypass = [{"actor_type": "DeployKey", "actor_id": None, "bypass_mode": "always"}]
+    desired = dict(name=name, target="branch", enforcement="active", conditions=scope,
+                   rules=[{"type": "update"}], bypass_actors=bypass)
+    def matching():
+        return [r for r in api(endpoint) if r.get("name") == name and r.get("source_type") == "Repository"
+                and r.get("source","").casefold() == slug.casefold()]
+    candidates = matching()
+    if not candidates:
+        try:
+            api(endpoint, desired)
+        except Refused:
+            if not matching():
+                raise
+        candidates = matching()
+    if len(candidates) != 1:
+        raise Refused("expected one repository journal writer policy")
+    rule_id = candidates[0]["id"]
+    rule = api(f"{endpoint}/{rule_id}")
+    if (any(rule.get(key) != desired[key] for key in ("target","enforcement","conditions"))
+            or rule.get("bypass_actors") != bypass or type(rule_id) is not int or not rule.get("updated_at")
+            or not any(row.get("ruleset_id") == rule_id and row.get("type") == "update"
+                       for row in api(f"repos/{slug}/rules/branches/process-state"))):
+        raise Refused("repository journal updates must be restricted to its broker deploy credentials")
+    return {"ruleset": rule_id, "updatedAt": rule["updated_at"]}
+
+
+def install_journal_writer(journal, slug, authorized, api=journal_rules_api):
+    """Enroll this machine and verify the entire set of write-enabled deploy credentials."""
+    folder = journal.cache / "process-writer"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    key = folder / "identity"
+    if not key.exists():
+        subprocess.run(["ssh-keygen","-q","-t","ed25519","-N","","-C","Herdr journal","-f",str(key)],check=True)
+    identity = subprocess.check_output(["ssh-keygen","-y","-f",str(key)], text=True).strip()
+    identity = " ".join(identity.split()[:2])
+    def fingerprint(pub):
+        return hashlib.sha256(" ".join(pub.split()[:2]).encode()).hexdigest()
+    digest = fingerprint(identity)
+    enrolled = set(authorized) | {digest}
+    endpoint = f"repos/{slug}/keys"
+    def writable():
+        keys = {fingerprint(row["key"]) for row in api(endpoint) if not row["read_only"]}
+        if keys - enrolled:
+            raise Refused("a write-enabled deploy key is outside the project's registered broker authority")
+        return keys
+    if digest not in writable():
+        api(endpoint, dict(title="Herdr journal " + digest[:16], key=identity, read_only=False))
+    keys = writable()
+    if digest not in keys:
+        raise Refused("broker write credential was not registered by GitHub")
+    host_keys = api("meta")["ssh_keys"]
+    (folder / "known_hosts").write_text("".join("github.com " + value + "\n" for value in host_keys))
+    remote, env = journal.writer_transport(commissioning=True)
+    journal._run("ls-remote", remote, "HEAD", env=env)
+    (folder / "enabled").touch(mode=0o600)
+    return sorted(keys)
+
+
 def register(binding,home,profile_path):
     profile = broker_profile(home,profile_path)
     remote = registered_remote(binding,profile)
@@ -325,8 +505,6 @@ def register(binding,home,profile_path):
         deadline=settings.get("acknowledgmentDeadlineSeconds")
         from .instruction_sources import registered_rules
         instructions=registered_rules(binding)
-        if deadline is None and type(settings.get("stallMinutes"))==int:
-            deadline=settings["stallMinutes"]*60
         if deadline is not None and (type(deadline)!=int or deadline<1):
             raise Refused("worker acknowledgment deadline must be positive seconds")
         executors = profile.get("projectMatrixExecutors", {})
@@ -353,7 +531,8 @@ def register(binding,home,profile_path):
                 out.flush()
                 os.fsync(out.fileno())
             os.replace(out.name,name)
-        store = SignedJournal(Journal(cfg["cache"],cfg["remote"]),slug,Authority(cfg["allowedSigners"]),
+        journal = Journal(cfg["cache"],cfg["remote"])
+        store = SignedJournal(journal,slug,Authority(cfg["allowedSigners"]),
                               cfg["signingKey"],ObservedHead(cfg["witness"]))
         head,state = store.read()
         initial = head is None
@@ -361,9 +540,34 @@ def register(binding,home,profile_path):
             state = new_state(slug)
         if re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)[\w.-]+/[\w.-]+/?", remote):
             proof = protect_journal(slug, previous=state.get("journalProtection"))
+            keys = install_journal_writer(journal, slug, (state.get("journalProtection") or {}).get("writerKeys", []))
+            proof = dict(proof, writer=protect_writer(slug), writerKeys=keys)
             if state.get("journalProtection") != proof:
                 state = dict(state, journalProtection=proof)
                 head = store.append(head, state)
         elif initial:
             head = store.append(None, state)
+        install_journal_anchor(Path(binding["root"]), cfg["allowedSigners"])
         return dict(project=slug,config=str(name),revision=head,machine=cfg["machine"])
+
+
+def install_journal_anchor(root, allowed_signers):
+    folder = root / ".process"
+    anchor = folder / "journal.allowed-signers"
+    if folder.is_symlink() or anchor.is_symlink():
+        raise Refused("invalid project journal signer path")
+    if anchor.is_file():
+        return
+    entries = []
+    for line in Path(allowed_signers).read_text().splitlines():
+        fields = line.strip().split(maxsplit=1)
+        if len(fields) == 2 and "process-journal" in fields[0].split(","):
+            entries.append("process-journal " + fields[1])
+    if not entries:
+        raise Refused("registered signer file has no explicit process-journal entry")
+    with tempfile.NamedTemporaryFile(dir=folder, mode="w") as temporary:
+        temporary.write("\n".join(entries) + "\n")
+        temporary.flush()
+        os.fchmod(temporary.fileno(), 0o644)
+        os.fsync(temporary.fileno())
+        os.link(temporary.name, anchor)

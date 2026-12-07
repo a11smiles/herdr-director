@@ -86,11 +86,9 @@ def write_qa(binding,issue,raw):
 
 
 def write_status(binding,issue,status,pr,head,fence):
-    path = Path(binding["project"]["scripts"]["setStatus"])
+    from .config import registered_program
     root = Path(binding["root"]).resolve(strict=True)
-    command = (root/path).resolve(strict=True)
-    if path.is_absolute() or not command.is_relative_to(root):
-        raise Refused("status writer must belong to the verified default branch")
+    command = registered_program(binding, "setStatus")
     git(root,"fetch","--no-tags","origin",f"refs/pull/{pr}/head")
     if git(root,"rev-parse","FETCH_HEAD^{commit}")!=head:
         raise Refused("task head changed before running the status writer")

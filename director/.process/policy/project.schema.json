@@ -5,14 +5,175 @@
     "repository"
   ],
   "properties": {
-    "repository": {
+    "sqlPools": {
+      "description": "Opt-in: database server pools that tasks lease (pools) or a reviewer reserves (reviewerPool, reserved), so no two runs share a test server.",
       "type": "object",
+      "additionalProperties": false,
       "required": [
-        "slug",
-        "defaultBranch"
+        "variable",
+        "namePattern"
       ],
       "properties": {
+        "variable": {
+          "description": "The environment variable that selects a pool.",
+          "type": "string",
+          "minLength": 1
+        },
+        "namePattern": {
+          "description": "A regular expression every pool name matches in full.",
+          "type": "string",
+          "minLength": 1
+        },
+        "containerPattern": {
+          "description": "Optional, for pools that run as containers: a pool's container name, with <pool> and <kind> placeholders.",
+          "type": "string",
+          "minLength": 1
+        },
+        "kinds": {
+          "description": "The server kinds each pool has.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "sessions": {
+          "description": "Optional, for a project whose sessions each own a long-lived pool instead of leasing one: those pool names. A project whose tasks lease pools (pools) leaves it out.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "pools": {
+          "description": "Opt-in: the fixed set of task pools that scripts/sql-lease leases in turn, one task at a time each, each name matching namePattern. Leave it out and sql-lease skips leasing.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "poolCount": {
+          "description": "The default number of pools, from the start of pools, that tasks may lease, at most the number of pools and at most 5 (the pool set is at most 5 task pools plus the reviewer's: with no poolCount, or after reviewerPool is left out, more than 5 leasable pools make sql-lease exit 2); the machine settings file's poolCount overrides it. Default: every pool.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5
+        },
+        "reviewerPool": {
+          "description": "The default pool reserved for the reviewer harness, never leased to a task, a name matching namePattern; the machine settings file's reviewerPool overrides it. Default: none.",
+          "type": "string",
+          "minLength": 1
+        },
+        "leaseDir": {
+          "description": "The project's lease folder for scripts/sql-lease, an absolute path; \"<uid>\" stands for the user's numeric ID. The machine settings file's leaseDir overrides it. Default, when neither file sets it: the system temporary folder (tempfile.gettempdir(), TMPDIR when set) joined with sql-lease-<uid>.",
+          "type": "string",
+          "pattern": "^/"
+        },
+        "server": {
+          "description": "Opt-in: how scripts/sql-lease creates a leased pool's containers when they are missing (and starts them when stopped) before the task's command runs. Needs containerPattern and kinds. The SA password is made fresh for each container created and reaches docker only through its environment.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "image",
+            "memory",
+            "sqlMemoryLimitMb",
+            "readySeconds",
+            "poolLabel",
+            "kindLabel"
+          ],
+          "properties": {
+            "image": {
+              "description": "The database server's image, pinned by digest.",
+              "type": "string",
+              "minLength": 1
+            },
+            "memory": {
+              "description": "Each container's docker memory limit, such as 8g.",
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,5}[kmg]$"
+            },
+            "sqlMemoryLimitMb": {
+              "description": "The database engine's own memory cap in each container, in megabytes.",
+              "type": "integer",
+              "minimum": 1
+            },
+            "readySeconds": {
+              "description": "How long a lease waits for each container to answer SQL before it refuses the run.",
+              "type": "integer",
+              "minimum": 1
+            },
+            "poolLabel": {
+              "description": "The container label that names its pool; the fixtures check it.",
+              "type": "string",
+              "minLength": 1
+            },
+            "kindLabel": {
+              "description": "The container label that names its kind.",
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "reserved": {
+          "description": "Pool values that select a fixed pair instead of a leased pool; each key is the value, each value what it selects.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "commitCheck": {
+      "type": "object", "description": "Optional project commit-check rules.",
+      "properties": {"branch": {"type": "string", "description": "Full-match branch expression with one capture group for the task number. A claimed path requires this expression to establish task identity."}}
+    },
+    "state": {
+      "type": "object", "description": "Project session registry settings.",
+      "properties": {"file": {"type": "string", "default": ".plans/STATE.md", "description": "Session registry path. When absent, registry reminders skip the file."}}
+    },
+    "scripts": {
+      "type": "object", "description": "Optional project overrides for registered commands.",
+      "properties": {
+        "state": {"type":"string","default":"@process","description":"Registry command. When absent, the shared kit supplies state.sh."},
+        "openPr": {"type":"string","default":"@process","description":"Pull request command. When absent, the shared kit supplies open-pr.sh."},
+        "newIssue": {"type":"string","default":"@process","description":"Issue creation command. When absent, the shared kit supplies new-issue.sh."},
+        "editIssue": {"type":"string","default":"@process","description":"Issue editing command. When absent, the shared kit supplies edit-issue.sh."},
+        "setStatus": {"type":"string","default":"@process","description":"Status command. When absent, the shared kit supplies set-status.sh."}
+      }
+    },
+    "tracker": {
+      "type": "object",
+      "description": "Board used by this project's issue and status operations.",
+      "properties": {
+        "iterationTaskCap": {"type": "integer", "minimum": 1},
+        "statuses": {
+          "description": "An ordered status list, or shared board policy with board-specific capitalization. An empty object selects the shared policy.",
+          "oneOf": [
+            {"type": "array", "items": {"type": "object"}},
+            {"type": "object", "properties": {
+              "names": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}}
+            }, "additionalProperties": false}
+          ]
+        },
+        "iterationField": {"type": "string", "minLength": 1, "description": "Name of the board field used for iteration placement. Defaults to Iteration."},
+        "number":{"type":"integer","minimum":1,"description":"Board number."},
+        "owner":{"type":"string","description":"Account or organization owning the board. Shared board policy defaults to the repository owner."},
+        "statusField":{"type":"string","description":"Board field containing the issue status."},
+        "openStatuses":{"type":"array","items":{"type":"string"},"description":"Statuses eligible for dispatch. The default when absent is to omit the board status check. An empty list permits no dispatch."}
+      }
+    },
+    "repository": {
+      "description": "Repository that owns the project's issues and pull requests.",
+      "type": "object",
+      "required": ["slug"],
+      "properties": {
         "slug": {
+          "description": "Owner and repository name separated by a slash.",
           "type": "string",
           "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
         },

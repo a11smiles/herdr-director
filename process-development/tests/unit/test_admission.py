@@ -5,10 +5,18 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from kit.runtime.admission import LaunchHeld, Refused, project_admission, release_claims, resource_scope
+from kit.runtime.admission import LaunchHeld, Refused, check_files, project_admission, release_claims, resource_scope
 
 
 class AdmissionTests(unittest.TestCase):
+    def test_existing_claim_survives_removing_project_hot_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binding = {"root": tmp, "project": {}}
+            state = {"tasks": {"42": {"launchAdmission": {"hotFiles": ["package.json"]}}}}
+            with self.assertRaisesRegex(LaunchHeld, "task #42"):
+                check_files(binding, state, 43, ["package.json"])
+            self.assertEqual(check_files(binding, state, 43, ["other.json"]), (["other.json"], []))
+
     def test_active_write_scope_blocks_only_the_overlapping_sibling_until_release(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve()

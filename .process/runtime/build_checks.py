@@ -10,6 +10,7 @@ import time
 from .authority import canonical
 from .delivery import SHA
 from .dispatch import Refused
+from .settings import project_settings
 from .worker import worker_argv
 from .workspace import checkout, mount_checkout
 
@@ -23,7 +24,10 @@ def build_policy(repository,base,head):
     result = subprocess.run([*git,"show",base+":.process/project.json"],capture_output=True,timeout=60)
     if result.returncode:
         raise Refused("project build commands unavailable on the default branch")
-    policy = json.loads(result.stdout)
+    try:
+        policy = project_settings(json.loads(result.stdout))
+    except (TypeError, ValueError, KeyError) as error:
+        raise Refused("invalid default-branch train configuration: " + str(error)) from error
     commands = policy.get("train",{}).get("buildCommands")
     if (not isinstance(commands,list) or not commands
             or not all(isinstance(cmd,list) and cmd and all(isinstance(arg,str) and arg and "\0" not in arg
@@ -34,7 +38,15 @@ def build_policy(repository,base,head):
 
 def isolated_command(image,command,workspace):
     """Read the actual container exit status. Remove just this container on every exit."""
+    helper = "/run/process-kit/scripts/pnpm-offline-check"
+    if command[0] == "@process/scripts/pnpm-offline-check":
+        command = [helper, *command[1:]]
     argv = mount_checkout(worker_argv(image,command),image,workspace,writable=True)
+    if command[0] == helper:
+        from .promotion_matrix import mount
+        source = Path(__file__).resolve().parents[1] / "scripts/pnpm-offline-check"
+        position = argv.index(image)
+        argv[position:position] = ["--mount", mount(source, helper, True)]
     return run_container(argv,image,command)
 
 

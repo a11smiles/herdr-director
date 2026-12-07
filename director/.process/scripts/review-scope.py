@@ -94,7 +94,7 @@ import tempfile  # noqa: E402
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0,HERE)
-from train_project import project_file
+from train_project import effective_project, project_file, shared_argument
 PROJECT_FILE = project_file(HERE)
 USAGE = "usage: review-scope <pr> [--since <sha>] [--json]"
 OFF = "review-scope: project.json has no review.scopes; the capability is off."
@@ -154,9 +154,13 @@ def strings(value, key):
 def read_check(entry, key):
     """One check as {id, command, note}."""
     named(entry, dict, key, "an object")
+    try:
+        command = [shared_argument(word) for word in strings(entry.get("command"), key + ".command")]
+    except ValueError as error:
+        raise Stop(1, "review-scope: " + str(error)) from error
     return {"id": named(entry.get("id"), str, key + ".id", "a non-empty string"),
-            "command": strings(entry.get("command"), key + ".command"),
-            "note": named(entry.get("note"), str, key + ".note", "a string")}
+            "command": command,
+            **({"note": named(entry["note"], str, key + ".note", "a string")} if "note" in entry else {})}
 
 
 def read_scope(entry, key):
@@ -190,6 +194,7 @@ def read_project():
     except (OSError, ValueError) as error:
         raise Stop(1, "review-scope: %s can't be read as JSON: %s" % (PROJECT_FILE, error))
     named(project, dict, PROJECT_FILE, "a JSON object")
+    project = effective_project(project)
     review = project.get("review")
     if review is None:
         return None

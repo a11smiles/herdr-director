@@ -72,24 +72,13 @@ import runpy
 import subprocess
 import tempfile
 
-# The project's values (../project.json) and the hook library (beside the project root, a known Claude path), both
-# found from this file's real path; bytecode off first, so no __pycache__ is written.
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
-PROCESS = os.path.dirname(HERE)
-if os.path.basename(PROCESS) == ".process" and not os.path.isfile(os.path.join(PROCESS, "release-manifest.json")):
-    PROJECT_FILE = os.path.join(PROCESS,"project.json")
-    spec = importlib.util.spec_from_file_location("library", os.path.join(
-        os.path.dirname(PROCESS), ".claude", "hooks", "lib", "library.py"))
-    library = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(library)
-    board = library.load("board")
-else:
-    sys.path.insert(0,HERE)
-    from train_project import project_file
-    import board
-    PROJECT_FILE = project_file(HERE)
-    PROCESS = os.path.dirname(PROJECT_FILE)
+sys.path.insert(0, HERE)
+from train_project import project_file
+import board
+PROJECT_FILE = project_file(HERE)
+PROCESS = os.path.dirname(PROJECT_FILE)
 # criteria.py, beside this file (#2316): Complete needs every acceptance criterion ticked by QA.
 criteria_spec = importlib.util.spec_from_file_location("criteria", os.path.join(
     os.path.dirname(os.path.realpath(__file__)), "criteria.py"))
@@ -212,12 +201,16 @@ def read_project(path):
     except (OSError, ValueError) as error:
         raise ProjectError("can't read %s: %s" % (os.path.basename(path), error))
     data = section(data, "project.json")
+    if os.path.isfile(os.path.join(HERE, "..", "config.json")):
+        data = runpy.run_path(os.path.join(HERE, "train_project.py"))["effective_project"](data)
     values = {"repository": "", "tracker": None, "label": None, "reviewer": None}
     if "repository" in data:
-        slug = text(section(data["repository"], "repository").get("slug"), "repository.slug")
+        repository = section(data["repository"], "repository")
+        slug = text(repository.get("slug"), "repository.slug")
         if not re.fullmatch(r"[^/\s]+/[^/\s]+", slug):
             raise ProjectError("repository.slug must be owner/name")
         values["repository"] = slug
+        values["default_branch"] = text(repository.get("defaultBranch", "main"), "repository.defaultBranch")
     if "labels" in data and "question" in section(data["labels"], "labels"):
         values["label"] = text(data["labels"]["question"], "labels.question")
     if isinstance(data.get("review"), dict) and "codeReviewer" in data["review"]:
@@ -314,9 +307,8 @@ CLOSING = re.compile(r"(?<![A-Za-z0-9_])(?a:close[sd]?|fix(?:e[sd])?|resolve[sd]
                      r"(?:(?:(?P<repository>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#(?P<number>[0-9]+))"
                      r"|https?://(?:www\.)?github\.com/(?P<url_repository>[^/\s]+/[^/\s]+)"
                      r"/issues/(?P<url_number>[0-9]+))", re.IGNORECASE)
-# delivery-check.sh, in .claude/scripts beside the project root (a known Claude path, like the hook library, until it
-# moves); the completion status runs it on the task's open PR (delivery_gaps, #1756).
-DELIVERY_CHECK = os.path.join(os.path.dirname(PROCESS), ".claude", "scripts", "delivery-check.sh")
+# The completion gate uses the delivery checker shipped alongside this status command.
+DELIVERY_CHECK = os.path.join(HERE, "delivery-check.sh")
 # A pushed head as gh gives it: a full commit SHA, 40 lowercase hex digits (pushed_head).
 COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 # The one line delivery-check.sh prints, alone, when it finds no problem (delivery_check.PASSED, which imports this

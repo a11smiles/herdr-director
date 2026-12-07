@@ -2,12 +2,57 @@
 import unittest
 from pathlib import Path
 import runpy
+import tempfile
+from unittest.mock import patch
 
 from kit.runtime.dispatch import Refused
-from kit.runtime.registration import protect_journal
+from kit.runtime.journal import Journal
+from kit.runtime.registration import install_journal_writer, protect_journal, protect_writer
 
 
 class JournalProtectionTests(unittest.TestCase):
+    def test_github_fast_forward_requires_broker_writer_and_keeps_append_only_policy(self):
+        proof = protect_journal("org/project", self.api)
+        writer = protect_writer("org/project", self.api)
+        self.assertEqual(self.created[0]["bypass_actors"], [])
+        self.assertEqual(self.created[1]["rules"], [{"type":"update"}])
+        self.assertEqual(self.created[1]["conditions"], self.created[0]["conditions"])
+        self.assertEqual(self.created[1]["bypass_actors"],
+                         [{"actor_id":None, "actor_type":"DeployKey", "bypass_mode":"always"}])
+        self.assertNotEqual(proof["ruleset"], writer["ruleset"])
+        self.assertEqual(protect_writer("org/project", self.api), writer)
+        check = runpy.run_path(str(Path(__file__).resolve().parents[2] / "kit/scripts/pr-metadata.py"))["verify_journal_protection"]
+        check("org/project", dict(proof, writer=writer), self.api)
+        self.rules[1]["bypass_actors"].append({"actor_type":"RepositoryRole","actor_id":5,"bypass_mode":"always"})
+        with self.assertRaises(Refused):
+            protect_writer("org/project", self.api)
+        with self.assertRaises(ValueError):
+            check("org/project", dict(proof, writer=writer), self.api)
+
+    def test_enrollment_keeps_other_deploy_credentials_out_of_the_writer_role(self):
+        keys = []
+        def api(path, body=None):
+            if path == "meta":
+                return {"ssh_keys": ["ssh-ed25519 fixture"]}
+            self.assertEqual(path, "repos/org/project/keys")
+            if body:
+                keys.append(body)
+            return keys
+        with tempfile.TemporaryDirectory() as directory:
+            journal = Journal(Path(directory)/"path with spaces", "https://github.com/org/project.git")
+            self.assertEqual(journal.writer_transport(), (journal.remote, None))
+            with patch.object(journal, "_run") as probe:
+                allowed = install_journal_writer(journal, "org/project", [], api)
+                self.assertEqual(install_journal_writer(journal, "org/project", allowed, api), allowed)
+                self.assertEqual(len(keys), 1)
+                address, env = journal.writer_transport()
+                self.assertEqual(address, "ssh://git@ssh.github.com:443/org/project.git")
+                self.assertIn("IdentityAgent=none", env["GIT_SSH_COMMAND"])
+                probe.assert_called_with("ls-remote", address, "HEAD", env=env)
+            keys.append({"key":"ssh-ed25519 unrelated", "read_only":False})
+            with self.assertRaisesRegex(Refused, "outside"):
+                install_journal_writer(journal, "org/project", allowed, api)
+
     def setUp(self):
         self.rules = []
         self.created = []
@@ -15,14 +60,14 @@ class JournalProtectionTests(unittest.TestCase):
     def api(self, path, body=None):
         if body is not None:
             self.created.append(body)
-            result = dict(body, id=123, source_type="Repository", source="org/project",
+            result = dict(body, id=123 + len(self.rules), source_type="Repository", source="org/project",
                           updated_at="2026-01-01T12:34:56.789Z")
             self.rules.append(result)
             return result
         if path.endswith("/rules/branches/process-state"):
             return [dict(rule, ruleset_id=r["id"]) for r in self.rules for rule in r["rules"]]
-        if path.endswith("/rulesets/123"):
-            return self.rules[0]
+        if "/rulesets/" in path:
+            return next(rule for rule in self.rules if rule["id"] == int(path.split("/")[-1]))
         return list(self.rules)
 
     def test_first_registration_protects_only_the_journal_and_reuses_the_verified_rule(self):

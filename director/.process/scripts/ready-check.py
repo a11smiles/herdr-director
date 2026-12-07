@@ -32,6 +32,7 @@ import datetime
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 
@@ -86,6 +87,8 @@ def project():
             config = project_file(scripts)
         with open(config, encoding="utf-8") as f:
             data = json.load(f)
+        if os.path.isfile(os.path.join(scripts, "..", "config.json")):
+            data = runpy.run_path(os.path.join(scripts, "train_project.py"))["effective_project"](data)
         slug = data["repository"]["slug"]
         labels = data.get("labels", {})
         if not isinstance(slug, str) or not SLUG.fullmatch(slug) or not isinstance(labels, dict):

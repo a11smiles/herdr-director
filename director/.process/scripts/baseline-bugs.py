@@ -190,10 +190,9 @@ PROCESS = os.path.dirname(HERE)
 ROOT = os.path.dirname(PROCESS)
 PROJECT_FILE = os.path.join(PROCESS, "project.json")
 sys.path.insert(0, HERE)  # python3 -I leaves this folder off sys.path
-if os.path.basename(PROCESS) != ".process" or os.path.isfile(os.path.join(PROCESS, "release-manifest.json")):
-    from train_project import project_file
-    PROJECT_FILE = project_file(HERE)
-    ROOT = os.path.dirname(os.path.dirname(PROJECT_FILE))
+from train_project import effective_project, project_file
+PROJECT_FILE = project_file(HERE)
+ROOT = os.path.dirname(os.path.dirname(PROJECT_FILE))
 import set_status  # noqa: E402  (gh, graphql, run, Failure, RateLimited: the one gh call path)
 
 USAGE = "usage: baseline-bugs --detail <baseline-compare --json file> [--json <file>]"
@@ -342,6 +341,11 @@ def configure(project):
         raise Off(PREFIX + "%s is missing from project.json; the capability is off" % found.group(1))
     except compare.Stop as stop:
         raise converted(stop)
+    for key, installed in (("scripts.newIssue", os.path.join(HERE, "new-issue.sh")),
+                           ("baselineBugs.bugTemplate", os.path.join(PROCESS, "templates", "bug-issue.md")),
+                           ("baselineBugs.taskTemplate", os.path.join(PROCESS, "templates", "task-issue.md"))):
+        if values[key] == "@process":
+            values[key] = installed
     return dict(base, **{key.split(".", 1)[-1]: value for key, value in values.items() if "." in key},
                 streams=list(dotted(project, "labels.stream")[1]), areas=list(dotted(project, "labels.area")[1] or []),
                 statuses=names, matrix={entry["id"]: entry for entry in project.get("matrix", [])
@@ -356,7 +360,7 @@ def read_project():
         raise Stop(1, PREFIX + "%s can't be read: %s" % (PROJECT_FILE, getattr(error, "strerror", None) or error))
     if not isinstance(found, dict):
         raise Stop(1, PREFIX + "%s is not a JSON object" % PROJECT_FILE)
-    return found
+    return effective_project(found)
 
 
 def parse_arguments(args):
@@ -639,10 +643,10 @@ class Run:
             else:
                 search(record["alias"], search_text(self.config, record["kind"], record["markers"][0]),
                        "id number state " + FULL_FIELDS)
-        head = [("bb_project: organization(login: $org) { projectV2(number: $project) { %s } }"
-                 % set_status.PROJECT_SELECTION, {}),
-                ("bb_iteration: organization(login: $org) { projectV2(number: $project) { %s } }"
-                 % self.new_issue.ITERATION_SELECTION, {})]
+        head = [("bb_project: %s(login: $org) { projectV2(number: $project) { %s } }"
+                 % (set_status.OWNER_FIELD, set_status.PROJECT_SELECTION), {}),
+                ("bb_iteration: %s(login: $org) { projectV2(number: $project) { %s } }"
+                 % (set_status.OWNER_FIELD, self.new_issue.ITERATION_SELECTION), {})]
         data = {}
         everything = head + aliases
         for start in range(0, len(everything), ALIASES):

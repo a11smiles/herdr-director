@@ -1,6 +1,7 @@
 """Publish one recoverable tracker handoff for a plan with no remaining automatic review."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -59,11 +60,11 @@ def feedback(cfg,latest):
 def native_status(binding,issue,target,fence):
     with review_checkout(binding) as source:
         root=Path(source["root"]).resolve(strict=True)
-        script=(root/source["project"]["scripts"]["setStatus"]).resolve(strict=True)
-        if not script.is_relative_to(root):
-            raise Refused("plan handoff needs the registered status writer")
+        from .config import registered_program
+        script = registered_program(source, "setStatus")
         fence()
-        result=subprocess.run([script,str(issue),target],cwd=root,capture_output=True,stdin=subprocess.DEVNULL,timeout=300)
+        result=subprocess.run([script,str(issue),target],cwd=root,capture_output=True,stdin=subprocess.DEVNULL,
+                              env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),timeout=300)
         if result.returncode:
             raise Refused("plan handoff needs native status readback")
 

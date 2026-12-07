@@ -13,6 +13,200 @@ SCRIPTS=Path(__file__).resolve().parents[2]/"kit/scripts"
 
 
 class WrapperTests(unittest.TestCase):
+    def test_row_runner_executes_offline_script_from_the_installed_kit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            checkout = root/"project"
+            subprocess.run(["git", "init", "-q", checkout], check=True)
+            (checkout/".process").mkdir()
+            store = root/"cache"
+            for name in ("files", "index"):
+                (store/"v10"/name).mkdir(parents=True)
+            project = {"offlinePnpmStore":str(store), "matrix":[{"id":"offline","offlineScript":"typecheck"}]}
+            (checkout/".process/project.json").write_text(json.dumps(project))
+            subprocess.run(["git","-C",checkout,"-c","user.name=fixture","-c","user.email=fixture@example.test",
+                            "commit","--allow-empty","-qm","fixture"], check=True)
+            pnpm = root/"pnpm"
+            pnpm.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "$SEEN"\n')
+            pnpm.chmod(0o755)
+            seen=root/"seen"
+            env=dict(os.environ,PATH=str(root)+os.pathsep+os.environ["PATH"],SEEN=str(seen))
+            result=subprocess.run([SCRIPTS/"row-runner","run","--serial","--record",root/"result.jsonl"],
+                                  cwd=checkout,env=env,capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,(result.stdout,result.stderr))
+            self.assertEqual(seen.read_text().splitlines(),["install","run"])
+
+    def test_compact_rows_preserve_ordered_argv_and_explicit_admission(self):
+        from kit.runtime.settings import project_settings
+        project = {"streamTests": {"command": ["bash", "tools/stream"]}, "offlinePnpmStore": "/offline",
+                   "matrix": [{"id": "one", "stream": "unit"}, {"id": "pkg", "offlineScript": "check"},
+                              {"id": "inspect", "command": ["inspect"]}],
+                   "heavyRuns": {"additionalStreamCommands": ["task"], "commands": [["native"]]}}
+        effective = project_settings(project)
+        self.assertEqual([r["command"] for r in effective["matrix"]], [
+            ["bash", "tools/stream", "unit"], ["@process/scripts/pnpm-offline-check", "check", "/offline"], ["inspect"]])
+        self.assertEqual(effective["heavyRuns"]["commands"], [
+            ["bash", "tools/stream", "unit"], ["bash", "tools/stream", "task"], ["native"]])
+        self.assertEqual(project_settings(effective)["matrix"], effective["matrix"])
+        with self.assertRaisesRegex(ValueError, "argv list"):
+            project_settings({**project, "heavyRuns": {"additionalStreamCommands": [], "commands": None}})
+
+    def test_constant_load_ceiling_and_machine_overrides_use_the_same_slots(self):
+        from datetime import datetime
+        scripts = SCRIPTS if SCRIPTS.is_dir() else Path(__file__).resolve().parents[3] / ".process/scripts"
+        tool = runpy.run_path(str(scripts / "heavy-lock.py"))
+        scalar = {"loadCeiling": 200}
+        windows = {"loadCeilings": [{"from":"07:00","to":"23:00","ceiling":60}]}
+        self.assertIsNone(tool["check_tuning"](scalar,""))
+        self.assertIsNotNone(tool["check_tuning"]({**scalar, **windows},""))
+        for hour in (0, 8, 16, 23):
+            now = datetime(2026, 1, 1, hour)
+            self.assertEqual(tool["ceiling"](tool["tuning"](scalar,windows),now),60)
+            self.assertEqual(tool["ceiling"](tool["tuning"](windows,scalar),now),200)
+
+    def test_sql_row_enters_project_environment_using_installed_timing_and_runner(self):
+        scripts = SCRIPTS if SCRIPTS.is_dir() else Path(__file__).resolve().parents[3] / ".process/scripts"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            project, run = root / "source", root / "run"
+            run.mkdir(mode=0o700)
+            subprocess.run(["git", "init", "-q", project], check=True)
+            (project / "tools").mkdir()
+            config = project / ".process/project.json"
+            config.parent.mkdir()
+            config.write_text(json.dumps({"name":"fixture", "repository":{"slug":"fixture/project"},
+                "matrix":[{"id":"sql", "command":["python3","-c","print('SQL row verified')"], "heavy":True}],
+                "heavyRuns":{"wrapper":"tools/wrapper","slots":2},
+                "matrixFixture":{"projectScript":"tools/fixture.py","rows":["sql"]}}))
+            wrapper = project / "tools/wrapper"
+            wrapper.write_text('#!/bin/sh\nexec "$@"\n')
+            wrapper.chmod(0o755)
+            supervisor = project / "tools/test-environment"
+            supervisor.write_text("#!/usr/bin/env python3\n"
+                "import json,os,pathlib,sys,tempfile\n"
+                "from pathlib import Path\n"
+                "cwd=Path.cwd(); work=Path(tempfile.mkdtemp(dir=cwd))\n"
+                "assert sys.argv[1:3] == ['train','--task'] and sys.argv[3] in ('sql','sql-w1')\n"
+                "pathlib.Path(os.environ['SEEN']).write_text(json.dumps(sys.argv[4:]))\n"
+                "(work/'clone').symlink_to(cwd); (work/'fixture').mkdir(mode=0o700)\n"
+                "env=work/'fixture/environment.json'; env.write_text('{}'); env.chmod(0o600)\n"
+                "os.environ['PROCESS_FIXTURE_RUN_DIRECTORY']=str(work); os.execv(sys.argv[4],sys.argv[4:])\n")
+            supervisor.chmod(0o755)
+            (project / "tools/fixture.py").write_text("pass\n")
+            subprocess.run(["git","-C",project,"add","."],check=True)
+            subprocess.run(["git","-C",project,"-c","user.name=fixture","-c","user.email=fixture@example.test",
+                            "commit","-qm","fixture"],check=True)
+            seen = root / "seen.json"
+            p = subprocess.run([scripts / "row-runner", "run", "--serial", "--record", run / "timing.jsonl"],
+                               cwd=project,env=dict(os.environ,PROCESS_PROJECT_ROOT=str(project),SEEN=str(seen)),
+                               capture_output=True,text=True,timeout=30)
+            self.assertEqual(0, p.returncode, (p.stdout,p.stderr))
+            command = json.loads(seen.read_text())
+            self.assertEqual([str(scripts / "row-runner"),"on-fixture","--",str(scripts / "row-timing")],command[:4])
+            self.assertIn("SQL row verified", (run / "sql.log").read_text())
+            data = json.loads(config.read_text())
+            data["codex"] = {"splitRows":{"sql":{"classes":[]}}}
+            config.write_text(json.dumps(data))
+            builder=root/"dotnet"
+            builder.write_text('#!/bin/sh\ntest "$1" = build\n')
+            builder.chmod(0o755)
+            result=subprocess.run([scripts/"suite-split","run","--row","sql","--record",run/"split.jsonl"],
+                                  cwd=project,env=dict(os.environ,PROCESS_PROJECT_ROOT=str(project),SEEN=str(seen),
+                                  PATH=str(root)+os.pathsep+os.environ["PATH"]),capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,(result.stdout,result.stderr))
+            self.assertEqual(json.loads(seen.read_text())[:4],[str(scripts/"row-runner"),"on-fixture","--in-place","--"])
+            self.assertIn("SQL row verified",(run/"sql.w1.log").read_text())
+
+
+    def test_installed_exemption_commands_and_hosted_script_boundary(self):
+        scripts = SCRIPTS if SCRIPTS.is_dir() else Path(__file__).resolve().parents[3] / ".process/scripts"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            subprocess.run(["git", "init", "-q", root], check=True)
+            config = root / ".process/project.json"
+            config.parent.mkdir()
+            config.write_text(json.dumps({"repository": {"slug": "example/second", "defaultBranch": "main"}}))
+            env = dict(os.environ, PROCESS_PROJECT_ROOT=str(root))
+            for name in ("record-exemption.sh", "exemption-wiki-check.sh"):
+                result = subprocess.run([scripts / name], cwd=root, capture_output=True, text=True, env=env)
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn("usage:", (result.stderr + result.stdout).lower())
+            link = subprocess.check_output(["python3", "-IB", "-c",
+                "import runpy,sys; print(runpy.run_path(sys.argv[1])['public_link'](7))",
+                str(scripts / "exemption_wiki_check.py")], cwd=root, env=env, text=True).strip()
+            self.assertEqual("https://github.com/example/second/wiki/Delivery-Exemptions#de-7", link)
+            check = runpy.run_path(str(scripts / "train_project.py"))["shared_argument"]
+            self.assertEqual(str(scripts / "delivery-check.sh"), check("@process/scripts/delivery-check.sh"))
+            self.assertEqual("tools/own-check", check("tools/own-check"))
+            with self.assertRaises(ValueError):
+                check("@process/scripts/../outside")
+            hosted = root / ".github/process-validator/train_project.py"
+            hosted.parent.mkdir(parents=True)
+            shutil.copy2(scripts / "train_project.py", hosted)
+            with self.assertRaises(ValueError):
+                runpy.run_path(str(hosted))["shared_argument"]("@process/scripts/delivery-check.sh")
+
+
+    def test_matrix_uses_the_selected_checkout_fixture_and_installed_command(self):
+        scripts = SCRIPTS if SCRIPTS.is_dir() else Path(__file__).resolve().parents[3] / ".process/scripts"
+        matrix = runpy.run_path(str(scripts / "qa-matrix.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            for relative, expected in (("tools/fixture.py", "tools/fixture.py"),
+                                       ("project/fixture.py", ".process/project/fixture.py")):
+                source = repo / expected
+                source.parent.mkdir(parents=True)
+                source.write_text("pass\n")
+                fixture = {"rows": ["one"], "projectScript": relative}
+                self.assertEqual(fixture, matrix["read_fixture"]({"matrixFixture": fixture}, [{"id": "one"}], str(repo)))
+                self.assertEqual(str(source), matrix["fixture_path"](repo, relative))
+            (repo / "tools/escape.py").symlink_to(repo / ".process/project/fixture.py")
+            for invalid in ("tools/escape.py", "tools/../outside.py", "/outside.py"):
+                with self.assertRaises(matrix["Failure"]):
+                    matrix["fixture_path"](repo, invalid)
+            argv = matrix["row_argv"]({}, ["bash", "@process/scripts/check-test-switches.sh"], str(repo))
+            self.assertEqual(["bash", str(scripts / "check-test-switches.sh")], argv)
+            with self.assertRaises(matrix["Failure"]):
+                matrix["row_argv"]({}, ["bash", "@process/scripts/../secret"], str(repo))
+            runner = runpy.run_path(str(scripts / "row-runner.py"))
+            for adapter, entry in (("tools/fixture.py", "tools/test-environment"),
+                                   ("project/fixture.py", ".process/project/test-environment")):
+                policy = {"heavyRuns": {"wrapper": "wrapper"}, "matrixFixture": {"projectScript": adapter}}
+                row = runner["Row"](0, {"id": "sql", "command": ["check"]}, True, project=policy)
+                self.assertEqual(str(repo / entry), runner["sql_launch"](row, str(repo), [])[1])
+
+    def test_browser_failure_is_baseline_only_when_both_matrix_reports_name_it(self):
+        parser = runpy.run_path(str(SCRIPTS / "baseline-compare.py"))
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp) / "source"
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            (repo / ".process").mkdir()
+            report = {"suites": [{"file": "phone.spec.ts", "title": "", "specs": [
+                {"title": "phone layout", "tests": [{"results": [{"status": "failed"}]}]}]}]}
+            (repo / "report.json").write_text(json.dumps(report))
+            command = ["python3", "-c", "import os, shutil; shutil.copyfile('report.json', os.environ['BROWSER_MANIFEST']); raise SystemExit(1)"]
+            row = {"id": "browser", "command": command,
+                   "failures": {"parser": "playwright-json", "path": "browser.playwright.json"}}
+            project = {"matrix": [row], "codex": {"splitRows": {"browser": {"manifest": "BROWSER_MANIFEST"}}}}
+            (repo / ".process/project.json").write_text(json.dumps(project))
+            subprocess.run(["git", "-C", repo, "add", "."], check=True)
+            subprocess.run(["git", "-C", repo, "remote", "add", "origin", str(repo)], check=True)
+            folders = []
+            for revision in ("default", "train"):
+                subprocess.run(["git", "-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.test",
+                                "commit", "--allow-empty", "-qm", revision], check=True)
+                head = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+                result = subprocess.run([SCRIPTS / "qa-matrix.sh", "--ref", head, "--rows", "browser"], cwd=repo,
+                                        env={**os.environ, "PROCESS_PROJECT_ROOT": str(repo), "TMPDIR": temp},
+                                        capture_output=True, text=True, timeout=45)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                folders.append(Path(result.stdout.splitlines()[-1]).parent)
+            config = {"ids": {"browser"}, "parsers": parser["parser_map"](project)}
+            tests, problem = parser["failing_tests"](config, folders[1], "browser", "train")
+            self.assertIsNone(problem)
+            self.assertEqual(parser["compare_rows"](config, {"browser": tests}, folders[0])["browser"],
+                             ("BASELINE", ["phone.spec.ts > phone layout"], None))
+
     def test_launch_manual_gets_load_limits_from_the_owning_project(self):
         manual = (SCRIPTS / "launch-rules.md").read_text()
         load_rule = next(line for line in manual.splitlines() if line.startswith("| Load |"))
@@ -322,6 +516,67 @@ class WrapperTests(unittest.TestCase):
             self.assertEqual(result.returncode,1,result.stderr)
             self.assertIn("absent.md",result.stdout+result.stderr)
 
+    def test_two_file_project_checks_its_own_instructions_and_the_installed_guides(self):
+        scripts = SCRIPTS if SCRIPTS.is_dir() else Path(__file__).resolve().parents[3] / ".process/scripts"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kit = root / "process-kit"
+            shutil.copytree(scripts, kit / "scripts")
+            (kit / "definitions").mkdir()
+            for name in ("definition-of-ready", "definition-of-complete", "definition-of-done", "risk-lanes", "qa-matrix"):
+                (kit / "definitions" / (name + ".md")).write_text("# Fixture\n")
+            adapter = kit / "adapters/copilot/copilot-instructions.md"
+            adapter.parent.mkdir(parents=True)
+            adapter.write_text("# Copilot\n")
+            project = root / "checkout"
+            (project / ".github").mkdir(parents=True)
+            pointer = project / ".github/copilot-instructions.md"
+            pointer.write_text("Read the installed Copilot adapter at `~/.process/adapters/copilot/copilot-instructions.md` "
+                               "on the host or `/run/process-kit/adapters/copilot/copilot-instructions.md` in a managed worker.\n")
+            (project / ".process").mkdir()
+            (project / ".process/journal.allowed-signers").touch()
+            config = project / ".process/project.json"
+            config.write_text('{"repository":{"slug":"example/kit"}}')
+            for name in ("AGENTS.md", "CLAUDE.md"):
+                (project / name).write_text("[Project settings](.process/project.json)\n")
+            interpreter = runpy.run_path(str(scripts / "instruction_env.py"))["parser_python"](root)
+            env = dict(os.environ, PROCESS_PROJECT_ROOT=str(project), PATH=str(Path(interpreter).parent) + os.pathsep + os.environ["PATH"])
+            def check():
+                return subprocess.run([kit / "scripts/check-instructions.sh"], cwd=project, env=env,
+                                      capture_output=True, text=True, timeout=30)
+            adapter.write_text(f"example/kernel, example/kitten, other-example/kit, example/kit.next, {project}-sibling\n")
+            green = check()
+            self.assertEqual(green.returncode, 0, green.stderr)
+            self.assertNotIn("skipped: optional portability", green.stdout)
+            adapter.write_text(f"https://github.com/Example/KIT.git\n`{project.resolve()}/tools`\n")
+            identities = check()
+            self.assertEqual(identities.returncode, 1)
+            for expected in ("example/kit", str(project.resolve())):
+                self.assertIn("project-specific identifier: " + expected, identities.stderr)
+            config.write_text('{"repository":{"slug":"example/kit"},"portability":{"terms":["fixture-vendor"]}}')
+            adapter.write_text("[Missing](absent.md)\nfixture-vendor\n")
+            (kit / "scripts/rogue.py").write_text('schedule(cron="0 0 * * *")\n')
+            (project / "AGENTS.md").write_text("[Missing](local.md)\n")
+            red = check()
+            self.assertEqual(red.returncode, 1)
+            for expected in ("absent.md", "local.md", "recurring schedule", "project-specific term"):
+                self.assertIn(expected, red.stderr)
+
+    def test_shared_source_bundle_selects_the_working_checkout_before_installation(self):
+        scripts = SCRIPTS if SCRIPTS.is_dir() else Path(__file__).resolve().parents[3] / ".process/scripts"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            kit = root / "director" / ".process"
+            (kit / "scripts").mkdir(parents=True)
+            (kit / "runtime").mkdir()
+            (kit / "runtime/settings.py").touch()
+            (kit / "config.json").write_text("{}")
+            project = root / "checkout"
+            (project / ".git").mkdir(parents=True)
+            helper = runpy.run_path(str(scripts / "train_project.py"))
+            with patch.dict(os.environ, clear=True), patch("pathlib.Path.cwd", return_value=project):
+                self.assertEqual(Path(helper["project_file"](kit / "scripts")), project / ".process/project.json")
+
     def test_installed_mirror_and_switch_checkers_read_the_named_project(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -390,6 +645,30 @@ class WrapperTests(unittest.TestCase):
                 env=dict(os.environ,PROCESS_PROJECT_ROOT=tmp),capture_output=True,text=True)
             self.assertEqual(run.returncode,0,run.stderr)
             self.assertIn("no review.noStackSince",run.stdout)
+
+    def test_trunk_checker_accepts_empty_generated_files_only_as_a_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / ".process" / "project.json"
+            config.parent.mkdir()
+            for train, expected in (
+                ({"buildCommands": [["true"]]}, "--queue"),
+                ({"generatedFiles": {}}, "train.generatedFiles must be"),
+                ({"generatedFiles": [""]}, "train.generatedFiles[0] must be"),
+            ):
+                with self.subTest(train=train):
+                    config.write_text(json.dumps({
+                        "repository": {"slug": "fixture/project"},
+                        "review": {"noStackSince": "2026-01-01T00:00:00Z"},
+                        "train": train,
+                    }))
+                    result = subprocess.run(
+                        [SCRIPTS / "trunk-check", "17", "--queue", root / "missing-queue.json"],
+                        cwd=root, env=dict(os.environ, PROCESS_PROJECT_ROOT=tmp),
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(expected, result.stderr)
 
     def test_shared_baseline_filing_respects_project_opt_in(self):
         with tempfile.TemporaryDirectory() as tmp:

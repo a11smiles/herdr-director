@@ -7,6 +7,7 @@ import tempfile
 from urllib.parse import quote
 
 from .authority import canonical
+from .config import registered_program
 from .dispatch import Refused
 from .plans import read_plan,save_bytes
 from .pull_review import review_checkout
@@ -98,10 +99,7 @@ def write_text(binding,verb,issue,body,head,fence):
         root=Path(source["root"])
         if git(root,"rev-parse","HEAD")!=head:
             raise Refused("default branch moved before the Task amendment")
-        script=Path(source["project"]["scripts"]["editIssue"])
-        program=(root/script).resolve(strict=True)
-        if script.is_absolute() or not program.is_relative_to(root):
-            raise Refused("registered issue writer escaped the trusted checkout")
+        program=registered_program(source, "editIssue")
         file=Path(tmp)/"body.md"
         file.write_bytes(body.encode())
         fence()

@@ -20,4 +20,4 @@
 # under -B (which only stops writing), and this script runs outside the sandbox.
 # It starts through test-slot (every kit test entry point does), so a heavy run holds one of the machine's 3 test-suite
 # slots from before it asks for its heavy slot until it ends; the heavy slots and load ceilings above are unchanged.
-exec "$(dirname "$0")/test-slot" python3 -I -B -X pycache_prefix=/nonexistent/kit-no-bytecode "$(dirname "$0")/$(basename "$0" .sh | tr - _).py" "$@"
+exec "$(dirname "$0")/test-slot" python3 -I -B -X pycache_prefix=/nonexistent/kit-no-bytecode "$(dirname "$0")/$(basename "$0" .sh | tr - _).py" --project-entry "$@"

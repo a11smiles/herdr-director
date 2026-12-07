@@ -164,7 +164,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 PROJECT = os.path.join(os.path.dirname(HERE), "project.json")
 if os.path.isfile(os.path.join(HERE,"train_project.py")):
     sys.path.insert(0,HERE)
-    from train_project import project_file
+    from train_project import effective_project, project_file
     PROJECT = project_file(HERE)
     ROOT = os.path.dirname(os.path.dirname(PROJECT))
 CLAIMS_SCRIPT = os.path.join(HERE, "provenance-claims.py")
@@ -256,6 +256,8 @@ def project():
     try:
         with open(PROJECT, encoding="utf-8") as f:
             data = json.load(f)
+        if os.path.isfile(os.path.join(HERE, "train_project.py")):
+            data = effective_project(data)
         slug, branch = data["repository"]["slug"], data["repository"]["defaultBranch"]
         question, types = data["labels"]["question"], data["labels"]["type"]
         if not isinstance(slug, str) or not SLUG.fullmatch(slug) or not isinstance(branch, str) or not branch:

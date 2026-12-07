@@ -466,7 +466,8 @@ def occurrences(text, file):
 
 
 def load_config(root):
-    path = os.path.join(root, CONFIG)
+    relocated = os.path.join(root, ".process-records", "notes", "manual-ops.json")
+    path = relocated if os.path.isfile(relocated) else os.path.join(root, CONFIG)
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)

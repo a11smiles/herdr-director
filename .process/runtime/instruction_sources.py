@@ -9,6 +9,7 @@ import subprocess
 from .authority import canonical
 from .dispatch import Refused
 from .harness import launch_argv
+from .settings import project_settings
 
 
 def registered_rules(binding):
@@ -24,8 +25,11 @@ def registered_rules(binding):
     ref=dict(path=config,sha256=digest)
     if head:
         blob=git("show",head+":"+config)
-        if blob.returncode==0 and json.loads(blob.stdout)==project:
-            ref["revision"]=head
+        if blob.returncode == 0:
+            published = json.loads(blob.stdout)
+            if project_settings(published) == project:
+                ref["revision"] = head
+                ref["sha256"] = hashlib.sha256(canonical(published)).hexdigest()
     sources=project.get("sources",{})
     rules={}
     def add(name,field,value):

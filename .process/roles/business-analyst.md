@@ -8,7 +8,7 @@ points here and restates no rule.
 
 The project's own edge cases, business rules, legacy issue ids and issue
 tooling are in
-[`../project/business-analysis.md`](../project/business-analysis.md), where the
+`.process-records/notes/business-analysis.md` in the checkout, where the
 project has the file.
 
 ## What the business analyst reads
@@ -35,8 +35,8 @@ project has the file.
    Ownership sections).
 3. Don't write code. Shell or command access to the issue tracker is for issue
    content only; it doesn't extend your ownership to source code or issue
-   metadata. Create an issue only with `.claude/scripts/new-issue.sh` and
-   edit its body or comment on it only with `.claude/scripts/edit-issue.sh`;
+   metadata. Use the installed kit’s `scripts/new-issue.sh` to create an issue
+   and its `scripts/edit-issue.sh` to edit the body or add a comment;
    the command guard checks direct GitHub CLI issue creation or editing and GraphQL issue mutations
    (`../adapters/claude/hooks/command-guard.py:146–149,689–694,786–790`).
 4. Never decide a business rule, and never present an assumption as an

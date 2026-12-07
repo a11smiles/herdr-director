@@ -105,6 +105,7 @@ import json
 import os
 import pwd
 import re
+import runpy
 import shlex
 import signal
 import stat
@@ -318,9 +319,9 @@ def read_sandbox(data):
 def script_name(name):
     """`name`, heavyRuns.projectScript, when it is a relative path of plain parts under project/; else a Failure."""
     parts = name.split("/") if isinstance(name, str) else []
-    if (len(parts) < 2 or parts[0] != PROJECT_FOLDER or not all(part and part not in (".", "..") for part in parts)
+    if (len(parts) < 2 or parts[0] not in (PROJECT_FOLDER, "tools") or not all(part and part not in (".", "..") for part in parts)
             or not RELATIVE.fullmatch(name)):
-        raise Failure("project.json heavyRuns.projectScript must be a file name under %s/" % PROJECT_FOLDER)
+        raise Failure("project.json heavyRuns.projectScript must be a file name under project/ or tools/")
     return name
 
 
@@ -330,9 +331,10 @@ def load_hooks(name):
     if name is None:
         return {}
     parts = name.split("/")
-    path = os.path.join(KIT, *parts)
+    base = os.path.dirname(KIT) if parts[0] == "tools" else KIT
+    path = os.path.join(base, *parts)
     try:
-        if os.path.realpath(path) != os.path.join(os.path.realpath(KIT), *parts) or not stat.S_ISREG(
+        if os.path.realpath(path) != os.path.join(os.path.realpath(base), *parts) or not stat.S_ISREG(
                 os.lstat(path).st_mode):
             raise Failure("not an ordinary file with no link in its path")
         module = types.ModuleType("project_script")
@@ -360,7 +362,19 @@ def configure(path=None):
     try:
         suite = (), ""
         data = read_json(path or os.path.join(KIT, "project.json"))
-        name = data.get("name")
+        runs, sandbox = data.get("heavyRuns"), data.get("sandbox")
+        installed = os.path.isfile(os.path.join(SCRIPT_FOLDER, "..", "config.json"))
+        if ((installed and isinstance(runs, dict) and "commands" in runs)
+                or isinstance(runs, dict) and "additionalStreamCommands" in runs
+                or isinstance(sandbox, dict) and "additionalWriteProtected" in sandbox):
+            settings = os.path.join(SCRIPT_FOLDER, "..", "runtime", "settings.py")
+            try:
+                data = runpy.run_path(settings)["project_settings"](data)
+            except (OSError, ValueError) as error:
+                raise Failure("invalid project stream configuration: %s" % error) from error
+        repository = data.get("repository")
+        slug = repository.get("slug") if isinstance(repository, dict) else None
+        name = data.get("name", slug.rsplit("/", 1)[-1] if isinstance(slug, str) else None)
         if not isinstance(name, str) or not SAFE_NAME.fullmatch(name):
             raise Failure("project.json name must be a plain name of letters, digits, - and _")
         runs = section(data, "heavyRuns")
@@ -916,7 +930,13 @@ def required():
     kit = os.path.basename(KIT)
     pairs = [("./%s/scripts" % kit, "Edit(/%s/scripts/**)" % kit), ("./%s/project.json" % kit, "Edit(/%s/project.json)" % kit),
              ("./%s/project" % kit, "Edit(/%s/project/**)" % kit)]
-    pairs += [(entry, "Edit(/%s/**)" % entry[2:] if entry.startswith("./") else None)
+    if SCRIPT and SCRIPT.startswith("tools/"):
+        installed = os.path.dirname(SCRIPT_FOLDER)
+        pairs = [("./%s/project.json" % kit, "Edit(/%s/project.json)" % kit),
+                 (installed, "Edit(/%s/**)" % installed)]
+    pairs += [(entry, "Edit(/%s)" % entry[2:] if entry.startswith("./") and
+               os.path.isfile(os.path.join(os.path.dirname(KIT), entry[2:])) else
+               "Edit(/%s/**)" % entry[2:] if entry.startswith("./") else None)
               for entry in list(EXTRA_PROTECTED) + list(WRITE_PROTECTED)]
     found = {}
     for entry, rule in pairs:
@@ -945,15 +965,33 @@ def protection_refusal():
     folder (its ./<folder> entry and Edit(/<folder>/**) rule) above every command_paths() path, and has
     sandbox.enabled and sandbox.failIfUnavailable true; else the text of the refusal, naming each missing one. Never
     skipped, whatever project.json holds. An entry counts only as that exact string, an element of that list."""
+    if readonly_worker_files():
+        return None
     settings = read_settings(os.path.join(os.path.dirname(KIT), SETTINGS))
     sandbox = settings.get("sandbox")
     denied, rules = listed(settings, "sandbox", "filesystem", "denyWrite"), listed(settings, "permissions", "deny")
+    local_file = ".claude/settings.local.json"
+    if "./" + local_file in denied and "Edit(/" + local_file + ")" in rules:
+        path = os.path.join(os.path.dirname(KIT), local_file)
+        if os.path.lexists(path):
+            if os.path.realpath(path) != path or not os.path.isfile(path):
+                return "refused: invalid " + local_file
+            local = read_settings(path)
+            local_sandbox = local.get("sandbox", {})
+            if not isinstance(local_sandbox, dict) or any(local_sandbox.get(key, True) is not True
+                    for key in ("enabled", "failIfUnavailable")):
+                return "refused: sandbox disabled in " + local_file
+            denied = denied + listed(local, "sandbox", "filesystem", "denyWrite")
+            rules = rules + listed(local, "permissions", "deny")
     pairs = required()
+    if SCRIPT and SCRIPT.startswith("tools/"):
+        pairs.append(("./" + SCRIPT, "Edit(/" + SCRIPT + ")"))
     missing = ["%s in sandbox.filesystem.denyWrite" % entry for entry, rule in pairs if entry not in denied]
     missing += ["%s in permissions.deny" % rule for entry, rule in pairs if rule and rule not in rules]
     for path in command_paths():
         folders = ["/".join(path.split("/")[:count]) for count in range(1, len(path.split("/")))]
-        if not any("./" + folder in denied and "Edit(/%s/**)" % folder in rules for folder in folders):
+        if not ("./" + path in denied and "Edit(/%s)" % path in rules) and not any(
+                "./" + folder in denied and "Edit(/%s/**)" % folder in rules for folder in folders):
             missing.append("%s under no folder in sandbox.filesystem.denyWrite and permissions.deny" % path)
     missing += ["true in sandbox." + key for key in ("enabled", "failIfUnavailable")
                 if not (isinstance(sandbox, dict) and sandbox.get(key) is True)]
@@ -961,6 +999,27 @@ def protection_refusal():
         return None
     return "refused: %s lacks the write protection for the scripts that run outside the sandbox; missing: %s" % (
         SETTINGS, "; ".join(missing))
+
+
+def readonly_worker_files():
+    """Verify kernel-enforced permissions for the registered worker's executable inputs."""
+    if SCRIPT_FOLDER != "/run/process-kit/scripts" or KIT != "/workspace/.process":
+        return False
+    project = "/workspace"
+    names = {KIT + "/project.json", "/run/process-kit", SCRIPT_FOLDER}
+    if SCRIPT:
+        names.add(os.path.join(project if SCRIPT.startswith("tools/") else KIT, script_name(SCRIPT)))
+    names.update(os.path.join(project, name) for name in command_paths())
+    for entry in list(EXTRA_PROTECTED) + list(WRITE_PROTECTED):
+        if entry.startswith("./"):
+            name = os.path.join(project, entry[2:])
+            if name == project + "/.claude/settings.local.json" and not os.path.lexists(name):
+                continue
+            names.add(name)
+    try:
+        return all(os.path.realpath(name) == name and os.statvfs(name).f_flag & os.ST_RDONLY for name in names)
+    except OSError:
+        return False
 
 
 def through_lock(command, wait, load):
@@ -1689,7 +1748,7 @@ def too_long_line(args, environ):
     return candidate
 
 
-def main(args, lock=False):
+def main(args, lock=False, project_entry=False):
     """The script on `args`; with `lock` (the shell script's), a command that passes every check runs through
     through_lock unless holds_lock, which only the run heavy-lock starts passes."""
     if args[:1] == ["stop"]:
@@ -1756,6 +1815,12 @@ def main(args, lock=False):
         return 2
     outer = lock and holds_lock()
     if lock and not outer:
+        if project_entry:
+            supervise = hook("supervise_entry")
+            if supervise is not None:
+                code = supervise(list(args))
+                if code is not None:
+                    return code
         through_lock(args, wait, load)
     for number in (signal.SIGTERM, signal.SIGHUP):  # run_group kills the command's whole group on the way out
         signal.signal(number, terminated)
@@ -1791,4 +1856,6 @@ def cancel_group(process, graceful):
 configure()  # the project.json beside KIT's scripts
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:], lock=True))
+    args = sys.argv[1:]
+    entry = args[:1] == ["--project-entry"]
+    sys.exit(main(args[1:] if entry else args, lock=True, project_entry=entry))

@@ -5,7 +5,7 @@
 import { problems, reset, walk, count } from "./el.mjs";
 import * as H from "./stubs/herdr.mjs";
 import { spawnSync, execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -360,7 +360,21 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
   const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1", PYTHONDONTWRITEBYTECODE: "1" };
   process.once("exit", () => rmSync(home, { recursive: true, force: true }));
   const update = fixtureUpdater(fileURLToPath(new URL("../../", import.meta.url)), home);
+  const app = join(home, "app");
+  const helpers = join(app, "director/bin");
+  mkdirSync(helpers, { recursive: true });
+  copyFileSync(fileURLToPath(new URL("../../director/bin/director-automation", import.meta.url)), join(helpers, "director-automation"));
+  // Keep native scheduler discovery and installation inside the test machine.
+  for (const tool of ["launchctl", "crontab", "schtasks"]) {
+    writeFileSync(join(helpers, tool), "#!/bin/sh\necho dev.herdr.director.automations\n", { mode: 0o755 });
+  }
+  Object.assign(env, { HERDR_APP_HOME: app, PATH: helpers + ":" + env.PATH });
   execFileSync(update, [], { env });
+  const publicSigner = join(home, "fixture-signers");
+  execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", join(home, "fixture-key")], { env });
+  const journalKey = "process-journal " + readFileSync(join(home, "fixture-key.pub"), "utf8");
+  writeFileSync(publicSigner, journalKey);
+  writeFileSync(join(kit, "broker-profile.json"), JSON.stringify({ allowedSigners: publicSigner }), { mode: 0o600 });
   execFileSync("git", ["init", "-q", "-b", "trunk", clone], { env });
   execFileSync("git", ["-C", clone, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
     "commit", "--allow-empty", "-qm", "initial"], { env });
@@ -389,12 +403,33 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
   const configPath = join(clone, ".process/project.json");
   const initial = JSON.parse(readFileSync(configPath, "utf8"));
   const defaults = initial.repository.slug === "example/test" && initial.repository.defaultBranch === "trunk" &&
-    initial.director.settings.openPrLimit === 3 && initial.train.branchPrefix === "train/";
-  const installed = () => assets.every(([source, dest]) => readFileSync(join(kit, source)).equals(readFileSync(join(clone, dest))));
-  const fresh = defaults && installed();
+    Object.keys(initial).length === 1;
+  const installed = () => assets.every(([source, dest]) => source.endsWith("/train_project.py")
+    ? readFileSync(join(clone, dest), "utf8").includes("HOSTED_TRAIN_PREFIX = 'train/'")
+    : readFileSync(join(kit, source)).equals(readFileSync(join(clone, dest))));
+  const fresh = defaults && installed() && readFileSync(join(clone, ".process/journal.allowed-signers"), "utf8") === journalKey;
+  const automationRows = () => JSON.parse(readFileSync(join(app, "director/automations.json"), "utf8")).items;
+  const firstRows = automationRows();
+  if (firstRows.length !== 8 || firstRows.some(row => !row.active || row.checkout !== realpathSync(clone))) {
+    console.log("FAIL repository onboarding must activate eight jobs on the selected checkout");
+    failures++;
+  }
   console.log((fresh ? "ok   " : "FAIL ") + "repository Install creates project defaults and the bundled train validator");
   if (!fresh) failures++;
-  initial.director.settings.openPrLimit = 2;
+  rmSync(join(app, "director/automations.json"));
+  if ("schedules" in initial) throw new Error("Default schedules must stay in the machine configuration");
+  const wizard = {
+    w: { repo: "example/test", machine: "remote", existing: true, check: { state: "clone", matches: true } },
+    cloneIn: { value: () => clone }, wtIn: { value: () => join(clone, ".worktrees") },
+    canUseFolder: () => true,
+  };
+  await reposView.finishFolder.call(wizard, mkcx("onboard project"));
+  if (wizard.w || automationRows().length !== 8) {
+    console.log("FAIL adding a checkout must install its automations", wizard.w?.error);
+    failures++;
+  }
+  const wizardRows = automationRows();
+  initial.director = {settings: {openPrLimit: 2}};
   const config = JSON.stringify(initial);
   writeFileSync(configPath, config);
   rmSync(join(clone, ".github/workflows/trusted-train.yml"));
@@ -402,7 +437,7 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
   await new Promise((r) => setTimeout(r, 0));
   const ok = invocation?.[2]?.on === "remote" && invocation[1].includes(clone) &&
     invocation[1].includes("example/test") && invocation[1][1].includes("init-project") &&
-    readFileSync(configPath, "utf8") === config && installed();
+    readFileSync(configPath, "utf8") === config && installed() && JSON.stringify(automationRows()) === JSON.stringify(wizardRows);
   console.log((ok ? "ok   " : "FAIL ") + "repository Install preserves project.json and installs the bundled train validator");
   if (!ok) failures++;
   delete globalThis.__machines;

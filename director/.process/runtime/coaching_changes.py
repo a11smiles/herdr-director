@@ -9,6 +9,7 @@ import tempfile
 from functools import lru_cache
 
 from .dispatch import Refused
+from .settings import project_settings
 
 
 @lru_cache(maxsize=1)
@@ -17,7 +18,7 @@ def metadata_rules():
 
 
 def coaching_lane(config,paths):
-    settings = config.get("prMetadata",{})
+    settings = metadata_rules()["settings_of"](config)
     if not settings.get("riskRules") or any("/skills/" in path for path in paths):
         return "High"
     floor,_,matched = metadata_rules()["risk_floor"](paths,settings)
@@ -41,7 +42,8 @@ def inspect_changes(repository, head, patch, *, policy=None):
         env.update(GIT_DIR=str(clone),GIT_INDEX_FILE=str(Path(tmp)/"index"))
         git("read-tree",head)
         config = json.loads(git("show",head+":.process/project.json"))
-        committed = config.get("coaching",{})
+        effective = project_settings(config)
+        committed = effective.get("coaching",{})
         if policy is not None and policy!=committed:
             raise Refused("committed coaching rules differ from the assigned review policy")
         policy = committed
@@ -105,15 +107,19 @@ def inspect_changes(repository, head, patch, *, policy=None):
         if len(pairs)>policy["maxInstructionEdits"]:
             raise Refused("coaching changes exceed the project's instruction edit limit")
         if pairs:
-            checker = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/check_mirrors.py"))
-            spec = checker["read_mirrors"](config)
+            scripts = Path(__file__).resolve().parents[1] / "scripts"
+            checker = runpy.run_path(str(scripts / "check_mirrors.py"))
+            spec = checker["read_mirrors"](effective)
             substitutions = []
             if spec.substitutions:
-                snapshot = Path(tmp)/"policy-source"
-                git("worktree","add","--quiet","--detach",str(snapshot),head)
                 placeholders = dict(spec.placeholders)
                 placeholders[checker["DERIVED"]] = checker["transcript_folder"](str(Path(repository).resolve()))
-                substitutions = checker["load_substitutions"](spec.substitutions,placeholders,str(snapshot))
+                if spec.substitutions == "@process":
+                    substitutions = checker["load_substitutions"](str(scripts / "mirror-substitutions.json"), placeholders)
+                else:
+                    snapshot = Path(tmp)/"policy-source"
+                    git("worktree","add","--quiet","--detach",str(snapshot),head)
+                    substitutions = checker["load_substitutions"](spec.substitutions,placeholders,str(snapshot))
             for left,right in pairs:
                 bodies = [checker["body"](git("show",":"+name).decode(),"front-matter") for name in (left,right)]
                 if checker["normalize"](bodies[0],left,substitutions)!=checker["normalize"](bodies[1],left,substitutions):

@@ -43,6 +43,7 @@ import glob
 import json
 import os
 import re
+import runpy
 import sys
 
 USAGE = "usage: loop-usage [--since YYYY-MM-DD] [--until YYYY-MM-DD]"
@@ -99,8 +100,15 @@ def read_loops():
         if project is not None and not os.path.isabs(project):
             raise UsageError("PROCESS_PROJECT_ROOT must name an absolute checkout")
         config = os.path.join(project, ".process", "project.json") if project else PROJECT_FILE
+        kit = os.path.dirname(os.path.normpath(PROJECT_FILE))
+        shared = os.path.join(kit, "runtime", "settings.py")
+        if not project and os.path.isfile(shared):
+            selector = runpy.run_path(os.path.join(kit, "scripts", "train_project.py"))
+            config = selector["project_file"]()
         with open(config, encoding="utf-8") as f:
             project = json.load(f)
+        if os.path.isfile(shared):
+            project = runpy.run_path(shared)["project_settings"](project)
     except (OSError, ValueError) as error:
         raise UsageError("loop-usage: can't read project.json: %s" % error)
     if "loops" not in project:

@@ -504,7 +504,9 @@ def codex_agents(path=None):
             listed = json.load(f)["codex"]["agents"]
     except (OSError, ValueError, KeyError, TypeError):
         return []
-    return list(listed) if isinstance(listed, dict) else []
+    if isinstance(listed, (dict, list)) and all(isinstance(role, str) and role for role in listed):
+        return list(listed)
+    return []
 
 
 REPOS = {}

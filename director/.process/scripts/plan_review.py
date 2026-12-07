@@ -32,6 +32,7 @@ import math
 import os
 import pwd
 import re
+import runpy
 import shlex
 import subprocess
 import sys
@@ -695,10 +696,14 @@ def exhausted(record):
 
 
 def needs_review_status(root):
-    """project.json's review.queue.needsReviewStatus, else NEEDS_REVIEW."""
+    """Resolve the board override against the installed review defaults."""
     try:
         with open(os.path.join(root, PROJECT_FILE), encoding="utf-8") as f:
-            status = json.load(f).get("review", {}).get("queue", {}).get("needsReviewStatus")
+            project = json.load(f)
+        scripts = os.path.dirname(os.path.realpath(__file__))
+        if os.path.isfile(os.path.join(scripts, "..", "config.json")):
+            project = runpy.run_path(os.path.join(scripts, "train_project.py"))["effective_project"](project)
+        status = project.get("review", {}).get("queue", {}).get("needsReviewStatus")
     except (OSError, ValueError, AttributeError):
         status = None
     return status if isinstance(status, str) and status else NEEDS_REVIEW
@@ -808,9 +813,11 @@ def review_dispositions(root):
     """Read the project ruling at the default-branch ref before contacting a reviewer."""
     ref = git_output(root, "--no-replace-objects", "rev-parse", "--verify",
                      default_ref(root)+"^{tree}").decode("ascii").strip()
-    path = ".process/project/review-dispositions.json"
-    entry = git_output(root, "--no-replace-objects", "ls-tree", ref, "--", path)
-    if not entry:
+    for path in ("tools/review-dispositions.json", ".process/project/review-dispositions.json"):
+        entry = git_output(root, "--no-replace-objects", "ls-tree", ref, "--", path)
+        if entry:
+            break
+    else:
         return {}
     if not entry.startswith(b"100644 blob "):
         raise Refused("plan-review: recorded disposition must be a regular project file")

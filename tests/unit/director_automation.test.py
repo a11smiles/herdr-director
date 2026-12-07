@@ -47,6 +47,11 @@ class ManagedRegistrationTests(unittest.TestCase):
             profile.mkdir(parents=True)
             slug = "sample/managed"
             repo = home / "a checkout"
+            installed = home / ".process"
+            (installed / "runtime").mkdir(parents=True)
+            source = PROGRAM.parents[2] / ".process"
+            for name in ("config.json", "runtime/settings.py"):
+                (installed / name).write_bytes((source / name).read_bytes())
             project = repo / ".process"
             (project / "project").mkdir(parents=True)
             jobs = {"completed-work-review":{"minutes":[0]}, "train-build":{"minutes":[15]},
@@ -77,16 +82,28 @@ class ManagedRegistrationTests(unittest.TestCase):
             self.assertNotEqual(wrong.returncode,0)
             self.assertIn("belongs to another project",wrong.stderr)
             self.assertEqual(items(),[unrelated])
-            binding.write_text(json.dumps({"repository":{"slug":slug}}))
+            binding.write_text(json.dumps({"repository":{"slug":slug},
+                                           "baselineCompare":{"qaMatrix":".process/scripts/qa-matrix.sh","bugLabel":"bug"},
+                                           "review":{"queue":{"needsReviewStatus":"Triage","notReadyStatus":"Not Ready"}}}))
             first = register()
             self.assertEqual(first.returncode,0,first.stderr)
             registered = items()
             self.assertEqual(registered[0],unrelated)
-            self.assertEqual({entry["processJob"] for entry in registered[1:]},set(jobs))
-            self.assertTrue(all(entry["active"] is False for entry in registered[1:]))
+            expected = {*jobs, "question-sweep", "progress", "stall-watchdog", "review-repair", "coaching"}
+            self.assertEqual({entry["processJob"] for entry in registered[1:]}, expected)
+            self.assertTrue(all(entry["active"] for entry in registered[1:]))
+            self.assertEqual(json.loads(binding.read_bytes())["schedules"], {"jobs":{"train-build":{"minutes":[15]}}})
+            self.assertEqual(json.loads(binding.read_bytes())["review"], {"queue":{"needsReviewStatus":"Triage"}})
+            self.assertEqual(json.loads(binding.read_bytes())["baselineCompare"], {})
+            self.assertFalse((project/"project/schedules.json").exists())
+            self.assertEqual(next(e["schedule"]["cron"] for e in registered[1:] if e["processJob"]=="train-build"),"15 * * * *")
             second = register()
             self.assertEqual(second.returncode,0,second.stderr)
             self.assertEqual(items(),registered)
+            settings = json.loads((repo/".claude/settings.local.json").read_text())
+            hooks = settings["hooks"]["UserPromptSubmit"]
+            self.assertEqual(len(hooks),1)
+            self.assertIn("director-start",hooks[0]["hooks"][0]["command"])
 
 
 if __name__ == "__main__":

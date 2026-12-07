@@ -232,6 +232,10 @@ def accepted(name, argument, entries):
 def check(root):
     """The refusal lines (sorted) for the checkout `root`, none when it passes or the check is off."""
     project = read_json(os.path.join(root, ".process", "project.json"), ".process/project.json")
+    defaults_file = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "config.json")
+    if isinstance(project.get("testSwitches"), dict) and os.path.isfile(defaults_file):
+        defaults = read_json(defaults_file, "installed config.json")
+        project["testSwitches"] = {**defaults.get("testSwitches", {}), **project["testSwitches"]}
     settings = read_settings(project)
     if settings is None:
         return []

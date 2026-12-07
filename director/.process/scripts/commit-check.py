@@ -100,6 +100,11 @@ def load_project(root):
         raise Failure("cannot read .process/project.json: %s" % error)
     if not isinstance(project, dict):
         raise Failure(".process/project.json is not a JSON object")
+    scripts = os.path.dirname(os.path.realpath(__file__))
+    if os.path.isfile(os.path.join(scripts, "..", "config.json")):
+        sys.path.insert(0, scripts)
+        from train_project import effective_project
+        project = effective_project(project)
     repository = project.get("repository", {})
     if not isinstance(repository, dict):
         raise Failure("project.json: repository is not an object")

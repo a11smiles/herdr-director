@@ -68,8 +68,8 @@ pr-metadata <pr>:
   head with a
   `<!-- security-review: {"level": "intermediate", "assessor": "codex:<security.intermediateModel>", ...} -->`
   marker is the security entry "Intermediate security review" (verdict pass passed, fail failed, none not run); a
-  configured assessor's marker must come from the configured product owner or match the broker's signed review
-  ID, head, assessor and verdict. A machine-inherited assignment requires the signed review. securityReview is
+  configured assessor's marker must match the broker's signed review ID, head, assessor and verdict.
+  securityReview is
   completed when a security entry passed or an authorized human approved the current head while the PR carries
   the `security-reviewed` label. Set prMetadata.securityApprovers to the permitted GitHub logins. It defaults
   to productOwnerLogin. Accounts matching agentAuthors cannot grant human approval.
@@ -134,7 +134,7 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import agent_logs  # noqa: E402
-from train_project import project_file  # noqa: E402
+from train_project import effective_project, project_file, shared_argument  # noqa: E402
 
 USAGE = ("usage: pr-metadata <pr> [--notes-only] [--write] [--json] | pr-metadata <pr> --notes-only --check | "
          "pr-metadata <pr> [--notes-only] --evidence | pr-metadata <pr> [--notes-only] --validate | "
@@ -280,14 +280,78 @@ def strings(value, name):
     return value
 
 
+def path_patterns(entries, prefix=""):
+    """Expand explicit directory groups without changing the configured glob patterns."""
+    if not isinstance(entries, list):
+        raise ValueError("riskPaths entries must be lists")
+    for entry in entries:
+        if isinstance(entry, str) and entry:
+            yield prefix + entry
+        elif isinstance(entry, dict) and entry:
+            for directory, children in entry.items():
+                if not isinstance(directory, str) or not directory or directory.endswith("/"):
+                    raise ValueError("riskPaths requires a directory without a trailing slash")
+                yield from path_patterns(children, prefix + directory + "/")
+        else:
+            raise ValueError("riskPaths requires a glob or a directory group")
+
+
+def expand_metadata(raw):
+    checks = raw.get("requiredChecks", [])
+    if not isinstance(checks, list):
+        raise ValueError("prMetadata.requiredChecks must be a list")
+    compact = "riskPaths" in raw or raw.get("agentAuthors") == "@process" or any(isinstance(c, str) for c in checks)
+    if compact:
+        from train_project import metadata_policy
+        policy = metadata_policy()
+    result = dict(raw)
+    if raw.get("agentAuthors") == "@process":
+        result["agentAuthors"] = policy["agentAuthors"]
+    if "riskPaths" in raw:
+        if "riskRules" in raw:
+            raise ValueError("choose either prMetadata.riskRules or riskPaths")
+        rules = []
+        for table in (policy["riskPaths"], raw["riskPaths"]):
+            if not isinstance(table, dict):
+                raise ValueError("riskPaths must map levels to domain groups")
+            for risk, groups in table.items():
+                if not isinstance(groups, dict):
+                    raise ValueError("riskPaths must map each domain group to paths")
+                for domains, paths in groups.items():
+                    rules.append({"minLevel": risk, "domains": domains.split(","), "paths": list(path_patterns(paths))})
+        result["riskRules"] = rules
+        result["defaultSecurityTarget"] = policy["securityTarget"]
+    expanded = []
+    for check in checks:
+        if isinstance(check, str):
+            if check not in policy["checks"]:
+                raise ValueError("unknown shared PR check: " + check)
+            expanded.append({"name": check, **policy["checks"][check]})
+        elif isinstance(check, dict) and "results" in check:
+            if set(check) != {"name", "workflow", "results"} or not isinstance(check["results"], dict) or not check["results"]:
+                raise ValueError("workflow results require name, workflow and a kind-to-label mapping")
+            expanded.extend({"name": check["name"], "workflow": check["workflow"], "source": "check-run",
+                             "kind": kind, "label": label} for kind, label in check["results"].items())
+        else:
+            expanded.append(check)
+    result["requiredChecks"] = expanded
+    return result
+
+
 def settings_of(data):
     """prMetadata with its defaults; a value of the wrong shape is a ValueError."""
     raw = data.get("prMetadata", {})
     if not isinstance(raw, dict):
         raise ValueError("prMetadata must be an object")
+    raw = expand_metadata(raw)
     squash = dict({"minShare": 0.8, "minLines": 200}, **raw.get("squash", {}))
     security = dict(SECURITY_DEFAULTS, **raw.get("security", {}))
     assignment = data.get("stageTargets", {}).get("security", {})
+    default_target = raw["defaultSecurityTarget"] if "riskPaths" in raw else {}
+    harness = assignment.get("harness", default_target.get("harness"))
+    fixed_model = assignment.get("model", security.get("intermediateModel"))
+    if default_target and harness == default_target["harness"]:
+        security.setdefault("intermediateModel", default_target["model"])
     if "model" in assignment:
         security["intermediateModel"] = assignment["model"]
     found = {"enforceAttribution": raw.get("enforceAttribution", False),
@@ -296,12 +360,15 @@ def settings_of(data):
              "agentAuthors": strings(raw.get("agentAuthors", []), "agentAuthors"),
              "excludePaths": strings(raw.get("excludePaths", []), "excludePaths"),
              "squash": squash, "requiredChecks": raw.get("requiredChecks", []), "riskRules": raw.get("riskRules", []),
-             "security": security, "reviewPublisher": data.get("productOwnerLogin"),
+             "security": security,
              "repository": data.get("repository", {})}
-    if "harness" in assignment:
-        if assignment["harness"] not in ("claude","codex","copilot"):
+    if default_target:
+        # The broker can select a machine-profile override. Only project-pinned fields restrict its signed receipt.
+        found["securityAssessorConstraints"] = (assignment.get("harness"), fixed_model)
+    if harness is not None:
+        if harness not in ("claude","codex","copilot"):
             raise ValueError("unknown project security harness")
-        found["securityHarness"] = assignment["harness"]
+        found["securityHarness"] = harness
     if not isinstance(found["enforceAttribution"], bool):
         raise ValueError("prMetadata.enforceAttribution must be true or false")
     if not all(isinstance(squash[k], (int, float)) and not isinstance(squash[k], bool) for k in ("minShare", "minLines")):
@@ -342,7 +409,7 @@ def settings_of(data):
 def project():
     try:
         with open(project_config_path(), encoding="utf-8") as f:
-            data = json.load(f)
+            data = effective_project(json.load(f))
         slug = data["repository"]["slug"]
         branch = data["repository"].get("defaultBranch", "main")
         if not isinstance(slug, str) or not SLUG.fullmatch(slug) or not isinstance(branch, str) or not branch:
@@ -1074,8 +1141,9 @@ def run_command(entry, pr, root):
             return "not run", None
         argv.append(arg.replace("<pr>", str(pr["number"])).replace("<issue>", str(issue)))
     try:
+        argv = [shared_argument(word) for word in argv]
         done = subprocess.run(argv, cwd=root, capture_output=True, timeout=1800)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return "not run", None
     if done.returncode == 0:
         return "passed", 0
@@ -1104,7 +1172,7 @@ def recorded_result(entry, pr, head):
 
 
 def recorded_security_review(state, pr, head, review, marker):
-    for work in (*state["tasks"].values(), *state["jobs"].values()):
+    for work in (*state.get("tasks", {}).values(), *state.get("jobs", {}).values()):
         receipt = work.get("securityReview") or {}
         if (type(review.get("databaseId")) is not int or receipt.get("review") != review["databaseId"]
                 or receipt.get("head") != head or receipt.get("verdict") != marker["verdict"]
@@ -1136,13 +1204,23 @@ def intermediate_review(pr, head, settings):
                     marker.get("verdict") in ("pass", "fail")):
                 continue
             assessor = marker.get("assessor")
-            publisher = settings.get("reviewPublisher")
-            author = (review.get("author") or {}).get("login", "")
-            trusted = bool(expected and assessor == expected and publisher and author.casefold() == publisher.casefold())
-            if not trusted and review.get("databaseId") and assessor and (not expected or assessor == expected):
+            trusted = False
+            eligible = isinstance(assessor, str) and bool(assessor) and (not expected or assessor == expected)
+            if "securityAssessorConstraints" in settings and isinstance(assessor, str):
+                pinned_harness, pinned_model = settings["securityAssessorConstraints"]
+                source, _, identifier = assessor.partition(":")
+                eligible = (source in ("claude", "codex", "copilot") and bool(identifier)
+                            and (not pinned_harness or source == pinned_harness)
+                            and (not pinned_model or identifier == pinned_model))
+            if type(review.get("databaseId")) is int and eligible:
                 repo = settings["repository"]
                 if signed is None:
-                    _, signed = signed_project_state(repo["slug"], repo.get("defaultBranch", "main"))
+                    try:
+                        _, signed = signed_project_state(repo["slug"], repo.get("defaultBranch", "main"))
+                    except BadInput:
+                        if not human_approval(pr, settings):
+                            raise
+                        signed = {}
                 trusted = recorded_security_review(signed, pr, head, review, marker)
             if not trusted:
                 ignored.append({"assessor": marker.get("assessor"), "verdict": marker["verdict"], "head": head})
@@ -1548,6 +1626,18 @@ def verify_journal_protection(slug, proof, read):
     effective = {row["type"] for row in rows if row.get("ruleset_id") == rule_id}
     if not {"non_fast_forward", "deletion"} <= effective:
         raise ValueError("the signed GitHub policy does not protect the project journal")
+    if "writer" in proof:
+        writer = proof["writer"]
+        if not isinstance(writer, dict) or type(writer.get("ruleset")) != int:
+            raise ValueError("invalid journal writer policy binding")
+        writer_id = writer["ruleset"]
+        policy = read(f"repos/{slug}/rulesets/{writer_id}")
+        allowed = [{"actor_type": "DeployKey", "actor_id": None, "bypass_mode": "always"}]
+        if (writer_id == rule_id or policy.get("id") != writer_id or policy.get("source","").casefold() != slug.casefold()
+                or policy.get("enforcement") != "active" or instant(policy.get("updated_at")) != instant(writer.get("updatedAt"))
+                or policy.get("bypass_actors", allowed) != allowed
+                or not any(r.get("ruleset_id") == writer_id and r.get("type") == "update" for r in rows)):
+            raise ValueError("the project journal writer policy is missing or has changed")
 
 
 def journal_policy_read(path):
@@ -1583,7 +1673,13 @@ def signed_project_state(slug, default_branch):
                 or event["parent"] != (parents[0]["sha"] if parents else None)):
             raise ValueError("invalid journal provenance")
         with tempfile.NamedTemporaryFile() as anchor, tempfile.NamedTemporaryFile() as proof:
-            anchor.write(contents(".process/project/journal.allowed-signers", trusted_base))
+            directory = gh("api", f"repos/{slug}/contents/.process?ref={trusted_base}")
+            if not isinstance(directory, list):
+                raise ValueError("invalid process directory")
+            anchor_path = ".process/journal.allowed-signers"
+            if not any(entry["path"] == anchor_path for entry in directory):
+                anchor_path = ".process/project/journal.allowed-signers"
+            anchor.write(contents(anchor_path, trusted_base))
             anchor.flush()
             proof.write(envelope["signature"].encode("ascii"))
             proof.flush()

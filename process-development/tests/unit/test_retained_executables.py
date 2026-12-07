@@ -12,6 +12,55 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class RetainedContractTests(unittest.TestCase):
+    def test_enabled_baseline_uses_shared_matrix_and_project_bug_label(self):
+        parser = runpy.run_path(str(ROOT / "kit/scripts/baseline-compare.py"))
+        project = {"repository": {"slug": "fixture/project", "defaultBranch": "main"},
+                   "labels": {"type": ["bug", "defect"]}, "matrix": [], "baselineCompare": {}}
+        config = parser["configure"](project)
+        self.assertEqual((config["qa_matrix"], config["bug_label"]), ("@process", "bug"))
+        project["baselineCompare"]["bugLabel"] = "defect"
+        self.assertEqual(parser["configure"](project)["bug_label"], "defect")
+        del project["baselineCompare"]
+        with self.assertRaises(parser["Off"]):
+            parser["configure"](project)
+
+    def test_review_queue_inherits_status_names_and_preserves_a_board_override(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".process").mkdir()
+            config = root / ".process/project.json"
+            sample = ROOT / "tests/fixtures/sample-project/.process/project.json"
+            values = json.loads(sample.read_bytes())
+            del values["review"]["queue"]
+            with patch.dict(os.environ, PROCESS_PROJECT_ROOT=directory):
+                queue = runpy.run_path(str(ROOT / "kit/scripts/review-queue.py"))
+                config.write_text(json.dumps(values))
+                self.assertEqual(queue["read_project"]()["needsReviewStatus"], "Needs Review")
+                values["tracker"]["statuses"].append({"name": "Triage"})
+                values["review"]["queue"] = {"needsReviewStatus": "Triage"}
+                config.write_text(json.dumps(values))
+                resolved = queue["read_project"]()
+                self.assertEqual((resolved["needsReviewStatus"], resolved["notReadyStatus"]),
+                                 ("Triage", "Not Ready"))
+
+    def test_shared_delivery_check_runs_without_project_scripts(self):
+        scripts = ROOT / "kit/scripts"
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            (project / ".process").mkdir()
+            source = ROOT / "tests/fixtures/sample-project/.process/project.json"
+            shutil.copy2(source, project / ".process/project.json")
+            env = {**os.environ, "PROCESS_PROJECT_ROOT": directory}
+            check = subprocess.run([scripts / "delivery-check.sh"], cwd=project, env=env,
+                                   capture_output=True, text=True)
+            self.assertEqual(check.returncode, 1, check.stderr)
+            self.assertTrue(check.stderr.startswith("usage: delivery-check.sh "), check.stderr)
+            inspection = subprocess.run([sys.executable, "-B", "-c",
+                "import set_status; print(set_status.DELIVERY_CHECK)"],
+                env={**env, "PYTHONPATH": str(scripts)}, cwd=project, capture_output=True, text=True)
+            self.assertEqual(inspection.returncode, 0, inspection.stderr)
+            self.assertEqual(Path(inspection.stdout.strip()), scripts / "delivery-check.sh")
+
     def test_completion_gate_reads_the_selected_project_at_installed_and_hosted_paths(self):
         portable = ROOT/"kit/scripts"
         hosted = ROOT/"tests/fixtures/sample-project/.process/scripts"

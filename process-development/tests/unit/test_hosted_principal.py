@@ -123,7 +123,7 @@ class HostedPrincipalTest(unittest.TestCase):
             run["path"] = ".github/workflows/another.yml"
             self.assertEqual(measured(slug, "main", head, 4, path), {})
 
-    def test_intermediate_review_requires_a_trusted_publisher_or_the_signed_review_identity(self):
+    def test_intermediate_review_requires_the_signed_review_identity_even_for_the_owner(self):
         module = runpy.run_path(str(METADATA))
         review_result = module["intermediate_review"]
         head = "a" * 40
@@ -136,20 +136,23 @@ class HostedPrincipalTest(unittest.TestCase):
         with patch.dict(review_result.__globals__, signed_project_state=lambda *args: ("b"*40, {"tasks": {}, "jobs": {}, "actions": {}})):
             self.assertEqual(review_result(pr, head, settings)[0]["verdict"], "not run")
             review["author"]["login"] = "owner"
-            self.assertEqual(review_result(pr, head, settings)[0]["verdict"], "passed")
-            older = dict(review, submittedAt="2026-12-02T00:00:00Z")
-            newer = dict(review, databaseId=18, submittedAt="2026-12-03T00:00:00Z",
-                         body="<!-- security-review: " + json.dumps(dict(marker, verdict="fail")) + " -->")
-            pr["reviews"]["nodes"] = [newer, older]
-            self.assertEqual(review_result(pr, head, settings)[0]["verdict"], "failed")
-            pr["reviews"]["nodes"] = [review]
+            self.assertEqual(review_result(pr, head, settings)[0]["verdict"], "not run")
         settings["security"].pop("intermediateModel")
-        review["author"]["login"] = "writer"
         receipt = dict(review=19, action="key", head=head, verdict="pass", assessor=marker["assessor"])
         action = dict(stage="security", status="settled", head=head, pr=4, disposition="approved")
         state = {"tasks": {"9": {"securityReview": receipt}}, "jobs": {}, "actions": {"key": action}}
         with patch.dict(review_result.__globals__, signed_project_state=lambda *args: ("b"*40, state)):
             self.assertEqual(review_result(pr, head, settings)[0]["verdict"], "passed")
+            review["author"]["login"] = "writer"
+            self.assertEqual(review_result(pr, head, settings)[0]["verdict"], "passed")
+            older = dict(review, submittedAt="2026-12-02T00:00:00Z")
+            newer = dict(review, databaseId=18, submittedAt="2026-12-03T00:00:00Z",
+                         body="<!-- security-review: " + json.dumps(dict(marker, verdict="fail")) + " -->")
+            state["jobs"]["second"] = {"securityReview": dict(receipt, review=18, action="second", verdict="fail")}
+            state["actions"]["second"] = dict(action, disposition="revision-required")
+            pr["reviews"]["nodes"] = [newer, older]
+            self.assertEqual(review_result(pr, head, settings)[0]["verdict"], "failed")
+            pr["reviews"]["nodes"] = [review]
             review["databaseId"] = 20
             self.assertEqual(review_result(pr, head, settings)[0]["verdict"], "not run")
 
@@ -242,10 +245,18 @@ class HostedPrincipalTest(unittest.TestCase):
                    "git/ref/heads/process-state": {"object": {"type": "commit", "sha": journal}},
                    f"contents/state.json?ref={journal}": json.dumps({"event": event, "signature": signature}).encode(),
                    f"git/commits/{journal}": {"parents": []},
+                   f"contents/.process?ref={base}": [],
                    f"contents/.process/project/journal.allowed-signers?ref={base}": b"process-journal " + key.with_suffix(".pub").read_bytes()}
             def query(*args, **kwargs):
                 return api[args[-1].removeprefix(f"repos/{slug}/")]
             with patch.dict(verify.__globals__, {"gh": query}), patch("time.sleep"):
+                verify(slug, pr, "main", record, metadata)
+                anchor = ".process/journal.allowed-signers"
+                api[f"contents/.process?ref={base}"] = [{"path": anchor}]
+                api[f"contents/{anchor}?ref={base}"] = b"invalid signer"
+                with self.assertRaisesRegex(verify.__globals__["BadInput"], "principal evidence"):
+                    verify(slug, pr, "main", record, metadata)
+                api[f"contents/{anchor}?ref={base}"] = api.pop(f"contents/.process/project/journal.allowed-signers?ref={base}")
                 verify(slug, pr, "main", record, metadata)
                 with self.assertRaisesRegex(verify.__globals__["BadInput"], "principal evidence"):
                     verify(slug, pr, "main", dict(record, runs=[{"run": "different"}]), metadata)

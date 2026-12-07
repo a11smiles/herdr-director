@@ -99,6 +99,12 @@ RETRY_ROW = "retry"
 # G5: L22 -> L214-L224,L238-L244 ../project/test_environment.py:L709-L727 qa-matrix.py:L658-L671 ../project/matrix_fixture.py:L96-L118 L199-L224 qa-matrix.py:L664-L671 ../project/matrix_fixture.py:L111-L118
 class Refusal(Exception):
     """A bad argument or project: one line on stderr, exit 2, no row run."""
+
+
+def fixture_supervisor(project):
+    fixture = (project.get("matrixFixture") or {}).get("projectScript", "")
+    return "tools/test-environment" if fixture.startswith("tools/") else TEST_ENVIRONMENT
+
 # G5: L25 -> L245-L249; L29 -> L250-L271; L51-L52 -> L506-L512,L557-L589,L611-L628; L53 -> L506-L512,L557-L589,L611-L628 L506-L512,L557-L589,L616-L633
 # G5: L61-L64 -> L171-L224,L644-L656; L65 -> L171-L224,L644-L656 L171-L224,L644-L654; L85 -> L86
 class Row:
@@ -109,6 +115,7 @@ class Row:
         project = project or {}
         self.wrapper = (project.get("heavyRuns") or {}).get("wrapper")
         self.checkout_sql_tools = sql and (project.get("codex") or {}).get("checkoutSqlRowTools") is True
+        self.test_environment = fixture_supervisor(project)
         self.offset_variable = (project.get("codex") or {}).get("portOffsetVariable", PORT_OFFSET)
         groups = (project.get("codex") or {}).get("exclusiveRowGroups", {})
         self.exclusive = {("exclusive", name) for name, members in groups.items() if self.id in members}
@@ -261,7 +268,7 @@ def split_launch(row, checkout, record, timing, offset):
 def sql_launch(row, checkout, timing):
     """The SQL row's argv: wrapper, test environment, fixture step, timing, wrapper and the row's command."""
     wrapper = os.path.join(checkout, row.wrapper)
-    return ([wrapper, os.path.join(checkout, TEST_ENVIRONMENT), "train", "--task", row.id] + fixture_step(checkout, checkout_tools=row.checkout_sql_tools)
+    return ([wrapper, os.path.join(checkout, row.test_environment), "train", "--task", row.id] + fixture_step(checkout, checkout_tools=row.checkout_sql_tools)
             + timing + [wrapper] + row.command)
 
 # G5: L246 -> L247-L247
@@ -464,7 +471,11 @@ def read_project(checkout):
     """The checkout's project.json; a Refusal when it can't be read."""
     try:
         with open(os.path.join(checkout, PROJECT), encoding="utf-8") as f:
-            return json.load(f)
+            project = json.load(f)
+        resolver = os.path.join(HERE, "heavy_wrapper.py")
+        if os.path.isfile(resolver):
+            return runpy.run_path(resolver)["project_with_wrapper"](project, resolve_matrix=True)
+        return project
     except (OSError, ValueError):
         raise Refusal("row-runner: %s can't be read" % PROJECT)
 

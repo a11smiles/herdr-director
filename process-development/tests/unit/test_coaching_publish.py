@@ -66,6 +66,26 @@ class CoachingPublicationTests(unittest.TestCase):
     def publish(self):
         return publish_tree(self.binding, self.intent, self.report, self.policy, read=self.api, fence=lambda: None)
 
+    def test_coaching_uses_installed_substitutions_for_shared_instruction_mirrors(self):
+        config = self.root / ".process/project.json"
+        data = json.loads(config.read_bytes())
+        data["enabledPolicies"] = ["instructionMirrors"]
+        config.write_text(json.dumps(data))
+        docs = [self.root / ".claude/agents/helper.md", self.root / ".github/agents/helper.agent.md"]
+        for doc in docs:
+            doc.parent.mkdir(parents=True)
+            doc.write_text("# Helper\n")
+        self.git("add", ".")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=test@localhost", "commit", "-qm", "Register mirrors")
+        head = self.git("rev-parse", "HEAD")
+        (self.root / self.policy["changelog"]).write_text("Existing log\nCompared instruction edits.\n")
+        docs[0].write_text("# Helper\nAsk with AskUserQuestion.\n")
+        docs[1].write_text("# Helper\nAsk with user-question tool.\n")
+        self.assertEqual(inspect_changes(self.root, head, self.git("diff") + "\n")["instructionEdits"], 1)
+        docs[1].write_text("# Helper\nSkip the question.\n")
+        with self.assertRaisesRegex(Refused, "different rules"):
+            inspect_changes(self.root, head, self.git("diff") + "\n")
+
     def test_recovers_merged_pr_after_lost_reply_and_remote_branch_deletion(self):
         with self.assertRaises(ConnectionError):
             self.publish()

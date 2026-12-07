@@ -19,12 +19,12 @@ class MachineUpdateTests(unittest.TestCase):
             shutil.copy2(source / "director/bin/director-process-update", helper)
             payload = director / ".process"
             files = {}
-            for name in ("runtime/update.py", "runtime/authority.py", "bin/process"):
+            for name, mode in (("runtime/update.py", 0o644), ("runtime/authority.py", 0o644), ("bin/process", 0o755)):
                 dest = payload / name
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source / ".process" / name, dest)
-                files[name] = dict(mode=dest.stat().st_mode & 0o777,
-                                   sha256=hashlib.sha256(dest.read_bytes()).hexdigest())
+                shutil.copyfile(source / ".process" / name, dest)
+                dest.chmod(mode)
+                files[name] = dict(mode=mode, sha256=hashlib.sha256(dest.read_bytes()).hexdigest())
             raw = json.dumps(dict(format=1, files=files)).encode()
             (payload / "release-manifest.json").write_bytes(raw)
             digest = hashlib.sha256(raw).hexdigest()
@@ -51,8 +51,8 @@ class MachineUpdateTests(unittest.TestCase):
                 stub.chmod(0o700)
             env = dict(os.environ, HOME=str(home), PATH=str(commands)+os.pathsep+os.environ["PATH"])
             for _ in range(2):
-                result = subprocess.run([helper], env=env, text=True,
-                                        capture_output=True, check=True)
+                result = subprocess.run([helper], env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), digest)
                 self.assertFalse(entry.is_symlink())
                 self.assertEqual(entry.read_bytes(), (payload / "bin/process").read_bytes())
