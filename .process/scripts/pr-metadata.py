@@ -296,7 +296,7 @@ def settings_of(data):
              "agentAuthors": strings(raw.get("agentAuthors", []), "agentAuthors"),
              "excludePaths": strings(raw.get("excludePaths", []), "excludePaths"),
              "squash": squash, "requiredChecks": raw.get("requiredChecks", []), "riskRules": raw.get("riskRules", []),
-             "security": security, "reviewPublisher": data.get("productOwnerLogin"),
+             "security": security,
              "repository": data.get("repository", {})}
     if "harness" in assignment:
         if assignment["harness"] not in ("claude","codex","copilot"):
@@ -1104,7 +1104,7 @@ def recorded_result(entry, pr, head):
 
 
 def recorded_security_review(state, pr, head, review, marker):
-    for work in (*state["tasks"].values(), *state["jobs"].values()):
+    for work in (*state.get("tasks", {}).values(), *state.get("jobs", {}).values()):
         receipt = work.get("securityReview") or {}
         if (type(review.get("databaseId")) is not int or receipt.get("review") != review["databaseId"]
                 or receipt.get("head") != head or receipt.get("verdict") != marker["verdict"]
@@ -1136,10 +1136,8 @@ def intermediate_review(pr, head, settings):
                     marker.get("verdict") in ("pass", "fail")):
                 continue
             assessor = marker.get("assessor")
-            publisher = settings.get("reviewPublisher")
-            author = (review.get("author") or {}).get("login", "")
-            trusted = bool(expected and assessor == expected and publisher and author.casefold() == publisher.casefold())
-            if not trusted and review.get("databaseId") and assessor and (not expected or assessor == expected):
+            trusted = False
+            if type(review.get("databaseId")) is int and assessor and (not expected or assessor == expected):
                 repo = settings["repository"]
                 if signed is None:
                     _, signed = signed_project_state(repo["slug"], repo.get("defaultBranch", "main"))
