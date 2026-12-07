@@ -17,7 +17,7 @@ from kit.runtime.dispatch import new_state
 from kit.runtime.journal import Journal, SignedJournal
 from kit.runtime.receipts import ObservedHead
 from kit.runtime.workflow import begin_task
-from tests.integration.provider_fixture import configure_provider
+from tests.integration.provider_fixture import configure_provider, stop_private_core
 
 
 class WorkerCheckoutTests(unittest.TestCase):
@@ -395,5 +395,4 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="example/worker",i
                 self.assertEqual(set(store.read()[1]["incidentalFindings"][identity]["sources"]),{review["id"],receipt["id"]})
             finally:
                 self.doCleanups()
-                if Path(env["HC_SOCKET"]).exists():
-                    run(hc,"server","stop")
+                stop_private_core(env)

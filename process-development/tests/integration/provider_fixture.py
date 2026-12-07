@@ -4,6 +4,31 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import subprocess
+
+
+def stop_private_core(env):
+    socket = Path(env["HC_SOCKET"])
+    if not socket.is_socket():
+        return
+
+    def hc(*args):
+        return subprocess.check_output(["hc", *args], env=env, text=True, timeout=30)
+
+    failure = None
+    try:
+        for terminal in json.loads(hc("ls", "--all", "--json"))["terminals"]:
+            address = terminal["address"]
+            try:
+                subprocess.run(["hc", "kill", address], env=env, capture_output=True, timeout=20)
+                hc("rm", address)
+            except subprocess.SubprocessError as error:
+                if failure is None:
+                    failure = error
+    finally:
+        hc("server", "stop")
+    if failure is not None:
+        raise failure
 
 
 def configure_provider(root, env, harness):
