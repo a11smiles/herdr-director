@@ -4,10 +4,24 @@ from pathlib import Path
 import runpy
 
 from kit.runtime.dispatch import Refused
-from kit.runtime.registration import protect_journal
+from kit.runtime.registration import protect_journal, protect_writer
 
 
 class JournalProtectionTests(unittest.TestCase):
+    def test_github_fast_forward_requires_broker_writer_and_keeps_append_only_policy(self):
+        proof = protect_journal("org/project", self.api)
+        writer = protect_writer("org/project", self.api)
+        self.assertEqual(self.created[0]["bypass_actors"], [])
+        self.assertEqual(self.created[1]["rules"], [{"type":"update"}])
+        self.assertEqual(self.created[1]["conditions"], self.created[0]["conditions"])
+        self.assertEqual(self.created[1]["bypass_actors"],
+                         [{"actor_id":None, "actor_type":"DeployKey", "bypass_mode":"always"}])
+        self.assertNotEqual(proof["ruleset"], writer["ruleset"])
+        self.assertEqual(protect_writer("org/project", self.api), writer)
+        self.rules[1]["bypass_actors"].append({"actor_type":"RepositoryRole","actor_id":5,"bypass_mode":"always"})
+        with self.assertRaises(Refused):
+            protect_writer("org/project", self.api)
+
     def setUp(self):
         self.rules = []
         self.created = []
@@ -15,14 +29,14 @@ class JournalProtectionTests(unittest.TestCase):
     def api(self, path, body=None):
         if body is not None:
             self.created.append(body)
-            result = dict(body, id=123, source_type="Repository", source="org/project",
+            result = dict(body, id=123 + len(self.rules), source_type="Repository", source="org/project",
                           updated_at="2026-01-01T12:34:56.789Z")
             self.rules.append(result)
             return result
         if path.endswith("/rules/branches/process-state"):
             return [dict(rule, ruleset_id=r["id"]) for r in self.rules for rule in r["rules"]]
-        if path.endswith("/rulesets/123"):
-            return self.rules[0]
+        if "/rulesets/" in path:
+            return next(rule for rule in self.rules if rule["id"] == int(path.split("/")[-1]))
         return list(self.rules)
 
     def test_first_registration_protects_only_the_journal_and_reuses_the_verified_rule(self):
