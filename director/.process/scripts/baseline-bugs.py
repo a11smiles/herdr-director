@@ -643,10 +643,10 @@ class Run:
             else:
                 search(record["alias"], search_text(self.config, record["kind"], record["markers"][0]),
                        "id number state " + FULL_FIELDS)
-        head = [("bb_project: organization(login: $org) { projectV2(number: $project) { %s } }"
-                 % set_status.PROJECT_SELECTION, {}),
-                ("bb_iteration: organization(login: $org) { projectV2(number: $project) { %s } }"
-                 % self.new_issue.ITERATION_SELECTION, {})]
+        head = [("bb_project: %s(login: $org) { projectV2(number: $project) { %s } }"
+                 % (set_status.OWNER_FIELD, set_status.PROJECT_SELECTION), {}),
+                ("bb_iteration: %s(login: $org) { projectV2(number: $project) { %s } }"
+                 % (set_status.OWNER_FIELD, self.new_issue.ITERATION_SELECTION), {})]
         data = {}
         everything = head + aliases
         for start in range(0, len(everything), ALIASES):

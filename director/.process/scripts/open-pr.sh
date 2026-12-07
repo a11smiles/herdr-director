@@ -8,10 +8,8 @@
 # branch in a gh stack it refuses --base. A branch that already has an open or merged PR gets no new PR (ruling Q10).
 # Otherwise, on a stacked branch it refuses while another stack branch has no PR, and then runs gh stack submit
 # --auto --open, then gh pr edit with the title and body file (ruling Q8); on a branch outside any gh stack it always
-# opens the PR on main (Q-branching, #1776: the branch starts from main, or from another open PR's head when it
-# needs that PR's code), refused when the branch
-# conflicts with main's head, and prints the PR's base and mergeable state (open_pr.py:256 create_pr(title, body_file,
-# "main"); conflict_refusal :253; merge_state :369). A task's branch must be issue-<task-number>-<name>, or it is
+# opens the PR on repository.defaultBranch (main by default), refuses conflicts against that same head, and prints
+# the PR's base and mergeable state. A task's branch must be issue-<task-number>-<name>, or it is
 # refused before any PR call (open_pr.py:359 branch_refusal, before stack_view :362). Then
 # it reads back the PR's closing references (exactly the issues the body closes, possibly none, or none on a queued
 # PR whose body closes them, #1486; otherwise the PR is left open and its number printed: ruling Q7), prints each
@@ -20,7 +18,7 @@
 # QA passes, which runs delivery-check.sh at the pushed head (.process/scripts/set_status.py:660).
 # A performance review, which has no issue, uses open-pr.sh --review <title> <body-file> (spec check GS-5): refused
 # unless the title starts with "[performance review] " and the body has no closing keyword. A branch with an open or
-# merged PR gets no new PR; otherwise it opens the PR on main, as above (open_pr.py:403 main_pr; merge_state :406),
+# merged PR gets no new PR; otherwise it opens the PR on the configured default branch, as above,
 # and its branch name isn't checked (only open_pr calls branch_refusal, :359). It reads no issue, makes no stack call,
 # does no closing read-back and sets no Status.
 # The logic is in open_pr.py; see its docstring for the exit codes.

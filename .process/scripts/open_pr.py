@@ -27,12 +27,10 @@ any stack, `gh pr status`'s currentBranch) gets no new PR, no gh stack submit an
 as below and no Status is set (ruling Q10, #1811). Otherwise, on a stacked branch, the PR is refused if any other branch
 in the stack has no open or merged PR yet (ruling R3); otherwise `gh stack submit --auto --open` runs, then `gh pr
 edit <pr> --title <title> --body-file <body-file>` on the current branch's PR, read from a second stack view (ruling
-Q8). On a branch outside any stack, the PR's base is always main (Q-branching, team-orchestration step 6, #1776): the
-branch may start from main, or from another open PR's head when it needs that PR's code, and no open PR is read. It is
-refused, with no PR call, when the current branch's history (HEAD, in the current folder) conflicts with main's head
-commit (`git merge-tree --write-tree`); then `gh pr create --base main` opens the PR with the title and body file,
-and its base and mergeable state are read back and printed after the opened line (open_pr.py:211 main_pr outside a
-stack; conflict_refusal :253, git merge-tree :240; create_pr(title, body_file, "main") :256; merge_state :369, :373).
+Q8). Outside a stack, repository.defaultBranch supplies the PR base (main by default). The branch may start there
+or on another open PR's head. The current branch must merge cleanly with the configured base's head
+(`git merge-tree --write-tree`). The opener passes that same base to `gh pr create` and prints the resulting
+base and mergeable state.
 
 Then the PR's closingIssuesReferences are read back: unless they are exactly the issues the body closes, in any order
 and possibly none, the PR is left open, its number is printed and no task is set Complete (ruling Q7, #1418). A PR
@@ -47,10 +45,10 @@ pushed head (.process/scripts/set_status.py:660).
 A performance review has no issue, so `--review <title> <body-file>` is its route (spec check GS-5). It is refused,
 with exit 2 and no gh call, unless the title starts with `[performance review] ` and the body has no closing keyword;
 a base option with it is an unknown argument. A branch with an open or merged PR gets no new PR, so a rerun after a
-failed gh call is safe; otherwise the PR is opened on main, as a task's PR outside any stack is, and its base and
+failed gh call is safe; otherwise the PR is opened on the configured default branch and its base and
 mergeable state are printed (open_pr.py:403 main_pr; merge_state :406, printed :409). Its branch name isn't checked
 (only open_pr calls branch_refusal, :359). It reads no issue, makes no stack call, does no closing read-back and sets
-no Status: exit 0 means the review's PR was opened or found, 2 that the branch conflicts with main's head (:404-405),
+no Status: exit 0 means the review's PR was opened or found, 2 that the branch conflicts with the base head,
 and 3 that a gh or git call failed or returned unexpected output.
 
 Exit codes: 0 opened or found and read back, with no Status set; 1 bad arguments (a task number longer
@@ -60,7 +58,7 @@ UTF-8; 2 refused before any PR call (the
 body's closing keywords or references, a closed task, a task with a sub-issue that isn't a Question, another
 closed issue that isn't an open Task without the question label and such sub-issues, a branch that isn't
 issue-<task>-<name> (branch_refusal :359), a base option on a stacked branch, another stack branch without a PR,
-or a branch that conflicts with main's head (conflict_refusal :253); no PR call is made); 3 a gh or git call failed
+or a branch that conflicts with the configured base head); 3 a gh or git call failed
 or returned unexpected output (another issue's read and the review threads included: a thread page whose hasNextPage
 isn't a boolean, or that has a next page with no cursor or with a cursor already given in this read); 4 the PR was
 opened or found, but its closingIssuesReferences aren't exactly the issues the body closes and it isn't a queued PR
@@ -73,6 +71,7 @@ import os
 import re
 import stat
 import sys
+from urllib.parse import quote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import delivery_check  # noqa: E402  (git, TASK_BRANCH, the issue-<n>-<name> branch, and REFS, the Refs #<n> line)
@@ -81,10 +80,11 @@ import delivery_check  # noqa: E402  (git, TASK_BRANCH, the issue-<n>-<name> bra
 import set_status  # noqa: E402
 import state  # noqa: E402  (read_source and UsageError)
 
+DEFAULT_BRANCH = set_status.PROJECT_VALUES.get("default_branch", "main")
 USAGE = """usage: open-pr.sh <task-number> <title> <body-file>
        open-pr.sh --review <title> <body-file>
-Every PR outside a gh stack opens on main; a branch that conflicts with main, or a task's branch not named
-issue-<task-number>-<name>, is refused."""
+Every PR outside a gh stack opens on {base}; a branch that conflicts with {base}, or a task's branch not named
+issue-<task-number>-<name>, is refused.""".format(base=DEFAULT_BRANCH)
 REVIEW_OPTION = "--review"
 REVIEW_TITLE = "[performance review] "
 REVIEW_OPENED = "Opened review PR #%d: %s"
@@ -92,8 +92,7 @@ REVIEW_FOUND = "Found review PR #%d: %s"
 BASE = "the branch is in a gh stack, whose PRs are opened with gh stack submit; there is no base option"
 OPENED = "Opened PR #%d for #%d: %s"
 FOUND = "Found PR #%d for #%d: %s"
-# Q-branching (team-orchestration step 6, #1776): every PR outside a stack opens on main, checked against main's head.
-MAIN_HEAD = "repos/%s/branches/main" % set_status.REPOSITORY
+BASE_HEAD = "repos/%s/branches/%s" % (set_status.REPOSITORY, quote(DEFAULT_BRANCH, safe=""))
 TREE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")  # a tree object ID, SHA-1 or SHA-256, as git merge-tree prints it
 MERGE = "Base: %s; mergeable: %s"
 BRANCH_REF = "refs/heads/"  # the prefix of a branch's full ref, as git symbolic-ref HEAD prints it
@@ -229,7 +228,7 @@ def status_pr(status):
 
 
 def new_pr(out, title, body_file):
-    """The URL of a new PR for the current branch, or a refusal reason: gh pr create on main outside any stack (`out`
+    """The URL of a new PR for the current branch, or a refusal reason: gh pr create on the default branch outside any stack (`out`
     is None; main_pr), otherwise gh stack submit, refused while another stack branch has no PR
     (unsubmitted_refusal)."""
     if out is None:
@@ -257,8 +256,8 @@ def submit_pr(title, body_file):
 
 
 def conflict_refusal(head):
-    """Why the current branch can't open a PR on main, or None: its history (HEAD, read in the current folder, as gh
-    reads the branch) must merge with `head`, main's head commit, without conflict (`git merge-tree --write-tree`
+    """Why the current branch can't open a PR on the configured base, or None: its history (HEAD, read in the current
+    folder, as gh reads the branch) must merge with `head`, the base commit, without conflict (`git merge-tree --write-tree`
     prints the merged tree's object ID first, and exits 1 on a conflict). Any other git result, such as a commit git
     doesn't have (also exit 1, but with no tree printed), is a Failure, with git's stderr on one line (a sandboxed
     xcrun shim adds a line of its own)."""
@@ -267,18 +266,16 @@ def conflict_refusal(head):
         raise set_status.Failure("git merge-tree failed (exit %d): %s" % (done.returncode,
                                                                          " ".join(done.stderr.split())))
     if done.returncode == 1:
-        return "the branch conflicts with main's head %s; merge main into it" % head
+        return "the branch conflicts with %s's head %s; merge %s into it" % (DEFAULT_BRANCH, head, DEFAULT_BRANCH)
     return None
 
 
 def main_pr(title, body_file):
-    """The URL of a new PR for a branch outside any stack, always opened on main (Q-branching, #1776), or a refusal
-    reason (conflict_refusal). No open PR is read: a branch from main and a branch on another open PR's head are both
-    accepted."""
-    reason = conflict_refusal(set_status.gh("api", MAIN_HEAD)["commit"]["sha"])
+    """Open the unstacked branch's PR on the configured default branch if their histories merge cleanly."""
+    reason = conflict_refusal(set_status.gh("api", BASE_HEAD)["commit"]["sha"])
     if reason:
         return None, reason
-    return create_pr(title, body_file, "main"), None
+    return create_pr(title, body_file, DEFAULT_BRANCH), None
 
 
 def branch_refusal(number):
@@ -483,6 +480,8 @@ def main(args):
     if len(args) != 3 or not (review or re.fullmatch(r"[1-9][0-9]*", args[0])) or args[2] == "-":
         print(USAGE, file=sys.stderr)
         return 1
+    if set_status.PROJECT_ERROR:
+        return refused(set_status.PROJECT_ERROR)
     try:
         mode = os.stat(args[2]).st_mode
     except OSError:

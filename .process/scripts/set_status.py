@@ -205,10 +205,12 @@ def read_project(path):
         data = runpy.run_path(os.path.join(HERE, "train_project.py"))["effective_project"](data)
     values = {"repository": "", "tracker": None, "label": None, "reviewer": None}
     if "repository" in data:
-        slug = text(section(data["repository"], "repository").get("slug"), "repository.slug")
+        repository = section(data["repository"], "repository")
+        slug = text(repository.get("slug"), "repository.slug")
         if not re.fullmatch(r"[^/\s]+/[^/\s]+", slug):
             raise ProjectError("repository.slug must be owner/name")
         values["repository"] = slug
+        values["default_branch"] = text(repository.get("defaultBranch", "main"), "repository.defaultBranch")
     if "labels" in data and "question" in section(data["labels"], "labels"):
         values["label"] = text(data["labels"]["question"], "labels.question")
     if isinstance(data.get("review"), dict) and "codeReviewer" in data["review"]:

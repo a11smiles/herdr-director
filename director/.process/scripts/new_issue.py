@@ -230,6 +230,8 @@ ISSUE_URL = re.compile(r"https://github\.com/%s/issues/([1-9][0-9]*)" % re.escap
 UNEXPECTED = (KeyError, IndexError, TypeError, StopIteration)
 # The fields read_back returns, in the order they are printed (Status first by set_status, which prints it itself).
 FIELDS = ("Type", "Labels", "Parent", "Blocked-by", "Project", "Iteration", "Milestone", "Body", "Status")
+PROJECT_OWNER_SELECTION = "project { number owner { ... on %s { login } } }" % (
+    "User" if set_status.OWNER_FIELD == "user" else "Organization")
 # What the read-back selects of an issue (the Status and Iteration field names are variables, never literals);
 # baseline-bugs.py embeds it under aliases in its own batched queries.
 ISSUE_SELECTION = """issueType { name }
@@ -239,10 +241,10 @@ ISSUE_SELECTION = """issueType { name }
     parent { number }
     blockedBy(first: 100) { nodes { number } }
     projectItems(first: 100) { nodes {
-      project { number owner { ... on Organization { login } } }
+      %s
       status: fieldValueByName(name: $statusField) { ... on ProjectV2ItemFieldSingleSelectValue { name } }
       iteration: fieldValueByName(name: $iterationField) { ... on ProjectV2ItemFieldIterationValue { title } }
-    } }"""
+    } }""" % PROJECT_OWNER_SELECTION
 ISSUE_QUERY = """query($owner: String!, $name: String!, $number: Int!, $statusField: String!, $iterationField: String!) {
   repository(owner: $owner, name: $name) { issue(number: $number) {
     %s
@@ -253,10 +255,10 @@ ITERATION_SELECTION = """field(name: $iterationField) { ... on ProjectV2Iteratio
       id configuration { iterations { id title startDate duration }
                          completedIterations { id title startDate duration } } } }"""
 ITERATION_QUERY = """query($owner: String!, $number: Int!, $iterationField: String!) {
-  organization(login: $owner) { projectV2(number: $number) {
+  %s(login: $owner) { projectV2(number: $number) {
     %s
   } }
-}""" % ITERATION_SELECTION
+}""" % (set_status.OWNER_FIELD, ITERATION_SELECTION)
 CAPPED = ("Requirement", "Bug")  # the kinds the capacity rule places; a Task or Question is never refused for capacity
 CAP_KEY = "tracker.iterationTaskCap"  # the per-iteration Task cap, in .process/project.json (#2336)
 TASKS = re.compile(r"[1-9][0-9]{0,8}")
@@ -272,7 +274,7 @@ SUB_ISSUES_QUERY = """query($owner: String!, $name: String!, $number: Int!, $aft
   repository(owner: $owner, name: $name) { issue(number: $number) {
     projectItems(first: 100) { nodes {
       id
-      project { number owner { ... on Organization { login } } }
+      %s
       iteration: fieldValueByName(name: "Iteration") { ... on ProjectV2ItemFieldIterationValue { title } }
     } }
     subIssues(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes {
@@ -282,20 +284,20 @@ SUB_ISSUES_QUERY = """query($owner: String!, $name: String!, $number: Int!, $aft
       labels(first: 100) { nodes { name } }
       projectItems(first: 100) { nodes {
         id
-        project { number owner { ... on Organization { login } } }
+        %s
         iteration: fieldValueByName(name: "Iteration") { ... on ProjectV2ItemFieldIterationValue { title } }
       } }
     } }
   } }
-}"""
+}""" % (PROJECT_OWNER_SELECTION, PROJECT_OWNER_SELECTION)
 TASK_COUNT_QUERY = """query($owner: String!, $number: Int!, $iterationField: String!, $after: String) {
-  organization(login: $owner) { projectV2(number: $number) {
+  %s(login: $owner) { projectV2(number: $number) {
     items(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes {
       iteration: fieldValueByName(name: $iterationField) { ... on ProjectV2ItemFieldIterationValue { title } }
       content { ... on Issue { issueType { name } } }
     } }
   } }
-}"""
+}""" % set_status.OWNER_FIELD
 SET_ITERATION = """mutation($project: ID!, $item: ID!, $field: ID!, $iteration: String!) {
   updateProjectV2ItemFieldValue(input: {projectId: $project, itemId: $item, fieldId: $field,
     value: {iterationId: $iteration}}) { projectV2Item { id } }
@@ -836,7 +838,7 @@ def task_counts():
         args = ["api", "graphql", "-f", "query=" + TASK_COUNT_QUERY, "-f", "owner=" + set_status.OWNER,
                 "-F", "number=" + set_status.PROJECT, "-f", "iterationField=" + set_status.ITERATION_FIELD
                 ] + ([] if after is None else ["-f", "after=" + after])
-        page = set_status.gh(*args)["data"]["organization"]["projectV2"]["items"]
+        page = set_status.gh(*args)["data"][set_status.OWNER_FIELD]["projectV2"]["items"]
         for node in page["nodes"]:
             if (node["content"] or {}).get("issueType") == {"name": "Task"} and node["iteration"] is not None:
                 counts[node["iteration"]["title"]] += 1
@@ -1180,7 +1182,7 @@ def iteration_field():
         value = set_status.gh("api", "graphql", "-f", "query=" + ITERATION_QUERY, "-f", "owner=" + set_status.OWNER,
                               "-F", "number=" + set_status.PROJECT, "-f",
                               "iterationField=" + set_status.ITERATION_FIELD)
-        ITERATION_FIELDS.append(value["data"]["organization"]["projectV2"]["field"])
+        ITERATION_FIELDS.append(value["data"][set_status.OWNER_FIELD]["projectV2"]["field"])
     return ITERATION_FIELDS[0]
 
 
