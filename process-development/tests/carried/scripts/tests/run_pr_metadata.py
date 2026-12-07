@@ -1273,6 +1273,16 @@ class IntermediateSecurity(Values):
             with self.subTest(labels):
                 evidence = self.evidence([self.pr(head=self.auth, reviews=[approval], labels=labels)])
                 self.assertEqual(evidence["risk"]["securityReview"], expected)
+        machine_review = self.signed_review(self.auth)
+        self.journal = {}
+        reviews = [machine_review, approval]
+        evidence = self.evidence([self.pr(head=self.auth, labels=["security-reviewed"], reviews=reviews)])
+        self.assertEqual(evidence["risk"]["securityReview"], "completed")
+        self.assertEqual(evidence["risk"]["intermediate"]["verdict"], "not run")
+        self.assertEqual([item["assessor"] for item in evidence["risk"]["ignoredReviews"]], [CODEX])
+        unsigned = self.run_tool(["12", "--evidence"], [self.pr(head=self.auth, reviews=reviews)])
+        self.assertNotEqual(unsigned.returncode, 0)
+        self.assertIn("authenticated principal evidence unavailable", unsigned.stderr)
 
 
 class PrincipalSecurity(Values):
