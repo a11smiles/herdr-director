@@ -168,6 +168,7 @@ import datetime
 import json
 import os
 import re
+import shlex
 import sys
 import subprocess
 from pathlib import Path
@@ -319,7 +320,9 @@ Child = collections.namedtuple("Child", "repository number iteration item")
 # Requirement's under one Feature.
 BOUNDARY = {"Task": "Requirement", "Requirement": "Feature"}
 NO_BLOCKERS = "The new Requirement is created with no blockers"
-LINK_ADVICE = "add the link with .claude/scripts/edit-issue.sh blocked-by %d %d"
+def link_advice(issue, blocker):
+    command = shlex.join([str(KIT / "scripts/edit-issue.sh"), "blocked-by", str(issue), str(blocker)])
+    return "add the link with " + command
 MOVE = ("Needed move (product owner, by hand on the project): #%d (%s, %s) is blocked by #%d (%s, %s): move %s")
 
 
@@ -1520,11 +1523,11 @@ def make_links(number, url, links, advise):
             print("#%d is already blocked by #%d" % (feature, other), flush=True)
         else:
             try:
-                guarded(number, url, LINK_ADVICE % (feature, other),
+                guarded(number, url, link_advice(feature, other),
                         lambda: edit_issue.link("blocked-by", feature, other))
             except set_status.Failure as error:
                 raise same_kind(error, "\n".join([str(error)] + [
-                    "new-issue: " + LINK_ADVICE % (each, then) for each, then, kept in links[index + 1:] if not kept]))
+                    "new-issue: " + link_advice(each, then) for each, then, kept in links[index + 1:] if not kept]))
         for line in advise(links[index]):
             print(line)
 
@@ -1538,7 +1541,7 @@ def unmade(code, links):
     """`code`; for an exit that made no links, each link to add is named on stderr."""
     for feature, other, already in links if code else []:
         if not already:
-            print("new-issue: " + LINK_ADVICE % (feature, other), file=sys.stderr)
+            print("new-issue: " + link_advice(feature, other), file=sys.stderr)
     return code
 
 
@@ -1570,7 +1573,8 @@ def settle(number, url, spec, expected, project_id, target):
             and set_status.TRACKER.get("requirementCoverage")):
         guarded(number,url,CHECK % "Iteration",lambda:set_iteration(project_id,number,target))
         target=None
-    code = guarded(number, url, "finish it with .claude/scripts/set-status.sh %d %s" % (number, spec.status),
+    command = shlex.join([str(KIT / "scripts/set-status.sh"), str(number), spec.status])
+    code = guarded(number, url, "finish it with " + command,
                    lambda: set_status.set_status(number, spec.status))
     return code or check_fields(number, url, expected, project_id, target)
 
