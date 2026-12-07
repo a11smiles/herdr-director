@@ -167,7 +167,7 @@ def due(a, state):
     d = datetime.fromtimestamp(since / 1000).replace(second=0, microsecond=0) + timedelta(minutes=1)
     end = datetime.fromtimestamp(now / 1000)
     while d <= end:
-        if cron_match(c, d):
+        if cron_match(c, d) and ("times" not in sch or d.strftime("%H:%M") in sch["times"]):
             return True
         d += timedelta(minutes=1)
     return False
@@ -212,15 +212,6 @@ def process_clone(repo, selected=None):
     return clone
 
 
-DEFAULT_SLOTS = {
-    "completed-work-review": {"minutes":[0]}, "train-build": {"minutes":[17]},
-    "train-promotion": {"minutes":[30],"hours":[1,13],"oncePerWallTime":True},
-    "question-sweep": {"minutes":[53]}, "progress": {"minutes":[17]},
-    "stall-watchdog": {"minutes":[7,37]}, "review-repair": {"minutes":[11,41]},
-    "coaching": {"minutes":[43],"hours":[9]},
-}
-
-
 def install_start_hook(clone):
     settings = os.path.join(clone,".claude","settings.local.json")
     if os.path.realpath(settings) != settings:
@@ -257,7 +248,7 @@ def register_process(repo, selected=None):
         previous = read_json(schedule_path, None) if legacy else None
         if legacy and not isinstance(previous,dict):
             raise ValueError("invalid legacy schedules")
-        schedules = config.get("schedules",previous if legacy else {"timezone":"America/New_York","jobs":{}})
+        schedules = config.get("schedules", previous or {})
         if legacy and "schedules" in config and any(
                 value != schedules.get(key) for key,value in previous.items() if key != "jobs"
         ):
@@ -266,11 +257,11 @@ def register_process(repo, selected=None):
                 settings != schedules["jobs"].get(job) for job,settings in previous["jobs"].items()
         ):
             raise ValueError("conflicting project job schedules")
-        schedules.setdefault("timezone","America/New_York")
-        slots = schedules["jobs"]
-        missing = [job for job in PROCESS_JOBS if job not in slots]
-        for job in missing:
-            slots[job] = dict(DEFAULT_SLOTS[job],group="train" if job in TRAIN_JOBS else "session-timers")
+        sys.path.insert(0, os.path.expanduser("~/.process"))
+        from runtime.settings import migrate_schedules, schedule_settings
+        initial = json.dumps(config,sort_keys=True)
+        migrate_schedules(config,schedules)
+        slots = schedule_settings(config)["jobs"]
         path = os.path.join(DIR,"automations.json")
         registry = read_json(path, None) if os.path.exists(path) else {"items":[]}
         if not isinstance(registry,dict) or not isinstance(registry.get("items"),list):
@@ -280,9 +271,13 @@ def register_process(repo, selected=None):
             same = [a for a in registry["items"] if a.get("id") == aid or
                     (a.get("repo") == repo and a.get("processJob") == job)]
             slot = slots[job]
-            minutes = ",".join(map(str,slot["minutes"]))
-            hours = ",".join(map(str,slot["hours"])) if "hours" in slot else "*"
+            times = slot.get("times")
+            minutes = ",".join(map(str,sorted({int(t[3:]) for t in times}) if times else slot["minutes"]))
+            hours = (",".join(map(str,sorted({int(t[:2]) for t in times}))) if times else
+                     ",".join(map(str,slot["hours"])) if "hours" in slot else "*")
             schedule = {"cron":f"{minutes} {hours} * * *"}
+            if times:
+                schedule["times"] = times
             if same:
                 if len(same) != 1 or same[0].get("id") != aid or same[0].get("repo") != repo or same[0].get("processJob") != job:
                     raise ValueError("ambiguous managed automation")
@@ -295,8 +290,7 @@ def register_process(repo, selected=None):
                 registry["items"].append(row)
             if selected:
                 row["checkout"] = clone
-        if missing or "schedules" not in config or legacy:
-            config["schedules"] = schedules
+        if initial != json.dumps(config,sort_keys=True):
             write_json(config_path,config)
         install_start_hook(clone)
         write_json(path,registry)

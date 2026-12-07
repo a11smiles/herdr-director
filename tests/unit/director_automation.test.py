@@ -47,6 +47,11 @@ class ManagedRegistrationTests(unittest.TestCase):
             profile.mkdir(parents=True)
             slug = "sample/managed"
             repo = home / "a checkout"
+            installed = home / ".process"
+            (installed / "runtime").mkdir(parents=True)
+            source = PROGRAM.parents[2] / ".process"
+            for name in ("config.json", "runtime/settings.py"):
+                (installed / name).write_bytes((source / name).read_bytes())
             project = repo / ".process"
             (project / "project").mkdir(parents=True)
             jobs = {"completed-work-review":{"minutes":[0]}, "train-build":{"minutes":[15]},
@@ -85,7 +90,7 @@ class ManagedRegistrationTests(unittest.TestCase):
             expected = {*jobs, "question-sweep", "progress", "stall-watchdog", "review-repair", "coaching"}
             self.assertEqual({entry["processJob"] for entry in registered[1:]}, expected)
             self.assertTrue(all(entry["active"] for entry in registered[1:]))
-            self.assertEqual(set(json.loads(binding.read_bytes())["schedules"]["jobs"]), expected)
+            self.assertEqual(json.loads(binding.read_bytes())["schedules"], {"jobs":{"train-build":{"minutes":[15]}}})
             self.assertFalse((project/"project/schedules.json").exists())
             self.assertEqual(next(e["schedule"]["cron"] for e in registered[1:] if e["processJob"]=="train-build"),"15 * * * *")
             second = register()

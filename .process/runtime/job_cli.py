@@ -124,10 +124,12 @@ def collect_due(cfg, store, now, read_queue=train_inventory, read_reviews=None, 
 
 
 def schedules(project):
-    if "schedules" in project.get("project", {}):
-        return project["project"]["schedules"]
+    from .settings import schedule_settings
     root = Path(project["root"])
-    file = (root/".process/project/schedules.json").resolve(strict=True)
+    old = root/".process/project/schedules.json"
+    if not old.exists():
+        return schedule_settings(project["project"])
+    file = old.resolve(strict=True)
     if not file.is_relative_to(root):
         raise ValueError("schedule escaped project")
     return json.loads(file.read_text())

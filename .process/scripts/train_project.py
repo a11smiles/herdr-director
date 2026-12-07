@@ -1,6 +1,19 @@
 """Select the project checkout for installed and repository-local train commands."""
 import os
 from pathlib import Path
+import runpy
+
+
+def effective_project(value):
+    """Use the shared release settings for commands running from the installed kit."""
+    directory = Path(__file__).resolve().parent
+    if directory.name != "scripts":
+        return value
+    kit = directory.parent
+    if not (kit / "config.json").is_file() or not (kit / "runtime/settings.py").is_file():
+        return value
+    settings = runpy.run_path(str(kit / "runtime/settings.py"))
+    return settings["merge"](settings["shared_settings"](), value)
 
 
 def project_file(scripts=None):

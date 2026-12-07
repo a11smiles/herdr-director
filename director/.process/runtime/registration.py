@@ -141,9 +141,7 @@ def initialize_project(checkout, slug):
                     if line.startswith("ref: refs/heads/") and line.endswith("\tHEAD")]
         if len(branches) != 1 or not branches[0]:
             raise Refused("origin has no default branch yet")
-        defaults = {"repository": {"host": "github", "slug": slug, "defaultBranch": branches[0]},
-                    "stageTargets": {}, "director": {"settings": {"openPrLimit": 3}},
-                    "train": {"branchPrefix": "train/"}}
+        defaults = {"repository": {"host": "github", "slug": slug, "defaultBranch": branches[0]}}
         folder.mkdir(exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=folder, mode="w") as draft:
             json.dump(defaults, draft, indent=2)

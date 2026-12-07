@@ -9,6 +9,7 @@ import stat
 import subprocess
 
 from .dispatch import Refused
+from .settings import merge, shared_settings
 
 
 def registered_program(binding, role):
@@ -67,4 +68,5 @@ def project_binding(cwd):
     from .contracts import project_values,project_targets
     project_values(data)
     project_targets(data)
+    data = merge(shared_settings(), data)
     return {"slug": slug, "root": str(root), "branch": branch, "project": data}

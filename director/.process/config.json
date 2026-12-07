@@ -1,0 +1,29 @@
+{
+  "scripts": {
+    "setStatus": "@process",
+    "startTask": "@process",
+    "planRecord": "@process"
+  },
+  "director": {"settings": {"openPrLimit": 3}},
+  "train": {
+    "branchPrefix": "train/",
+    "promotions": ["01:30", "13:30"],
+    "timeZone": "America/New_York",
+    "mergeMethod": "merge",
+    "readyStatus": "Ready",
+    "mergedStatus": "Merged",
+    "dropStatus": "Not Ready"
+  },
+  "schedules": {
+    "jobs": {
+      "completed-work-review": {"group": "train", "minutes": [0]},
+      "train-build": {"group": "train", "minutes": [17]},
+      "train-promotion": {"group": "train", "oncePerWallTime": true},
+      "question-sweep": {"group": "session-timers", "minutes": [53]},
+      "progress": {"group": "session-timers", "minutes": [17]},
+      "stall-watchdog": {"group": "session-timers", "minutes": [7, 37]},
+      "review-repair": {"group": "session-timers", "minutes": [11, 41]},
+      "coaching": {"group": "session-timers", "minutes": [43], "hours": [9]}
+    }
+  }
+}

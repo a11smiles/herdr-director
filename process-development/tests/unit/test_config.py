@@ -10,6 +10,21 @@ from kit.runtime.train_source import git
 
 
 class ConfigTests(unittest.TestCase):
+    def test_partial_train_override_drives_both_real_promotion_slots(self):
+        from datetime import datetime, timezone
+        from kit.runtime.settings import migrate_schedules, schedule_settings
+        from kit.runtime.scheduler import due
+        project = {"train": {"timeZone": "UTC", "promotions": ["07:05", "15:40"]}}
+        plan = schedule_settings(project)
+        for hour, minute, expected in [(7, 5, True), (15, 40, True), (7, 40, False), (15, 5, False)]:
+            at = datetime(2026, 12, 7, hour, minute, tzinfo=timezone.utc)
+            self.assertEqual(any(job == "train-promotion" for job, _ in due(
+                "example/project", at, schedules=plan, train_enabled=True)), expected)
+        migrated = {}
+        migrate_schedules(migrated, {"jobs": {"train-build": {"minutes": [17]},
+                          "train-promotion": {"minutes": [30], "hours": [1, 13]}}})
+        self.assertEqual(migrated, {})
+
     def test_shared_programs_work_without_checkout_wrappers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -41,7 +56,8 @@ class ConfigTests(unittest.TestCase):
             self.assertTrue(result["created"])
             data = json.loads(file.read_bytes())
             self.assertEqual(data["repository"]["defaultBranch"], "trunk")
-            self.assertEqual(data["train"]["branchPrefix"], "train/")
+            self.assertEqual(set(data), {"repository"})
+            self.assertEqual(project_binding(root)["project"]["train"]["branchPrefix"], "train/")
             kit = Path(__file__).resolve().parents[2]/"kit"
             workflow = ".github/workflows/trusted-train.yml"
             assets = {workflow: kit/"templates/trusted-train.yml"}
@@ -50,7 +66,7 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(set(result["installed"]), set(assets))
             for path, source in assets.items():
                 self.assertEqual((root/path).read_bytes(), source.read_bytes())
-            data["director"]["settings"]["openPrLimit"] = 1
+            data["director"] = {"settings": {"openPrLimit": 1}}
             original = json.dumps(data)
             file.write_text(original)
             self.assertFalse(initialize_project(root, "example/project")["created"])
