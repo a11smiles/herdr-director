@@ -1,7 +1,7 @@
 """Check a task PR's delivery text and commit messages before it is set Complete (#1481). Run through
 delivery-check.sh.
 
-The PR is read with `gh pr view <pr> --repo DiscipledChurch/multipli` (body, head branch, head commit and
+The PR is read with `gh pr view <pr> --repo <registered-repository>` (body, head branch, head commit and
 closingIssuesReferences); its head branch must be `issue-<n>-<name>`. Its commits and their messages come from git,
 never from gh's commits list, which holds only the oldest 100. The task is the issue the PR closes: its one
 closingIssuesReferences entry, or for a queued PR, which has none (#1486), the one closing keyword on its body's own
@@ -120,7 +120,7 @@ HEAD = re.compile(LINE + r"Head:[ \t]*`?([0-9a-f]{7,40})(?![0-9A-Za-z_])")
 LANE = re.compile(LINE + r"Lane:[ \t]*([A-Za-z]+)")
 REFS = re.compile(LINE + r"Refs[ \t]+#([0-9]+)")
 INDENTED_CODE = re.compile(r" {4}| *\t")  # a line indented four or more spaces, or by a tab, is code
-# A SHA stands alone: no word character or hyphen joined to either end, so a name such as multipli-72-sql-295922e6
+# A SHA stands alone: no word character or hyphen joined to either end, so a name such as database-72-sql-295922e6
 # isn't one; backticks, spaces and parentheses around it are fine. A run of digits only is a SHA only when it names a
 # commit (sha_problems).
 SHA = re.compile(r"(?<![0-9A-Za-z_-])[0-9a-f]{7,40}(?![0-9A-Za-z_-])")

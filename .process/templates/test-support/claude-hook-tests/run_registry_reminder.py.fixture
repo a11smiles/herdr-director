@@ -512,6 +512,10 @@ class ProjectTests(HookCase):
         copied = os.path.join(copy, ".process", "adapters", "claude", "hooks")
         os.makedirs(copied)
         shutil.copy2(os.path.join(self.project, ".process", "project.json"), os.path.join(copy, ".process"))
+        kit = os.path.dirname(os.path.dirname(shared_state))
+        shutil.copy2(os.path.join(kit, "config.json"), os.path.join(copy, ".process"))
+        os.makedirs(os.path.join(copy, ".process", "runtime"))
+        shutil.copy2(os.path.join(kit, "runtime", "settings.py"), os.path.join(copy, ".process", "runtime"))
         os.makedirs(os.path.join(copy, ".plans"))
         for name in ("registry-reminder.sh", "registry-reminder.py"):
             shutil.copy2(os.path.join(os.path.dirname(os.path.abspath(hook)), name), os.path.join(copied, name))

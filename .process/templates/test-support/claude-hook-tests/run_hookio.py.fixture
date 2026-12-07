@@ -840,17 +840,14 @@ class SweepTests(HookCase):
         # TMPDIR outside the sweep repository, so a runner's "not a repository" folder isn't inside one
         env = {"PATH": os.environ.get("PATH", ""), "HOME": self.tmp, "TMPDIR": self.tmp, "GIT_CONFIG_NOSYSTEM": "1"}
         # Nested runners use the installed scripts while keeping all mutable state inside the sweep's HOME.
-        kit = "/run/process-kit" if os.path.isdir("/run/process-kit") else os.path.expanduser("~/.process")
         private_kit = os.path.join(self.tmp, ".process")
-        os.makedirs(private_kit, exist_ok=True)
-        for name in ("scripts", "adapters", "config.json", "runtime"):
-            os.symlink(os.path.join(kit, name), os.path.join(private_kit, name))
+        sweep = os.path.join(self.tmp, "sweep")
+        os.symlink(os.path.join(sweep, ".process"), private_kit)
         python = self.sweep_python(env)
         self.assertIsNotNone(python, "no python3 on PATH writes bytecode by default: %s" % env["PATH"])
         self.assertEqual(self.bytecode_flags(python, env), (0, "None False\n", ""), python)
         # Its folder first, so the hooks the runners start run under it too, not Apple's slower stub (#700)
         env["PATH"] = os.path.dirname(python) + os.pathsep + env["PATH"]
-        sweep = os.path.join(self.tmp, "sweep")
         copy = os.path.join(sweep, ".claude")
         repository = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(hooks))))
         shutil.copytree(os.path.join(repository, ".claude"), copy, symlinks=True,

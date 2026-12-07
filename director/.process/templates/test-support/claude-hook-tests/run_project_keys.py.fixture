@@ -147,7 +147,7 @@ class StateScriptTests(HookCase):
                 self.assertIn("tools/record-event", text)
                 self.assertNotIn("state.sh", text)
 
-    def test_absent_state_command_is_omitted_from_every_consumer(self):
+    def test_absent_override_uses_installed_state_command_for_every_consumer(self):
         del self.config["scripts"]["state"]
         for name in ("session-state", "registry-reminder", "command-guard"):
             with self.subTest(hook=name):
@@ -156,7 +156,7 @@ class StateScriptTests(HookCase):
                     if name == "command-guard" else None)
                 result = self.run_hook(name, event)
                 text = result.stderr.decode() if name == "command-guard" else self.context(result)
-                self.assertNotIn("state.sh", text)
+                self.assertIn(str(ROOT / ".process/scripts/state.sh"), text)
                 self.assertNotIn("tools/record-event", text)
                 if name == "command-guard":
                     self.assertEqual(result.returncode, 2)
@@ -222,7 +222,7 @@ class RegistryCommandTests(HookCase):
                 if "has no Running" in text:
                     self.assertIn("record-event agent-start", text)
 
-    def test_absence_omits_commands_in_agent_and_send_branches(self):
+    def test_agent_and_send_use_the_installed_state_command_without_an_override(self):
         del self.config["scripts"]["state"]
         self.write("notes/team state é.md", STATE)
         for tool in ("Agent", "SendMessage"):
@@ -232,9 +232,9 @@ class RegistryCommandTests(HookCase):
                              "subagent_type": "developer", "description": "sample"},
                              "tool_response": {"status": "async_launched", "agentId": target}}
                     text = self.context(self.run_hook("registry-reminder", event))
-                    self.assertNotIn("state.sh", text)
+                    self.assertIn("state.sh log", text)
                     self.assertNotIn("record-event", text)
-                    self.assertNotIn("agent-start", text)
+                    self.assertEqual("agent-start" in text, target == "agent-b")
 
 
 class OpenPrTests(HookCase):
@@ -247,12 +247,12 @@ class OpenPrTests(HookCase):
         self.assertIn(b"tools/propose-change", result.stderr)
         self.assertNotIn(b"open-pr.sh", result.stderr)
 
-    def test_absent_pr_command_is_omitted_without_allowing_the_command(self):
+    def test_absent_pr_override_names_the_installed_command_in_the_refusal(self):
         del self.config["scripts"]["openPr"]
         result = self.run_hook("command-guard")
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, b"")
-        self.assertNotIn(b"open-pr.sh", result.stderr)
+        self.assertIn(os.fsencode(ROOT / ".process/scripts/open-pr.sh"), result.stderr)
         self.assertNotIn(b"tools/propose-change", result.stderr)
 
 
@@ -273,14 +273,15 @@ class IssueAdviceTests(HookCase):
         self.assertIn("tools/change-issue", both)
         self.assertIn("tools/move-status", both)
 
-    def test_absent_commands_are_omitted_without_allowing_the_commands(self):
+    def test_absent_overrides_name_the_installed_commands_in_the_refusals(self):
         for key in ("newIssue", "editIssue", "setStatus"):
             del self.config["scripts"][key]
-        for command in ("gh issue create", "gh issue close 5", "gh project item-edit --id x"):
+        for command, script in (("gh issue create", "new-issue.sh"), ("gh issue close 5", "edit-issue.sh"),
+                                ("gh project item-edit --id x", "set-status.sh")):
             with self.subTest(command=command):
                 text = self.refused(command)
                 self.assertNotIn("tools/", text)
-                self.assertNotIn(".sh", text)
+                self.assertIn(str(ROOT / ".process/scripts" / script), text)
 
 
 class WrongTypeTests(HookCase):

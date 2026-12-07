@@ -151,6 +151,7 @@
       "description": "Board used by this project's issue and status operations.",
       "properties": {
         "iterationTaskCap": {"type": "integer", "minimum": 1},
+        "iterationField": {"type": "string", "minLength": 1, "description": "Name of the board field used for iteration placement. Defaults to Iteration."},
         "number":{"type":"integer","minimum":1,"description":"Board number."},
         "owner":{"type":"string","description":"Account or organization owning the board."},
         "statusField":{"type":"string","description":"Board field containing the issue status."},

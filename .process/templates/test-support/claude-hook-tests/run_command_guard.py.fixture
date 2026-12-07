@@ -890,14 +890,16 @@ class IssueHookTests(HookCase):
     def test_a_mutation_behind_a_deep_fragment_diamond_is_still_refused(self):
         self.check_cheap(diamond_command("mutation", 'updateIssue(input: {}) { clientMutationId }'), EDIT_LINE)
 
-    def test_absent_script_keys_keep_the_refusals_without_advice(self):
+    def test_absent_overrides_keep_refusals_with_installed_command_advice(self):
         with open(os.path.join(self.project, ".process", "project.json"), "w", encoding="utf-8") as file:
             json.dump({"scripts": {}}, file)
-        for command, line in (("gh issue create", "Direct issue creation is refused."),
-                              ("gh issue close 5", "Direct issue edits are refused."),
-                              ("gh project item-edit --id x", "Direct issue edits are refused.")):
+        for command, script in (("gh issue create", "new-issue.sh"), ("gh issue close 5", "edit-issue.sh"),
+                                ("gh project item-edit --id x", "set-status.sh")):
             with self.subTest(row=command):
-                self.assert_refused(self.run_bash(command), err=line + "\n")
+                result = self.run_bash(command)
+                self.assertEqual((result.code, result.out), (2, ""))
+                installed = os.path.realpath(os.path.join(hooks, "..", "..", "..", "scripts", script))
+                self.assertIn(installed, result.err)
 
 
 class SetsVariableTests(HookCase):

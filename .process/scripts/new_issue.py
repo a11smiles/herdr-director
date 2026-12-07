@@ -1,4 +1,4 @@
-"""Create an issue in DiscipledChurch/multipli with every field set, add it to org project 2 with a Status, and read
+"""Create an issue in the registered repository, add it to the configured project board with a Status, and read
 every field back. Run through new-issue.sh.
 
 Arguments: `<title> <body-file> <Todo|Planned|Asked>`, always the first three whatever they start with, then
@@ -7,7 +7,7 @@ Arguments: `<title> <body-file> <Todo|Planned|Asked>`, always the first three wh
 and a Question the `question` label (#1693), whether or not it is supplied, once each (an automatic label doesn't
 satisfy the required --label, and every label must exist in the repository). --milestone is an open milestone's title.
 --parent is required for a Task, Requirement or Question and refused for a Feature or Bug (the hierarchy rule); the
-parent and each --blocked-by (repeated, never a comma list) are plain issue numbers of DiscipledChurch/multipli, open
+parent and each --blocked-by (repeated, never a comma list) are plain issue numbers of the registered repository, open
 issues that aren't pull requests, a URL or another repository is refused, a blocker isn't repeated or the parent. The
 iteration is computed, never supplied (#2312, #2335): any `--iteration*` option, in any case, is refused, naming the
 rule that only a Task of a Requirement under work is placed in the current iteration (#2337).
@@ -116,7 +116,7 @@ been created by any refusal.
 Then, in order: set_status.status_ids reads the project's Status IDs (so a missing project, scope, field or option
 fails before any issue exists; the project query and the Iteration field are each read once per run); the parent is
 read (read_back) and the Iteration field, the iteration is computed, and `Iteration: <title or none (backlog)> (rule: <rule>)` is printed and flushed; `gh issue
-create --repo DiscipledChurch/multipli --title <title> --body-file <path> --type <kind> --milestone <title> --label
+create --repo <registered-repository> --title <title> --body-file <path> --type <kind> --milestone <title> --label
 <name>... [--parent <n>] [--blocked-by <n>]...` creates the issue, whose number
 comes only from a full match of the URL it prints; `Created #<n>: <url>` is printed and flushed; then
 set_status.set_status reads the new issue as GitHub shows it and applies set-status.sh's Question rule
@@ -137,7 +137,7 @@ Exit codes: 0 created, added to project 2, set and read back with every field as
 an unreadable body file (no gh call); 2 refused (a supplied iteration, Done, Ready, Not Ready or Answered, or a missing
 or invalid input, all before anything is created; or, after the Created line, the Question rule, with the issue left
 open and off the project); 3 a gh call failed or returned unexpected output, the printed URL isn't an issue in
-DiscipledChurch/multipli, or a field read back differs (after creation, the line names the issue and what to do with
+the registered repository, or a field read back differs (after creation, the line names the issue and what to do with
 it: finish the Status with set-status.sh, or edit the fields named on the issue; never rerun new-issue.sh); 75 a
 rate limit (gh's exit 75 or its rate-limit text, as set_status.rate_limited classifies it, #2362): the run ends at once,
 after its `new-issue: <line>` (naming, after a Created line, the issue and what to finish), with no further gh call and
@@ -186,7 +186,7 @@ if __name__ == "__main__":  # an importer (baseline-bugs.py, the tests) keeps it
 USAGE = ("usage: new-issue.sh <title> <body-file> <Todo|Planned|Asked> --kind <%s>"
          " --milestone <title> --label <name> [--label <name>]... [--parent <n>] [--blocked-by <n>]..."
          " [--tasks <n>] (the iteration is computed, never supplied; a parent and each blocker is a plain issue number"
-         " of DiscipledChurch/multipli; --tasks is the number of Tasks the new issue will hold, default 1)")
+         " of the registered repository; --tasks is the number of Tasks the new issue will hold, default 1)")
 SETTABLE = ("Todo", "Planned", "Asked")
 # The folder of the per-kind body templates (tests point it at a copy), and each kind's file in it.
 KIT = Path(__file__).resolve().parents[1]
@@ -1257,7 +1257,7 @@ class PartialCreate(set_status.Failure):
 
 
 def create_issue(spec):
-    """(number, URL) of a new issue in DiscipledChurch/multipli, from the URL `gh issue create` prints, made with the
+    """(number, URL) of a new issue in the registered repository, from the URL `gh issue create` prints, made with the
     spec's type, milestone, labels, parent and blockers (gh sets the type, parent and blockers after it makes the issue,
     and prints the URL last). Nonzero exit or output that isn't exactly one issue URL in the repository is a Failure
     that says an issue with the title may exist; a nonzero exit after a URL is a PartialCreate."""

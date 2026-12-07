@@ -1,4 +1,4 @@
-"""Edit an issue in DiscipledChurch/multipli and read the result back. Run through edit-issue.sh.
+"""Edit an issue in the registered repository and read the result back. Run through edit-issue.sh.
 
 Verbs and their read-backs:
   body <n> <file|->            `gh issue edit --body-file`: replaces the body; reads the REST record back.

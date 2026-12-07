@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Create an issue in DiscipledChurch/multipli with every field set, add it to org project 2 with a Status, and read
+# Create an issue in the registered repository, add it to the configured board with a Status, and read
 # every field back.
 # Usage: new-issue.sh <title> <body-file> <Todo|Planned|Asked> --kind <Feature|Requirement|Task|Bug|Question>
 #   --milestone <title> --label <name> [--label <name>]... [--parent <n>] [--blocked-by <n>]... [--tasks <n>]
@@ -7,7 +7,7 @@
 # --kind (case-sensitive) is the issue type. A Bug also gets the `bug` label and a Question the `question` label
 # (#1693), once each, whether or not you pass them. A Question is filed only with Asked, and Asked only for a Question.
 # --parent is required for a Task, Requirement or Question and refused for a Feature or Bug (the hierarchy rule).
-# --parent and each --blocked-by are plain issue numbers of DiscipledChurch/multipli (a URL, another repository or a
+# --parent and each --blocked-by are plain issue numbers of the registered repository (a URL, another repository or a
 # comma list is refused), open issues, not pull requests; repeat --blocked-by for each blocker. Every --label must exist
 # and --milestone must be an open milestone. The iteration is computed, never supplied: any --iteration option is
 # refused, naming the rule that only a Task of a Requirement under work is placed in the current iteration (#2337).
