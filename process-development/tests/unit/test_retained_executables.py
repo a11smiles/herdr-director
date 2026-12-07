@@ -12,6 +12,24 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class RetainedContractTests(unittest.TestCase):
+    def test_shared_delivery_check_runs_without_project_scripts(self):
+        scripts = ROOT / "kit/scripts"
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            (project / ".process").mkdir()
+            source = ROOT / "tests/fixtures/sample-project/.process/project.json"
+            shutil.copy2(source, project / ".process/project.json")
+            env = {**os.environ, "PROCESS_PROJECT_ROOT": directory}
+            check = subprocess.run([scripts / "delivery-check.sh"], cwd=project, env=env,
+                                   capture_output=True, text=True)
+            self.assertEqual(check.returncode, 1, check.stderr)
+            self.assertTrue(check.stderr.startswith("usage: delivery-check.sh "), check.stderr)
+            inspection = subprocess.run([sys.executable, "-B", "-c",
+                "import set_status; print(set_status.DELIVERY_CHECK)"],
+                env={**env, "PYTHONPATH": str(scripts)}, cwd=project, capture_output=True, text=True)
+            self.assertEqual(inspection.returncode, 0, inspection.stderr)
+            self.assertEqual(Path(inspection.stdout.strip()), scripts / "delivery-check.sh")
+
     def test_completion_gate_reads_the_selected_project_at_installed_and_hosted_paths(self):
         portable = ROOT/"kit/scripts"
         hosted = ROOT/"tests/fixtures/sample-project/.process/scripts"
