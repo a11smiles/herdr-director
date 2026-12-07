@@ -98,7 +98,7 @@ Lane: High
   instructions, "Operations" (checks follow risk lanes).
 - Q-trivial-matrix: the product owner, approved at 19:34:30 EST on
   2026-11-12 ("Q-trivial-matrix: approved"); recorded in
-  [ADR-0015](../../wiki/decisions/ADR-0015-Reusable-Process-Kit.md), item 2.
+  the originating project’s `wiki/decisions/ADR-0015-Reusable-Process-Kit.md`, item 2.
 - The `Lane:` line's form: the delivery check's `LANE` pattern (an optional
   list bullet, `Lane:`, optional spaces or tabs, then the lane word), which
   the commit check, where the project has one, reads in the same form

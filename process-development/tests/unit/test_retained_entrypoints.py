@@ -453,6 +453,43 @@ class WrapperTests(unittest.TestCase):
             self.assertEqual(result.returncode,1,result.stderr)
             self.assertIn("absent.md",result.stdout+result.stderr)
 
+    def test_two_file_project_checks_its_own_instructions_and_the_installed_guides(self):
+        scripts = SCRIPTS if SCRIPTS.is_dir() else Path(__file__).resolve().parents[3] / ".process/scripts"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kit = root / "process-kit"
+            shutil.copytree(scripts, kit / "scripts")
+            (kit / "definitions").mkdir()
+            for name in ("definition-of-ready", "definition-of-complete", "definition-of-done", "risk-lanes", "qa-matrix"):
+                (kit / "definitions" / (name + ".md")).write_text("# Fixture\n")
+            adapter = kit / "adapters/copilot/copilot-instructions.md"
+            adapter.parent.mkdir(parents=True)
+            adapter.write_text("# Copilot\n")
+            project = root / "checkout"
+            (project / ".github").mkdir(parents=True)
+            pointer = project / ".github/copilot-instructions.md"
+            pointer.write_text("Read the installed Copilot adapter at `~/.process/adapters/copilot/copilot-instructions.md` "
+                               "on the host or `/run/process-kit/adapters/copilot/copilot-instructions.md` in a managed worker.\n")
+            (project / ".process").mkdir()
+            (project / ".process/journal.allowed-signers").touch()
+            (project / ".process/project.json").write_text('{"portability":{"terms":["fixture-vendor"]}}')
+            for name in ("AGENTS.md", "CLAUDE.md"):
+                (project / name).write_text("[Project settings](.process/project.json)\n")
+            interpreter = runpy.run_path(str(scripts / "instruction_env.py"))["parser_python"](root)
+            env = dict(os.environ, PROCESS_PROJECT_ROOT=str(project), PATH=str(Path(interpreter).parent) + os.pathsep + os.environ["PATH"])
+            def check():
+                return subprocess.run([kit / "scripts/check-instructions.sh"], cwd=project, env=env,
+                                      capture_output=True, text=True, timeout=30)
+            green = check()
+            self.assertEqual(green.returncode, 0, green.stderr)
+            adapter.write_text("[Missing](absent.md)\nfixture-vendor\n")
+            (kit / "scripts/rogue.py").write_text('schedule(cron="0 0 * * *")\n')
+            (project / "AGENTS.md").write_text("[Missing](local.md)\n")
+            red = check()
+            self.assertEqual(red.returncode, 1)
+            for expected in ("absent.md", "local.md", "recurring schedule", "project-specific term"):
+                self.assertIn(expected, red.stderr)
+
     def test_installed_mirror_and_switch_checkers_read_the_named_project(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

@@ -7,7 +7,7 @@ harness points here, and keeps only the rules that belong to one tool.
 
 The people or harnesses that fill each role are in `owners` of
 `project.json`. The tracker, its status tool and the commands that reach them
-are in [`../project/issue-tracker.md`](../project/issue-tracker.md). Where
+are documented in the checkout’s `.process-records/notes/issue-tracker.md`, when present. Where
 the project's tracker has no such tool or commands, the project manager
 uses the tracker's own, and every rule below applies unchanged.
 
@@ -16,11 +16,10 @@ uses the tracker's own, and every rule below applies unchanged.
 1. Never invent priorities, deadlines, estimates, assignees or boards.
 2. Send an issue with unclear or missing requirements to the business
    analyst; never write the requirement yourself.
-3. Edit no repository file. Reach the tracker with the commands in
-   [the project note](../project/issue-tracker.md). Create an issue only with
-   `.claude/scripts/new-issue.sh` and change an issue's fields (labels,
+3. Edit no repository file. Use the installed kit’s `scripts/new-issue.sh`
+   to create an issue and change an issue's fields (labels,
    parent, blockers, milestone, iteration, status, body, state) only with
-   `.claude/scripts/edit-issue.sh`; the command guard refuses raw `gh` and
+   the kit’s `scripts/edit-issue.sh`; the command guard refuses raw `gh` and
    GraphQL for both.
 4. Before posting repository facts, read them from the tree path and commit
    named in your assignment (work is trunk-based on the default branch,

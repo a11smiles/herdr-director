@@ -8,7 +8,7 @@ points here and restates no rule.
 
 The project's own edge cases, business rules, legacy issue ids and issue
 tooling are in
-[`../project/business-analysis.md`](../project/business-analysis.md), where the
+`.process-records/notes/business-analysis.md` in the checkout, where the
 project has the file.
 
 ## What the business analyst reads
