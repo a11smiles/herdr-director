@@ -36,6 +36,15 @@ def project_settings(project):
         train = {key: value for key, value in train.items() if key != "buildRows"}
         project = {**project, "train": {**train, "buildCommands": commands}}
     defaults = shared_settings()
+    sandbox = project.get("sandbox")
+    if isinstance(sandbox, dict) and "additionalWriteProtected" in sandbox:
+        extra = sandbox["additionalWriteProtected"]
+        if "writeProtected" in sandbox or not isinstance(extra, list) or not all(isinstance(p, str) and p for p in extra):
+            raise ValueError("sandbox.additionalWriteProtected requires a list of additional paths")
+        project = {**project, "sandbox": {**sandbox, "writeProtected": [*defaults["sandbox"]["writeProtected"], *extra]}}
+        del project["sandbox"]["additionalWriteProtected"]
+    else:
+        defaults.pop("sandbox", None)
     if not isinstance(project.get("sqlPools"), dict) or "pools" not in project["sqlPools"]:
         defaults.pop("sqlPools", None)
     if "testSwitches" not in project:

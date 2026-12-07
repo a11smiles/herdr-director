@@ -1,4 +1,5 @@
 {
+  "sandbox": {"writeProtected": ["./.claude/scripts", "./.claude/settings.json", "./.claude/settings.local.json", "./.process/project.json"]},
   "stageDefaults": {"security": {"harness": "codex", "model": "gpt-6.2-sol"}},
   "state": {"file": ".plans/STATE.md"},
   "legacyPlanDirectories": [".process-records/plans", ".process/plans"],
