@@ -151,7 +151,8 @@ import time  # noqa: E402
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
 PROJECT_FILE = os.path.join(os.path.dirname(HERE), "project.json")
-if os.path.basename(os.path.dirname(HERE)) != ".process" or os.path.isfile(os.path.join(HERE, "..", "release-manifest.json")):
+if (os.path.basename(os.path.dirname(HERE)) != ".process" or os.path.isfile(os.path.join(HERE, "..", "config.json"))
+        or os.path.isfile(os.path.join(HERE, "..", "release-manifest.json"))):
     sys.path.insert(0,HERE)
     from train_project import project_file
     PROJECT_FILE = project_file(HERE)
@@ -274,6 +275,9 @@ def read_project():
     try:
         with open(PROJECT_FILE, encoding="utf-8") as f:
             project = json.load(f)
+        if os.path.isfile(os.path.join(HERE, "..", "config.json")):
+            import runpy
+            project = runpy.run_path(os.path.join(HERE, "train_project.py"))["effective_project"](project)
     except (OSError, ValueError) as error:
         raise Stop(1, "trunk-check: %s can't be read as JSON: %s" % (PROJECT_FILE, error))
     named(project, dict, PROJECT_FILE, "a JSON object")
@@ -689,6 +693,13 @@ class Run:
     def delivery_line(self):
         """The project's delivery check, run from the clone's root; its output goes to delivery.log."""
         command = [word.replace("<pr>", str(self.pr)) for word in self.project["delivery"]]
+        if any(word.startswith("@process/") for word in command):
+            import runpy
+            resolve = runpy.run_path(os.path.join(HERE, "train_project.py"))["shared_argument"]
+            try:
+                command = [resolve(word) for word in command]
+            except ValueError as error:
+                raise Stop(1, "trunk-check: " + str(error)) from error
         command = [os.path.join(self.root, word) if not os.path.isabs(word) and os.path.isfile(
             os.path.join(self.root, word)) else word for word in command]  # a script path is relative to the clone
         log = os.path.join(self.folder, "delivery.log")

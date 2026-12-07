@@ -173,7 +173,7 @@ import zoneinfo
 
 SCRIPTS = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, SCRIPTS)  # python3 -I leaves this folder off
-from train_project import effective_project, project_file
+from train_project import effective_project, project_file, shared_argument
 
 READ_LIMIT = 1 << 20
 MAX_LINES = 40
@@ -429,7 +429,11 @@ def load_module(name, path):
 def exemption_module(config):
     if config.exemption_path is None:
         return None
-    path = os.path.join(os.path.dirname(os.path.dirname(project_file())), config.exemption_path)
+    try:
+        selected = shared_argument(config.exemption_path)
+    except ValueError as error:
+        raise bad_config(str(error)) from error
+    path = os.path.join(os.path.dirname(os.path.dirname(project_file())), selected)
     if not os.path.isfile(path):
         raise bad_config("train.exemptionCheck %s isn't a file" % shown(config.exemption_path))
     try:

@@ -1,9 +1,24 @@
 """Select the project checkout for installed and repository-local train commands."""
 import os
 from pathlib import Path
+import re
 import runpy
 
 HOSTED_TRAIN_PREFIX = None
+
+
+def shared_argument(word):
+    """Resolve an installed-script marker without using the checkout, PATH or a user home."""
+    if not word.startswith("@process/"):
+        return word
+    match = re.fullmatch(r"@process/scripts/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)", word)
+    directory = Path(__file__).resolve().parent
+    if directory.name != "scripts" or not match:
+        raise ValueError("shared script unavailable in this environment: " + word)
+    program = directory / match[1]
+    if program.resolve() != program or not program.is_file():
+        raise ValueError("missing or invalid installed script: " + word)
+    return str(program)
 
 
 def effective_project(value):

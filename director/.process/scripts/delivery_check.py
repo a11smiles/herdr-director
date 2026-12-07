@@ -102,7 +102,17 @@ TRACEBACK = "Traceback (most recent call last):"
 FRAME = re.compile(r'^  File ".+", line [0-9]+(?:, in .+)?$')
 AMBIGUOUS = "ambiguous red failure evidence"
 FIELDS = "number,body,headRefName,headRefOid,closingIssuesReferences"
-MAIN_HEAD = "repos/%s/branches/main" % set_status.REPOSITORY
+def owner_branch_endpoint():
+    from urllib.parse import quote
+    # set_status reports any invalid or unreadable project before the first remote call.
+    if set_status.PROJECT_ERROR:
+        return None
+    with open(set_status.PROJECT_FILE, encoding="utf-8") as source:
+        branch = json.load(source).get("repository", {}).get("defaultBranch", "main")
+    return "repos/%s/branches/%s" % (set_status.REPOSITORY, quote(branch, safe=""))
+
+
+MAIN_HEAD = owner_branch_endpoint()
 TASK_BRANCH = re.compile(r"issue-([1-9][0-9]*)-.+")
 # A line's start, with an optional list bullet, before a field name.
 LINE = r"(?m)^[ \t]*(?:[-*][ \t]+)?"
@@ -158,7 +168,7 @@ QUESTION_QUERY = """query ExemptionQuestion($owner: String!, $name: String!, $nu
 QuestionSnapshot = collections.namedtuple("QuestionSnapshot", "repository title kind body last_edited comments")
 NOT_OWN = ("the PR head %s is reachable from main's head, so PR #%d has no commits "
            "of its own to check")
-NO_TASK = ("PR #%d closes no single DiscipledChurch/multipli task: closingIssuesReferences lists %d and the body has %d "
+NO_TASK = ("PR #%d closes no single " + (set_status.REPOSITORY or "repository") + " task: closingIssuesReferences lists %d and the body has %d "
            "closing keywords; it needs exactly one, such as Closes #<task>; " + set_status.ONE_TASK_RULE)
 
 

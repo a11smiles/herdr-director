@@ -13,6 +13,57 @@ SCRIPTS=Path(__file__).resolve().parents[2]/"kit/scripts"
 
 
 class WrapperTests(unittest.TestCase):
+    def test_installed_exemption_commands_and_hosted_script_boundary(self):
+        scripts = SCRIPTS if SCRIPTS.is_dir() else Path(__file__).resolve().parents[3] / ".process/scripts"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            subprocess.run(["git", "init", "-q", root], check=True)
+            config = root / ".process/project.json"
+            config.parent.mkdir()
+            config.write_text(json.dumps({"repository": {"slug": "example/second", "defaultBranch": "main"}}))
+            env = dict(os.environ, PROCESS_PROJECT_ROOT=str(root))
+            for name in ("record-exemption.sh", "exemption-wiki-check.sh"):
+                result = subprocess.run([scripts / name], cwd=root, capture_output=True, text=True, env=env)
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn("usage:", (result.stderr + result.stdout).lower())
+            link = subprocess.check_output(["python3", "-IB", "-c",
+                "import runpy,sys; print(runpy.run_path(sys.argv[1])['public_link'](7))",
+                str(scripts / "exemption_wiki_check.py")], cwd=root, env=env, text=True).strip()
+            self.assertEqual("https://github.com/example/second/wiki/Delivery-Exemptions#de-7", link)
+            check = runpy.run_path(str(scripts / "train_project.py"))["shared_argument"]
+            self.assertEqual(str(scripts / "delivery-check.sh"), check("@process/scripts/delivery-check.sh"))
+            self.assertEqual("tools/own-check", check("tools/own-check"))
+            with self.assertRaises(ValueError):
+                check("@process/scripts/../outside")
+            hosted = root / ".github/process-validator/train_project.py"
+            hosted.parent.mkdir(parents=True)
+            shutil.copy2(scripts / "train_project.py", hosted)
+            with self.assertRaises(ValueError):
+                runpy.run_path(str(hosted))["shared_argument"]("@process/scripts/delivery-check.sh")
+
+
+    def test_matrix_uses_the_selected_checkout_fixture_and_installed_command(self):
+        scripts = SCRIPTS if SCRIPTS.is_dir() else Path(__file__).resolve().parents[3] / ".process/scripts"
+        matrix = runpy.run_path(str(scripts / "qa-matrix.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            for relative, expected in (("tools/fixture.py", "tools/fixture.py"),
+                                       ("project/fixture.py", ".process/project/fixture.py")):
+                source = repo / expected
+                source.parent.mkdir(parents=True)
+                source.write_text("pass\n")
+                fixture = {"rows": ["one"], "projectScript": relative}
+                self.assertEqual(fixture, matrix["read_fixture"]({"matrixFixture": fixture}, [{"id": "one"}], str(repo)))
+                self.assertEqual(str(source), matrix["fixture_path"](repo, relative))
+            (repo / "tools/escape.py").symlink_to(repo / ".process/project/fixture.py")
+            for invalid in ("tools/escape.py", "tools/../outside.py", "/outside.py"):
+                with self.assertRaises(matrix["Failure"]):
+                    matrix["fixture_path"](repo, invalid)
+            argv = matrix["row_argv"]({}, ["bash", "@process/scripts/check-test-switches.sh"], str(repo))
+            self.assertEqual(["bash", str(scripts / "check-test-switches.sh")], argv)
+            with self.assertRaises(matrix["Failure"]):
+                matrix["row_argv"]({}, ["bash", "@process/scripts/../secret"], str(repo))
+
     def test_browser_failure_is_baseline_only_when_both_matrix_reports_name_it(self):
         parser = runpy.run_path(str(SCRIPTS / "baseline-compare.py"))
         with tempfile.TemporaryDirectory() as temp:

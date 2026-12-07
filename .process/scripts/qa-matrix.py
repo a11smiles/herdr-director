@@ -663,7 +663,15 @@ def row_folder(entry, clone, cwd=None):
 def row_argv(entry, command, clone):
     """The row's command, after the head's heavy-lock when the row is heavy."""
     admission = os.path.join(clone,HEAVY_LOCK) if LOCAL_KIT else os.path.join(HERE,"heavy-lock")
-    return ([admission] if entry.get("heavy") else []) + command
+    argv = []
+    for word in command:
+        if word.startswith("@process/"):
+            match = re.fullmatch(r"@process/scripts/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)", word)
+            if not match:
+                raise Failure("qa-matrix: invalid installed script reference: " + word)
+            word = os.path.join(HERE, match.group(1))
+        argv.append(word)
+    return ([admission] if entry.get("heavy") else []) + argv
 
 # G5: L419-L420 -> L421-L422
 def start_row(args, cwd, out, environ):
@@ -856,6 +864,19 @@ def cell(text):
         "\r", "\\r").replace("\n", "\\n")
 
 
+def fixture_path(clone, script):
+    """Resolve a project tool in the selected revision, including pre-migration checkouts."""
+    if not isinstance(script, str) or not re.fullmatch(r"(?:tools|project)/[A-Za-z0-9_-]+\.py", script):
+        raise Failure("qa-matrix: matrixFixture projectScript must name a Python file under tools/ or project/")
+    folder, filename = script.split("/")
+    root = os.path.realpath(clone)
+    parent = os.path.join(root, "tools") if folder == "tools" else os.path.join(root, ".process", "project")
+    source = os.path.join(parent, filename)
+    if os.path.commonpath([os.path.realpath(source), parent]) != parent:
+        raise Failure("qa-matrix: matrixFixture projectScript resolves outside " + folder + "/")
+    return source
+
+
 def read_fixture(project, entries, clone):
     """The optional project fixture contract, validated before any row starts."""
     if "matrixFixture" not in project:
@@ -871,12 +892,7 @@ def read_fixture(project, entries, clone):
     if (not isinstance(rows, list) or not all(isinstance(value, str) and value in ids for value in rows)
             or len(set(rows)) != len(rows)):
         raise Failure("qa-matrix: matrixFixture rows must be unique matrix IDs")
-    if not (isinstance(script, str) and re.fullmatch(r"project/[A-Za-z0-9_-]+\.py", script)):
-        raise Failure("qa-matrix: matrixFixture projectScript must name a Python file under project/")
-    source = os.path.join(clone, ".process", script)
-    project_root = os.path.join(os.path.realpath(clone), ".process", "project")
-    if os.path.commonpath([os.path.realpath(source), project_root]) != project_root:
-        raise Failure("qa-matrix: matrixFixture projectScript resolves outside project/")
+    source = fixture_path(clone, script)
     try:
         with regular_file(source, source):
             pass
@@ -989,7 +1005,7 @@ def take_options(args):
 def fixture_stage(action, fixture, clone, folder, path, timings, environ=None):
     """Run the project adapter in an owned process group and record its actual elapsed time."""
     repo = os.path.realpath(clone)
-    script = os.path.join(repo, ".process", fixture["projectScript"])
+    script = fixture_path(repo, fixture["projectScript"])
     admission = runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "heavy-lock.py"))
     interpreter = admission["native_process"](os.getpid())[0]
     options = adapter_options(action, environ)

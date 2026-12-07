@@ -17,6 +17,11 @@ def verifier_path(binding):
     # Older project configurations declared the parser and shipped this skill entry point.
     if verifier is None and train.get("exemptionCheck") == ".claude/scripts/delivery_check.py":
         verifier = ".claude/scripts/record-exemption.sh"
+    if verifier == "@process":
+        program = Path(__file__).resolve().parents[1] / "scripts/record-exemption.sh"
+        if program.resolve() != program or not program.is_file():
+            raise Refused("missing or invalid installed delivery exemption verifier")
+        return program
     if not isinstance(verifier,str) or not verifier or Path(verifier).is_absolute() or ".." in Path(verifier).parts:
         raise Refused("missing or invalid project delivery exemption verifier")
     root = Path(binding["root"]).resolve(strict=True)

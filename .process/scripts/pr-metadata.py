@@ -134,7 +134,7 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import agent_logs  # noqa: E402
-from train_project import effective_project, project_file  # noqa: E402
+from train_project import effective_project, project_file, shared_argument  # noqa: E402
 
 USAGE = ("usage: pr-metadata <pr> [--notes-only] [--write] [--json] | pr-metadata <pr> --notes-only --check | "
          "pr-metadata <pr> [--notes-only] --evidence | pr-metadata <pr> [--notes-only] --validate | "
@@ -1074,8 +1074,9 @@ def run_command(entry, pr, root):
             return "not run", None
         argv.append(arg.replace("<pr>", str(pr["number"])).replace("<issue>", str(issue)))
     try:
+        argv = [shared_argument(word) for word in argv]
         done = subprocess.run(argv, cwd=root, capture_output=True, timeout=1800)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return "not run", None
     if done.returncode == 0:
         return "passed", 0
