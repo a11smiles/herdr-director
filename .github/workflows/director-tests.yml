@@ -64,11 +64,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Legacy migration inspects every same-user working directory. The hosted
+          # runner has private service processes. Give these tests their own real
+          # /proc and drop back to the runner account before executing checkout code.
+          isolated() {
+            sudo /usr/bin/unshare --mount --pid --fork --kill-child --mount-proc \
+              /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+              /usr/bin/env HOME="$HOME" PATH="$PATH" "$@"
+          }
           case "$LANE" in
             director)
-              node tests/run.mjs
+              isolated node tests/run.mjs
               xvfb-run -a herdr-app check mods/director
               ;;
             retained-*) python3 -B process-development/run-tests.py --suite retained --shard "${LANE#retained-}/4" ;;
-            unit|integration) python3 -B process-development/run-tests.py --suite "$LANE" ;;
+            unit) isolated python3 -B process-development/run-tests.py --suite unit ;;
+            integration) python3 -B process-development/run-tests.py --suite integration ;;
           esac
