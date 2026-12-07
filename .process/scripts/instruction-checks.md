@@ -2,17 +2,21 @@
 
 `check-instructions.sh [repository-root]` checks the Copilot pointer, required
 definitions, instruction word limits, rendered CommonMark relative links,
-recurring schedules, and optional project portability terms. It defaults to the
-repository containing the script and reports failures as `file:line: message`.
+recurring schedules, and optional project portability terms. An installed kit
+selects the checkout from the argument, `PROCESS_PROJECT_ROOT`, or the current
+Git worktree. A legacy repository-local kit can check its adjacent checkout.
+Diagnostics identify the file and line.
 
 Use Python 3.9 or newer with `requirements-instructions.txt` installed in an
 isolated environment. For example, from the repository root:
 
 ```sh
-python3 -m venv /tmp/instruction-checks
-/tmp/instruction-checks/bin/python -m pip install --no-cache-dir --require-hashes -r .process/scripts/requirements-instructions.txt
-/tmp/instruction-checks/bin/python -I -B .process/scripts/check_instructions.py
-/tmp/instruction-checks/bin/python -I -B .process/scripts/tests/run_check_instructions.py
+kit="$HOME/.process"
+[ ! -d /run/process-kit ] || kit=/run/process-kit
+envdir="$(mktemp -d)"
+python3 -m venv "$envdir"
+"$envdir/bin/python" -m pip install --no-cache-dir --require-hashes -r "$kit/scripts/requirements-instructions.txt"
+"$envdir/bin/python" -I -B "$kit/scripts/check_instructions.py" "$PWD"
 ```
 
 Under `run-checks.sh`, whose `python3` lacks the parser, the test runner
@@ -29,6 +33,13 @@ permission is refused, as is a linked lock file, even when a ready mark exists.
 The pinned CommonMark parser decides which text renders as links. Undefined
 reference labels and code examples are literal text. Local fragments must match
 rendered headings, explicit HTML anchors, or valid source line anchors.
+
+In a two-file checkout the Copilot pointer and top-level agent instructions
+belong to the project. The definitions and role guides belong to the shared
+kit. The checker validates links within their owning tree, checks scheduling
+directives in published guides and programs, and applies the project's
+portability terms to the shared guidance. Machine journals and vetting
+worktrees are outside the instruction directories.
 
 Schedule checks reject operational cadence directives, concrete cron
 declarations, and active Python scheduling calls. They permit receipt timestamps,
