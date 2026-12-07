@@ -291,7 +291,9 @@ def read_project():
     if not owner or not name:
         raise Stop(1, "trunk-check: repository.slug must be owner/name")
     since = named(project["review"]["noStackSince"], str, "review.noStackSince", "a non-empty string")
-    files = named(project["train"]["generatedFiles"], list, "train.generatedFiles", "a non-empty list of paths or resolvers")
+    files = project["train"]["generatedFiles"]
+    if not isinstance(files, list):
+        raise Stop(1, "trunk-check: train.generatedFiles must be a list of paths or resolvers")
     command = named(project["review"]["deliveryCheck"], list, "review.deliveryCheck", "a non-empty argument list")
     for n, entry in enumerate(files):
         if not isinstance(entry, dict):
