@@ -202,11 +202,14 @@ def launch_principal(cfg,store,capacity,enabled,slot,job,storage,observe):
     files = {"packet.json":canonical(packet),"assignment-evidence.json":canonical(identity)}
     for change in packet["changes"]:
         files[f'pr-{change["pr"]}.patch'] = read_plan(storage,change["patch"])
+    if packet.get("aggregate"):
+        files["train.patch"] = read_plan(storage,packet["aggregate"]["patch"])
     brief = """Read /run/process-grant/guidance/worker.md and guidance/herdr.md. Acknowledge with
 /run/process-grant/process-worker ack. Review only the selected PR patches in the grant, together on the
 assembled train head. Include the interactions between those changes. Copy assignment-evidence.json to your
 assessment. Add results, an object keyed by every selected PR number with assessor (the packet's assessor),
 verdict (pass or fail), and findings (each has level R0 through R3 and a one-line summary with location).
+When train.patch is present, review the complete assembly diff and include a separate result keyed by the train PR number.
 Settle approved /tmp/assessment.json with /run/process-grant/process-worker when the assessment is complete.
 The broker applies the project's risk thresholds to your findings and publishes them."""
     return deliver_train_review(cfg,store,capacity,enabled,binding,args,admit,spec,brief,files,head,fresh)
@@ -217,12 +220,13 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
     publication = (state["tasks"][str(issue)]["publication"] if coaching_slot is None
                    else state["jobs"][coaching_slot]["published"])
     pr,head = publication["pr"],publication["head"]
-    settings = binding["project"]["prMetadata"]["security"]
+    settings = binding["project"].get("prMetadata", {}).get("security", {})
     spec = cfg["targets"]["security"]
     target=binding["project"].get("stageTargets",{}).get("security",{})
-    model = target.get("model",settings.get("intermediateModel"))
-    if (not model or spec.get("model")!=model or spec["harness"]!=target.get("harness","codex")
-            or cfg["targets"]["coaching" if coaching_slot else "development"].get("model","").casefold()==model.casefold()):
+    model = target.get("model",settings.get("intermediateModel",spec.get("model")))
+    author_model = cfg["targets"]["coaching" if coaching_slot else "development"].get("model")
+    if (not model or spec.get("model")!=model or spec["harness"]!=target.get("harness",spec["harness"])
+            or (author_model or "").casefold()==model.casefold()):
         raise Refused("security requires the independent model registered for this project")
     def fresh():
         fence()
@@ -249,8 +253,9 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
             raise Refused("security review policy changed after assignment")
         result = existing["disposition"]
         verify_security(packet,existing,report,"revision-required" if result=="exhausted" else result)
-        review = publish_security(binding,existing,report,model,fresh)
-        return dict(securityReview=dict(action=existing["id"],head=head,verdict=report["verdict"],review=review))
+        review = publish_security(binding,existing,report,model,fresh,harness=spec["harness"])
+        return dict(securityReview=dict(action=existing["id"],head=head,verdict=report["verdict"],review=review,
+                                        assessor=spec["harness"]+":"+model))
     with review_checkout(binding) as source:
         base = git(source["root"],"rev-parse","HEAD")
         patch = review_patch(source["root"],pr,head,base,None,lambda raw:save_bytes(storage,raw))

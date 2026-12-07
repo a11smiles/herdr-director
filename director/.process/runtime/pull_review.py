@@ -16,11 +16,16 @@ from .dispatch import Refused
 from .tracker import query,status_queue
 
 
+def pull_facts(pull):
+    """GitHub can advance updatedAt while all measured review facts stay identical."""
+    return {key:value for key,value in pull.items() if key != "updatedAt"}
+
+
 def review_inputs(packet):
     """Identify the facts reviewed independently of polling times and journal history."""
     facts = {key:value for key,value in packet.items() if key not in {"reviewHistory","ownerReviewDependencies"}}
     if "pull" in facts:
-        facts["pull"] = {key:value for key,value in facts["pull"].items() if key != "updatedAt"}
+        facts["pull"] = pull_facts(facts["pull"])
     return hashlib.sha256(canonical(facts)).hexdigest()
 
 
@@ -404,7 +409,7 @@ def review_packet(binding,issue,pr,head,since=None,archive=None):
         qa_gate = review_qa_gate(source,pr,head)
         trunk = review_trunk(source,issue,pr,head)
         provenance = review_provenance(source,pr,head,before["body"])
-    if task_evidence(binding,issue,pr,head) != task or inspect_pull(binding,pr,head,include_body=True) != before:
+    if task_evidence(binding,issue,pr,head) != task or pull_facts(inspect_pull(binding,pr,head,include_body=True)) != pull_facts(before):
         raise Refused("scheduled review evidence changed during preparation")
     return dict(task=task,pull=before,metadata=metadata,scope=scope,previousHead=since,
                 exemptions=exemptions,qaGate=qa_gate,trunk=trunk,provenance=provenance,patch=patch,

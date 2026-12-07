@@ -4,6 +4,12 @@
 // the cx the app would give that click. Run from the repository: node tests/render/run.mjs
 import { problems, reset, walk, count } from "./el.mjs";
 import * as H from "./stubs/herdr.mjs";
+import { spawnSync, execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { fixtureUpdater } from "./signed-fixture.mjs";
 const store = await import(new URL("../../mods/director/lib/store.js", import.meta.url).href);
 const roi = await import(new URL("../../mods/director/lib/roi.js", import.meta.url).href);
 const M = await import(new URL("../../mods/director/lib/roi-math.js", import.meta.url).href);
@@ -345,6 +351,62 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
   const okPast = burnTitle.includes("Iteration 1") && !burnTitle.includes("Iteration 2");
   console.log((okPast ? "ok   " : "FAIL ") + "pm graphs: picking Iteration 1 shows its burn down"); if (!okPast) failures++;
   H.setShared("director.pm.burndown", null);
+}
+{
+  const { reposView } = await import("../../mods/director/views/repos.js");
+  const home = mkdtempSync(join(tmpdir(), "director-install-"));
+  const kit = join(home, ".process");
+  const clone = join(home, "test checkout");
+  const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1", PYTHONDONTWRITEBYTECODE: "1" };
+  process.once("exit", () => rmSync(home, { recursive: true, force: true }));
+  const update = fixtureUpdater(fileURLToPath(new URL("../../", import.meta.url)), home);
+  execFileSync(update, [], { env });
+  execFileSync("git", ["init", "-q", "-b", "trunk", clone], { env });
+  execFileSync("git", ["-C", clone, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+    "commit", "--allow-empty", "-qm", "initial"], { env });
+  execFileSync("git", ["-C", clone, "remote", "add", "origin", "git@github.com:example/test.git"], { env });
+  // Use the checkout as a read-only Git server so default branch discovery runs offline.
+  const ssh = join(home, "git-transport");
+  writeFileSync(ssh, '#!/bin/sh\nexec git upload-pack "$TEST_GIT_SERVER"\n', { mode: 0o700 });
+  Object.assign(env, { GIT_SSH: ssh, GIT_SSH_VARIANT: "ssh", TEST_GIT_SERVER: clone });
+  setCfg({ repos: [{ repo: "example/test", machines: { remote: { clone, worktrees: "/remote/trees" } } }] });
+  globalThis.__machines = [{ name: "remote", layout: "ready" }];
+  let invocation;
+  globalThis.__exec = async (...args) => {
+    invocation = args;
+    const run = spawnSync(args[0], args[1], { env, encoding: "utf8" });
+    return { code: run.status, stdout: run.stdout, stderr: run.stderr };
+  };
+  const tree = reposView.overview();
+  let action;
+  walk(tree, (el) => { if (el.id === "rp-config-example/test-remote") action = el.calls.find(([n]) => n === "on_click")?.[1][0]; });
+  action?.({}, mkcx("install project configuration"));
+  await new Promise((r) => setTimeout(r, 0));
+  const assets = [
+    ["templates/trusted-train.yml", ".github/workflows/trusted-train.yml"],
+    ...["agent_logs.py", "pr-metadata.py", "train_project.py"].map(name => ["scripts/" + name, ".github/process-validator/" + name]),
+  ];
+  const configPath = join(clone, ".process/project.json");
+  const initial = JSON.parse(readFileSync(configPath, "utf8"));
+  const defaults = initial.repository.slug === "example/test" && initial.repository.defaultBranch === "trunk" &&
+    initial.director.settings.openPrLimit === 3 && initial.train.branchPrefix === "train/";
+  const installed = () => assets.every(([source, dest]) => readFileSync(join(kit, source)).equals(readFileSync(join(clone, dest))));
+  const fresh = defaults && installed();
+  console.log((fresh ? "ok   " : "FAIL ") + "repository Install creates project defaults and the bundled train validator");
+  if (!fresh) failures++;
+  initial.director.settings.openPrLimit = 2;
+  const config = JSON.stringify(initial);
+  writeFileSync(configPath, config);
+  rmSync(join(clone, ".github/workflows/trusted-train.yml"));
+  action?.({}, mkcx("restore project workflow"));
+  await new Promise((r) => setTimeout(r, 0));
+  const ok = invocation?.[2]?.on === "remote" && invocation[1].includes(clone) &&
+    invocation[1].includes("example/test") && invocation[1][1].includes("init-project") &&
+    readFileSync(configPath, "utf8") === config && installed();
+  console.log((ok ? "ok   " : "FAIL ") + "repository Install preserves project.json and installs the bundled train validator");
+  if (!ok) failures++;
+  delete globalThis.__machines;
+  delete globalThis.__exec;
 }
 await new Promise((r) => setTimeout(r, 50));
 console.log("\n" + renders + " renders, " + failures + " failures");

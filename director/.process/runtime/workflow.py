@@ -18,6 +18,8 @@ def begin_task(state,issue,criteria):
     if str(issue) in tasks:
         if tasks[str(issue)]["criteria"]!=criteria:raise Refused("criteria changed; explicit scope decision required")
         return
+    if state.get("taskIntakePaused"):
+        raise Refused("new task assignments are paused")
     tasks[str(issue)]={"stage":"plan","criteria":list(criteria),"resolved":[],"active":None,"correction":None}
     restore_inherited_stop(state,issue)
 

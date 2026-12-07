@@ -437,6 +437,14 @@ export async function expandPath(machine, path) {
   return r.code === 0 && r.stdout.trim() ? r.stdout.trim() : path;
 }
 
+export async function installProjectConfig(machine, clone, repo) {
+  const folder = await expandPath(machine, clone);
+  const command = 'exec "$HOME/.process/bin/process" init-project --project "$1" --repo "$2"';
+  const result = await exec("sh", ["-c", command, "director-project", folder, repo], { on: machine ?? undefined, timeout: 60000 });
+  if (result.code !== 0) throw new Error((result.stderr || "Project setup failed").trim());
+  return JSON.parse(result.stdout);
+}
+
 /** What's at a folder on a machine: missing, empty, a clone (and of which remote), or something else. */
 export async function inspectFolder(machine, path, repo) {
   const script = `${EXPAND}; p=$(x "$1"); if [ ! -e "$p" ]; then echo missing; exit 0; fi; if [ ! -d "$p" ]; then echo file; exit 0; fi

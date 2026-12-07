@@ -5,10 +5,10 @@
 // or { step: "project", repo } to choose its project.
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { theme, props, closeOverlay, machines, pickFolder } from "herdr";
+import { theme, props, closeOverlay, machines, pickFolder, notify } from "herdr";
 import { chip, button, muted, glyph, ago, icon } from "../lib/ui.js";
 import {
-  S, projectKey, repoEntries, repoEntry, saveRepo, removeRepo, forgetRepoMachine, listGithubRepos, findGithubRepo,
+  S, projectKey, repoEntries, repoEntry, saveRepo, removeRepo, forgetRepoMachine, listGithubRepos, findGithubRepo, installProjectConfig,
   repoProjects, findGithubProject, identities, setRepoIdentity, inspectFolder, cloneRepo, excludeWorktrees, machineName, toastError, projectsFolder, tildify,
 } from "../lib/store.js";
 
@@ -200,6 +200,13 @@ export const reposView = {
                   .child(div().truncate().text_color(t.dim).child(`worktrees: ${p.worktrees}`))
                 : div().flex_1().text_color(t.dim).child("Not set up on this machine"))
               .child(button(`rp-m-${r.repo}-${m.name ?? "here"}`, p ? "Edit" : "Set up", (_e, cx) => this.open("folder", cx, r.repo, m.name ?? null), p ? null : "primary", { h: 24, disabled: m.layout === "unavailable" }))
+              .when(Boolean(p), (el) => el.child(button(`rp-config-${r.repo}-${m.name ?? "here"}`, "Install project process", (_e, cx) => cx.spawn(async () => {
+                try {
+                  const result = await installProjectConfig(m.name, p.clone, r.repo);
+                  if (!Array.isArray(result.installed)) throw new Error("Update Agent Instructions on this machine to install the train validator.");
+                  notify({ title: result.created || result.installed.length ? "Project process installed" : "Project process already installed", body: p.clone });
+                } catch (e) { toastError("Couldn't install project process", e); }
+              }), null, { h: 24, disabled: m.layout === "unavailable" })))
               .when(Boolean(p), (el) => el.child(button(`rp-mf-${r.repo}-${m.name ?? "here"}`, "Forget", () => forgetRepoMachine(r.repo, m.name ?? null).catch((e) => toastError("Couldn't change it", e)), null, { h: 24 })));
           }));
       }))

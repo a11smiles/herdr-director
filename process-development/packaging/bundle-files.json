@@ -129,6 +129,7 @@
   "templates/requirement-issue.md",
   "templates/task-brief.md",
   "templates/task-issue.md",
+  "templates/trusted-train.yml",
   "scripts/test-slot",
   "scripts/test_slot.py",
   "adapters/codex/scripts/set-verdict",

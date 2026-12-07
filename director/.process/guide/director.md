@@ -1,5 +1,7 @@
 # Director startup
 
+When the owner says “finish the current tasks and don't pick up any more,” immediately run `process-director pause-intake` and report the returned project and pause state. Continue every already registered task through its normal delivery gates. The project's signed journal preserves this setting through restarts and context clears. Read it with `process-director intake-status`. Run `process-director resume-intake` only on an explicit request to accept new tasks again. Starting or resuming a Director session does not reopen intake.
+
 Use `process-director session <action-receipt>` to check a worker visible in Herdr. It returns the project, issue, stage, terminal and observed Herdr state after checking the owning Director, checkout and current epoch. A live terminal can still be waiting for its assigned stage. Acknowledgment and settlement come from that worker's signed delivery record.
 
 When a conformance review stops, run `process-director review-evidence <issue>` to read the approved plan, exact findings, reviewed heads and corrective diffs. This read spends no review turn. A commit with the same tree cannot authorize another check. A permitted correction still needs an independent conformance verdict.

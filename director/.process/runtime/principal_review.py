@@ -30,7 +30,10 @@ def principal_packet(binding,train,selected,spec,storage,*,read=query):
     # Read all selected PRs in one GraphQL request. Each field is generated from an integer PR number.
     if not selected or any(type(row["pr"])!=int or row["pr"]<=0 for row in selected):
         raise Refused("invalid principal PR selection")
-    fields = " ".join("p%d:pullRequest(number:%d){number body headRefOid}"%(r["pr"],r["pr"]) for r in selected)
+    aggregate = next((row for row in selected if row["pr"]==train["pr"]),None)
+    members = aggregate["members"] if aggregate else selected
+    selected_members = {row["pr"]:row for row in selected if row["pr"]!=train["pr"]}
+    fields = " ".join("p%d:pullRequest(number:%d){number body headRefOid}"%(r["pr"],r["pr"]) for r in members)
     owner,repo = binding["slug"].split("/")
     document = 'query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){nameWithOwner '+fields+'}}'
     reply = read(["api","graphql","-f","query="+document,"-f","owner="+owner,"-f","repo="+repo])
@@ -39,13 +42,18 @@ def principal_packet(binding,train,selected,spec,storage,*,read=query):
         raise Refused("incomplete principal PR attribution")
     tools = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/pr-metadata.py"))
     rows = []
+    authors = set()
     with review_checkout(binding) as source:
         root = source["root"]
-        refs = {r["pr"]:r["head"] for r in [*selected,train]}
+        refs = {r["pr"]:r["head"] for r in [*members,train]}
         git(root,"fetch","--atomic","--no-tags","origin",*(f"refs/pull/{pr}/head:refs/process/pull/{pr}" for pr in refs))
         if git(root,"rev-parse","HEAD")!=train["base"] or any(git(root,"rev-parse",f"refs/process/pull/{pr}")!=sha for pr,sha in refs.items()):
             raise ReviewEvidenceChanged("train or selected principal PR changed")
-        for row in selected:
+        def patch(base,head):
+            diff = subprocess.check_output(["git","--no-replace-objects","-C",root,"diff","--no-ext-diff","--no-textconv",
+                                            "--no-color","--binary",base,head,"--"],stderr=subprocess.PIPE,timeout=180)
+            return save_bytes(storage,diff)
+        for row in members:
             pr,head = row["pr"],row["head"]
             info = remote["p"+str(pr)]
             if (info["number"],info["headRefOid"])!=(pr,head) or git(root,"merge-base",head,train["head"])!=head:
@@ -56,17 +64,16 @@ def principal_packet(binding,train,selected,spec,storage,*,read=query):
             models = [agent["model"] for agent in block["agents"]]
             if any(not isinstance(m,str) or not m.strip() for m in models):
                 raise Refused("principal PR attribution has an unidentified model")
-            base = git(root,"merge-base",train["base"],head)
-            diff = subprocess.check_output(["git","--no-replace-objects","-C",root,"diff","--no-ext-diff","--no-textconv",
-                                            "--no-color","--binary",base,head,"--"],stderr=subprocess.PIPE,timeout=180)
-            rows.append(dict(row,models=models,patch=save_bytes(storage,diff)))
-    authors = {m.casefold() for row in rows for m in row["models"]}
+            authors.update(model.casefold() for model in models)
+            if pr in selected_members:
+                rows.append(dict(selected_members[pr],models=models,patch=patch(git(root,"merge-base",train["base"],head),head)))
+        extra = {"aggregate":dict(aggregate,base=train["base"],patch=patch(train["base"],train["head"]))} if aggregate else {}
     model = next((m for m in registered_models(spec) if m.casefold() not in authors),None)
     if model is None:
         raise PrincipalUnavailable("no registered independent model for the selected principal PRs")
     harness_name=tools["HARNESS_NAMES"][metadata_keys[spec["harness"]]]
     assessor = tools["agent_id"]({"agent":dict(role=spec["role"],harness=harness_name,model=model)})
-    return dict(pr=train["pr"],head=train["head"],base=train["base"],harness=spec["harness"],model=model,assessor=assessor,changes=rows)
+    return dict(pr=train["pr"],head=train["head"],base=train["base"],harness=spec["harness"],model=model,assessor=assessor,changes=rows,**extra)
 
 
 def principal_cause(packet):
@@ -92,7 +99,10 @@ def verify_principal(packet,action,assessment,outcome):
             or any(assessment[k]!=action[k] for k in ("pr","head","evidence")) or outcome!="approved"):
         raise Refused("principal assessment must identify the assigned evidence")
     results = assessment["results"]
-    if not isinstance(results,dict) or set(results)!={str(row["pr"]) for row in packet["changes"]}:
+    expected = {str(row["pr"]) for row in packet["changes"]}
+    if packet.get("aggregate"):
+        expected.add(str(packet["pr"]))
+    if not isinstance(results,dict) or set(results)!=expected:
         raise Refused("principal assessment must cover exactly the selected PRs")
     for value in results.values():
         if (not isinstance(value,dict) or set(value)!={"assessor","verdict","findings"}

@@ -190,7 +190,7 @@ PROCESS = os.path.dirname(HERE)
 ROOT = os.path.dirname(PROCESS)
 PROJECT_FILE = os.path.join(PROCESS, "project.json")
 sys.path.insert(0, HERE)  # python3 -I leaves this folder off sys.path
-if os.path.basename(PROCESS) != ".process":
+if os.path.basename(PROCESS) != ".process" or os.path.isfile(os.path.join(PROCESS, "release-manifest.json")):
     from train_project import project_file
     PROJECT_FILE = project_file(HERE)
     ROOT = os.path.dirname(os.path.dirname(PROJECT_FILE))

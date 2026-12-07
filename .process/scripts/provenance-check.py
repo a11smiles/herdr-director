@@ -836,8 +836,8 @@ class PortableDelivery:
 
 def load_delivery():
     if not os.path.exists(DELIVERY_CHECK) and os.path.isfile(os.path.join(HERE, "train_project.py")):
-        import set_status
-        return PortableDelivery(set_status)
+        import gh_process
+        return PortableDelivery(gh_process)
     try:
         spec = importlib.util.spec_from_file_location("delivery_check", DELIVERY_CHECK)
         module = importlib.util.module_from_spec(spec)

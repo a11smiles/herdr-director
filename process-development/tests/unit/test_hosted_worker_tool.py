@@ -93,8 +93,16 @@ class WorkerToolTests(unittest.TestCase):
         image = "sha256:"+"a"*64
         worker = worker_argv(image,["claude","--","Dynamic project instructions"],terminal=True)
         with tempfile.TemporaryDirectory() as tmp:
-            grant = Path(tmp)
+            action = Path(tmp)
+            grant = action/"grant"
+            grant.mkdir()
+            from kit.runtime.update import export_worker_payload
+            kit = export_worker_payload(SERVER.parents[1],action/"worker-kit")
+            pos = worker.index(image)
+            worker[pos:pos] = ["--mount",f"type=bind,source={kit},target=/run/process-kit,readonly"]
             command = governed_command({"harness":"claude","hostedWorker":True},worker,image,grant)
+            self.assertTrue(Path(command[2]).samefile(kit/"runtime/hosted_worker.py"))
+            self.assertTrue((Path(command[2]).parents[1]/"scripts/coaching-events.js").is_file())
             self.assertEqual((grant/"hosted-brief.txt").read_text(),worker[-1])
             self.assertNotIn(worker[-1],command)
             self.assertNotIn("--tty",command)

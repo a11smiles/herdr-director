@@ -35,7 +35,7 @@ import time
 # Preflight stays at its old location until the integration task moves its callers.
 HERE = os.path.dirname(os.path.realpath(__file__))
 CHECKOUT = os.path.dirname(os.path.dirname(HERE))
-if os.path.basename(os.path.dirname(HERE))!=".process":
+if os.path.basename(os.path.dirname(HERE))!=".process" or os.path.isfile(os.path.join(HERE, "..", "release-manifest.json")):
     sys.path.insert(0,HERE)
     from train_project import checkout_for
     CHECKOUT=checkout_for(HERE)
@@ -195,6 +195,20 @@ def report(check, logs, run, safe=True):
     return passed
 
 
+def runner_cpu_count(quota_path="/sys/fs/cgroup/cpu.max"):
+    """Respect the CPU bandwidth available to a cgroup v2 worker."""
+    host = os.cpu_count() or 1
+    try:
+        with open(quota_path, encoding="ascii") as quota_file:
+            quota, period = quota_file.read().split()
+    except FileNotFoundError:
+        return host
+    if quota == "max":
+        return host
+    period = int(period)
+    return min(host, (int(quota) + period - 1) // period)
+
+
 def run_runners(logs, changed):
     """Select once, run bounded workers, then emit complete records in discovery order."""
     cancel = threading.Event()
@@ -214,7 +228,7 @@ def run_runners(logs, changed):
     failed = []
     started = time.monotonic()
     # Empty selection must not construct an executor with zero workers.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(os.cpu_count() or 1, len(selected))) \
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(runner_cpu_count(), len(selected))) \
             if selected else contextlib.nullcontext() as pool:
         try:
             futures = {index: pool.submit(check_result, *check) for index, check in enumerate(selected)

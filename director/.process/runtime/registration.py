@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
+import subprocess
 import tempfile
 
 from .authority import Authority
@@ -13,6 +15,7 @@ from .contracts import project_targets as configured_targets
 from .dispatch import Refused,new_state
 from .harness import launch_argv
 from .journal import Journal,SignedJournal
+from .promotion_matrix import matrix_image
 from .receipts import ObservedHead
 from .train_source import git
 
@@ -107,6 +110,71 @@ def registered_remote(binding,profile):
     raise Refused("checkout origin differs from the registered repository identity")
 
 
+def project_validator_files(root):
+    kit = Path(__file__).resolve().parents[1]
+    assets = {root/".github/process-validator"/name: (kit/"scripts"/name).read_bytes()
+              for name in ("agent_logs.py", "train_project.py", "pr-metadata.py")}
+    assets[root/".github/workflows/trusted-train.yml"] = (kit/"templates/trusted-train.yml").read_bytes()
+    for path, content in assets.items():
+        if path.resolve() != path or any(p.exists() and not p.is_dir() for p in (path.parent, root/".github")):
+            raise Refused("invalid project validator path: "+str(path.relative_to(root)))
+        if path.exists() and (not path.is_file() or path.read_bytes() != content):
+            raise Refused("project validator differs from the bundled file: "+str(path.relative_to(root)))
+    return assets
+
+
+def initialize_project(checkout, slug):
+    """Install project configuration and the hosted validator, publishing the workflow last."""
+    root = Path(git(checkout, "rev-parse", "--show-toplevel")).resolve(strict=True)
+    if root != Path(checkout).resolve(strict=True):
+        raise Refused("select the root of the repository checkout")
+    registered_remote({"root": root, "slug": slug}, {})
+    folder = root / ".process"
+    target = folder / "project.json"
+    if folder.is_symlink() or target.is_symlink():
+        raise Refused("project configuration must be inside the selected checkout")
+    assets = project_validator_files(root)
+    result = {"path": str(target), "created": False, "installed": []}
+    if not target.exists():
+        refs = git(root, "ls-remote", "--symref", "origin", "HEAD").splitlines()
+        branches = [line[len("ref: refs/heads/"):-len("\tHEAD")] for line in refs
+                    if line.startswith("ref: refs/heads/") and line.endswith("\tHEAD")]
+        if len(branches) != 1 or not branches[0]:
+            raise Refused("origin has no default branch yet")
+        defaults = {"repository": {"host": "github", "slug": slug, "defaultBranch": branches[0]},
+                    "stageTargets": {}, "director": {"settings": {"openPrLimit": 3}},
+                    "train": {"branchPrefix": "train/"}}
+        folder.mkdir(exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=folder, mode="w") as draft:
+            json.dump(defaults, draft, indent=2)
+            draft.write("\n")
+            draft.flush()
+            os.fsync(draft.fileno())
+            try:
+                os.link(draft.name, target)
+                result["created"] = True
+            except FileExistsError:
+                pass
+    if project_binding(root)["slug"].casefold() != slug.casefold():
+        raise Refused("existing project configuration belongs to another repository")
+    for path, content in assets.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.is_file() and not path.is_symlink() and path.read_bytes() == content:
+            continue
+        with tempfile.NamedTemporaryFile(dir=path.parent) as draft:
+            draft.write(content)
+            draft.flush()
+            os.fchmod(draft.fileno(), 0o644)
+            os.fsync(draft.fileno())
+            try:
+                os.link(draft.name, path)
+                result["installed"].append(path.relative_to(root).as_posix())
+            except FileExistsError:
+                if path.is_symlink() or not path.is_file() or path.read_bytes() != content:
+                    raise Refused("project validator differs from the bundled file: "+str(path.relative_to(root)))
+    return result
+
+
 BROKER_FIELDS = ("machine","allowedSigners","signingKey","directorSigningKey","governorSigningKey","installedHerdr","workerImage","director")
 
 
@@ -132,6 +200,74 @@ def broker_profile(home,profile_path):
             except FileExistsError:
                 pass
     return private_configuration(target)
+
+
+def journal_rules_api(path, body=None):
+    command = ["gh", "api", path]
+    if body is not None:
+        command += ["--method", "POST", "--input", "-"]
+    elif path.endswith("/rulesets") or path.endswith("/rules/branches/process-state"):
+        command += ["--paginate", "--slurp"]
+    result = subprocess.run(command, input=json.dumps(body) if body is not None else None,
+                            text=True, capture_output=True, timeout=60)
+    if result.returncode:
+        raise Refused("unable to verify GitHub journal protection: " + result.stderr.strip())
+    value = json.loads(result.stdout)
+    return [row for page in value for row in page] if "--slurp" in command else value
+
+
+def protect_journal(slug, api=journal_rules_api, *, previous=None):
+    """Provision one repository-owned rule scoped to the journal. Do not edit existing rules."""
+    path = f"repos/{slug}/rulesets"
+    if previous is not None:
+        check = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/pr-metadata.py"))["verify_journal_protection"]
+        try:
+            check(slug, previous, api)
+            return previous
+        except ValueError:
+            # Registration can recertify changed settings only after verifying the
+            # independently witnessed journal head and the administrator-visible policy.
+            pass
+    policy = dict(name="Herdr process journal", target="branch", enforcement="active", bypass_actors=[],
+                  conditions={"ref_name": {"include": ["refs/heads/process-state"], "exclude": []}},
+                  rules=[{"type": "non_fast_forward"}, {"type": "deletion"}])
+    expected = {r["type"] for r in policy["rules"]}
+    effective_path = f"repos/{slug}/rules/branches/process-state"
+    groups = {}
+    for row in api(effective_path):
+        groups.setdefault(row["ruleset_id"], set()).add(row["type"])
+    for rule_id, types in groups.items():
+        if not expected <= types:
+            continue
+        rule = api(f"{path}/{rule_id}")
+        if (rule.get("source", "").casefold() == slug.casefold() and rule.get("target") == "branch"
+                and rule.get("enforcement") == "active" and rule.get("bypass_actors") == []
+                and type(rule_id) is int and isinstance(rule.get("updated_at"), str) and rule["updated_at"]):
+            return {"ruleset": rule_id, "updatedAt": rule["updated_at"]}
+    def matching():
+        return [r for r in api(path) if r.get("name") == policy["name"] and
+                r.get("source_type") == "Repository" and r.get("source", "").casefold() == slug.casefold()]
+    candidates = matching()
+    if not candidates:
+        try:
+            api(path, policy)
+        except Refused:
+            # Another registration may have created the rule while this request was in flight.
+            if not matching():
+                raise
+        candidates = matching()
+    if len(candidates) != 1:
+        raise Refused("the project requires one identifiable Herdr process journal ruleset")
+    rule_id = candidates[0]["id"]
+    rule = api(f"{path}/{rule_id}")
+    if any(rule.get(key) != policy[key] for key in ("target", "conditions", "enforcement", "bypass_actors")):
+        raise Refused("the journal ruleset must be active, branch-specific, and verifiable with no bypass actors")
+    effective = api(effective_path)
+    if not expected <= {r["type"] for r in effective if r.get("ruleset_id") == rule_id}:
+        raise Refused("GitHub has not applied journal protection against deletion and non-fast-forward updates")
+    if type(rule_id) is not int or not isinstance(rule.get("updated_at"), str) or not rule["updated_at"]:
+        raise Refused("GitHub did not identify the verified journal protection revision")
+    return {"ruleset": rule_id, "updatedAt": rule["updated_at"]}
 
 
 def register(binding,home,profile_path):
@@ -193,9 +329,21 @@ def register(binding,home,profile_path):
             deadline=settings["stallMinutes"]*60
         if deadline is not None and (type(deadline)!=int or deadline<1):
             raise Refused("worker acknowledgment deadline must be positive seconds")
-        if (cfg.get("targets")!=targets or cfg.get("director")!=director or cfg.get("acknowledgmentDeadlineSeconds")!=deadline
+        executors = profile.get("projectMatrixExecutors", {})
+        if not isinstance(executors, dict):
+            raise Refused("project matrix executors must be keyed by repository")
+        native = executors.get(slug, profile.get("matrixExecutor"))
+        native_changed = cfg.get("matrixExecutor") != native
+        if native is not None:
+            matrix_image({"matrixExecutor": native})
+        if (native_changed or cfg.get("targets")!=targets or cfg.get("director")!=director or cfg.get("acknowledgmentDeadlineSeconds")!=deadline
                 or cfg.get("sessionCap")!=session_cap or cfg.get("instructionSources")!=instructions):
             cfg=dict(cfg,targets=targets,director=director,sessionCap=session_cap,instructionSources=instructions)
+            if native_changed:
+                if native is None:
+                    cfg.pop("matrixExecutor", None)
+                else:
+                    cfg["matrixExecutor"] = native
             if deadline is None:
                 cfg.pop("acknowledgmentDeadlineSeconds",None)
             else:
@@ -207,7 +355,15 @@ def register(binding,home,profile_path):
             os.replace(out.name,name)
         store = SignedJournal(Journal(cfg["cache"],cfg["remote"]),slug,Authority(cfg["allowedSigners"]),
                               cfg["signingKey"],ObservedHead(cfg["witness"]))
-        head,_ = store.read()
-        if head is None:
-            head = store.append(None,new_state(slug))
+        head,state = store.read()
+        initial = head is None
+        if initial:
+            state = new_state(slug)
+        if re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)[\w.-]+/[\w.-]+/?", remote):
+            proof = protect_journal(slug, previous=state.get("journalProtection"))
+            if state.get("journalProtection") != proof:
+                state = dict(state, journalProtection=proof)
+                head = store.append(head, state)
+        elif initial:
+            head = store.append(None, state)
         return dict(project=slug,config=str(name),revision=head,machine=cfg["machine"])

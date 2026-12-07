@@ -261,7 +261,8 @@ def prepare(row, record, offsets, environ):
         raise Refusal("suite-split: %s needs %d reviewer-band offsets (--offsets)" % (row, len(workers)))
     os.makedirs(os.path.join(checkout, folder), mode=0o700, exist_ok=True)
     return {"row": row, "checkout": checkout, "record": absolute, "kit": kit, "sql": sql, "environ": environ,
-            "build": build, "workers": workers, "wrapper": project["heavyRuns"]["wrapper"]}
+            "build": build, "workers": workers, "wrapper": project["heavyRuns"]["wrapper"],
+            "checkoutSqlRowTools": (project.get("codex") or {}).get("checkoutSqlRowTools") is True}
 
 # G5: L268 -> L269-L269
 def beside(context, name):
@@ -280,11 +281,12 @@ def launch_step(context, each, offset, chained):
     checkout, kit, row = context["checkout"], context["kit"], context["row"]
     path = lambda name: os.path.join(checkout, name)
     wrapper = path(context["wrapper"])
-    timing = [path(kit["ROW_TIMING"]), "run", "--record", beside(context, row + ".workers.jsonl"), "--output",
+    checkout_tools = chained and context.get("checkoutSqlRowTools",False)
+    timing = [kit["sql_tool"](checkout,kit["ROW_TIMING"],checkout_tools), "run", "--record", beside(context, row + ".workers.jsonl"), "--output",
               beside(context, "%s.%s.log" % (row, each["label"])), "--row", step_name(context, each), "--"]
     if chained:
         argv = ([wrapper, path(kit["TEST_ENVIRONMENT"]), "train", "--task", step_name(context, each)]
-                + kit["fixture_step"](checkout, each["label"] != "pair") + timing + [wrapper] + each["argv"])
+                + kit["fixture_step"](checkout, each["label"] != "pair", checkout_tools) + timing + [wrapper] + each["argv"])
     elif context["sql"]:
         argv = timing + [wrapper] + each["argv"]
     else:

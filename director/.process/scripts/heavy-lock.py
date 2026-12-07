@@ -310,7 +310,7 @@ def load_project(path=None):
 
 
 def project_root():
-    if os.path.basename(os.path.dirname(HERE)) == ".process":
+    if os.path.basename(os.path.dirname(HERE)) == ".process" and not os.path.isfile(os.path.join(HERE, "..", "release-manifest.json")):
         return ROOT
     directory = os.path.realpath(os.getcwd())
     while not os.path.exists(os.path.join(directory, ".git")):

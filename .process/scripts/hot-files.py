@@ -122,7 +122,8 @@ def chomp(text):
 def git(*args):
     completed = run_git(*args)
     if completed.returncode:
-        raise Refused("not in a git worktree: git %s failed: %s" % (" ".join(args), completed.stderr.strip()), 2)
+        diagnostic = " ".join(completed.stderr.strip().splitlines())
+        raise Refused("not in a git worktree: git %s failed: %s" % (" ".join(args), diagnostic), 2)
     return chomp(completed.stdout)
 
 

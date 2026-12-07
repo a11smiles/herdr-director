@@ -1,5 +1,8 @@
 import unittest
 import json
+import hashlib
+from pathlib import Path
+import tempfile
 from unittest.mock import Mock
 from kit.runtime.worker import worker_argv, inference_worker
 from kit.runtime.credentials import WorkerGrant
@@ -7,6 +10,36 @@ from kit.runtime.dispatch import Refused
 
 
 class WorkerTests(unittest.TestCase):
+    def test_flat_install_exports_only_the_verified_runtime_to_an_unprivileged_worker(self):
+        from kit.runtime.update import export_worker_payload
+        with tempfile.TemporaryDirectory() as area:
+            root = Path(area) / ".process"
+            root.mkdir(mode=0o700)
+            runtime = root / "runtime"
+            runtime.mkdir(mode=0o700)
+            module = runtime / "example.py"
+            module.write_text("value = 1\n")
+            module.chmod(0o644)
+            (runtime / "unregistered.txt").write_text("private")
+            (root / "state").mkdir()
+            (root / "state" / "journal").write_text("private")
+            digest = hashlib.sha256(module.read_bytes()).hexdigest()
+            manifest = {"format": 1, "files": {"runtime/example.py": {"sha256": digest, "mode": 0o644}}}
+            (root / "release-manifest.json").write_text(json.dumps(manifest))
+            snapshot = Path(area) / "action" / "worker-kit"
+            export_worker_payload(root, snapshot)
+            with self.assertRaises(FileExistsError):
+                export_worker_payload(root, snapshot)
+            self.assertEqual(module.read_bytes(), (snapshot / "runtime/example.py").read_bytes())
+            self.assertEqual(snapshot.stat().st_mode & 0o777, 0o755)
+            self.assertEqual((snapshot / "runtime").stat().st_mode & 0o777, 0o755)
+            self.assertFalse((snapshot / "runtime/unregistered.txt").exists())
+            self.assertFalse((snapshot / "state").exists())
+            self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+            module.write_text("modified\n")
+            with self.assertRaises(ValueError):
+                export_worker_payload(root, Path(area) / "other")
+
     def test_only_immutable_image_no_host_mount_or_env(self):
         args = worker_argv("sha256:" + "a" * 64, ["python", "-V"])
         for flag in [

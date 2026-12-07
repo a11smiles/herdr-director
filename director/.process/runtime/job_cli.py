@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 from .scheduler import due, latest_due
-from .config import project_binding
+from .config import broker_config, private_configuration, project_binding
 from .train_candidates import train_inventory
 from .jobs import MANAGED_JOBS, collect_delivery_queue, collect_progress, start_slot
 from .dispatch import Refused
@@ -18,7 +18,7 @@ from .pull_review import inspect_pull, review_checkout, review_metadata, review_
 from .delivery import SHA
 from .manual_merge import inspect_manual_merge
 from .promotion import observe_train, stamp_promotion
-from .promotion_matrix import snapshot_matrix
+from .promotion_matrix import matrix_image, snapshot_matrix
 from .train_source import train_source, confirm_train_refs
 from .tracker import query, selection_queue, status_queue
 
@@ -154,6 +154,15 @@ def main(argv=None):
             if (not all((args.pr,args.base,args.head,args.image,args.evidence_dir)) or
                     any((args.issue,args.previous_head,args.at,args.since,args.job,args.train_enabled,args.session_timers))):
                 parser.error("verify-matrix requires project, PR, base, head, image and evidence directory")
+            registered = broker_config(project["slug"])
+            if os.path.lexists(registered):
+                config = private_configuration(registered)
+                if config["project"] != project["slug"]:
+                    raise Refused("registered matrix belongs to another project")
+                if "matrixExecutor" in config:
+                    if matrix_image(config) != args.image:
+                        raise Refused("verification requires the registered native matrix image")
+                    project["matrixExecutor"] = config["matrixExecutor"]
             train = dict(pr=args.pr,base=args.base,head=args.head)
             with tempfile.TemporaryDirectory(prefix="train-source-") as tmp:
                 source = train_source(Path(tmp),project,train)

@@ -7,11 +7,199 @@ import runpy
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPTS=Path(__file__).resolve().parents[2]/"kit/scripts"
 
 
 class WrapperTests(unittest.TestCase):
+    def test_launch_manual_gets_load_limits_from_the_owning_project(self):
+        manual = (SCRIPTS / "launch-rules.md").read_text()
+        load_rule = next(line for line in manual.splitlines() if line.startswith("| Load |"))
+        self.assertIn("heavyRuns.loadCeilings", load_rule)
+        self.assertNotRegex(load_rule, r"\b\d{2}:\d{2}\b")
+        self.assertIn("Readiness is checked upstream", manual)
+        self.assertNotIn("select-next", manual)
+
+    def test_start_receipt_names_the_approved_criteria_even_if_the_live_issue_changed(self):
+        adapter = runpy.run_path(str(SCRIPTS/"plan_review.py"))
+        gate = adapter["command_gate"]
+        approved = [dict(number=1,text="Keep the original value")]
+        record = dict(criteria=approved,approved=dict(version=1))
+        from unittest.mock import Mock
+        diff = Mock()
+        diff.empty.return_value = True
+        with patch.dict(gate.__globals__,issue_context=lambda *_:(1,"root","title","different body"),
+                        approved_record=lambda *_:("path",record),record_relative=lambda *_:"path",task_diff=lambda *_:diff), \
+                patch("builtins.print") as output:
+            gate(["1","--for-start"])
+            self.assertEqual(json.loads(output.call_args.args[0])["criteria"],approved)
+
+    def test_start_rejects_a_criterion_changed_while_the_gate_runs(self):
+        adapter = runpy.run_path(str(SCRIPTS/"set_status.py"))
+        start = adapter["start_registered_task"]
+        url = "https://api.github.com/repos/example/project"
+        task = dict(number=1,state="open",type={"name":"Task"},repository_url=url,
+                    body="### Acceptance criteria\n- [ ] 1. Keep the original value")
+        def gate(argv, **kwargs):
+            task["body"] = "### Acceptance criteria\n- [ ] 1. Replace the original value"
+            receipt = dict(issue=1,result="approved",criteria=[dict(number=1,text="Keep the original value")])
+            return subprocess.CompletedProcess(argv,0,json.dumps(receipt))
+        with patch.dict(start.__globals__,REPOSITORY="example/project",ISSUES={},issue=lambda _:task.copy(),
+                        project_item=lambda *_:{"status":"Planned"},cap_refusal=lambda _:None,
+                        coverage_refusal=lambda *_:None,set_status=lambda *_:self.fail("stale criteria reached a status write")), \
+                patch("subprocess.run",gate), self.assertRaisesRegex(adapter["Failure"],"criteria"):
+            start(1)
+
+    def test_start_observes_capacity_and_task_status_after_plan_review(self):
+        adapter = runpy.run_path(str(SCRIPTS/"set_status.py"))
+        start = adapter["start_registered_task"]
+        url = "https://api.github.com/repos/example/project"
+        records = {n:dict(number=n,state="open",type={"name":"Task" if n==1 else "Requirement"},
+                          repository_url=url,parent_issue_url=url+"/issues/2" if n==1 else None,
+                          body="### Acceptance criteria\n- [ ] 1. Keep the value")
+                   for n in (1,2)}
+        for initial in ("Planned","In progress"):
+            with self.subTest(initial=initial):
+                statuses = {1:initial,2:"Planned"}
+                reviewed = False
+                def gate(*args, **kwargs):
+                    nonlocal reviewed
+                    reviewed = True
+                    if initial == "In progress":
+                        statuses[1] = "Complete"
+                    return subprocess.CompletedProcess(args,0,'{"issue":1,"result":"approved","criteria":[{"number":1,"text":"Keep the value"}]}')
+                with patch.dict(start.__globals__,REPOSITORY="example/project",IN_PROGRESS="In progress",
+                                ISSUES={},issue=records.__getitem__,project_item=lambda repo,n:{"status":statuses[n]},
+                                cap_refusal=lambda n:"capacity reached" if reviewed else None,
+                                coverage_refusal=lambda *args:None,set_status=lambda *args:self.fail("unexpected write")), \
+                        patch("subprocess.run",gate), self.assertRaises(adapter["Failure"]):
+                    start(1)
+
+    def test_gate_refuses_changed_parent_links_before_the_first_write(self):
+        adapter = runpy.run_path(str(SCRIPTS/"set_status.py"))
+        env = adapter["start_registered_task"].__globals__
+        url = "https://api.github.com/repos/example/project"
+        for changed in (1,2):
+            with self.subTest(changed=changed):
+                records = {n:dict(number=n,state="open",type={"name":"Task" if n==1 else "Requirement"},
+                                  repository_url=url,parent_issue_url=url+f"/issues/{n+1}" if n<3 else None)
+                           for n in (1,2,3)}
+                def gate(*args,**kwargs):
+                    records[changed]["parent_issue_url"] = url+"/issues/9"
+                    return subprocess.CompletedProcess(args,0,'{"issue":1,"result":"approved"}')
+                with patch.dict(env,REPOSITORY="example/project",ISSUES={},issue=lambda n:records[n].copy(),
+                                project_item=lambda *a:{"status":"Planned"},cap_refusal=lambda n:None,
+                                coverage_refusal=lambda n,s:None,set_status=lambda *a:self.fail("stale ancestry write")), \
+                        patch("subprocess.run",gate), self.assertRaises(adapter["Failure"]):
+                    adapter["start_registered_task"](1)
+
+    def test_gate_cannot_start_a_task_closed_or_retyped_during_review(self):
+        adapter = runpy.run_path(str(SCRIPTS/"set_status.py"))
+        env = adapter["start_registered_task"].__globals__
+        url = "https://api.github.com/repos/example/project"
+        for state, kind in (("closed","Task"), ("open","Bug")):
+            with self.subTest(state=state,kind=kind):
+                issue = dict(number=1,state="open",type={"name":"Task"},repository_url=url)
+                def gate(*args, **kwargs):
+                    issue.update(state=state,type={"name":kind})
+                    return subprocess.CompletedProcess(args,0,'{"issue":1,"result":"approved"}')
+                with patch.dict(env,REPOSITORY="example/project",ISSUES={},IN_PROGRESS="In progress",
+                                gh=lambda *a,**kw:issue.copy(),project_item=lambda *a:{"status":"Planned"},
+                                cap_refusal=lambda n:None,coverage_refusal=lambda n,s:None,
+                                set_status=lambda *a:self.fail("unexpected board write")), patch("subprocess.run",gate):
+                    with self.assertRaises(adapter["Failure"]):
+                        adapter["start_registered_task"](1)
+
+    def test_start_task_resumes_partial_project_status_writes_and_preserves_finished_parent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = Path(tmp)/"kit/scripts"
+            shutil.copytree(SCRIPTS, scripts)
+            adapter = runpy.run_path(str(scripts/"set_status.py"))
+            env = adapter["start_registered_task"].__globals__
+            slug = "example/project"
+            statuses = {1:"Planned", 2:"Planned", 3:"Done"}
+            records = {n:dict(number=n,state="open",type={"name":"Task" if n==1 else "Requirement"},
+                              repository_url=f"https://api.github.com/repos/{slug}",body="### Acceptance criteria\n- [ ] 1. Keep the value",
+                              parent_issue_url=f"https://api.github.com/repos/{slug}/issues/{n+1}" if n<3 else None)
+                       for n in statuses}
+            writes = []
+            def write(number, status):
+                writes.append(number)
+                if writes == [1,2]:
+                    return 3
+                statuses[number] = status
+                return 0
+            with patch.dict(env,REPOSITORY=slug,IN_PROGRESS="In progress",issue=records.__getitem__,
+                            project_item=lambda repo,n:{"status":statuses[n]},cap_refusal=lambda number:None,
+                            coverage_refusal=lambda n,s:None,set_status=write), patch("subprocess.run") as run:
+                run.return_value.returncode = 0
+                run.return_value.stdout = '{"issue":1,"result":"approved","version":1,"criteria":[{"number":1,"text":"Keep the value"}]}'
+                self.assertEqual(adapter["start_registered_task"](1), 3)
+                self.assertEqual(adapter["start_registered_task"](1), 0)
+                self.assertEqual(writes,[1,2,2])
+                self.assertEqual(statuses,{1:"In progress",2:"In progress",3:"Done"})
+
+    def test_task_start_refuses_before_writing_when_any_gate_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = Path(tmp)/"kit/scripts"
+            shutil.copytree(SCRIPTS, scripts)
+            adapter = runpy.run_path(str(scripts/"set_status.py"))
+            env = adapter["main"].__globals__
+            url = "https://api.github.com/repos/example/project"
+            for case in ("closed","wrong type","finished","cycle","foreign parent","capacity","readiness","plan"):
+                with self.subTest(case=case):
+                    record = dict(number=1,state="closed" if case=="closed" else "open",repository_url=url,
+                                  type={"name":"Bug" if case=="wrong type" else "Task"})
+                    if case in ("cycle","foreign parent"):
+                        parent = url if case=="cycle" else url+"-other"
+                        record["parent_issue_url"] = parent+"/issues/1"
+                    with patch.dict(env,REPOSITORY="example/project",IN_PROGRESS="In progress",SETTABLE=["In progress"],
+                                    PROJECT_ERROR=None,SKIPPED=None,issue=lambda n:record,
+                                    project_item=lambda repo,n:{"status":"Merged" if case=="finished" else "Planned"},
+                                    cap_refusal=lambda n:"at capacity" if case=="capacity" else None,
+                                    coverage_refusal=lambda n,s:"not ready" if case=="readiness" else None,
+                                    set_status=lambda *args:self.fail("unexpected board write")), patch("subprocess.run") as run:
+                        run.return_value.returncode = 2
+                        run.return_value.stderr = "missing approval"
+                        self.assertNotEqual(adapter["main"](["--start-task","1"]), 0)
+                        self.assertEqual(run.call_count,int(case=="plan"))
+
+    def test_installed_sql_worker_uses_the_registered_checkout_chain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kit = Path(tmp)/".process"
+            scripts = kit/"scripts"
+            scripts.mkdir(parents=True)
+            (kit/"release-manifest.json").write_text("{}")
+            runner = runpy.run_path(str(shutil.copy2(SCRIPTS/"row-runner.py",scripts)))
+        root = "/project"
+        cfg = {"heavyRuns":{"wrapper":".claude/scripts/heavy-lane.sh"},"codex":{"checkoutSqlRowTools":True}}
+        row = runner["Row"](0,{"id":"sql","command":["check"],"heavy":True},True,project=cfg)
+        record = "/scratch/times.jsonl"
+        argv = runner["sql_launch"](row,root,runner["timing_words"](row,root,record))
+        self.assertEqual(argv[5:9],["/project/.process/scripts/row-runner","on-fixture","--",
+                                    "/project/.process/scripts/row-timing"])
+
+    def test_project_provenance_reads_without_project_status_hooks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root/".process/scripts"
+            scripts.mkdir(parents=True)
+            for name in ("provenance-check","provenance-check.py","commit-check.py","train_project.py","gh_process.py"):
+                shutil.copy2(SCRIPTS/name,scripts/name)
+            (scripts.parent/"project.json").write_text(json.dumps(dict(repository=dict(slug="acme/example",defaultBranch="main"),
+                                                                    labels=dict(question="question",type=["bug"]))))
+            gh = root/"gh"
+            gh.write_text("#!/bin/sh\nexit 75\n")
+            gh.chmod(0o755)
+            env = dict(os.environ,PROCESS_PROJECT_ROOT=tmp,PATH=tmp+os.pathsep+os.environ["PATH"])
+            for number,code in ((None,0),(7,75)):
+                claims = root/"claims.json"
+                claims.write_text(json.dumps(dict(pr=number,head=None,body_sha256="0"*64,claims=[])))
+                result = subprocess.run([scripts/"provenance-check","--claims",claims,"--json"],
+                                        cwd=root,env=env,capture_output=True,text=True)
+                self.assertEqual(result.returncode,code,result.stderr)
+
     def test_plan_tools_require_the_worktree_and_owning_herdr_terminal(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -107,6 +295,18 @@ class WrapperTests(unittest.TestCase):
                                 text=True,capture_output=True,timeout=15)
             self.assertEqual(done.returncode,2,done.stderr)
             self.assertIn("run-checks refused fixture pool foreign",done.stderr)
+            flat = root/"machine"/".process"
+            shutil.copytree(SCRIPTS, flat/"scripts")
+            (flat/"release-manifest.json").write_text("{}")
+            installed = subprocess.run([flat/"scripts/run-checks.sh","--pool","foreign"],cwd=root,
+                                       env=dict(os.environ,PROCESS_PROJECT_ROOT=tmp),text=True,capture_output=True,timeout=15)
+            self.assertIn("run-checks refused fixture pool foreign", installed.stderr)
+            self.assertEqual(installed.returncode, 2)
+            quota = root/"cpu.max"
+            quota.write_text("100000 100000")
+            with patch.dict(os.environ, PROCESS_PROJECT_ROOT=tmp), patch("os.cpu_count", return_value=24):
+                runner = runpy.run_path(str(SCRIPTS/"run_checks.py"))
+                self.assertEqual(runner["runner_cpu_count"](quota), 1)
 
     def test_instruction_checker_uses_the_selected_project_and_reports_its_broken_local_link(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -210,6 +410,42 @@ class WrapperTests(unittest.TestCase):
                                     env=dict(os.environ,PROCESS_PROJECT_ROOT=tmp),capture_output=True,text=True)
             self.assertNotEqual(result.returncode,0)
             self.assertIn("project.json",result.stderr)
+
+    def test_personal_board_status_writer_uses_the_registered_owner_and_status_spelling(self):
+        statuses = ["In progress", "Complete", "Asked", "Resolved"]
+        config = dict(repository=dict(slug="owner/repo"), owners={"architect": []},
+                      tracker=dict(kind="github-project", owner="owner", ownerType="User", number=5,
+                                   statusField="Status", scriptSetBy=["architect"],
+                                   statuses=[dict(name=name, setBy=["architect"]) for name in statuses],
+                                   completion=dict(status="Complete", finished=["Complete"]),
+                                   questions=dict(type="Question", statuses=["Asked", "Resolved"])))
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)/".process"
+            project.mkdir()
+            (project/"project.json").write_text(json.dumps(config))
+            with patch.dict(os.environ, PROCESS_PROJECT_ROOT=tmp):
+                writer = runpy.run_path(str(SCRIPTS/"set_status.py"))
+        lookup = writer["project_ids"]
+        with patch.dict(lookup.__globals__, graphql=lambda query, args: {"user": {"projectV2": {"id": "board"}}}):
+            self.assertIn("user(login: $owner)", writer["PROJECT_QUERY"])
+            self.assertEqual(lookup(), {"id": "board"})
+        def page(*args, timeout=None):
+            self.assertIn('filter="Status":"In progress"', args)
+            self.assertIn("user(login: $owner)", args[3])
+            return {"data": {"user": {"projectV2": {"items": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}}
+        scan = writer["in_progress_page"]
+        with patch.dict(scan.__globals__, gh=page):
+            self.assertEqual(scan(None), ([], None))
+    def test_installed_status_writer_invokes_its_own_metadata_validator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)/".process"
+            project.mkdir()
+            (project/"project.json").write_text(json.dumps({"repository": {"slug": "owner/repo"}}))
+            with patch.dict(os.environ, PROCESS_PROJECT_ROOT=tmp):
+                writer = runpy.run_path(str(SCRIPTS/"set_status.py"))
+                self.assertEqual(Path(writer["PR_METADATA"]), SCRIPTS/"pr-metadata")
+                self.assertEqual(writer["metadata_failures"](0), (None, 2))
+
     def test_shared_criteria_requires_verifiable_qa_record(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

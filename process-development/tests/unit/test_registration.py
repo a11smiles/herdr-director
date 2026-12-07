@@ -109,9 +109,13 @@ class RegistrationTests(unittest.TestCase):
             values["stageTargets"]={"director":{"harness":"copilot","model":"selected-director"},
                                     "promotion-provenance":{"harness":"claude","model":"selected-promotion"}}
             settings.write_text(json.dumps(values))
+            native = {"kind":"macos", "image":"sha256:"+"2"*64}
+            spec["matrixExecutor"] = native
+            profile.write_text(json.dumps(spec))
             updated=json.loads(run(cli,"register","--profile",profile,"--project",project).stdout)
             self.assertEqual(updated,results[0])
             selected=json.loads(Path(updated["config"]).read_bytes())
+            self.assertEqual(selected.get("matrixExecutor"),native)
             self.assertEqual((selected["sessionCap"],selected["acknowledgmentDeadlineSeconds"]),(5,75))
             self.assertEqual(selected["director"]["model"],"selected-director")
             self.assertEqual(selected["targets"]["promotion-provenance"]["model"],"selected-promotion")
@@ -120,4 +124,14 @@ class RegistrationTests(unittest.TestCase):
             self.assertEqual((registered["value"],registered["source"]["field"]),(5,"director.settings.sessionCap"))
             run(cli,"register","--profile",profile,"--project",root/"second")
             self.assertEqual(json.loads(Path(updated["config"]).read_bytes()),selected)
+            # One user can run a native project's Director and a container-only project's Director.
+            del spec["matrixExecutor"]
+            spec["projectMatrixExecutors"] = {"o/other": native}
+            profile.write_text(json.dumps(spec))
+            run(cli, "register", "--profile", profile, "--project", project)
+            self.assertNotIn("matrixExecutor", json.loads(Path(updated["config"]).read_bytes()))
+            spec["projectMatrixExecutors"]["o/r"] = native
+            profile.write_text(json.dumps(spec))
+            run(cli, "register", "--profile", profile, "--project", project)
+            self.assertEqual(json.loads(Path(updated["config"]).read_bytes())["matrixExecutor"], native)
             self.assertEqual(run("git","for-each-ref","--format=%(refname)",cwd=repo).stdout.strip(),"refs/heads/process-state")

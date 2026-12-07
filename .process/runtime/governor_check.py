@@ -61,7 +61,7 @@ def measure(expected,*,interpreters=None):
             shutil.copyfile(runner,suite)
             (suite.parents[1]/TARGET.name).write_bytes(source)
             shutil.copy2(SCRIPTS/"heavy-lock",suite.parents[1]/"heavy-lock")
-            (root/"project.json").write_text(json.dumps({"heavyRuns":{"wrapper":"heavy-lane.sh"}}))
+            (root/"project.json").write_text(json.dumps({"heavyRuns":{"wrapper":"scripts/heavy-lock"}}))
             env=dict(HOME=scratch,TMPDIR=scratch,PATH=os.defpath,LC_ALL="C")
             for runtime in runtimes:
                 outcome=subprocess.run([runtime,"-IB",str(suite),"-v",*TESTS],cwd=root,env=env,

@@ -3,7 +3,7 @@
 
 When asked to open a project Director, use the broker's open-director operation. It reuses the owning sidebar session. The installed session helper is `~/.config/herdr-app/director/bin/director-session --cwd <folder> [--name <name>] -- <command>`. A helper for an assigned task belongs to that Director's session. Use the assigned harness and action receipt.
 
-Read ~/.process/current/guide/herdr.md and your assigned role guide on startup or context recovery. Use hc --skill and herdr-app --skill for installed capabilities.
+Read ~/.process/guide/herdr.md and your assigned role guide on startup or context recovery. Use hc --skill and herdr-app --skill for installed capabilities.
 
 ## Herdr: asking the person
 

@@ -19,7 +19,7 @@ class PortableProjects(unittest.TestCase):
             private = home/".process"
             files = json.loads((ROOT/"packaging/bundle-files.json").read_bytes())
             expected = {}
-            payload = private/"releases"/"staging"
+            payload = private
             for name in files:
                 target = payload/name
                 target.parent.mkdir(parents=True,exist_ok=True)
@@ -27,13 +27,8 @@ class PortableProjects(unittest.TestCase):
                 expected[name] = {"sha256":hashlib.sha256(target.read_bytes()).hexdigest(),
                                   "mode":0o755 if target.stat().st_mode & 0o111 else 0o644}
             data = json.dumps({"format":1,"files":expected},sort_keys=True,separators=(",",":")).encode()
-            digest = hashlib.sha256(data).hexdigest()
             (payload/"release-manifest.json").write_bytes(data)
-            payload = payload.rename(payload.parent/digest)
-            (private/"current").symlink_to(payload)
-            (private/"bin").mkdir()
             cli = private/"bin/process"
-            shutil.copy2(ROOT/"packaging/process-bootstrap",cli)
             projects = []
             for name,branch in (("one","main"),("two","trunk")):
                 project = root/(name+" project")
@@ -54,7 +49,7 @@ class PortableProjects(unittest.TestCase):
                 decision = subprocess.check_output([cli,"entry","director-state","decide","--observed",observed,
                                                     "--at","2026-12-04T10:00:00-05:00"],cwd=other,env=selected,text=True)
                 self.assertTrue(decision.startswith("wait:" if project==projects[0] else "launch:"),decision)
-                cleanup = subprocess.run([private/"current/scripts/run-cleanup","start"],cwd=other,env=selected,
+                cleanup = subprocess.run([private/"scripts/run-cleanup","start"],cwd=other,env=selected,
                                          capture_output=True,text=True)
                 self.assertEqual(cleanup.returncode,0,cleanup.stderr)
                 self.assertIn("cleanup is off",cleanup.stdout)

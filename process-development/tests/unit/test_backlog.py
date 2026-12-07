@@ -3,13 +3,14 @@ from kit.runtime.backlog import Task, choose, merged_parent, requirement_fits, R
 
 
 class BacklogTests(unittest.TestCase):
-    def test_planned_work_waits_for_the_current_iterations_not_ready_queue(self):
+    def test_eligible_not_ready_work_precedes_planned_work_in_the_current_iteration(self):
         tasks = [Task(1,9,"current","Not Ready",(99,),1),Task(2,10,"current","Planned",(),2)]
         args = dict(iteration="current",active_requirements=set(),claimed=set(),available=1,all_pages_read=True)
-        self.assertIsNone(choose(tasks,**args))
+        self.assertEqual(choose(tasks,**args).number,2)
         tasks[0] = Task(1,9,"current","Not Ready",(),1)
+        self.assertEqual(choose(tasks,**args).number,1)
         args["claimed"] = {1}
-        self.assertIsNone(choose(tasks,**args))
+        self.assertEqual(choose(tasks,**args).number,2)
         tasks[0] = Task(1,9,"other","Not Ready",(),1)
         self.assertEqual(choose(tasks,**args).number,2)
 

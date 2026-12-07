@@ -37,6 +37,15 @@ class TrackerFixture:
 
 
 class TrainRollupTests(unittest.TestCase):
+    def test_bug_is_the_terminal_parent_of_its_verified_tasks(self):
+        tracker = TrackerFixture()
+        tracker.kinds[2] = "Bug"
+        tracker.parent.pop(2)
+        reconcile_verified_merge(tracker, 1, verified=True)
+        self.assertEqual(tracker.writes, [1, 2])
+        self.assertNotIn((2, 10), tracker.links)
+        self.assertIn((3, 10), tracker.links)
+
     def test_failed_task_status_readback_preserves_every_dependency(self):
         tracker=TrackerFixture()
         initial=set(tracker.links)

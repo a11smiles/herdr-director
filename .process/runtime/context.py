@@ -117,6 +117,7 @@ def recovery_brief(state, *, attention=(), limit=5):
         "backlog_decision_count":len(planning_questions),
         "backlog_decisions":planning_questions[:limit],
         "latest_project_directions":[row["id"] for row in applicable(state,None,None)[-limit:]],
+        "task_intake_paused":state.get("taskIntakePaused",False),
         "open_count": len(pending),
         "open": [entry[2] for entry in pending[:limit]],
         "waiting_task_count": len(waiting),

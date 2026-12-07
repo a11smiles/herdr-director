@@ -121,7 +121,7 @@ def load_settings():
     can't be read or holds a bad value."""
     try:
         project=PROJECT
-        if os.path.basename(os.path.dirname(HERE))!=".process":
+        if os.path.basename(os.path.dirname(HERE))!=".process" or os.path.isfile(os.path.join(HERE, "..", "release-manifest.json")):
             spec=importlib.util.spec_from_file_location("train_project",os.path.join(HERE,"train_project.py"))
             module=importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)

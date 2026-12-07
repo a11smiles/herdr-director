@@ -20,11 +20,10 @@ def verify_verdict(packet,action,report,outcome):
             or packet["subject"] != action["subject"] or report["subject"] != action["subject"]
             or report["evidence"] != action["evidence"] or not isinstance(report["text"],str)):
         raise Refused("native verdict must identify the assigned material and review receipt")
-    lines = report["text"].strip().splitlines()
+    lines = [line.rstrip() for line in report["text"].removeprefix("\ufeff").splitlines() if line.strip()]
     outcomes = ({"CONFORMANCE: CONFORMS":"approved","CONFORMANCE: DEVIATES":"revision-required"}
                 if action["reviewStage"]=="conformance" else {"VERDICT: APPROVED":"approved","VERDICT: REJECTED":"revision-required"})
-    if (not lines or outcomes.get(lines[0].rstrip())!=outcome or outcome not in outcomes.values()
-            or not any(line.strip() for line in lines[1:])):
+    if len(lines)<2 or outcome not in outcomes.values() or outcomes.get(lines[0])!=outcome:
         raise Refused("native verdict needs the matching decision and its evidence")
 
 

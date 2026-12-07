@@ -17,7 +17,7 @@ from kit.runtime.dispatch import new_state
 from kit.runtime.journal import Journal, SignedJournal
 from kit.runtime.receipts import ObservedHead
 from kit.runtime.workflow import begin_task
-from tests.integration.provider_fixture import configure_provider
+from tests.integration.provider_fixture import configure_provider, send_when_ready, stop_private_core
 
 
 class WorkerCheckoutTests(unittest.TestCase):
@@ -241,7 +241,9 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="example/worker",i
                     self.assertTrue((out/"ack.json").is_file(),run(hc,"read",receipt["terminal"]).stdout[-800:])
                     import secrets
                     value=secrets.token_hex(12)
-                    run(hc,"send",receipt["terminal"],"Your verification value is "+value+". Finish the assigned review.")
+                    delivery = send_when_ready(hc,receipt["terminal"],
+                                               "Your verification value is "+value+". Finish the assigned review.",env)
+                    self.assertEqual(delivery.returncode,0,delivery.stderr)
                     deadline=time.monotonic()+120
                     while not (out/"settle.json").exists() and time.monotonic()<deadline:
                         time.sleep(.5)
@@ -395,5 +397,4 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="example/worker",i
                 self.assertEqual(set(store.read()[1]["incidentalFindings"][identity]["sources"]),{review["id"],receipt["id"]})
             finally:
                 self.doCleanups()
-                if Path(env["HC_SOCKET"]).exists():
-                    run(hc,"server","stop")
+                stop_private_core(env)

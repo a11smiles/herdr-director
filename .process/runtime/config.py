@@ -1,5 +1,6 @@
 """Read an explicitly selected repository configuration from any linked worktree."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,11 @@ import stat
 import subprocess
 
 from .dispatch import Refused
+
+
+def broker_config(slug):
+    project_id = hashlib.sha256(slug.encode()).hexdigest()
+    return Path.home() / ".process" / "brokers" / (project_id + ".json")
 
 
 def private_configuration(path):

@@ -17,6 +17,7 @@ from .dispatch import Refused
 from .promotion_matrix import mount
 from .train_source import git
 from .worker import worker_argv
+from .update import export_worker_payload
 
 
 def run_snapshot():
@@ -65,7 +66,8 @@ def assemble_snapshot(binding,packet,at,image,bundle_out):
         entry = "import sys; sys.path.insert(0,'/process'); from runtime.assembly_worker import run_snapshot; run_snapshot()"
         command = ["python3","-I","-B","-c",entry]
         argv = worker_argv(image,command)
-        mounts = [(Path(__file__).resolve().parents[1],"/process",True),(source,"/input.bundle",True),
+        public_kit = export_worker_payload(Path(__file__).resolve().parents[1], folder/"worker-kit")
+        mounts = [(public_kit,"/process",True),(source,"/input.bundle",True),
                   (data,"/input.json",True),(receipt,"/receipt.json",False),(product,"/output.bundle",False)]
         args = ["--tmpfs=/work:rw,exec,nosuid,nodev,mode=1777"]
         for file,target,readonly in mounts:

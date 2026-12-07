@@ -68,6 +68,7 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 import subprocess
 import tempfile
 
@@ -76,7 +77,7 @@ import tempfile
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
 PROCESS = os.path.dirname(HERE)
-if os.path.basename(PROCESS) == ".process":
+if os.path.basename(PROCESS) == ".process" and not os.path.isfile(os.path.join(PROCESS, "release-manifest.json")):
     PROJECT_FILE = os.path.join(PROCESS,"project.json")
     spec = importlib.util.spec_from_file_location("library", os.path.join(
         os.path.dirname(PROCESS), ".claude", "hooks", "lib", "library.py"))
@@ -173,7 +174,9 @@ def read_tracker(tracker, owners):
     number = tracker.get("number")
     if not isinstance(number, int) or isinstance(number, bool) or number < 1:
         raise ProjectError("tracker.number must be a positive integer")
-    values = {"kind": kind, "owner": owner, "number": number,
+    owner_type = text(tracker.get("ownerType", "Organization"), "tracker.ownerType",
+                      ("User", "Organization"), "GitHub board owner types")
+    values = {"kind": kind, "owner": owner, "owner_type": owner_type, "number": number,
               "field": text(tracker.get("statusField"), "tracker.statusField"),
               "statuses": read_statuses(tracker, owners),
               "iteration_field": text(tracker["iterationField"], "tracker.iterationField")
@@ -255,6 +258,7 @@ REPOSITORY = PROJECT_VALUES["repository"]
 # The suffix of a refusal that stems from the one-PR-one-task rule (#2331): it names the rule and the file that states it.
 ONE_TASK_RULE = 'by design: one PR, one task (.process/workflows/branching-and-queue.md, "One PR, one task")'
 OWNER = "" if TRACKER is None else TRACKER["owner"]
+OWNER_FIELD = "user" if TRACKER and TRACKER["owner_type"] == "User" else "organization"
 PROJECT = "" if TRACKER is None else str(TRACKER["number"])
 STATUS_FIELD = None if TRACKER is None else TRACKER["field"]
 ITERATION_FIELD = "Iteration" if TRACKER is None else TRACKER["iteration_field"]
@@ -277,20 +281,21 @@ CLOSING_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
 }"""
 # The project items whose Status is In Progress (#2307), 100 a page; the filter only saves points, in_progress_tasks
 # checks each node's Status and issue type itself.
-IN_PROGRESS = "In Progress"
+IN_PROGRESS = next((s["name"] for s in (TRACKER or {}).get("statuses", ())
+                    if s["name"].casefold() == "in progress"), "In Progress")
 UNREAD = object()
 TASK_TYPE = "Task"
 TASK_CAP = 10
 # The Statuses from which an issue is set In Progress (start-task, #2307): the only moves the cap gates.
 STARTABLE = ("Todo", "Planned", None)
 IN_PROGRESS_QUERY = """query($owner: String!, $number: Int!, $filter: String!, $field: String!, $cursor: String) {
-  organization(login: $owner) { projectV2(number: $number) {
+  %s(login: $owner) { projectV2(number: $number) {
     items(first: 100, after: $cursor, query: $filter) { pageInfo { hasNextPage endCursor } nodes {
       fieldValueByName(name: $field) { ... on ProjectV2ItemFieldSingleSelectValue { name } }
       content { __typename ... on Issue { number title issueType { name } repository { nameWithOwner } } }
     } }
   } }
-}"""
+}""" % OWNER_FIELD
 PR_STATES = ("OPEN", "MERGED", "CLOSED")
 COUNTED_PR_STATES = ("OPEN", "MERGED")
 # The open PRs, with the branches and body queued_prs reads (#1486) and the head commit delivery_check.own_commits
@@ -343,7 +348,7 @@ REVIEW_PAGE_FIELDS = ("reviewThreads(first: 100, after: $after) { pageInfo { has
                       "path line originalLine } }")
 
 # pr-metadata, beside this script (#2457): fills a PR's pr-metadata block from the agent notes, git blame and the ledger.
-PR_METADATA = os.path.join(PROCESS, "scripts", "pr-metadata")
+PR_METADATA = os.path.join(HERE, "pr-metadata")
 
 def metadata_written(pr):
     """Whether `.process/scripts/pr-metadata <pr> --write` exited 0, so the PR's body now holds its pr-metadata block
@@ -994,10 +999,10 @@ def review_gaps(prs):
 PROJECT_SELECTION = """id
     field(name: $statusField) { ... on ProjectV2SingleSelectField { id options { id name } } }"""
 PROJECT_QUERY = """query($owner: String!, $number: Int!, $statusField: String!) {
-  organization(login: $owner) { projectV2(number: $number) {
+  %s(login: $owner) { projectV2(number: $number) {
     %s
   } }
-}""" % PROJECT_SELECTION
+}""" % (OWNER_FIELD, PROJECT_SELECTION)
 PROJECT_IDS = []  # the project query's answer, read once per run (the options of the Status field come with it)
 
 
@@ -1005,7 +1010,7 @@ def project_ids():
     """The project's `projectV2` answer (its id and the Status field with every option), looked up once per run."""
     if not PROJECT_IDS:
         PROJECT_IDS.append(graphql(PROJECT_QUERY, {"owner": OWNER, "number": int(PROJECT), "statusField": STATUS_FIELD}
-                                   )["organization"]["projectV2"])
+                                   )[OWNER_FIELD]["projectV2"])
     return PROJECT_IDS[0]
 
 
@@ -1047,7 +1052,7 @@ def in_progress_page(cursor, timeout=None):
     try:
         if value.get("errors"):
             raise Failure("gh api graphql returned errors reading the In Progress items: %s" % value["errors"])
-        items = value["data"]["organization"]["projectV2"]["items"]
+        items = value["data"][OWNER_FIELD]["projectV2"]["items"]
         nodes, info = items["nodes"], items["pageInfo"]
         if not isinstance(nodes, list) or not isinstance(info["hasNextPage"], bool):
             raise TypeError("nodes %r, hasNextPage %r" % (nodes, info["hasNextPage"]))
@@ -1259,7 +1264,87 @@ def reported(name, call, unexpected=(KeyError, TypeError)):
     return 3
 
 
+def start_registered_task(number):
+    """Advance a planned Task and eligible ancestors after its native plan gate passes."""
+    targets = []
+    parents = {}
+    target = number
+    while target:
+        if target in parents:
+            raise Failure("cycle in task ancestry at #%d" % target)
+        record = issue(target)
+        if record["number"] != target or issue_repository(record) != REPOSITORY:
+            raise Failure("unexpected task ancestry for #%d" % target)
+        item = project_item(REPOSITORY, target)
+        current = (item or {}).get("status")
+        kind = type_name(record, target)
+        if target == number:
+            if kind != TASK_TYPE or record["state"] != "open" or current not in ("Planned", "Not Ready", IN_PROGRESS):
+                raise Failure("#%d has no startable Task status" % number)
+            if current != IN_PROGRESS:
+                refusal = cap_refusal(number)
+                if refusal:
+                    raise Failure(refusal)
+        if target == number or (record["state"] == "open" and item and kind != "Question" and current in STARTABLE):
+            targets.append(target)
+        parent = record.get("parent_issue_url")
+        parents[target] = parent
+        if parent is None:
+            break
+        match = re.fullmatch(re.escape(record["repository_url"]) + r"/issues/([1-9][0-9]*)", parent)
+        if not match:
+            raise Failure("invalid parent of #%d for the registered project" % target)
+        target = int(match[1])
+    refusal = coverage_refusal(number, IN_PROGRESS)
+    if refusal:
+        raise Failure(refusal)
+    checked = subprocess.run([os.path.join(HERE, "plan-review"), "gate", str(number), "--for-start"],
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=240)
+    if checked.returncode:
+        raise Failure("plan-review gate refused Task #%d: %s" % (number, checked.stderr.strip()))
+    receipt = json.loads(checked.stdout)
+    if receipt.get("issue") != number or receipt.get("result") != "approved":
+        raise Failure("plan-review returned no matching approval for Task #%d" % number)
+    ISSUES.clear()
+    if any(issue(n).get("parent_issue_url") != parent for n,parent in parents.items()):
+        raise Failure("Task #%d changed ancestry before starting" % number)
+    task = issue(number)
+    if task["state"] != "open" or type_name(task, number) != TASK_TYPE:
+        raise Failure("Task #%d closed or changed type before starting" % number)
+    body = task.get("body") or ""
+    plan_reader = runpy.run_path(os.path.join(HERE, "plan_review.py"))
+    try:
+        current_criteria = [dict(number=k, text=text) for k, text in plan_reader["parse_criteria"](number, body)]
+    except plan_reader["Refused"] as error:
+        raise Failure(str(error)) from error
+    if current_criteria != receipt.get("criteria"):
+        raise Failure("Task #%d acceptance criteria differ from its approved plan" % number)
+    for target in targets:
+        record = issue(target)
+        item = project_item(REPOSITORY, target)
+        if not item:
+            raise Failure("#%d left the registered board before starting" % target)
+        current = item.get("status")
+        if target == number:
+            if current not in ("Planned", "Not Ready", IN_PROGRESS):
+                raise Failure("Task #%d changed status before starting" % number)
+            if current != IN_PROGRESS:
+                refusal = cap_refusal(number)
+                if refusal:
+                    raise Failure(refusal)
+        if record["state"] == "open" and (current in STARTABLE or (target == number and current == "Not Ready")):
+            code = set_status(target, IN_PROGRESS)
+            if code:
+                return code
+    read_back(number, IN_PROGRESS)
+    return 0
+
+
 def main(args):
+    if (len(args) == 2 and args[0] == "--start-task" and re.fullmatch(r"[1-9][0-9]{0,8}", args[1])
+            and not PROJECT_ERROR and not SKIPPED and IN_PROGRESS in SETTABLE):
+        return reported("start-task", lambda: start_registered_task(int(args[1])),
+                        (KeyError, TypeError, ValueError, subprocess.TimeoutExpired))
     plan_if_todo=len(args)==2 and args[0]=="--plan-if-todo"
     if plan_if_todo:
         args=[args[1],"Planned"]

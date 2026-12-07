@@ -408,8 +408,8 @@ class CodexUnavailable(Exception):
 def parse_verdict(text):
     """`approved` or `rejected` from the first non-blank line, which must be exactly `VERDICT: APPROVED` or
     `VERDICT: REJECTED` (blank lines skipped, trailing whitespace trimmed, case-sensitive); CodexUnavailable for
-    anything else. Later lines are the reasons only. The caller has already removed a leading BOM."""
-    first = next((line.rstrip() for line in text.splitlines() if line.strip()), None)
+    anything else. Later lines are the reasons only. An initial Unicode BOM is accepted."""
+    first = next((line.rstrip() for line in text.removeprefix("\ufeff").splitlines() if line.strip()), None)
     if first not in VERDICTS:
         raise CodexUnavailable("no valid verdict line: the first line isn't `VERDICT: APPROVED` or "
                                "`VERDICT: REJECTED`")
@@ -419,7 +419,7 @@ def parse_verdict(text):
 def parse_conformance(text):
     """`conforms` or `deviates` from the first non-blank line, which must be exactly `CONFORMANCE: CONFORMS` or
     `CONFORMANCE: DEVIATES`, as parse_verdict reads its line; CodexUnavailable for anything else."""
-    first = next((line.rstrip() for line in text.splitlines() if line.strip()), None)
+    first = next((line.rstrip() for line in text.removeprefix("\ufeff").splitlines() if line.strip()), None)
     if first not in CONFORMANCE:
         raise CodexUnavailable("no valid conformance line: the first line isn't `CONFORMANCE: CONFORMS` or "
                                "`CONFORMANCE: DEVIATES`")
@@ -882,6 +882,7 @@ def protected_review(root,subject,phase,used):
         if reply.returncode==0 and json.loads(reply.stdout).get("status")=={"inspect":"eligible","hook":"checked","launch":"spent","ordinary":"charged"}[phase]:
             return True
     except (OSError,subprocess.SubprocessError,ValueError,AttributeError):
+        # Record the refused permit below when the protected service cannot confirm it.
         pass
     print(json.dumps(dict(subject=subject,observedNativeTurns=used)),file=sys.stderr)
     return False
@@ -1072,7 +1073,8 @@ def require_findings(number, record):
 def require_current_approval(root,number,record,body,*,recovery=None):
     approved=record.get("approved")
     if not approved or approved["version"]==len(record["versions"]):
-        return require_approved(number,record)
+        require_approved(number,record)
+        return
     scope={key:record[key] for key in ("issue","branch","criteria","versions","approved")}
     digest=hashlib.sha256(json.dumps(scope,sort_keys=True,separators=(",",":"),ensure_ascii=False,
                                      allow_nan=False).encode()).hexdigest()
@@ -1087,6 +1089,7 @@ def require_current_approval(root,number,record,body,*,recovery=None):
                 and row.get("criteria")==[text for _,text in parse_criteria(number,body)]):
             return
     except (OSError,subprocess.SubprocessError,ValueError,AttributeError):
+        # An unavailable recovery record leaves the original approval requirement in force.
         pass
     require_approved(number,record)
 
@@ -1246,13 +1249,19 @@ def approved_record(root, number, title, body):
 
 
 def command_gate(arguments):
+    for_start = arguments[-1:] == ["--for-start"]
+    if for_start:
+        arguments = arguments[:-1]
     number, root, title, body = issue_context(arguments, 1)
     path, record = approved_record(root, number, title, body)
     diff = task_diff(root, record_relative(root, path))
     if not diff.empty():
         require_scope(record, diff, root)
         require_conformance(number, record, diff)
-    print(json.dumps({"issue": number, "version": record["approved"]["version"], "result": "approved"}))
+    receipt = {"issue": number, "version": record["approved"]["version"], "result": "approved"}
+    if for_start:
+        receipt["criteria"] = record["criteria"]
+    print(json.dumps(receipt))
 
 
 CONFORM_PROMPT = """Decide whether the submitted work satisfies exactly the written task criteria within the approved

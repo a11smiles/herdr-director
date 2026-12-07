@@ -119,7 +119,16 @@ class TaskCompletionTests(unittest.TestCase):
             self.assertEqual(result["next"],"complete")
             refresh.assert_called_once_with(binding,77,head,derived_domains=True)
             write.side_effect=lambda *_:setattr(status,"return_value","Complete")
+            pull["updatedAt"]="later observation"
+            for changed in (dict(body="changed"),dict(head="b"*40)):
+                with self.subTest(changed=changed):
+                    packet["pull"] = dict(pull,**changed)
+                    with self.assertRaisesRegex(Refused,"before its Complete write"):
+                        advance()
+                    write.assert_not_called()
+            packet["pull"] = dict(pull,updatedAt="earlier observation")
             self.assertEqual(advance()["status"],"Complete")
+            packet["pull"]=pull
             status.return_value="Ready"
             self.assertEqual(advance()["status"],"Ready")
             pull["unresolved"]=["late-thread"]

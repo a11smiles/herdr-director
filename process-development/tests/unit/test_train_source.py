@@ -1,5 +1,7 @@
 from pathlib import Path
+import hashlib
 import json
+import os
 import subprocess
 import runpy
 import tempfile
@@ -76,4 +78,15 @@ class TrainSourceTests(unittest.TestCase):
                              capture_output=True,text=True)
         self.assertEqual(run.returncode,2)
         self.assertIn("promotion refs differ",run.stderr)
+        self.assertFalse(self.cache.exists())
+        home = self.repo.parent/"home"
+        brokers = home/".process/brokers"
+        brokers.mkdir(parents=True)
+        config = brokers/(hashlib.sha256(self.binding["slug"].encode()).hexdigest()+".json")
+        config.write_text(json.dumps(dict(project=self.binding["slug"],matrixExecutor=dict(
+            kind="macos",image="sha256:"+"b"*64))))
+        config.chmod(0o600)
+        run = subprocess.run(run.args,capture_output=True,text=True,env=dict(os.environ,HOME=str(home)))
+        self.assertEqual(run.returncode,2)
+        self.assertIn("registered native matrix image",run.stderr)
         self.assertFalse(self.cache.exists())

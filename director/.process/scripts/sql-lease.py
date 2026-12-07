@@ -125,7 +125,7 @@ class Failure(Exception):
 
 
 def project_path():
-    if os.path.basename(os.path.dirname(HERE)) == ".process":
+    if os.path.basename(os.path.dirname(HERE)) == ".process" and not os.path.isfile(os.path.join(HERE, "..", "release-manifest.json")):
         return PROJECT
     sys.path.insert(0, HERE)
     try:

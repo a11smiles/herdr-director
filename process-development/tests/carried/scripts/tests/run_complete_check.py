@@ -366,6 +366,20 @@ class CompleteCase(unittest.TestCase):
 
 
 class PassingTests(CompleteCase):
+    def test_installed_alias_uses_registered_project_for_nested_gate(self):
+        release = os.path.join(self.tmp, "release")
+        os.makedirs(release)
+        shutil.move(self.scripts, os.path.join(release, "scripts"))
+        shutil.copy2(os.path.join(SCRIPTS, "train_project.py"), os.path.join(release, "scripts"))
+        self.write(os.path.join(release, "release-manifest.json"), "{}")
+        alias = os.path.join(self.tmp, "home", ".process")
+        os.makedirs(os.path.dirname(alias))
+        os.symlink(release, alias)
+        self.scripts = os.path.join(alias, "scripts")
+        self.gate["PROCESS_PROJECT_ROOT"] = self.root
+        self.assert_passes(wrapper=True)
+        self.assertEqual(self.gate_call(), [self.root, "7"])
+
     def test_a_high_task_with_qa_pass_at_the_head_passes(self):
         self.assert_passes(wrapper=True)
         self.assertIn(["gh", "pr", "view", "7", "--repo", SLUG, "--json",

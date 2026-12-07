@@ -23,11 +23,10 @@ def choose(
     if not available:
         return None
     scoped = [task for task in tasks if task.iteration == iteration]
-    queue = "Not Ready" if any(task.status == "Not Ready" for task in scoped) else "Planned"
     eligible = [
         task
         for task in scoped
-        if task.status == queue
+        if task.status in {"Not Ready", "Planned"}
         and task.number not in claimed
         and not task.blockers
     ]
@@ -35,6 +34,7 @@ def choose(
         eligible,
         default=None,
         key=lambda t: (
+            t.status != "Not Ready",
             t.requirement not in active_requirements,
             t.priority,
             t.number,
@@ -64,9 +64,9 @@ def reconcile_verified_merge(tracker, issue, *, verified):
         raise Refused("train has not verified the task merge")
     child_kind = None
     child_issue = None
-    for kind in ("Task", "Requirement", "Feature"):
-        observed_kind, status = tracker.read(issue)
-        if observed_kind != kind or not status:
+    for allowed_kinds in (("Task",), ("Requirement", "Bug"), ("Feature",)):
+        kind, status = tracker.read(issue)
+        if kind not in allowed_kinds or not status:
             raise Refused("incomplete or inconsistent tracker hierarchy")
         if child_kind:
             children = tracker.read_children(issue)
@@ -92,7 +92,7 @@ def reconcile_verified_merge(tracker, issue, *, verified):
             tracker.remove_block(issue, dependent)
         if tracker.dependents(issue):
             raise Refused("outgoing dependency removal has not been verified")
-        if kind == "Feature":
+        if kind in {"Feature", "Bug"}:
             return
         child_issue, child_kind = issue, kind
         issue = tracker.read_parent(child_issue)

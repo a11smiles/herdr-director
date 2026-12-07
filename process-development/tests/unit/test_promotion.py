@@ -80,7 +80,7 @@ class PromotionTests(unittest.TestCase):
                       included=[dict(pr=i,head=str(i)*40) for i in [1,2]],matrix=[dict(id="lint",result="PASS")])
         def meta(binding,pr,head):
             return dict(pr=pr,head=head,current=True,valid=True,evidence=dict(risk=dict(floor={1:"R2",2:"R3"}[pr])))
-        checks = prepare_open_train(self.binding,found,record=lambda *args:record,metadata=meta)
+        checks = prepare_open_train(self.binding,found,record=lambda *args:record,metadata=meta,aggregate=lambda *_:None)
         self.assertEqual(checks["next"],"screen-promotion-inventory")
         self.assertEqual(checks["rows"],["lint","sql"])
         self.assertEqual(checks["principal"],[dict(pr=2,head="2"*40,risk="R3")])
@@ -109,6 +109,68 @@ class PromotionTests(unittest.TestCase):
             queue.return_value = dict(candidates=[])
             self.assertFalse(check()["matched"])
             self.assertEqual(screen.call_count,2)
+
+    def test_hosted_validator_accepts_only_the_confirmed_final_record(self):
+        import hashlib
+        import runpy
+        validator = runpy.run_path(str(Path(__file__).resolve().parents[2]/"kit/scripts/pr-metadata.py"))
+        digest = lambda value: hashlib.sha256(validator["canonical"](value)).hexdigest()
+        member = dict(pr=2,head="c"*40)
+        final = dict(base="b"*40,included=[member],matrix=[dict(id="unit",result="PASS")])
+        metadata = dict(prs=[member])
+        pr = dict(number=17,headRefName=self.branch,headRefOid=self.head)
+        observed = dict(branch=self.branch,train=dict(pr=17,head=self.head,base=final["base"],merge=None,body="d"*64))
+        publication = dict(pr=17,head=self.head,branch=self.branch,record=digest(final))
+        earlier = dict(publication,record="e"*64)
+        self.store.state["jobs"]["build"] = dict(job="train-build",publication=earlier,metadata=digest(metadata))
+        intent = dict(publication=publication,body="f"*64)
+        stamp_promotion(self.store,"local",1,self.slot,observed,None,dict(next="publish-final-description",descriptionIntent=intent))
+        check = validator["hosted_principal_matches"]
+        with patch.dict(check.__globals__,signed_project_state=lambda *_:(final["base"],self.store.state)):
+            def accepted(record):
+                return check("example/repo",pr,"main",record,metadata,False)
+            self.assertFalse(accepted(final))
+            confirmed = dict(observed,train=dict(observed["train"],body=intent["body"]))
+            stamp_promotion(self.store,"local",1,self.slot,confirmed,None,
+                            dict(next="review-train-provenance",publication=publication))
+            self.assertTrue(accepted(final))
+            self.assertFalse(accepted(dict(final,matrix=[])))
+            self.assertEqual(self.store.state["jobs"]["build"]["metadata"],digest(metadata))
+
+    def test_rebuilt_publication_binding_survives_loading_the_new_promotion_record(self):
+        observed = dict(branch=self.branch, train=dict(pr=17, head=self.head, merge=None))
+        publication = dict(pr=17, branch=self.branch, head=self.head, record="a"*64)
+        stamp_promotion(self.store, "local", 1, self.slot, observed, None,
+                        dict(next="read-promotion-metadata", publication=publication))
+        stamp_promotion(self.store, "local", 1, self.slot, observed, None,
+                        dict(next="reload-rebuilt-record", metadata="b"*64))
+        reloaded = stamp_promotion(self.store, "local", 1, self.slot, observed, None,
+                                   dict(next="screen-promotion-inventory"))
+        self.assertEqual((reloaded["publication"], reloaded["metadata"]), (publication, "b"*64))
+
+    def test_interrupted_rebuilt_metadata_reuses_publication_only_on_same_refs(self):
+        train = dict(pr=17,head=self.head,base="b"*40,merge=None,body="1"*64)
+        original = dict(branch=self.branch,train=train)
+        published = dict(pr=17,branch=self.branch,head=self.head,record="a"*64,promotion=True)
+        pending = dict(next="read-promotion-metadata",publication=published)
+        stamp_promotion(self.store,"local",1,self.slot,original,None,pending)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = dict(worktree=tmp,witness=str(Path(tmp)/"witness"),machine="local",workerImage="image")
+            service = PromotionService(cfg,self.store,lambda:True)
+            self.addCleanup(service.close)
+            for changes in (dict(head="c"*40),dict(body="2"*64)):
+                updated = dict(branch=self.branch,train=dict(train,**changes))
+                prepare = Mock(side_effect=Refused("restart preparation"))
+                with patch("kit.runtime.promotion.project_binding",return_value=self.binding), \
+                     patch("kit.runtime.promotion_rebuild.rebuild",return_value=(updated,dict(next="reload-rebuilt-record",metadata="b"*64))) as rebuild:
+                    if "head" in changes:
+                        with self.assertRaisesRegex(Refused,"restart preparation"):
+                            service.advance(observe=lambda *_:updated,prepare=prepare)
+                        rebuild.assert_not_called()
+                    else:
+                        service.advance(observe=lambda *_:updated,prepare=prepare)
+                        self.assertEqual(rebuild.call_args.args[3]["publication"],published)
+                        prepare.assert_not_called()
 
     def test_already_merged_train_releases_matching_claims_once_after_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -163,6 +225,28 @@ class PromotionTests(unittest.TestCase):
             missing = Mock(side_effect=Refused("local source unavailable"))
             with self.assertRaises(Refused):
                 service.advance(observe=Mock(return_value=found),prepare=paused,source=missing)
+
+    def test_matrix_cache_cannot_reuse_a_container_result_for_a_native_worker(self):
+        train = dict(pr=17, head=self.head, base="b"*40)
+        binding = dict(slug="example/repo")
+        candidate = dict(rows=["gate"], principal=[])
+        container_image = "sha256:" + "a"*64
+        native_image = "sha256:" + "c"*64
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = dict(workerImage=container_image, witness=str(Path(tmp)/"witness"))
+            service = PromotionService(cfg, self.store, lambda: True)
+            self.addCleanup(service.close)
+            def measure(binding, path, source, image, rows, save):
+                return dict(source, image=image, exit=0, rows={"gate":"PASS"},
+                            files={"evidence.md":save(b"measured")})
+            first = service.measured_preparation(binding, Path(tmp), train, candidate, {}, measure)["matrix"]
+            saved = {"matrices":{first["input"]:first}}
+            cfg["matrixExecutor"] = dict(kind="macos", image=native_image)
+            observed = Mock(side_effect=measure)
+            second = service.measured_preparation(binding, Path(tmp), train, candidate, saved, observed)["matrix"]
+            observed.assert_called_once()
+            self.assertEqual(observed.call_args.args[3], native_image)
+            self.assertNotEqual(first["input"], second["input"])
 
     def test_scheduler_records_measured_matrix_once_then_routes_by_actual_result(self):
         with tempfile.TemporaryDirectory() as tmp:

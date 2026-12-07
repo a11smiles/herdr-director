@@ -1,7 +1,12 @@
 import copy
 import hashlib
 import json
+import os
 import runpy
+import shutil
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 import tempfile
 import unittest
@@ -15,6 +20,32 @@ from kit.runtime.promotion_record import final_description,promote_verified,publ
 
 
 class PromotionFinishTests(unittest.TestCase):
+    def test_hosted_template_runs_from_a_project_with_only_its_configuration(self):
+        kit = Path(__file__).resolve().parents[2]/"kit"
+        workflow = (kit/"templates/trusted-train.yml").read_text()
+        check = textwrap.dedent(workflow.split("        run: |\n",1)[1].split("\n  receipt:",1)[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git","init","-q",root],check=True)
+            (root/".process").mkdir()
+            (root/".process/project.json").write_text(json.dumps(dict(
+                repository=dict(slug="o/r",defaultBranch="main"),train=dict(branchPrefix="release/"))))
+            modules = root/".github/process-validator"
+            modules.mkdir(parents=True)
+            for name in ("pr-metadata.py","train_project.py","agent_logs.py"):
+                shutil.copy2(kit/"scripts"/name,modules/name)
+            subprocess.run(["git","add","."],cwd=root,check=True)
+            subprocess.run(["git","-c","user.name=Test","-c","user.email=test@localhost","commit","-qm","base"],cwd=root,check=True)
+            base = subprocess.check_output(["git","rev-parse","HEAD"],cwd=root,text=True).strip()
+            event = root/"event"
+            env = dict(os.environ,PROCESS_PROJECT_ROOT=str(root),GITHUB_EVENT_PATH=str(event),GITHUB_REPOSITORY="o/r")
+            for sha,expected in ((base,0),("a"*40,1)):
+                event.write_text(json.dumps(dict(pull_request=dict(base=dict(ref="main",sha=sha),head=dict(ref="topic")))))
+                result = subprocess.run([sys.executable,"-IB","-c",check],cwd=root,env=env,capture_output=True,text=True)
+                self.assertEqual(result.returncode,expected,result.stderr)
+                if expected:
+                    self.assertIn("trusted checkout differs",result.stderr)
+
     def test_train_requires_current_passing_jobs_after_superseded_runs(self):
         from kit.runtime.promotion_record import current_train_checks
         train = dict(pr=7,head="a"*40)
@@ -54,24 +85,59 @@ class PromotionFinishTests(unittest.TestCase):
                 self.assertIsNone(promote_verified(binding,observation,evidence,root,3,run=command))
                 self.assertEqual(command.call_args.args[0],["gh","pr","ready","4","--repo","o/r"])
 
+    def test_clean_train_without_a_metadata_workflow_still_requires_the_hosted_receipt(self):
+        from contextlib import nullcontext
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            body="verified build"
+            digest=hashlib.sha256(body.encode()).hexdigest()
+            train=dict(pr=4,base="b"*40,head="a"*40,body=digest)
+            evidence=dict(verifiedProvenance=save_bytes(root,canonical(dict(train,report={"exit":0}))),
+                          provenanceReport={"body":digest})
+            binding=dict(slug="o/r",branch="main",root=tmp)
+            branch="train/test"
+            ready="2026-12-04T17:07:05Z"
+            pull=dict(state="OPEN",base="main",headBranch=branch,body=body,unresolved=[],draft=False,
+                      mergeState="CLEAN",readyAt=ready,lastEditedAt=None)
+            merge=Mock(return_value=Mock(returncode=0,stdout=json.dumps(
+                dict(pr=train["pr"],train=branch,exit=0,verified_merge="c"*40))))
+            with patch("kit.runtime.promotion_record.review_checkout",return_value=nullcontext(binding)), \
+                    patch("kit.runtime.promotion_record.git",return_value=train["base"]), \
+                    patch("kit.runtime.promotion_record.inspect_pull",return_value=pull), \
+                    patch("kit.runtime.promotion_record.current_train_checks",return_value=True), \
+                    patch("kit.runtime.promotion_record.train_metadata_check_passed",return_value=False) as hosted:
+                self.assertIsNone(promote_verified(binding,dict(branch=branch,train=train),evidence,root,3,run=merge))
+                hosted.assert_called_once_with("o/r",branch,train,ready)
+                merge.assert_not_called()
+
     def test_metadata_workflow_requires_a_successful_run_after_ready_on_the_same_head(self):
         from kit.runtime.promotion_record import train_metadata_check_passed
         changed = "2026-12-04T17:07:05Z"
-        train = dict(pr=16,head="a"*40,base="b"*40)
+        train = dict(pr=16,head="a"*40,base="b"*40,body="d"*64)
         branch = "fixture/train-2026-12-04-1330"
-        row = dict(id=52,event="pull_request",head_sha=train["head"],head_branch=branch,created_at="2026-12-04T17:07:08Z",
+        row = dict(id=52,run_number=9,run_attempt=1,event="pull_request_target",path=".github/workflows/trusted-train.yml",display_title="trusted-train-16",created_at="2026-12-04T17:07:08Z",
                    status="completed",conclusion="success",head_repository={"full_name":"o/r"},pull_requests=[])
-        def passed(*runs):
-            read = Mock(return_value={"workflow_runs":list(runs)})
+        receipt = "train-16-{base}-{head}-{body}".format(**train)
+        def passed(*runs,job=receipt):
+            read = Mock(side_effect=[{"workflow_runs":list(runs)},{"jobs":[dict(name=job,status="completed",conclusion="success")]}])
             return train_metadata_check_passed("o/r",branch,train,changed,read)
         self.assertTrue(passed(row))
+        unrelated = dict(row, display_title="trusted-train-99")
+        pages = Mock(side_effect=[{"workflow_runs":[unrelated] * 100}, {"workflow_runs":[row]},
+                                  {"jobs":[dict(name=receipt, status="completed", conclusion="success")]}])
+        self.assertTrue(train_metadata_check_passed("o/r",branch,train,changed,pages))
+        self.assertIn("page=2", pages.call_args_list[1].args[0][-1])
         for difference in (dict(created_at="2026-12-04T17:07:04Z"),dict(conclusion="failure"),dict(status="in_progress"),
-                           dict(head_sha="c"*40),dict(head_branch="other"),dict(head_repository={"full_name":"other/r"}),
-                           dict(pull_requests=[{"number":12}])):
+                           dict(event="pull_request"),dict(path=".github/workflows/other.yml"),
+                           dict(head_repository={"full_name":"other/r"}),dict(display_title="trusted-train-12")):
             with self.subTest(difference=difference):
                 self.assertFalse(passed(dict(row,**difference)))
-        self.assertFalse(passed(dict(row,id=53,conclusion="failure"),row))
+        self.assertFalse(passed(row,dict(row,id=50,run_number=10,conclusion="failure")))
+        self.assertFalse(passed(row,dict(row,run_attempt=2,status="in_progress")))
+        self.assertTrue(passed(dict(row,id=63,run_number=8,conclusion="failure"),row))
         self.assertFalse(passed())
+        for component in ("base","head","body"):
+            self.assertFalse(passed(row,job=receipt.replace(train[component],"0"*len(train[component]))))
 
     def test_hosted_metadata_selects_the_registered_train_and_checks_the_recorded_heads(self):
         tool = runpy.run_path(str(Path(__file__).resolve().parents[2]/"kit/scripts/pr-metadata.py"))
@@ -84,9 +150,11 @@ class PromotionFinishTests(unittest.TestCase):
             return tool["render"]("train-record v1",record)+"\n"+tool["render"]("train-metadata:",meta)
         pr = dict(number=9,headRefName=branch,baseRefName="main",headRefOid=head,headRepository={"nameWithOwner":"o/r"},body=body())
         native = Mock(return_value=(copy.deepcopy(meta),pr["body"],[]))
-        with patch.dict(validate.__globals__,train_description=native):
+        with patch.dict(validate.__globals__,train_description=native, changed_paths=Mock(return_value=set()),
+                        verify_hosted_principal=Mock()):
             def result(**changes):
-                return validate("o/r",dict(pr,**changes),"main",{},{"trainPrefix":"train/"})[0]
+                return validate("o/r",dict(pr,**changes),"main",{},
+                                {"trainPrefix":"train/","riskRules":[],"security":{"principalMinLevel":"R2"}})[0]
             self.assertEqual(result(),0)
             self.assertEqual(result(headRefName="task/7"),1)
             self.assertEqual(result(headRepository={"nameWithOwner":"fork/r"}),1)

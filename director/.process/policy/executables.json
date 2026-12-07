@@ -155,8 +155,19 @@
   "scripts/queue-sim.py": ["test_retained_entrypoints.WrapperTests.test_queue_sim_leaves_an_empty_project_queue_and_checkout_intact"],
   "scripts/row-runner": ["test_retained_entrypoints.WrapperTests.test_shared_runner_records_a_row_from_a_project_without_local_kit_scripts"],
   "scripts/row-runner.py": ["test_retained_entrypoints.WrapperTests.test_shared_runner_records_a_row_from_a_project_without_local_kit_scripts"],
-  "scripts/qa-matrix.sh": ["test_retained_entrypoints.WrapperTests.test_shared_qa_matrix_clones_the_requested_commit_from_the_selected_checkout"],
-  "scripts/qa-matrix.py": ["test_retained_entrypoints.WrapperTests.test_shared_qa_matrix_clones_the_requested_commit_from_the_selected_checkout", "test_train_source.TrainSourceTests.test_offline_matrix_reads_its_base_and_head_from_the_pinned_repository"],
+  "scripts/qa-matrix.sh": [
+    "test_promotion_matrix.PromotionEvidenceTests.test_native_fixture_probe_uses_the_base_lease_and_measures_the_pull_head",
+    "test_retained_entrypoints.WrapperTests.test_shared_qa_matrix_clones_the_requested_commit_from_the_selected_checkout",
+    "test_promotion_matrix.PromotionEvidenceTests.test_offline_train_and_probe_pass_fixture_options_to_native_supervisor",
+    "test_promotion_matrix.PromotionEvidenceTests.test_offline_probe_uses_the_captured_repository_at_its_installed_location"
+  ],
+  "scripts/qa-matrix.py": [
+    "test_promotion_matrix.PromotionEvidenceTests.test_native_fixture_probe_uses_the_base_lease_and_measures_the_pull_head",
+    "test_retained_entrypoints.WrapperTests.test_shared_qa_matrix_clones_the_requested_commit_from_the_selected_checkout",
+    "test_train_source.TrainSourceTests.test_offline_matrix_reads_its_base_and_head_from_the_pinned_repository",
+    "test_promotion_matrix.PromotionEvidenceTests.test_offline_train_and_probe_pass_fixture_options_to_native_supervisor",
+    "test_promotion_matrix.PromotionEvidenceTests.test_offline_probe_uses_the_captured_repository_at_its_installed_location"
+  ],
   "scripts/suite-split": ["test_retained_entrypoints.WrapperTests.test_shared_suite_split_refuses_duplicate_work"],
   "scripts/suite-split.py": ["test_retained_entrypoints.WrapperTests.test_shared_suite_split_refuses_duplicate_work"],
   "scripts/sql-lease": ["test_retained_entrypoints.WrapperTests.test_shared_sql_lease_selects_project_before_running_command"],
@@ -200,6 +211,7 @@
     "test_hook.HookCliTests.test_real_hook_recovers_and_fails_closed_on_unadmitted_actions"
   ],
   "bin/process-director": [
+    "test_director_channel.DirectorChannelTests.test_intake_drains_existing_work_and_survives_director_restart",
     "test_director_channel.DirectorChannelTests.test_director_requests_one_read_only_selection_without_blocking_the_broker",
     "test_director_channel.DirectorChannelTests.test_executable_reads_only_its_own_reply",
     "test_director_channel.DirectorChannelTests.test_stopped_dispatch_returns_the_named_handoff_with_exit_five"

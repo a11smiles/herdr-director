@@ -132,15 +132,30 @@ def publish_final_description(binding,intent,storage,lock,*,read=query,run=subpr
 
 
 def train_metadata_check_passed(slug, branch, train, changed, read=query):
-    filters = urlencode(dict(event="pull_request", branch=branch, head_sha=train["head"], per_page=100))
-    runs = read(["api", f"repos/{slug}/actions/workflows/pr-metadata.yml/runs?{filters}"])["workflow_runs"]
-    matching = [row for row in runs if row["event"]=="pull_request" and row["head_branch"]==branch
-                and row["head_sha"]==train["head"] and row["head_repository"]["full_name"].casefold()==slug.casefold()
-                and (not row["pull_requests"] or any(p["number"]==train["pr"] for p in row["pull_requests"]))]
-    if not matching or not changed:
+    if not changed:
         return False
-    latest = max(matching, key=lambda row:row["id"])
-    return (latest["created_at"]>=changed and latest["status"]=="completed" and latest["conclusion"]=="success")
+    filters = urlencode(dict(event="pull_request_target", created=">="+changed, per_page=100))
+    endpoint = f"repos/{slug}/actions/workflows/trusted-train.yml/runs?{filters}"
+    runs = []
+    page = 1
+    while True:
+        batch = read(["api", f"{endpoint}&page={page}"])["workflow_runs"]
+        runs.extend(batch)
+        if len(batch) < 100:
+            break
+        page += 1
+    matching = [row for row in runs if row["event"]=="pull_request_target"
+                and row["path"]==".github/workflows/trusted-train.yml"
+                and row["display_title"]==f"trusted-train-{train['pr']}"
+                and row["head_repository"]["full_name"].casefold()==slug.casefold()]
+    if not matching:
+        return False
+    latest = max(matching, key=lambda row: (row["run_number"], row["run_attempt"]))
+    if latest["created_at"]<changed or latest["status"]!="completed" or latest["conclusion"]!="success":
+        return False
+    receipt = "train-{pr}-{base}-{head}-{body}".format(**train)
+    jobs = read(["api",f"repos/{slug}/actions/runs/{latest['id']}/jobs?filter=latest&per_page=100"])["jobs"]
+    return any(job["name"]==receipt and job["status"]=="completed" and job["conclusion"]=="success" for job in jobs)
 
 
 def current_train_checks(binding, train, run=subprocess.run):
@@ -181,10 +196,9 @@ def promote_verified(binding,observation,prepared,storage,lock,*,run=subprocess.
             return None
         if pull["mergeState"] not in ("CLEAN","HAS_HOOKS","UNSTABLE") or not current_train_checks(binding,train):
             return None
-        if (Path(source["root"])/".github/workflows/pr-metadata.yml").is_file():
-            changed = max(filter(None,(pull["lastEditedAt"],pull["readyAt"])),default=None)
-            if not pull["readyAt"] or not train_metadata_check_passed(binding["slug"],branch,train,changed):
-                return None
+        changed = max(filter(None,(pull["lastEditedAt"],pull["readyAt"])),default=None)
+        if not pull["readyAt"] or not train_metadata_check_passed(binding["slug"],branch,train,changed):
+            return None
         reply = run([program,str(train["pr"]),"--json","--verified-body="+train["body"]],cwd=source["root"],
                     env=dict(os.environ,PROCESS_PROJECT_ROOT=source["root"]),pass_fds=(lock,),stdin=subprocess.DEVNULL,
                     text=True,capture_output=True,timeout=900)

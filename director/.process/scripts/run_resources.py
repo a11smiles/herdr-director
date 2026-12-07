@@ -16,7 +16,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 PROJECT_FILE = os.path.join(os.path.dirname(HERE), "project.json")
-if os.path.basename(os.path.dirname(HERE))!=".process":
+if os.path.isfile(os.path.join(os.path.dirname(HERE),"release-manifest.json")) or os.path.basename(os.path.dirname(HERE))!=".process":
     import sys
     sys.path.insert(0,HERE)
     from train_project import project_file

@@ -49,6 +49,7 @@ def stop_gh(child):
     try:
         child.wait(STOP_WAIT)
     except subprocess.TimeoutExpired:
+        # The grace period elapsed. Kill the remaining process group below.
         pass
     signal_group(child, signal.SIGKILL)
     child.wait()

@@ -13,9 +13,11 @@ Everything runs on herdr-app and herdr-core. GitHub goes through your own `gh` l
 
 The Director development clone owns the shared source under `.process/`. The Director release supplies the signed process bundle under `director/.process/` in the installed Herdr profile (normally `~/.config/herdr-app`). Deploy the theme, layouts, mod and helpers together. Keep project configuration in each project's `.process/project.json`.
 
-In Agent Instructions, select the machine and click **Update**. Its installed helper verifies the bundle against the trusted publisher, installs a version under `~/.process/releases/`, switches `~/.process/current`, and updates the managed instruction blocks for Claude, Codex and Copilot. The Director store reads each target back for the dialog. A failed update can be retried on the same machine. Runtime commands use `~/.process/bin/process`, independently of the development clone and installed theme.
+Agent Instructions → **Update** verifies the bundled process against the trusted publisher and installs its files directly in `~/.process/` on the selected machine. Claude, Codex and Copilot receive managed instructions for that installation. Each project uses `~/.process/bin/process` and supplies its own project configuration.
 
-For recovery, pause new work and reinstall the previous trusted compatible bundle using the same Update action. Preserve the journal and machine state when switching releases. Reconcile outstanding deliveries before enabling dispatch or the train. See the installed `~/.process/current/guide/installation.md` for machine registration, trust prerequisites and project-specific harness assignments.
+In **Repositories**, choose **Install project process** beside the clone on the desired machine. Director installs `.process/project.json`, `.github/workflows/trusted-train.yml`, and the three Python files under `.github/process-validator/`. A new configuration uses the repository's default branch, the `train/` prefix, an open-PR limit of three, and the machine's stage assignments. Running Install again fills in missing files and preserves existing settings. If a validator file has local changes, Install identifies the conflicting path. The workflow runs after the installation changes reach the default branch.
+
+For recovery, pause new work and reinstall a trusted compatible bundle using the same Update action. Preserve the journal and machine state. Reconcile outstanding deliveries before enabling dispatch or the train. The installed `~/.process/guide/installation.md` covers machine registration, trust prerequisites and project-specific harness assignments.
 
 ```
 layouts/director.json        the layout (rail · nav · content stack · status bar)

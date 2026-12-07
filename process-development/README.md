@@ -3,6 +3,11 @@
 Run these commands from the repository root. The runner copies the shipped `.process` tree into a temporary installation and creates a disposable home for the test commands.
 
     python3 process-development/run-tests.py --suite unit
+
+During development, select a test by its module, class and method. Repeat
+`--case` to run several cases from the same unit, integration or provider suite.
+
+    python3 process-development/run-tests.py --suite unit --case test_dispatch.DispatchTests.test_five_per_stage
     python3 process-development/run-tests.py --suite retained
 
 The integration suite exercises independent project registration, broker recovery, stage limits, signing, worker isolation, and train assembly. It uses Git, OpenSSH, Node.js, Python 3, the Herdr Core `hc` command, and a local Docker engine. Build the two disposable images on the machine that will run the suite.

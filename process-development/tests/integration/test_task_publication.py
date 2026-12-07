@@ -100,6 +100,10 @@ class TaskPublicationTests(unittest.TestCase):
                     patch("kit.runtime.reviewer_launch.send_reviewer",return_value="t2") as launch:
                 for _ in range(2):
                     run_task_security(cfg,Store(),None,lambda:True,binding,security_state,7,pr_storage,fence)
+                binding["project"]["stageTargets"] = {}
+                binding["project"]["prMetadata"] = {}
+                cfg["targets"]["development"]["model"] = None
+                run_task_security(cfg,Store(),None,lambda:True,binding,security_state,7,pr_storage,fence)
                 launch.assert_called_once()
                 action = next(iter(security_state["actions"].values()))
                 self.assertEqual((action["issue"],action["pr"],action["head"],action["status"]),(7,42,head,"launched"))
