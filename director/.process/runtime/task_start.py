@@ -7,6 +7,7 @@ import sys
 import tempfile
 
 from .dispatch import Refused
+from .config import registered_program
 from .plans import read_plan,save_bytes
 from .pull_review import review_checkout
 from .task_completion import task_status
@@ -30,17 +31,13 @@ def start_task(binding,state,issue,source,plans,storage,fence,*,current_status=t
     with review_checkout(binding) as trusted,tempfile.TemporaryDirectory() as scratch:
         root = Path(trusted["root"])
         scripts = trusted["project"]["scripts"]
-        def program(key):
-            name = Path(scripts[key])
-            path = (root/name).resolve(strict=True)
-            if name.is_absolute() or not path.is_relative_to(root):
-                raise Refused("registered task-start program escaped the default branch")
-            return path
-        command = program("startTask")
+        command = [registered_program(trusted, "startTask")]
+        if scripts["startTask"] == "@process":
+            command.append("--start-task")
         head = source["revision"]
         git(root,"fetch","--no-tags","--",source["repository"],head)
         tree = Path(scratch)/"task"
-        request = dict(program=str(program("planRecord")),root=str(root),tree=str(tree),issue=issue,head=head,
+        request = dict(program=str(registered_program(trusted, "planRecord")),root=str(root),tree=str(tree),issue=issue,head=head,
                        criteria=task["criteria"],text=text,digest=digest,settledAt=review.get("settledAt"),receipt=receipt)
         if adopted:
             request["adoptedHistory"]=receipt
@@ -61,7 +58,7 @@ def start_task(binding,state,issue,source,plans,storage,fence,*,current_status=t
             raise Refused(f"project plan record preparation requires readback (exit {prepared.returncode}, log {log})")
         branch=json.loads(prepared.stdout)["branch"]
         fence()
-        result = subprocess.run([command,str(issue)],cwd=tree,capture_output=True,stdin=subprocess.DEVNULL,
+        result = subprocess.run([*command,str(issue)],cwd=tree,capture_output=True,stdin=subprocess.DEVNULL,
                                 env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),timeout=300)
         log = save_bytes(storage,result.stdout+b"\n"+result.stderr)
         if result.returncode:

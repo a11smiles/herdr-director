@@ -103,6 +103,9 @@ class RegistrationTests(unittest.TestCase):
             self.assertEqual(Path(cfg["worktree"]), (root/"first").resolve())
             self.assertFalse(cfg["dispatchEnabled"] or cfg["trainEnabled"])
             project=root/"first"
+            self.assertEqual(sorted(p.name for p in (project/".process").iterdir()),
+                             ["journal.allowed-signers", "project.json"])
+            self.assertEqual((project/".process/journal.allowed-signers").read_text(), allowed.read_text())
             settings=project/".process/project.json"
             values=json.loads(settings.read_bytes())
             values["director"]={"settings":{"sessionCap":5,"acknowledgmentDeadlineSeconds":75}}

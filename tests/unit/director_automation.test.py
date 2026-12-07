@@ -85,7 +85,8 @@ class ManagedRegistrationTests(unittest.TestCase):
             expected = {*jobs, "question-sweep", "progress", "stall-watchdog", "review-repair", "coaching"}
             self.assertEqual({entry["processJob"] for entry in registered[1:]}, expected)
             self.assertTrue(all(entry["active"] for entry in registered[1:]))
-            self.assertEqual(set(json.loads((project/"project/schedules.json").read_bytes())["jobs"]), expected)
+            self.assertEqual(set(json.loads(binding.read_bytes())["schedules"]["jobs"]), expected)
+            self.assertFalse((project/"project/schedules.json").exists())
             self.assertEqual(next(e["schedule"]["cron"] for e in registered[1:] if e["processJob"]=="train-build"),"15 * * * *")
             second = register()
             self.assertEqual(second.returncode,0,second.stderr)

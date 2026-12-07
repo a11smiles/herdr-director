@@ -4,12 +4,28 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
-from kit.runtime.config import project_binding, Refused
+from kit.runtime.config import project_binding, registered_program, Refused
 from kit.runtime.registration import initialize_project
 from kit.runtime.train_source import git
 
 
 class ConfigTests(unittest.TestCase):
+    def test_shared_programs_work_without_checkout_wrappers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            roles = {"startTask": "set-status.sh", "setStatus": "set-status.sh", "planRecord": "plan_review.py"}
+            scripts = dict.fromkeys(roles, "@process")
+            binding = {"root": str(root), "project": {"scripts": scripts}}
+            installed = Path(__file__).resolve().parents[2] / "kit/scripts"
+            for role, filename in roles.items():
+                program = registered_program(binding, role)
+                self.assertEqual(program, installed / filename)
+                self.assertTrue(program.is_file())
+            (root / "escape").symlink_to(installed / "set-status.sh")
+            scripts["setStatus"] = "escape"
+            with self.assertRaises(Refused):
+                registered_program(binding, "setStatus")
+
     def test_initialize_from_origin_keeps_existing_project_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

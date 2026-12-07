@@ -410,7 +410,7 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
   console.log((fresh ? "ok   " : "FAIL ") + "repository Install creates project defaults and the bundled train validator");
   if (!fresh) failures++;
   rmSync(join(app, "director/automations.json"));
-  rmSync(join(clone, ".process/project/schedules.json"));
+  if (Object.keys(initial.schedules.jobs).length !== 8) throw new Error("Expected eight schedules in project.json");
   const wizard = {
     w: { repo: "example/test", machine: "remote", existing: true, check: { state: "clone", matches: true } },
     cloneIn: { value: () => clone }, wtIn: { value: () => join(clone, ".worktrees") },

@@ -11,6 +11,20 @@ import subprocess
 from .dispatch import Refused
 
 
+def registered_program(binding, role):
+    """Resolve a fixed installed role or a project-owned program in the trusted checkout."""
+    value = binding["project"]["scripts"][role]
+    if value == "@process":
+        installed = {"planRecord": "plan_review.py", "startTask": "set-status.sh", "setStatus": "set-status.sh"}
+        return Path(__file__).resolve().parents[1] / "scripts" / installed[role]
+    root = Path(binding["root"]).resolve(strict=True)
+    relative = Path(value)
+    program = (root / relative).resolve(strict=True)
+    if relative.is_absolute() or not program.is_relative_to(root):
+        raise Refused("registered project program escaped the verified checkout")
+    return program
+
+
 def broker_config(slug):
     project_id = hashlib.sha256(slug.encode()).hexdigest()
     return Path.home() / ".process" / "brokers" / (project_id + ".json")

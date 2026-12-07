@@ -2,6 +2,7 @@
 import hashlib
 import json
 from datetime import datetime,timezone
+import os
 from pathlib import Path
 import subprocess
 
@@ -114,11 +115,11 @@ def publish_answer(binding,packet,report,action,fence,claim,*,read=query,write_s
         else:
             with review_checkout(binding) as source:
                 root=Path(source["root"])
-                program=(root/source["project"]["scripts"]["setStatus"]).resolve(strict=True)
-                if not program.is_relative_to(root):
-                    raise Refused("Question status writer escaped the registered checkout")
+                from .config import registered_program
+                program = registered_program(source, "setStatus")
                 fence()
-                subprocess.run([program,str(number),destination],cwd=root,check=True,capture_output=True,timeout=300)
+                subprocess.run([program,str(number),destination],cwd=root,check=True,capture_output=True,
+                               env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),timeout=300)
         if not any(row["issue"]==number for row in queue(binding,destination,read=read)["items"]):
             raise Refused("Question status awaits readback")
     return destination

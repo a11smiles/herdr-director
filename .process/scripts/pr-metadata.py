@@ -1583,7 +1583,13 @@ def signed_project_state(slug, default_branch):
                 or event["parent"] != (parents[0]["sha"] if parents else None)):
             raise ValueError("invalid journal provenance")
         with tempfile.NamedTemporaryFile() as anchor, tempfile.NamedTemporaryFile() as proof:
-            anchor.write(contents(".process/project/journal.allowed-signers", trusted_base))
+            directory = gh("api", f"repos/{slug}/contents/.process?ref={trusted_base}")
+            if not isinstance(directory, list):
+                raise ValueError("invalid process directory")
+            anchor_path = ".process/journal.allowed-signers"
+            if not any(entry["path"] == anchor_path for entry in directory):
+                anchor_path = ".process/project/journal.allowed-signers"
+            anchor.write(contents(anchor_path, trusted_base))
             anchor.flush()
             proof.write(envelope["signature"].encode("ascii"))
             proof.flush()

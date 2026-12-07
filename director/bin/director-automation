@@ -247,14 +247,26 @@ def register_process(repo, selected=None):
     """Fill missing project slots and register each job once on the selected machine."""
     clone = process_clone(repo, selected)
     schedule_path = os.path.join(clone,".process","project","schedules.json")
-    if os.path.realpath(schedule_path) != schedule_path:
+    config_path = os.path.join(clone,".process","project.json")
+    if os.path.realpath(schedule_path) != schedule_path or os.path.realpath(config_path) != config_path:
         raise ValueError("schedule path escapes the selected project")
     with Lock():
-        if os.path.exists(schedule_path):
-            with open(schedule_path,encoding="utf-8") as data:
-                schedules = json.load(data)
-        else:
-            schedules = {"timezone":"America/New_York","jobs":{}}
+        with open(config_path,encoding="utf-8") as data:
+            config = json.load(data)
+        legacy = os.path.exists(schedule_path)
+        previous = read_json(schedule_path, None) if legacy else None
+        if legacy and not isinstance(previous,dict):
+            raise ValueError("invalid legacy schedules")
+        schedules = config.get("schedules",previous if legacy else {"timezone":"America/New_York","jobs":{}})
+        if legacy and "schedules" in config and any(
+                value != schedules.get(key) for key,value in previous.items() if key != "jobs"
+        ):
+            raise ValueError("conflicting project schedule settings")
+        if legacy and "schedules" in config and any(
+                settings != schedules["jobs"].get(job) for job,settings in previous["jobs"].items()
+        ):
+            raise ValueError("conflicting project job schedules")
+        schedules.setdefault("timezone","America/New_York")
         slots = schedules["jobs"]
         missing = [job for job in PROCESS_JOBS if job not in slots]
         for job in missing:
@@ -283,10 +295,13 @@ def register_process(repo, selected=None):
                 registry["items"].append(row)
             if selected:
                 row["checkout"] = clone
-        if missing:
-            write_json(schedule_path,schedules)
+        if missing or "schedules" not in config or legacy:
+            config["schedules"] = schedules
+            write_json(config_path,config)
         install_start_hook(clone)
         write_json(path,registry)
+        if legacy:
+            os.unlink(schedule_path)
 
 
 def process_tick(a, since):

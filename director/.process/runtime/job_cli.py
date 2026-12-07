@@ -124,6 +124,8 @@ def collect_due(cfg, store, now, read_queue=train_inventory, read_reviews=None, 
 
 
 def schedules(project):
+    if "schedules" in project.get("project", {}):
+        return project["project"]["schedules"]
     root = Path(project["root"])
     file = (root/".process/project/schedules.json").resolve(strict=True)
     if not file.is_relative_to(root):

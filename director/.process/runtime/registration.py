@@ -366,4 +366,27 @@ def register(binding,home,profile_path):
                 head = store.append(head, state)
         elif initial:
             head = store.append(None, state)
+        install_journal_anchor(Path(binding["root"]), cfg["allowedSigners"])
         return dict(project=slug,config=str(name),revision=head,machine=cfg["machine"])
+
+
+def install_journal_anchor(root, allowed_signers):
+    folder = root / ".process"
+    anchor = folder / "journal.allowed-signers"
+    if folder.is_symlink() or anchor.is_symlink():
+        raise Refused("invalid project journal signer path")
+    if anchor.is_file():
+        return
+    entries = []
+    for line in Path(allowed_signers).read_text().splitlines():
+        fields = line.strip().split(maxsplit=1)
+        if len(fields) == 2 and "process-journal" in fields[0].split(","):
+            entries.append("process-journal " + fields[1])
+    if not entries:
+        raise Refused("registered signer file has no explicit process-journal entry")
+    with tempfile.NamedTemporaryFile(dir=folder, mode="w") as temporary:
+        temporary.write("\n".join(entries) + "\n")
+        temporary.flush()
+        os.fchmod(temporary.fileno(), 0o644)
+        os.fsync(temporary.fileno())
+        os.link(temporary.name, anchor)

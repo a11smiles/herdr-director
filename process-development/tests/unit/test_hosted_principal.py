@@ -242,10 +242,18 @@ class HostedPrincipalTest(unittest.TestCase):
                    "git/ref/heads/process-state": {"object": {"type": "commit", "sha": journal}},
                    f"contents/state.json?ref={journal}": json.dumps({"event": event, "signature": signature}).encode(),
                    f"git/commits/{journal}": {"parents": []},
+                   f"contents/.process?ref={base}": [],
                    f"contents/.process/project/journal.allowed-signers?ref={base}": b"process-journal " + key.with_suffix(".pub").read_bytes()}
             def query(*args, **kwargs):
                 return api[args[-1].removeprefix(f"repos/{slug}/")]
             with patch.dict(verify.__globals__, {"gh": query}), patch("time.sleep"):
+                verify(slug, pr, "main", record, metadata)
+                anchor = ".process/journal.allowed-signers"
+                api[f"contents/.process?ref={base}"] = [{"path": anchor}]
+                api[f"contents/{anchor}?ref={base}"] = b"invalid signer"
+                with self.assertRaisesRegex(verify.__globals__["BadInput"], "principal evidence"):
+                    verify(slug, pr, "main", record, metadata)
+                api[f"contents/{anchor}?ref={base}"] = api.pop(f"contents/.process/project/journal.allowed-signers?ref={base}")
                 verify(slug, pr, "main", record, metadata)
                 with self.assertRaisesRegex(verify.__globals__["BadInput"], "principal evidence"):
                     verify(slug, pr, "main", dict(record, runs=[{"run": "different"}]), metadata)

@@ -1,6 +1,7 @@
 """Determine conservative starting budgets from known history before dispatch is enabled."""
 
 from .dispatch import STAGES, Refused
+from .config import registered_program
 import hashlib
 import json
 from pathlib import Path,PurePosixPath
@@ -45,10 +46,7 @@ def existing_plan_gate(binding, issue, pr):
         return dict(approved=False, scope=False, conforms=False, reason="latest-version-lacks-approval")
     with review_checkout(binding) as trusted, tempfile.TemporaryDirectory() as scratch:
         root = Path(trusted["root"])
-        name = Path(binding["project"]["scripts"]["planRecord"])
-        program = (root/name).resolve(strict=True)
-        if name.is_absolute() or not program.is_relative_to(root):
-            raise Refused("registered plan gate escaped its default-branch checkout")
+        program = registered_program(trusted, "planRecord")
         if source_git(root,"rev-parse","HEAD") != pr["delivery"]["base"]:
             raise Refused("PR base moved during native gate verification")
         source_git(root,"fetch","--no-tags","origin",f'refs/pull/{pr["pr"]}/head')
