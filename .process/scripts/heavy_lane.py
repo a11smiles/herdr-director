@@ -1731,7 +1731,7 @@ def too_long_line(args, environ):
     return candidate
 
 
-def main(args, lock=False):
+def main(args, lock=False, project_entry=False):
     """The script on `args`; with `lock` (the shell script's), a command that passes every check runs through
     through_lock unless holds_lock, which only the run heavy-lock starts passes."""
     if args[:1] == ["stop"]:
@@ -1798,6 +1798,12 @@ def main(args, lock=False):
         return 2
     outer = lock and holds_lock()
     if lock and not outer:
+        if project_entry:
+            supervise = hook("supervise_entry")
+            if supervise is not None:
+                code = supervise(list(args))
+                if code is not None:
+                    return code
         through_lock(args, wait, load)
     for number in (signal.SIGTERM, signal.SIGHUP):  # run_group kills the command's whole group on the way out
         signal.signal(number, terminated)
@@ -1833,4 +1839,6 @@ def cancel_group(process, graceful):
 configure()  # the project.json beside KIT's scripts
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:], lock=True))
+    args = sys.argv[1:]
+    entry = args[:1] == ["--project-entry"]
+    sys.exit(main(args[1:] if entry else args, lock=True, project_entry=entry))

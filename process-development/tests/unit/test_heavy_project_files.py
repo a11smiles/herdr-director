@@ -5,13 +5,30 @@ import runpy
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from kit.runtime.registration import install_tool_protections
 from kit.runtime.config import Refused
 
 
 class HeavyProjectFilesTests(unittest.TestCase):
+    def test_authorized_project_can_supervise_the_outer_entry_once(self):
+        scripts = Path(__file__).resolve().parents[2] / "kit/scripts"
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"PROCESS_PROJECT_ROOT": directory}):
+            main = runpy.run_path(str(scripts / "heavy_lane.py"))["main"]
+        supervise = Mock(return_value=17)
+        admit = Mock(side_effect=SystemExit(47))
+        functions = dict(ERROR=None, SKIPPED=[], heavy=lambda args: True, suite_refusal=lambda *args: None,
+                         protection_refusal=lambda: None, check_tools=lambda: None, holds_lock=lambda: False,
+                         hook=lambda name: supervise if name == "supervise_entry" else None, through_lock=admit)
+        with patch.dict(main.__globals__, functions):
+            self.assertEqual(main(["test-command"], lock=True, project_entry=True), 17)
+            with self.assertRaises(SystemExit) as stop:
+                main(["test-command"], lock=True)
+            self.assertEqual(stop.exception.code, 47)
+        supervise.assert_called_once_with(["test-command"])
+        admit.assert_called_once()
+
     def test_registered_worker_paths_require_kernel_readonly_flags(self):
         from kit.runtime.instruction_sources import protected_files
         from kit.runtime.workspace import mount_checkout
@@ -46,7 +63,7 @@ class HeavyProjectFilesTests(unittest.TestCase):
             rows = runpy.run_path(str(scripts / "row-runner.py"))["read_project"]
             split = runpy.run_path(str(scripts / "suite-split.py"))["read_project"]
             with patch.dict(lock.__globals__, {"project_root": lambda: str(root)}):
-                for runs, expected in (({}, str(scripts / "heavy-lane.sh")),
+                for runs, expected in (({"commands":[["bash","tools/check.sh"]]}, str(scripts / "heavy-lane.sh")),
                                        ({"wrapper": "tools/custom.sh"}, "tools/custom.sh")):
                     project_file.write_text(json.dumps({"heavyRuns": runs}))
                     self.assertEqual(lock(str(project_file))["wrapper"], expected)
@@ -56,6 +73,10 @@ class HeavyProjectFilesTests(unittest.TestCase):
                 self.assertNotIn("wrapper", lock(str(project_file)))
                 self.assertNotIn("heavyRuns", rows(str(root)))
                 self.assertNotIn("heavyRuns", split(str(root)))
+                project_file.write_text('{"heavyRuns":{"slots":3}}')
+                self.assertNotIn("wrapper", lock(str(project_file)))
+                self.assertNotIn("wrapper", rows(str(root))["heavyRuns"])
+                self.assertNotIn("wrapper", split(str(root))["heavyRuns"])
 
     def test_relocated_callback_requires_protected_local_settings_and_exact_file_rules(self):
         source = Path(__file__).resolve().parents[2] / "kit/scripts/heavy_lane.py"
