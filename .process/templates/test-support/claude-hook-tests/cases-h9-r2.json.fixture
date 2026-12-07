@@ -1,0 +1,8 @@
+[
+  ["BLOCK", "ls;>out.txt sed -i 's/a/b/' f.txt", "qa-h9 r2-miss#0: ; then a redirection before the program"],
+  ["BLOCK", "true&&>out.txt sed -i 's/a/b/' f.txt", "qa-h9 r2-miss#1: && then a redirection"],
+  ["BLOCK", "ls|>out.txt sed -i 's/a/b/' f.txt", "qa-h9 r2-miss#2: | then a redirection"],
+  ["BLOCK", "ls;<in.txt perl -pi -e 's/a/b/' f.txt", "qa-h9 r2-miss#3: ; then an input redirection"],
+  ["BLOCK", "true&&>>log vim -c wq f.txt", "qa-h9 r2-miss#4: && then an append redirection"],
+  ["pass", "sed -n p file#-i", "qa-h9 r2-miss#5: a mid-word # stays part of the word"]
+]

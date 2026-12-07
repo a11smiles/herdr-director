@@ -1,0 +1,7 @@
+[
+  ["BLOCK", ">|f sed -i 's/a/b/' f.txt", "qa-h9 killers3#0: >| is a redirection before the program"],
+  ["BLOCK", "<>f sed -i 's/a/b/' f.txt", "qa-h9 killers3#1: <> is a redirection before the program"],
+  ["pass", "s#ed -i 's/a/b/' f.txt", "qa-h9 killers3#2: a mid-word # stays in the word, so the program is s#ed"],
+  ["BLOCK", "&>>log sed -i 's/a/b/' f.txt", "qa-h9 killers3#3: &>> is a redirection before the program"],
+  ["BLOCK", "cat <<<x\nsed -i 's/a/b/' f.txt\nx", "qa-h9 killers3#4: <<< is a here-string, not a heredoc"]
+]

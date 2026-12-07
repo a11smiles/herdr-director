@@ -1,0 +1,15 @@
+[
+  ["pass", "cat > notes.md <<EOF\nUse Edit, never sed -i.\nEOF", "unquoted heredoc body (README table)"],
+  ["pass", "git commit -F - <<EOF\nBlock sed -i in the hook.\nEOF", "unquoted heredoc commit message (README table)"],
+  ["pass", "cat <<'EOF'\nUse Edit, never sed -i.\nEOF", "quoted heredoc mention"],
+  ["pass", "cat <<\\EOF\nUse Edit, never sed -i.\nEOF", "backslash-quoted heredoc mention"],
+  ["pass", "gh pr create --title t --body 'Blocks `sed -i`.'", "gh pr body"],
+  ["pass", "gh issue comment 5 --body \"Never run sed -i\"", "gh issue body"],
+  ["pass", "echo 'sed -i is blocked' >> /private/tmp/registry.md", "registry append mentioning the pattern"],
+  ["pass", "printf 'never sed -i\\n' > notes/config-notes.md", "redirect to a non-config path"],
+  ["pass", "git log --oneline -O'x'", "git -O"],
+  ["pass", "echo 'sed -i s/a/b/ f.txt' >> .git/hooks/pre-commit && git commit -m x", "S3: git hook written by echo (README table)"],
+  ["pass", "printf 'x' > ~/.gitconfig && git commit -m \"sed -i s/a/b/ f.txt\"", "a gitconfig redirect, then a commit message (README table)"],
+  ["pass", "gh someext 'sed -i s/a/b/ f.txt'", "S7: a quoted argument to a gh extension (README table)"],
+  ["pass", "rg --pre=sh x 'sed -i s/a/b/ f.txt'", "S4: a quoted argument to rg (README table)"]
+]

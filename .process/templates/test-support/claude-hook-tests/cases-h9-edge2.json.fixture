@@ -1,0 +1,7 @@
+[
+  ["pass", "sed -fedit.sed f.txt", "qa-h9 edge2#0: -f takes the rest of its cluster"],
+  ["pass", "sed -n -fscripts/print.sed f.txt", "qa-h9 edge2#1: -f takes the rest of its cluster"],
+  ["pass", "git commit -F - <<'EOF'\nDon't wrap with \\\nEOF", "qa-h9 edge2#2: a quoted body line ending in \\ doesn't join the terminator"],
+  ["pass", "cat > run.md <<'EOF'\nIt's a sample:\n    pnpm test \\\nEOF", "qa-h9 edge2#3: a quoted body line ending in \\ doesn't join the terminator"],
+  ["BLOCK", "sed -I '' 's/a/b/' f.txt", "qa-h9 edge2#4: BSD sed -I"]
+]
