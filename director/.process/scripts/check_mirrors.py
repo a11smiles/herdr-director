@@ -90,6 +90,9 @@ def read_entries(path, root, may_follow=True):
         raise UsageError("%s is a moved file that points to another moved file" % path)
     if not isinstance(data["moved"], str) or not data["moved"]:
         raise UsageError('"moved" in %s must be a non-empty path' % path)
+    if data["moved"] == "@process":
+        shipped = os.path.join(os.path.dirname(os.path.realpath(__file__)), "mirror-substitutions.json")
+        return read_entries(shipped, None, False)
     target = os.path.join(os.path.dirname(path), data["moved"])
     return read_entries(target if root is None else checked_path(root, target), root, False)
 

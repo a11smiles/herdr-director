@@ -92,7 +92,9 @@ def project_settings(project):
     standard_mirrors = "instructionMirrors" in policies or isinstance(mirrors, dict) and mirrors.get("useSharedPolicy") is True
     if standard_mirrors:
         defaults["mirrors"]["placeholders"] = {"repository-slug": project["repository"]["slug"]}
-    elif not isinstance(placeholders, dict) or "repository-slug" not in placeholders:
+    elif (not isinstance(placeholders, dict) or not isinstance(project.get("repository"), dict)
+          or "repository-slug" not in placeholders or placeholders["repository-slug"] != project["repository"].get("slug")
+          or set(mirrors) != {"placeholders"}):
         defaults.pop("mirrors", None)
     if "tracker" not in project:
         defaults.pop("labels", None)
