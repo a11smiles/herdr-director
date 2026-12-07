@@ -65,7 +65,13 @@ class ConfigTests(unittest.TestCase):
                 assets[".github/process-validator/"+name] = kit/"scripts"/name
             self.assertEqual(set(result["installed"]), set(assets))
             for path, source in assets.items():
-                self.assertEqual((root/path).read_bytes(), source.read_bytes())
+                if source.name == "train_project.py":
+                    import runpy
+                    adapter = runpy.run_path(str(root/path))["effective_project"]
+                    self.assertEqual(adapter({})["train"]["branchPrefix"], project_binding(root)["project"]["train"]["branchPrefix"])
+                    self.assertEqual(adapter({"train": {"branchPrefix": "release/"}})["train"]["branchPrefix"], "release/")
+                else:
+                    self.assertEqual((root/path).read_bytes(), source.read_bytes())
             data["director"] = {"settings": {"openPrLimit": 1}}
             original = json.dumps(data)
             file.write_text(original)

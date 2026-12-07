@@ -110,15 +110,32 @@ def registered_remote(binding,profile):
     raise Refused("checkout origin differs from the registered repository identity")
 
 
+def previous_validator(root, path):
+    previous = {
+        ".github/process-validator/train_project.py": "445b21b1b0570f415cf8f806fc16602b983e2d60dc2738136c6bfb0ae4af8959",
+        ".github/process-validator/pr-metadata.py": "66e59cf563bed5fd28995c66995749c67e2d3f29163b6537182aba41751e903d",
+    }
+    digest = previous.get(path.relative_to(root).as_posix())
+    return digest and path.is_file() and not path.is_symlink() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
+
+
 def project_validator_files(root):
     kit = Path(__file__).resolve().parents[1]
     assets = {root/".github/process-validator"/name: (kit/"scripts"/name).read_bytes()
               for name in ("agent_logs.py", "train_project.py", "pr-metadata.py")}
+    # Hosted GitHub runners have no machine install. Pin the validator's one shared
+    # setting into its generated adapter from the release being installed.
+    helper = root / ".github/process-validator/train_project.py"
+    marker = b"\nHOSTED_TRAIN_PREFIX = None\n"
+    if assets[helper].count(marker) != 1:
+        raise Refused("unexpected hosted configuration adapter")
+    prefix = json.loads((kit / "config.json").read_bytes())["train"]["branchPrefix"]
+    assets[helper] = assets[helper].replace(marker, f"\nHOSTED_TRAIN_PREFIX = {prefix!r}\n".encode())
     assets[root/".github/workflows/trusted-train.yml"] = (kit/"templates/trusted-train.yml").read_bytes()
     for path, content in assets.items():
         if path.resolve() != path or any(p.exists() and not p.is_dir() for p in (path.parent, root/".github")):
             raise Refused("invalid project validator path: "+str(path.relative_to(root)))
-        if path.exists() and (not path.is_file() or path.read_bytes() != content):
+        if path.exists() and (not path.is_file() or (path.read_bytes() != content and not previous_validator(root, path))):
             raise Refused("project validator differs from the bundled file: "+str(path.relative_to(root)))
     return assets
 
@@ -168,6 +185,15 @@ def initialize_project(checkout, slug):
                 os.link(draft.name, path)
                 result["installed"].append(path.relative_to(root).as_posix())
             except FileExistsError:
+                if previous_validator(root, path):
+                    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as update:
+                        update.write(content)
+                        update.flush()
+                        os.fchmod(update.fileno(),0o644)
+                        os.fsync(update.fileno())
+                    os.replace(update.name,path)
+                    result["installed"].append(path.relative_to(root).as_posix())
+                    continue
                 if path.is_symlink() or not path.is_file() or path.read_bytes() != content:
                     raise Refused("project validator differs from the bundled file: "+str(path.relative_to(root)))
     return result

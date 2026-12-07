@@ -134,7 +134,7 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import agent_logs  # noqa: E402
-from train_project import project_file  # noqa: E402
+from train_project import effective_project, project_file  # noqa: E402
 
 USAGE = ("usage: pr-metadata <pr> [--notes-only] [--write] [--json] | pr-metadata <pr> --notes-only --check | "
          "pr-metadata <pr> [--notes-only] --evidence | pr-metadata <pr> [--notes-only] --validate | "
@@ -347,7 +347,7 @@ def project():
         branch = data["repository"].get("defaultBranch", "main")
         if not isinstance(slug, str) or not SLUG.fullmatch(slug) or not isinstance(branch, str) or not branch:
             raise ValueError("repository.slug must be <owner>/<name>")
-        settings = settings_of(data)
+        settings = settings_of(effective_project(data))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise BadInput("can't read project.json: %s" % error)
     return slug, branch, settings

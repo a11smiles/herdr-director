@@ -399,7 +399,9 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
   const initial = JSON.parse(readFileSync(configPath, "utf8"));
   const defaults = initial.repository.slug === "example/test" && initial.repository.defaultBranch === "trunk" &&
     Object.keys(initial).length === 1;
-  const installed = () => assets.every(([source, dest]) => readFileSync(join(kit, source)).equals(readFileSync(join(clone, dest))));
+  const installed = () => assets.every(([source, dest]) => source.endsWith("/train_project.py")
+    ? readFileSync(join(clone, dest), "utf8").includes("HOSTED_TRAIN_PREFIX = 'train/'")
+    : readFileSync(join(kit, source)).equals(readFileSync(join(clone, dest))));
   const fresh = defaults && installed();
   const automationRows = () => JSON.parse(readFileSync(join(app, "director/automations.json"), "utf8")).items;
   const firstRows = automationRows();

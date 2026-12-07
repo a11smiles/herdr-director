@@ -3,11 +3,15 @@ import os
 from pathlib import Path
 import runpy
 
+HOSTED_TRAIN_PREFIX = None
+
 
 def effective_project(value):
     """Use the shared release settings for commands running from the installed kit."""
     directory = Path(__file__).resolve().parent
     if directory.name != "scripts":
+        if HOSTED_TRAIN_PREFIX is not None:
+            return {**value, "train": {"branchPrefix": HOSTED_TRAIN_PREFIX, **value.get("train", {})}}
         return value
     kit = directory.parent
     if not (kit / "config.json").is_file() or not (kit / "runtime/settings.py").is_file():
