@@ -230,7 +230,7 @@ def journal_rules_api(path, body=None):
     command = ["gh", "api", path]
     if body is not None:
         command += ["--method", "POST", "--input", "-"]
-    elif path.endswith("/rulesets") or path.endswith("/rules/branches/process-state"):
+    elif path.endswith(("/rulesets", "/rules/branches/process-state", "/keys")):
         command += ["--paginate", "--slurp"]
     result = subprocess.run(command, input=json.dumps(body) if body is not None else None,
                             text=True, capture_output=True, timeout=60)
@@ -292,6 +292,69 @@ def protect_journal(slug, api=journal_rules_api, *, previous=None):
     if type(rule_id) is not int or not isinstance(rule.get("updated_at"), str) or not rule["updated_at"]:
         raise Refused("GitHub did not identify the verified journal protection revision")
     return {"ruleset": rule_id, "updatedAt": rule["updated_at"]}
+
+
+def protect_writer(slug, api=journal_rules_api):
+    """Restrict updates separately so the writer cannot bypass append-only protection."""
+    endpoint = f"repos/{slug}/rulesets"
+    name = "Herdr process journal writer"
+    scope = {"ref_name": {"include": ["refs/heads/process-state"], "exclude": []}}
+    bypass = [{"actor_type": "DeployKey", "actor_id": None, "bypass_mode": "always"}]
+    desired = dict(name=name, target="branch", enforcement="active", conditions=scope,
+                   rules=[{"type": "update"}], bypass_actors=bypass)
+    def matching():
+        return [r for r in api(endpoint) if r.get("name") == name and r.get("source_type") == "Repository"
+                and r.get("source","").casefold() == slug.casefold()]
+    candidates = matching()
+    if not candidates:
+        try:
+            api(endpoint, desired)
+        except Refused:
+            if not matching():
+                raise
+        candidates = matching()
+    if len(candidates) != 1:
+        raise Refused("expected one repository journal writer policy")
+    rule_id = candidates[0]["id"]
+    rule = api(f"{endpoint}/{rule_id}")
+    if (any(rule.get(key) != desired[key] for key in ("target","enforcement","conditions"))
+            or rule.get("bypass_actors") != bypass or type(rule_id) is not int or not rule.get("updated_at")
+            or not any(row.get("ruleset_id") == rule_id and row.get("type") == "update"
+                       for row in api(f"repos/{slug}/rules/branches/process-state"))):
+        raise Refused("repository journal updates must be restricted to its broker deploy credentials")
+    return {"ruleset": rule_id, "updatedAt": rule["updated_at"]}
+
+
+def install_journal_writer(journal, slug, authorized, api=journal_rules_api):
+    """Enroll this machine and verify the entire set of write-enabled deploy credentials."""
+    folder = journal.cache / "process-writer"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    key = folder / "identity"
+    if not key.exists():
+        subprocess.run(["ssh-keygen","-q","-t","ed25519","-N","","-C","Herdr journal","-f",str(key)],check=True)
+    identity = subprocess.check_output(["ssh-keygen","-y","-f",str(key)], text=True).strip()
+    identity = " ".join(identity.split()[:2])
+    def fingerprint(pub):
+        return hashlib.sha256(" ".join(pub.split()[:2]).encode()).hexdigest()
+    digest = fingerprint(identity)
+    enrolled = set(authorized) | {digest}
+    endpoint = f"repos/{slug}/keys"
+    def writable():
+        keys = {fingerprint(row["key"]) for row in api(endpoint) if not row["read_only"]}
+        if keys - enrolled:
+            raise Refused("a write-enabled deploy key is outside the project's registered broker authority")
+        return keys
+    if digest not in writable():
+        api(endpoint, dict(title="Herdr journal " + digest[:16], key=identity, read_only=False))
+    keys = writable()
+    if digest not in keys:
+        raise Refused("broker write credential was not registered by GitHub")
+    host_keys = api("meta")["ssh_keys"]
+    (folder / "known_hosts").write_text("".join("github.com " + value + "\n" for value in host_keys))
+    remote, env = journal.writer_transport(commissioning=True)
+    journal._run("ls-remote", remote, "HEAD", env=env)
+    (folder / "enabled").touch(mode=0o600)
+    return sorted(keys)
 
 
 def register(binding,home,profile_path):
@@ -377,7 +440,8 @@ def register(binding,home,profile_path):
                 out.flush()
                 os.fsync(out.fileno())
             os.replace(out.name,name)
-        store = SignedJournal(Journal(cfg["cache"],cfg["remote"]),slug,Authority(cfg["allowedSigners"]),
+        journal = Journal(cfg["cache"],cfg["remote"])
+        store = SignedJournal(journal,slug,Authority(cfg["allowedSigners"]),
                               cfg["signingKey"],ObservedHead(cfg["witness"]))
         head,state = store.read()
         initial = head is None
@@ -385,6 +449,8 @@ def register(binding,home,profile_path):
             state = new_state(slug)
         if re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)[\w.-]+/[\w.-]+/?", remote):
             proof = protect_journal(slug, previous=state.get("journalProtection"))
+            keys = install_journal_writer(journal, slug, (state.get("journalProtection") or {}).get("writerKeys", []))
+            proof = dict(proof, writer=protect_writer(slug), writerKeys=keys)
             if state.get("journalProtection") != proof:
                 state = dict(state, journalProtection=proof)
                 head = store.append(head, state)

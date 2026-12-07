@@ -1546,6 +1546,18 @@ def verify_journal_protection(slug, proof, read):
     effective = {row["type"] for row in rows if row.get("ruleset_id") == rule_id}
     if not {"non_fast_forward", "deletion"} <= effective:
         raise ValueError("the signed GitHub policy does not protect the project journal")
+    if "writer" in proof:
+        writer = proof["writer"]
+        if not isinstance(writer, dict) or type(writer.get("ruleset")) != int:
+            raise ValueError("invalid journal writer policy binding")
+        writer_id = writer["ruleset"]
+        policy = read(f"repos/{slug}/rulesets/{writer_id}")
+        allowed = [{"actor_type": "DeployKey", "actor_id": None, "bypass_mode": "always"}]
+        if (writer_id == rule_id or policy.get("id") != writer_id or policy.get("source","").casefold() != slug.casefold()
+                or policy.get("enforcement") != "active" or instant(policy.get("updated_at")) != instant(writer.get("updatedAt"))
+                or policy.get("bypass_actors", allowed) != allowed
+                or not any(r.get("ruleset_id") == writer_id and r.get("type") == "update" for r in rows)):
+            raise ValueError("the project journal writer policy is missing or has changed")
 
 
 def journal_policy_read(path):

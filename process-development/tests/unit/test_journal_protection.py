@@ -2,9 +2,12 @@
 import unittest
 from pathlib import Path
 import runpy
+import tempfile
+from unittest.mock import patch
 
 from kit.runtime.dispatch import Refused
-from kit.runtime.registration import protect_journal, protect_writer
+from kit.runtime.journal import Journal
+from kit.runtime.registration import install_journal_writer, protect_journal, protect_writer
 
 
 class JournalProtectionTests(unittest.TestCase):
@@ -18,9 +21,37 @@ class JournalProtectionTests(unittest.TestCase):
                          [{"actor_id":None, "actor_type":"DeployKey", "bypass_mode":"always"}])
         self.assertNotEqual(proof["ruleset"], writer["ruleset"])
         self.assertEqual(protect_writer("org/project", self.api), writer)
+        check = runpy.run_path(str(Path(__file__).resolve().parents[2] / "kit/scripts/pr-metadata.py"))["verify_journal_protection"]
+        check("org/project", dict(proof, writer=writer), self.api)
         self.rules[1]["bypass_actors"].append({"actor_type":"RepositoryRole","actor_id":5,"bypass_mode":"always"})
         with self.assertRaises(Refused):
             protect_writer("org/project", self.api)
+        with self.assertRaises(ValueError):
+            check("org/project", dict(proof, writer=writer), self.api)
+
+    def test_enrollment_keeps_other_deploy_credentials_out_of_the_writer_role(self):
+        keys = []
+        def api(path, body=None):
+            if path == "meta":
+                return {"ssh_keys": ["ssh-ed25519 fixture"]}
+            self.assertEqual(path, "repos/org/project/keys")
+            if body:
+                keys.append(body)
+            return keys
+        with tempfile.TemporaryDirectory() as directory:
+            journal = Journal(Path(directory)/"path with spaces", "https://github.com/org/project.git")
+            self.assertEqual(journal.writer_transport(), (journal.remote, None))
+            with patch.object(journal, "_run") as probe:
+                allowed = install_journal_writer(journal, "org/project", [], api)
+                self.assertEqual(install_journal_writer(journal, "org/project", allowed, api), allowed)
+                self.assertEqual(len(keys), 1)
+                address, env = journal.writer_transport()
+                self.assertEqual(address, "ssh://git@ssh.github.com:443/org/project.git")
+                self.assertIn("IdentityAgent=none", env["GIT_SSH_COMMAND"])
+                probe.assert_called_with("ls-remote", address, "HEAD", env=env)
+            keys.append({"key":"ssh-ed25519 unrelated", "read_only":False})
+            with self.assertRaisesRegex(Refused, "outside"):
+                install_journal_writer(journal, "org/project", allowed, api)
 
     def setUp(self):
         self.rules = []

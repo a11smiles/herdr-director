@@ -2,10 +2,12 @@
 
 import json
 import fcntl
+import os
 from contextlib import contextmanager
 from pathlib import Path
 import re
 import secrets
+import shlex
 import subprocess
 
 
@@ -35,7 +37,7 @@ class Journal:
             if not (self.cache / "HEAD").is_file():
                 self._run("init", "-q", "--bare")
 
-    def _run(self, *args, stdin=None, check=True):
+    def _run(self, *args, stdin=None, check=True, env=None):
         # Suppress user-installed Git hooks in the private journal cache.
         cmd = [
             "git",
@@ -49,10 +51,26 @@ class Journal:
             str(self.cache),
             *args,
         ]
-        p = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=60)
+        p = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=60, env=env)
         if check and p.returncode:
             raise RuntimeError("journal Git operation failed: " + args[0])
         return p
+
+    def writer_transport(self, *, commissioning=False):
+        """Use only the repository deploy credential in this broker's private cache."""
+        folder = self.cache / "process-writer"
+        if not commissioning and not (folder / "enabled").is_file():
+            return self.remote, None
+        match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+)/?", self.remote)
+        if not match:
+            raise ValueError("broker writer requires a GitHub repository")
+        ssh = ["ssh", "-F", os.devnull, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+               "-o", "IdentityAgent=none", "-o", "HostKeyAlias=github.com", "-o", "StrictHostKeyChecking=yes",
+               "-o", "GlobalKnownHostsFile=" + os.devnull,
+               "-o", "UserKnownHostsFile=" + shlex.quote(str(folder / "known_hosts")),
+               "-i", str(folder / "identity")]
+        slug = match[1].removesuffix(".git")
+        return f"ssh://git@ssh.github.com:443/{slug}.git", {**os.environ, "GIT_SSH_COMMAND": shlex.join(ssh)}
 
     def head(self):
         probe = self._run("ls-remote", "--exit-code", self.remote, REF, check=False)
@@ -106,13 +124,14 @@ class Journal:
         proposal = self._run(*args).stdout.strip()
         # Expected-old lease also rejects stale initialization/rollback; the proposed commit's sole
         # parent is exactly that old ID. This cannot replace an unrelated successful writer.
+        target, environment = self.writer_transport()
         installed = self._run(
             "push",
             "--porcelain",
             "--force-with-lease=" + REF + ":" + (parent or ""),
-            self.remote,
+            target,
             proposal + ":" + REF,
-            check=False,
+            check=False, env=environment,
         )
         if installed.returncode:
             actual = self.head()
