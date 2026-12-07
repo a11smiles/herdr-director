@@ -370,6 +370,11 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
   }
   Object.assign(env, { HERDR_APP_HOME: app, PATH: helpers + ":" + env.PATH });
   execFileSync(update, [], { env });
+  const publicSigner = join(home, "fixture-signers");
+  execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", join(home, "fixture-key")], { env });
+  const journalKey = "process-journal " + readFileSync(join(home, "fixture-key.pub"), "utf8");
+  writeFileSync(publicSigner, journalKey);
+  writeFileSync(join(kit, "broker-profile.json"), JSON.stringify({ allowedSigners: publicSigner }), { mode: 0o600 });
   execFileSync("git", ["init", "-q", "-b", "trunk", clone], { env });
   execFileSync("git", ["-C", clone, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
     "commit", "--allow-empty", "-qm", "initial"], { env });
@@ -402,7 +407,7 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
   const installed = () => assets.every(([source, dest]) => source.endsWith("/train_project.py")
     ? readFileSync(join(clone, dest), "utf8").includes("HOSTED_TRAIN_PREFIX = 'train/'")
     : readFileSync(join(kit, source)).equals(readFileSync(join(clone, dest))));
-  const fresh = defaults && installed();
+  const fresh = defaults && installed() && readFileSync(join(clone, ".process/journal.allowed-signers"), "utf8") === journalKey;
   const automationRows = () => JSON.parse(readFileSync(join(app, "director/automations.json"), "utf8")).items;
   const firstRows = automationRows();
   if (firstRows.length !== 8 || firstRows.some(row => !row.active || row.checkout !== realpathSync(clone))) {
