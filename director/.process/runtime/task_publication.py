@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 from .dispatch import Refused,check_epoch
-from .config import project_binding
+from .config import project_binding, registered_program
 from .journal import Conflict
 from .manual_merge import import_landed_task
 from .migration_completion import advance_migrations
@@ -132,13 +132,8 @@ def publish_task(binding,state,issue,source,storage,qa_storage,fence,*,lookup=br
     with review_checkout(binding) as trusted,tempfile.TemporaryDirectory() as tmp:
         if branch==trusted["branch"] or branch.startswith(trusted["project"].get("train",{}).get("branchPrefix","refs/")):
             raise Refused("task publication cannot update a protected branch")
-        name = trusted["project"].get("scripts",{}).get("openPr")
-        if not name or Path(name).is_absolute() or ".." in Path(name).parts:
-            raise Refused("project has no registered PR opener")
         root = Path(trusted["root"])
-        opener = (root/name).resolve(strict=True)
-        if not opener.is_relative_to(root):
-            raise Refused("registered PR opener escaped the default branch")
+        opener = registered_program(trusted, "openPr")
         remote = git(root,"remote","get-url","origin")
         checkout = Path(tmp)/"task"
         git(root,"clone","--no-local","--no-checkout","--single-branch","--branch",binding["branch"],"--",remote,checkout)

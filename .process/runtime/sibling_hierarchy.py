@@ -6,6 +6,7 @@ import subprocess
 
 from .authority import canonical
 from .blockers import blocker_report
+from .config import registered_program
 from .dispatch import Refused
 from .iteration import iteration_membership
 from .journal import Conflict
@@ -102,10 +103,7 @@ def retained_text(raw,scope,groups,receipt):
 
 def project_edit(source,verb,n,value):
     root=Path(source["root"]).resolve(strict=True)
-    relative=Path(source["project"]["scripts"]["editIssue"])
-    script=(root/relative).resolve(strict=True)
-    if relative.is_absolute() or not script.is_relative_to(root):
-        raise Refused("hierarchy changes require the registered native writer")
+    script=registered_program(source, "editIssue")
     args=[script,verb,str(n)]
     if verb=="scope":
         args.append("-")

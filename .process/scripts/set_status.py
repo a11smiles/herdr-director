@@ -72,24 +72,13 @@ import runpy
 import subprocess
 import tempfile
 
-# The project's values (../project.json) and the hook library (beside the project root, a known Claude path), both
-# found from this file's real path; bytecode off first, so no __pycache__ is written.
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
-PROCESS = os.path.dirname(HERE)
-if os.path.basename(PROCESS) == ".process" and not os.path.isfile(os.path.join(PROCESS, "release-manifest.json")):
-    PROJECT_FILE = os.path.join(PROCESS,"project.json")
-    spec = importlib.util.spec_from_file_location("library", os.path.join(
-        os.path.dirname(PROCESS), ".claude", "hooks", "lib", "library.py"))
-    library = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(library)
-    board = library.load("board")
-else:
-    sys.path.insert(0,HERE)
-    from train_project import project_file
-    import board
-    PROJECT_FILE = project_file(HERE)
-    PROCESS = os.path.dirname(PROJECT_FILE)
+sys.path.insert(0, HERE)
+from train_project import project_file
+import board
+PROJECT_FILE = project_file(HERE)
+PROCESS = os.path.dirname(PROJECT_FILE)
 # criteria.py, beside this file (#2316): Complete needs every acceptance criterion ticked by QA.
 criteria_spec = importlib.util.spec_from_file_location("criteria", os.path.join(
     os.path.dirname(os.path.realpath(__file__)), "criteria.py"))
@@ -212,6 +201,8 @@ def read_project(path):
     except (OSError, ValueError) as error:
         raise ProjectError("can't read %s: %s" % (os.path.basename(path), error))
     data = section(data, "project.json")
+    if os.path.isfile(os.path.join(HERE, "..", "config.json")):
+        data = runpy.run_path(os.path.join(HERE, "train_project.py"))["effective_project"](data)
     values = {"repository": "", "tracker": None, "label": None, "reviewer": None}
     if "repository" in data:
         slug = text(section(data["repository"], "repository").get("slug"), "repository.slug")

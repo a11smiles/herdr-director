@@ -112,11 +112,14 @@ def registered_remote(binding,profile):
 
 def previous_validator(root, path):
     previous = {
-        ".github/process-validator/train_project.py": "445b21b1b0570f415cf8f806fc16602b983e2d60dc2738136c6bfb0ae4af8959",
-        ".github/process-validator/pr-metadata.py": "66e59cf563bed5fd28995c66995749c67e2d3f29163b6537182aba41751e903d",
+        ".github/process-validator/agent_logs.py": {"41e1a7ff009b97eae0da151d028a952c7d3e393e5b86128bbf499e60b00901dd"},
+        ".github/process-validator/train_project.py": {"445b21b1b0570f415cf8f806fc16602b983e2d60dc2738136c6bfb0ae4af8959",
+                                                    "cdb290f884d8db7f52bd446936fbc284d30650b1ba2a76a268c60579bcf41c86"},
+        ".github/process-validator/pr-metadata.py": {"66e59cf563bed5fd28995c66995749c67e2d3f29163b6537182aba41751e903d",
+                                                   "9d9be11d8af8868f3033108e853c52dd86546afccb54071dd9882764c892451e"},
     }
-    digest = previous.get(path.relative_to(root).as_posix())
-    return digest and path.is_file() and not path.is_symlink() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
+    digests = previous.get(path.relative_to(root).as_posix(), set())
+    return bool(digests and path.is_file() and not path.is_symlink() and hashlib.sha256(path.read_bytes()).hexdigest() in digests)
 
 
 def project_validator_files(root):
@@ -473,8 +476,6 @@ def register(binding,home,profile_path):
         deadline=settings.get("acknowledgmentDeadlineSeconds")
         from .instruction_sources import registered_rules
         instructions=registered_rules(binding)
-        if deadline is None and type(settings.get("stallMinutes"))==int:
-            deadline=settings["stallMinutes"]*60
         if deadline is not None and (type(deadline)!=int or deadline<1):
             raise Refused("worker acknowledgment deadline must be positive seconds")
         executors = profile.get("projectMatrixExecutors", {})

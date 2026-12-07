@@ -9,6 +9,7 @@ import tempfile
 from functools import lru_cache
 
 from .dispatch import Refused
+from .settings import project_settings
 
 
 @lru_cache(maxsize=1)
@@ -41,7 +42,7 @@ def inspect_changes(repository, head, patch, *, policy=None):
         env.update(GIT_DIR=str(clone),GIT_INDEX_FILE=str(Path(tmp)/"index"))
         git("read-tree",head)
         config = json.loads(git("show",head+":.process/project.json"))
-        committed = config.get("coaching",{})
+        committed = project_settings(config).get("coaching",{})
         if policy is not None and policy!=committed:
             raise Refused("committed coaching rules differ from the assigned review policy")
         policy = committed

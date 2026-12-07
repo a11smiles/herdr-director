@@ -14,9 +14,12 @@ from .settings import project_settings
 
 def registered_program(binding, role):
     """Resolve a fixed installed role or a project-owned program in the trusted checkout."""
-    value = binding["project"]["scripts"][role]
+    value = binding["project"].get("scripts", {}).get(role)
+    if not isinstance(value, str) or not value or Path(value).is_absolute() or ".." in Path(value).parts:
+        raise Refused("invalid registered project program: " + role)
     if value == "@process":
-        installed = {"planRecord": "plan_review.py", "startTask": "set-status.sh", "setStatus": "set-status.sh"}
+        installed = {"planRecord": "plan_review.py", "startTask": "set-status.sh", "setStatus": "set-status.sh",
+                     "openPr": "open-pr.sh", "state": "state.sh", "newIssue": "new-issue.sh", "editIssue": "edit-issue.sh"}
         return Path(__file__).resolve().parents[1] / "scripts" / installed[role]
     root = Path(binding["root"]).resolve(strict=True)
     relative = Path(value)

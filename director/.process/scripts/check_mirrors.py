@@ -24,6 +24,8 @@ import re
 import sys
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from train_project import effective_project
 
 USAGE = "usage: check-mirrors.sh [--substitutions FILE] [REPOSITORY-ROOT]"
 PROJECT_FILE = ".process/project.json"
@@ -164,7 +166,7 @@ def load_project(root):
         raise UsageError("can't read %s: %s" % (path, error))
     if not isinstance(project, dict):
         raise UsageError("%s must hold a JSON object" % path)
-    return project
+    return effective_project(project)
 
 
 def check_path(value, label):
@@ -345,6 +347,9 @@ def main(args):
         placeholders = dict(mirrors.placeholders, **{DERIVED: transcript_folder(root)})
         if substitutions_path is not None:
             substitutions = load_substitutions(substitutions_path, placeholders)
+        elif mirrors.substitutions == "@process":
+            substitutions = load_substitutions(os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                                           "mirror-substitutions.json"), placeholders)
         elif mirrors.substitutions is not None:
             substitutions = load_substitutions(mirrors.substitutions, placeholders, root)
         else:

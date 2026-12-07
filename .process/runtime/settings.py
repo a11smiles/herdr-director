@@ -17,7 +17,34 @@ def project_settings(project):
     defaults = shared_settings()
     if "baselineCompare" not in project:
         defaults.pop("baselineCompare", None)
-    return merge(defaults, project)
+    for section in ("tracker", "baselineBugs", "testSuites"):
+        if section not in project:
+            defaults.pop(section, None)
+    runs = project.get("heavyRuns")
+    coaching = project.get("coaching")
+    if not isinstance(coaching, dict) or coaching.get("useSharedPolicy") is not True:
+        defaults.pop("coaching", None)
+    if not isinstance(runs, dict) or not ("commands" in runs or "projectScript" in runs):
+        defaults.pop("heavyRuns", None)
+    mirrors = project.get("mirrors")
+    placeholders = mirrors.get("placeholders") if isinstance(mirrors, dict) else None
+    standard_mirrors = isinstance(mirrors, dict) and mirrors.get("useSharedPolicy") is True
+    if standard_mirrors:
+        defaults["mirrors"]["placeholders"] = {"repository-slug": project["repository"]["slug"]}
+    elif not isinstance(placeholders, dict) or "repository-slug" not in placeholders:
+        defaults.pop("mirrors", None)
+    if "tracker" not in project:
+        defaults.pop("labels", None)
+        defaults.pop("codex", None)
+        defaults["review"].pop("codeReviewer", None)
+    effective = merge(defaults, project)
+    # Older projects explicitly used their stall threshold as the acknowledgment deadline.
+    # A shared display/watchdog default must not opt other projects into that deadline.
+    director = project.get("director")
+    explicit = director.get("settings") if isinstance(director, dict) else None
+    if isinstance(explicit, dict) and type(explicit.get("stallMinutes")) is int and explicit.get("acknowledgmentDeadlineSeconds") is None:
+        effective["director"]["settings"]["acknowledgmentDeadlineSeconds"] = explicit["stallMinutes"] * 60
+    return effective
 
 
 def schedule_settings(project):

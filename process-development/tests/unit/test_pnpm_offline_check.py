@@ -6,6 +6,19 @@ import unittest
 
 
 class OfflineCheckTests(unittest.TestCase):
+    def test_train_alias_uses_the_same_readonly_helper_as_the_existing_worker_path(self):
+        from unittest.mock import patch
+        from kit.runtime.build_checks import isolated_command
+        with tempfile.TemporaryDirectory() as folder, patch("kit.runtime.build_checks.run_container") as run:
+            image = "sha256:" + "0" * 64
+            for entry in ("@process/scripts/pnpm-offline-check", "/run/process-kit/scripts/pnpm-offline-check"):
+                isolated_command(image, [entry, "build", "/opt/example-store"], Path(folder))
+            first, second = run.call_args_list
+            self.assertEqual(first, second)
+            argv, _, cmd = first.args
+            self.assertEqual(cmd, ["/run/process-kit/scripts/pnpm-offline-check", "build", "/opt/example-store"])
+            self.assertTrue(any(arg.endswith(",target=" + cmd[0] + ",readonly") for arg in argv))
+
     def test_uses_private_linked_store_and_preserves_failure_status(self):
         entry = Path(__file__).resolve().parents[2] / "kit/scripts/pnpm-offline-check"
         with tempfile.TemporaryDirectory() as folder:

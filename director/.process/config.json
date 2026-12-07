@@ -1,12 +1,47 @@
 {
   "scripts": {
+    "state": "@process",
+    "openPr": "@process",
+    "newIssue": "@process",
+    "editIssue": "@process",
     "setStatus": "@process",
     "startTask": "@process",
     "planRecord": "@process"
   },
-  "director": {"settings": {"openPrLimit": 3}},
-  "review": {"queue": {"needsReviewStatus": "Needs Review", "notReadyStatus": "Not Ready"}},
+  "director": {"settings": {
+    "openPrLimit": 3, "memoryFloorGiB": 8, "apiFloorPoints": 1000,
+    "archiveOnFinish": true, "adapter": "herdr", "stallMinutes": 30,
+    "stallCheckMinutes": 15, "sessionCap": 3
+  }},
+  "review": {"codeReviewer": "copilot-pull-request-reviewer[bot]", "deliveryCheck": ["bash", "@process/scripts/delivery-check.sh", "<pr>"], "queue": {"needsReviewStatus": "Needs Review", "notReadyStatus": "Not Ready"}},
+  "heavyRuns": {"wrapper": "@process"},
+  "labels": {"question": "question"},
+  "codex": {"reviewer": "codex-reviewer", "heavyRows": 2},
   "baselineCompare": {"qaMatrix": "@process", "bugLabel": "bug"},
+  "baselineBugs": {"bugTemplate": "@process", "taskTemplate": "@process", "status": "Todo", "bugKind": "Bug", "taskKind": "Task", "taskLane": "Standard", "taskBudgetMinutes": 60},
+  "coaching": {"folder": ".coaching/", "changelog": ".coaching/CHANGELOG.md", "maxInstructionEdits": 5, "maxActiveItems": 15},
+  "testSuites": {"slots": 3, "loadCeiling": 30},
+  "mirrors": {
+    "substitutions": "@process",
+    "pairs": [
+      {"source": ".claude/skills/{name}/SKILL.md", "mirror": ".github/skills/{name}/SKILL.md", "compare": "front-matter"},
+      {"source": ".claude/agents/{name}.md", "mirror": ".github/agents/{name}.agent.md", "compare": "front-matter"},
+      {"source": ".claude/rules/{name}.md", "mirror": ".github/instructions/{name}.instructions.md", "compare": "front-matter"},
+      {"source": "CLAUDE.md", "mirror": "AGENTS.md", "compare": "title"}
+    ]
+  },
+  "tracker": {
+    "kind": "github-project",
+    "iterationTaskCap": 150,
+    "statusField": "Status",
+    "iterationField": "Iteration",
+    "requirementSizing": true,
+    "requirementCoverage": true,
+    "doneStatus": "Done",
+    "completion": {"status": "Complete", "finished": ["Complete", "Ready", "Merged", "Done"]},
+    "questions": {"type": "Question", "statuses": ["Asked", "Resolved"]},
+    "scriptSetBy": ["application-architect", "project-manager", "business-analyst"]
+  },
   "train": {
     "branchPrefix": "train/",
     "promotions": ["01:30", "13:30"],

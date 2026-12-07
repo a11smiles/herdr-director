@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 
 from .debt_filing import criterion_of,file_native,filing_child,requirement_children,reserve_requirement
+from .config import registered_program
 from .dispatch import Refused
 from .feature_review import feature_packet,verify_feature
 from .journal import Conflict
@@ -40,9 +41,7 @@ def feature_decision(cfg,store,binding,receipt,enabled):
 def native_placement(binding,spec):
     with review_checkout(binding) as source,tempfile.TemporaryDirectory() as tmp:
         root=Path(source["root"])
-        writer=(root/source["project"]["scripts"]["newIssue"]).resolve(strict=True)
-        if not writer.is_relative_to(root):
-            raise Refused("Requirement placement requires the registered issue writer")
+        writer=registered_program(source, "newIssue")
         body=Path(tmp)/"requirement.md"
         body.write_text(spec["body"])
         args=[writer,"--check-requirement-placement",spec["title"],body,"Todo","--kind","Requirement",

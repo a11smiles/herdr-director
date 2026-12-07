@@ -8,7 +8,7 @@ import tempfile
 from datetime import datetime, timezone
 
 from .coaching_changes import inspect_changes
-from .config import project_binding
+from .config import project_binding, registered_program
 from .dispatch import Refused
 from .journal import Conflict
 from .plans import read_plan
@@ -39,12 +39,7 @@ def prepare_publication(slot,job,writer,report,read):
 
 def open_project_review(source, head, intent, fence):
     root = Path(source["root"])
-    name = source["project"]["scripts"]["openPr"]
-    if not isinstance(name,str) or not name or Path(name).is_absolute() or ".." in Path(name).parts:
-        raise Refused("invalid project review opener")
-    opener = (root/name).resolve(strict=True)
-    if not opener.is_relative_to(root):
-        raise Refused("project review opener escaped its registered source")
+    opener = registered_program(source, "openPr")
     with tempfile.TemporaryDirectory() as directory:
         checkout = Path(directory)/"review"
         git(root,"worktree","add","-q","-b",intent["branch"],checkout,head)
@@ -160,7 +155,9 @@ def publish_tree(binding,intent,report,policy,*,read=query,fence):
             existing = matched()
         if existing is None:
             fence()
-            if "openPr" in source["project"].get("scripts",{}):
+            project = source["project"]
+            opener = project.get("scripts", {}).get("openPr")
+            if opener and (opener != "@process" or "tracker" in project):
                 open_project_review(source,head,intent,fence)
             else:
                 read(["api","--method","POST",endpoint,"-f","head="+branch,"-f","base="+binding["branch"],

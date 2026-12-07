@@ -34,8 +34,10 @@ def build_policy(repository,base,head):
 
 def isolated_command(image,command,workspace):
     """Read the actual container exit status. Remove just this container on every exit."""
-    argv = mount_checkout(worker_argv(image,command),image,workspace,writable=True)
     helper = "/run/process-kit/scripts/pnpm-offline-check"
+    if command[0] == "@process/scripts/pnpm-offline-check":
+        command = [helper, *command[1:]]
+    argv = mount_checkout(worker_argv(image,command),image,workspace,writable=True)
     if command[0] == helper:
         from .promotion_matrix import mount
         source = Path(__file__).resolve().parents[1] / "scripts/pnpm-offline-check"

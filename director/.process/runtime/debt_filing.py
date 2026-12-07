@@ -13,6 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .authority import canonical
+from .config import registered_program
 from .dispatch import Refused,reserve
 from .plans import read_plan,save_bytes
 from .tracker import query
@@ -218,10 +219,7 @@ def filing_child(binding,parent,body,read=query):
 
 def file_native(binding,identity,spec,kind,parent,row,*,check_only=False,planning=False,recover=False):
     root=Path(binding["root"]).resolve(strict=True)
-    relative=Path(binding["project"]["scripts"]["newIssue"])
-    writer=(root/relative).resolve(strict=True)
-    if relative.is_absolute() or not writer.is_relative_to(root):
-        raise Refused("debt filing requires the registered issue writer")
+    writer=registered_program(binding, "newIssue")
     with tempfile.TemporaryDirectory() as tmp:
         body=Path(tmp)/"body.md"
         body.write_text(row["body"])
