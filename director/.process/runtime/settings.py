@@ -13,8 +13,15 @@ def merge(defaults, overrides):
     return {**defaults, **{key: merge(defaults.get(key), value) for key, value in overrides.items()}}
 
 
+def project_settings(project):
+    defaults = shared_settings()
+    if "baselineCompare" not in project:
+        defaults.pop("baselineCompare", None)
+    return merge(defaults, project)
+
+
 def schedule_settings(project):
-    effective = merge(shared_settings(), project)
+    effective = project_settings(project)
     schedules = effective["schedules"]
     schedules.setdefault("timezone", effective["train"]["timeZone"])
     promotion = schedules["jobs"]["train-promotion"]

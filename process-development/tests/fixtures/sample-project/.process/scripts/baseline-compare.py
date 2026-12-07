@@ -123,6 +123,7 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 import signal
 import subprocess
 import sys
@@ -376,6 +377,8 @@ def section(project, key):
 
 def configure(project):
     """The settings from project.json as a dict; an Off naming the first missing key; a Stop for a wrong value."""
+    if os.path.isfile(os.path.join(PROCESS, "config.json")):
+        project = runpy.run_path(os.path.join(HERE, "train_project.py"))["effective_project"](project)
     compare, repository = section(project, "baselineCompare"), section(project, "repository")
     labels, pools = section(project, "labels"), section(project, "sqlPools")
     for key in KEYS:
@@ -563,7 +566,7 @@ def rerun_main(config, sha, rows, folder, environ):
     """The evidence folder of the project's qa-matrix run of `rows` at `sha`; a Stop (exit 3) when it can't run or
     doesn't end with an evidence.md path."""
     matrix = os.path.join(ROOT, config["qa_matrix"])
-    if not LOCAL_KIT and config["qa_matrix"] == ".process/scripts/qa-matrix.sh":
+    if config["qa_matrix"] == "@process" or (not LOCAL_KIT and config["qa_matrix"] == ".process/scripts/qa-matrix.sh"):
         matrix = os.path.join(HERE,"qa-matrix.sh")
     command = [matrix, "--ref", sha, "--rows", ",".join(rows)]
     output = os.path.join(folder, "main-qa-matrix.out")

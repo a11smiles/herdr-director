@@ -17,7 +17,7 @@ def effective_project(value):
     if not (kit / "config.json").is_file() or not (kit / "runtime/settings.py").is_file():
         return value
     settings = runpy.run_path(str(kit / "runtime/settings.py"))
-    return settings["merge"](settings["shared_settings"](), value)
+    return settings["project_settings"](value)
 
 
 def project_file(scripts=None):
