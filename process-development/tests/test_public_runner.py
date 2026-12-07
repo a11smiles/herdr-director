@@ -1,7 +1,6 @@
 """Check which shipped adapter suites the public retained command invokes."""
 from pathlib import Path
 import json
-import os
 import runpy
 import subprocess
 import sys
@@ -48,7 +47,7 @@ class RetainedCommandTests(unittest.TestCase):
             (directory/"run_loop_usage.py").write_text("import time\ntime.sleep(1)\n")
             (directory/"run_set_verdict.py").write_text("import subprocess,sys,time\nfrom pathlib import Path\n"
                 + f"with Path({str(marker)!r}).open('a') as stream: stream.write('attempt\\n')\n"
-                + f"subprocess.Popen([sys.executable,'-c',\"import time; from pathlib import Path; time.sleep(4); Path({str(finished)!r}).touch()\"])\n"
+                + f"subprocess.Popen([sys.executable,'-c',\"import time; from pathlib import Path; time.sleep(4); Path({str(finished)!r}).touch()\"],start_new_session=sys.platform!='win32')\n"
                 + "time.sleep(30)\n")
             start=time.monotonic()
             result=subprocess.run([sys.executable,runner,"--suite","retained","--timeout-seconds","3"],capture_output=True,text=True,timeout=9)

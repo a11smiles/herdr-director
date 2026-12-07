@@ -5,24 +5,67 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 
-def main():
+MAX_SECONDS = 55 * 60
+# Rounded wall times from the complete retained qualification, used only to distribute work.
+RETAINED_SECONDS = {"train-publish": 129, "train-promote": 128, "pr-metadata": 127, "train-assemble": 125,
+                    "train-record": 95, "hot-files": 79, "commit-check": 65, "ready-check": 25, "done-guard": 24,
+                    "review-queue": 22, "set-verdict": 17, "agent-note": 8, "agent-ledger": 6, "delegate": 5,
+                    "loop-usage": 2, "row-timing": 1}
+
+
+def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite",choices=("unit","retained","integration","provider","offline","all"),default="offline")
     parser.add_argument("--case",action="append",default=[],metavar="MODULE.CLASS.METHOD",
                         help="run a named unit, integration, or provider case; may be repeated")
+    parser.add_argument("--shard", metavar="INDEX/TOTAL", help="run one balanced, one-based retained shard")
+    parser.add_argument("--timeout-seconds", type=int, default=MAX_SECONDS,
+                        help="wall-clock budget for the entire invocation (maximum 3300 seconds)")
     args = parser.parse_args()
     source = Path(__file__).resolve().parent
+    if not 1 <= args.timeout_seconds <= MAX_SECONDS:
+        parser.error("--timeout-seconds must be between 1 and 3300")
+    if args.shard is not None:
+        if args.suite != "retained" or not re.fullmatch(r"[1-9][0-9]*/[1-9][0-9]*", args.shard):
+            parser.error("--shard requires --suite retained and a one-based INDEX/TOTAL")
+        index, count = map(int, args.shard.split("/"))
+        if index > count:
+            parser.error("shard index exceeds its total")
+        args.shard = (index, count)
     if args.case and args.suite not in ("unit","integration","provider"):
         parser.error("--case requires a unit, integration, or provider suite")
     for case in args.case:
         if (not re.fullmatch(r"test_\w+\.[A-Za-z_]\w*\.test_\w+",case)
                 or not (source/"tests"/args.suite/(case.split(".")[0]+".py")).is_file()):
             parser.error("unknown test case in "+args.suite+": "+case)
+    return args
+
+
+def retained_groups(names, shard):
+    if shard is None:
+        return sorted(names)
+    index, count = shard
+    if index > len(names):
+        return []
+    groups = [[] for _ in range(min(count, len(names)))]
+    costs = [0] * len(groups)
+    for name in sorted(names, key=lambda n: (-RETAINED_SECONDS.get(n, 1), n)):
+        lightest = min(range(len(groups)), key=costs.__getitem__)
+        groups[lightest].append(name)
+        costs[lightest] += RETAINED_SECONDS.get(name, 1)
+    return sorted(groups[index-1])
+
+
+def main():
+    args = arguments()
+    source = Path(__file__).resolve().parent
     with tempfile.TemporaryDirectory(prefix="process-tests-") as directory:
         root = Path(directory)
         shutil.copytree(source.parent/".process",root/"kit")
@@ -67,8 +110,9 @@ def main():
             # The Codex usage entry also has a direct unit binding. Its full suite still ships.
             codex_suites = {"loop-usage", "set-verdict"}
             carried = root / "tests/carried"
-            for name in sorted(bound_suites | codex_suites):
+            for name in retained_groups(bound_suites | codex_suites, args.shard):
                 folder = carried / ("adapters/codex/scripts/tests" if name in codex_suites else "scripts/tests")
+                print(f"Retained suite {name}", flush=True)
                 run(sys.executable,"-IB",folder/("run_"+name.replace("-","_")+".py"))
         if args.suite in ("provider","all"):
             native = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", DISABLE_AUTOUPDATER="1",
@@ -77,5 +121,75 @@ def main():
                            cwd=root,env=native,check=True)
 
 
+def worker_groups(pid, deadline):
+    """Include separate sessions created by suite drivers while their ancestry is still visible."""
+    groups = {pid}
+    try:
+        listing = subprocess.check_output(["ps","-axo","pid=,ppid=,pgid="], text=True,
+                                          timeout=min(1, max(.01, deadline-time.monotonic())/2))
+    except (OSError, subprocess.SubprocessError):
+        return groups
+    children = {}
+    for row in listing.splitlines():
+        child, parent, group = map(int, row.split())
+        children.setdefault(parent, []).append((child,group))
+    pending = [pid]
+    while pending:
+        for child,group in children.get(pending.pop(), ()):
+            groups.add(group)
+            pending.append(child)
+    return groups
+
+
+def stop_worker(worker, deadline):
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(worker.pid)], capture_output=True,
+                           timeout=max(.01, deadline-time.monotonic()))
+        finally:
+            worker.kill()
+    else:
+        groups = worker_groups(worker.pid, deadline)
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            for group in groups:
+                try:
+                    os.killpg(group, sig)
+                except ProcessLookupError:
+                    pass
+            if sig == signal.SIGTERM:
+                try:
+                    worker.wait(timeout=min(1, max(0, deadline-time.monotonic())/2))
+                except subprocess.TimeoutExpired:
+                    pass
+    worker.wait(timeout=max(.01, deadline-time.monotonic()))
+
+
+def supervise():
+    started = time.monotonic()
+    args = arguments()
+    deadline = started + args.timeout_seconds
+    setup = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+    # Supervise the entire invocation, including checkout setup, Docker discovery and temporary-directory cleanup.
+    # The signal handler lets a POSIX worker clean its test home while the supervisor retains its hard deadline.
+    entry = ("import runpy,signal,sys; path=sys.argv.pop(1); sys.argv[0]=path; "
+             "signal.signal(signal.SIGTERM, lambda *_: sys.exit(124)); runpy.run_path(path)['main']()")
+    worker = subprocess.Popen([sys.executable, "-B", "-c", entry, str(Path(__file__).resolve()), *sys.argv[1:]], **setup)
+    def interrupted(signum, frame):
+        raise KeyboardInterrupt
+    old_term = signal.signal(signal.SIGTERM, interrupted)
+    try:
+        reserve = min(5, args.timeout_seconds/10)
+        return worker.wait(timeout=max(0, deadline-time.monotonic()-reserve))
+    except subprocess.TimeoutExpired:
+        stop_worker(worker, deadline)
+        print(f"Test run exceeded its {args.timeout_seconds}-second budget.", file=sys.stderr)
+        return 124
+    except KeyboardInterrupt:
+        stop_worker(worker, min(deadline, time.monotonic()+5))
+        return 130
+    finally:
+        signal.signal(signal.SIGTERM, old_term)
+
+
 if __name__=="__main__":
-    main()
+    sys.exit(supervise())
