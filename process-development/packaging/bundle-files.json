@@ -101,6 +101,7 @@
   "workflows/train-provenance.md",
   "scripts/heavy-lane.sh",
   "scripts/heavy_lane.py",
+  "scripts/heavy_wrapper.py",
   "scripts/run-checks.sh",
   "scripts/run_checks.py",
   "scripts/run-cleanup",
