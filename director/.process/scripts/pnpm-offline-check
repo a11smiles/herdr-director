@@ -6,6 +6,10 @@ case "$#" in
     2) cache=$2 ;;
     *) echo 'usage: pnpm-offline-check PACKAGE-SCRIPT [STORE]' >&2; exit 2 ;;
 esac
+case "$cache" in
+    /*) ;;
+    *) cache="$PWD/$cache" ;;
+esac
 store=$(mktemp -d)
 trap 'rm -rf "$store"' EXIT
 mkdir "$store/v10"

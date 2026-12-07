@@ -236,7 +236,7 @@ def read_project(checkout):
             project = json.load(f)
         resolver = os.path.join(HERE, "heavy_wrapper.py")
         if os.path.isfile(resolver):
-            return runpy.run_path(resolver)["project_with_wrapper"](project)
+            return runpy.run_path(resolver)["project_with_wrapper"](project, resolve_matrix=True)
         return project
     except (OSError, ValueError):
         raise Refusal("suite-split: %s can't be read" % PROJECT)
@@ -269,6 +269,7 @@ def prepare(row, record, offsets, environ):
     os.makedirs(os.path.join(checkout, folder), mode=0o700, exist_ok=True)
     return {"row": row, "checkout": checkout, "record": absolute, "kit": kit, "sql": sql, "environ": environ,
             "build": build, "workers": workers, "wrapper": project["heavyRuns"]["wrapper"],
+            "supervisor": kit["fixture_supervisor"](project),
             "checkoutSqlRowTools": (project.get("codex") or {}).get("checkoutSqlRowTools") is True}
 
 # G5: L268 -> L269-L269
@@ -292,7 +293,7 @@ def launch_step(context, each, offset, chained):
     timing = [kit["sql_tool"](checkout,kit["ROW_TIMING"],checkout_tools), "run", "--record", beside(context, row + ".workers.jsonl"), "--output",
               beside(context, "%s.%s.log" % (row, each["label"])), "--row", step_name(context, each), "--"]
     if chained:
-        argv = ([wrapper, path(kit["TEST_ENVIRONMENT"]), "train", "--task", step_name(context, each)]
+        argv = ([wrapper, path(context["supervisor"]), "train", "--task", step_name(context, each)]
                 + kit["fixture_step"](checkout, each["label"] != "pair", checkout_tools) + timing + [wrapper] + each["argv"])
     elif context["sql"]:
         argv = timing + [wrapper] + each["argv"]
