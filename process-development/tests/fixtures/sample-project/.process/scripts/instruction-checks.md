@@ -37,8 +37,9 @@ rendered headings, explicit HTML anchors, or valid source line anchors.
 In a two-file checkout the Copilot pointer and top-level agent instructions
 belong to the project. The definitions and role guides belong to the shared
 kit. The checker validates links within their owning tree, checks scheduling
-directives in published guides and programs, and applies the project's
-portability terms to the shared guidance. Machine journals and vetting
+directives in published guides and programs, and checks shared guidance for the
+project's full repository slug and absolute checkout path. Projects can also specify
+additional portability terms. Machine journals and vetting
 worktrees are outside the instruction directories.
 
 Schedule checks reject operational cadence directives, concrete cron
@@ -49,7 +50,7 @@ data. Portability terms match without case distinctions; `project.json`, the
 are excluded. Each exclusion is a repository path under `.process/` naming an
 existing file, or an existing folder written with a trailing slash; list only
 deliberate fixtures and records, and fix the text of any other file. Missing
-optional terms produce an explicit skip; malformed or stale configuration fails.
+optional terms produce an explicit skip for legacy repository-local kits. Malformed or stale configuration fails.
 
 A file holding a NUL byte in its first 8,000 bytes that isn't valid UTF-8, such
 as an archive, is not text, so no text check reads it. Valid UTF-8 text with a

@@ -2204,7 +2204,10 @@ class PortabilityTests(unittest.TestCase):
 
     def test_the_script_and_wrapper_name_no_project_specifics(self):
         with open(os.path.join(here, "..", "..", "project.json"), encoding="utf-8") as f:
-            portability = [term.casefold() for term in json.load(f)["portability"]["terms"]]
+            project = json.load(f)
+        checkout = os.path.realpath(os.path.join(here, "..", "..", ".."))
+        portability = [project["repository"]["slug"].casefold(), checkout.casefold()]
+        portability.extend(term.casefold() for term in project.get("portability", {}).get("terms", []))
         for path in (SCRIPT, WRAPPER):
             with self.subTest(path=os.path.basename(path)):
                 self.assertTrue(os.path.isfile(path), path)

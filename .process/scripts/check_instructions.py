@@ -421,15 +421,24 @@ def portability(root, kit=None, documents=None):
         data = json.loads(value, object_pairs_hook=unique_object)
         if not isinstance(data, dict):
             raise ValueError("project data must be an object")
-        if "portability" not in data:
+        if kit is None and "portability" not in data:
             return []
-        config = data["portability"]
+        config = data.get("portability", {"terms": []})
         if not isinstance(config, dict) or not isinstance(config.get("terms"), list):
             raise ValueError("portability.terms must be a list")
         terms = config["terms"]
         if any(not isinstance(term, str) or not term.strip() for term in terms):
             raise ValueError("portability.terms must hold nonempty strings")
         excluded = exclusions(root, config.get("exclude", []))
+        identifiers = []
+        if kit is not None:
+            checkout = str(root.resolve())
+            end = r"(?![\w-]|\.[\w.-])"
+            identifiers.append((checkout, re.compile(r"(?<![\w./-])" + re.escape(checkout) + end)))
+            repo = data.get("repository", {})
+            slug = repo.get("slug") if isinstance(repo, dict) else None
+            if isinstance(slug, str) and re.fullmatch(r"[\w.-]+/[\w.-]+", slug):
+                identifiers.append((slug, re.compile(r"(?<![\w.-])" + re.escape(slug) + r"(?:\.git)?" + end, re.I)))
     except (Failure, ValueError, UnicodeError, RecursionError) as error:
         return [diagnostic(root, path, str(error))]
     paths, errors = files(root) if documents is None else (documents, [])
@@ -447,6 +456,9 @@ def portability(root, kit=None, documents=None):
             for term in terms:
                 if term.casefold() in content.casefold():
                     errors.append(diagnostic(boundary, entry, "project-specific term: " + term, line))
+            for identifier, pattern in identifiers:
+                if pattern.search(content):
+                    errors.append(diagnostic(boundary, entry, "project-specific identifier: " + identifier, line))
     return errors
 
 
@@ -499,7 +511,7 @@ def main(args):
     if errors:
         return 1
     data = json.loads(text(root / ".process/project.json"))
-    if "portability" not in data:
+    if "portability" not in data and not (root / ".process/journal.allowed-signers").is_file():
         print("skipped: optional portability terms are absent")
     print("check-instructions: all checks passed")
     return 0

@@ -500,7 +500,8 @@ class WrapperTests(unittest.TestCase):
                                "on the host or `/run/process-kit/adapters/copilot/copilot-instructions.md` in a managed worker.\n")
             (project / ".process").mkdir()
             (project / ".process/journal.allowed-signers").touch()
-            (project / ".process/project.json").write_text('{"portability":{"terms":["fixture-vendor"]}}')
+            config = project / ".process/project.json"
+            config.write_text('{"repository":{"slug":"example/kit"}}')
             for name in ("AGENTS.md", "CLAUDE.md"):
                 (project / name).write_text("[Project settings](.process/project.json)\n")
             interpreter = runpy.run_path(str(scripts / "instruction_env.py"))["parser_python"](root)
@@ -508,8 +509,16 @@ class WrapperTests(unittest.TestCase):
             def check():
                 return subprocess.run([kit / "scripts/check-instructions.sh"], cwd=project, env=env,
                                       capture_output=True, text=True, timeout=30)
+            adapter.write_text(f"example/kernel, example/kitten, other-example/kit, example/kit.next, {project}-sibling\n")
             green = check()
             self.assertEqual(green.returncode, 0, green.stderr)
+            self.assertNotIn("skipped: optional portability", green.stdout)
+            adapter.write_text(f"https://github.com/Example/KIT.git\n`{project.resolve()}/tools`\n")
+            identities = check()
+            self.assertEqual(identities.returncode, 1)
+            for expected in ("example/kit", str(project.resolve())):
+                self.assertIn("project-specific identifier: " + expected, identities.stderr)
+            config.write_text('{"repository":{"slug":"example/kit"},"portability":{"terms":["fixture-vendor"]}}')
             adapter.write_text("[Missing](absent.md)\nfixture-vendor\n")
             (kit / "scripts/rogue.py").write_text('schedule(cron="0 0 * * *")\n')
             (project / "AGENTS.md").write_text("[Missing](local.md)\n")
