@@ -187,6 +187,12 @@ def install_tool_protections(root, project):
                 if rule not in entries:
                     entries.append(rule)
                     changed = True
+        # In the host's Claude sandbox, protect the code used by outside-sandbox test entry points.
+        installed = str(Path.home().resolve() / ".process")
+        for entries, rule in ((deny_write, installed), (deny_edit, "Edit(/" + installed + "/**)")):
+            if rule not in entries:
+                entries.append(rule)
+                changed = True
         if not changed:
             return False
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
