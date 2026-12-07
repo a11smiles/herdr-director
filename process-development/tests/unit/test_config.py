@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -10,6 +11,31 @@ from kit.runtime.train_source import git
 
 
 class ConfigTests(unittest.TestCase):
+    def test_installed_and_hosted_pr_policy_classify_the_same_paths_and_checks(self):
+        from kit.runtime.registration import project_validator_files
+        from kit.runtime.coaching_changes import coaching_lane
+        from kit.runtime.settings import shared_settings
+        kit = Path(__file__).resolve().parents[2] / "kit"
+        project = {"prMetadata": {"agentAuthors": "@process", "requiredChecks": ["criteria"],
+            "riskPaths": {"R2": {"authentication,authorization": [{"app/api": ["session.py"]}]}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for path, content in project_validator_files(root).items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+            inspect = """import json,runpy,sys
+tool=runpy.run_path(sys.argv[1])
+settings=tool['settings_of'](json.loads(sys.argv[2]))
+print(json.dumps([tool['risk_floor']([p],settings)[:2] for p in ['README.md','app/api/session.py','other/session.py']]
+    + [settings['requiredChecks'][0]['name'],settings['agentAuthors']]))"""
+            for script in (kit/"scripts/pr-metadata.py",root/".github/process-validator/pr-metadata.py"):
+                output = subprocess.check_output([sys.executable, "-IB", "-c", inspect, script, json.dumps(project)])
+                self.assertEqual(json.loads(output), [["R0", ["documentation"]],
+                    ["R2", ["authentication","authorization"]], ["R0", []], "criteria",
+                    shared_settings()["prMetadataPolicy"]["agentAuthors"]])
+            self.assertEqual(coaching_lane(project, ["README.md"]), "Standard")
+            self.assertEqual(coaching_lane(project, ["app/api/session.py"]), "High")
+
     def test_partial_train_override_drives_both_real_promotion_slots(self):
         from datetime import datetime, timezone
         from kit.runtime.settings import migrate_schedules, schedule_settings
