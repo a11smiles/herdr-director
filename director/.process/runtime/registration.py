@@ -329,14 +329,21 @@ def register(binding,home,profile_path):
             deadline=settings["stallMinutes"]*60
         if deadline is not None and (type(deadline)!=int or deadline<1):
             raise Refused("worker acknowledgment deadline must be positive seconds")
-        native_changed = "matrixExecutor" in profile and cfg.get("matrixExecutor") != profile["matrixExecutor"]
-        if "matrixExecutor" in profile:
-            matrix_image(profile)
+        executors = profile.get("projectMatrixExecutors", {})
+        if not isinstance(executors, dict):
+            raise Refused("project matrix executors must be keyed by repository")
+        native = executors.get(slug, profile.get("matrixExecutor"))
+        native_changed = cfg.get("matrixExecutor") != native
+        if native is not None:
+            matrix_image({"matrixExecutor": native})
         if (native_changed or cfg.get("targets")!=targets or cfg.get("director")!=director or cfg.get("acknowledgmentDeadlineSeconds")!=deadline
                 or cfg.get("sessionCap")!=session_cap or cfg.get("instructionSources")!=instructions):
             cfg=dict(cfg,targets=targets,director=director,sessionCap=session_cap,instructionSources=instructions)
             if native_changed:
-                cfg["matrixExecutor"] = profile["matrixExecutor"]
+                if native is None:
+                    cfg.pop("matrixExecutor", None)
+                else:
+                    cfg["matrixExecutor"] = native
             if deadline is None:
                 cfg.pop("acknowledgmentDeadlineSeconds",None)
             else:
