@@ -44,7 +44,10 @@ def project_file(scripts=None):
         return str(root / ".process/project.json")
     scripts = Path(scripts) if scripts is not None else Path(__file__).resolve().parent
     adjacent = scripts.parent / "project.json"
-    if not (adjacent.parent / "release-manifest.json").is_file() and (adjacent.is_file() or adjacent.parent.name == ".process"):
+    kit = adjacent.parent
+    shared = (kit / "release-manifest.json").is_file() or (
+        (kit / "config.json").is_file() and (kit / "runtime/settings.py").is_file())
+    if not shared and (adjacent.is_file() or kit.name == ".process"):
         return str(adjacent)
     current = Path.cwd()
     for root in (current, *current.parents):

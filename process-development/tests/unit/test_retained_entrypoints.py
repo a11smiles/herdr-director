@@ -490,6 +490,21 @@ class WrapperTests(unittest.TestCase):
             for expected in ("absent.md", "local.md", "recurring schedule", "project-specific term"):
                 self.assertIn(expected, red.stderr)
 
+    def test_shared_source_bundle_selects_the_working_checkout_before_installation(self):
+        scripts = SCRIPTS if SCRIPTS.is_dir() else Path(__file__).resolve().parents[3] / ".process/scripts"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            kit = root / "director" / ".process"
+            (kit / "scripts").mkdir(parents=True)
+            (kit / "runtime").mkdir()
+            (kit / "runtime/settings.py").touch()
+            (kit / "config.json").write_text("{}")
+            project = root / "checkout"
+            (project / ".git").mkdir(parents=True)
+            helper = runpy.run_path(str(scripts / "train_project.py"))
+            with patch.dict(os.environ, clear=True), patch("pathlib.Path.cwd", return_value=project):
+                self.assertEqual(Path(helper["project_file"](kit / "scripts")), project / ".process/project.json")
+
     def test_installed_mirror_and_switch_checkers_read_the_named_project(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
