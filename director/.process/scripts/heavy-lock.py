@@ -98,6 +98,7 @@ import json
 import os
 import pwd
 import re
+import runpy
 import shlex
 import signal
 import stat
@@ -290,7 +291,8 @@ def load_project(path=None):
     project.json can't be read or heavyRuns breaks the rules."""
     root = project_root()
     path = path or (PROJECT if root == ROOT else os.path.join(root, ".process", "project.json"))
-    runs = read_json(path, "project.json").get("heavyRuns", {})
+    project = read_json(path, "project.json")
+    runs = project.get("heavyRuns", {})
     if not isinstance(runs, dict):
         raise Failure("project.json %s: heavyRuns must be an object" % path)
     wrapper = runs.get("wrapper")
@@ -306,6 +308,9 @@ def load_project(path=None):
         raise Failure("project.json %s: %s" % (path, reason))
     if "reviewerEnv" in runs and not check_marker(runs["reviewerEnv"]):
         raise Failure("project.json %s: %s" % (path, MARKER_RULE))
+    resolver = os.path.join(HERE, "heavy_wrapper.py")
+    if os.path.isfile(resolver):
+        return runpy.run_path(resolver)["project_with_wrapper"](project).get("heavyRuns", {})
     return runs
 
 

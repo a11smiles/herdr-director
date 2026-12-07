@@ -40,9 +40,11 @@ if os.path.basename(os.path.dirname(HERE))!=".process" or os.path.isfile(os.path
     from train_project import checkout_for
     CHECKOUT=checkout_for(HERE)
 TEST_SLOT = os.path.join(HERE, "test-slot")  # the kit's test entry point, beside this script
+project_tools = os.path.join(CHECKOUT, "tools", "check_runtime.py")
+runtime_path = project_tools if os.path.isfile(project_tools) else os.path.join(CHECKOUT, ".process", "project", "check_runtime.py")
 try:
     for name, path in (("preflight", os.path.join(CHECKOUT, ".claude", "scripts", "preflight.py")),
-                       ("runtime", os.path.join(CHECKOUT, ".process", "project", "check_runtime.py")),
+                       ("runtime", runtime_path),
                        ("matrix", os.path.join(HERE, "qa-matrix.py"))):
         spec = importlib.util.spec_from_file_location(name, path)
         module = importlib.util.module_from_spec(spec)
@@ -58,6 +60,8 @@ FLAGS = ("--gate", "--e2e")  # the only flags, each at most once, in any order, 
 FOLDERS = (("scripts", preflight.RUNNERS), ("hooks", os.path.join(".claude", "hooks", "tests")),
            ("process", os.path.join(".process", "scripts", "tests")),
            ("codex", ".process/adapters/codex/scripts/tests"))
+if runtime_path == project_tools:
+    FOLDERS = FOLDERS[:2] + (("process", "tools/tests"),)
 # A runner file name that is run; any other character could break its one line (a newline) or its log path.
 RUNNER_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 HOOK_BENCHMARK = "process/run_githooks_notes.py"

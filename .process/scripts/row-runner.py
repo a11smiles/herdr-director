@@ -464,7 +464,11 @@ def read_project(checkout):
     """The checkout's project.json; a Refusal when it can't be read."""
     try:
         with open(os.path.join(checkout, PROJECT), encoding="utf-8") as f:
-            return json.load(f)
+            project = json.load(f)
+        resolver = os.path.join(HERE, "heavy_wrapper.py")
+        if os.path.isfile(resolver):
+            return runpy.run_path(resolver)["project_with_wrapper"](project)
+        return project
     except (OSError, ValueError):
         raise Refusal("row-runner: %s can't be read" % PROJECT)
 

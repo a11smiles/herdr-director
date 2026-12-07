@@ -143,7 +143,8 @@ def project_validator_files(root):
 def install_tool_protections(root, project):
     """Add project-selected external heavy-run files to Claude's local file protections."""
     runs = project.get("heavyRuns", {})
-    candidates = list(project.get("sandbox", {}).get("writeProtected", []))
+    protected = project.get("sandbox", {}).get("writeProtected", [])
+    candidates = list(protected)
     candidates.append(runs.get("projectScript", ""))
     for words in runs.get("commands", []):
         candidates.extend(words)
@@ -152,10 +153,11 @@ def install_tool_protections(root, project):
         if not isinstance(word, str):
             continue
         name = word.removeprefix("./")
-        if not name.startswith("tools/"):
-            continue
         file = root / name
-        if not re.fullmatch(r"tools/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+", name) or ".." in name.split("/") or file.resolve() != file or not file.is_file():
+        declared = word in protected and word.startswith("./") and file.is_file()
+        if not name.startswith("tools/") and not declared:
+            continue
+        if not re.fullmatch(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+", name) or ".." in name.split("/") or file.resolve() != file or not file.is_file():
             raise Refused("invalid heavy-run project file: " + name)
         names.add(name)
     if not names:

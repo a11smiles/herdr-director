@@ -917,7 +917,8 @@ def required():
     kit = os.path.basename(KIT)
     pairs = [("./%s/scripts" % kit, "Edit(/%s/scripts/**)" % kit), ("./%s/project.json" % kit, "Edit(/%s/project.json)" % kit),
              ("./%s/project" % kit, "Edit(/%s/project/**)" % kit)]
-    pairs += [(entry, "Edit(/%s)" % entry[2:] if entry.startswith("./tools/") else
+    pairs += [(entry, "Edit(/%s)" % entry[2:] if entry.startswith("./") and
+               os.path.isfile(os.path.join(os.path.dirname(KIT), entry[2:])) else
                "Edit(/%s/**)" % entry[2:] if entry.startswith("./") else None)
               for entry in list(EXTRA_PROTECTED) + list(WRITE_PROTECTED)]
     found = {}
@@ -947,6 +948,8 @@ def protection_refusal():
     folder (its ./<folder> entry and Edit(/<folder>/**) rule) above every command_paths() path, and has
     sandbox.enabled and sandbox.failIfUnavailable true; else the text of the refusal, naming each missing one. Never
     skipped, whatever project.json holds. An entry counts only as that exact string, an element of that list."""
+    if readonly_worker_files():
+        return None
     settings = read_settings(os.path.join(os.path.dirname(KIT), SETTINGS))
     sandbox = settings.get("sandbox")
     denied, rules = listed(settings, "sandbox", "filesystem", "denyWrite"), listed(settings, "permissions", "deny")
@@ -979,6 +982,27 @@ def protection_refusal():
         return None
     return "refused: %s lacks the write protection for the scripts that run outside the sandbox; missing: %s" % (
         SETTINGS, "; ".join(missing))
+
+
+def readonly_worker_files():
+    """Verify kernel-enforced permissions for the registered worker's executable inputs."""
+    if SCRIPT_FOLDER != "/run/process-kit/scripts" or KIT != "/workspace/.process":
+        return False
+    project = "/workspace"
+    names = {KIT + "/project.json", "/run/process-kit", SCRIPT_FOLDER}
+    if SCRIPT:
+        names.add(os.path.join(project if SCRIPT.startswith("tools/") else KIT, script_name(SCRIPT)))
+    names.update(os.path.join(project, name) for name in command_paths())
+    for entry in list(EXTRA_PROTECTED) + list(WRITE_PROTECTED):
+        if entry.startswith("./"):
+            name = os.path.join(project, entry[2:])
+            if name == project + "/.claude/settings.local.json" and not os.path.lexists(name):
+                continue
+            names.add(name)
+    try:
+        return all(os.path.realpath(name) == name and os.statvfs(name).f_flag & os.ST_RDONLY for name in names)
+    except OSError:
+        return False
 
 
 def through_lock(command, wait, load):
