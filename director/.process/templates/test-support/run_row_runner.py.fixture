@@ -25,6 +25,8 @@ here = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.realpath(os.path.join(here, "..", ".."))
 ROOT = os.path.dirname(KIT)
 script = os.path.join(here, "..", "row-runner.py")
+source_scripts = os.path.dirname(os.path.realpath(script))
+installed = os.path.isfile(os.path.join(source_scripts, "..", "release-manifest.json"))
 spec = importlib.util.spec_from_file_location("row_runner", script)
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
@@ -33,6 +35,10 @@ with open(os.path.join(KIT, "project.json"), encoding="utf-8") as f:
 # G5: L34 -> L35 L34-L35 ../row-runner.py:L367-L385; L35 -> L38 L34-L35 ../row-runner.py:L367-L385
 LONGEST = 600.0  # simulated seconds no simulated run comes near; a run still going then never ends
 POLLS = 1000000  # finish() calls no simulated run comes near; a run that never sleeps between them never ends
+
+
+def script_path(checkout, name):
+    return os.path.join(source_scripts if installed else os.path.join(checkout, ".process", "scripts"), name)
 
 
 def rows(*specs):
@@ -518,7 +524,8 @@ class UnsplitTests(unittest.TestCase):
 # G5: L520 -> L521-L526
 def hook():
     """Load the hook named by the project's wrapper configuration."""
-    path = os.path.join(KIT, PROJECT["heavyRuns"]["projectScript"])
+    name = PROJECT["heavyRuns"]["projectScript"]
+    path = os.path.realpath(os.path.join(ROOT if name.startswith("tools/") else KIT, name))
     module = types.ModuleType("project_script")
     module.Failure = Exception
     with open(path, "rb") as f:
@@ -538,19 +545,26 @@ class LaunchTests(unittest.TestCase):
 
     def test_the_sql_launch_line_is_one_the_heavy_hook_admits(self):
         row = self.row("sql")
-        argv = runner.sql_launch(row, ROOT, runner.timing_words(row, ROOT, self.RECORD))
-        self.assertEqual((os.path.join(ROOT, PROJECT["heavyRuns"]["wrapper"]), True), (argv[0], hook()(argv[1:])))
+        project = ROOT
+        if installed and PROJECT["heavyRuns"]["projectScript"].startswith("tools/"):
+            project = os.path.dirname(os.path.realpath(os.path.join(ROOT, "tools")))
+            with open(os.path.join(project, ".process", "project.json"), encoding="utf-8") as source:
+                resolve = runpy.run_path(os.path.join(source_scripts, "heavy_wrapper.py"))["project_with_wrapper"]
+                row = runner.Row(0, {"id": row.id, "command": row.command, "heavy": True},
+                                 True, project=resolve(json.load(source)))
+        argv = runner.sql_launch(row, project, runner.timing_words(row, project, self.RECORD))
+        self.assertEqual((os.path.join(project, row.wrapper), True), (argv[0], hook()(argv[1:])))
 
     def test_the_sql_launch_runs_its_row_through_the_on_fixture_step(self):
         row = self.row("sql")
         argv = runner.sql_launch(row, ROOT, runner.timing_words(row, ROOT, self.RECORD))
-        self.assertEqual([os.path.join(ROOT, ".process", "scripts", "row-runner"), "on-fixture", "--",
-                          os.path.join(ROOT, ".process", "scripts", "row-timing")], argv[5:9])
+        self.assertEqual([script_path(ROOT, "row-runner"), "on-fixture", "--",
+                          script_path(ROOT, "row-timing")], argv[5:9])
 
     def test_a_heavy_row_runs_in_the_wrapper_with_the_reviewers_pool_and_its_offset(self):
         row = self.row("heavy")
         argv = runner.heavy_launch(row, ROOT, runner.timing_words(row, ROOT, self.RECORD), 10550)
-        self.assertEqual([os.path.join(ROOT, ".process", "scripts", "row-timing"), "run", "--record", self.RECORD,
+        self.assertEqual([script_path(ROOT, "row-timing"), "run", "--record", self.RECORD,
                           "--output", "/private/run/dotnet-test-api.log", "--row", "dotnet-test-api", "--",
                           os.path.join(ROOT, PROJECT["heavyRuns"]["wrapper"]), "--pool", "codex", "--port-offset",
                           "10550", "dotnet", "test", "api/Api.sln"], argv)
@@ -941,7 +955,18 @@ class PoolLeaseTests(Leasing):
         hold = [sys.executable, "-c", "import time; time.sleep(1)"]
         self.make_leasing([{"id": "s1", "command": hold, "heavy": True}, {"id": "s2", "command": hold, "heavy": True}],
                           ["s1", "s2"])
-        self.run_all()
+        if PROJECT["heavyRuns"]["projectScript"].startswith("tools/"):
+            local = os.path.join(self.root, "tools")
+            legacy = os.path.join(self.root, ".process", "project")
+            for name in os.listdir(legacy):
+                os.rename(os.path.join(legacy, name), os.path.join(local, name))
+            os.rmdir(legacy)
+            os.symlink(local, legacy)
+            for name in ("sql-lease.py", "sql_cleanup.py"):
+                shutil.copy2(os.path.join(ROOT, "tools", name), local)
+        with unittest.mock.patch.dict(os.environ, PROCESS_PROJECT_ROOT=self.root):
+            code, output = self.run_all()
+        self.assertEqual(code, 0, output)
 
     def test_two_sql_rows_at_once_lease_different_pools(self):
         self.run_leasing()
@@ -1121,18 +1146,18 @@ class SplitLaunchTests(unittest.TestCase):
                           {"heavyRuns": {"wrapper": "tools/row-wrapper"}})
 
     def timing(self):
-        return ["/c/.process/scripts/row-timing", "run", "--record", "/r/t.jsonl", "--output", "/r/s.log", "--row",
+        return [script_path("/c", "row-timing"), "run", "--record", "/r/t.jsonl", "--output", "/r/s.log", "--row",
                 "s", "--"]
 
     def test_a_split_row_runs_suite_split_with_its_offsets(self):
         argv, cwd, _ = runner.launch(self.row(False, True), "/c", "/r/t.jsonl", (10500, 10550), {})
-        self.assertEqual((self.timing() + ["/c/.process/scripts/suite-split", "run", "--row", "s", "--record",
+        self.assertEqual((self.timing() + [script_path("/c", "suite-split"), "run", "--row", "s", "--record",
                                            "/r/t.jsonl", "--offsets", "10500,10550"], "/c"), (argv, cwd))
 
     def test_a_sql_split_row_passes_no_offsets(self):
         row = self.row(True, True)
         argv = runner.split_launch(row, "/c", "/r/t.jsonl", self.timing(), ())
-        self.assertEqual(self.timing() + ["/c/.process/scripts/suite-split", "run", "--row", "s", "--record",
+        self.assertEqual(self.timing() + [script_path("/c", "suite-split"), "run", "--row", "s", "--record",
                                           "/r/t.jsonl"], argv)
 
     def test_a_heavy_row_that_doesnt_split_keeps_its_path(self):
@@ -1237,7 +1262,7 @@ class OnFixtureStepTests(unittest.TestCase):
         with os.fdopen(descriptor, "w") as f:
             json.dump({"FIXTURE_VALUE": "from-the-fixture"}, f)
         self.seen = os.path.join(self.run_folder, "seen.json")
-        snapshot = unittest.mock.patch.dict(os.environ, {"FIXTURE_VALUE": "from-the-fixture"})
+        snapshot = unittest.mock.patch.dict(os.environ, {"FIXTURE_VALUE": "from-the-fixture", "PROCESS_PROJECT_ROOT": ROOT})
         snapshot.start()
         self.addCleanup(snapshot.stop)
         previous = os.getcwd()
