@@ -3,6 +3,9 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
+import sys
+import time
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -11,6 +14,63 @@ from kit.runtime.plans import save_bytes
 
 
 class TrainBuildTests(unittest.TestCase):
+    def test_killed_wrapper_reclaims_only_its_disposable_workload(self):
+        kit = Path(__file__).resolve().parents[2]/"kit"
+        image = subprocess.check_output(["docker","image","inspect","--format","{{.Id}}","python:3.14-slim"],text=True).strip()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            scripts = root/".process/scripts"
+            scripts.mkdir(parents=True)
+            for name in ("heavy-lock","heavy-lock.py"):
+                shutil.copy2(kit/"scripts"/name,scripts/name)
+            (scripts.parent/"runtime").symlink_to(kit/"runtime",target_is_directory=True)
+            slots = root/"slots"
+            (scripts.parent/"project.json").write_text(json.dumps({"heavyRuns":{"slots":2,"lockDir":str(slots),
+                                                                                "orphanReclaimSeconds":8}}))
+            (root/"python3").symlink_to(sys.executable)
+            env = dict(os.environ,PATH=str(root)+os.pathsep+os.environ["PATH"],DIRECTOR_SETTINGS_DIR=str(root))
+            def command(wait,*args):
+                return [str(scripts/"heavy-lock"),"--wait",str(wait),"--disposable",image,*args]
+            probe = ("import os,subprocess,time; assert os.getuid()==65534; "
+                     "subprocess.Popen(['sleep','90'],start_new_session=True); print('READY',flush=True); time.sleep(90)")
+            owner = subprocess.Popen(command(0,"python","-c",probe),cwd=root,env=env,
+                                     stderr=subprocess.PIPE,text=True)
+            identity = None
+            try:
+                until = time.monotonic()+25
+                while time.monotonic()<until:
+                    if owner.poll() is not None:
+                        self.fail(owner.stderr.read())
+                    try:
+                        entry = json.loads((slots/"slot-1").read_bytes())["command"]
+                    except (FileNotFoundError,ValueError):
+                        entry = []
+                    if entry[:1]==["disposable container"]:
+                        identity = entry[1]
+                        if b"READY" in subprocess.run(["docker","logs",identity],capture_output=True).stdout:
+                            break
+                    time.sleep(.05)
+                else:
+                    self.fail("disposable child never became ready")
+                started = time.monotonic()
+                owner.kill()
+                owner.wait(timeout=2)
+                early = subprocess.run(command(0,"true"),cwd=root,env=env,capture_output=True,timeout=3)
+                self.assertEqual(early.returncode,3,early.stderr)
+                next_run = subprocess.run(command(10,"true"),cwd=root,env=env,capture_output=True,timeout=12)
+                self.assertEqual(next_run.returncode,0,next_run.stderr)
+                self.assertEqual(next_run.stderr.count(b"reclaimed slot-1"),1)
+                self.assertIn(b"within bound",next_run.stderr)
+                self.assertLess(time.monotonic()-started,8)
+                self.assertEqual(subprocess.check_output(["docker","ps","-aq","--no-trunc","--filter","id="+identity]),b"")
+            finally:
+                if owner.poll() is None:
+                    owner.kill()
+                owner.wait()
+                owner.stderr.close()
+                if identity:
+                    subprocess.run(["docker","rm","-fv",identity],capture_output=True)
+
     def test_registered_build_runs_at_head_using_base_policy_and_keeps_measured_failure(self):
         cli = Path(__file__).resolve().parents[2]/"kit/bin/process-job"
         image = subprocess.check_output(["docker","image","inspect","--format","{{.Id}}","python:3.14-slim"],text=True).strip()

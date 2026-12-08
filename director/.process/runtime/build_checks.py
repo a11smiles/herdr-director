@@ -23,6 +23,7 @@ from .workspace import checkout, mount_checkout
 
 
 _train_guard = ContextVar("train_guard", default=None)
+_disposable_slot = ContextVar("disposable_slot", default=None)
 
 
 def run_train_step(enabled, advance):
@@ -96,7 +97,7 @@ def configured_build(repository,base,head):
             if commands.count(command)!=1:
                 raise Refused("ambiguous heavy build command")
             limits[tuple(command)] = limit
-    return commands, limits
+    return commands, limits, policy.get("heavyRuns", {}).get("orphanReclaimSeconds", 3600)
 
 
 def executor_load(image):
@@ -112,13 +113,17 @@ def executor_load(image):
 
 
 @contextmanager
-def train_admission(image, command, limit):
+def train_admission(image, command, limit, bound=3600):
     if limit is None:
         yield None
         return
     if _train_guard.get() is None:
         raise Refused("heavy train admission requires the owning Director's active train")
     wrapper = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/heavy-lock.py"))
+    settings = wrapper["load_settings"]({})
+    bound = settings.get("orphanReclaimSeconds", bound)
+    if not wrapper["whole"](bound, 1):
+        raise Refused("orphanReclaimSeconds must be a positive whole number")
     path = str(Path.home()/".process/state/train-admission")
     folder = wrapper["open_folder"](path)
     waits = []
@@ -129,8 +134,10 @@ def train_admission(image, command, limit):
             confirm_train_running()
             load = executor_load(image)
             if load <= limit:
-                held, _ = wrapper["try_slot"](folder,1,path,"train")
+                held, stale = wrapper["try_slot"](folder,1,path,"train")
                 if held is not None:
+                    if stale:
+                        print("Train admission: reclaimed", stale, file=sys.stderr, flush=True)
                     break
             row = dict(load=load,limit=limit,elapsedSeconds=round(time.monotonic()-started,3),
                        reason="load" if load > limit else "train slot occupied")
@@ -139,7 +146,11 @@ def train_admission(image, command, limit):
             sleep(30)
         confirm_train_running()
         wrapper["record"](held,command)
-        yield waits
+        token = _disposable_slot.set((wrapper, [held], bound))
+        try:
+            yield waits
+        finally:
+            _disposable_slot.reset(token)
     finally:
         if held is not None:
             wrapper["release"](held)
@@ -160,7 +171,7 @@ def isolated_command(image,command,workspace):
     return run_container(argv,image,command)
 
 
-def run_container(argv,image,command,*,wait_timeout=3600):
+def run_container(argv,image,command,*,wait_timeout=3600,reservation=None):
     """Create, wait for, read and remove one isolated command container."""
     argv[1] = "create"
     argv.remove("--rm")
@@ -168,11 +179,20 @@ def run_container(argv,image,command,*,wait_timeout=3600):
     pos = argv.index(image)
     argv[pos:] = ["--log-driver=json-file","--log-opt=max-size=2m","--log-opt=max-file=1",
                   "--entrypoint",command[0],image,*command[1:]]
+    reservation = reservation or _disposable_slot.get()
+    if reservation:
+        engine = subprocess.check_output(["docker","info","--format","{{.ID}}"],timeout=30).strip()
+        if not engine:
+            raise Refused("cannot establish disposable executor identity")
     proc = subprocess.run(argv,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=90)
     identity = proc.stdout.strip()
     if proc.returncode or not re.fullmatch("[0-9a-f]{64}",identity):
         raise Refused("failed to create the isolated build container")
+    guard = None
     try:
+        if reservation:
+            wrapper, slots, bound = reservation
+            guard = wrapper["guard_disposable"](identity, slots, bound, engine)
         confirm_train_running()
         subprocess.run(["docker","start",identity],capture_output=True,timeout=60,check=True)
         with subprocess.Popen(["docker","wait",identity],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) as waiter:
@@ -193,7 +213,13 @@ def run_container(argv,image,command,*,wait_timeout=3600):
                              check=True,timeout=30).stdout
         return state["ExitCode"],log
     finally:
-        subprocess.run(["docker","rm","--force","--volumes",identity],capture_output=True,check=True,timeout=60)
+        removed = False
+        try:
+            subprocess.run(["docker","rm","--force","--volumes",identity],capture_output=True,check=True,timeout=60)
+            removed = True
+        finally:
+            if guard:
+                wrapper["finish_disposable"](guard, removed)
 
 
 def verify_build(binding,base,head,image,*,run=isolated_command,archive=None,selected=None):
@@ -202,7 +228,7 @@ def verify_build(binding,base,head,image,*,run=isolated_command,archive=None,sel
                                        "refs/remotes/origin/"+binding["branch"]+"^{commit}"],text=True,timeout=30)
     if current.strip() != base:
         raise Refused("build policy must come from the registered origin default branch")
-    commands, limits = configured_build(repository,base,head)
+    commands, limits, bound = configured_build(repository,base,head)
     if selected is not None:
         if selected not in commands:
             raise Refused("bisection check is absent from the default-branch build policy")
@@ -212,7 +238,7 @@ def verify_build(binding,base,head,image,*,run=isolated_command,archive=None,sel
         action = hashlib.sha256(canonical([project,base,head,image,index,cmd])).hexdigest()
         with tempfile.TemporaryDirectory(prefix="process-build-") as scratch:
             tree = checkout(Path(scratch),repository,project,action,head,writable=True)
-            with train_admission(image,cmd,limits.get(tuple(cmd))) as waits:
+            with train_admission(image,cmd,limits.get(tuple(cmd)),bound) as waits:
                 started = time.monotonic()
                 code,log = run(image,cmd,tree)
                 seconds = round(time.monotonic()-started,3)

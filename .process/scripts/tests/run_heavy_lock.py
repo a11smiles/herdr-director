@@ -1683,21 +1683,23 @@ class WrapperKilledTests(TreeCase):
         code = self.killed(process)
         self.assertEqual((-9,) + self.expected(process.pid, command), (code,) + self.outcome(worker, release))
 
-    def test_orphan_deadline_retires_worker_before_reusing_its_slot(self):
+    def test_native_wrapper_refuses_bounded_work_before_launch(self):
         self.write_project(dict(MINIMAL, heavyRuns={"orphanReclaimSeconds": 2}))
-        command, ready, release = self.workload_command("worker")
-        owner = self.start(["--wait", "0"] + command, self.wrapper_env(), program=[self.wrapper])
-        worker, = self.started(ready)
-        self.assertEqual(self.killed(owner), -signal.SIGKILL)
-        try:
-            code, _, lines = self.run_lock(["--wait", "3", sys.executable, "-I", "-c", "pass"])
-            self.assertEqual(code, 0, lines)
-            self.assertFalse(alive(worker))
-            self.assertEqual(sum("reclaimed slot-1" in line for line in lines), 1)
-        finally:
-            open(release, "w").close()
-            self.wait_gone(worker)
-            self.wait_free("slot-1")
+        marker = os.path.join(self.tmp, "started")
+        code, _, lines = self.run_lock([sys.executable, "-c", "open(%r, 'w').close()" % marker],
+                                       self.wrapper_env(), program=[self.wrapper])
+        self.assertEqual(code, 2)
+        self.assertIn("disposable executor", " ".join(lines))
+        self.assertFalse(os.path.exists(marker))
+
+    def test_disposable_removal_confirmation_at_reclaim_deadline(self):
+        for elapsed, expected in [(1.99, True), (2, True), (2.01, False)]:
+            clock = FakeClock()
+            def remove(identity, remaining):
+                self.assertEqual((identity, clock.now, remaining), ("fixture", 101, 1))
+                clock.now = 100 + elapsed
+                return True
+            self.assertEqual(load_module().retire_disposable("fixture", 2, remove, clock), expected)
 
     @unittest.skipUnless(sys.platform == "darwin" and os.getuid() != 0, "ordinary macOS user required")
     def test_foreign_denial_releases_but_own_denial_retains_the_orphan_slot(self):

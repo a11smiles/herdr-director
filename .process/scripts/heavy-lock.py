@@ -144,7 +144,7 @@ REFUSAL_VARIABLE = "HEAVY_LOCK_REFUSAL_FILE"  # the caller's absolute path for h
 REFUSAL_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK  # a FIFO with no reader fails
 STOPPING = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)  # the signals that end a run (main and run)
 REVIEWER_SLOTS = 1  # reviewer runs at once with no reviewerSlots
-TUNING_KEYS = ("slots", "reviewerSlots", "timeZone", "loadCeiling", "loadCeilings")
+TUNING_KEYS = ("slots", "reviewerSlots", "timeZone", "loadCeiling", "loadCeilings", "orphanReclaimSeconds")
 MARKER_RULE = "heavyRuns.reviewerEnv must be an object of at least one variable name and its value"
 SETTINGS_KEYS = TUNING_KEYS + ("lockDir",)
 WINDOW_KEYS = ("from", "to", "ceiling")
@@ -241,6 +241,8 @@ def check_window(window, prefix):
 
 def check_tuning(found, prefix):
     """The reason the TUNING_KEYS in `found` break the rules, else None; `prefix` as in check_window."""
+    if "orphanReclaimSeconds" in found and not whole(found["orphanReclaimSeconds"], 1):
+        return "%sorphanReclaimSeconds must be a positive whole number" % prefix
     if "slots" in found and not (type(found["slots"]) is int and found["slots"] >= 2):
         return "%sslots must be a whole number at least 2 (total capacity)" % prefix
     if "reviewerSlots" in found and not (type(found["reviewerSlots"]) is int and found["reviewerSlots"] == 1):
@@ -1071,6 +1073,87 @@ def quiet_descriptors():
         os.dup2(null, descriptor)
     if null > 2:
         os.close(null)
+
+
+def retire_disposable(identity, bound, remove, clock=time, missed=None):
+    """Reserve the final half of short bounds (up to 30s) to confirm removal."""
+    deadline = clock.monotonic() + bound
+    clock.sleep(max(0, bound - min(30, bound / 2)))
+    while True:
+        remaining = deadline - clock.monotonic()
+        if remaining <= 0 and missed is not None:
+            missed()
+            missed = None
+        if remove(identity, remaining if remaining > 0 else 30):
+            return clock.monotonic() <= deadline
+        # A disconnected daemon cannot prove termination. Keep the kernel lock.
+        clock.sleep(0.1)
+
+
+def remove_disposable(identity, timeout, engine):
+    try:
+        removed = subprocess.run(["docker", "rm", "--force", "--volumes", identity],
+                                 capture_output=True, timeout=timeout)
+        if removed.returncode == 0:
+            return True
+        actual = subprocess.run(["docker", "info", "--format", "{{.ID}}"], capture_output=True, timeout=timeout)
+        if actual.returncode or actual.stdout.strip() != engine:
+            return False
+        inventory = subprocess.run(["docker", "ps", "-aq", "--no-trunc", "--filter", "id=" + identity],
+                                   capture_output=True, timeout=timeout)
+        return inventory.returncode == 0 and not inventory.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def guard_disposable(identity, slots, bound, engine):
+    """Before docker start, give an independent keeper the live flocks and exact engine ID."""
+    if not re.fullmatch("[a-f0-9]{64}", identity) or not slots or not whole(bound, 1) or not engine:
+        raise Failure("invalid disposable slot reservation")
+    for slot in slots:
+        record(slot, ["disposable container", identity])
+    reader, writer = os.pipe()
+    try:
+        keeper = os.fork()
+    except BaseException:
+        os.close(reader)
+        os.close(writer)
+        raise
+    if keeper:
+        os.close(reader)
+        return keeper, writer
+    try:
+        os.close(writer)
+        os.setsid()
+        ignore_stopping()
+        quiet_descriptors()
+        close_others({reader, *(slot.fileno() for slot in slots)})
+        if os.read(reader, 1) != b"D":
+            def report_missed():
+                for slot in slots:
+                    record(slot, ["disposable container", identity, "deadline missed; awaiting confirmed removal"])
+            on_time = retire_disposable(identity, bound, lambda key, timeout: remove_disposable(key, timeout, engine),
+                                        missed=report_missed)
+            for slot in slots:
+                record(slot, ["retired disposable container", identity,
+                              "within bound" if on_time else "deadline missed"])
+        os._exit(0)
+    except BaseException:
+        # Never release a reservation on an unverified cleanup error.
+        while not remove_disposable(identity, 30, engine):
+            time.sleep(1)
+        os._exit(1)
+
+
+def finish_disposable(guard, removed):
+    keeper, writer = guard
+    try:
+        if removed:
+            os.write(writer, b"D")
+    finally:
+        os.close(writer)
+    if removed:
+        os.waitpid(keeper, 0)
 
 
 def keep_slots(keep):
@@ -1987,6 +2070,16 @@ def main(args, environ=None):
         settings = load_settings(environ)
     except Failure as error:
         return refuse("heavy-lock: %s" % error, 2, environ)
+    bound = tuning(runs, settings).get("orphanReclaimSeconds")
+    disposable = args[:1] == ["--disposable"]
+    if disposable:
+        if "wrapper" in runs:
+            return refuse("heavy-lock: project-wrapped commands require the managed disposable executor", 2, environ)
+        if len(args) < 3 or not re.fullmatch("sha256:[0-9a-f]{64}", args[1]):
+            return refuse("heavy-lock: --disposable requires an immutable image ID and command", 2, environ)
+        image, args = args[1], args[2:]
+    elif bound is not None:
+        return refuse("heavy-lock: bounded heavy runs require a disposable executor", 2, environ)
     if "wrapper" not in runs and args[0].startswith("-"):
         return refuse(USAGE, 2, environ)
     if not admitted_entry and "wrapper" in runs:
@@ -2042,6 +2135,15 @@ def main(args, environ=None):
         if waited is not None or reviewer:
             say("heavy-lock: waited %.1f s for a slot (waiting time, not working time)" % (waited or 0))
         try:
+            if disposable:
+                # Resolve only the runtime installed beside this wrapper.
+                sys.path.insert(0, os.path.dirname(HERE))
+                from runtime.build_checks import run_container
+                from runtime.worker import worker_argv
+                code, output = run_container(worker_argv(image, command), image, command,
+                                             reservation=(globals(), held, bound or 3600))
+                sys.stdout.buffer.write(output)
+                return code
             inherited = {key: value for key, value in environ.items() if key != REFUSAL_VARIABLE}
             return run(command, dict(inherited, **{HOLDER_VARIABLE: proofs[0]}),
                        tuple(item.fileno() for item in held), kept=kept)
