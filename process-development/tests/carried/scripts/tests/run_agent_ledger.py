@@ -63,6 +63,15 @@ class Ledger(unittest.TestCase):
 class ClaudeSource(Ledger):
     """Claude Code transcripts: message-id dedupe, disjoint tokens, turn durations, roles and subagents."""
 
+    def test_idle_gap_boundary(self):
+        for session, end in (("at-limit", "10:02:00Z"), ("past-limit", "10:02:01Z")):
+            fx.claude_transcript(self.home, session, [
+                fx.claude_assistant(DAY2 + "T10:00:00Z", "first"),
+                fx.claude_assistant(DAY2 + "T" + end, "last")])
+        self.assertRan(self.run_ledger())
+        self.assertEqual(self.row("claude-code", "at-limit")["activeSeconds"], 120)
+        self.assertEqual(self.row("claude-code", "past-limit")["activeSeconds"], 0)
+
     def test_main_transcript(self):
         fx.claude_transcript(self.home, "main-1", fx.claude_session(
             ["2026-11-20T10:00:00.000Z", "2026-11-20T10:00:30.500Z", "2026-11-20T10:05:00Z"]))

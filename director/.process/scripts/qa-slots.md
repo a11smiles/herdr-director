@@ -4,8 +4,7 @@
 reservation. The default is three: two development slots and one QA slot.
 Configured totals may be any integer of at least two; `reviewerSlots`, if present,
 must be one. The pinned machine policy supplies the effective capacity, so a
-total of four provides three development slots and one QA reservation. The legacy
-`reviewerEnv` object is accepted as configuration data and grants no admission.
+total of four provides three development slots and one QA reservation.
 
 Run matrix rows with `qa-matrix.sh <pr number>`. Its native supervisor launches
 an isolated matrix process. The lock verifies the broker, interpreter, complete
