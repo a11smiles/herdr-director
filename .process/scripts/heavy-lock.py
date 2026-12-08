@@ -60,6 +60,19 @@ holder whose process is gone, and is reclaimed with one line on stderr naming th
 in its own process group and inherits every allocated slot file, as proof of the lock; a slot file that is gone when
 the command is to start is refused (exit 2).
 
+A slot keeper owns the held slots from before the command can run (#1902), so a heavy-lock killed by any means,
+SIGKILL included, or one that exits while a descendant of its command still runs, never lets a second run start
+while that workload runs, whether or not the workload kept the slot descriptor. The command leads its own session.
+On macOS the keeper is heavy-lock's child, beside the command: it learns the command's pid before exec and keeps the
+slot until that pid has ended and two complete kernel snapshots (KERN_PROC_ALL) show no member of the session and no
+(pid, start time) identity it hasn't inspected; zombies, which run nothing, are left out. Known macOS limitation: a
+worker that leaves the session through setsid() (itself or through an ancestor that did) and closes its inherited
+descriptors is not held for, since macOS lets a user process follow it no further. On Linux the keeper is the
+command's parent, leads the session and is the child subreaper of everything below it; it reports the command's exit
+status to heavy-lock and keeps the slot until waitpid reports no child left (ECHILD), and stop() signals the command's
+group, never the keeper. When the keeper outlives heavy-lock, the record stays, and the run that takes the slot after
+the workload ends reclaims it from that stale holder. A workload that never ends holds the slot.
+
 Over capacity, behind a registered QA waiter, or over the load ceiling, a caller prints one line on stderr saying
 why and waits, trying again every RETRY seconds, for up to the wait; once it gets a slot after waiting, it prints the time waited as waiting time, not
 working time. An uncontended QA row explicitly prints waited 0.0 s. When the wait runs out it refuses, naming each
@@ -99,6 +112,8 @@ import os
 import pwd
 import re
 import runpy
+import resource
+import select
 import shlex
 import signal
 import stat
@@ -112,6 +127,13 @@ WAIT = 1800  # seconds a caller waits by default when project.json gives no heav
 RETRY = 0.05  # seconds between tries while waiting
 GRACE = 10
 ADMISSION = "--native-admission"
+KEEP_POLL = 0.25  # seconds between the macOS slot keeper's checks of the command's session
+KERN_PROC_ALL = (1, 14, 0, 0)  # CTL_KERN, KERN_PROC, KERN_PROC_ALL: every process, one atomic kernel table
+KERN_PROC_PID = 1  # the KERN_PROC selector for one process
+RECORD_SIZE = 648  # the macOS kinfo_proc record: kp_proc.p_starttime at 0, p_stat at 36, p_pid at 40
+SZOMB = 5  # p_stat of a zombie (sys/proc.h)
+SNAPSHOT_TRIES = 8  # times the process table is sized again when it outgrew its buffer (ENOMEM)
+PR_SET_CHILD_SUBREAPER = 36  # linux/prctl.h
 CAPACITY = 3  # total machine capacity, including the single QA reservation
 LOCK_DIR = os.path.join(tempfile.gettempdir(), "heavy-lock-%d" % os.getuid())  # with no lockDir in either file
 SETTINGS_FOLDER_VARIABLE = "DIRECTOR_SETTINGS_DIR"  # names the Director's settings folder, shared with sql-lease
@@ -953,10 +975,13 @@ def record(held, command, holders=None):
     held.flush()
 
 
-def release(held):
-    """Empties the held slot file's record and closes it, which drops its flock."""
-    held.seek(0)
-    held.truncate(0)
+def release(held, keep_record=False):
+    """Empties the held slot file's record and closes it, which drops this process's flock. With `keep_record` the
+    record stays: the slot keeper still holds the slot for a workload that outlived the command, and the next run
+    reclaims it from that stale holder."""
+    if not keep_record:
+        held.seek(0)
+        held.truncate(0)
     held.close()
 
 
@@ -979,32 +1004,555 @@ def slot_path(held, path):
     return None
 
 
-def run(command, environ, keep=(), broker=False):
+def run(command, environ, keep=(), broker=False, kept=None):
     """The exit status of `command`, run in its own process group with `environ` and the descriptors `keep` open;
     when this process is interrupted or terminated while it waits, it kills that whole group and reaps the command
     first. The stopping signals are blocked while the command starts and unblocked once that cleanup is in place, so
     one that arrives as it starts is handled there too (#1751); the command itself starts with this process's own
-    signal mask."""
+    signal mask.
+
+    When `keep` holds slot descriptors (never for the broker), the command leads its own session and a slot keeper
+    holds those descriptors too, from before the command can run until that session has ended (#1902): on macOS a
+    sibling (keep_slots), on Linux the command's parent and child subreaper (run_kept). When the keeper still holds
+    the slot for a workload that outlived the command, `kept`, a list, gets True, and main() leaves the record."""
     mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOPPING)
+    if keep and not broker and sys.platform.startswith("linux"):
+        return run_kept(command, environ, keep, mask, kept)
+    try:
+        keeper, writer = keep_slots(keep) if keep and not broker else (None, None)
+    except BaseException:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        raise
 
     def started():
-        os.setpgrp()
+        if keeper is None:
+            os.setpgrp()
+        else:
+            os.setsid()  # also a new group whose ID is this pid, so stop()'s group signals are unchanged
+            os.write(writer, b"C%d\n" % os.getpid())  # before exec: the keeper has the pid before the command runs
         if broker:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
+    process = None
+    try:
+        try:
+            process = subprocess.Popen(command, env=environ, preexec_fn=started, pass_fds=keep)
+        except BaseException:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            raise
+        try:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            code = process.wait()
+        except BaseException:
+            stop(process, broker)
+            raise
+        return 128 - code if code < 0 else code
+    finally:
+        if keeper is not None:
+            hand_off(keeper, writer, None if process is None else process.pid, kept)
+
+
+def close_others(keep):
+    """Closes every descriptor above 2 through the descriptor limit except those in `keep`."""
+    soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    limit = os.sysconf("SC_OPEN_MAX") if soft == resource.RLIM_INFINITY else soft
+    start = 3
+    for descriptor in sorted(found for found in keep if found >= 3):
+        os.closerange(start, descriptor)
+        start = descriptor + 1
+    os.closerange(start, limit)
+
+
+def quiet_descriptors():
+    """Points 0-2 at the null device, so a keeper never holds its caller's output open."""
+    null = os.open(os.devnull, os.O_RDWR)
+    for descriptor in (0, 1, 2):
+        os.dup2(null, descriptor)
+    if null > 2:
+        os.close(null)
+
+
+def keep_slots(keep):
+    """macOS: forks the slot keeper before the command exists and returns (its pid, the write end of its pipe). The
+    keeper shares the held slots' open file descriptions, so their flocks stay held while it lives; it ignores the
+    stopping signals, holds no other descriptor and ends only with os._exit, never touching the record. It leads a
+    session of its own, so a signal to heavy-lock's process group (a SIGKILL to the whole group included) never reaches
+    it, and heavy-lock waits for its ready byte, sent once it is in that session, before the command can start. A
+    keeper that ends before it is ready raises OSError: no command starts unkept."""
+    reader, writer = os.pipe()  # both close at exec; the command's child writes its pid before exec
+    ready, readied = os.pipe()
+    keeper = os.fork()
+    if keeper == 0:
+        try:
+            os.close(writer)
+            os.close(ready)
+            os.setsid()
+            for number in STOPPING:
+                signal.signal(number, signal.SIG_IGN)
+            quiet_descriptors()
+            close_others(set(keep) | {reader, readied})
+            os.write(readied, b"K")
+            os.close(readied)
+            watch(reader)
+        finally:
+            os._exit(0)
+    os.close(reader)
+    os.close(readied)
+    try:
+        started = os.read(ready, 1)
+    finally:
+        os.close(ready)
+    if started != b"K":
+        os.close(writer)
+        os.waitpid(keeper, 0)
+        raise OSError(errno.ECHILD, "the slot keeper ended before it was ready")
+    return keeper, writer
+
+
+def watch(reader, poll=KEEP_POLL):
+    """The macOS keeper's loop: reads the command's pid (C<pid>, written before exec) until heavy-lock's done byte (D)
+    or end of file (heavy-lock gone, SIGKILL included), then keeps the slot while session_alive(pid), checking every
+    `poll` seconds. With no pid, no command exists and it returns at once."""
+    data = b""
+    while b"D" not in data:
+        chunk = os.read(reader, 64)
+        if not chunk:
+            break
+        data += chunk
+    found = re.search(rb"C(\d+)\n", data)
+    if found is None:
+        return
+    pid = int(found.group(1))
+    if b"D" in data and session_ended(pid):
+        return  # heavy-lock waits for this keeper only when the session has ended
+    while session_alive(pid):
+        time.sleep(poll)
+
+
+def session_ended(pid):
+    """Whether session_alive(pid) says false in any of SNAPSHOT_TRIES checks, KEEP_POLL seconds apart: a scan left
+    unclean by an unrelated process that ended mid-scan doesn't count as a descendant that outlived the command, and
+    stop()'s killed descendants, zombies (EPERM) until launchd reaps them, are normally gone by a later check. A live
+    member, or zombies that linger, keep every check true, and the keeper holds the slot."""
+    for attempt in range(SNAPSHOT_TRIES):
+        if attempt:
+            time.sleep(KEEP_POLL)
+        if not session_alive(pid):
+            return True
+    return False
+
+
+def hand_off(keeper, writer, pid, kept):
+    """macOS, after the command is reaped, stopped or never started: tells the keeper (D) and, when the command's
+    session has ended, reaps it, so it has let the slot go before main() releases it; otherwise leaves it holding the
+    slot and adds True to `kept`."""
+    try:
+        os.write(writer, b"D")
+    except OSError:
+        pass  # the keeper has already gone
+    os.close(writer)
+    if pid is not None and not session_ended(pid):
+        if kept is not None:
+            kept.append(True)
+        return
+    os.waitpid(keeper, 0)
+
+
+@functools.lru_cache(maxsize=None)
+def libc():
+    import ctypes
+    return ctypes.CDLL(None, use_errno=True)
+
+
+def kernel_sysctl(mib, size):
+    """The bytes macOS's sysctl `mib` gives in a buffer of `size` bytes, or, when `size` is None, the size it needs; a
+    failure raises OSError with its errno."""
+    import ctypes
+    name = (ctypes.c_int * len(mib))(*mib)
+    length = ctypes.c_size_t(0 if size is None else size)
+    data = None if size is None else ctypes.create_string_buffer(size)
+    if libc().sysctl(name, len(mib), data, ctypes.byref(length), None, 0):
+        number = ctypes.get_errno()
+        raise OSError(number, os.strerror(number))
+    return length.value if size is None else data.raw[:length.value]
+
+
+def running(records):
+    """[(pid, (seconds, microseconds))] of the kinfo_proc `records`, RECORD_SIZE bytes each, leaving out zombies, which
+    run nothing: macOS's getsid() raises ESRCH for a zombie, and one can last for days, so a scan that inspected it
+    would never be clean (the zombie fix)."""
+    found = []
+    for offset in range(0, len(records), RECORD_SIZE):
+        if records[offset + 36] != SZOMB:
+            found.append((struct.unpack_from("i", records, offset + 40)[0], struct.unpack_from("qi", records, offset)))
+    return found
+
+
+def snapshot_records(sysctl):
+    """The complete fixed-width KERN_PROC_ALL records. It isn't atomic: the kernel
+    collects the pids under its process-list lock and reads each record after releasing it, so a process that forks its
+    successor and is reaped in between is missing. session_alive checks the command's group first, so a missed process
+    can only keep the slot held longer, never release it. It is sized with no buffer, then read into that size plus a quarter;
+    ENOMEM (the kernel's "buffer too small", which it returns instead of truncating) sizes it again, up to
+    SNAPSHOT_TRIES times. A partial record or any other failure raises."""
+    for _ in range(SNAPSHOT_TRIES):
+        size = sysctl(KERN_PROC_ALL, None)
+        try:
+            records = sysctl(KERN_PROC_ALL, size + size // 4)
+        except OSError as error:
+            if error.errno == errno.ENOMEM:
+                continue
+            raise
+        if len(records) % RECORD_SIZE:
+            raise ValueError("the process table holds a partial record")
+        return records
+    raise OSError(errno.ENOMEM, "the process table never fit its buffer")
+
+
+def snapshot(sysctl=kernel_sysctl):
+    return running(snapshot_records(sysctl))
+
+
+def inspect_process(pid):
+    """(session ID, kernel start time) of process `pid`, the start time read after the session, so the session belongs
+    to the snapshotted process only when the start time still matches. Neither read needs permission over the process.
+    A process that has ended raises ProcessLookupError."""
+    try:
+        session = os.getsid(pid)
+        record = kernel_sysctl(KERN_PROC_ALL[:2] + (KERN_PROC_PID, pid), RECORD_SIZE)
+    except PermissionError:
+        # The all-process snapshot is available to ordinary users even when the per-PID read is denied.
+        # Darwin's 64-bit kinfo_proc contains p_ruid, p_svuid and cr_uid at these SDK offsets.
+        # The caller checks this record's start time against its original snapshot before trusting it.
+        rows = snapshot_records(kernel_sysctl)
+        for offset in range(0, len(rows), RECORD_SIZE):
+            if struct.unpack_from("i", rows, offset + 40)[0] == pid:
+                owners = {struct.unpack_from("I", rows, offset + field)[0] for field in (392, 396, 420)}
+                if owners.isdisjoint({os.getuid(), os.geteuid()}):
+                    return None, struct.unpack_from("qi", rows, offset)
+                break
+        raise
+    if len(record) != RECORD_SIZE:
+        raise ProcessLookupError(errno.ESRCH, "process %d has ended" % pid)
+    return session, struct.unpack_from("qi", record, 0)
+
+
+def scan_session(pid, processes, inspect):
+    """True only when this scan of `processes`, [(pid, start time)], is clean and shows the session `pid` leads empty:
+    every process inspected with `inspect` (its session, its start time), its start time unchanged (otherwise its pid
+    was reused after the snapshot), and none in that session. A process that ended after the snapshot
+    (ProcessLookupError) or any other failed inspection leaves the scan unclean: not empty."""
+    for found, start in processes:
+        try:
+            session, now = inspect(found)
+        except (OSError, ValueError):
+            return False
+        if now != start or session == pid:
+            return False
+    return True
+
+
+def session_empty(pid, take_snapshot, inspect):
+    """True only on positive evidence that the session `pid` leads has ended: a clean, empty scan of one snapshot, then
+    a later snapshot holding no (pid, start time) identity not already inspected. Any new identity is inspected and
+    scanned under the same rules and another snapshot is taken; no clock decides anything. A table that keeps changing
+    for SNAPSHOT_TRIES snapshots says not empty, and the keeper tries again at its next check.
+
+    Here a process that ended before its inspection (ProcessLookupError) counts as inspected: its identity can never
+    come back, and a successor it forked is a new identity in the later snapshot, so that snapshot, not this scan,
+    decides. On a busy machine some unrelated process ends during almost every scan, which would otherwise leave every
+    scan unclean."""
+    starts = {}
+
+    def inspected_or_ended(found):
+        try:
+            return inspect(found)
+        except ProcessLookupError:
+            return None, starts[found]
+
+    processes = take_snapshot()
+    starts.update(processes)
+    if not scan_session(pid, processes, inspected_or_ended):
+        return False
+    inspected = set(processes)
+    for _ in range(SNAPSHOT_TRIES):
+        new = [found for found in take_snapshot() if found not in inspected]
+        if not new:
+            return True
+        starts.update(new)
+        if not scan_session(pid, new, inspected_or_ended):
+            return False
+        inspected.update(new)
+    return False
+
+
+def session_alive(pid):
+    """macOS: whether any process of the command's group (its ID is `pid`, which leads its own session) or of that
+    session may still run. The group is checked first: a member there, or a check that fails for any reason other than
+    ESRCH, counts as alive. EPERM holds too: macOS gives it for a group whose only members are zombies, and XNU's group
+    iterator can also give it while missing a live member that a fork/reap handoff moved. Only ESRCH goes on to the
+    session scan. The snapshot isn't atomic and can miss a live process, so the scan can only add holding: a member
+    found, or a snapshot or inspection that fails, counts as alive."""
+    try:
+        os.kill(-pid, 0)
+        return True
+    except ProcessLookupError:
+        pass
+    except OSError:
+        return True
+    try:
+        return not session_empty(pid, snapshot, inspect_process)
+    except (OSError, ValueError):
+        return True
+
+
+class KeptCommand:
+    """Linux: the command the slot keeper started, as run() and stop() see it. Its pid and group are the command's;
+    waiting reads the keeper's exit report from `status` (a binary pipe file), so stop() signals the command's group
+    only, and the keeper, outside that group, is never signaled."""
+
+    def __init__(self, keeper, pid, status):
+        self.keeper, self.pid, self.status, self.returncode, self.buffer = keeper, pid, status, None, b""
+
+    def line(self, timeout=None):
+        """The keeper's next report line, b"" at end of file; raises subprocess.TimeoutExpired after `timeout`."""
+        end = None if timeout is None else time.monotonic() + timeout
+        while b"\n" not in self.buffer:
+            if end is not None:
+                left = end - time.monotonic()
+                if left <= 0 or not select.select([self.status], [], [], left)[0]:
+                    raise subprocess.TimeoutExpired("the kept command", timeout)
+            chunk = os.read(self.status.fileno(), 256)
+            if not chunk:
+                return b""
+            self.buffer += chunk
+        found, _, self.buffer = self.buffer.partition(b"\n")
+        return found
+
+    def launched(self):
+        """Reads the command's pid (C<pid>, written by its child before exec) and whether it started (R), raising
+        OSError when it couldn't (E<errno>) or the keeper ended first."""
+        line = self.line()
+        if line.startswith(b"C"):
+            self.pid = int(line[1:])
+            line = self.line()
+        if line.startswith(b"E"):
+            number = int(line[1:])
+            raise OSError(number, os.strerror(number))
+        if line != b"R" or self.pid is None:
+            raise OSError(errno.ECHILD, "the slot keeper ended before the command started")
+
+    def wait(self, timeout=None):
+        """The command's exit status from the keeper's report (S<status>); the keeper's own when it ended first."""
+        if self.returncode is None:
+            line = self.line(timeout)
+            self.returncode = int(line[1:]) if line.startswith(b"S") else self.keeper.wait()
+        return self.returncode
+
+    def outlived(self, stopped=False):
+        """Whether the keeper still holds the slot once the command has been reaped: it reports K when children are
+        left, and otherwise ends, closing its end. It reports G once the command's group has no member left, then K
+        again when children remain. After stop(), which ends by killing that group, only the report after G counts:
+        the one made when the command itself was reaped can predate the group kill."""
+        self.wait()
+        line = self.line()
+        if line == b"G":
+            return self.line() == b"K"
+        if not stopped:
+            return line == b"K"
+        while line not in (b"G", b""):
+            line = self.line()
+        return line == b"G" and self.line() == b"K"
+
+
+class ForkedKeeper:
+    """The Linux keeper, forked by this heavy-lock, as KeptCommand waits for it: its pid and its exit status."""
+
+    def __init__(self, pid):
+        self.pid, self.returncode = pid, None
+
+    def wait(self):
+        if self.returncode is None:
+            self.returncode = os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
+        return self.returncode
+
+
+def run_kept(command, environ, keep, mask, kept):
+    """Linux: run()'s path with the slot keeper as the command's parent. This heavy-lock, which already holds the
+    slots, forks the keeper (keep_session); there is no other way to start one (#1902 security review). The keeper
+    leads its own session, becomes the child subreaper and starts the command in a group of its own inside that
+    session. run_kept learns the command's pid before it unblocks the stopping signals, returns the reported exit
+    status, and adds True to `kept` when the keeper still holds the slot for descendants."""
+    reader, writer = os.pipe()
+    try:
+        pid = os.fork()
+    except BaseException:
+        os.close(reader)
+        os.close(writer)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        raise
+    if pid == 0:
+        code = 127
+        try:
+            os.close(reader)
+            code = keep_session([str(writer), ",".join(str(found) for found in keep), "--"] + list(command), environ,
+                                mask)
+        finally:
+            os._exit(code)  # the keeper never runs this process's cleanup or touches the record
+    os.close(writer)
+    keeper = ForkedKeeper(pid)
+    status = os.fdopen(reader, "rb", buffering=0)
+    process, stopped = KeptCommand(keeper, None, status), False
+    try:
+        try:
+            process.launched()
+        except BaseException:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            raise
+        try:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            code = process.wait()
+        except BaseException:
+            stopped = True
+            stop(process)
+            raise
+        return 128 - code if code < 0 else code
+    finally:
+        if process.outlived(stopped):
+            if kept is not None:
+                kept.append(True)
+        else:
+            keeper.wait()
+        status.close()
+
+
+def keeper_signals():
+    """The Linux keeper ignores the stopping signals and SIGPIPE, so neither a stop nor a failed report ends it."""
+    for number in STOPPING + (signal.SIGPIPE,):
+        signal.signal(number, signal.SIG_IGN)
+
+
+def children_remain():
+    """Whether this process still has a child, reaping none (Linux waitid WNOWAIT)."""
+    try:
+        os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:
+        return False
+    return True
+
+
+def group_gone(group):
+    """Whether process group `group` has no member left, reaped ones only (a zombie still counts as a member)."""
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def status_report(descriptor, command):
+    """The Linux keeper's report for each reaped child, written to `descriptor`: for `command`, S<exit status>; then,
+    at that reap or at the later reap that leaves the command's group (its pid) with no member, G; and after either,
+    K when children are left. A failed write (heavy-lock already gone, its reader closed) is dropped."""
+    state = {"reported": False, "gone": False}
+
+    def report(pid, status):
+        lines = b""
+        if pid == command:
+            state["reported"] = True
+            lines += b"S%d\n" % os.waitstatus_to_exitcode(status)
+        elif not state["reported"] or state["gone"]:
+            return
+        if group_gone(command):
+            state["gone"] = True
+            lines += b"G\n"
+        elif pid != command:
+            return  # the group still has a member: nothing new to report
+        if hasattr(os, "waitid") and children_remain():
+            lines += b"K\n"
+        try:
+            os.write(descriptor, lines)
+        except OSError:
+            pass
+
+    return report
+
+
+def reap_until_empty(waitpid, report, command=None):
+    """The Linux keeper's loop: reaps every child, the command and each descendant the kernel reparents to it,
+    passing each to `report`, and returns only when `waitpid` raises ChildProcessError (ECHILD), the kernel's statement
+    that none remains."""
+    observe_group = False
+    while True:
+        try:
+            pid, status = waitpid(-1, os.WNOHANG if observe_group else 0)
+        except ChildProcessError:
+            return
+        if pid:
+            report(pid, status)
+            if pid == command:
+                observe_group = True
+        if observe_group and group_gone(command):
+            report(0, 0)  # G/K can follow a setpgid even when no further child has exited.
+            observe_group = False
+        elif not pid:
+            time.sleep(KEEP_POLL)
+
+
+def keep_session(args, environ=None, mask=None):
+    """The Linux slot keeper, run in the child run_kept forks from the heavy-lock that holds the slots; `args` is
+    [<status descriptor>, <slot descriptors>, "--", <command>...], `environ` the command's environment and `mask` the
+    signal mask to restore. It leads its own session, becomes the child subreaper and holds the inherited slot
+    descriptors; the command's child joins a group of its own, restores the stopping
+    signals and writes C<pid> before exec. The keeper reports R (started) or E<errno>, the command's exit status, and
+    reaps until no descendant remains, then returns, and its process exits, dropping the flock."""
+    status = int(args[0])
+    keep = tuple(int(found) for found in args[1].split(",") if found)
+    command = args[3:]
+    os.setsid()
+    if libc().prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0):
+        os.write(status, b"E%d\n" % errno.EPERM)
+        return 127
+    keeper_signals()
+    if mask is not None:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)  # the stopping signals stay ignored here
+
+    def started():
+        os.setpgid(0, 0)
+        for number in STOPPING:
+            signal.signal(number, signal.SIG_DFL)
+        os.write(status, b"C%d\n" % os.getpid())
+
     try:
         process = subprocess.Popen(command, env=environ, preexec_fn=started, pass_fds=keep)
-    except BaseException:
-        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-        raise
+    except OSError as error:
+        os.write(status, b"E%d\n" % (error.errno or errno.ENOEXEC))
+        return 127
+    # This fork is the admission's only command parent. Its pidfd identifies the originally
+    # launched process even if arbitrary descendants are later reparented to this subreaper.
+    command_handle = None
+    if sys.platform.startswith("linux"):
+        try:
+            command_handle = os.pidfd_open(process.pid)
+        except (AttributeError, OSError):
+            process.kill()
+            process.wait()
+            os.write(status, b"E%d\n" % errno.ENOTSUP)
+            return 127
     try:
-        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-        code = process.wait()
-    except BaseException:
-        stop(process, broker)
-        raise
-    return 128 - code if code < 0 else code
+        os.write(status, b"R\n")
+    except OSError:
+        pass  # heavy-lock is gone (SIGKILL included): drop the report and keep the slot while the command lives
+    quiet_descriptors()
+    try:
+        reap_until_empty(os.waitpid, status_report(status, process.pid), process.pid)
+    finally:
+        if command_handle is not None:
+            os.close(command_handle)
+    return 0
 
 
 def ignored(number, frame):
@@ -1404,6 +1952,7 @@ def main(args, environ=None):
         return refuse(str(error), 3, environ)
     except KeyboardInterrupt:
         return 128 + signal.SIGINT
+    kept = []  # True once the slot keeper holds the slot for a workload that outlived the command
     try:
         proofs = []
         for item in held:
@@ -1425,14 +1974,14 @@ def main(args, environ=None):
         try:
             inherited = {key: value for key, value in environ.items() if key != REFUSAL_VARIABLE}
             return run(command, dict(inherited, **{HOLDER_VARIABLE: proofs[0]}),
-                       tuple(item.fileno() for item in held))
+                       tuple(item.fileno() for item in held), kept=kept)
         except OSError as error:
             return refuse("heavy-lock: %s can't be run: %s" % (command[0], error.strerror), 127, environ)
     except KeyboardInterrupt:
         return 128 + signal.SIGINT
     finally:
         for item in held:
-            release(item)
+            release(item, keep_record=bool(kept))
 
 
 if __name__ == "__main__":

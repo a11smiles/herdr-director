@@ -2,6 +2,9 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -12,6 +15,91 @@ from kit.runtime.config import Refused
 
 
 class HeavyProjectFilesTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux pidfd identity")
+    def test_linux_keeper_authenticates_only_the_child_its_pidfd_names(self):
+        scripts = Path(__file__).resolve().parents[2] / "kit/scripts"
+        lock = SimpleNamespace(**runpy.run_path(str(scripts / "heavy-lock.py")))
+        verify = runpy.run_path(str(scripts / "heavy_lane.py"))["launcher_admission"]
+        admission = os.getpid()
+        ready, writer = os.pipe()
+        channel, stop = os.pipe()
+        keeper = os.fork()
+        if keeper == 0:
+            try:
+                os.close(ready)
+                os.close(stop)
+                os.setsid()
+                children = []
+                for _ in range(2):
+                    child = os.fork()
+                    if child == 0:
+                        os.close(writer)
+                        os.read(channel, 1)
+                        os._exit(0)
+                    os.setpgid(child, child)
+                    children.append(child)
+                handle = os.pidfd_open(children[0])
+                os.write(writer, ("%d %d" % tuple(children)).encode())
+                os.close(writer)
+                for child in children:
+                    os.waitpid(child, 0)
+                os.close(handle)
+                os._exit(0)
+            except BaseException:
+                os._exit(1)
+        os.close(writer)
+        os.close(channel)
+        try:
+            child, other = map(int, os.read(ready, 128).split())
+            with patch.dict(verify.__globals__, admission=lambda _, pid: pid == admission):
+                self.assertEqual(verify(lock, keeper, child), admission)
+                self.assertIsNone(verify(lock, keeper, other))
+        finally:
+            os.close(ready)
+            os.close(stop)
+            self.assertEqual(os.waitpid(keeper, 0)[1], 0)
+
+    def test_owner_follows_inline_and_test_slot_launchers_to_the_exact_admission(self):
+        scripts = Path(__file__).resolve().parents[2] / "kit/scripts"
+        route = runpy.run_path(str(scripts / "heavy_lane.py"))["run_owner"]
+        lock = Mock()
+        lock.Failure = ValueError
+        lock.native_process_info.return_value = (31, 1, False)
+        for slot in (True, False):
+            with self.subTest(slot=slot):
+                parents = {31: ("wrapper", [], 29 if slot else 20), 29: ("slot", [], 20)}
+                lock.native_process.side_effect = parents.__getitem__
+                verified = Mock(side_effect=lambda _, parent, child: 10 if (parent, child) ==
+                                (20, 29 if slot else 31) else None)
+                functions = dict(lock_module=lambda: lock, launcher_admission=verified,
+                                 runs_script=lambda _, proc, want: proc[0] == ("slot" if want == "test_slot.py" else "wrapper"),
+                                 session_of=lambda pid, *_: pid)
+                with patch.dict(route.__globals__, functions), patch("os.getpgid", return_value=45):
+                    self.assertEqual(route(45, "/test"), 10)
+
+    def test_cancel_reports_group_disappearance_without_waiting_for_an_unrelated_reap(self):
+        scripts = Path(__file__).resolve().parents[2] / "kit/scripts"
+        loop = runpy.run_path(str(scripts / "heavy-lock.py"))["reap_until_empty"]
+        wait = Mock(side_effect=[(42, 0), (0, 0), ChildProcessError()])
+        report = Mock()
+        with patch.dict(loop.__globals__, group_gone=Mock(side_effect=[False, True])):
+            loop(wait, report, 42)
+        self.assertEqual([call.args for call in report.call_args_list], [(42, 0), (0, 0)])
+        self.assertEqual([call.args[1] for call in wait.call_args_list], [0, os.WNOHANG, 0])
+
+    def test_native_wrapper_holds_the_slot_after_its_process_is_killed(self):
+        scripts = Path(__file__).resolve().parents[2] / "kit/scripts"
+        with tempfile.TemporaryDirectory() as directory:
+            kit = Path(directory) / ".process"
+            runner = kit / "scripts/tests/run_heavy_lock.py"
+            runner.parent.mkdir(parents=True)
+            (kit / "project.json").write_text(json.dumps({"heavyRuns": {"wrapper": "tools/heavy-lane.sh"}}))
+            for name in ("heavy-lock", "heavy-lock.py", "tests/run_heavy_lock.py"):
+                shutil.copy2(scripts / name, kit / "scripts" / name)
+            result = subprocess.run([sys.executable, "-IB", str(runner), "WrapperKilledTests"],
+                                    cwd=directory, capture_output=True, text=True, timeout=140)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_authorized_project_can_supervise_the_outer_entry_once(self):
         scripts = Path(__file__).resolve().parents[2] / "kit/scripts"
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"PROCESS_PROJECT_ROOT": directory}):
