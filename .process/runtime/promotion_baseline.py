@@ -4,13 +4,15 @@ import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 
 from .authority import canonical
 from .dispatch import Refused
 from .plans import read_plan,save_bytes
 from .promotion_matrix import snapshot_matrix
-from .train_bisect import next_probe,train_prefixes
+from .train_bisect import estimate,next_probe,train_prefixes
+from .promotion_record import row_timings
 from .tracker import query
 from .pull_review import ReviewTargetChanged,review_checkout
 
@@ -71,15 +73,23 @@ def compare_baseline(binding,source,train,image,receipt,storage,*,measure=snapsh
     return dict(verdict=verdict,trainFailures=failures,passed=passed,rows=rows,defaultEvidence=reference,bugLabel=config["bug_label"])
 
 
-def isolate_matrix_failure(binding,source,train,image,prepared,read_record,storage,measure=snapshot_matrix):
+def isolate_matrix_failure(binding,source,train,image,prepared,read_record,storage,measure=snapshot_matrix,*,selected=None,announce=True):
     report = json.loads(read_plan(storage,prepared["baseline"]["evidence"]))
-    row = next((r for r in report["rows"] if r["verdict"] in {"TRAIN-ONLY","NEW"} and r["tests"]),None)
+    row = next((r for r in report["rows"] if r["verdict"] in {"TRAIN-ONLY","NEW"} and r["tests"]
+                and (selected is None or selected==r["id"])),None)
     if row is None:
         return dict(prepared,next="reconcile-matrix-evidence",unsettled=report["rows"])
     record = read_record(binding,train)
     if (record["base"],record["head"])!=(train["base"],train["head"]):
         raise Refused("matrix bisection source differs from the published train")
     row_id,name = row["id"],row["tests"][0]
+    summary=prepared.get("matrixBisectEstimate")
+    if not summary:
+        matrix=json.loads(read_plan(storage,prepared["matrix"]["evidence"]))
+        timed=row_timings(read_plan(storage,matrix["files"]["evidence.md"]).decode(),[row_id])
+        summary=estimate(record,[row_id],[dict(id=k,**v) for k,v in timed.items()])
+        if announce:
+            print(summary,file=sys.stderr,flush=True)
     commits = train_prefixes(source,record)
     probes = dict(prepared.get("matrixProbes",{}))
     probes["0"] = dict(passed=True,evidence=report["defaultEvidence"])
@@ -104,7 +114,7 @@ def isolate_matrix_failure(binding,source,train,image,prepared,read_record,stora
             return dict(prepared,next="reconcile-matrix-evidence",unsettled=rows,probeEvidence=evidence)
         probes[str(index)] = dict(passed=bool(passed or name not in rows[0]["tests"]),evidence=evidence)
         boundary = next_probe(commits,probes)
-    result = dict(prepared,matrixProbes=probes,matrixBoundary=boundary)
+    result = dict(prepared,matrixProbes=probes,matrixBoundary=boundary,matrixBisectEstimate=summary)
     if boundary["next"]=="identified":
         change = record["included"][boundary["index"]-1]
         return dict(result,next="drop-matrix-failure",matrixDrop=dict(pr=change["pr"],head=change["head"],

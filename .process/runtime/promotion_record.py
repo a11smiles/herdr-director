@@ -19,6 +19,25 @@ from .train_source import git
 from .promotion_matrix import measured_rows
 
 
+def row_timings(text,rows):
+    timing={}
+    in_timing=False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            in_timing=line=="## Row timing"
+        elif in_timing and line.startswith("| "):
+            fields=line.strip("| ").split(" | ")
+            if len(fields)==6 and fields[0] in rows:
+                row,start,end=fields[:3]
+                if row in timing:
+                    raise Refused("duplicate train row timing")
+                begin,finish=datetime.fromisoformat(start),datetime.fromisoformat(end)
+                if not begin.tzinfo or not finish.tzinfo or finish<begin:
+                    raise Refused("missing or invalid train row timing")
+                timing[row]=dict(start=start,end=end,seconds=(finish-begin).total_seconds())
+    return timing
+
+
 def matrix_record(record,train,prepared,storage):
     receipt = prepared["matrix"]
     matrix = json.loads(read_plan(storage,receipt["evidence"]))
@@ -35,14 +54,12 @@ def matrix_record(record,train,prepared,storage):
             raise Refused("train has a new or unsettled matrix failure")
         compared = {r["id"]:r for r in comparison["rows"]}
     bugs = json.loads(read_plan(storage,prepared["bugs"])) if "bugs" in prepared else {}
-    timing = {}
+    timing = row_timings(text,results)
     detail = {}
     current = None
-    in_timing = False
     for line in text.splitlines():
         if line.startswith("## "):
             section = line[3:]
-            in_timing = section=="Row timing"
             current = section if section in results else None
             if current:
                 detail[current]={}
@@ -50,16 +67,6 @@ def matrix_record(record,train,prepared,storage):
             key,sep,value = line[2:].partition(": ")
             if sep:
                 detail[current][key] = value
-        elif in_timing and line.startswith("| "):
-            fields = line.strip("| ").split(" | ")
-            if len(fields)==6 and fields[0] in results:
-                row,start,end = fields[:3]
-                if row in timing:
-                    raise Refused("duplicate train row timing")
-                begin,finish = datetime.fromisoformat(start),datetime.fromisoformat(end)
-                if not begin.tzinfo or not finish.tzinfo or finish<begin:
-                    raise Refused("missing or invalid train row timing")
-                timing[row] = dict(start=start,end=end,seconds=(finish-begin).total_seconds())
     if set(timing)!=set(results) or set(detail)!=set(results):
         raise Refused("matrix timing or command evidence is incomplete")
     rows,commands = [],[]

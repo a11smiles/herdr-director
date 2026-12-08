@@ -130,6 +130,7 @@
   ],
   "scripts/criteria": ["test_retained_entrypoints.WrapperTests.test_shared_criteria_requires_verifiable_qa_record"],
   "scripts/criteria.py": ["test_retained_entrypoints.WrapperTests.test_shared_criteria_requires_verifiable_qa_record"],
+  "scripts/train-bisect": ["test_matrix_bisect_cost.MatrixBisectCostTests.test_entry_reads_only_exact_head_selected_row_timestamps"],
   "scripts/train-record": [
     "test_retained_entrypoints.WrapperTests.test_each_retained_wrapper_forwards_all_arguments",
     "test_retained_entrypoints.WrapperTests.test_shared_train_record_selects_the_callers_checkout"
