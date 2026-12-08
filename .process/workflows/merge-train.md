@@ -1,5 +1,8 @@
 # Merge train
 
+Run the shared commands from the train checkout. Set `kit=/run/process-kit`
+in a managed worker or `kit="$HOME/.process"` on the host.
+
 This file is the only definition of the merge train: how the separate
 reviewer harness (Codex) builds a train of Ready pull requests on a branch cut
 from the default branch, runs the whole QA matrix on it, and merges it into
@@ -49,7 +52,7 @@ issue-creation script. This file names none of them.
    is exempt from the task-PR title, the one closing keyword and the
    project's change-opening tool
    ([branching-and-queue.md](branching-and-queue.md) rule 7). The train pull
-   request's description is the record: `.process/scripts/train-record`
+   request's description is the record: `"$kit/scripts/train-record"`
    reads and writes its record block (included pull requests with their
    heads and any delivery exemption, dropped ones with their reasons, each
    run's build or matrix result, the matrix rows and each generated-text
@@ -110,7 +113,7 @@ issue-creation script. This file names none of them.
    every rebuild from step 2. A new train has no record (`train-record read`
    exits 2 and prints no base), so it skips the replay.
    When the train has a record, replay what it holds before any merge: run
-   `.process/scripts/merge-replay --base <recorded-base> --main <main-head> <included>...`
+   `"$kit/scripts/merge-replay" --base <recorded-base> --main <main-head> <included>...`
    where `<recorded-base>` is the base commit the train's record holds
    (`train-record read` prints it), `<main-head>` is the default branch's
    current head, and `<included>...` are the numbers of the pull requests the
@@ -193,7 +196,7 @@ issue-creation script. This file names none of them.
    row filtered, sampled, carried over from another head or left out; an
    exempt row still runs and keeps its own result.
    Run every row through
-   `<checkout>/.process/scripts/row-runner run --record <record>` from the
+   `"$kit/scripts/row-runner" run --record <record>` from the
    checkout's root. It starts rows that share no resource at the same time and
    rows that share one in the matrix's order, never more heavy rows at once
    than `codex.heavyRows`. `<checkout>` is the absolute path of the run's
@@ -201,7 +204,7 @@ issue-creation script. This file names none of them.
    an absolute path to one `.jsonl` file in the run's own scratch folder for
    this train head; each rebuilt train starts a new one. `row-runner` runs
    each row's command from the row's folder through
-   `<checkout>/.process/scripts/row-timing run --record <record> --row <id> -- <command>`
+   `"$kit/scripts/row-timing" run --record <record> --row <id> -- <command>`
    (with `--output` naming the row's own log before `--row`), which runs the
    command as given and exits with its exit code: a heavy row's command inside
    the heavy-run wrapper, and a SQL row's inside the project's test
@@ -212,19 +215,19 @@ issue-creation script. This file names none of them.
    `row-runner` writes every row's Evidence fields to `results.json` beside
    the record, and each row once.
    A row `codex.splitRows` names is split: `row-runner` runs it through
-   `<checkout>/.process/scripts/suite-split run`, which runs its build first
+   `"$kit/scripts/suite-split" run`, which runs its build first
    and then its workers at the same time, as processes inside that one row,
    as many as `codex.heavyRows` allows, each on its own heavy slot and a SQL
    row's each on its own task pool. The row keeps its one `id`, its one
    record line and its one result.
    The split's evidence is one pinned commit: on one train head that holds
    the split, record its full SHA, then (1) run
-   `<checkout>/.process/scripts/row-runner run --whole --record <record A>`,
+   `"$kit/scripts/row-runner" run --whole --record <record A>`,
    which runs every split row unsplit and keeps what each one ran; (2) run
-   `<checkout>/.process/scripts/row-runner run --record <record B>` on the
+   `"$kit/scripts/row-runner" run --record <record B>` on the
    same checkout and head, `<record B>` in another scratch folder; (3) for
    each split row, run
-   `<checkout>/.process/scripts/suite-split check --row <id> --before <manifest> --worker <manifest>...`
+   `"$kit/scripts/suite-split" check --row <id> --before <manifest> --worker <manifest>...`
    with the first run's manifest of that row and the second run's worker
    manifests, both under the checkout's `.row-manifests/<scratch folder name>`.
    It prints that every test ran exactly once across the workers, or each
@@ -247,7 +250,7 @@ issue-creation script. This file names none of them.
 4. **Baseline failures.** For each failing row, rerun it with the project's
    qa-matrix command (`baselineCompare.qaMatrix`) in its
    `--ref <train head> --rows <id>` form, then run
-   `.process/scripts/baseline-compare --evidence <folder>` on that evidence
+   `"$kit/scripts/baseline-compare" --evidence <folder>` on that evidence
    folder. A row that fails on the train counts as passing for the
    promotion only when it also fails on the default branch's head in the
    same environment, the train's failing tests are a subset of the default
@@ -278,17 +281,17 @@ issue-creation script. This file names none of them.
    updated matrix results, since `train-promote` reads the record on the
    train pull request and refuses a base that isn't the default branch's
    head. When the assembled train holds a pull request whose risk floor
-   (`.process/scripts/pr-metadata <pr> --notes-only --evidence`, `risk.floor`) is at or
+   (`"$kit/scripts/pr-metadata" <pr> --notes-only --evidence`, `risk.floor`) is at or
    above `prMetadata.security.principalMinLevel`, run the principal
    security review ([pr-metadata rubric](../pr-metadata-rubric.md#security-review-levels)):
    the promotion service dispatches the registered principal security actor,
    verifies its signed assessment on the assembled train head, then applies the
-   findings through `.process/scripts/pr-metadata --train <train pr> --notes-only --write --security-findings <file>`.
+   findings through `"$kit/scripts/pr-metadata" --train <train pr> --notes-only --write --security-findings <file>`.
    Each pull request it prints as `pr-metadata: drop #<n>: ...` (exit 4: a
    finding at or above `prMetadata.security.blockAtLevel`) is dropped from
    the train as for a failed check; the other findings stay recorded in the
    train-metadata block for the product owner. Then run
-   `.process/scripts/train-promote <pr>` for promotion and the `backlog-management` status update (`../scripts/train-promote.py:586–627,663–698`). It retitles the pull request, marks
+   `"$kit/scripts/train-promote" <pr>` for promotion and the `backlog-management` status update (`../scripts/train-promote.py:586–627,663–698`). It retitles the pull request, marks
    it ready, sets its description from the record, merges it with
    `train.mergeMethod` at the recorded head, confirms the default branch
    holds each included pull request's head and that the host shows each one
@@ -312,7 +315,7 @@ issue-creation script. This file names none of them.
 8. **Report.** One block: the train pull request's number and head, the
    included pull requests, the left-out ones with their reasons, each
    culprit with its failing rows, the timing table
-   (`.process/scripts/row-timing table --record <record>`, run from the
+   (`"$kit/scripts/row-timing" table --record <record>`, run from the
    checkout's root on the record of the last pass of step 3: one line per
    row with its start, end and wall time, slowest first, equal wall times by
    `id`, a row with no record showing `unknown` after every timed row; under
