@@ -59,19 +59,29 @@ QUIET = ("import os, sys\n"
 # ID to argv[3] and sends heavy-lock (this process, recorded at its start) signal argv[2]: a real signal arriving just as
 # the command starts. It names heavy-lock's pid rather than os.getpid(), so the signal still reaches heavy-lock when the
 # command is started by a process forked from it.
-SIGNAL_AT_SPAWN = ("import importlib.util, os, subprocess, sys\n"
+LAUNCH_DRIVER = ("import importlib.util, os, subprocess, sys, time\n"
                    "spec = importlib.util.spec_from_file_location('heavy_lock', sys.argv[1])\n"
                    "module = importlib.util.module_from_spec(spec)\n"
-                   "spec.loader.exec_module(module)\n"
+                   "spec.loader.exec_module(module)\n")
+LAUNCH_HOOK = ("if sys.platform.startswith('linux'):\n"
+               "    original = module.KeptCommand.launched\n"
+               "    def launched(self):\n"
+               "        original(self)\n"
+               "        after_launch(self.pid)\n"
+               "    module.KeptCommand.launched = launched\n"
+               "else:\n"
+               "    class Observed(subprocess.Popen):\n"
+               "        def __init__(self, *args, **options):\n"
+               "            super().__init__(*args, **options)\n"
+               "            after_launch(self.pid)\n"
+               "    module.subprocess.Popen = Observed\n")
+SIGNAL_AT_SPAWN = (LAUNCH_DRIVER +
                    "heavy_lock = os.getpid()\n"
-                   "class Signaled(subprocess.Popen):\n"
-                   "    def __init__(self, *args, **options):\n"
-                   "        super().__init__(*args, **options)\n"
-                   "        with open(sys.argv[3] + '.tmp', 'w') as f:\n"
-                   "            f.write(str(self.pid))\n"
-                   "        os.rename(sys.argv[3] + '.tmp', sys.argv[3])\n"
-                   "        os.kill(heavy_lock, int(sys.argv[2]))\n"
-                   "subprocess.Popen = Signaled\n"
+                   "def after_launch(pid):\n"
+                   "    with open(sys.argv[3] + '.tmp', 'w') as f:\n"
+                   "        f.write(str(pid))\n"
+                   "    os.rename(sys.argv[3] + '.tmp', sys.argv[3])\n"
+                   "    os.kill(heavy_lock, int(sys.argv[2]))\n" + LAUNCH_HOOK +
                    "sys.exit(module.main(sys.argv[4:]))\n")
 
 
@@ -224,19 +234,13 @@ WORKLOAD = ("import os, resource, signal, subprocess, sys, time\n"
             "sys.exit(0)\n" % LIMIT)
 # Runs heavy-lock.py (argv[1])'s main on argv[3:] with a Popen that, once the command is started, waits for the file
 # argv[2] (the command's ready file) and then pauses until killed: heavy-lock stopped right after the launch.
-LAUNCH_PAUSE = ("import importlib.util, os, subprocess, sys, time\n"
-                "spec = importlib.util.spec_from_file_location('heavy_lock', sys.argv[1])\n"
-                "module = importlib.util.module_from_spec(spec)\n"
-                "spec.loader.exec_module(module)\n"
-                "class Paused(subprocess.Popen):\n"
-                "    def __init__(self, *args, **options):\n"
-                "        super().__init__(*args, **options)\n"
-                "        end = time.monotonic() + %d\n"
-                "        while not os.path.exists(sys.argv[2]) and time.monotonic() < end:\n"
-                "            time.sleep(0.02)\n"
-                "        time.sleep(%d)\n"
-                "module.subprocess.Popen = Paused\n"
-                "sys.exit(module.main(sys.argv[3:]))\n" % (LIMIT, LIMIT))
+LAUNCH_PAUSE = (LAUNCH_DRIVER +
+                "def after_launch(pid):\n"
+                "    with open(sys.argv[2] + '.paused.tmp', 'w') as f:\n"
+                "        f.write(str(pid))\n"
+                "    os.rename(sys.argv[2] + '.paused.tmp', sys.argv[2] + '.paused')\n"
+                "    time.sleep(%d)\n" % LIMIT + LAUNCH_HOOK +
+                "sys.exit(module.main(sys.argv[3:]))\n")
 # Runs heavy-lock.py (argv[1])'s main on argv[3:] with its release replaced: it writes this process's ID to argv[2] and
 # pauses until killed, so heavy-lock stops after run() and its hand-off, before main() releases anything.
 RELEASE_PAUSE = ("import importlib.util, os, sys, time\n"
@@ -1759,6 +1763,7 @@ os.getsid = fixture_getsid
             f.write(LAUNCH_PAUSE)
         process = self.start([self.script, ready, "--wait", "0"] + command, program=[sys.executable, "-I", "-B", driver])
         worker, = self.started(ready)
+        self.assertEqual(self.wait_for(ready + ".paused"), worker)
         code = self.killed(process)
         self.assertEqual((-9,) + self.expected(process.pid, command), (code,) + self.outcome(worker, release))
 
@@ -2159,6 +2164,7 @@ class KeptCommandTests(unittest.TestCase):
         self.assertEqual([(4242, signal.SIGTERM), (4242, signal.SIGKILL)], events)
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux pidfd, /proc and child subreaper")
 class KeepSessionTests(TreeCase):
     """keep_session (#1902, the Linux keeper entry, run here in a forked child): heavy-lock killed after the command
     starts, before the keeper reports R, leaves no reader; the failed R report is dropped and the keeper goes on to reap,
