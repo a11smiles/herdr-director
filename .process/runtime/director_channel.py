@@ -28,7 +28,7 @@ from .admission import LaunchHeld
 from .skills import herdr_guidance
 from .scope_intake import register_selected
 from .governor import read_case
-from .bootstrap import first_action
+from .bootstrap import continue_queue,first_action
 
 
 def mailbox(cfg, receipt):
@@ -185,7 +185,7 @@ class DirectorChannel:
         owner=(state or {}).get("owner") or {}
         if not saved or saved["epoch"]!=state["epoch"] or owner.get("machine")!=self.cfg["machine"]:
             return
-        if "action" in saved and saved.get("wakeAt",float("inf"))>now:
+        if "action" in saved and saved.get("wakeAt",0)>now:
             return
         if (saved.get("action") or {}).get("next")=="observe-project-hold" and not self.enabled():
             return
@@ -193,7 +193,7 @@ class DirectorChannel:
         if (launch.get("state")!="launched" or launch.get("terminal")!=owner["terminal"] or
                 find_director(launch["id"],self.cfg["worktree"])!=owner["terminal"]):
             return
-        self.boot_future=self.pool.submit(first_action,self,mailbox(self.cfg,launch["id"]),owner,state["epoch"],wake=True)
+        self.boot_future=self.pool.submit(continue_queue,self,mailbox(self.cfg,launch["id"]),owner,state["epoch"])
 
     def close(self):
         self.pool.shutdown(wait=True)

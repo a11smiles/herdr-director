@@ -150,7 +150,7 @@ SCRIPTS = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, SCRIPTS)  # python3 -I leaves this folder off
 from train_record_block import RECORD_BLOCK, RECORD_MARKER  # noqa: E402  (the one definition of the block pattern)
 
-from train_project import project_file
+from train_project import effective_project, project_file
 LIMIT = 60000
 SHOWN_RUNS = 24
 MAX_LINES = 40
@@ -644,7 +644,7 @@ def train_prefix(project):
 
 def read_project():
     """(project.json's object, train.branchPrefix or None)."""
-    project = project_object()
+    project = effective_project(project_object())
     return project, train_prefix(project)
 
 

@@ -1,4 +1,5 @@
 """Perform and recover the first operational action of a project Director."""
+import subprocess
 import time
 import uuid
 
@@ -10,6 +11,63 @@ from .directions import effective
 from .context import stop_guidance
 from .reviews import ReviewStopped
 from .herdr import find_launch
+
+
+def deliver_handoff(channel,owner,epoch,key,text):
+    from .herdr import find_director
+    tip,state=channel.store.read()
+    if (state["owner"]!=owner or state["epoch"]!=epoch or not channel.enabled() or
+            key in state.get("directorHandoffs",{}).get(str(epoch),{})):
+        return
+    if find_director(state["directorLaunch"]["id"],channel.cfg["worktree"])!=owner["terminal"]:
+        return
+    state.setdefault("directorHandoffs",{}).setdefault(str(epoch),{})[key]="claimed"
+    channel.store.append(tip,state)
+    sent=subprocess.run(["hc","send",owner["terminal"],text],capture_output=True,timeout=15)
+    for _ in range(8):
+        tip,state=channel.store.read()
+        entries=state["directorHandoffs"][str(epoch)]
+        if sent.returncode:
+            entries.pop(key,None)
+        else:
+            entries[key]="delivered"
+        try:
+            channel.store.append(tip,state)
+            break
+        except Conflict:
+            continue
+
+
+def continue_queue(channel,area,owner,epoch):
+    from .config import project_binding
+    from .task_completion import task_status
+    _,state=channel.store.read()
+    # A settled QA terminal can still occupy the final machine slot. Notify before checking capacity.
+    for row in state["actions"].values():
+        if row.get("existingPr") and row["stage"]=="qa" and row["status"]=="settled" and row["epoch"]==epoch:
+            key=row["id"]
+            if key in state.get("directorHandoffs",{}).get(str(epoch),{}):
+                continue
+            binding=project_binding(channel.cfg["worktree"])
+            finished=binding["project"]["tracker"]["completion"]["finished"]
+            status=task_status(binding,row["issue"])
+            if status and status not in finished:
+                deliver_handoff(channel,owner,epoch,key,
+                    f"QA for #{row['issue']} on PR #{row['existingPr']} settled {row['disposition']} at {row['inputHead']}. "
+                    f"Read process-director review-evidence {row['issue']}, release the settled worker slot through the "
+                    "session cleanup procedure, and carry this task through the project's delivery gates. "
+                    "Delegate independent review. Continue the eligible queue without requesting a task number.")
+    cycle=first_action(channel,area,owner,epoch,wake=True)
+    action=cycle.get("action",{})
+    route=action.get("next")
+    if route in {"resume-existing-pr","reconcile-existing-task-history","resolve-inconsistent-plan-history"}:
+        issues=action.get("issues") or [action.get("issue")]
+        key=f"{route}/{issues}/{action.get('head','')}"
+        deliver_handoff(channel,owner,epoch,key,
+            f"The project queue selected {issues} for {route}. Read process-director resume and the current tracker "
+            "state. Continue eligible work under the project's original gates, delegating task work to its assigned "
+            "workers. Use the Governor for implementation decisions. Continue without asking the owner which issue to pick.")
+    return cycle
 
 
 def record(store,owner,epoch,change):
@@ -38,7 +96,7 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
     now=int(clock())
     def begin(prior):
         due=prior.get("wakeAt")
-        if wake and due is not None and due<=now:
+        if wake and "action" in prior and (due is None or due<=now):
             following=dict(epoch=epoch,cycle=prior["cycle"]+1)
             if "pendingIssue" in prior:
                 following.update(pendingIssue=prior["pendingIssue"],dispatchOrigin=prior["dispatchOrigin"])
@@ -79,11 +137,13 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
                     def recover(prior):
                         if prior["cycle"]==cycle["cycle"] and "action" not in prior:
                             prior.update(action=guidance or dict(next="reconcile-existing-stage",issue=issue,stage=task["stage"]),
-                                         directions=directions)
+                                         directions=directions,wakeAt=(int(clock())//60+1)*60)
                         return prior
                     return record(store,owner,epoch,recover)
                 selected=issue
-            if selected is None:
+            if selected is None and state.get("taskIntakePaused"):
+                action=dict(next="no-eligible-task",reason="new task assignments are paused")
+            elif selected is None:
                 require_capacity(state,channel.broker.capacity)
                 landed=set(map(int,state.get("landedTasks",{})))
                 claimed=set(map(int,tasks))|landed
@@ -117,9 +177,11 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
             return prior
         prior["action"]=action
         prior["directions"]=directions
-        if wait:
-            prior["wakeAt"]=(int(clock())//60+1)*60
-            if selected is not None:
-                prior.update(pendingIssue=selected,dispatchOrigin=origin)
+        prior["wakeAt"]=(int(clock())//60+1)*60
+        if wait and selected is not None:
+            prior.update(pendingIssue=selected,dispatchOrigin=origin)
+        else:
+            prior.pop("pendingIssue",None)
+            prior.pop("dispatchOrigin",None)
         return prior
     return record(store,owner,epoch,finish)

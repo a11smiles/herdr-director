@@ -65,6 +65,32 @@ class DirectorBootstrapTests(unittest.TestCase):
         self.assertEqual(result["wakeAt"],60)
         self.channel.dispatch.assert_not_called()
 
+    def test_scheduler_recovers_previously_terminal_selection_and_selects_again_after_dispatch(self):
+        self.store.state["directorBootstrap"]=dict(epoch=1,cycle=1,action=dict(next="resume-existing-pr",issue=10))
+        self.channel.select.side_effect=[dict(next="dispatch",issue=11),dict(next="no-eligible-task")]
+        with patch("kit.runtime.director_channel.find_director",return_value="t1"),patch("kit.runtime.bootstrap.time.time") as clock:
+            for now in (120,180):
+                clock.return_value=now
+                self.channel.scheduled_bootstrap(now)
+                self.channel.boot_future.result(timeout=3)
+        self.assertEqual(self.channel.select.call_count,2)
+        self.assertEqual(self.channel.dispatch.call_count,1)
+        self.assertEqual(self.store.state["directorBootstrap"]["wakeAt"],240)
+
+    def test_settled_worker_wakes_director_once_even_at_capacity(self):
+        from kit.runtime.bootstrap import continue_queue
+        self.store.state["actions"]["a"]=dict(id="a",existingPr=22,issue=11,stage="qa",status="settled",
+                                               epoch=1,disposition="approved",inputHead="a"*40)
+        self.broker.capacity.return_value=(3,["t1","t2","t3"])
+        binding={"project":{"tracker":{"completion":{"finished":["Ready"]}}}}
+        with patch("kit.runtime.config.project_binding",return_value=binding),patch("kit.runtime.task_completion.task_status",return_value="Not Ready"),patch("kit.runtime.herdr.find_director",return_value="t1"),patch("kit.runtime.bootstrap.subprocess.run") as send:
+            send.return_value.returncode=0
+            for _ in range(2):
+                continue_queue(self.channel,self.root,self.owner,1)
+        send.assert_called_once()
+        self.assertIn("#11",send.call_args.args[0][-1])
+        self.channel.dispatch.assert_not_called()
+
     def test_empty_queue_restores_one_due_check_in_a_fresh_broker_and_repeated_start_reuses_it(self):
         decision=record_direction(self.cfg,self.store,dict(instruction="Use the project's signed plan.",source="owner",
                                                           scope="project",supersedes=None))

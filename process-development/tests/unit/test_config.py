@@ -11,6 +11,19 @@ from kit.runtime.train_source import git
 
 
 class ConfigTests(unittest.TestCase):
+    def test_installed_train_record_uses_shared_prefix_and_respects_project_override(self):
+        kit=Path(__file__).resolve().parents[2]/"kit"
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/".process").mkdir()
+            for train,prefix in (({},"train/"),({"branchPrefix":"release/"},"release/")):
+                (root/".process/project.json").write_text(json.dumps({"repository":{"slug":"org/project"},"train":train}))
+                code="import runpy,sys; print(runpy.run_path(sys.argv[1])['read_project']()[1])"
+                import os
+                out=subprocess.check_output([sys.executable,"-IB","-c",code,kit/"scripts/train-record.py"],
+                    env=dict(os.environ,PROCESS_PROJECT_ROOT=tmp),text=True)
+                self.assertEqual(out.strip(),prefix)
+
     def test_installed_and_hosted_pr_policy_classify_the_same_paths_and_checks(self):
         from kit.runtime.registration import project_validator_files
         from kit.runtime.coaching_changes import coaching_lane
