@@ -190,8 +190,8 @@ LANE = re.compile(r"(?m)^[ \t]*(?:[-*][ \t]+)?Lane:[ \t]*([A-Za-z]+)")
 BASIS = "Agent notes and git blame at %s"
 LOWER_LANE = ("Refused: PR #%d's lane %s is below %s, which risk %s requires. Raise the lane: change the task issue's "
               "Context `Lane:` line and the PR body to %s, give every new commit `Lane: %s`, and for each earlier own "
-              "commit get a product-owner delivery exemption `commit <sha8> has no Lane: %s line` "
-              "(.process/project/delivery-exemptions.md). Never lower the risk below what the diff supports.")
+              "commit get a product-owner delivery exemption `commit <sha8> has no Lane: %s line`. "
+              "See the project delivery-exemption procedure. Never lower the risk below what the diff supports.")
 UNKNOWN_LANE = ("the lane is unknown: no Lane: line in the PR body, the task issue or the PR's commits; add "
                 "`- Lane: <lane>` to the task issue's Context")
 PLACEHOLDER = {
