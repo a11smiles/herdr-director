@@ -70,33 +70,40 @@ class OnboardingSecurityTests(unittest.TestCase):
             def dispatch():
                 return security.review(cfg,store,7,head,issue=42,expected_base=base)
             normal_target, normal_scope = security.target, security.task_scope
+            tip={"object":{"sha":base}}
             with (patch.object(security,"project_binding",return_value=binding),
                   patch.object(security,"registered_remote",return_value=str(remote)),
-                  patch.object(security,"target",side_effect=lambda b,p,h,**opts:normal_target(b,p,h,lambda _:pull,**opts)),
+                  patch.object(security,"target",side_effect=lambda b,p,h,**opts:normal_target(b,p,h,
+                                    lambda args:tip if "/git/ref/" in args[-1] else pull,**opts)),
                   patch.object(security,"task_scope",side_effect=lambda b,i,t:normal_scope(b,i,t,lambda _:task)),
                   patch.object(security,"assess",side_effect=assess) as worker,
                   patch.object(security,"publish_security",return_value=88) as publish):
                 receipt=dispatch()
                 self.assertEqual((receipt["issue"],receipt["head"],receipt["base"]),(42,head,base))
                 metadata=runpy.run_path(str(Path(__file__).resolve().parents[2]/"kit/scripts/pr-metadata.py"))
-                def accepted(state, current_base=base):
-                    return metadata["recorded_security_review"](state,{"number":7,"baseRefOid":current_base},head,
-                        {"databaseId":88},{"assessor":receipt["assessor"],"verdict":"pass"})
+                def accepted(state, current_base=base, description=body):
+                    return metadata["recorded_security_review"](state,{"number":7,"body":description,
+                        "baseRefOid":base,"baseRef":{"target":{"oid":current_base}}},head,
+                        {"databaseId":88},{"assessor":receipt["assessor"],"verdict":"pass"},lambda _:task)
                 self.assertTrue(accepted(store.state))
                 self.assertFalse(accepted(store.state,"a"*40))
+                self.assertFalse(accepted(store.state,description="Refs #43"))
                 mismatched=copy.deepcopy(store.state)
                 mismatched["jobs"][next(iter(mismatched["jobs"]))]["securityReview"]["issue"]=43
                 self.assertFalse(accepted(mismatched))
                 self.assertEqual(dispatch(),receipt)
-                pull["base"]["sha"]="a"*40
+                tip["object"]["sha"]="a"*40
                 with self.assertRaises(Refused):
                     dispatch()
-                pull["base"]["sha"]=base
+                tip["object"]["sha"]=base
                 task["body"]="Changed criterion"
-                with self.assertRaisesRegex(Refused,"different Task scope"):
-                    dispatch()
+                self.assertFalse(accepted(store.state))
                 worker.assert_called_once()
                 publish.assert_called_once()
+                self.assertNotEqual(dispatch()["action"],receipt["action"])
+                self.assertEqual(worker.call_count,2)
+                [attempt]=store.state["taskPRReviewAttempts"]
+                self.assertEqual(attempt,"org/project/task-pr-security/42")
             self.assertFalse(reservations(store.state,"fixture"))
             self.assertIsNone(store.state["owner"])
             self.assertFalse(store.state.get("tasks"))
