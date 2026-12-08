@@ -227,10 +227,11 @@ def check_iteration(ordered, title, day, number=None):
         raise new_issue.Refusal("the Iteration field has no iteration %r" % title)
     current = ordered[new_issue.current_iteration(ordered, day)]["title"]
     if title == current:
-        task = new_issue.read_issue(number) if number is not None else None
-        if task and task.kind == "Task":
-            parent = new_issue.read_parent(task.parent)
-            if parent and parent.kind == "Requirement" and parent.iteration == current:
+        task = new_issue.read_back(number, require_local_parent=True) if number is not None else None
+        if task and task["Type"] == "Task" and set_status.QUESTION_LABEL not in task["Labels"] and task["Parent"]:
+            parent = new_issue.read_back(task["Parent"])
+            if (parent["Type"] == "Requirement" and set_status.QUESTION_LABEL not in parent["Labels"]
+                    and parent["Iteration"] == current):
                 return
         raise new_issue.Refusal("%s is the current iteration; only the product owner puts work into it (#2337). Moving "
                                 "an issue out of it is allowed" % title)
