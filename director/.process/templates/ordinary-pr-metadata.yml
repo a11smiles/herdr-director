@@ -132,7 +132,12 @@ jobs:
           report=base64.b64decode(os.environ["REPORT"],validate=True)[:24100].decode("utf-8","replace")
           marker="<!-- pr-metadata-validate -->"
           summary="pr-metadata: the block is valid." if passed else f"pr-metadata: the block needs fixing (exit {code})."
-          body=f"{marker}\n{summary}\n\nHead: `{head}`\n\n<pre>{html.escape(report)}</pre>"
+          def render_report(text):
+              rendered = html.escape(text).encode("utf-8")
+              if len(rendered) > 60000:
+                  return rendered[:60000].decode("utf-8", "ignore") + "\n[report truncated]"
+              return rendered.decode("utf-8")
+          body=f"{marker}\n{summary}\n\nHead: `{head}`\n\n<pre>{render_report(report)}</pre>"
           # Diagnostic only. Train admission independently revalidates the current PR and signed evidence.
           snapshot = [number, head, pull["base"]["sha"], pull["base"]["ref"], pull["body"], pull["draft"]]
           revision = hashlib.sha256(json.dumps(snapshot, separators=(",", ":")).encode()).hexdigest()
