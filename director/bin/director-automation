@@ -156,14 +156,16 @@ def due(a, state):
     sch = a.get("schedule") or {}
     if sch.get("once") is not None:
         at = int(sch["once"])
-        return at <= now and state.get("once", {}).get(a["id"]) != at and now - at < LOOKBACK * 1000
+        return (a.get("directorSince", 0) <= at <= now and state.get("once", {}).get(a["id"]) != at
+                and now - at < LOOKBACK * 1000)
     if not sch.get("cron"):
         return False
     try:
         c = cron_parse(sch["cron"])
     except (ValueError, TypeError):
         return False
-    since = max(state.get("checked", {}).get(a["id"], 0), a.get("activeSince", 0), now - LOOKBACK * 1000)
+    since = max(state.get("checked", {}).get(a["id"], 0), a.get("activeSince", 0),
+                a.get("directorSince", 0), now - LOOKBACK * 1000)
     d = datetime.fromtimestamp(since / 1000).replace(second=0, microsecond=0) + timedelta(minutes=1)
     end = datetime.fromtimestamp(now / 1000)
     while d <= end:
@@ -311,6 +313,19 @@ def register_process(repo, selected=None):
             os.unlink(schedule_path)
 
 
+def director_window(repo):
+    """Read the broker's current signed owner and its verified live Herdr terminal."""
+    clone = process_clone(repo)
+    code, out, err = sh([expand("~/.process/bin/process"), "automation-status", "--project", clone])
+    if code:
+        raise RuntimeError(err.strip() or "Director status unavailable")
+    window = json.loads(out)
+    if window is not None and (not isinstance(window, dict) or type(window.get("sinceMs")) is not int
+                               or not re.fullmatch(r"t[0-9a-z]+", window.get("terminal", ""))):
+        raise ValueError("invalid Director status")
+    return window
+
+
 def process_tick(a, since):
     job, repo = a.get("processJob"), a["repo"]
     if job not in PROCESS_JOBS or a["id"] != process_job_id(repo,job):
@@ -383,7 +398,7 @@ def command(a, session_id, identity_dir, identity_key):
     return argv if WINDOWS else [login_shell(), "-lc", 'exec "$@"', "director-automation", *argv]
 
 
-def start(a, manual=False):
+def start(a, window, manual=False):
     """Starts one run, or records a skip when the last one is still live. Call under the lock."""
     runs = load_runs(a["id"])
     archive_one(a["id"], runs)
@@ -399,7 +414,7 @@ def start(a, manual=False):
     name = slug(a.get("name"))
     run = {"id": f"{a['id']}-{stamp}", "state": "live", "started": now_ms(), "manual": manual,
            "kind": a.get("kind", "agent"), "agent": a.get("agent") if a.get("kind") != "script" else None,
-           "repo": a.get("repo"), "branch": f"auto/{name}-{stamp}",
+           "repo": a.get("repo"), "branch": f"auto/{name}-{stamp}", "director": window,
            # What the run was told to use ("" or None: the agent's own default), kept with the run.
            "model": (a.get("model") or None) if a.get("kind") != "script" else None,
            "reasoning": (a.get("reasoning") or None) if a.get("kind") != "script" else None}
@@ -432,7 +447,9 @@ def start(a, manual=False):
         argv = command(a, run.get("session"), expand(ident["configDir"]) if ident else None, ident["key"] if ident else None)
         space = f"auto{a['id']}{stamp.replace('t', '')}"[:40]
         term = f"auto-{name}"[:24] + "-" + stamp[-6:]
-        code, out, err = hc("run", "--bg", "--json", "--no-parent", "--name", term, "--cwd", wt,
+        if director_window(a["repo"]) != window:
+            raise RuntimeError("project Director stopped before launch")
+        code, out, err = hc("run", "--bg", "--json", "--parent", window["terminal"], "--name", term, "--cwd", wt,
                             "--label", f"herdr.space={space}", "--label", f"herdr.tab={space}",
                             "--label", f"director.automation={a['id']}", "--label", f"director.run={run['id']}",
                             "--", *argv)
@@ -478,7 +495,7 @@ def worktree_changed(r):
     return code != 0 or out.strip() != "0"
 
 
-def archive_one(aid, runs):
+def archive_one(aid, runs, windows=None):
     changed = False
     for r in runs:
         if r.get("state") != "live" or not r.get("address"):
@@ -491,6 +508,14 @@ def archive_one(aid, runs):
             except ValueError:
                 info = {}
             if info.get("state") == "live":
+                # Old runs used --no-parent. Only stop the terminal identified by both run labels.
+                repo = r.get("repo")
+                if windows is not None and repo in windows and (
+                        not windows[repo] or r.get("started", 0) < windows[repo]["sinceMs"]):
+                    labels = info.get("labels") or {}
+                    if (info.get("address") == r["address"] and labels.get("director.automation") == aid
+                            and labels.get("director.run") == r["id"]):
+                        hc("kill", r["address"])
                 continue
         code, screen, _ = hc("read", r["address"], timeout=30)
         r["screen"] = "\n".join(screen.rstrip().split("\n")[-300:]) if code == 0 else r.get("screen")
@@ -514,34 +539,49 @@ def prune(runs):
     return runs[:KEEP]
 
 
-def archive_all():
+def archive_all(windows=None):
     if not os.path.isdir(RUNS):
         return
     for f in os.listdir(RUNS):
         if f.endswith(".json"):
             aid = f[:-5]
             runs = load_runs(aid)
-            if archive_one(aid, runs):
+            if archive_one(aid, runs, windows):
                 save_runs(aid, prune(runs))
 
 
 def tick():
     managed = []
     failed = False
+    windows = {}
+    for a in automations():
+        if a.get("repo") and a["repo"] not in windows:
+            try:
+                windows[a["repo"]] = director_window(a["repo"])
+            except (RuntimeError, OSError, ValueError, KeyError) as error:
+                print(a["repo"], str(error), file=sys.stderr)
+                windows[a["repo"]] = None
+                failed = True
     with Lock():
-        archive_all()
+        archive_all(windows)
         state = read_json(os.path.join(AUTO, "state.json"), {})
         state.setdefault("checked", {})
         state.setdefault("once", {})
+        state["directors"] = windows
         for a in automations():
             if not a.get("active"):
                 continue
+            window = windows.get(a["repo"])
+            if not window:
+                state["checked"][a["id"]] = now_ms()
+                continue
+            a = dict(a, directorSince=window["sinceMs"])
             if a.get("processJob") or a["id"].startswith("process-"):
-                start_at = max(state["checked"].get(a["id"],0),a.get("activeSince",0),now_ms()-LOOKBACK*1000)
+                start_at = max(state["checked"].get(a["id"],0),a.get("activeSince",0),window["sinceMs"],now_ms()-LOOKBACK*1000)
                 managed.append((a,start_at,now_ms()))
                 continue
             if due(a, state):
-                start(a)
+                start(a, window)
                 if (a.get("schedule") or {}).get("once") is not None:
                     state["once"][a["id"]] = int(a["schedule"]["once"])
             state["checked"][a["id"]] = now_ms()
@@ -588,13 +628,16 @@ def run_now(aid):
     a = next((x for x in automations() if x.get("id") == aid), None)
     if not a:
         raise SystemExit(f"director-automation: no automation {aid}")
+    window = director_window(a["repo"])
+    if not window:
+        raise SystemExit("project Director is stopped")
     if a.get("processJob") or aid.startswith("process-"):
         if not a.get("active"):
             raise SystemExit("managed delivery is paused")
-        print(json.dumps(process_tick(a,now_ms()-60000)))
+        print(json.dumps(process_tick(a,max(now_ms()-60000,window["sinceMs"]))))
         return
     with Lock():
-        r = start(a, manual=True)
+        r = start(a, window, manual=True)
     print(json.dumps(r or {"skipped": True}))
 
 

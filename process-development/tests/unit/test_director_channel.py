@@ -212,6 +212,11 @@ class DirectorChannelTests(unittest.TestCase):
                 with patch("kit.runtime.director_channel.project_binding",return_value=dict(slug="r",root=tmp,project=dict(tracker=tracker))), \
                         patch("kit.runtime.director_channel.selection_queue",return_value=dict(issues=[row],iteration="week")), \
                         patch("kit.runtime.director_channel.register_selected",side_effect=register):
+                    from kit.runtime.dispatch import Refused
+                    with patch.object(channel,"enabled",return_value=False):
+                        with self.assertRaisesRegex(Refused,"selection lost its authorized owner"):
+                            channel.select([],set(),set(),store.read()[1]["epoch"])
+                    self.assertNotIn("2",store.read()[1].get("tasks",{}))
                     packet=dict(nonce="nonce",streams=[])
                     self.assertIsNone(channel.next_task(packet,store.read()[1]))
                     channel.selection[2].result(timeout=3)

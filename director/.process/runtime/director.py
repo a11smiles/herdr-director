@@ -4,6 +4,57 @@ from .dispatch import Refused
 from .journal import Conflict
 from .herdr import address
 import secrets
+import json
+from pathlib import Path
+import subprocess
+
+
+def automation_window(cfg, state, run=subprocess.run):
+    """Only the signed owning launch can run this project's automations."""
+    if not state or state.get("project") != cfg["project"]:
+        return None
+    from .directions import dispatch_hold
+    if dispatch_hold(state,None,"automation") or any(
+            row["scope"] == "project" and not row.get("resolution")
+            for row in state.get("instructionConflicts",{}).values()):
+        return None
+    launch = state.get("directorLaunch") or {}
+    terminal = launch.get("terminal")
+    since = launch.get("startedAtMs")
+    if (not terminal or launch.get("state") != "launched" or type(since) is not int or since <= 0
+            or launch.get("machine") != cfg["machine"]
+            or state.get("owner") != {"machine": cfg["machine"], "terminal": terminal}):
+        return None
+    try:
+        result = run(["hc","get","--json",address(terminal)],capture_output=True,text=True,timeout=10,check=True)
+        info = json.loads(result.stdout)
+        if (info.get("state") == "live" and not info.get("keep") and info.get("address") == terminal
+                and (info.get("labels") or {}).get("process.director") == launch["id"]
+                and Path(info["cwd"]).resolve() == Path(cfg["worktree"]).resolve()):
+            return {"terminal": terminal, "sinceMs": since}
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def archive_stopped_jobs(state):
+    """Keep unfinished receipts for audit without scheduling them in the successor window."""
+    for slot, job in list(state.get("jobs", {}).items()):
+        if job["state"] != "complete":
+            state.setdefault("stoppedJobs", {})[slot] = state["jobs"].pop(slot)
+
+
+def finished_local_director(cfg, state, run=subprocess.run):
+    launch = state.get("directorLaunch") or {}
+    owner = state.get("owner") or {}
+    if (launch.get("state") != "launched" or owner.get("machine") != cfg["machine"]
+            or launch.get("machine") != owner["machine"] or launch.get("terminal") != owner.get("terminal")):
+        return False
+    info = json.loads(run(["hc","get","--json",address(owner["terminal"])],capture_output=True,
+                          text=True,timeout=10,check=True).stdout)
+    return (info.get("state") == "finished" and info.get("address") == owner["terminal"]
+            and (info.get("labels") or {}).get("process.director") == launch["id"]
+            and Path(info["cwd"]).resolve() == Path(cfg["worktree"]).resolve())
 
 
 def open_session(store, machine, launch, observe):

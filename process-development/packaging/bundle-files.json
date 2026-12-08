@@ -324,6 +324,7 @@
   "runtime/task_publication.py",
   "runtime/task_completion.py",
   "runtime/task_security.py",
+  "runtime/onboarding_security.py",
   "runtime/task_start.py",
   "runtime/scope_intake.py",
   "runtime/scope_split.py",

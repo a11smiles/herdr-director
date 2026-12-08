@@ -6,11 +6,27 @@ import os
 from pathlib import Path
 import runpy
 import sys
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
 
 class StartPromptTests(unittest.TestCase):
+    def test_only_ordinary_sessions_can_fall_back_to_a_shell_on_director_exit(self):
+        helper = Path(__file__).resolve().parents[2]/"director/bin/director-session"
+        with tempfile.TemporaryDirectory() as folder:
+            fake = Path(folder)/"hc"
+            fake.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+            fake.chmod(0o700)
+            env=dict(os.environ,PATH=folder+os.pathsep+os.defpath)
+            def argv(args):
+                return subprocess.check_output([helper,*args,"--","worker"],env=env,text=True).splitlines()
+            self.assertIn("--keep",argv([]))
+            managed=argv(["--receipt","b"*64])
+            self.assertNotIn("--keep",managed)
+            self.assertIn("process.director="+"b"*64,managed)
+
     def prompt(self, text, env):
         helper = Path(__file__).resolve().parents[2]/"director/bin/director-start"
         main = runpy.run_path(str(helper))["main"]

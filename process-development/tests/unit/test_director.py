@@ -1,10 +1,51 @@
 import unittest
+import json
+import subprocess
+from unittest.mock import Mock, patch
+from kit.runtime.director import automation_window, finished_local_director
+from kit.runtime.broker import Broker
 from kit.runtime.director import claim, available_slots, open_session, retire
 from test_effects import MemoryStore
 from kit.runtime.dispatch import new_state, reserve, acknowledge, settle, Refused
 
 
 class DirectorTests(unittest.TestCase):
+    def test_automation_needs_the_live_started_director_for_the_exact_project(self):
+        cfg=dict(project="r",machine="mac",worktree="/project")
+        owner=dict(machine="mac",terminal="t2")
+        launch=dict(owner,state="launched",id="a"*64)
+        state=dict(project="r",owner=owner,directorLaunch=launch)
+        info=dict(address="t2",cwd="/project",state="live",labels={"process.director":"a"*64})
+        def observe(*args,**kwargs):
+            return subprocess.CompletedProcess(args,0,stdout=json.dumps(info))
+        self.assertIsNone(automation_window(cfg,state,observe))
+        launch["startedAtMs"]=123
+        self.assertEqual(automation_window(cfg,state,observe),dict(terminal="t2",sinceMs=123))
+        for override in (dict(cwd="/another"),dict(labels={}),dict(state="finished"),dict(address="t4"),dict(keep=True)):
+            with self.subTest(override=override),patch.dict(info,override):
+                self.assertIsNone(automation_window(cfg,state,observe))
+                self.assertEqual(finished_local_director(cfg,state,observe),override==dict(state="finished"))
+
+    def test_same_machine_restart_archives_stale_train_only_after_confirmed_director_exit(self):
+        store=MemoryStore()
+        old=dict(machine="mac",terminal="t1")
+        slot="r/train-build/2026-12-07T19:17:00+00:00"
+        job=dict(job="train-build",state="reserved",slot=slot)
+        store.state.update(owner=old,directorLaunch=dict(old,state="launched",id="a"*64),jobs={slot:job})
+        store.tip=1
+        broker=Broker("r",store,Mock(),{},clock=lambda:100,machine="mac",premise_config=dict(machine="mac",worktree="/project"))
+        event=dict(schema=1,operation="retire",project="r",revision=1,**old,successor="mac",expires=101)
+        with patch("kit.runtime.broker.finished_local_director",return_value=False),self.assertRaises(Refused):
+            broker.apply(event,"signature")
+        with patch("kit.runtime.broker.finished_local_director",return_value=True):
+            broker.apply(event,"signature")
+        self.assertEqual(store.state["stoppedJobs"],{slot:job})
+        self.assertFalse(store.state["jobs"])
+        owner=dict(machine="mac",terminal="t3")
+        store.state["directorLaunch"]=dict(owner,state="launched",id="b"*64)
+        broker.apply(dict(schema=1,operation="start",project="r",revision=store.tip,**owner,expires=101),"signature")
+        self.assertEqual(store.state["directorLaunch"]["startedAtMs"],100000)
+        self.assertEqual(store.state["owner"],owner)
     def test_lost_director_reply_requires_readback_and_never_launches_a_second(self):
         db = MemoryStore()
         calls = []

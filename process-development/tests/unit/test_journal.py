@@ -1,7 +1,9 @@
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from kit.runtime.journal import Journal, Conflict
 
 
@@ -23,6 +25,13 @@ class JournalTests(unittest.TestCase):
         with self.assertRaises(Conflict):
             self.second.append(initial, {"count": 2, "version": 1})
         self.assertEqual(self.second.read(), (winning, {"count": 1, "version": 1}))
+
+    def test_broker_cache_under_explicit_only_bare_repository_policy(self):
+        with patch.dict(os.environ, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="safe.bareRepository",
+                        GIT_CONFIG_VALUE_0="explicit"):
+            journal=Journal(self.dir/"explicit",str(self.remote))
+            head=journal.append(None,{"count":1})
+            self.assertEqual((head,{"count":1}),journal.read())
 
     def test_racing_initialization(self):
         self.first.append(None, {"version": 1})

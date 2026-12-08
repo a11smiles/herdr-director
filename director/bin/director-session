@@ -30,11 +30,14 @@ id="d$(date +%s)$$"
 help=$(hc run --help 2>&1 || true)
 has() { [ "$1" = -- ] && shift; printf '%s' "$help" | grep -q -- "$1"; }
 
-set -- --keep --cwd "$cwd" --label "herdr.space=$id" --label "herdr.tab=$id" -- "$@"
+set -- --cwd "$cwd" --label "herdr.space=$id" --label "herdr.tab=$id" -- "$@"
 if [ -n "$receipt" ]; then
   case "$receipt" in *[!0123456789abcdef]*) exit 2 ;; esac
   [ "${#receipt}" -eq 64 ] || exit 2
   set -- --label "process.director=$receipt" "$@"
+else
+  # An ordinary tab may recover to a shell. A managed Director ends with its worker.
+  set -- --keep "$@"
 fi
 [ -n "$on" ] && set -- --on "$on" "$@"
 [ -n "$name" ] && has -- --name && set -- --name "$name" "$@"
