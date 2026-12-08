@@ -128,6 +128,8 @@ class OnboardingSecurityTests(unittest.TestCase):
             with self.subTest(text=text),self.assertRaises(Refused):
                 security.task_scope({"slug":"org/project"},42,text,lambda _:task)
         self.assertEqual(security.task_scope({"slug":"org/project"},42,"Refs org/project#42",lambda _:task)["number"],42)
+        self.assertEqual(security.task_scope({"slug":"org/project"},42,
+            "<!-- pr-metadata:\n{}\n-->\nRefs #42",lambda _:task)["number"],42)
         state=new_state("org/project")
         for i in range(5):
             security.book(state,str(i),"machine","taskPRReviewAttempts","task-pr-security/42")

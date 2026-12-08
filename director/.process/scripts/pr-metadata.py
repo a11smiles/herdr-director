@@ -1197,7 +1197,7 @@ def recorded_result(entry, pr, head):
 
 
 def referenced_task_scope(slug, issue, body, task):
-    description = (body or "").partition("<!-- pr-metadata:")[0]
+    description = re.sub(r"<!--\s*pr-metadata:.*?(?:-->|\Z)", " ", body or "", flags=re.DOTALL)
     if (task.get("number") != issue or task.get("pull_request") or (task.get("type") or {}).get("name") != "Task"
             or task.get("state") != "open" or not task.get("body") or not task.get("title")
             or not re.search(rf"(?<![\w/#-])(?:{re.escape(slug)})?#{issue}(?!\d)", description, re.I)):
