@@ -7,6 +7,7 @@ Usage: python3 -I -B run_githooks_notes.py
 """
 import json
 import os
+import shutil
 import statistics
 import subprocess
 import sys
@@ -237,6 +238,22 @@ class Latency(Hooks):
         notes = fx.read_note(self.repo, self.env)
         self.assertTrue(notes is None or (len(notes) == 1 and notes[0]["session"]["id"] == "sess-a"), notes)
 
+    def test_git_stall_respects_the_post_commit_budget(self):
+        folder = os.path.join(self.root, "stalled-git")
+        os.mkdir(folder)
+        wrapper = os.path.join(folder, "git")
+        with open(wrapper, "w", encoding="utf-8") as script:
+            script.write('#!/bin/sh\nif [ "$*" = "show --numstat --format= HEAD" ]; then\n'
+                         '  echo called >> "$PROBE_CALLS"\n  exec sleep 5\nfi\nexec "$REAL_GIT" "$@"\n')
+        os.chmod(wrapper, 0o755)
+        calls = os.path.join(self.root, "stalls")
+        env = dict(AGENT, GIT_EXEC_PATH=folder, PROBE_CALLS=calls, REAL_GIT=shutil.which("git", path=self.env["PATH"]))
+        added = self.added(env, 10, path_first=[folder])
+        with open(calls, encoding="utf-8") as log:
+            self.assertEqual(len(log.readlines()), 10)
+        self.assertLessEqual(added, 1.0, "median added time %.3f s" % added)
+        self.assertEqual(fx.git(self.repo, self.env, "notes", "--ref=agent", "list").stdout, "")
+
     def test_an_overridden_stalled_lookup_leaves_the_log_parse_its_time(self):
         fx.git(self.repo, self.env, "commit", "-q", "--allow-empty", "-m", "base")
         fx.copilot_events(self.home, "cp-late", [fx.copilot_start("2026-11-20T10:00:00Z", "cp-late", cwd=self.repo),
@@ -246,7 +263,7 @@ class Latency(Hooks):
         with open(os.path.join(stalled, "hc"), "w", encoding="utf-8") as f:
             f.write(FAKE_STALLED_HC)
         os.chmod(os.path.join(stalled, "hc"), 0o755)
-        added = self.added({"HC_TERMINAL_ID": "t1", "AGENT_NOTE_HC_SECONDS": "20"}, 1, path_first=[stalled])
+        added = self.added({"HC_TERMINAL_ID": "t1", "AGENT_NOTE_HC_SECONDS": "20"}, 3, path_first=[stalled])
         self.assertLessEqual(added, 1.0, "added time %.3f s" % added)
         notes = fx.read_note(self.repo, self.env)
         self.assertIsNotNone(notes, "the commit has a note")
