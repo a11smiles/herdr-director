@@ -29,7 +29,7 @@ from .commission import challenge, enroll
 from .dispatch import Refused
 from .harness import launch_argv
 from .herdr import find_director, find_launch, helper, launched, live_terminals, start_director, verify_director_session
-from .director import automation_window, claim, open_session
+from .director import automation_window, claim, finished_local_launch, open_session
 from .director_channel import DirectorChannel, mount_mailbox
 from .task_links import link_task
 from .task_create import create_task
@@ -277,7 +277,8 @@ def open_director(cfg, store):
         args = start_director(cfg["installedHerdr"], cfg["worktree"], spec["name"], worker, receipt=receipt)
         return launched(subprocess.run(args,text=True,capture_output=True,timeout=30,check=True).stdout)
     return open_session(store, cfg["machine"], launch,
-                        lambda receipt: find_director(receipt,cfg["worktree"]))
+                        lambda receipt: find_director(receipt,cfg["worktree"]),
+                        finished=lambda record: finished_local_launch(cfg,record))
 
 
 def main(argv=None):

@@ -50,7 +50,13 @@ def finished_local_director(cfg, state, run=subprocess.run):
     if (launch.get("state") != "launched" or owner.get("machine") != cfg["machine"]
             or launch.get("machine") != owner["machine"] or launch.get("terminal") != owner.get("terminal")):
         return False
-    terminal = address(owner["terminal"])
+    return finished_local_launch(cfg, launch, run)
+
+
+def finished_local_launch(cfg, launch, run=subprocess.run):
+    if launch.get("state") != "launched" or launch.get("machine") != cfg["machine"]:
+        return False
+    terminal = address(launch["terminal"])
     receipt = launch.get("id")
     if not receipt:
         return False
@@ -81,7 +87,7 @@ def finished_local_director(cfg, state, run=subprocess.run):
     return json.loads(listing.stdout).get("terminals") == []
 
 
-def open_session(store, machine, launch, observe):
+def open_session(store, machine, launch, observe, *, finished=None):
     """Reserve first. After an uncertain launch, read Herdr and never send the command again."""
     for _ in range(8):
         revision, state = store.read()
@@ -93,13 +99,19 @@ def open_session(store, machine, launch, observe):
             raise Refused("another machine owns the handoff")
         prior = state.get("directorLaunch")
         if prior:
-            if prior["machine"] != machine or prior.get("terminal"):
+            if prior["machine"] != machine:
                 return prior
-            terminal = observe(prior["id"])
-            if terminal is None:
-                return prior
-            receipt = prior["id"]
-            break
+            if prior.get("terminal"):
+                if finished is None or not finished(prior):
+                    return prior
+                # The unclaimed launch ended. Reserve its replacement against
+                # this revision so a concurrent claim or opener wins atomically.
+            else:
+                terminal = observe(prior["id"])
+                if terminal is None:
+                    return prior
+                receipt = prior["id"]
+                break
         receipt = secrets.token_hex(32)
         state["directorLaunch"] = {"id": receipt, "machine": machine, "state": "reserved"}
         try:

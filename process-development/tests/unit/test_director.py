@@ -10,6 +10,19 @@ from kit.runtime.dispatch import new_state, reserve, acknowledge, settle, Refuse
 
 
 class DirectorTests(unittest.TestCase):
+    def test_unclaimed_launch_replaced_once_after_terminal_disappears(self):
+        store=MemoryStore()
+        prior=dict(machine="mac",state="launched",terminal="t1",id="a"*64)
+        store.state["directorLaunch"]=prior
+        launch=Mock(return_value="t2")
+        observe=Mock(side_effect=AssertionError("already recorded"))
+        finished=lambda record: record["id"]==prior["id"]
+        replacement=open_session(store,"mac",launch,observe,finished=finished)
+        self.assertEqual(replacement["terminal"],"t2")
+        self.assertNotEqual(replacement["id"],prior["id"])
+        self.assertEqual(open_session(store,"mac",launch,observe,finished=finished),replacement)
+        launch.assert_called_once_with(replacement["id"])
+
     def test_reused_address_is_not_the_previous_director(self):
         owner = dict(machine="mac",terminal="t1")
         state = dict(owner=owner,directorLaunch=dict(owner,state="launched",id="a"*64))
