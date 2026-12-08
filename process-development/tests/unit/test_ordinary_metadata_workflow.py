@@ -8,6 +8,22 @@ from kit.runtime.registration import project_validator_files
 
 
 class OrdinaryMetadataWorkflowTests(unittest.TestCase):
+    def test_staged_hosted_validator_routes_an_inherited_train_prefix_to_train_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            staged = root / "scripts"
+            staged.mkdir()
+            for source, content in project_validator_files(root).items():
+                if source.parent.name == "process-validator":
+                    (staged / source.name).write_bytes(content)
+            helper = runpy.run_path(str(staged / "train_project.py"))
+            project = helper["effective_project"]({"repository": {"slug": "o/r"}})
+            validator = runpy.run_path(str(staged / "pr-metadata.py"))
+            settings = validator["settings_of"](project)
+            pull = {"number": 1, "headRefOid": "f" * 40, "headRefName": "train/fixture", "body": ""}
+            with patch.dict(validator["validate"].__globals__, {"validate_train": lambda *args: (0, ["train"])}):
+                self.assertEqual(validator["validate"]("o/r", pull, "main", {}, settings), (0, ["train"]))
+
     def test_required_review_does_not_accept_scanning_as_a_signed_review(self):
         script = Path(project_validator_files.__code__.co_filename).resolve().parents[1] / "scripts/pr-metadata.py"
         tools = runpy.run_path(str(script))
