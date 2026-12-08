@@ -14,7 +14,7 @@ from .admission import project_admission
 from .iteration import check_iteration
 from .task_source import prepare_source
 from .scope_intake import check_registration_target
-from .config import board_action_enabled,project_binding,private_configuration as configuration
+from .config import board_action_enabled,broker_config,project_binding,private_configuration as configuration
 from .manual_merge import import_landed_task
 from .task_publication import TaskPublication
 from .promotion import PromotionService
@@ -57,6 +57,20 @@ from .directions import effective
 from .monitor import DeliveryWatch
 from .refill import legacy_signal
 from .interrupted_work import deliver as deliver_interrupted_work,verify as verify_interrupted_work
+
+
+def stopped_director_booking(project, slots, machine):
+    cfg = configuration(broker_config(project))
+    if cfg["machine"] != machine or cfg["project"] != project:
+        return None
+    store = SignedJournal(Journal(cfg["cache"],cfg["remote"]), project, Authority(cfg["allowedSigners"]),
+                          witness=ObservedHead(Path(cfg["witness"])))
+    _, state = store.read()
+    launch = (state or {}).get("directorLaunch") or {}
+    if (launch.get("terminal") and slots.get(launch["id"]) == launch["terminal"]
+            and finished_local_launch(cfg,launch)):
+        return launch["id"]
+    return None
 
 
 def destination(config,store,stage):
@@ -342,7 +356,8 @@ def main(argv=None):
             cap = configuration(policy)["sessionCap"] if policy.exists() else 3
             return cap, live_terminals()
         if args.operation != "state":
-            store = MachineJournal(store, machine_home, cfg["project"], cfg["machine"], machine_capacity)
+            store = MachineJournal(store, machine_home, cfg["project"], cfg["machine"], machine_capacity,
+                                   stopped_director=lambda project,slots: stopped_director_booking(project,slots,cfg["machine"]))
         challenges = Path(cfg["witness"]).with_suffix(".challenges")
         def capacity():
             current = configuration(args.config)

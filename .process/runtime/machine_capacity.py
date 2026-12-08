@@ -36,12 +36,13 @@ def reservations(state, machine):
 class MachineJournal:
     """A machine-local booking precedes the signed project CAS. An uncertain write keeps its slot."""
 
-    def __init__(self, store, directory, project, machine, observe):
+    def __init__(self, store, directory, project, machine, observe, *, stopped_director=None):
         self.store = store
         self.directory = Path(directory)
         self.project = project
         self.machine = machine
         self.observe = observe
+        self.stopped_director = stopped_director
 
     def read(self):
         return self.store.read()
@@ -100,6 +101,13 @@ class MachineJournal:
                     raise Refused("invalid machine session cap")
                 rows[self.project] = next_slots
                 booked = {terminal or action for slots in rows.values() for action, terminal in slots.items()}
+                if len(booked.union(live)) > cap and self.stopped_director:
+                    booked = set()
+                    for project, slots in rows.items():
+                        stale = None
+                        if project != self.project and any(t and t not in live for t in slots.values()):
+                            stale = self.stopped_director(project, slots)
+                        booked.update(t or key for key,t in slots.items() if key != stale)
                 if len(booked.union(live)) > cap:
                     raise CapacityFull("machine session cap reached")
                 self._save(rows)

@@ -68,6 +68,21 @@ class MachineCapacityTests(unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             self.assertCountEqual(pool.map(compete, ["a", "b"]), ["reserved", "refused"])
 
+    def test_confirmed_stopped_foreign_director_frees_only_its_own_slot(self):
+        first, second = self.project("first"), self.project("second")
+        revision,state = first.read()
+        state["directorLaunch"] = dict(machine="mac",id="director",terminal="t3")
+        first.append(revision,state)
+        self.live.add("t1")
+        with self.assertRaises(Refused):
+            self.reserve(second)
+        second.stopped_director = lambda project,slots: "director" if project=="first" else None
+        self.reserve(second)
+        with self.assertRaises(Refused):
+            revision,state = second.read()
+            reserve(state, 2, "plan", "start", 1)
+            second.append(revision,state)
+
     def test_ambiguous_write_survives_restart_until_signed_project_is_reconciled(self):
         self.live.add("t1")
         first, second = self.project("first"), self.project("second")
