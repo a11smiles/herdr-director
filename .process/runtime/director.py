@@ -28,7 +28,7 @@ def automation_window(cfg, state, run=subprocess.run):
     try:
         result = run(["hc","get","--json",address(terminal)],capture_output=True,text=True,timeout=10,check=True)
         info = json.loads(result.stdout)
-        if (info.get("state") == "live" and info.get("address") == terminal
+        if (info.get("state") == "live" and not info.get("keep") and info.get("address") == terminal
                 and (info.get("labels") or {}).get("process.director") == launch["id"]
                 and Path(info["cwd"]).resolve() == Path(cfg["worktree"]).resolve()):
             return {"terminal": terminal, "sinceMs": since}
