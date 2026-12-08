@@ -39,7 +39,7 @@ def start_director(installed_home, cwd, name, worker, *, receipt=None):
     ]
 
 
-def helper(parent, name, cwd, action_id, worker):
+def helper(parent, name, cwd, action_id, worker, *, project):
     if not re.fullmatch(r"[0-9a-f]{64}", action_id) or not worker:
         raise Refused("invalid worker request")
     return [
@@ -54,6 +54,8 @@ def helper(parent, name, cwd, action_id, worker):
         str(cwd),
         "--label",
         "process.action=" + action_id,
+        "--label",
+        "process.project=" + project,
         "--label",
         "herdr.space=worker-" + action_id,
         "--label",
@@ -93,8 +95,8 @@ def launched(stdout):
     return address(json.loads(stdout)["address"])
 
 
-def live_terminals(run=subprocess.run):
-    result = run(["hc", "ls", "--json"], capture_output=True, text=True, timeout=15, check=True)
+def live_terminals(project, run=subprocess.run):
+    result = run(["hc", "ls", "--json", "--label", "process.project=" + project], capture_output=True, text=True, timeout=15, check=True)
     rows = json.loads(result.stdout)["terminals"]
     if not isinstance(rows, list):
         raise Refused("Herdr returned an incomplete terminal listing")

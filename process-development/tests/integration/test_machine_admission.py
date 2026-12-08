@@ -120,7 +120,7 @@ class MachineAdmissionTests(unittest.TestCase):
             live.remove("t5")
             self.assertEqual(entries[loser]()["issue"],loser)
             self.assertEqual(sends,[winner,loser])
-    def test_only_one_project_can_launch_into_the_last_machine_slot(self):
+    def test_two_projects_launch_their_directors_independently(self):
         broker = Path(__file__).resolve().parents[2] / "kit/bin/process-broker"
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -166,7 +166,6 @@ else:
             children = [subprocess.Popen([broker,"open-director","--config",cfg],env=env,
                                          stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) for cfg,env in processes]
             replies = [child.communicate(timeout=45) for child in children]
-            self.assertCountEqual([child.returncode for child in children],[0,3],replies)
-            self.assertIn("machine session cap reached","".join(err for _,err in replies))
-            self.assertEqual((home/"launches").read_text().splitlines(),["launched"])
-            self.assertEqual(sum("directorLaunch" in store.read()[1] for store in stores),1)
+            self.assertEqual([child.returncode for child in children],[0,0],replies)
+            self.assertEqual((home/"launches").read_text().splitlines(),["launched","launched"])
+            self.assertEqual(sum("directorLaunch" in store.read()[1] for store in stores),2)

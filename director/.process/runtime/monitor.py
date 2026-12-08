@@ -180,7 +180,9 @@ def observe_missing_verdict(cfg,store,receipt,enabled,*,read=None,clock=None,pro
         return (enabled() and owner.get("machine")==cfg["machine"] and state["owner"]==owner
                 and state["epoch"]==row["epoch"] and not state.get("retirement")
                 and row["stage"] in {"plan","conformance","qa"} and action["status"] in {"launched","acknowledged"}
-                and state.get("tasks",{}).get(str(row["issue"]),{}).get("active")==receipt)
+                and (state.get("tasks",{}).get(str(row["issue"]),{}).get("active")==receipt
+                     or (row.get("existingPr") and row["stage"]=="qa" and
+                         state.get("stages",{}).get(f"{row['issue']}/qa",[])[-1:]==[receipt])))
     if not pending(snapshot):
         return
     area=action_area(cfg,receipt)
@@ -226,7 +228,8 @@ def observe_missing_verdict(cfg,store,receipt,enabled,*,read=None,clock=None,pro
                       missingVerdict=dict(terminal=row["terminal"],exitCode=info.get("exit_code"),priorStatus=action["status"]))
         if stopped_test:
             action["missingVerdict"]["exitedTest"]=stopped_test
-        state["tasks"][str(row["issue"])].update(stage="owner-decision",active=None)
+        if not row.get("existingPr"):
+            state["tasks"][str(row["issue"])].update(stage="owner-decision",active=None)
         assignment=assign_review(state,action,cfg.get("acknowledgmentDeadlineSeconds") or 1800)
         try:
             store.append(tip,state)

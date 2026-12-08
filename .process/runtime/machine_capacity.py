@@ -20,29 +20,22 @@ def reservations(state, machine):
             if review.get("machine")==machine and review.get("running"):
                 slot = state["project"] + "/" + key if attempts == "onboardingReviewAttempts" and key.startswith("onboarding/") else key
                 slots[slot]=None
-    director = state.get("directorLaunch")
-    if director and director["machine"] == machine:
-        slots[director["id"]] = director.get("terminal")
     if (state.get("owner") or {}).get("machine") == machine:
         for action in state["actions"].values():
             if action["status"] != "settled" and action["epoch"] == state["epoch"]:
                 slots[action["id"]] = action.get("terminal")
-    for key, question in state.get("questions",{}).items():
-        if question.get("machine") == machine and question["state"] in {"reserved","open"}:
-            slots[key] = question.get("terminal")
     return slots
 
 
 class MachineJournal:
     """A machine-local booking precedes the signed project CAS. An uncertain write keeps its slot."""
 
-    def __init__(self, store, directory, project, machine, observe, *, stopped_director=None):
+    def __init__(self, store, directory, project, machine, observe):
         self.store = store
         self.directory = Path(directory)
         self.project = project
         self.machine = machine
         self.observe = observe
-        self.stopped_director = stopped_director
 
     def read(self):
         return self.store.read()
@@ -98,18 +91,11 @@ class MachineJournal:
             if next_slots.keys() - prior.keys() or claiming:
                 cap, live = self.observe()
                 if type(cap) is not int or cap < 1:
-                    raise Refused("invalid machine session cap")
+                    raise Refused("invalid project worker cap")
                 rows[self.project] = next_slots
-                booked = {terminal or action for slots in rows.values() for action, terminal in slots.items()}
-                if len(booked.union(live)) > cap and self.stopped_director:
-                    booked = set()
-                    for project, slots in rows.items():
-                        stale = None
-                        if project != self.project and any(t and t not in live for t in slots.values()):
-                            stale = self.stopped_director(project, slots)
-                        booked.update(t or key for key,t in slots.items() if key != stale)
+                booked = {terminal or action for action, terminal in next_slots.items()}
                 if len(booked.union(live)) > cap:
-                    raise CapacityFull("machine session cap reached")
+                    raise CapacityFull("project worker cap reached")
                 self._save(rows)
             result = self.store.append(parent, proposed)
             if rows.get(self.project, {}) != next_slots:

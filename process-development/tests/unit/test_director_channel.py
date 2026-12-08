@@ -273,7 +273,7 @@ class DirectorChannelTests(unittest.TestCase):
             broker.capacity.return_value=(3,["t1","t2","t3"])
             with patch.object(channel,"select") as full:
                 self.assertEqual(channel.next_task(dict(nonce="full",streams=[]),state),
-                                 dict(next="no-eligible-task",reason="machine session cap reached"))
+                                 dict(next="no-eligible-task",reason="project worker cap reached"))
                 full.assert_not_called()
             broker.capacity.return_value=(3,["t1"])
             def observe(streams, claimed, active,epoch):

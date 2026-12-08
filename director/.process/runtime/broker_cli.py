@@ -59,20 +59,6 @@ from .refill import legacy_signal
 from .interrupted_work import deliver as deliver_interrupted_work,verify as verify_interrupted_work
 
 
-def stopped_director_booking(project, slots, machine):
-    cfg = configuration(broker_config(project))
-    if cfg["machine"] != machine or cfg["project"] != project:
-        return None
-    store = SignedJournal(Journal(cfg["cache"],cfg["remote"]), project, Authority(cfg["allowedSigners"]),
-                          witness=ObservedHead(Path(cfg["witness"])))
-    _, state = store.read()
-    launch = (state or {}).get("directorLaunch") or {}
-    if (launch.get("terminal") and slots.get(launch["id"]) == launch["terminal"]
-            and finished_local_launch(cfg,launch)):
-        return launch["id"]
-    return None
-
-
 def destination(config,store,stage):
     spec=config["targets"][stage]
     def send(action):
@@ -225,7 +211,7 @@ def destination(config,store,stage):
                 file.write_text(json.dumps(directions))
                 file.chmod(0o444)
             worker=governed_command(spec,worker,config["workerImage"],target.parent/"grant")
-            call=helper(state["owner"]["terminal"],"task-"+action["id"][:20],config["worktree"],action["id"],worker)
+            call=helper(state["owner"]["terminal"],"task-"+action["id"][:20],config["worktree"],action["id"],worker,project=config["project"])
         except Exception:
             release(target.parent, config["project"], action["id"])
             (target.parent/"grant/key").unlink(missing_ok=True)
@@ -287,17 +273,27 @@ def attach_director(cfg,store,terminal):
         if state.get("retirement",{}).get("successor",cfg["machine"]) != cfg["machine"]:
             raise Refused("another machine owns the handoff")
         prior=state.get("directorLaunch")
+        if prior and prior["machine"]==cfg["machine"] and prior["state"]=="reserved":
+            return open_director(cfg,store)
         if prior and prior["state"]!="attaching" and not finished_local_launch(cfg,prior):
             return prior
         info=verify_director_session(terminal,cfg["worktree"])
         identity=caller_identity(info)
         labels=info.get("labels") or {}
+        retired=state.get("retirement",{}).get("launch") or {}
+        old_label=prior.get("replaced") if prior else None
+        if (retired.get("machine"),retired.get("terminal"))==(cfg["machine"],terminal):
+            old_label=retired.get("id")
         if (prior and prior["state"]=="attaching" and (prior["terminal"],prior["caller"])!=(terminal,identity)
                 and finished_local_launch(cfg,prior)):
+            if prior["machine"]==cfg["machine"] and prior["terminal"]==terminal:
+                old_label=prior["id"]
             prior=None
         if not identity or labels.get("process.action"):
             raise Refused("start requires a live project agent")
-        if labels.get("process.director") and labels["process.director"]!=(prior or {}).get("id"):
+        if prior and prior.get("caller")!=identity and prior.get("terminal")==terminal and prior["state"]=="launched":
+            old_label=prior["id"]
+        if labels.get("process.director") and labels["process.director"] not in (old_label,(prior or {}).get("id")):
             raise Refused("terminal belongs to another Director")
         if prior and prior["state"]=="attaching":
             if (prior["machine"],prior["terminal"],prior["caller"])!=(cfg["machine"],terminal,identity):
@@ -314,6 +310,8 @@ def attach_director(cfg,store,terminal):
         else:
             state["directorLaunch"]=dict(id=secrets.token_hex(32),machine=cfg["machine"],
                                          state="attaching",terminal=terminal,caller=identity)
+            if old_label:
+                state["directorLaunch"]["replaced"]=old_label
         try:
             store.append(revision,state)
         except Conflict:
@@ -401,13 +399,16 @@ def main(argv=None):
         witness = ObservedHead(Path(cfg["witness"]))
         store = SignedJournal(journal, cfg["project"], trust, cfg.get("signingKey"), witness)
         machine_home = Path.home() / ".process" / "state" / "admission"
-        def machine_capacity():
-            policy = machine_home / "policy.json"
-            cap = configuration(policy)["sessionCap"] if policy.exists() else 3
-            return cap, live_terminals()
+        def project_capacity():
+            binding = project_binding(cfg["worktree"])
+            if binding["slug"] != cfg["project"]:
+                raise Refused("project capacity registration changed")
+            cap = binding["project"]["director"]["settings"]["sessionCap"]
+            if type(cap) is not int or cap < 1:
+                raise Refused("invalid project worker cap")
+            return cap, live_terminals(cfg["project"])
         if args.operation != "state":
-            store = MachineJournal(store, machine_home, cfg["project"], cfg["machine"], machine_capacity,
-                                   stopped_director=lambda project,slots: stopped_director_booking(project,slots,cfg["machine"]))
+            store = MachineJournal(store, machine_home, cfg["project"], cfg["machine"], project_capacity)
         challenges = Path(cfg["witness"]).with_suffix(".challenges")
         def capacity():
             current = configuration(args.config)
@@ -415,7 +416,7 @@ def main(argv=None):
                 raise Refused("broker registration changed")
             if current.get("dispatchEnabled") is not True:
                 raise Refused("project dispatch is paused")
-            return current.get("sessionCap", 3), live_terminals()
+            return project_capacity()
         def archive_plan(text, criteria):
             return save_plan(Path(cfg["witness"]).with_suffix(".plans"), text, criteria)
         def finding(action):

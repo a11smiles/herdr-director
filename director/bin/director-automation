@@ -596,7 +596,7 @@ def tick():
             if a.get("processJob") in PROCESS_JOBS and a["id"] == process_job_id(a.get("repo",""),a["processJob"]):
                 with Lock():
                     runs = load_runs(a["id"])
-                    if not runs or runs[0].get("schedulerError") != str(error):
+                    if not runs or runs[0].get("schedulerError") != str(error) or runs[0].get("schedulerRecovered"):
                         runs.insert(0,dict(id=uuid.uuid4().hex,state="failed",started=end,ended=now_ms(),
                                            exit=1,kind="script",repo=a["repo"],schedulerError=str(error),
                                            screen=str(error)))
@@ -606,8 +606,13 @@ def tick():
             path = os.path.join(AUTO,"state.json")
             state = read_json(path,{})
             checked = state.setdefault("checked",{})
+            runs = load_runs(a["id"])
+            recovered = False
+            for prior in runs:
+                if prior.get("schedulerError") and not prior.get("schedulerRecovered") and prior["started"] <= end:
+                    prior["schedulerRecovered"] = end
+                    recovered = True
             if rows:
-                runs = load_runs(a["id"])
                 known = {r["id"] for r in runs}
                 for row in rows:
                     if row["slot"] not in known:
@@ -617,6 +622,7 @@ def tick():
                         runs.insert(0,dict(id=row["slot"],state="done",started=end,ended=now_ms(),
                                            exit=0,kind="script",repo=a["repo"],processReceipt=row["slot"],
                                            screen=screen))
+            if rows or recovered:
                 save_runs(a["id"],prune(runs))
             # A failed history write must leave the slot eligible for receipt recovery.
             checked[a["id"]] = max(checked.get(a["id"],0),end)

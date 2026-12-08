@@ -30,7 +30,7 @@ def require_capacity(state, capacity):
         reservations = [action.get("terminal") or action["id"] for action in state["actions"].values()
                         if action["status"] != "settled"]
         if not available_slots(observed, reservations, cap):
-            raise CapacityFull("machine session cap reached")
+            raise CapacityFull("project worker cap reached")
 
 
 def require_project_resources(state, issue, stage, measure, capacity):

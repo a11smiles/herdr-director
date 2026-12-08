@@ -93,7 +93,7 @@ def finished_local_launch(cfg, launch, run=subprocess.run):
     except subprocess.CalledProcessError as exc:
         if exc.returncode != 3 or "/" in terminal:
             raise
-        error = json.loads(exc.stderr)["error"]
+        error = json.loads(exc.stderr or exc.stdout)["error"]
         if error.get("kind") != "not_found" or error.get("message") != f'no terminal "{terminal}"':
             raise
     else:
@@ -188,6 +188,8 @@ def retire(state, machine, terminal, successor):
     if any(q["state"] in {"reserved","open"} for q in state.get("questions",{}).values()):
         raise Refused("reconcile the live owner Alert before retirement")
     state["retirement"] = {"owner": state["owner"], "epoch": state["epoch"], "successor": successor}
+    if state.get("directorLaunch"):
+        state["retirement"]["launch"]={k:state["directorLaunch"].get(k) for k in ("id","terminal","machine")}
     state["epoch"] += 1
     state["owner"] = None
     state.pop("directorLaunch", None)

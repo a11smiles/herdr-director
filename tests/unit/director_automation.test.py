@@ -76,6 +76,15 @@ class ManagedRegistrationTests(unittest.TestCase):
             runs = json.loads((profile/"automations/runs"/(identity+".json")).read_bytes())["runs"]
             self.assertEqual([row["processReceipt"] for row in runs],[record["slot"]])
             self.assertEqual(json.loads(runs[0]["screen"].split("\n",1)[1]),record["report"])
+            client.write_text(client.read_text().split("cat <<'JSON'")[0]+"echo 'invalid project configuration' >&2; exit 1\n")
+            self.assertNotEqual(subprocess.run([PROGRAM,"tick"],env=env,capture_output=True).returncode,0)
+            client.write_text(client.read_text().split("echo 'invalid project configuration'")[0]+"echo '[]'\n")
+            for _ in range(2):
+                subprocess.run([PROGRAM,"tick"],env=env,capture_output=True,check=True)
+            history=json.loads((profile/"automations/runs"/(identity+".json")).read_bytes())["runs"]
+            self.assertEqual(len(history),2)
+            self.assertEqual(history[0]["state"],"failed")
+            self.assertGreaterEqual(history[0]["schedulerRecovered"],history[0]["started"])
 
     def test_registration_uses_only_the_selected_machines_checkout(self):
         with tempfile.TemporaryDirectory() as directory:

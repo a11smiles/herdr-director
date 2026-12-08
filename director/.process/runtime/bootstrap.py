@@ -16,18 +16,26 @@ from .herdr import find_launch
 def deliver_handoff(channel,owner,epoch,key,text):
     from .herdr import find_director
     tip,state=channel.store.read()
+    entry=state.get("directorHandoffs",{}).get(str(epoch),{}).get(key)
     if (state["owner"]!=owner or state["epoch"]!=epoch or not channel.enabled() or
-            key in state.get("directorHandoffs",{}).get(str(epoch),{})):
+            entry in ("delivered","already-finished")):
         return
     if find_director(state["directorLaunch"]["id"],channel.cfg["worktree"])!=owner["terminal"]:
         return
-    state.setdefault("directorHandoffs",{}).setdefault(str(epoch),{})[key]="claimed"
+    marker=str(uuid.uuid5(uuid.NAMESPACE_URL,f"{epoch}/{key}"))
+    observed=False
+    if entry:
+        if isinstance(entry,dict) and entry["until"]>time.time():
+            return
+        history=subprocess.run(["hc","read","--lines","10000",owner["terminal"]],capture_output=True,text=True,timeout=15,check=True)
+        observed=marker in history.stdout or (entry=="claimed" and text[:70] in history.stdout)
+    state.setdefault("directorHandoffs",{}).setdefault(str(epoch),{})[key]=dict(until=int(time.time())+60)
     channel.store.append(tip,state)
-    sent=subprocess.run(["hc","send",owner["terminal"],text],capture_output=True,timeout=15)
+    sent=None if observed else subprocess.run(["hc","send",owner["terminal"],text+" [handoff "+marker+"]"],capture_output=True,timeout=15)
     for _ in range(8):
         tip,state=channel.store.read()
         entries=state["directorHandoffs"][str(epoch)]
-        if sent.returncode:
+        if sent and sent.returncode:
             entries.pop(key,None)
         else:
             entries[key]="delivered"
@@ -42,11 +50,11 @@ def continue_queue(channel,area,owner,epoch):
     from .config import project_binding
     from .task_completion import task_status
     _,state=channel.store.read()
-    # A settled QA terminal can still occupy the final machine slot. Notify before checking capacity.
+    # A settled QA terminal can still occupy the final project slot.
     for row in state["actions"].values():
         if row.get("existingPr") and row["stage"]=="qa" and row["status"]=="settled" and row["epoch"]==epoch:
             key=row["id"]
-            if key in state.get("directorHandoffs",{}).get(str(epoch),{}):
+            if state.get("directorHandoffs",{}).get(str(epoch),{}).get(key) in ("delivered","already-finished"):
                 continue
             binding=project_binding(channel.cfg["worktree"])
             finished=binding["project"]["tracker"]["completion"]["finished"]
@@ -125,6 +133,10 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
     waiting=sorted((int(n),t) for n,t in tasks.items() if t.get("scope_evidence") and not t["active"]
                    and t["stage"] not in {"complete","done"} and n not in state.get("landedTasks",{}))
     wait=False
+    if channel.enabled() and selected is None and ongoing and all(r.get("terminal") for r in ongoing):
+        cap,live=channel.broker.capacity()
+        if all(r["terminal"] in live for r in ongoing) and len(set(live))<cap:
+            ongoing=[]
     if not channel.enabled():
         action=dict(next="observe-project-hold")
         wait=True
@@ -156,9 +168,10 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
             elif selected is None:
                 require_capacity(state,channel.broker.capacity)
                 landed=set(map(int,state.get("landedTasks",{})))
-                claimed=set(map(int,tasks))|landed
+                in_progress={r["issue"] for r in state["actions"].values() if r["status"]!="settled" and r.get("issue")}
+                claimed=set(map(int,tasks))|landed|in_progress
                 active={int(n) for n,t in tasks.items() if int(n) not in landed and t["stage"] not in {"complete","done"}}
-                action=channel.select((),claimed,active,epoch,origin=origin)
+                action=channel.select((),claimed,active|in_progress,epoch,origin=origin)
                 if action["next"]=="dispatch":
                     selected=action["issue"]
             if selected is not None:

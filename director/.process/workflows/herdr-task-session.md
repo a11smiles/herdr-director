@@ -2,7 +2,7 @@
 
 The owning project Director uses `process-director next` with the assigned streams, then calls
 `process-director dispatch <issue>`. Before delivery, the broker reserves the
-stage in the signed project journal, checks project and machine capacity, and
+stage in the signed project journal, checks that project's worker capacity, and
 binds the worker to the owning Herdr terminal. The worker acknowledges the
 receipt with `process-worker ack`. Each disposition names that same receipt.
 

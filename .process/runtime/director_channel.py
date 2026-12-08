@@ -276,6 +276,14 @@ class DirectorChannel:
         current=state["actions"][receipt]
         owner=state.get("owner") or {}
         task=state.get("tasks",{}).get(str(action["issue"]),{})
+        if (current.get("existingPr") and current["stage"]=="qa" and current["status"]=="reserved"
+                and owner.get("machine")==self.cfg["machine"] and current["epoch"]==state["epoch"]):
+            observed=reconcile_launch(self.store,receipt,self.cfg["machine"],
+                        lambda key,parent:find_launch(key,parent,self.cfg["worktree"]))
+            if observed["status"]=="reserved" and observed.get("transport")=="not-sent" and self.enabled():
+                from .reviewer_launch import delegate_existing_qa
+                delegate_existing_qa(self,current["issue"],expected=current)
+            return self.store.read()[1]["actions"][receipt]
         if (owner.get("machine")!=self.cfg["machine"] or current["epoch"]!=state["epoch"]
                 or task.get("active")!=receipt or current["status"]!="reserved" or current["stage"] not in self.broker.executor):
             return current
@@ -393,7 +401,7 @@ class DirectorChannel:
         try:
             require_capacity(state, self.broker.capacity)
         except CapacityFull:
-            return dict(next="no-eligible-task",reason="machine session cap reached")
+            return dict(next="no-eligible-task",reason="project worker cap reached")
         tasks = state.get("tasks", {})
         landed = frozenset(map(int,state.get("landedTasks",{})))
         claimed = frozenset(map(int, tasks)) | landed
@@ -415,7 +423,7 @@ class DirectorChannel:
                         return dict(next="refresh-selection", reason="project work changed during selection")
                     return result
                 except CapacityFull:
-                    return dict(next="no-eligible-task",reason="machine session cap reached")
+                    return dict(next="no-eligible-task",reason="project worker cap reached")
                 except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
                     raise Refused("task selection measurement unavailable") from error
         future = self.pool.submit(self.select, tuple(packet["streams"]), claimed, active,state["epoch"])
@@ -521,8 +529,8 @@ class DirectorChannel:
             elif operation=="sessions":
                 if state["owner"]!=dict(machine=self.cfg["machine"],terminal=terminal) or state.get("retirement"):
                     raise Refused("session inventory requires current ownership")
-                from .herdr import live_terminals
-                result=dict(live=len(live_terminals()),cap=self.cfg.get("sessionCap",3))
+                cap,live=self.broker.capacity()
+                result=dict(live=len(live),cap=cap)
             elif operation=="reap-session":
                 from .guard_sessions import reap_worker
                 if not self.enabled():

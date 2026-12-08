@@ -54,6 +54,15 @@ class DirectorBootstrapTests(unittest.TestCase):
     def start(self,**kwargs):
         return first_action(self.channel,self.root,self.owner,1,**kwargs)
 
+    def test_live_worker_leaves_remaining_project_slots_available_for_intake(self):
+        self.store.state["actions"]["work"]=dict(id="work",issue=11,status="acknowledged",
+                                                terminal="t2",stage="qa")
+        self.broker.capacity.return_value=(3,{"t2"})
+        self.channel.select.return_value=dict(next="dispatch",issue=12)
+        self.assertEqual(self.start(clock=lambda:1)["action"]["issue"],12)
+        self.assertIn(11,self.channel.select.call_args.args[1])
+        self.channel.dispatch.assert_called_once()
+
     def test_registered_project_without_tracker_waits_for_work_after_start(self):
         subprocess.run(["git","init","-q",self.root],check=True)
         (self.root/".process").mkdir()

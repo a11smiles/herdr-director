@@ -65,7 +65,8 @@ class DeliveryReviewTests(unittest.TestCase):
                 self.assertEqual(helper.call_args.args[0],"t2")
             action=db.state["actions"][result["receipt"]]
             from kit.runtime.monitor import observe_missing_verdict
-            observe_missing_verdict(cfg,db,action["id"],channel.enabled)
+            observe_missing_verdict(cfg,db,action["id"],channel.enabled,
+                                    read=lambda *_: dict(address="t3",state="live"),clock=lambda:1)
             area=action_area(cfg,action["id"])
             self.assertEqual(subprocess.check_output(["git","-C",area/"checkout","rev-parse","HEAD"],text=True).strip(),head)
             assignment=json.loads((area/"grant/assignment.json").read_bytes())

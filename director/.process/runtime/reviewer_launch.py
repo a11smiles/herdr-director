@@ -10,7 +10,7 @@ from .authority import canonical
 from .broker import require_capacity
 from .config import project_binding
 from .delivery_review import admit_review
-from .dispatch import Refused, check_epoch
+from .dispatch import BudgetExhausted, Refused, check_epoch
 from .effects import deliver
 from .harness import launch_argv
 from .herdr import helper, launched
@@ -125,7 +125,7 @@ def publish_existing_qa(cfg,action):
         write_qa(binding,action["issue"],raw)
 
 
-def delegate_existing_qa(channel,issue):
+def delegate_existing_qa(channel,issue,*,expected=None):
     from .dispatch import reserve
     from .iteration import check_iteration
     from .migration import linked_pull_inventory
@@ -150,6 +150,8 @@ def delegate_existing_qa(channel,issue):
         raise Refused("existing QA needs written acceptance criteria")
     identity=dict(issue=issue,pr=pr,head=head)
     cause="existing-pr-qa/"+hashlib.sha256(canonical(dict(**identity,criteria=criteria))).hexdigest()
+    if expected is not None and expected["cause"]!=cause:
+        raise Refused("reserved QA candidate changed before recovery")
     def handoff(action):
         return dict(next="existing-pr-qa",**identity,receipt=action["id"],status=action["status"],
                     terminal=action.get("terminal"),disposition=action.get("disposition"))
@@ -175,7 +177,8 @@ def delegate_existing_qa(channel,issue):
         if (current["owner"]!=state["owner"] or not channel.enabled() or current.get("taskIntakePaused")
                 or current.get("migrationInventory",{}).get(str(issue),{}).get("pr")!=pr):
             raise Refused("existing PR QA admission changed")
-        require_capacity(current,channel.broker.capacity)
+        if not any(a["cause"]==cause for a in current["actions"].values()):
+            require_capacity(current,channel.broker.capacity)
         action=reserve(current,*args,existing_qa=True)
         action.update(existingPr=pr,inputHead=head,criteria=criteria)
         return action
@@ -189,7 +192,10 @@ def delegate_existing_qa(channel,issue):
             command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
             files={"packet.json":canonical(dict(**identity,criteria=criteria))}
             return send_reviewer(cfg,store,channel.enabled,source,head,spec,command,files,action,writable=True)
-        return handoff(deliver(store,issue,"qa",cause,state["epoch"],send,admit=admit))
+        try:
+            return handoff(deliver(store,issue,"qa",cause,state["epoch"],send,admit=admit))
+        except BudgetExhausted as error:
+            return dict(next="route-owner-decision",stage="qa",reason=str(error),**identity)
 
 
 def send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,*,writable):
@@ -215,7 +221,7 @@ def send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,*,writ
             file.write_bytes(data)
             file.chmod(0o444)
         worker = governed_command(spec,worker,cfg["workerImage"],target.parent/"grant")
-        call = helper(live["owner"]["terminal"],"review-"+action["id"][:20],cfg["worktree"],action["id"],worker)
+        call = helper(live["owner"]["terminal"],"review-"+action["id"][:20],cfg["worktree"],action["id"],worker,project=cfg["project"])
     except Exception:
         release(target.parent,cfg["project"],action["id"])
         (target.parent/"grant/key").unlink(missing_ok=True)
