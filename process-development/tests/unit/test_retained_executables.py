@@ -141,7 +141,8 @@ class RetainedContractTests(unittest.TestCase):
                     stem = target.name.removesuffix(".py").removesuffix(".sh").replace("-","_")
                     self.assertEqual(contract["nativeSuite"],"run_"+stem+".py")
                     if stem == "heavy_lock":
-                        self.assertEqual(contract["nativeCases"],148)
+                        native = spec.parent/"T__carried__scripts__tests__run_heavy_lock.py.json"
+                        self.assertEqual(contract["nativeCases"],json.loads(native.read_bytes())["tests"])
                     else:
                         native = spec.parent/("T__carried__scripts__tests__"+contract["nativeSuite"]+".json")
                         self.assertEqual(contract["nativeCases"],json.loads(native.read_bytes())["tests"])

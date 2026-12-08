@@ -149,7 +149,9 @@ LANE_DRIVER = ("import importlib.util, os, signal, subprocess, sys, time\n" +
                "                    raise RuntimeError('outer lock did not forward termination')\n" +
                "                time.sleep(0.01)\n" +
                "    subprocess.Popen = Paused\n" +
-               "sys.exit(module.main(sys.argv[1:], lock=True))\n")
+               "args = sys.argv[1:]\n"
+               "entry = args[:1] == ['--project-entry']\n"
+               "sys.exit(module.main(args[1:] if entry else args, lock=True, project_entry=entry))\n")
 LANE = os.path.join(here, "..")
 with open(os.path.join(here, "..", "..", "project.json"), encoding="utf-8") as project_source:
     CONFIGURED_WRAPPER = os.path.basename(json.load(project_source)["heavyRuns"]["wrapper"])

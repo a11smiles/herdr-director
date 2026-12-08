@@ -2,6 +2,9 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -12,6 +15,19 @@ from kit.runtime.config import Refused
 
 
 class HeavyProjectFilesTests(unittest.TestCase):
+    def test_native_wrapper_holds_the_slot_after_its_process_is_killed(self):
+        scripts = Path(__file__).resolve().parents[2] / "kit/scripts"
+        with tempfile.TemporaryDirectory() as directory:
+            kit = Path(directory) / ".process"
+            runner = kit / "scripts/tests/run_heavy_lock.py"
+            runner.parent.mkdir(parents=True)
+            (kit / "project.json").write_text(json.dumps({"heavyRuns": {"wrapper": "tools/heavy-lane.sh"}}))
+            for name in ("heavy-lock", "heavy-lock.py", "tests/run_heavy_lock.py"):
+                shutil.copy2(scripts / name, kit / "scripts" / name)
+            result = subprocess.run([sys.executable, "-IB", str(runner), "WrapperKilledTests"],
+                                    cwd=directory, capture_output=True, text=True, timeout=140)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_authorized_project_can_supervise_the_outer_entry_once(self):
         scripts = Path(__file__).resolve().parents[2] / "kit/scripts"
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"PROCESS_PROJECT_ROOT": directory}):
