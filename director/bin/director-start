@@ -71,7 +71,15 @@ def route(cwd, source, *, mailbox_only=False):
         reply = json.loads(subprocess.check_output([kit/"bin/process-director","start"],env=env,text=True,timeout=1805))
         bootstrap = reply.get("bootstrap") or reply.get("brief",{}).get("director_bootstrap") or {}
         action = bootstrap.get("action") or {}
-        return f"{cfg['project']} Director started in {terminal}. " + str(action.get("next","Start accepted."))
+        handoff = (f"{cfg['project']} Director started in {terminal}. The broker accepted start. "
+                   "Continue as the project Director in this session. Follow ~/.process/guide/director.md. "
+                   "Carry out the recorded next action through the configured gates. "
+                   "Use ~/.process/bin/process-director resume if more context is needed. "
+                   "Broker action: " + json.dumps(action,separators=(",",":")))
+        if source == terminal:
+            return handoff
+        command(["hc","send",terminal,handoff])
+        return f"Start was delivered to the owning Director in {terminal}. Acknowledge delivery in this session."
     if terminal == source:
         raise ValueError("Use process-director start inside the managed Director")
     command(["hc","send",terminal,"Start. Run process-director start and continue this project's eligible work through its configured gates."])
@@ -96,7 +104,7 @@ def main():
         cwd = os.getcwd()
     message = route(cwd,source)
     if hook:
-        print(json.dumps({"decision":"block","reason":message}))
+        print(json.dumps({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":message}}))
     else:
         print(message)
     return 0
