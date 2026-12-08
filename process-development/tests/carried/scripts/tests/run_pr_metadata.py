@@ -231,11 +231,19 @@ class Write(Metadata):
     """--write edits the description, and refuses when it changed since it was read."""
 
     def test_write(self):
-        result = self.run_tool(["12", "--write"], [self.pr()])
+        before = "Résumé  \n\n"
+        after = "\n\nOwner’s closing note.  \n\n\n"
+        result = self.run_tool(["12", "--write"], [self.pr(body=before + block({}) + after)])
         self.assertEqual(result.returncode, 0, result.stderr)
         edits = [c for c in result.calls if "edit" in c]
         self.assertEqual(len(edits), 1)
         self.assertIn('"contributionBand": "50-74%"', edits[0]["body"])
+        written = edits[0]["body"].encode("utf-8")
+        prefix, marker, rest = written.partition(b"<!-- pr-metadata:")
+        self.assertEqual(prefix, before.encode("utf-8"))
+        self.assertTrue(marker)
+        self.assertEqual(rest.partition(b"-->")[2], after.encode("utf-8"))
+        self.assertEqual(written.count(marker), 1)
 
     def test_head_change_with_identical_body_refuses_write(self):
         result = self.run_tool(["12","--expected-head",self.head,"--write"], [self.pr()], new_head={"12":"b"*40})
