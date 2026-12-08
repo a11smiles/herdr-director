@@ -40,9 +40,8 @@ key.
 3. **The queue comes first, in every session.** Before any new work, a session
    fixes its open pull requests' merge conflicts, then the reviewer's Not
    Ready findings, then review comments. This holds outside a freeze too. The
-   Not Ready findings are the issues `.claude/scripts/select-next.sh --stream
-   <the session's stream label>` prints before any new issue; when it exits 3,
-   select nothing and stop.
+   Director assigns Not Ready findings in the session's stream before new
+   issues. If the backlog read fails, keep the assignment pending.
 4. **Fix a conflict by merging into the task branch.** Merge the default
    branch into the task branch, following
    [branching-and-queue.md](branching-and-queue.md) rule 2. Resolve conflicts
@@ -91,9 +90,9 @@ key.
     only when one batched status query shows every pull request in the chain
     with the Ready status, set by the reviewer. Then the architect tells the
     sessions: items In Progress first, then the current iteration, each session
-    taking its new item from `.claude/scripts/select-next.sh --stream <the
-    session's stream label>`, which returns Not Ready issues before any new issue;
-    when it exits 3, select nothing and stop.
+    receiving assignments from its project Director. Resolve Not Ready issues
+    in the session's stream before selecting a new issue. If the backlog read
+    fails, keep the assignment pending.
 11. **No agent merges.** The product owner merges the chain
     ([branching-and-queue.md](branching-and-queue.md) rule 6).
 

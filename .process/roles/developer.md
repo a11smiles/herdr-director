@@ -118,11 +118,8 @@ acceptance criterion.
 3. Before any run in a tree whose sources were replaced (an export, a copy, a
    restored mutant), delete its build outputs or build without incremental
    reuse, and show the built output holds the code meant to be tested. Make
-   an export with the script the project's testing procedure (the
-   `domain-rule-testing` skill) names, `.claude/scripts/export-tree.sh
-   <commit>`, and plant mutants in the workspace
-   `.claude/scripts/mutant-workspace.sh` prepares, as the testing procedure
-   (the `domain-rule-testing` skill) says.
+   an export of the named commit using the project's testing procedure.
+   Plant mutants in the disposable workspace that procedure prepares.
 
 ## 4. Run the task's stream tests before handoff
 
@@ -137,8 +134,7 @@ acceptance criterion.
    environmental.
 3. Run the project's copy-paste check, where it has one, in an export of
    tracked files, never the live tree: make the export and run the check with
-   the script the project's testing procedure (the `domain-rule-testing`
-   skill) names, `.claude/scripts/export-tree.sh`.
+   the command specified by the project's testing procedure.
 4. A test that fails intermittently is a defect, reported with a proposed fix
    the first time it is seen.
 5. Run every folder, lock or registered entry the code creates and must remove

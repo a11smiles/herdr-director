@@ -19,8 +19,7 @@ head after its configured gates pass.
 
 When QA or design review overlaps active edits, sequence the work or give the reviewer
 a scratch copy of the named commit. Use the project's documented export command when
-available (for example, `.claude/scripts/export-tree.sh <commit>` in a
-`domain-rule-testing` skill).
+available. The project's testing skill supplies its export procedure.
 
 Own incidental findings from any participant. Deduplicate each finding and
 file it as its own debt Requirement with atomic Tasks through the project's
