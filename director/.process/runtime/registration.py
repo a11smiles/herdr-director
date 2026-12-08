@@ -118,6 +118,8 @@ def registered_remote(binding,profile):
 def previous_validator(root, path):
     previous = {
         ".github/workflows/pr-metadata.yml": {"3191d579892f472be37335efe1a33dad573a1f0dd518289a660c39972027248f",
+                                             "a82da9252f9309f2d2e5ba12c80e3cc9e9caac0c54a9bd96b13e6898e943a7a9",
+                                             "9e34ff883eec9c8a1ca68f7d7849cd36d557847aa1f8c32d297392f045962792",
                                              "10e72ff7af09ec850b0e33f6b33b5a972c01cb5e0dc3ce6ed23d3b15e72d450e",
                                              "84846cd14b5be9320972659f70a83129a022627738a5f3cb9911fed30c86a54b",
                                              "aaf303d70bce46f4e7b2a40ca93b18c9c940a3a1b579f36c4fdbd3f6b9213130",
