@@ -298,7 +298,7 @@ issue-creation script. This file names none of them.
    finding at or above `prMetadata.security.blockAtLevel`) is dropped from
    the train as for a failed check; the other findings stay recorded in the
    train-metadata block for the product owner. Then run
-   `"$kit/scripts/train-promote" <pr>` for promotion and the `backlog-management` status update (`../scripts/train-promote.py:586–627,663–698`). It retitles the pull request, marks
+   `/run/process-kit/scripts/train-promote <pr>` for promotion and the `backlog-management` status update (`../scripts/train-promote.py:586–627,663–698`). It retitles the pull request, marks
    it ready, sets its description from the record, merges it with
    `train.mergeMethod` at the recorded head, confirms the default branch
    holds each included pull request's head and that the host shows each one

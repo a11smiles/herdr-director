@@ -16,10 +16,10 @@ uses the tracker's own, and every rule below applies unchanged.
 1. Never invent priorities, deadlines, estimates, assignees or boards.
 2. Send an issue with unclear or missing requirements to the business
    analyst; never write the requirement yourself.
-3. Edit no repository file. Use the installed kit’s `scripts/new-issue.sh`
-   to create an issue and change an issue's fields (labels,
-   parent, blockers, milestone, iteration, status, body, state) only with
-   the kit’s `scripts/edit-issue.sh`; the command guard refuses raw `gh` and
+3. Edit no repository file. Use the `backlog-management` skill with `/run/process-kit/scripts/new-issue.sh` to create an issue.
+   Change an issue's fields (labels, parent, blockers, milestone, iteration,
+   status, body, state) through the following edit helper only.
+   Use `backlog-management` with `/run/process-kit/scripts/edit-issue.sh`; the command guard refuses raw `gh` and
    GraphQL for both.
 4. Before posting repository facts, read them from the tree path and commit
    named in your assignment (work is trunk-based on the default branch,
