@@ -27,7 +27,7 @@ here.
 - Where a row needs a server pool, it uses the session's pool from
   `sqlPools`. This applies only when `project.json` has `sqlPools`.
 - The project's own notes on meeting a row's constraints are in
-  `../project/`, when it has them.
+  project-root `.process-records/notes/qa.md`, when present.
 
 ## Rules
 
@@ -62,7 +62,7 @@ here.
    result or run and conditions its ruling names; every other result follows
    rule 3. The project records each exemption, with the product owner's
    words, the time received and the condition that ends it, in
-   `../project/qa-matrix-exemptions.md`. A project with no exemptions leaves
+   project-root `.process-records/notes/qa-matrix-exemptions.md`. A project with no exemptions leaves
    that file out. An exemption ends when its condition is met; the row then
    follows rule 3 again.
 5. **Heavy rows run to completion under the slot ceiling.** A heavy row

@@ -3,7 +3,7 @@ record-exemption skill names.
 
 `record <pr> --quote <text> --received "received by HH:MM:SS EST" --source <https url> --line <line> [--line ...]`
 validates the lines against delivery-check at the PR's head, posts the `Product-owner delivery exemption` comment
-(.process/project/delivery-exemptions.md), writes or extends the entry `## DE-<n>` of wiki/context/Delivery-Exemptions.md
+(skills/record-exemption/SKILL.md in the kit), writes or extends the entry `## DE-<n>` of wiki/context/Delivery-Exemptions.md
 in the current checkout, commits that one file on the PR's branch, pushes it, and reads delivery-check back. It is the
 one sanctioned way to write an entry, run only by the document-writer role in a clean checkout of the PR's branch at its
 head. An entry is reused when its whole Quote field holds the quote and time as one of its approvals; the copies of it
@@ -57,10 +57,10 @@ HEADING = "## " + delivery_check.EXEMPTION_HEADING_TEXT
 UNTIL = "while the commit is one of the PR's own commits; once it leaves them, delivery-check prints the entry as unused"
 JUSTIFICATION = "Product-owner exemption of delivery-check lines (#2334)."
 NOT_EXEMPTABLE = ('not exemptable: %%s: only "%s" or "%s" may be exempt; a body check, a test, build, matrix, CodeQL, '
-                  'conflict or review result, or an unnamed commit never is (.process/project/delivery-exemptions.md, An '
-                  'entry)' % delivery_check.EXEMPTABLE_FORMS)
+                  'conflict or review result, or an unnamed commit never is (installed kit: '
+                  'skills/record-exemption/SKILL.md)' % delivery_check.EXEMPTABLE_FORMS)
 QUOTE_CHARS = ("the quote holds a double quotation mark (or a line break), which the #2323 comment format can't hold "
-               "exactly (.process/project/delivery-exemptions.md, The comment, part 2); the quote is never changed")
+               "exactly (installed kit: skills/record-exemption/SKILL.md); the quote is never changed")
 OPEN_LIMIT = 200
 SPAN = re.compile(r"PR #[0-9]+, task #[0-9]+")
 COMMIT = re.compile(r"\bcommit ([0-9a-fA-F]{8})\b")
@@ -201,7 +201,7 @@ def approval(quote, received):
 
 
 def comment_body(quote, received, source, link, lines):
-    """The exemption comment, in the format of .process/project/delivery-exemptions.md."""
+    """The exemption comment, in the installed record-exemption procedure's format."""
     return "\n".join([HEADING, "", "**Approval (product owner):**", "- " + approval(quote, received), "",
                       "**Source:** " + source, "", delivery_check.WIKI_ENTRY_LABEL + " " + link, "",
                       delivery_check.EXEMPT_LINES_LABEL, delivery_check.FENCE, *lines, delivery_check.FENCE, ""])

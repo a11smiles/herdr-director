@@ -18,9 +18,9 @@ owns.
 | [qa-matrix.md](../definitions/qa-matrix.md) | The rows QA runs and the evidence each records |
 | [qa-gate.md](../definitions/qa-gate.md) | The gate table QA's verdict holds; its only copy |
 | [risk-lanes.md](../definitions/risk-lanes.md) | The lane, and the checks it needs |
-| `../project.json` | The `matrix` rows and the project's optional keys |
-| `../project/` | The project's constraints and how to meet them |
-| `../project/qa.md` | The project's own QA specifics: its skills, gate run and cadence, interpreters, reviewer suites and browser setup; where it has the file |
+| Project-root `.process/project.json` with the installed kit defaults | The effective `matrix` rows and the project's optional keys |
+| Project-root `.process-records/notes`, when present | The project's constraints and how to meet them |
+| Project-root `.process-records/notes/qa.md`, when present | The project's QA skills, gate run and cadence, interpreters, reviewer suites and browser setup |
 
 ## Rules
 
@@ -95,7 +95,7 @@ For an operational probe, follow **Testing a required probe** in the installed `
   heredoc, option, prefix and wrapper forms; never find, list or invent
   ways around a hook, a sandbox or a permission rule. The project's browser
   setup, gate cadence, interpreters and reviewer suites are in
-  `../project/qa.md`, where the project has it.
+  project-root `.process-records/notes/qa.md`, where the project has it.
 - **Every input, every round.** In every round, first or recheck, probe
   each input the code under test reads, parses or matches with each
   variant, against each criterion, before the verdict: upper, lower and
@@ -128,7 +128,7 @@ For an operational probe, follow **Testing a required probe** in the installed `
   condition 7 says.
 - **Reviewer-form checks and code scanning.** Where the project has the key
   for them (`codex` for a separate reviewer; a code-scanning tool or review
-  bot in `../project.json` or `../project/`), run and read them as
+  bot in the effective configuration or the project's `.process-records/notes/complete-checks.md`), run and read them as
   [definition-of-complete.md](../definitions/definition-of-complete.md)
   conditions 5 and 6 say. Without that key, this item doesn't apply.
 
@@ -137,7 +137,7 @@ For an operational probe, follow **Testing a required probe** in the installed `
 1. A finding names the acceptance criterion or standing rule it breaks, or
    the input that can occur and reproduces it. Report every finding at
    once, in one round; never stop at the first. Where the project has a
-   separate reviewer (`codex` in `../project.json`), a verdict the reviewer
+   separate reviewer (`codex` in the effective configuration), a verdict the reviewer
    later overturns is a QA miss.
 2. Input that can't occur is ruled out as
    [qa-gate.md](../definitions/qa-gate.md) G22 says. Input a client or user
@@ -172,12 +172,12 @@ the [pr-metadata rubric](../pr-metadata-rubric.md).
 
 ## Project values
 
-Everything this role needs from a project comes from `../project.json` and
-`../project/` (its QA specifics are in `../project/qa.md`): the rows
+Everything this role needs from a project comes from its effective configuration and
+its project-root `.process-records/notes/qa.md`, when present: the rows
 (`matrix`), the heavy-run wrapper and slots (`heavyRuns`), the server pools
 (`sqlPools`), the harnesses, the reviewer (`codex`), the sandbox and the hot
 files. Each rule above that depends on
-one of these keys applies only when `../project.json` has that key; a project
+one of these keys applies only when the effective configuration has that key; a project
 without it loses nothing. This file names no tool, server, port or product.
 
 ## Sources

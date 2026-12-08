@@ -46,7 +46,7 @@ the head's project.json (--ref form) and the exemptions must be regular files, o
 A row's command runs exactly as written, from its `cwd` in the clone (the clone's root when
 left out), with every PLACEHOLDER replaced by the PR number; a `heavy` row runs as the head's HEAVY_LOCK with that
 command. A row's `note` is printed on stderr before it runs, never parsed. Rows named in the head's
-.process/project/qa-matrix-exemptions.md (EXEMPTIONS), by matrix id in the table's first cell, keep their own result
+.process-records/notes/qa-matrix-exemptions.md, by matrix id in the table's first cell, keep their own result
 with EXEMPT and the ruling beside it.
 
 A row's result: PASS on exit 0; BLOCKED when it can't start, its folder isn't at the head, can't have its refusal file
@@ -114,7 +114,7 @@ PLACEHOLDER = "<pr number>"
 PROJECT = os.path.join(".process", "project.json")
 RETIRED_OFFLINE_LAUNCHER = ".process/project/train-check.sh"
 RETIRED_OFFLINE_TREE_ENTRY = "100644 blob 044c9575e83f219d3ef878cd91d8cc7133d8417c\t" + RETIRED_OFFLINE_LAUNCHER
-EXEMPTIONS = os.path.join(".process", "project", "qa-matrix-exemptions.md")
+EXEMPTIONS = os.path.join(".process-records", "notes", "qa-matrix-exemptions.md")
 HEAVY_LOCK = os.path.join(".process", "scripts", "heavy-lock")
 WAITED = re.compile(r"heavy-lock: waited ([0-9]+\.[0-9]) s for a slot \(waiting time, not working time\)")
 WAIT_REFUSAL = re.compile(r"heavy-lock: refused after waiting ([0-9]+) s: .+")
@@ -314,7 +314,9 @@ def read_exemptions(clone, ids):
     """{matrix id: ruling} from the head's exemptions table; none when the file is missing."""
     path = os.path.join(clone, EXEMPTIONS)
     if not os.path.lexists(path):
-        return {}
+        path = os.path.join(clone, ".process", "project", "qa-matrix-exemptions.md")
+        if not os.path.lexists(path):
+            return {}
     name = os.path.basename(EXEMPTIONS)
     try:
         with regular_file(path, name) as f:
