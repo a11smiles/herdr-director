@@ -328,7 +328,7 @@ class DirectorChannel:
         queue["finished"]=[number for number in queue.get("finished",[]) if number==issue]
         def enabled():
             _,state=self.store.read()
-            if state["owner"]!=owner or state["epoch"]!=epoch:
+            if not self.enabled() or state["owner"]!=owner or state["epoch"]!=epoch:
                 raise Refused("split registration lost its owning Director")
             require_capacity(state,self.broker.capacity)
             return True

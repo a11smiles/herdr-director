@@ -263,7 +263,7 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
 // The automation form's model and reasoning controls: suggestions and levels per agent, picking them, what's saved,
 // that switching agent clears them (they belong to the agent), and that a bad model name is refused.
 {
-  const { automationsView } = await import(new URL("../../mods/director/views/automations.js", import.meta.url).href);
+  const { automationsView, autoStatus } = await import(new URL("../../mods/director/views/automations.js", import.meta.url).href);
   setCfg({ repos: [{ repo: "o/app", machines: { "": { clone: "~/p/app" } } }], types: { question: "Question", bug: "Bug" }, statuses: { question: { asked: "Asked", resolved: "Resolved" }, work: ["Complete"] }, projects: [], usage: [] });
   const self = Object.create(null);
   for (const [k, f] of Object.entries(automationsView)) if (typeof f === "function") self[k] = f.bind(self);
@@ -297,6 +297,12 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
 
   // The automation's page says which model its runs use (or that it's the agent's own default).
   const { A } = await import(new URL("../../mods/director/lib/automations.js", import.meta.url).href);
+  const previousState = A.state;
+  A.state = { ...previousState, directors: { "o/app": null }, once: { finished: 100 } };
+  const once = { repo: "o/app", active: true, schedule: { once: 100 } };
+  check("finished once automation stays Done after Director exits", autoStatus({ ...once, id: "finished" })[0] === "Done");
+  check("pending once automation stops with its Director", autoStatus({ ...once, id: "pending" })[0] === "Director stopped");
+  A.state = previousState;
   const { setShared: setSel } = await import(new URL("./stubs/herdr.mjs", import.meta.url).href);
   const base = { repo: "o/app", kind: "agent", agent: "codex", bypass: true, schedule: { cron: "0 * * * *" }, prompt: "Run the train.", active: true, created: Date.now() };
   A.items = [{ ...base, id: "a1", name: "Hourly train", model: "gpt-6.1-sol", reasoning: "medium" }, { ...base, id: "a2", name: "Old one" }];
