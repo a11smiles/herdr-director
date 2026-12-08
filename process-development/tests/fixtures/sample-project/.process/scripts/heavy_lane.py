@@ -1310,6 +1310,35 @@ def admission(lock, pid):
     return bool(lock.native_launch(pid, os.path.realpath(lock.__file__), lock.ADMISSION, "heavy-lock"))
 
 
+def launcher_admission(lock, launcher, child):
+    if admission(lock, launcher):
+        return launcher
+    if not sys.platform.startswith("linux"):
+        return None
+    keeper = lock.native_process(launcher)
+    parent = keeper[2]
+    if not admission(lock, parent):
+        return None
+    issuer = lock.native_process(parent)
+    if (keeper[:2] != issuer[:2] or os.getsid(launcher) != launcher
+            or os.getsid(child) != launcher or os.getpgid(child) != child):
+        return None
+    # An arbitrary reparented descendant has the keeper as its parent too.
+    # Only the native handle of the original child can authorize this link.
+    descriptors = "/proc/%d/fd" % launcher
+    for descriptor in os.listdir(descriptors):
+        try:
+            if os.readlink(os.path.join(descriptors, descriptor)) != "anon_inode:[pidfd]":
+                continue
+            with open("/proc/%d/fdinfo/%s" % (launcher, descriptor)) as source:
+                if any(line.split() == ["Pid:", str(child)] for line in source):
+                    if lock.native_process_info(launcher)[:2] == (parent, keeper[3]):
+                        return parent
+        except FileNotFoundError:
+            continue
+    return None
+
+
 def kernel_owner(pid, home=None):
     """The session `pid` runs in (session_of), None when it can't be read."""
     lock = lock_module()
@@ -1336,15 +1365,18 @@ def run_owner(group, home=None):
     try:
         if os.getpgid(group) != group:
             return None
-        wrapper = lock.native_process(lock.native_process_info(group)[0])
+        wrapper_pid = lock.native_process_info(group)[0]
+        wrapper = lock.native_process(wrapper_pid)
         if not runs_script(lock, wrapper, WRAPPER_SCRIPT):
             return None
-        launcher = wrapper[2]
-        if not admission(lock, launcher):
-            slot = lock.native_process(launcher)
-            if not runs_script(lock, slot, TEST_SLOT_SCRIPT) or not admission(lock, slot[2]):
+        launcher = launcher_admission(lock, wrapper[2], wrapper_pid)
+        if launcher is None:
+            slot = lock.native_process(wrapper[2])
+            if not runs_script(lock, slot, TEST_SLOT_SCRIPT):
                 return None
-            launcher = slot[2]
+            launcher = launcher_admission(lock, slot[2], wrapper[2])
+            if launcher is None:
+                return None
         return session_of(launcher, home or account_home(), lock)
     except (OSError, ValueError, IndexError, TypeError, OverflowError, KeyError, lock.Failure):
         return None
