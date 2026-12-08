@@ -335,6 +335,9 @@ class Malformed(Exception):
 class Refusal(Exception):
     """A missing or invalid input or a broken rule, named in the message: it is printed with the usage, exit code 2."""
 
+class IdentifierRefusal(Refusal):
+    """A decimal outside the public identifier grammar has a one-line diagnostic."""
+
 
 FENCE = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")  # a fence's opening run: backticks (no backtick after) or tildes
 
@@ -540,6 +543,8 @@ def plain_number(option, value):
     """The issue number a plain ASCII decimal value is; any other form (zero, a sign, a space, a comma list, another
     repository, a URL) is a Refusal naming the option and the value."""
     if not re.fullmatch(r"[1-9][0-9]{0,8}", value):
+        if len(value) > 9 and value.isdecimal() or any(c.isdigit() and not c.isascii() for c in value):
+            raise IdentifierRefusal("%s requires at most nine ASCII digits" % option)
         raise Refusal(NOT_PLAIN % (option, value))
     return int(value)
 
@@ -1723,6 +1728,8 @@ def local_spec(args):
         spec = build_spec(args, found, text)
         check_body(spec.kind, text)
         return spec, 0, ""
+    except IdentifierRefusal as error:
+        return None, 2, "new-issue: %s" % error
     except Refusal as error:
         return None, 2, "new-issue: %s\n%s" % (error, usage())
 
