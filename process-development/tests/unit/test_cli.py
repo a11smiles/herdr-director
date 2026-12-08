@@ -34,6 +34,14 @@ class CliTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertIn("is open to other users", result.stderr)
             self.assertEqual(set(root.rglob("*")), before)
+            nested = root / "absent" / "leases" / "project"
+            config = json.loads((policy / "project.json").read_text())
+            config["sqlPools"]["leaseDir"] = str(nested)
+            (policy / "project.json").write_text(json.dumps(config))
+            result = subprocess.run([PROGRAM.parents[1] / "scripts/sql-lease", "free"], env=env, cwd=root,
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(nested.parent.stat().st_mode & 0o777, 0o700)
 
     def test_tracker_identifiers_are_bounded_before_the_first_remote_read(self):
         scripts = PROGRAM.parents[1] / "scripts"

@@ -172,11 +172,10 @@ regressions.
      reported as not executed, never moved to a development server.
    - **Off-limits servers.** The reviewer never creates a database or login
      on the servers development shares, which the project lists.
-   - **Own containers.** The reviewer may start what a documented runner
-     starts, such as a private database container, only with a port setting
-     from the reviewer's range (one value per concurrent review), its own
-     setup-state folder and container names, and the load limit and review
-     cap still applying.
+   - **Own containers.** Use the project's documented review command through
+     the [test-environment skill](../skills/test-environment/SKILL.md). The wrapper
+     assigns the port offset and setup folder for the run. Let the documented
+     fixture manage its private containers and verify their cleanup.
    - **Own copies and data.** Each review runs on its own exported copy of
      the exact commit, with fresh synthetic data only when its checks need
      it, and no fixture shared between suites.
