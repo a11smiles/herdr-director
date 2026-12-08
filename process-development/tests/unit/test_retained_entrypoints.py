@@ -5,6 +5,7 @@ import json
 import shutil
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,6 +14,14 @@ SCRIPTS=Path(__file__).resolve().parents[2]/"kit/scripts"
 
 
 class WrapperTests(unittest.TestCase):
+    def test_project_entries_from_root_and_nested_in_embedded_and_shared_installations(self):
+        source = Path(__file__).resolve().parents[2]
+        fixture = source/"tests/fixtures/project_entry_matrix.py"
+        result = subprocess.run([sys.executable, "-IB", fixture, SCRIPTS.parent],
+                                capture_output=True, text=True, timeout=180)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("48 verified entry-point cases", result.stdout)
+
     def test_row_runner_executes_offline_script_from_the_installed_kit(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
