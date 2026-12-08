@@ -796,7 +796,7 @@ def checked(argv, root):
         expected, argv = argv[1], argv[2:]
     delivery = argv[1:2] != [NO_DELIVERY]
     red = argv[1 if delivery else 2:]
-    if not argv or not argv[0].isdigit() or (red and (
+    if not argv or not re.fullmatch(r"[0-9]{1,9}", argv[0]) or (red and (
             len(red) < 4 or red[0] != "--red" or not SHORT_SHA.fullmatch(red[1]) and not SHA.fullmatch(red[1])
             or red[2] != "--")):
         print(USAGE, file=sys.stderr)
