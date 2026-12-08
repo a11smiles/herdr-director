@@ -50,8 +50,9 @@ class OnboardingSecurityTests(unittest.TestCase):
             subprocess.run(["git","-C",repo,"update-ref","refs/pull/7/head",head],check=True)
             git("notes","--ref=agent","add","-m",'{"agent":{"model":"author"}}',head)
             git("push","-q",str(repo),"refs/notes/agent")
+            git("remote","add","origin",str(repo))
             binding=dict(slug="org/project",root=str(root),branch="main",project={"prMetadata":{"security":{"blockAtLevel":"R3"}}})
-            cfg=dict(project="org/project",worktree=str(root),allowedSigners=str(allowed),machine="host",
+            cfg=dict(project="org/project",worktree=str(root),remote=str(repo),allowedSigners=str(allowed),machine="host",
                      targets={"development":{"model":"author"},"security":{"model":"reviewer","harness":"codex"}},
                      witness=str(root/"witness"))
             store=Store()
@@ -61,7 +62,6 @@ class OnboardingSecurityTests(unittest.TestCase):
                 self.assertTrue(reservations(store.state,"host"))
                 return dict(issue=None,pr=7,head=head,evidence=evidence,findings=[],verdict="pass")
             with (patch.object(security,"project_binding",return_value=binding),
-                  patch.object(security,"registered_remote",return_value=str(repo)),
                   patch.object(security,"target",return_value=pull),
                   patch.object(security,"assess",side_effect=report) as assess,
                   patch.object(security,"publish_security",side_effect=[Refused("unavailable"),72]) as publish):

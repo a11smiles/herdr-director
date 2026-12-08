@@ -165,7 +165,7 @@ def review(cfg, store, pr, head):
     binding = project_binding(cfg["worktree"])
     if cfg["project"]!=binding["slug"]:
         raise Refused("broker project differs from checkout")
-    origin = registered_remote(binding,{})
+    origin = registered_remote(binding,{"projectRemotes":{binding["slug"]:cfg["remote"]}})
     spec = cfg["targets"]["security"]
     project = binding["project"]
     model = spec.get("model")
