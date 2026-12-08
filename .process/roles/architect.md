@@ -13,6 +13,10 @@ delivered head. Verify that the PR body, QA ledger, predefined risk domains,
 security assessment and hosted checks describe that same head before the
 registered Complete writer runs.
 
+Leave landing to the product owner or the project's authorized twice-daily
+[merge train](../workflows/merge-train.md). The train promotes its reviewed
+head after its configured gates pass.
+
 When QA or design review overlaps active edits, sequence the work or give the reviewer
 a scratch copy of the named commit. Use the project's documented export command when
 available (for example, `.claude/scripts/export-tree.sh <commit>` in a
