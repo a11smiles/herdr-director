@@ -1,4 +1,7 @@
 from pathlib import Path
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -6,6 +9,24 @@ from kit.runtime.exemptions import review_exemptions,screen_train,Refused
 
 
 class ExemptionReviewTests(unittest.TestCase):
+    def test_unapproved_violation_on_a_task_without_a_milestone_keeps_its_drop(self):
+        development = Path(__file__).resolve().parents[2]
+        project = development / "tests/fixtures/sample-project"
+        code = """
+from types import SimpleNamespace
+from unittest.mock import patch
+import sys
+sys.path.insert(0, sys.argv[1])
+import record_exemption as recorder
+verdict = SimpleNamespace(pr=2126, needs=["seventh unapproved change"])
+with patch.object(recorder, "open_question", return_value=None), patch.object(recorder.subprocess, "run") as create:
+    result = recorder.file_question(verdict, 2081, {"milestone": None, "labels": []})
+    assert result == (2, "question not filed: task #2081 has no milestone")
+    create.assert_not_called()
+"""
+        subprocess.run([sys.executable, "-IBc", code, str(development / "kit/scripts")],
+                       env=dict(os.environ, PROCESS_PROJECT_ROOT=str(project)), check=True)
+
     def test_train_screen_uses_the_project_command_and_requires_exact_joined_heads(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
