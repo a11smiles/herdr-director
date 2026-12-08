@@ -37,6 +37,8 @@ class TrainReviewTests(unittest.TestCase):
         assessment.update(manual=[dict(claim=1,outcome="found",source="The repository guide records the rule at line 9.")],
                           findings=[],candidates=[])
         verify_provenance_assessment(self.packet,action,assessment,"approved")
+        assessment["summary"]="All measured claims verified."
+        verify_provenance_assessment(self.packet,action,assessment,"approved")
         for change in (dict(manual=[]),dict(body="other"),dict(manual=[dict(claim=1,outcome="not-found",source="Issue checked.")]),
                        dict(candidates=[dict(id="unknown",result="supports")])):
             with self.assertRaises(Refused):
