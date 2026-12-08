@@ -132,12 +132,13 @@ class CoachingMetadataTests(unittest.TestCase):
             meta = dict(agents=[],assessments=dict(risk=dict(level="unknown",assessor=None,domains=["ci-cd"]),
                                                    confidence=dict(level="unknown",assessor=None,basis=[],limitations=[])))
             body = "Lane: High\n\n<!-- pr-metadata:\n"+json.dumps(meta)+"\n-->\n"
-            pull = dict(pr=12,head=head,base="main",state="OPEN",body=body,unresolved=[dict(thread="T1")])
+            pull = dict(pr=12,head=head,base="main",baseOid="b"*40,state="OPEN",body=body,unresolved=[dict(thread="T1")])
             risk = dict(floor="R2",intermediate=dict(verdict="pending"))
             evidence = dict(risk=risk,confidence=dict(ceiling="C2"),lane=dict(value="High"))
             measurement = dict(current=True,valid=False,validationReport="missing assessor",evidence=evidence)
             binding = dict(root=tmp,slug=state["project"],branch="main")
-            review = dict(action="security",head=head,verdict="pass",review=52)
+            review = dict(action="security",head=head,base=pull["baseOid"],verdict="pass",review=52)
+            job["securityReview"] = dict(review, base="c"*40)
             with patch("kit.runtime.config.project_binding",return_value=binding), \
                  patch("kit.runtime.pull_review.review_checkout",side_effect=lambda _:nullcontext(binding)), \
                  patch("kit.runtime.pull_review.inspect_pull",side_effect=lambda *a,**k:dict(pull)), \
