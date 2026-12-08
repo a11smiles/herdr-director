@@ -47,8 +47,7 @@ class Journal:
             "user.name=Process journal",
             "-c",
             "user.email=process@localhost",
-            "-C",
-            str(self.cache),
+            "--git-dir=" + str(self.cache),
             *args,
         ]
         p = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=60, env=env)
