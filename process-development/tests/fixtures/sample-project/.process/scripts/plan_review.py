@@ -1159,7 +1159,11 @@ def plan_record_moves(root, base, spec):
 def task_diff(root, record_file):
     """The Diff of the work in `root`, leaving out the plan record `record_file` (relative to `root`)."""
     base = git_output(root, "merge-base", "HEAD", default_ref(root)).decode("utf-8", "replace").strip()
-    spec = ("--", ".", ":(exclude)%s" % record_file)
+    record_dir, record_name = os.path.split(record_file)
+    excluded = {record_file}
+    if record_dir in (PLANS, ".process/plans") and record_name.endswith(".json"):
+        excluded.update(folder + "/" + record_name for folder in (PLANS, ".process/plans"))
+    spec = ("--", ".", *(":(exclude,literal)" + path for path in sorted(excluded)))
     moved = [path for pair in plan_record_moves(root, base, spec) for path in pair]
     patch = git_output(root, "diff", "--binary", "--find-renames=100%", base, "--",
                        *(":(literal)%s" % path for path in moved)) if moved else b""
@@ -1168,7 +1172,7 @@ def task_diff(root, record_file):
     changed = git_output(root, "diff", "--name-only", "--no-renames", "-z", base, *spec)
     others = git_output(root, "ls-files", "--others", "--exclude-standard", "-z")
     names = sorted(os.fsdecode(name) for name in others.split(b"\0") if name)
-    untracked = [(name, untracked_bytes(root, name)) for name in names if name != record_file]
+    untracked = [(name, untracked_bytes(root, name)) for name in names if name not in excluded]
     paths = {os.fsdecode(name) for name in changed.split(b"\0") if name} | {name for name, _ in untracked}
     return Diff(patch, untracked, paths)
 
@@ -1183,21 +1187,29 @@ def relocated_scope(root, allowed):
     if not project_paths:
         return allowed
     base=git_output(root,"merge-base","HEAD",default_ref(root)).decode().strip()
-    manifest=".process/project/approved-path-moves.json"
+    manifests={"tools/approved-path-moves.json",".process/project/approved-path-moves.json"}
     def tracked(paths):
         rows=git_output(root,"--no-replace-objects","ls-tree","-z",base,"--",
                         *[":(literal)"+path for path in sorted(paths)])
         return {os.fsdecode(path):meta.split()[0] for row in rows.split(b"\0") if row
                 for meta,path in [row.split(b"\t",1)]}
-    present=tracked(project_paths|{manifest})
+    present=tracked(project_paths|manifests)
     missing=project_paths-present.keys()
-    if not missing or present.get(manifest)!=b"100644":
+    candidates=manifests & present.keys()
+    if not missing or not candidates:
         return allowed
+    if len(candidates)!=1:
+        raise Refused("plan-review: ambiguous approved path move inventory")
+    manifest=candidates.pop()
+    if present[manifest]!=b"100644":
+        raise Refused("plan-review: invalid approved path move inventory")
     try:
         table=json.loads(git_output(root,"--no-replace-objects","show",base+":"+manifest))["moves"]
         proposed={old:table[old] for old in missing if old in table}
         if any(not isinstance(path,str) or scope_path_problem(path) for path in proposed.values()):
             raise ValueError("malformed destination")
+        if any(list(table.values()).count(destination)!=1 for destination in proposed.values()):
+            raise Refused("plan-review: ambiguous approved path destination")
     except (ValueError,KeyError,TypeError) as error:
         raise Refused("plan-review: invalid approved path move inventory") from error
     if not proposed:
