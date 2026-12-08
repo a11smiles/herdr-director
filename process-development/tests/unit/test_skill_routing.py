@@ -18,7 +18,7 @@ class SkillTests(unittest.TestCase):
                 link = "../../skills/record-exemption/SKILL.md#verify-at-train-time"
                 with self.subTest(name=name):
                     self.assertIn(f"]({link})", guide.read_text())
-                    self.assertEqual((guide.parent / link.split("#")[0]).resolve(), target)
+                    self.assertTrue((guide.parent / link.split("#")[0]).samefile(target))
             self.assertIn("## Verify at train time", procedure)
             self.assertIn("verify-train <pr>", procedure)
             self.assertIn("verify-train <prs> --apply --train <train> --report <file>", procedure)
