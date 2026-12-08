@@ -595,7 +595,8 @@ class DirectorChannel:
                 if state["owner"]!={"machine":self.cfg["machine"],"terminal":terminal}:
                     raise Refused("review evidence requires current project ownership")
                 issue=packet["issue"]
-                if str(issue) not in state.get("tasks",{}) and str(issue) not in state.get("planHistory",{}):
+                adopted=state.get("migrationInventory",{}).get(str(issue),{})
+                if not adopted and str(issue) not in state.get("tasks",{}) and str(issue) not in state.get("planHistory",{}):
                     raise Refused("unknown task")
                 def finding(action):
                     return action_area(self.cfg,action["id"])/("finding-"+action["finding"])
@@ -611,6 +612,13 @@ class DirectorChannel:
                                     observation=action.get("missingVerdict"),ordinal=action["ordinal"],
                                     previousVerdict=last_authoritative_review(state,action,lambda prior:load_review(self.cfg,prior)))
                         break
+                if result is None and adopted.get("pr"):
+                    from .directions import effective
+                    rows=[{k:a[k] for k in ("id","stage","reviewStage","status","disposition","assessment","inputHead","subject")
+                           if k in a} for a in state["actions"].values() if a["issue"]==issue and
+                          a["stage"] in {"qa","conformance","native-review","delivery-review"}]
+                    result=dict(issue=issue,pr=adopted["pr"],observedHead=adopted["head"],reviews=rows,
+                                directions=effective(self.cfg,state,issue,"conformance"),planReview=history)
                 if result is None and not history["turnsUsed"]:
                     raise Refused("task has no current stopped review")
                 stop=state.get("tasks",{}).get(str(issue),{}).get("reviewStop",{})

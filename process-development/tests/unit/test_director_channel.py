@@ -157,6 +157,34 @@ class DirectorChannelTests(unittest.TestCase):
             self.assertEqual(output["planReview"],dict(turnsUsed=6,changedRevisions=1,completeHistory=True,latest=last))
             self.assertEqual(store.state["actions"],{})
 
+    def test_review_evidence_for_an_adopted_pr_reads_receipts_and_scope_without_dispatch(self):
+        from test_effects import MemoryStore
+        from kit.runtime.directions import record_direction
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg=dict(project="r",machine="m",worktree=tmp,witness=tmp+"/head",workerImage="image")
+            launch="d"*64
+            mount_mailbox(cfg,launch,["docker","run","image"])
+            area=mailbox(cfg,launch)
+            store=MemoryStore()
+            owner=dict(machine="m",terminal="t1")
+            store.state.update(owner=owner,directorLaunch=dict(owner,id=launch,state="launched"),
+                               migrationInventory={"413":dict(pr=440,head="a"*40)})
+            qa=dict(id="q",issue=413,stage="qa",status="settled",disposition="approved",inputHead="a"*40)
+            store.state["actions"]={"q":qa,"other":dict(qa,id="other",issue=412)}
+            direction=record_direction(cfg,store,dict(scope=dict(issue=413,action="conformance"),
+                instruction="Keep the two incidental findings in backlog.",source="owner comment",supersedes=None))
+            channel=DirectorChannel(cfg,store,Mock(),Mock())
+            self.addCleanup(channel.close)
+            tip=store.tip
+            with patch("kit.runtime.director_channel.find_director",return_value="t1"):
+                (area/"requests/request").write_text(json.dumps(dict(nonce=str(uuid4()),operation="review-evidence",issue=413)))
+                channel.process(area)
+            result=json.loads((area/"replies/response").read_bytes())["result"]
+            self.assertEqual((result["pr"],result["observedHead"]),(440,"a"*40))
+            self.assertEqual([row["id"] for row in result["reviews"]],["q"])
+            self.assertEqual([row["id"] for row in result["directions"]],[direction["id"]])
+            self.assertEqual(store.tip,tip)
+
     def test_director_can_read_but_cannot_author_an_owner_instruction(self):
         from kit.runtime.directions import record_direction
         from test_effects import MemoryStore
