@@ -190,8 +190,19 @@ def main(argv=None):
     status.add_argument("--project", type=Path, required=True)
     status.add_argument("--remote")
     status.add_argument("--cache", type=Path)
+    bisect=commands.add_parser("train-bisect",help="estimate or run measured failing rows on train prefixes")
+    bisect.add_argument("--project",type=Path,default=Path.cwd())
+    bisect.add_argument("--record",type=Path,required=True)
+    bisect.add_argument("--rows",required=True,help="comma-separated NEW or TRAIN-ONLY row IDs")
+    bisect.add_argument("--evidence",type=Path,help="measured train evidence.md when the record has no matrix timings")
+    bisect.add_argument("--dry-run",action="store_true",help="print the cost estimate and exit before opening a worker")
     args = parser.parse_args(argv)
     try:
+        if args.operation=="train-bisect":
+            from .train_bisect import registered_search,run_with_estimate
+            run_with_estimate(args.record,args.rows.split(","),args.dry_run,
+                              lambda record,rows:registered_search(args.project,record,rows),evidence=args.evidence,project=args.project)
+            return 0
         if args.operation=="entry":
             release=Path(__file__).resolve().parents[1]
             target=release/public_entries[args.name]

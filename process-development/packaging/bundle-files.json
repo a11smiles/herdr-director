@@ -428,6 +428,7 @@
   "scripts/train-promote.py",
   "scripts/train-publish",
   "scripts/train-publish.py",
+  "scripts/train-bisect",
   "scripts/train-record",
   "scripts/train-record.py",
   "scripts/train-record.schema.json",

@@ -244,7 +244,14 @@ issue-creation script. This file names none of them.
    the machine's one-minute load is above the load limit the project's train
    file gives, where it gives one. A row that can't run, or needs a pool it
    can't get this way, is BLOCKED with its reason.
-4. **Baseline failures.** For each failing row, rerun it with the project's
+4. **Baseline failures.** To preview the bisection for measured NEW or TRAIN-ONLY
+   rows, run `~/.process/scripts/train-bisect --record <record.json> --rows <id,...> --dry-run`.
+   The first line gives the maximum remaining prefix runs for this train head and
+   estimated minutes using measured row wall time. Supply `--evidence <evidence.md>`
+   for an offline preview when the train record lacks its row timings. With an
+   active promotion the command can read its archived evidence. Dry-run exits
+   after the estimate. Scheduled promotion records the same estimate before probing.
+   For each failing row, rerun it with the project's
    qa-matrix command (`baselineCompare.qaMatrix`) in its
    `--ref <train head> --rows <id>` form, then run
    `.process/scripts/baseline-compare --evidence <folder>` on that evidence
