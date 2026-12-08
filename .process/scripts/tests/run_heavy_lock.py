@@ -1683,6 +1683,22 @@ class WrapperKilledTests(TreeCase):
         code = self.killed(process)
         self.assertEqual((-9,) + self.expected(process.pid, command), (code,) + self.outcome(worker, release))
 
+    def test_orphan_deadline_retires_worker_before_reusing_its_slot(self):
+        self.write_project(dict(MINIMAL, heavyRuns={"orphanReclaimSeconds": 2}))
+        command, ready, release = self.workload_command("worker")
+        owner = self.start(["--wait", "0"] + command, self.wrapper_env(), program=[self.wrapper])
+        worker, = self.started(ready)
+        self.assertEqual(self.killed(owner), -signal.SIGKILL)
+        try:
+            code, _, lines = self.run_lock(["--wait", "3", sys.executable, "-I", "-c", "pass"])
+            self.assertEqual(code, 0, lines)
+            self.assertFalse(alive(worker))
+            self.assertEqual(sum("reclaimed slot-1" in line for line in lines), 1)
+        finally:
+            open(release, "w").close()
+            self.wait_gone(worker)
+            self.wait_free("slot-1")
+
     @unittest.skipUnless(sys.platform == "darwin" and os.getuid() != 0, "ordinary macOS user required")
     def test_foreign_denial_releases_but_own_denial_retains_the_orphan_slot(self):
         # The PID and credentials are real. Only the session-inspection error is injected.
