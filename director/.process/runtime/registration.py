@@ -138,6 +138,7 @@ def previous_validator(root, path):
                                                    "9d9be11d8af8868f3033108e853c52dd86546afccb54071dd9882764c892451e",
                                                    "1b5a9f023dc22b10adba018dd1831579e7c28e3bb11b62f85233b5b8e1bcee68",
                                                    "c0a7006ce8557c08813573a2b55c1ed19efcda695a0597694808490beb30cc2f",
+                                                   "2c0810f56e0b5655a37394e095a172b0a18d760c52b9425a9ce4fbff86563f96",
                                                    "4f306d97bf8186d26868cf70ff3a11c08dda0b7a3794eba414a2f42f5d0fe831"},
     }
     digests = previous.get(path.relative_to(root).as_posix(), set())

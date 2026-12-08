@@ -3,14 +3,29 @@ import tempfile
 import unittest
 import runpy
 import ast
+import gzip
 import html
 import textwrap
 from unittest.mock import patch
 
 from kit.runtime.registration import project_validator_files
+from kit.runtime.config import Refused
 
 
 class OrdinaryMetadataWorkflowTests(unittest.TestCase):
+    def test_upgrade_recognizes_9c4f302_validator_and_preserves_edits(self):
+        original = Path(__file__).resolve().parents[1] / "fixtures/hosted/pr-metadata-9c4f302.py.gz"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            path = root / ".github/process-validator/pr-metadata.py"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(gzip.decompress(original.read_bytes()))
+            self.assertNotEqual(project_validator_files(root)[path], path.read_bytes())
+            with path.open("ab") as out:
+                out.write(b"\n")
+            with self.assertRaisesRegex(Refused, "project validator differs"):
+                project_validator_files(root)
+
     def test_rendered_diagnostic_fits_the_hosted_comment_budget(self):
         kit = Path(project_validator_files.__code__.co_filename).resolve().parents[1]
         template = (kit/"templates/ordinary-pr-metadata.yml").read_text()
