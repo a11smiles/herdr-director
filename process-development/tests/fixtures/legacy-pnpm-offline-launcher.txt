@@ -1,0 +1,18 @@
+#!/bin/sh
+# Run a Glory package check in the disconnected train checkout.
+set -eu
+if [ "$#" -ne 1 ]; then
+  echo 'usage: train-check.sh <package-script>' >&2
+  exit 2
+fi
+store=$(mktemp -d)
+trap 'rm -rf "$store"' EXIT
+mkdir "$store/v10"
+cache=${GLORY_PNPM_STORE:-/opt/glory-store}/v10
+for name in files index; do
+  test -d "$cache/$name" || { echo "Missing worker dependency cache: $cache/$name" >&2; exit 1; }
+  ln -s "$cache/$name" "$store/v10/$name"
+done
+CI=true pnpm install --offline --frozen-lockfile --store-dir "$store"
+# Next reads CIRCLE_NODE_TOTAL when sizing static-page workers. The train grants one CPU.
+CIRCLE_NODE_TOTAL=1 RAYON_NUM_THREADS=1 npm_config_workspace_concurrency=1 pnpm run "$1"
