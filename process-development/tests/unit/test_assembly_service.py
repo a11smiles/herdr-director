@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from kit.runtime.assembly_service import AssemblyService, isolate_build_failure
-from kit.runtime.plans import save_bytes
+from kit.runtime.plans import read_plan, save_bytes
 from kit.runtime.assembly_publish import verify_drop_receipts
 from kit.runtime.dispatch import Refused
 from test_effects import MemoryStore
@@ -35,7 +35,7 @@ class AssemblyServiceTests(unittest.TestCase):
                               (dict(root=tmp), dict(record=record, run="run")))), patch(
                               "kit.runtime.assembly_service.train_prefixes", return_value=["base", "pr"]), redirect_stdout(output):
                         result = isolate_build_failure({}, storage, job, "image", run=run)
-                    evidence = result["buildBisection"]
+                    evidence = json.loads(read_plan(storage, result["buildBisection"]))
                     self.assertEqual((evidence["builds"], evidence["maximumBuilds"]), (1, 1))
                     self.assertEqual(evidence["command"], command)
                     self.assertIn("1 of 1", output.getvalue())

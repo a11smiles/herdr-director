@@ -50,6 +50,10 @@ def build_bundle(binding,storage,saved,image,run=verify_build):
 
 
 def isolate_build_failure(binding,storage,job,image,run=verify_build):
+    """Probe at most 1 + ceil(log2(N)) builds for N new PRs, including the pre-run base.
+
+    The failing final build is already measured. Recovering a journaled probe costs zero new builds.
+    """
     build = json.loads(read_plan(storage,job["build"]))
     broken = build["checks"][-1]
     if build["passed"] or not broken["exit"] or build["image"]!=image:
@@ -76,12 +80,23 @@ def isolate_build_failure(binding,storage,job,image,run=verify_build):
             saved[str(i)] = dict(passed=measured["passed"],evidence=save_bytes(storage,canonical(measured)))
             decision = next_probe(commits,saved)
         result = dict(bisectedBuild=job["build"],buildProbes=saved)
+        if decision["next"] in ("identified", "failure-predates-selection"):
+            reference = decision.get("failing") or decision["evidence"]
+            failed = json.loads(read_plan(storage, reference))["checks"][-1]
+            lines = read_plan(storage, failed["log"]).decode("utf-8", errors="replace").splitlines()
+            builds, maximum = len(saved) - 1, 1 + (len(rows) - 1).bit_length()
+            evidence = dict(command=failed["command"], builds=builds, maximumBuilds=maximum,
+                            errors=[line for line in lines if "error" in line.casefold()][:10], tail=lines[-30:])
+            result["buildBisection"] = save_bytes(storage, canonical(evidence))
+            outcome = ("fails before this run's PRs" if decision["next"] == "failure-predates-selection"
+                       else f"attributed to PR #{rows[decision['index']-1]['pr']}")
+            print(f"Build bisection: {builds} of {maximum} builds, {outcome}", flush=True)
         if decision["next"]=="identified":
             drop = rows[decision["index"]-1]
-            failed = json.loads(read_plan(storage,decision["failing"]))["checks"][-1]
             drops = dict(job.get("buildDrops",{}))
             drops[str(drop["pr"])] = dict(pr=drop["pr"],head=drop["head"],issue=drop["issue"],
-                                          command=failed["command"],log=failed["log"],boundary=decision)
+                                          command=failed["command"],log=failed["log"],boundary=decision,
+                                          evidence=result["buildBisection"])
             return dict(result,next="assemble-train",buildDrops=drops)
         return dict(result,next="identify-build-failure" if decision["next"]=="probe" else "reconcile-existing-build-failure",
                     buildBoundary=decision)
