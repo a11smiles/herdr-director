@@ -21,7 +21,7 @@ class DirectorTests(unittest.TestCase):
         self.assertIsNone(automation_window(cfg,state,observe))
         launch["startedAtMs"]=123
         self.assertEqual(automation_window(cfg,state,observe),dict(terminal="t2",sinceMs=123))
-        for override in (dict(cwd="/another"),dict(labels={}),dict(state="finished"),dict(address="t4")):
+        for override in (dict(cwd="/another"),dict(labels={}),dict(state="finished"),dict(address="t4"),dict(keep=True)):
             with self.subTest(override=override),patch.dict(info,override):
                 self.assertIsNone(automation_window(cfg,state,observe))
                 self.assertEqual(finished_local_director(cfg,state,observe),override==dict(state="finished"))
