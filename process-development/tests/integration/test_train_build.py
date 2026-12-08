@@ -5,6 +5,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
+from kit.runtime.build_checks import run_train_step, verify_build
+from kit.runtime.plans import save_bytes
 
 
 class TrainBuildTests(unittest.TestCase):
@@ -23,7 +26,9 @@ class TrainBuildTests(unittest.TestCase):
             registration = dict(repository=dict(slug="example/build",defaultBranch="main"))
             policy = project.parent/"project.json"
             commands = [["python","check.py"],["python","-c","print('second')"]]
-            policy.write_text(json.dumps(dict(registration,train=dict(buildCommands=commands))))
+            policy.write_text(json.dumps(dict(registration,
+                gate=[dict(id="compile",command=commands[0]),dict(id="light",command=commands[1])],
+                train=dict(buildRows=["compile","light"],loadAdmission=dict(rows=["compile"],limit=1000000)))))
             git("add",".")
             git("commit","-qm","Test base policy")
             base = git("rev-parse","HEAD")
@@ -38,13 +43,18 @@ class TrainBuildTests(unittest.TestCase):
                 head = git("rev-parse","HEAD")
                 result = subprocess.run([cli,"verify-build","--project",root,"--head",head,"--base",base,"--image",image,
                     "--evidence-dir",root/"logs"],env=dict(os.environ,BUILD_SENTINEL="private"),capture_output=True,text=True)
-                self.assertIn(result.returncode,(0,1),result.stderr)
-                report = json.loads(result.stdout)
+                self.assertNotEqual(result.returncode,0)
+                self.assertIn("owning Director",result.stderr)
+                with patch.dict(os.environ, BUILD_SENTINEL="private"):
+                    report = run_train_step(lambda:"fixture-owner",lambda:verify_build(
+                        dict(root=root,slug="example/build",branch="main"),base,head,image,
+                        archive=lambda log:save_bytes(root/"logs",log)))
                 self.assertEqual(report["head"],head)
                 row = report["checks"][0]
+                self.assertEqual(row["admissionWaits"],[])
                 log = (root/"logs"/row["log"]).read_bytes()
                 self.assertEqual(hashlib.sha256(log).hexdigest(),row["log"])
-                return result.returncode,report,log
+                return int(not report["passed"]),report,log
             code,report,log = verify()
             self.assertEqual(code,0,log)
             self.assertTrue(report["passed"])
