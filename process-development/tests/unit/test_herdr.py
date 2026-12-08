@@ -39,6 +39,14 @@ class HerdrTests(unittest.TestCase):
                                       "herdr.tab=agent-qa-analyst-413-" + receipt})
         self.assertEqual(launched('{"address":"t2af","state":"live"}'), "t2af")
 
+    def test_legacy_workers_require_matching_receipts_on_live_local_terminals(self):
+        from unittest.mock import Mock
+        run=Mock(side_effect=[SimpleNamespace(stdout=v) for v in (
+            '{"terminals":[]}', '{"terminals":[{"address":"t2"},{"address":"t3"}]}',
+            '{"labels":{"process.action":"first"}}','{"labels":{"process.action":"unrelated"}}')])
+        state={"actions":{"first":{"terminal":"t2"},"second":{"terminal":"t3"}}}
+        self.assertEqual(live_terminals("org/glory",run,state=state),{"t2"})
+
     def test_question_routes_to_owner_without_shell_interpolation(self):
         cmd = ask("/installed", "t3", "m1", "a", 'quote " literal', ["ok"])
         self.assertEqual(cmd[-4:], ["m1", "a", 'quote " literal', "ok"])

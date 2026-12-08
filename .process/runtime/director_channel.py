@@ -156,9 +156,10 @@ def bind_dispatch(area, packet, state):
 
 
 class DirectorChannel:
-    def __init__(self, cfg, store, broker, authority,*,enabled=None,on_start=None):
+    def __init__(self, cfg, store, broker, authority,*,enabled=None,on_start=None,inventory_capacity=None):
         self.cfg, self.store = cfg, store
         self.broker, self.authority = broker, authority
+        self.inventory_capacity=inventory_capacity
         self.prefix = ".director-" + hashlib.sha256(cfg["project"].encode()).hexdigest() + "-"
         self.next_scan = 0
         self.pool = ThreadPoolExecutor(max_workers=1)
@@ -530,7 +531,7 @@ class DirectorChannel:
             elif operation=="sessions":
                 if state["owner"]!=dict(machine=self.cfg["machine"],terminal=terminal) or state.get("retirement"):
                     raise Refused("session inventory requires current ownership")
-                cap,live=self.broker.capacity()
+                cap,live=(self.inventory_capacity or self.broker.capacity)()
                 from .director import occupied_issues
                 result=dict(live=len(occupied_issues(state,live)),cap=cap,workers=len(live))
             elif operation=="reap-session":

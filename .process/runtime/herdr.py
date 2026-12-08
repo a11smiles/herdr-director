@@ -104,13 +104,24 @@ def launched(stdout):
     return address(json.loads(stdout)["address"])
 
 
-def live_terminals(project, run=subprocess.run):
+def live_terminals(project, run=subprocess.run, *, state=None):
     result = run(["hc", "ls", "--json", "--label", "process.project=" + project], capture_output=True, text=True, timeout=15, check=True)
     rows = json.loads(result.stdout)["terminals"]
     if not isinstance(rows, list):
         raise Refused("Herdr returned an incomplete terminal listing")
     terminals = {address(row["address"]) for row in rows}
-    return {terminal for terminal in terminals if "/" not in terminal}
+    local={terminal for terminal in terminals if "/" not in terminal}
+    legacy={row["terminal"]:key for key,row in (state or {}).get("actions",{}).items()
+            if row.get("terminal") and "/" not in row["terminal"] and row["terminal"] not in local}
+    if legacy:
+        listing=run(["hc","ls","--json"],capture_output=True,text=True,timeout=15,check=True)
+        for row in json.loads(listing.stdout)["terminals"]:
+            terminal=address(row["address"])
+            if terminal in legacy:
+                detail=run(["hc","get","--json",terminal],capture_output=True,text=True,timeout=15,check=True)
+                if json.loads(detail.stdout).get("labels",{}).get("process.action")==legacy[terminal]:
+                    local.add(terminal)
+    return local
 
 
 def verify_director_session(terminal, checkout, run=subprocess.run):

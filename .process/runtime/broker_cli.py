@@ -410,7 +410,8 @@ def main(argv=None):
                 cap=shared_settings()["director"]["settings"]["sessionCap"]
             if type(cap) is not int or cap < 1:
                 raise Refused("invalid project issue cap")
-            return cap, live_terminals(cfg["project"])
+            _,snapshot=store.read()
+            return cap, live_terminals(cfg["project"],state=snapshot)
         if args.operation != "state":
             store = MachineJournal(store, machine_home, cfg["project"], cfg["machine"], project_capacity)
         challenges = Path(cfg["witness"]).with_suffix(".challenges")
@@ -468,7 +469,7 @@ def main(argv=None):
             def dispatch_enabled():
                 return configuration(args.config).get("dispatchEnabled") is True and bool(automation_window(cfg,store.read()[1]))
             from .registration import activate_start_defaults
-            director_channel = DirectorChannel(cfg,store,broker,trust,enabled=dispatch_enabled,
+            director_channel = DirectorChannel(cfg,store,broker,trust,enabled=dispatch_enabled,inventory_capacity=project_capacity,
                 on_start=lambda state:activate_start_defaults(args.config,cfg,state))
             def session_timers():
                 return configuration(args.config).get("sessionTimersEnabled") is True and bool(automation_window(cfg,store.read()[1]))
