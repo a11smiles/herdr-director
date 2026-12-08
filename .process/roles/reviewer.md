@@ -6,6 +6,9 @@ for Ready or `process-worker settle revision-required /tmp/assessment.json` for 
 The broker verifies the signed assessment, posts the verdict and reads back the tracker status.
 Use the registered stage harness for this review. The Codex enrollment condition, declaration and manual tracker commands below apply to standalone reviews.
 
+Run shared commands from the assigned project checkout. In a managed worker,
+set `kit=/run/process-kit`. In an ordinary host shell, set `kit="$HOME/.process"`.
+
 The reviewer is the master QA: a separate function that reviews every
 Complete item after QA and the developer are finished, verifies the work and
 decides Ready or Not Ready. This file is the only definition of the role and
@@ -56,7 +59,7 @@ regressions.
    3. verifies that the PR body's QA table has every gate row of
       [qa-gate.md](../definitions/qa-gate.md), G1 to G30, at the PR's exact
       head, the SHA in full and in the same case;
-      `.process/scripts/qa-gate-check <pr> --no-delivery-check` checks what a
+      `"$kit/scripts/qa-gate-check" <pr> --no-delivery-check` checks what a
       script can.
 
    The whole matrix, heavy loads included, runs only on the train of Ready
@@ -94,7 +97,7 @@ regressions.
    Resolve the items' PRs in one batched read: each PR's creation time, head,
    base, changed paths and closing issue. Cache the tracker's project, field
    and option IDs once per run. Review the oldest PR first, except that a PR
-   asked for by name comes first. `.process/scripts/review-queue`
+   asked for by name comes first. `"$kit/scripts/review-queue"`
    (`--first <pr>` for a PR asked for by name) gives that order with each
    item's last reviewed head and review mode. Read review history and
    acceptance criteria in batches, and record each PR's last reviewed head,
@@ -105,7 +108,7 @@ regressions.
    recorded `Ready at <full sha>` head is listed too: the reviewer
    re-reviews each Ready item whose head moved off its recorded head, by the
    same steps.
-3. **The review delta first.** `.process/scripts/review-scope <pr>` (with
+3. **The review delta first.** `"$kit/scripts/review-scope" <pr>` (with
    `--since <last reviewed sha>` on a re-review) gives the delta and the
    candidate checks; the reviewer decides what to run.
    - A re-review reviews `git diff <last reviewed sha> <current head>`,
@@ -255,9 +258,9 @@ regressions.
       (`<v> verified, <f> failed, <u> unverifiable`)
       and the exit code of the checking script.
 
-   The skill's scripts are `.process/scripts/provenance-claims`,
-   `.process/scripts/provenance-check` and, where set up,
-   `.process/scripts/provenance-locate`. The reviewer reads each commit's
+   The skill's scripts are `"$kit/scripts/provenance-claims"`,
+   `"$kit/scripts/provenance-check"` and, where set up,
+   `"$kit/scripts/provenance-locate"`. The reviewer reads each commit's
    agent from the commit notes (`refs/notes/agent`, fetched from origin)
    and the PR's metadata block, never from a ledger on the machine.
 5. **One queue, based on the default branch.** Every PR's base is the
@@ -273,7 +276,7 @@ regressions.
    opened after the project's stacking cutoff that holds another open PR's
    commits is a finding ("PR builds on another PR"). A PR is train-ready
    only when it also edits none of the files the train generates
-   (`train.generatedFiles`). `.process/scripts/trunk-check <pr> --task <n>`
+   (`train.generatedFiles`). `"$kit/scripts/trunk-check" <pr> --task <n>`
    checks what a script can of this step (the base, the closing list, the
    merge with the default branch, the stacking cutoff, `review.noStackSince`,
    the generated files, the checks, code scanning and the delivery check):
@@ -317,7 +320,7 @@ reviewing as this role does the same. The definitions are in the
    review-verdict marker on a line of its own,
    `<!-- review-verdict head=<full sha> verdict=<status> at=<ISO UTC time> -->`,
    which `review-queue` reads as the last reviewed head and its findings;
-   `.process/adapters/codex/scripts/set-verdict <issue> <verdict> --head <full sha>`
+   `"$kit/adapters/codex/scripts/set-verdict" <issue> <verdict> --head <full sha>`
    (with `--comment-file <findings>` for Not Ready) posts the comment with
    its marker, sets the Status and reads it back.
 3. **Otherwise Not Ready, with one comment.** The reviewer posts one comment
@@ -327,9 +330,9 @@ reviewing as this role does the same. The definitions are in the
    [qa-analyst.md](qa-analyst.md) Findings 1 and 2 say; a suspicion isn't a
    verified defect.
 4. **The PR's metadata at the verdict.** The reviewer runs
-   `.process/scripts/pr-metadata <pr> --notes-only --check`; when the
+   `"$kit/scripts/pr-metadata" <pr> --notes-only --check`; when the
    block is missing or stale, it fills it with
-   `.process/scripts/pr-metadata <pr> --notes-only --write`. Then it sets the
+   `"$kit/scripts/pr-metadata" <pr> --notes-only --write`. Then it sets the
    block's `assessments` (confidence and risk, each with the reviewer as
    assessor and its basis), never overwriting another agent's.
 5. **A check the reviewer can't run is a tooling finding.** Its command and

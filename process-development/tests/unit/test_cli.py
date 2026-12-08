@@ -1,16 +1,68 @@
 import json
 import os
+import runpy
+import signal
 from datetime import date
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 PROGRAM = Path(__file__).resolve().parents[2] / "kit/bin/process"
 
 
 class CliTests(unittest.TestCase):
+    def test_open_pr_interrupt_before_first_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", root], check=True)
+            (root / ".process").mkdir()
+            (root / ".process/project.json").write_text(json.dumps({"repository": {"slug": "example/project"}}))
+            (root / "body").write_text("Review findings\n")
+            (root / "python3").symlink_to(sys.executable)
+            tracker = root / "gh"
+            tracker.write_text('#!/bin/sh\necho "$*" >> requests\n'
+                               'case "$1 $2" in "pr status") kill -INT "$PPID";; esac\n')
+            tracker.chmod(0o755)
+            result = subprocess.run([PROGRAM.parents[1] / "scripts/open-pr.sh", "--review",
+                                     "[performance review] fixture", "body"], cwd=root, text=True,
+                                    env=dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
+                                             PROCESS_PROJECT_ROOT=str(root)), capture_output=True, timeout=15)
+            self.assertTrue((root / "requests").exists(), result.stderr)
+            self.assertEqual((root / "requests").read_text().splitlines(), ["pr status --json number,url,state"])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual((result.stdout + result.stderr).splitlines(), ["open-pr: interrupted"])
+
+    def test_matrix_restores_the_callers_mask_when_interrupted_at_the_mask_change(self):
+        script = PROGRAM.parents[1] / "scripts/qa-matrix.py"
+        run = runpy.run_path(str(script))["run"]
+        caught = run.__globals__["CAUGHT"]
+        mask = signal.pthread_sigmask
+        original = mask(signal.SIG_BLOCK, [])
+        self.addCleanup(mask, signal.SIG_SETMASK, original)
+        for number in caught:
+            with self.subTest(number=number), tempfile.TemporaryDirectory() as tmp:
+                before = {signal.SIGUSR1}
+                mask(signal.SIG_SETMASK, before)
+                injected = False
+
+                def interrupt_after_block(action, signals):
+                    nonlocal injected
+                    result = mask(action, signals)
+                    if not injected and action == signal.SIG_BLOCK and set(signals) == set(caught):
+                        injected = True
+                        run.__globals__["terminated"](number, None)
+                    return result
+
+                with patch.dict(run.__globals__, evidence_parent=lambda _: tmp), patch.object(
+                        signal, "pthread_sigmask", interrupt_after_block):
+                    with self.assertRaises((KeyboardInterrupt, SystemExit)):
+                        run(None, {}, ("a" * 40, []))
+                self.assertTrue(injected)
+                self.assertEqual(mask(signal.SIG_BLOCK, []), before)
+
     def test_refused_project_lease_folder_leaves_the_filesystem_intact(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
