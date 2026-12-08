@@ -1,5 +1,10 @@
 # Release installation
 
+From a project checkout or any directory inside it, run `process inspect --project .`
+to print the selected Git root, repository slug and default branch. The process
+reads `.process/project.json` at that Git root. The same command works when the
+kit is embedded in a checkout or installed once for several projects.
+
 The owning host can persist an authorized instruction using `process record-direction --project <checkout>`. Supply JSON on standard input with `instruction` (exact wording), `source` (the original decision reference), `scope` (either `"project"` or an object with `issue` and the exact `action`), and `supersedes` (null or the current instruction ID being replaced). The command returns the verified record and its ID. Retries with the same input return that record. The worker and Director mailboxes provide no authoring capability for this host operation.
 
 Set project-specific assignments in `.process/project.json` under `stageTargets`. Each entry can set `harness`, `model`, or both. Harness names are `claude`, `codex`, and `copilot`. Model names must be supported by the selected adapter and its registered provider. For example:
