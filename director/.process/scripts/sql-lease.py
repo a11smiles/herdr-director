@@ -550,7 +550,7 @@ def common_git_dir(environ, root=None):
 
 
 def lease_paths(pools, settings, environ):
-    """([the lease folders, in the order they are opened and locked: the settings' lease folder, the project's own
+    """([the lease folders, in lock order: the settings' lease folder, the project's own
     (see project_lease_dir) and LOCK_FOLDER in the common git folder], the admission folder, ADMISSION_FOLDER in the
     common git folder); a Failure when git can't find the common git folder."""
     common = common_git_dir(environ)
@@ -562,9 +562,16 @@ def open_folders(paths):
     """[(open descriptor, path)] of the lease folders `paths` (see open_folder), a folder that is the same as an
     earlier one left out; a Failure, with every descriptor closed, when one can't be used."""
     folders = []
+    # Validate and retain the project directory before creating a machine settings directory.
+    # Iterate in the original lock order even if the settings and project paths alias each other.
+    project_path = paths[1] if len(paths) > 1 else None
+    project_folder = open_folder(project_path) if project_path is not None else None
     try:
         for path in paths:
-            folder = open_folder(path)
+            if path == project_path and project_folder is not None:
+                folder, project_folder = project_folder, None
+            else:
+                folder = open_folder(path)
             found = os.fstat(folder)
             if any(os.path.samestat(found, os.fstat(other)) for other, _ in folders):
                 os.close(folder)
@@ -573,6 +580,9 @@ def open_folders(paths):
     except BaseException:
         close_folders(folders)
         raise
+    finally:
+        if project_folder is not None:
+            os.close(project_folder)
     return folders
 
 
