@@ -1189,8 +1189,8 @@ def running(records):
     return found
 
 
-def snapshot(sysctl=kernel_sysctl):
-    """A table of every running process, [(pid, kernel start time)], from KERN_PROC_ALL. It isn't atomic: the kernel
+def snapshot_records(sysctl):
+    """The complete fixed-width KERN_PROC_ALL records. It isn't atomic: the kernel
     collects the pids under its process-list lock and reads each record after releasing it, so a process that forks its
     successor and is reaped in between is missing. session_alive checks the command's group first, so a missed process
     can only keep the slot held longer, never release it. It is sized with no buffer, then read into that size plus a quarter;
@@ -1206,16 +1206,33 @@ def snapshot(sysctl=kernel_sysctl):
             raise
         if len(records) % RECORD_SIZE:
             raise ValueError("the process table holds a partial record")
-        return running(records)
+        return records
     raise OSError(errno.ENOMEM, "the process table never fit its buffer")
+
+
+def snapshot(sysctl=kernel_sysctl):
+    return running(snapshot_records(sysctl))
 
 
 def inspect_process(pid):
     """(session ID, kernel start time) of process `pid`, the start time read after the session, so the session belongs
     to the snapshotted process only when the start time still matches. Neither read needs permission over the process.
     A process that has ended raises ProcessLookupError."""
-    session = os.getsid(pid)
-    record = kernel_sysctl(KERN_PROC_ALL[:2] + (KERN_PROC_PID, pid), RECORD_SIZE)
+    try:
+        session = os.getsid(pid)
+        record = kernel_sysctl(KERN_PROC_ALL[:2] + (KERN_PROC_PID, pid), RECORD_SIZE)
+    except PermissionError:
+        # The all-process snapshot is available to ordinary users even when the per-PID read is denied.
+        # Darwin's 64-bit kinfo_proc contains p_ruid, p_svuid and cr_uid at these SDK offsets.
+        # The caller checks this record's start time against its original snapshot before trusting it.
+        rows = snapshot_records(kernel_sysctl)
+        for offset in range(0, len(rows), RECORD_SIZE):
+            if struct.unpack_from("i", rows, offset + 40)[0] == pid:
+                owners = {struct.unpack_from("I", rows, offset + field)[0] for field in (392, 396, 420)}
+                if owners.isdisjoint({os.getuid(), os.geteuid()}):
+                    return None, struct.unpack_from("qi", rows, offset)
+                break
+        raise
     if len(record) != RECORD_SIZE:
         raise ProcessLookupError(errno.ESRCH, "process %d has ended" % pid)
     return session, struct.unpack_from("qi", record, 0)

@@ -1,4 +1,4 @@
 {
   "entry": "scripts/tests/run_heavy_lock.py",
-  "tests": 175
+  "tests": 176
 }
