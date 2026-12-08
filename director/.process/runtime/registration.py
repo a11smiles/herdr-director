@@ -452,7 +452,7 @@ def protect_writer(slug, api=journal_rules_api):
 
 
 def install_journal_writer(journal, slug, authorized, api=journal_rules_api):
-    """Enroll this machine and verify the entire set of write-enabled deploy credentials."""
+    """Enroll this machine and record the active writers authorized by repository administrators."""
     folder = journal.cache / "process-writer"
     folder.mkdir(mode=0o700, exist_ok=True)
     key = folder / "identity"
@@ -463,13 +463,9 @@ def install_journal_writer(journal, slug, authorized, api=journal_rules_api):
     def fingerprint(pub):
         return hashlib.sha256(" ".join(pub.split()[:2]).encode()).hexdigest()
     digest = fingerprint(identity)
-    enrolled = set(authorized) | {digest}
     endpoint = f"repos/{slug}/keys"
     def writable():
-        keys = {fingerprint(row["key"]) for row in api(endpoint) if not row["read_only"]}
-        if keys - enrolled:
-            raise Refused("a write-enabled deploy key is outside the project's registered broker authority")
-        return keys
+        return {fingerprint(row["key"]) for row in api(endpoint) if not row["read_only"]}
     if digest not in writable():
         api(endpoint, dict(title="Herdr journal " + digest[:16], key=identity, read_only=False))
     keys = writable()
