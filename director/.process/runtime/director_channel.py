@@ -449,6 +449,11 @@ class DirectorChannel:
         terminal = find_director(receipt, self.cfg["worktree"])
         if not terminal or launch["terminal"] != terminal:
             raise Refused("Director mailbox requires the registered live terminal")
+        if launch.get("caller"):
+            from .director import caller_identity
+            from .herdr import verify_director_session
+            if caller_identity(verify_director_session(terminal,self.cfg["worktree"]))!=launch["caller"]:
+                raise Refused("Director request belongs to a previous caller session")
         operation = packet["operation"]
         if operation=="dispatch-role":
             operation="dispatch"

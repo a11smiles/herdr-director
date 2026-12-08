@@ -15,6 +15,79 @@ from kit.runtime.receipts import ObservedHead
 
 
 class DirectorStartTests(unittest.TestCase):
+    def test_plain_start_claims_existing_terminal_without_launching_another_agent(self):
+        source=Path(__file__).resolve().parents[2]/"kit"
+        helper=source.resolve().parent/"director/bin/director-start"
+        if not helper.exists():
+            helper=Path(__file__).resolve().parents[3]/"director/bin/director-start"
+        with tempfile.TemporaryDirectory(dir="/tmp") as temp:
+            home=Path(temp).resolve()
+            kit=home/".process"
+            kit.mkdir()
+            for name in ("bin","runtime","config.json"):
+                (kit/name).symlink_to(source/name)
+            project=home/"project"
+            subprocess.run(["git","init","-q",project],check=True)
+            slug="example/project"
+            (project/".process").mkdir()
+            (project/".process/project.json").write_text(json.dumps({"repository":{"slug":slug}}))
+            remote=home/"journal"
+            subprocess.run(["git","init","--bare","-q",remote],check=True)
+            key=home/"key"
+            subprocess.run(["ssh-keygen","-q","-t","ed25519","-N","","-f",key],check=True)
+            trust=home/"trust"
+            trust.write_text("process-owner,process-journal "+key.with_suffix(".pub").read_text())
+            cache,witness=home/"cache",home/"head"
+            store=SignedJournal(Journal(cache,str(remote)),slug,Authority(trust),key,ObservedHead(witness))
+            store.append(None,new_state(slug))
+            (kit/"brokers").mkdir()
+            config=kit/"brokers"/(hashlib.sha256(slug.encode()).hexdigest()+".json")
+            (kit/"channels").mkdir(mode=0o700)
+            sock=kit/"channels"/config.stem[:24]
+            config.write_text(json.dumps(dict(project=slug,machine="host",worktree=str(project),remote=str(remote),
+                cache=str(cache),witness=str(witness),allowedSigners=str(trust),signingKey=str(key),
+                directorSigningKey=str(key),agentSocket=str(sock),targets={},dispatchEnabled=None)))
+            config.chmod(0o600)
+            hc=home/"hc"
+            hc.write_text("""#!/usr/bin/env python3
+import json,os,sys
+from pathlib import Path
+root=Path.home()
+label=root/"receipt"
+op=sys.argv[1]
+with (root/"calls").open("a") as f: print(op,file=f)
+if op=="label": label.write_text(sys.argv[-1].split("=",1)[1])
+elif op=="ls": print(json.dumps(dict(terminals=[dict(address="t7")])))
+elif op=="get":
+    labels={"herdr.space":"s","herdr.tab":"t"}
+    if label.exists(): labels["process.director"]=label.read_text()
+    print(json.dumps(dict(address="t7",cwd=str(root/"project"),state="live",created_ms=10,
+                          foreground=dict(pid=11),status=dict(app="claude-code"),keep=True,labels=labels)))
+else: sys.exit(42)
+""")
+            hc.chmod(0o755)
+            env=dict(os.environ,HOME=str(home),HC_TERMINAL_ID="t7",HERDR_APP_HOME=str(helper.parents[2]),PATH=temp+os.pathsep+os.environ["PATH"])
+            with subprocess.Popen([kit/"bin/process-broker","serve","--config",config],env=env,
+                                  stderr=subprocess.PIPE,text=True) as server:
+                try:
+                    for _ in range(100):
+                        if server.poll() is not None: self.fail(server.stderr.read())
+                        if sock.exists(): break
+                        time.sleep(.05)
+                    for _ in range(2):
+                        result=subprocess.run([helper,"--claude-prompt"],env=env,cwd=project,timeout=35,
+                            input=json.dumps(dict(prompt="start",cwd=str(project))),capture_output=True,text=True)
+                        self.assertEqual(result.returncode,0,result.stderr)
+                        self.assertIn("started in t7",json.loads(result.stdout)["reason"])
+                    self.assertEqual(store.read()[1]["owner"],dict(machine="host",terminal="t7"))
+                    self.assertTrue(json.loads(config.read_text())["dispatchEnabled"])
+                    status=subprocess.run([kit/"bin/process-director","intake-status"],env=env,cwd=project,
+                                          capture_output=True,text=True,timeout=35)
+                    self.assertEqual(status.returncode,0,status.stderr)
+                    self.assertNotIn("run",(home/"calls").read_text().splitlines())
+                finally:
+                    server.terminate()
+
     def test_signed_start_recovers_only_the_registered_owner(self):
         slug = "example/project"
         cli = Path(__file__).resolve().parents[2] / "kit/bin/process"

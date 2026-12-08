@@ -9,6 +9,16 @@ from pathlib import Path
 import subprocess
 
 
+def caller_identity(info):
+    foreground = info.get("foreground") or {}
+    app = (info.get("status") or {}).get("app")
+    if (app in {"claude-code","codex","copilot","github-copilot"}
+            and type(foreground.get("pid")) is int and foreground["pid"] > 0
+            and type(info.get("created_ms")) is int):
+        return dict(created=info["created_ms"],pid=foreground["pid"],app=app)
+    return None
+
+
 def active_director_program(info, receipt):
     if not info.get("keep"):
         return True
@@ -45,7 +55,8 @@ def automation_window(cfg, state, run=subprocess.run):
         info = json.loads(result.stdout)
         if (info.get("state") == "live" and info.get("address") == terminal
                 and (info.get("labels") or {}).get("process.director") == launch["id"]
-                and active_director_program(info,launch["id"])
+                and (caller_identity(info)==launch["caller"] if launch.get("caller")
+                     else active_director_program(info,launch["id"]))
                 and Path(info["cwd"]).resolve() == Path(cfg["worktree"]).resolve()):
             return {"terminal": terminal, "sinceMs": since}
     except (OSError, KeyError, ValueError, subprocess.SubprocessError):
@@ -70,7 +81,7 @@ def finished_local_director(cfg, state, run=subprocess.run):
 
 
 def finished_local_launch(cfg, launch, run=subprocess.run):
-    if launch.get("state") != "launched" or launch.get("machine") != cfg["machine"]:
+    if launch.get("state") not in {"attaching","launched"} or launch.get("machine") != cfg["machine"]:
         return False
     terminal = address(launch["terminal"])
     receipt = launch.get("id")
@@ -91,7 +102,11 @@ def finished_local_launch(cfg, launch, run=subprocess.run):
         if not isinstance(info.get("labels"), dict):
             return False
         observed = info["labels"].get("process.director")
+        if launch["state"]=="attaching" and info.get("state")=="live" and caller_identity(info)==launch.get("caller"):
+            return False
         if observed == receipt:
+            if launch.get("caller") and info.get("state")=="live":
+                return caller_identity(info)!=launch["caller"]
             return (info.get("state") == "finished"
                     and Path(info["cwd"]).resolve() == Path(cfg["worktree"]).resolve())
         if "/" in terminal:

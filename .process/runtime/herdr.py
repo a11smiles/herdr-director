@@ -107,6 +107,7 @@ def verify_director_session(terminal, checkout, run=subprocess.run):
             or not labels.get("herdr.space") or not labels.get("herdr.tab")
             or Path(info["cwd"]).resolve() != Path(checkout).resolve()):
         raise Refused("terminal is not a live Herdr project session for this checkout")
+    return info
 
 
 def find_director(receipt, checkout, run=subprocess.run):

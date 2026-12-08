@@ -37,8 +37,16 @@ async function main() {
     throw Error("expected " + noArgument.join(", ") + ", next [stream ...], dispatch <issue>, ruling <case-id>, direction <id>, or answer <question-id>");
   }
   const nonce = randomUUID();
-  const inbox = process.env.PROCESS_DIRECTOR_REQUESTS || "/run/process-requests";
-  const replies = process.env.PROCESS_DIRECTOR_REPLIES || "/run/process-replies";
+  let inbox = process.env.PROCESS_DIRECTOR_REQUESTS || "/run/process-requests";
+  let replies = process.env.PROCESS_DIRECTOR_REPLIES || "/run/process-replies";
+  if (process.env.HC_TERMINAL_ID && !process.env.PROCESS_DIRECTOR_REQUESTS &&
+      !fs.existsSync(inbox) && !fs.existsSync("/run/process-grant")) {
+    const profile = process.env.HERDR_APP_HOME || path.join(require("node:os").homedir(), ".config/herdr-app");
+    const area = require("node:child_process").execFileSync(path.join(profile,"director/bin/director-start"),
+      ["--caller-mailbox"], {encoding:"utf8"}).trim();
+    inbox = path.join(area,"requests");
+    replies = path.join(area,"replies");
+  }
   const staged = path.join(inbox, nonce);
   const packet = {nonce, operation};
   if (permit) {

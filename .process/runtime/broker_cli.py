@@ -29,7 +29,7 @@ from .commission import challenge, enroll
 from .dispatch import Refused
 from .harness import launch_argv
 from .herdr import find_director, find_launch, helper, launched, live_terminals, start_director, verify_director_session
-from .director import automation_window, claim, finished_local_launch, open_session
+from .director import automation_window, caller_identity, claim, finished_local_launch, open_session
 from .director_channel import DirectorChannel, mount_mailbox
 from .task_links import link_task
 from .task_create import create_task
@@ -37,7 +37,7 @@ from .debt_filing import DebtService,open_debt_requirement
 from .handoff import package
 from .handoff_transport import restore_retirement
 from .effects import reconcile_launch,send_herdr,NotDelivered
-from .journal import Journal, SignedJournal
+from .journal import Conflict, Journal, SignedJournal
 from .machine_capacity import MachineJournal
 from .job_cli import collect_due
 from .receipts import ObservedHead
@@ -271,6 +271,56 @@ def write_director_grant(path, cfg, authority, event):
             os.replace(grant.name, directory / name)
         finally:
             Path(grant.name).unlink(missing_ok=True)
+
+
+def attach_director(cfg,store,terminal):
+    from .director_channel import mailbox
+    import secrets
+    if os.environ.get("HC_TERMINAL_ID") != terminal:
+        raise Refused("Director attachment requires the calling Herdr terminal")
+    for _ in range(8):
+        revision,state=store.read()
+        if not state:
+            raise Refused("commission project before starting Director")
+        if state["owner"]:
+            return dict(state="owned",**state["owner"])
+        if state.get("retirement",{}).get("successor",cfg["machine"]) != cfg["machine"]:
+            raise Refused("another machine owns the handoff")
+        prior=state.get("directorLaunch")
+        if prior and prior["state"]!="attaching" and not finished_local_launch(cfg,prior):
+            return prior
+        info=verify_director_session(terminal,cfg["worktree"])
+        identity=caller_identity(info)
+        labels=info.get("labels") or {}
+        if (prior and prior["state"]=="attaching" and (prior["terminal"],prior["caller"])!=(terminal,identity)
+                and finished_local_launch(cfg,prior)):
+            prior=None
+        if not identity or labels.get("process.action"):
+            raise Refused("start requires a live project agent")
+        if labels.get("process.director") and labels["process.director"]!=(prior or {}).get("id"):
+            raise Refused("terminal belongs to another Director")
+        if prior and prior["state"]=="attaching":
+            if (prior["machine"],prior["terminal"],prior["caller"])!=(cfg["machine"],terminal,identity):
+                raise Refused("another Director attachment is pending")
+            receipt=prior["id"]
+            area=mailbox(cfg,receipt)
+            for directory in (area,area/"requests",area/"replies"):
+                directory.mkdir(mode=0o700,exist_ok=True)
+            subprocess.run(["hc","label",terminal,"process.director="+receipt],check=True,capture_output=True,timeout=10)
+            observed=verify_director_session(terminal,cfg["worktree"])
+            if caller_identity(observed)!=identity or observed["labels"].get("process.director")!=receipt:
+                raise Refused("calling agent changed during Director attachment")
+            prior["state"]="launched"
+        else:
+            state["directorLaunch"]=dict(id=secrets.token_hex(32),machine=cfg["machine"],
+                                         state="attaching",terminal=terminal,caller=identity)
+        try:
+            store.append(revision,state)
+        except Conflict:
+            continue
+        if state["directorLaunch"]["state"]=="launched":
+            return state["directorLaunch"]
+    raise Conflict("Director attachment changed concurrently")
 
 
 def open_director(cfg, store):
@@ -538,7 +588,7 @@ def main(argv=None):
             since = datetime.fromtimestamp(args.since_ms/1000,timezone.utc) if args.since_ms is not None else None
             result = collect_due(cfg,store,datetime.now(timezone.utc),job_name=args.job,since=since)
         elif args.operation == "open-director":
-            result = open_director(cfg, store)
+            result = attach_director(cfg,store,args.terminal) if args.terminal else open_director(cfg, store)
             if result.get("terminal") and result["machine"] == cfg["machine"] and result["state"] == "launched":
                 prepare_start(args.config, cfg, store, trust, result["terminal"])
         elif args.operation == "prepare-start":

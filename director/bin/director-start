@@ -12,13 +12,14 @@ def command(argv, **kwargs):
     return subprocess.check_output(argv, text=True, timeout=90, **kwargs)
 
 
-def route(cwd, source):
+def route(cwd, source, *, mailbox_only=False):
     kit = Path.home() / ".process"
     sys.path.insert(0, str(kit))
     from runtime.config import broker_config, private_configuration, project_binding
     from runtime.authority import Authority
     from runtime.herdr import address
-    from runtime.director import finished_local_director
+    from runtime.director import caller_identity, finished_local_director
+    from runtime.director_channel import mailbox
 
     root = project_binding(cwd)
     config = broker_config(root["slug"])
@@ -30,11 +31,19 @@ def route(cwd, source):
         raise ValueError("Start requires a live project terminal")
     if Path(cfg["worktree"]).resolve() != Path(root["root"]).resolve():
         raise ValueError("Start requires the registered checkout")
-    def broker(operation, **kwargs):
-        return json.loads(command([kit/"bin/process-broker",operation,"--config",config],**kwargs))
+    def broker(operation, *args, **kwargs):
+        return json.loads(command([kit/"bin/process-broker",operation,"--config",config,*args],**kwargs))
     snapshot = broker("state")
     state = snapshot["state"]
     owner = state.get("owner")
+    if mailbox_only:
+        launch=state.get("directorLaunch") or {}
+        if (owner!={"terminal":source,"machine":cfg["machine"]} or launch.get("terminal")!=source
+                or launch.get("state")!="launched" or not launch.get("caller")
+                or caller_identity(caller)!=launch["caller"]
+                or (caller.get("labels") or {}).get("process.director")!=launch["id"]):
+            raise ValueError("This session does not own the project Director")
+        return str(mailbox(cfg,launch["id"]))
     if owner and owner["machine"] == cfg["machine"]:
         if finished_local_director(cfg,state):
             request = dict(schema=1,operation="retire",project=cfg["project"],revision=snapshot["revision"],
@@ -45,7 +54,7 @@ def route(cwd, source):
             signature = authority.sign(request,key)
             authority.verify(request,signature,"director-retirement")
             broker("apply",input=json.dumps(dict(request=request,signature=signature)))
-    result = broker("open-director")
+    result = broker("open-director","--terminal",source)
     if result.get("machine") != cfg["machine"] or result.get("state") not in ("owned","launched"):
         raise ValueError("Broker could not confirm a local Director for this project")
     terminal = address(result["terminal"])
@@ -56,6 +65,13 @@ def route(cwd, source):
             (target.get("labels") or {}).get("process.director")!=launch["id"] or
             Path(target["cwd"]).resolve()!=Path(cfg["worktree"]).resolve()):
         raise ValueError("Director terminal no longer matches the signed project launch")
+    if launch.get("caller"):
+        area = mailbox(cfg,launch["id"])
+        env = dict(os.environ,PROCESS_DIRECTOR_REQUESTS=str(area/"requests"),PROCESS_DIRECTOR_REPLIES=str(area/"replies"))
+        reply = json.loads(subprocess.check_output([kit/"bin/process-director","start"],env=env,text=True,timeout=1805))
+        bootstrap = reply.get("bootstrap") or reply.get("brief",{}).get("director_bootstrap") or {}
+        action = bootstrap.get("action") or {}
+        return f"{cfg['project']} Director started in {terminal}. " + str(action.get("next","Start accepted."))
     if terminal == source:
         raise ValueError("Use process-director start inside the managed Director")
     command(["hc","send",terminal,"Start. Run process-director start and continue this project's eligible work through its configured gates."])
@@ -72,6 +88,9 @@ def main():
             return 0
         cwd = event["cwd"]
     else:
+        if sys.argv[1:]==["--caller-mailbox"] and source:
+            print(route(os.getcwd(),source,mailbox_only=True))
+            return 0
         if sys.argv[1:] or not source:
             sys.exit("Run director-start in an ordinary Herdr project terminal")
         cwd = os.getcwd()

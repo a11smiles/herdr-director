@@ -10,6 +10,27 @@ from kit.runtime.dispatch import new_state, reserve, acknowledge, settle, Refuse
 
 
 class DirectorTests(unittest.TestCase):
+    def test_attach_starts_in_calling_session_and_reuses_it_at_capacity(self):
+        from kit.runtime.broker_cli import attach_director
+        from kit.runtime.machine_capacity import MachineJournal
+        from pathlib import Path
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg=dict(project="org/project",machine="mac",worktree=tmp,witness=str(Path(tmp)/"head"))
+            store=MachineJournal(MemoryStore(),Path(tmp)/"admission",cfg["project"],"mac",lambda:(1,{"t1"}))
+            info=dict(created_ms=1,status=dict(app="claude-code"),foreground=dict(pid=12),labels={})
+            def label(args,**kwargs):
+                self.assertEqual(args[:3],["hc","label","t1"])
+                info["labels"]["process.director"]=args[3].split("=",1)[1]
+            with patch.dict("os.environ",HC_TERMINAL_ID="t1"), patch("kit.runtime.broker_cli.verify_director_session",return_value=info), patch("kit.runtime.broker_cli.subprocess.run",side_effect=label) as run:
+                record=attach_director(cfg,store,"t1")
+                self.assertEqual(record["terminal"],"t1")
+                self.assertEqual(record["state"],"launched")
+                run.assert_called_once()
+                with patch("kit.runtime.broker_cli.finished_local_launch",return_value=False):
+                    self.assertEqual(attach_director(cfg,store,"t1"),record)
+                run.assert_called_once()
+
     def test_recoverable_terminal_counts_only_while_its_managed_program_is_running(self):
         from kit.runtime.director import active_director_program
         receipt="a"*64
