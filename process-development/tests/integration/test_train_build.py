@@ -52,16 +52,25 @@ class TrainBuildTests(unittest.TestCase):
                     time.sleep(.05)
                 else:
                     self.fail("disposable child never became ready")
+                since = int(time.time())-1
                 started = time.monotonic()
                 owner.kill()
                 owner.wait(timeout=2)
                 early = subprocess.run(command(0,"true"),cwd=root,env=env,capture_output=True,timeout=3)
                 self.assertEqual(early.returncode,3,early.stderr)
-                next_run = subprocess.run(command(10,"true"),cwd=root,env=env,capture_output=True,timeout=12)
+                next_run = subprocess.run(command(10,"hostname"),cwd=root,env=env,capture_output=True,timeout=12)
                 self.assertEqual(next_run.returncode,0,next_run.stderr)
                 self.assertEqual(next_run.stderr.count(b"reclaimed slot-1"),1)
                 self.assertIn(b"within bound",next_run.stderr)
                 self.assertLess(time.monotonic()-started,8)
+                successor = next_run.stdout.decode().strip()
+                self.assertRegex(successor,r"^[0-9a-f]{12}$")
+                events = subprocess.check_output(["docker","events","--since",str(since),"--until",str(int(time.time())+1),
+                                                  "--filter","type=container","--format","{{json .}}"],timeout=8)
+                events = [json.loads(row) for row in events.splitlines()]
+                retired, = [e["timeNano"] for e in events if e["Action"]=="destroy" and e["Actor"]["ID"]==identity]
+                admitted, = [e["timeNano"] for e in events if e["Action"]=="start" and e["Actor"]["ID"].startswith(successor)]
+                self.assertLess(retired,admitted)
                 self.assertEqual(subprocess.check_output(["docker","ps","-aq","--no-trunc","--filter","id="+identity]),b"")
             finally:
                 if owner.poll() is None:
