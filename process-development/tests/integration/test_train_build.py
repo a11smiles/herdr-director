@@ -1,4 +1,5 @@
 import hashlib
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,13 @@ class TrainBuildTests(unittest.TestCase):
             env = dict(os.environ,PATH=str(root)+os.pathsep+os.environ["PATH"],DIRECTOR_SETTINGS_DIR=str(root))
             def command(wait,*args):
                 return [str(scripts/"heavy-lock"),"--wait",str(wait),"--disposable",image,*args]
+            refusal = root/"refusal"
+            absent = command(0,"true")
+            absent[4] = "sha256:"+hashlib.sha256(os.urandom(32)).hexdigest()
+            failed = subprocess.run(absent,cwd=root,env=dict(env,HEAVY_LOCK_REFUSAL_FILE=str(refusal)),
+                                    capture_output=True,timeout=15)
+            self.assertEqual(failed.returncode,2,failed.stderr)
+            self.assertIn("failed to create",refusal.read_text())
             probe = ("import os,subprocess,time; assert os.getuid()==65534; "
                      "subprocess.Popen(['sleep','90'],start_new_session=True); print('READY',flush=True); time.sleep(90)")
             owner = subprocess.Popen(command(0,"python","-c",probe),cwd=root,env=env,
@@ -58,11 +66,19 @@ class TrainBuildTests(unittest.TestCase):
                 owner.wait(timeout=2)
                 early = subprocess.run(command(0,"true"),cwd=root,env=env,capture_output=True,timeout=3)
                 self.assertEqual(early.returncode,3,early.stderr)
+                with (slots/"slot-1").open("r+") as slot:
+                    while True:
+                        try:
+                            fcntl.flock(slot,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            self.assertLess(time.monotonic()-started,8)
+                            time.sleep(.02)
+                    self.assertLess(time.monotonic()-started,8)
                 next_run = subprocess.run(command(10,"hostname"),cwd=root,env=env,capture_output=True,timeout=12)
                 self.assertEqual(next_run.returncode,0,next_run.stderr)
                 self.assertEqual(next_run.stderr.count(b"reclaimed slot-1"),1)
                 self.assertIn(b"within bound",next_run.stderr)
-                self.assertLess(time.monotonic()-started,8)
                 successor = next_run.stdout.decode().strip()
                 self.assertRegex(successor,r"^[0-9a-f]{12}$")
                 events = subprocess.check_output(["docker","events","--since",str(since),"--until",str(int(time.time())+1),

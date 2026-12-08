@@ -121,6 +121,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 WAIT = 1800  # seconds a caller waits by default when project.json gives no heavyRuns.waitSeconds
@@ -1113,21 +1114,39 @@ def guard_disposable(identity, slots, bound, engine):
     for slot in slots:
         record(slot, ["disposable container", identity])
     reader, writer = os.pipe()
+    ready, acknowledge = os.pipe()
     try:
         keeper = os.fork()
     except BaseException:
         os.close(reader)
         os.close(writer)
+        os.close(ready)
+        os.close(acknowledge)
         raise
     if keeper:
         os.close(reader)
+        os.close(acknowledge)
+        try:
+            if os.read(ready, 1) != b"R":
+                raise Failure("disposable keeper could not take custody before launch")
+        except BaseException:
+            os.close(writer)
+            os.waitpid(keeper, 0)
+            raise
+        finally:
+            os.close(ready)
         return keeper, writer
+    initialized = False
     try:
         os.close(writer)
+        os.close(ready)
         os.setsid()
         ignore_stopping()
         quiet_descriptors()
-        close_others({reader, *(slot.fileno() for slot in slots)})
+        close_others({reader, acknowledge, *(slot.fileno() for slot in slots)})
+        os.write(acknowledge, b"R")
+        os.close(acknowledge)
+        initialized = True
         if os.read(reader, 1) != b"D":
             def report_missed():
                 for slot in slots:
@@ -1139,6 +1158,8 @@ def guard_disposable(identity, slots, bound, engine):
                               "within bound" if on_time else "deadline missed"])
         os._exit(0)
     except BaseException:
+        if not initialized:
+            os._exit(1)
         # Never release a reservation on an unverified cleanup error.
         while not remove_disposable(identity, 30, engine):
             time.sleep(1)
@@ -1154,6 +1175,8 @@ def finish_disposable(guard, removed):
         os.close(writer)
     if removed:
         os.waitpid(keeper, 0)
+    else:
+        threading.Thread(target=os.waitpid, args=(keeper, 0), daemon=True).start()
 
 
 def keep_slots(keep):
@@ -2139,9 +2162,13 @@ def main(args, environ=None):
                 # Resolve only the runtime installed beside this wrapper.
                 sys.path.insert(0, os.path.dirname(HERE))
                 from runtime.build_checks import run_container
+                from runtime.dispatch import Refused as ExecutorRefused
                 from runtime.worker import worker_argv
-                code, output = run_container(worker_argv(image, command), image, command,
-                                             reservation=(globals(), held, bound or 3600))
+                try:
+                    code, output = run_container(worker_argv(image, command), image, command,
+                                                 reservation=(globals(), held, bound or 3600))
+                except (ExecutorRefused, Failure, subprocess.SubprocessError) as error:
+                    return refuse("heavy-lock: %s" % error, 2, environ)
                 sys.stdout.buffer.write(output)
                 return code
             inherited = {key: value for key, value in environ.items() if key != REFUSAL_VARIABLE}
