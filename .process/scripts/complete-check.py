@@ -149,7 +149,7 @@ def check(gate, task, pr, scripts, root):
 
 
 def main(argv):
-    if len(argv) != 2 or not all(arg.isdigit() for arg in argv):
+    if len(argv) != 2 or not all(re.fullmatch(r"[0-9]{1,9}", arg) for arg in argv):
         print(USAGE, file=sys.stderr)
         return 2
     scripts = os.path.dirname(os.path.abspath(__file__))

@@ -3,6 +3,7 @@ import os
 from datetime import date
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -10,6 +11,38 @@ PROGRAM = Path(__file__).resolve().parents[2] / "kit/bin/process"
 
 
 class CliTests(unittest.TestCase):
+    def test_tracker_identifiers_are_bounded_before_the_first_remote_read(self):
+        scripts = PROGRAM.parents[1] / "scripts"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", root], check=True)
+            (root / ".process").mkdir()
+            fixture = Path(__file__).resolve().parents[1] / "fixtures/sample-project/.process/project.json"
+            (root / ".process/project.json").write_bytes(fixture.read_bytes())
+            (root / "python3").symlink_to(sys.executable)
+            gh = root / "gh"
+            gh.write_text("#!/bin/sh\necho read >> \"$TRACKER_LOG\"\nexit 1\n")
+            gh.chmod(0o755)
+            log = root / "requests"
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
+                       PROCESS_PROJECT_ROOT=str(root), TRACKER_LOG=str(log))
+            for name, flags, bad_exit in (("complete-check", ["1"], 2), ("complete-check", [], 2),
+                                          ("qa-gate-check", [], 2), ("delivery-check.sh", [], 1)):
+                for value in ("999999999", "1000000000", "١٢"):
+                    with self.subTest(name=name, flags=flags, value=value):
+                        log.unlink(missing_ok=True)
+                        args = [*flags, value]
+                        if name == "complete-check" and not flags:
+                            args.append("1")
+                        result = subprocess.run([scripts / name, *args], env=env, cwd=root,
+                                                capture_output=True, text=True, timeout=15)
+                        if value == "999999999":
+                            self.assertTrue(log.exists(), result.stderr)
+                        else:
+                            self.assertEqual(result.returncode, bad_exit)
+                            self.assertEqual(len((result.stdout + result.stderr).splitlines()), 1)
+                            self.assertFalse(log.exists(), "invalid identifier reached the tracker")
+
     def test_candidates_reads_configured_project_without_claiming_a_task(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
