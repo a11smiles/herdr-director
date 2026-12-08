@@ -53,6 +53,14 @@ class JournalProtectionTests(unittest.TestCase):
             with self.assertRaisesRegex(Refused, "outside"):
                 install_journal_writer(journal, "org/project", allowed, api)
 
+    def test_legacy_proof_requires_the_legacy_trusted_anchor(self):
+        proof = protect_journal("org/project", self.api)
+        tool = runpy.run_path(str(Path(__file__).resolve().parents[2] / "kit/scripts/pr-metadata.py"))
+        check = tool["verify_journal_protection"]
+        with self.assertRaisesRegex(ValueError, "writer"):
+            check("org/project", proof, self.api)
+        check("org/project", proof, self.api, require_writer=False)
+
     def setUp(self):
         self.rules = []
         self.created = []
@@ -123,8 +131,8 @@ class JournalProtectionTests(unittest.TestCase):
             if isinstance(result, dict):
                 return {k:v for k,v in result.items() if k != "bypass_actors"}
             return result
-        check("org/project", proof, read)
-        check("org/project", dict(proof, updatedAt="2026-01-01T07:34:56.789-05:00"), read)
+        check("org/project", proof, read, require_writer=False)
+        check("org/project", dict(proof, updatedAt="2026-01-01T07:34:56.789-05:00"), read, require_writer=False)
         for recorded in (None, dict(proof, updatedAt="older")):
             with self.subTest(recorded=recorded), self.assertRaises(ValueError):
                 check("org/project", recorded, read)
