@@ -11,6 +11,30 @@ PROGRAM = Path(__file__).resolve().parents[2] / "kit/bin/process"
 
 
 class CliTests(unittest.TestCase):
+    def test_refused_project_lease_folder_leaves_the_filesystem_intact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", root], check=True)
+            policy, settings = root / ".process", root / "settings"
+            policy.mkdir()
+            settings.mkdir()
+            unsafe = root / "project-leases"
+            unsafe.mkdir()
+            unsafe.chmod(0o755)
+            (policy / "project.json").write_text(json.dumps({"sqlPools": {
+                "variable": "FIXTURE_POOL", "pools": ["one"], "namePattern": "^[a-z]+$",
+                "containerPattern": "test-<pool>-<kind>", "sessions": [], "leaseDir": str(unsafe)}}))
+            (settings / "sql-lease.json").write_text(json.dumps({"leaseDir": str(root / "absent" / "leases")}))
+            (root / "python3").symlink_to(sys.executable)
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
+                       DIRECTOR_SETTINGS_DIR=str(settings), PROCESS_PROJECT_ROOT=str(root))
+            before = set(root.rglob("*"))
+            result = subprocess.run([PROGRAM.parents[1] / "scripts/sql-lease", "free"], env=env, cwd=root,
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("is open to other users", result.stderr)
+            self.assertEqual(set(root.rglob("*")), before)
+
     def test_tracker_identifiers_are_bounded_before_the_first_remote_read(self):
         scripts = PROGRAM.parents[1] / "scripts"
         with tempfile.TemporaryDirectory() as tmp:
