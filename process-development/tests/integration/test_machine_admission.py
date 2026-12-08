@@ -118,6 +118,11 @@ class MachineAdmissionTests(unittest.TestCase):
             seed.append(tip,state)
             self.assertIsNone(entries[loser]())
             live.remove("t5")
+            # The first issue still owns its slot between stages after the worker exits.
+            self.assertIsNone(entries[loser]())
+            tip,state=seed.read()
+            state["landedTasks"]={str(winner):{"head":"a"*40}}
+            seed.append(tip,state)
             self.assertEqual(entries[loser]()["issue"],loser)
             self.assertEqual(sends,[winner,loser])
     def test_two_projects_launch_their_directors_independently(self):

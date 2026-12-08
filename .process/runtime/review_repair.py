@@ -104,12 +104,12 @@ def route_existing(director):
         return
     for route in queue["routes"]:
         issue = route["issue"]
-        if (route["next"] != "verify-existing-pr" or not route["pulls"] or str(issue) in state["tasks"]
+        if (route["next"] != "verify-existing-pr" or not route["pulls"] or str(issue) in state.get("tasks",{})
                 or str(issue) in state.get("landedTasks",{}) or "selection" in route):
             continue
         from .broker import require_capacity
-        require_capacity(state,director.broker.capacity)
-        result = director.select((),list(map(int,state["tasks"])),(),epoch,eligible={issue},required_status="Not Ready")
+        require_capacity(state,director.broker.capacity,issue)
+        result = director.select((),list(map(int,state.get("tasks",{}))),(),epoch,eligible={issue},required_status="Not Ready")
         # Other routes and receipts may have progressed while the tracker was read.
         for _ in range(8):
             tip,live = director.store.read()

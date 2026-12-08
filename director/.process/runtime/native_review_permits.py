@@ -128,7 +128,7 @@ def consume(store,machine,project,subject,phase,clock,enabled,observed_turns,*,w
         result=dict(id=key,status=status)
         if worker is not None:
             from .broker import require_capacity
-            require_capacity(state,capacity)
+            require_capacity(state,capacity,subject["issue"])
             receipt=hashlib.sha256(canonical([project,"native-review",charge,prior+1])).hexdigest()
             action=dict(id=receipt,epoch=state["epoch"],issue=subject["issue"],stage="native-review",cause=charge,
                         ordinal=prior+1,status="reserved",transport="not-sent",reservedAt=int(clock()),

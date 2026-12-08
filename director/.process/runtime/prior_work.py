@@ -85,14 +85,14 @@ def planning_review(cfg,store,binding,packet,enabled,capacity,*,subject,stage,ar
         return result("reviewed",last,digest=packet["digest"],**{k:report[k] for k in report_fields if k in report})
     if last and (last["ordinal"]>=5 or (last["contextDigest"]==packet["digest"] and last["disposition"]!="not-delivered")):
         return result("resolve-"+kind+"-review",last)
-    require_capacity(state,capacity)
+    require_capacity(state,capacity,issue)
     proof=save_bytes(archive,canonical(packet))
     cause=kind+"/"+packet["digest"]+("/after/"+last["id"] if last else "")
     def admit(live,*args):
         if (not enabled() or live["owner"]!=state["owner"] or live["epoch"]!=state["epoch"] or live.get("retirement")
                 or live["stages"].get(stage_key,[])!=history):
             raise Refused("planning review lost its current assignment")
-        require_capacity(live,capacity)
+        require_capacity(live,capacity,issue)
         row=reserve(live,*args,verified_delivery_head=True,iteration_key=iteration_key)
         row.update(evidence=proof,inputHead=packet["revision"],contextDigest=packet["digest"],planningSubject=subject)
         return row

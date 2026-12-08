@@ -179,7 +179,7 @@ def advance_sweep(cfg,store,binding,slot,enabled,capacity,*,observe=question_evi
                 def admit(live,*args):
                     if not enabled() or live["owner"]!=state["owner"] or live["jobs"][slot]["state"]=="complete":
                         raise Refused("Question analyst requires the active schedule slot")
-                    require_capacity(live,capacity)
+                    require_capacity(live,capacity,number)
                     row=reserve(live,*args,verified_delivery_head=True)
                     row.update(evidence=evidence,slot=slot)
                     return row

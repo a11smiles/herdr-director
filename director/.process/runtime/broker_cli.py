@@ -211,7 +211,8 @@ def destination(config,store,stage):
                 file.write_text(json.dumps(directions))
                 file.chmod(0o444)
             worker=governed_command(spec,worker,config["workerImage"],target.parent/"grant")
-            call=helper(state["owner"]["terminal"],"task-"+action["id"][:20],config["worktree"],action["id"],worker,project=config["project"])
+            call=helper(state["owner"]["terminal"],"task-"+action["id"][:20],config["worktree"],action["id"],worker,
+                        project=config["project"],issue=action["issue"],role=spec["role"])
         except Exception:
             release(target.parent, config["project"], action["id"])
             (target.parent/"grant/key").unlink(missing_ok=True)
@@ -403,9 +404,12 @@ def main(argv=None):
             binding = project_binding(cfg["worktree"])
             if binding["slug"] != cfg["project"]:
                 raise Refused("project capacity registration changed")
-            cap = binding["project"]["director"]["settings"]["sessionCap"]
+            from .settings import shared_settings
+            cap = binding["project"].get("director",{}).get("settings",{}).get("sessionCap")
+            if cap is None:
+                cap=shared_settings()["director"]["settings"]["sessionCap"]
             if type(cap) is not int or cap < 1:
-                raise Refused("invalid project worker cap")
+                raise Refused("invalid project issue cap")
             return cap, live_terminals(cfg["project"])
         if args.operation != "state":
             store = MachineJournal(store, machine_home, cfg["project"], cfg["machine"], project_capacity)

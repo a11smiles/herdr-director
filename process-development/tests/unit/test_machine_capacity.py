@@ -81,7 +81,7 @@ class MachineCapacityTests(unittest.TestCase):
             reserve(state, 2, "plan", "start", 1)
             second.append(revision,state)
 
-    def test_projects_fill_independently_to_their_configured_worker_limits(self):
+    def test_projects_fill_independently_to_their_configured_issue_limits(self):
         projects=[(self.project("glory"),3),(self.project("multipli"),4)]
         for store,limit in projects:
             store.observe=lambda limit=limit: (limit,set())
@@ -95,8 +95,12 @@ class MachineCapacityTests(unittest.TestCase):
                 if number<=limit:
                     store.append(tip,state)
                 else:
-                    with self.assertRaisesRegex(Refused,"project worker cap"):
+                    with self.assertRaisesRegex(Refused,"project issue cap"):
                         store.append(tip,state)
+            tip,state=store.read()
+            reserve(state,1,"qa","verify",1)
+            store.append(tip,state)
+            self.assertEqual(len(store.read()[1]["actions"]),limit+1)
 
     def test_ambiguous_write_survives_restart_until_signed_project_is_reconciled(self):
         self.live.add("t1")
@@ -124,7 +128,7 @@ class MachineCapacityTests(unittest.TestCase):
         def send(row):
             sent.append(row["id"])
             return "t3"
-        with self.assertRaisesRegex(Refused,"project worker cap"):
+        with self.assertRaisesRegex(Refused,"project issue cap"):
             send_reserved(first,action["id"],1,send)
         self.assertEqual((sent,first.read()[1]["actions"][action["id"]]["transport"]),([],"not-sent"))
         self.live.remove("t2")

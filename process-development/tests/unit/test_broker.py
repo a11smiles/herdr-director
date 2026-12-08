@@ -240,7 +240,7 @@ class BrokerTests(unittest.TestCase):
         self.broker.apply(acknowledged, "worker")
         self.broker.apply(dict(acknowledged, operation="settle", target="approved"), "worker")
         before = self.store.tip
-        with self.assertRaisesRegex(Refused, "project worker cap"):
+        with self.assertRaisesRegex(Refused, "project issue cap"):
             self.broker.apply(request, "sig")
         self.assertEqual(self.store.tip, before)
         self.destination.assert_called_once()
@@ -250,7 +250,7 @@ class BrokerTests(unittest.TestCase):
     def test_existing_project_worker_occupies_the_last_project_slot(self):
         self.broker.capacity = lambda: (1, {"t9"})
         before = self.store.tip
-        with self.assertRaisesRegex(Refused, "project worker cap"):
+        with self.assertRaisesRegex(Refused, "project issue cap"):
             self.broker.apply(self.r, "sig")
         self.assertEqual(self.store.tip, before)
         self.destination.assert_not_called()

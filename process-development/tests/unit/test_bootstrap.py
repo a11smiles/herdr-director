@@ -130,7 +130,7 @@ class DirectorBootstrapTests(unittest.TestCase):
         self.enabled.return_value=True
         self.broker.capacity.return_value=(3,["t1","t2","t3"])
         self.assertEqual(self.start(wake=True,clock=lambda:60)["action"]["next"],"observe-capacity")
-        self.store.state["actions"]["work"]=dict(status="acknowledged",id="work",terminal="t2",stage="development")
+        self.store.state["actions"]["work"]=dict(status="acknowledged",id="work",issue=10,terminal="t2",stage="development")
         with patch("kit.runtime.bootstrap.find_launch",return_value="t2") as find:
             observed=self.start(wake=True,clock=lambda:120)["action"]
         find.assert_called_once_with("work","t1",str(self.root))

@@ -54,7 +54,7 @@ def continue_queue(channel,area,owner,epoch):
     for row in state["actions"].values():
         if row.get("existingPr") and row["stage"]=="qa" and row["status"]=="settled" and row["epoch"]==epoch:
             key=row["id"]
-            if state.get("directorHandoffs",{}).get(str(epoch),{}).get(key) in ("delivered","already-finished"):
+            if state.get("directorHandoffs",{}).get(str(epoch),{}).get(key)=="already-finished":
                 continue
             binding=project_binding(channel.cfg["worktree"])
             finished=binding["project"]["tracker"]["completion"]["finished"]
@@ -62,7 +62,7 @@ def continue_queue(channel,area,owner,epoch):
             if status in finished:
                 tip,live=channel.store.read()
                 if live["owner"]==owner and live["epoch"]==epoch and channel.enabled():
-                    live.setdefault("directorHandoffs",{}).setdefault(str(epoch),{}).setdefault(key,"already-finished")
+                    live.setdefault("directorHandoffs",{}).setdefault(str(epoch),{})[key]="already-finished"
                     channel.store.append(tip,live)
             elif status:
                 deliver_handoff(channel,owner,epoch,key,
@@ -135,7 +135,8 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
     wait=False
     if channel.enabled() and selected is None and ongoing and all(r.get("terminal") for r in ongoing):
         cap,live=channel.broker.capacity()
-        if all(r["terminal"] in live for r in ongoing) and len(set(live))<cap:
+        from .director import occupied_issues
+        if all(r["terminal"] in live for r in ongoing) and len(occupied_issues(state,live))<cap:
             ongoing=[]
     if not channel.enabled():
         action=dict(next="observe-project-hold")

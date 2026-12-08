@@ -28,14 +28,15 @@ class HerdrTests(unittest.TestCase):
                 "foo",
             ],
         )
-        cmd = helper("mini/t1", "task-1", "/repo", "1" * 64, ["worker"], project="org/glory")
+        params=dict(project="org/glory",issue=413,role="codex-qa-analyst")
+        cmd = helper("mini/t1", "task-1", "/repo", "1" * 64, ["worker"], **params)
         self.assertEqual(cmd[cmd.index("--parent") + 1], "mini/t1")
         for receipt in ("1" * 64, "2" * 64):
-            argv = helper("mini/t1", "task-1", "/repo", receipt, ["worker"], project="org/glory")
+            argv = helper("mini/t1", "task-1", "/repo", receipt, ["worker"], **params)
             labels = {argv[i + 1] for i in range(argv.index("--")) if argv[i] == "--label"}
             self.assertEqual(labels, {"process.action=" + receipt, "process.project=org/glory",
-                                      "herdr.space=worker-" + receipt,
-                                      "herdr.tab=worker-" + receipt})
+                                      next(l for l in cmd if l.startswith("herdr.space=issue-") and l.endswith("-413")),
+                                      "herdr.tab=agent-qa-analyst-413-" + receipt})
         self.assertEqual(launched('{"address":"t2af","state":"live"}'), "t2af")
 
     def test_question_routes_to_owner_without_shell_interpolation(self):
@@ -45,7 +46,7 @@ class HerdrTests(unittest.TestCase):
 
     def test_bad_ids_are_refused(self):
         with self.assertRaises(Refused):
-            helper("--help", "n", "/w", "0" * 64, ["x"],project="org/glory")
+            helper("--help", "n", "/w", "0" * 64, ["x"],project="org/glory",issue=413,role="developer")
         with self.assertRaises(Refused):
             ask("/installed", "t1", "x" * 33, "q", "why", [])
         with self.assertRaises(Refused):

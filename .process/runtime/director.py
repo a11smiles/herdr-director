@@ -215,6 +215,33 @@ def claim(state, machine, terminal):
     return state["epoch"]
 
 
+def occupied_issues(state, terminals):
+    occupied=set(terminals)
+    for action in state.get("actions",{}).values():
+        terminal=action.get("terminal")
+        issue=action.get("issue")
+        if terminal in terminals:
+            occupied.discard(terminal)
+        if type(issue) is not int:
+            continue
+        task=state.get("tasks",{}).get(str(issue),{})
+        continuing=(task.get("scope_evidence") and task.get("stage") not in
+                    {"complete","done","recover-development","await-split-delivery","owner-decision"}
+                    and str(issue) not in state.get("landedTasks",{}))
+        adopted=state.get("migrationInventory",{}).get(str(issue),{})
+        if (action.get("existingPr") and adopted.get("pr")==action["existingPr"] and
+                (adopted.get("completionCheck") or {}).get("next")!="complete" and
+                state.get("directorHandoffs",{}).get(str(action.get("epoch")),{}).get(action["id"])!="already-finished"):
+            continuing=True
+        if (terminal in terminals or (action.get("epoch",state.get("epoch"))==state.get("epoch")
+                and (action["status"]!="settled" or continuing))):
+            occupied.add(issue)
+    for review in state.get("taskPRReviewAttempts",{}).values():
+        if review.get("running") and review.get("issue"):
+            occupied.add(review["issue"])
+    return occupied
+
+
 def available_slots(open_sessions, reservations, cap):
     if type(cap) is not int or cap < 1:
         raise Refused("invalid session cap")

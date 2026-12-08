@@ -211,7 +211,7 @@ def resume_released_dependency(channel,receipt,owner,epoch):
     if find_director(launch["id"],channel.cfg["worktree"])!=owner["terminal"]:
         return
     try:
-        require_capacity(state,channel.broker.capacity)
+        require_capacity(state,channel.broker.capacity,issue)
         if ready_in_checkout(channel.cfg["worktree"],issue):
             return channel.recover_development(mailbox(channel.cfg,launch["id"]),issue,state,owner["terminal"])
     except (CapacityFull,LaunchHeld):

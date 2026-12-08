@@ -8,6 +8,7 @@ import tempfile
 
 from .dispatch import Refused
 from .broker import CapacityFull
+from .director import occupied_issues
 from .journal import Conflict
 
 
@@ -91,11 +92,11 @@ class MachineJournal:
             if next_slots.keys() - prior.keys() or claiming:
                 cap, live = self.observe()
                 if type(cap) is not int or cap < 1:
-                    raise Refused("invalid project worker cap")
+                    raise Refused("invalid project issue cap")
                 rows[self.project] = next_slots
-                booked = {terminal or action for action, terminal in next_slots.items()}
-                if len(booked.union(live)) > cap:
-                    raise CapacityFull("project worker cap reached")
+                booked=occupied_issues(proposed,live)
+                if len(booked)>cap and (claiming or booked-occupied_issues(current or {},live)):
+                    raise CapacityFull("project issue cap reached")
                 self._save(rows)
             result = self.store.append(parent, proposed)
             if rows.get(self.project, {}) != next_slots:

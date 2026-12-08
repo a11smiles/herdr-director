@@ -56,7 +56,7 @@ def launch_reviewer(cfg,store,capacity,enabled,slot,row,prepared,cause):
     def admit(current,*args):
         if current["owner"]["machine"] != cfg["machine"] or not enabled():
             raise Refused("reviewer delivery owner changed or dispatch paused")
-        require_capacity(current,capacity)
+        require_capacity(current,capacity,args[0])
         return admit_review(current,*args,slot=slot,evidence=prepared["evidence"])
     args = (row["issue"],"delivery-review",cause,epoch)
     # Check before cloning. The signed CAS repeats admission before a terminal can be opened.
@@ -178,7 +178,7 @@ def delegate_existing_qa(channel,issue,*,expected=None):
                 or current.get("migrationInventory",{}).get(str(issue),{}).get("pr")!=pr):
             raise Refused("existing PR QA admission changed")
         if not any(a["cause"]==cause for a in current["actions"].values()):
-            require_capacity(current,channel.broker.capacity)
+            require_capacity(current,channel.broker.capacity,issue)
         action=reserve(current,*args,existing_qa=True)
         action.update(existingPr=pr,inputHead=head,criteria=criteria)
         return action
@@ -221,7 +221,8 @@ def send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,*,writ
             file.write_bytes(data)
             file.chmod(0o444)
         worker = governed_command(spec,worker,cfg["workerImage"],target.parent/"grant")
-        call = helper(live["owner"]["terminal"],"review-"+action["id"][:20],cfg["worktree"],action["id"],worker,project=cfg["project"])
+        call = helper(live["owner"]["terminal"],"review-"+action["id"][:20],cfg["worktree"],action["id"],worker,
+                      project=cfg["project"],issue=action["issue"],role=spec["role"])
     except Exception:
         release(target.parent,cfg["project"],action["id"])
         (target.parent/"grant/key").unlink(missing_ok=True)
@@ -412,7 +413,7 @@ def deliver_train_review(cfg,store,capacity,enabled,binding,args,admit,spec,brie
             raise ReviewEvidenceChanged("train head advanced before worker review")
         def reserve(current,*arguments):
             if not any(current["actions"][a]["cause"]==cause for a in current["stages"].get(f"{number}/{stage}",[])):
-                require_capacity(current,capacity)
+                require_capacity(current,capacity,number)
             return admit(current,*arguments)
         def send(action):
             return send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,writable=False)

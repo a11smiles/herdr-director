@@ -300,9 +300,9 @@ class DirectorChannel:
             if observation.get("receipt")!=receipt or observation.get("next")!="recover-dispatch":
                 return observed
         cap,live=self.broker.capacity()
-        occupied=set(live)|{a.get("terminal") or a["id"] for a in state["actions"].values()
-                           if a["status"]!="settled" and a["id"]!=receipt}
-        if len(occupied)>=cap:
+        from .director import occupied_issues
+        occupied=occupied_issues(state,live)
+        if len(occupied)>cap or (current["issue"] not in occupied and len(occupied)>=cap):
             return observed
         if self.broker.check_iteration:
             self.broker.check_iteration(current["issue"])
@@ -344,7 +344,7 @@ class DirectorChannel:
             _,state=self.store.read()
             if not self.enabled() or state["owner"]!=owner or state["epoch"]!=epoch:
                 raise Refused("split registration lost its owning Director")
-            require_capacity(state,self.broker.capacity)
+            require_capacity(state,self.broker.capacity,issue)
             return True
         _,state=self.store.read()
         admitted=register_selected(self.cfg,self.store,binding,queue,set(map(int,state["tasks"])),epoch,enabled)
@@ -381,7 +381,8 @@ class DirectorChannel:
                     raise LaunchHeld("new task assignments are paused")
                 if not self.enabled() or live["owner"]["machine"]!=self.cfg["machine"] or live["epoch"]!=epoch:
                     raise Refused("selection lost its authorized owner or project dispatch is paused")
-                require_capacity(live,self.broker.capacity)
+                issue=next(iter(eligible)) if eligible and len(eligible)==1 else None
+                require_capacity(live,self.broker.capacity,issue)
                 return True
             options={"origin":origin} if origin else {}
             if binding["project"]["tracker"].get("requirementCoverage"):
@@ -401,7 +402,7 @@ class DirectorChannel:
         try:
             require_capacity(state, self.broker.capacity)
         except CapacityFull:
-            return dict(next="no-eligible-task",reason="project worker cap reached")
+            return dict(next="no-eligible-task",reason="project issue cap reached")
         tasks = state.get("tasks", {})
         landed = frozenset(map(int,state.get("landedTasks",{})))
         claimed = frozenset(map(int, tasks)) | landed
@@ -423,7 +424,7 @@ class DirectorChannel:
                         return dict(next="refresh-selection", reason="project work changed during selection")
                     return result
                 except CapacityFull:
-                    return dict(next="no-eligible-task",reason="project worker cap reached")
+                    return dict(next="no-eligible-task",reason="project issue cap reached")
                 except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
                     raise Refused("task selection measurement unavailable") from error
         future = self.pool.submit(self.select, tuple(packet["streams"]), claimed, active,state["epoch"])
@@ -530,7 +531,8 @@ class DirectorChannel:
                 if state["owner"]!=dict(machine=self.cfg["machine"],terminal=terminal) or state.get("retirement"):
                     raise Refused("session inventory requires current ownership")
                 cap,live=self.broker.capacity()
-                result=dict(live=len(live),cap=cap)
+                from .director import occupied_issues
+                result=dict(live=len(occupied_issues(state,live)),cap=cap,workers=len(live))
             elif operation=="reap-session":
                 from .guard_sessions import reap_worker
                 if not self.enabled():

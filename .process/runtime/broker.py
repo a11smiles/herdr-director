@@ -7,7 +7,7 @@ import time
 from .dispatch import Refused, acknowledge, check_epoch, settle
 from .effects import deliver
 from .journal import Conflict
-from .director import archive_stopped_jobs, available_slots, claim, finished_local_director, retire
+from .director import archive_stopped_jobs, occupied_issues, claim, finished_local_director, retire
 from .context import recovery_brief
 from .herdr import address
 from .workflow import authorize_correction, authorize_stage, authorize_draft, begin_task, finish_stage
@@ -24,13 +24,12 @@ class CapacityFull(Refused):
     """The measured machine has no free session slot."""
 
 
-def require_capacity(state, capacity):
+def require_capacity(state, capacity, issue=None):
     if capacity is not None:
         cap, observed = capacity()
-        reservations = [action.get("terminal") or action["id"] for action in state["actions"].values()
-                        if action["status"] != "settled"]
-        if not available_slots(observed, reservations, cap):
-            raise CapacityFull("project worker cap reached")
+        occupied=occupied_issues(state,observed)
+        if issue not in occupied and len(occupied)>=cap:
+            raise CapacityFull("project issue cap reached")
 
 
 def require_project_resources(state, issue, stage, measure, capacity):
@@ -40,7 +39,7 @@ def require_project_resources(state, issue, stage, measure, capacity):
     if measure and ("launchAdmission" not in task or (stage == "development" and (task.get("recheckClaims") or legacy_claim))):
         task["launchAdmission"] = measure(state,issue)
         task.pop("recheckClaims",None)
-        require_capacity(state,capacity)
+        require_capacity(state,capacity,issue)
 
 
 def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_plan=False, project_admission=None, targets=None,
@@ -54,7 +53,7 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
         return state["actions"][requests[key]]
     if state.get("tasks", {}).get(str(issue), {}).get("active"):
         raise Refused("a different dispatch is already in flight")
-    require_capacity(state,capacity)
+    require_capacity(state,capacity,issue)
     if check_iteration:
         check_iteration(issue)
     task = state.get("tasks", {}).get(str(issue), {})
@@ -424,7 +423,7 @@ class Broker:
                 if (task.get("stage")!="development" or task.get("active")
                         or state["stages"][f"{issue}/development"][-1]!=prior):
                     return previous
-                require_capacity(state,self.capacity)
+                require_capacity(state,self.capacity,issue)
                 if self.check_iteration:
                     self.check_iteration(issue)
                 require_project_resources(state,issue,"development",self.project_admission,self.capacity)
@@ -445,7 +444,7 @@ class Broker:
             finding = self.load_measurement(receipt) if measured else self.load_finding(review)
             if finding["kind"] != "criterion-gap":
                 raise Refused("development correction requires a named criterion gap")
-            require_capacity(state,self.capacity)
+            require_capacity(state,self.capacity,issue)
             if self.check_iteration:
                 self.check_iteration(issue)
             require_project_resources(state,issue,"development",self.project_admission,self.capacity)

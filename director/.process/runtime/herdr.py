@@ -1,6 +1,7 @@
 """Argument-level Herdr integration. Only the trusted broker applies these effect plans."""
 
 import json
+import hashlib
 from pathlib import Path
 import re
 import subprocess
@@ -39,9 +40,17 @@ def start_director(installed_home, cwd, name, worker, *, receipt=None):
     ]
 
 
-def helper(parent, name, cwd, action_id, worker, *, project):
+def helper(parent, name, cwd, action_id, worker, *, project, issue, role):
     if not re.fullmatch(r"[0-9a-f]{64}", action_id) or not worker:
         raise Refused("invalid worker request")
+    project_id=hashlib.sha256(project.casefold().encode()).hexdigest()[:32]
+    if issue is not None and (type(issue) is not int or issue<1):
+        raise Refused("invalid Herdr issue")
+    agent=label(role)
+    for prefix in ("codex-","claude-","copilot-"):
+        agent=agent.removeprefix(prefix)
+    group=f"issue-{project_id}-{issue}" if issue else "worker-"+action_id
+    tab=f"agent-{agent}-{issue}-{action_id}" if issue else "worker-"+action_id
     return [
         "hc",
         "run",
@@ -57,9 +66,9 @@ def helper(parent, name, cwd, action_id, worker, *, project):
         "--label",
         "process.project=" + project,
         "--label",
-        "herdr.space=worker-" + action_id,
+        "herdr.space=" + group,
         "--label",
-        "herdr.tab=worker-" + action_id,
+        "herdr.tab=" + tab,
         "--",
         *worker,
     ]
