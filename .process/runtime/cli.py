@@ -167,6 +167,10 @@ def main(argv=None):
     candidates = commands.add_parser("candidates",help="read the current iteration's ordered task queue")
     candidates.add_argument("--project",type=Path,required=True)
     candidates.add_argument("--stream", action="append", default=[])
+    onboarding = commands.add_parser("review-onboarding",help="review an onboarding PR's exact commit without starting the Director")
+    onboarding.add_argument("--project",type=Path,required=True)
+    onboarding.add_argument("--pr",type=int,required=True)
+    onboarding.add_argument("--head",required=True)
     tick = commands.add_parser("job-tick")
     tick.add_argument("--project",type=Path,required=True)
     tick.add_argument("--job",choices=MANAGED_JOBS,required=True)
@@ -217,6 +221,8 @@ def main(argv=None):
         binding = project_binding(args.project)
         if args.operation=="register":
             result = register(binding,Path.home()/".process",args.profile)
+        elif args.operation=="review-onboarding":
+            result=broker_request(binding["slug"],args.operation,flags=["--pr",str(args.pr),"--head",args.head],timeout=2400)
         elif args.operation=="native-review":
             raw=sys.stdin.buffer.read(1048577)
             if len(raw)>1048576:
