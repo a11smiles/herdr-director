@@ -50,8 +50,21 @@ def finished_local_director(cfg, state, run=subprocess.run):
     if (launch.get("state") != "launched" or owner.get("machine") != cfg["machine"]
             or launch.get("machine") != owner["machine"] or launch.get("terminal") != owner.get("terminal")):
         return False
-    info = json.loads(run(["hc","get","--json",address(owner["terminal"])],capture_output=True,
-                          text=True,timeout=10,check=True).stdout)
+    terminal = address(owner["terminal"])
+    try:
+        info = json.loads(run(["hc","get","--json",terminal],capture_output=True,
+                              text=True,timeout=10,check=True).stdout)
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 3 or "/" in terminal or not launch.get("id"):
+            raise
+        error = json.loads(exc.stderr)["error"]
+        if error.get("kind") != "not_found" or error.get("message") != f'no terminal "{terminal}"':
+            raise
+        # Herdr can discard finished terminals. Check for a surviving launch
+        # under its signed receipt before allowing same-machine retirement.
+        listing = run(["hc","ls","--json","--label","process.director="+launch["id"]],
+                      capture_output=True,text=True,timeout=10,check=True)
+        return json.loads(listing.stdout)["terminals"] == []
     return (info.get("state") == "finished" and info.get("address") == owner["terminal"]
             and (info.get("labels") or {}).get("process.director") == launch["id"]
             and Path(info["cwd"]).resolve() == Path(cfg["worktree"]).resolve())

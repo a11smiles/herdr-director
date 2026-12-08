@@ -10,6 +10,21 @@ from kit.runtime.dispatch import new_state, reserve, acknowledge, settle, Refuse
 
 
 class DirectorTests(unittest.TestCase):
+    def test_removed_owner_requires_exact_not_found_and_absent_launch_receipt(self):
+        owner = dict(machine="mac",terminal="t3yn")
+        state = dict(owner=owner,directorLaunch=dict(owner,state="launched",id="a"*64))
+        cfg = dict(machine="mac",worktree="/project")
+        def missing(kind):
+            return subprocess.CalledProcessError(3,["hc","get"],stderr=json.dumps(
+                {"error":{"kind":kind,"message":'no terminal "t3yn"'}}))
+        for terminals in ([],[{"address":"t3yw"}]):
+            run = Mock(side_effect=[missing("not_found"),subprocess.CompletedProcess([],0,
+                stdout=json.dumps({"terminals":terminals}))])
+            self.assertEqual(finished_local_director(cfg,state,run),terminals == [])
+            self.assertEqual(run.call_args.args[0],["hc","ls","--json","--label","process.director="+"a"*64])
+        with self.assertRaises(subprocess.CalledProcessError):
+            finished_local_director(cfg,state,Mock(side_effect=missing("unavailable")))
+
     def test_automation_needs_the_live_started_director_for_the_exact_project(self):
         cfg=dict(project="r",machine="mac",worktree="/project")
         owner=dict(machine="mac",terminal="t2")

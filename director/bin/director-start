@@ -18,6 +18,7 @@ def route(cwd, source):
     from runtime.config import broker_config, private_configuration, project_binding
     from runtime.authority import Authority
     from runtime.herdr import address
+    from runtime.director import finished_local_director
 
     root = project_binding(cwd)
     config = broker_config(root["slug"])
@@ -35,13 +36,7 @@ def route(cwd, source):
     state = snapshot["state"]
     owner = state.get("owner")
     if owner and owner["machine"] == cfg["machine"]:
-        previous = json.loads(command(["hc","get","--json",address(owner["terminal"])]))
-        if previous["state"] == "finished":
-            launch = state["directorLaunch"]
-            if (previous["address"] != launch["terminal"] or launch["terminal"] != owner["terminal"]
-                    or (previous.get("labels") or {}).get("process.director") != launch["id"]
-                    or Path(previous["cwd"]).resolve() != Path(cfg["worktree"]).resolve()):
-                raise ValueError("Finished Director does not match its registered launch receipt")
+        if finished_local_director(cfg,state):
             request = dict(schema=1,operation="retire",project=cfg["project"],revision=snapshot["revision"],
                            machine=cfg["machine"],terminal=owner["terminal"],successor=cfg["machine"],
                            expires=int(time.time())+120)
