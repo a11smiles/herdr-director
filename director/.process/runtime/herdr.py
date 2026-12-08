@@ -54,6 +54,10 @@ def helper(parent, name, cwd, action_id, worker):
         str(cwd),
         "--label",
         "process.action=" + action_id,
+        "--label",
+        "herdr.space=worker-" + action_id,
+        "--label",
+        "herdr.tab=worker-" + action_id,
         "--",
         *worker,
     ]

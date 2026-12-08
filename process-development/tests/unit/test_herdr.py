@@ -26,8 +26,13 @@ class HerdrTests(unittest.TestCase):
             ],
         )
         cmd = helper("mini/t1", "task-1", "/repo", "1" * 64, ["worker"])
-        self.assertIn("mini/t1", cmd)
-        self.assertIn("process.action=" + "1" * 64, cmd)
+        self.assertEqual(cmd[cmd.index("--parent") + 1], "mini/t1")
+        for receipt in ("1" * 64, "2" * 64):
+            argv = helper("mini/t1", "task-1", "/repo", receipt, ["worker"])
+            labels = {argv[i + 1] for i in range(argv.index("--")) if argv[i] == "--label"}
+            self.assertEqual(labels, {"process.action=" + receipt,
+                                      "herdr.space=worker-" + receipt,
+                                      "herdr.tab=worker-" + receipt})
         self.assertEqual(launched('{"address":"t2af","state":"live"}'), "t2af")
 
     def test_question_routes_to_owner_without_shell_interpolation(self):
