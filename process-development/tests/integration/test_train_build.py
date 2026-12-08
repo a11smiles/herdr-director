@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from kit.runtime.build_checks import run_train_step, verify_build
 from kit.runtime.plans import save_bytes
 
@@ -44,9 +45,10 @@ class TrainBuildTests(unittest.TestCase):
                     "--evidence-dir",root/"logs"],env=dict(os.environ,BUILD_SENTINEL="private"),capture_output=True,text=True)
                 self.assertNotEqual(result.returncode,0)
                 self.assertIn("owning Director",result.stderr)
-                report = run_train_step(lambda:"fixture-owner",lambda:verify_build(
-                    dict(root=root,slug="example/build",branch="main"),base,head,image,
-                    archive=lambda log:save_bytes(root/"logs",log)))
+                with patch.dict(os.environ, BUILD_SENTINEL="private"):
+                    report = run_train_step(lambda:"fixture-owner",lambda:verify_build(
+                        dict(root=root,slug="example/build",branch="main"),base,head,image,
+                        archive=lambda log:save_bytes(root/"logs",log)))
                 self.assertEqual(report["head"],head)
                 row = report["checks"][0]
                 self.assertEqual(row["admissionWaits"],[])
