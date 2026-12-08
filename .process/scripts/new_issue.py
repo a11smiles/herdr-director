@@ -238,7 +238,7 @@ ISSUE_SELECTION = """issueType { name }
     labels(first: 100) { nodes { name } }
     milestone { title }
     body
-    parent { number }
+    parent { number repository { nameWithOwner } }
     blockedBy(first: 100) { nodes { number } }
     projectItems(first: 100) { nodes {
       %s
@@ -932,7 +932,7 @@ def feature_children(feature):
             raise set_status.Failure("the Feature's sub-issues have another page but no cursor to read it with")
 
 
-def read_back(number, repository=None):
+def read_back(number, repository=None, *, require_local_parent=False):
     """Every field of issue #number (of `repository`, default this one) as GitHub shows it, from one GraphQL query:
     {Type, Labels (sorted), Parent, Blocked-by (sorted), Project (the project's number, or None when the issue isn't on
     it), Iteration, Milestone, Status}, None for a field with no value. It takes no expected values and prints nothing."""
@@ -940,7 +940,13 @@ def read_back(number, repository=None):
     value = set_status.gh("api", "graphql", "-f", "query=" + ISSUE_QUERY, "-f", "owner=" + owner, "-f", "name=" + name,
                           "-F", "number=%d" % number, "-f", "statusField=" + set_status.STATUS_FIELD,
                           "-f", "iterationField=" + set_status.ITERATION_FIELD)
-    return fields_of(value["data"]["repository"]["issue"])
+    issue = value["data"]["repository"]["issue"]
+    parent = (issue or {}).get("parent")
+    if require_local_parent and parent:
+        slug = (parent.get("repository") or {}).get("nameWithOwner")
+        if not isinstance(slug, str) or slug.casefold() != (owner + "/" + name).casefold():
+            raise Refusal("#%d's direct parent cannot be verified in %s/%s" % (number, owner, name))
+    return fields_of(issue)
 
 
 def fields_of(issue):
