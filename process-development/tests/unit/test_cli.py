@@ -1,16 +1,47 @@
 import json
 import os
+import runpy
+import signal
 from datetime import date
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 PROGRAM = Path(__file__).resolve().parents[2] / "kit/bin/process"
 
 
 class CliTests(unittest.TestCase):
+    def test_matrix_restores_the_callers_mask_when_interrupted_at_the_mask_change(self):
+        script = PROGRAM.parents[1] / "scripts/qa-matrix.py"
+        run = runpy.run_path(str(script))["run"]
+        caught = run.__globals__["CAUGHT"]
+        mask = signal.pthread_sigmask
+        original = mask(signal.SIG_BLOCK, [])
+        self.addCleanup(mask, signal.SIG_SETMASK, original)
+        for number in caught:
+            with self.subTest(number=number), tempfile.TemporaryDirectory() as tmp:
+                before = {signal.SIGUSR1}
+                mask(signal.SIG_SETMASK, before)
+                injected = False
+
+                def interrupt_after_block(action, signals):
+                    nonlocal injected
+                    result = mask(action, signals)
+                    if not injected and action == signal.SIG_BLOCK and set(signals) == set(caught):
+                        injected = True
+                        run.__globals__["terminated"](number, None)
+                    return result
+
+                with patch.dict(run.__globals__, evidence_parent=lambda _: tmp), patch.object(
+                        signal, "pthread_sigmask", interrupt_after_block):
+                    with self.assertRaises((KeyboardInterrupt, SystemExit)):
+                        run(None, {}, ("a" * 40, []))
+                self.assertTrue(injected)
+                self.assertEqual(mask(signal.SIG_BLOCK, []), before)
+
     def test_refused_project_lease_folder_leaves_the_filesystem_intact(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
