@@ -15,6 +15,25 @@ from kit.runtime.config import Refused
 
 
 class HeavyProjectFilesTests(unittest.TestCase):
+    def test_foreign_uid_never_discards_a_measured_workload_session(self):
+        import struct
+        scripts = Path(__file__).resolve().parents[2] / "kit/scripts"
+        inspect = runpy.run_path(str(scripts / "heavy-lock.py"))["inspect_process"]
+        record = bytearray(648)
+        struct.pack_into("qi", record, 0, 57, 8)
+        struct.pack_into("i", record, 40, 101)
+        for offset in (392, 396, 420):
+            struct.pack_into("I", record, offset, 9001)
+        struct.pack_into("i", record, 564, 77)
+        denied = Mock(side_effect=PermissionError())
+        with patch.dict(inspect.__globals__, kernel_sysctl=denied, snapshot_records=lambda _: record):
+            with patch("os.getsid", return_value=42):
+                self.assertEqual(inspect(101), (42, (57, 8)))
+            with patch("os.getsid", side_effect=[PermissionError(), 42]), patch("os.getpgid", return_value=77):
+                self.assertEqual(inspect(101), (42, (57, 8)))
+            with patch("os.getsid", side_effect=PermissionError()), self.assertRaises(PermissionError):
+                inspect(101)
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux pidfd identity")
     def test_linux_keeper_authenticates_only_the_child_its_pidfd_names(self):
         scripts = Path(__file__).resolve().parents[2] / "kit/scripts"

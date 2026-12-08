@@ -1218,6 +1218,7 @@ def inspect_process(pid):
     """(session ID, kernel start time) of process `pid`, the start time read after the session, so the session belongs
     to the snapshotted process only when the start time still matches. Neither read needs permission over the process.
     A process that has ended raises ProcessLookupError."""
+    session = None
     try:
         session = os.getsid(pid)
         record = kernel_sysctl(KERN_PROC_ALL[:2] + (KERN_PROC_PID, pid), RECORD_SIZE)
@@ -1230,7 +1231,20 @@ def inspect_process(pid):
             if struct.unpack_from("i", rows, offset + 40)[0] == pid:
                 owners = {struct.unpack_from("I", rows, offset + field)[0] for field in (392, 396, 420)}
                 if owners.isdisjoint({os.getuid(), os.geteuid()}):
-                    return None, struct.unpack_from("qi", rows, offset)
+                    if session is None:
+                        # A foreign UID alone does not exclude a worker from our session. The
+                        # kernel records EPROC_SLEADER for a session leader. All members of
+                        # a POSIX process group otherwise belong to its leader's session.
+                        if struct.unpack_from("i", rows, offset + 612)[0] & 2:
+                            session = pid
+                        else:
+                            group = struct.unpack_from("i", rows, offset + 564)[0]
+                            if group <= 0 or group == pid:
+                                raise
+                            session = os.getsid(group)
+                            if os.getpgid(pid) != group:
+                                raise
+                    return session, struct.unpack_from("qi", rows, offset)
                 break
         raise
     if len(record) != RECORD_SIZE:
