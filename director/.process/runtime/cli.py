@@ -174,6 +174,12 @@ def main(argv=None):
     onboarding.add_argument("--project",type=Path,required=True)
     onboarding.add_argument("--pr",type=int,required=True)
     onboarding.add_argument("--head",required=True)
+    ordinary = commands.add_parser("review-task-pr",help="independently assess an existing Task PR at its exact head and base")
+    ordinary.add_argument("--project",type=Path,required=True)
+    ordinary.add_argument("--issue",type=int,required=True)
+    ordinary.add_argument("--pr",type=int,required=True)
+    ordinary.add_argument("--head",required=True)
+    ordinary.add_argument("--base",required=True)
     automation = commands.add_parser("automation-status", help="inspect the owning Director's live automation window")
     automation.add_argument("--project", type=Path, required=True)
     tick = commands.add_parser("job-tick")
@@ -240,6 +246,9 @@ def main(argv=None):
                               worker_image=args.worker_image)
         elif args.operation=="review-onboarding":
             result=broker_request(binding["slug"],args.operation,flags=["--pr",str(args.pr),"--head",args.head],timeout=2400)
+        elif args.operation=="review-task-pr":
+            result=broker_request(binding["slug"],args.operation,flags=["--issue",str(args.issue),"--pr",str(args.pr),
+                "--head",args.head,"--base",args.base],timeout=2400)
         elif args.operation=="native-review":
             raw=sys.stdin.buffer.read(1048577)
             if len(raw)>1048576:

@@ -15,9 +15,11 @@ def reservations(state, machine):
     if not state:
         return {}
     slots = {}
-    for key, review in state.get("onboardingReviewAttempts",{}).items():
-        if review.get("machine")==machine and review.get("running"):
-            slots[key]=None
+    for attempts in ("onboardingReviewAttempts","taskPRReviewAttempts"):
+        for key, review in state.get(attempts,{}).items():
+            if review.get("machine")==machine and review.get("running"):
+                slot = state["project"] + "/" + key if attempts == "onboardingReviewAttempts" and key.startswith("onboarding/") else key
+                slots[slot]=None
     director = state.get("directorLaunch")
     if director and director["machine"] == machine:
         slots[director["id"]] = director.get("terminal")

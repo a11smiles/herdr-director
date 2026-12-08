@@ -1,5 +1,10 @@
 # Release installation
 
+From a project checkout or any directory inside it, run `process inspect --project .`
+to print the selected Git root, repository slug and default branch. The process
+reads `.process/project.json` at that Git root. The same command works when the
+kit is embedded in a checkout or installed once for several projects.
+
 The owning host can persist an authorized instruction using `process record-direction --project <checkout>`. Supply JSON on standard input with `instruction` (exact wording), `source` (the original decision reference), `scope` (either `"project"` or an object with `issue` and the exact `action`), and `supersedes` (null or the current instruction ID being replaced). The command returns the verified record and its ID. Retries with the same input return that record. The worker and Director mailboxes provide no authoring capability for this host operation.
 
 Set project-specific assignments in `.process/project.json` under `stageTargets`. Each entry can set `harness`, `model`, or both. Harness names are `claude`, `codex`, and `copilot`. Model names must be supported by the selected adapter and its registered provider. For example:
@@ -51,6 +56,8 @@ An update verifies the publisher, declared files, file modes, digests and compat
 Before publishing Director changes, assemble them on the current Director source revision and run its complete `node tests/run.mjs` suite. For an existing installation, stage a private copy of the installed mod. Compare each affected file against its upstream base. Apply the process change with a three-way merge wherever the installed file has local edits. A conflict requires reconciliation in staging before installation. Preserve the installed views, themes, layouts and unrelated scripts. Run `herdr-app check`, the Director render suite and the changed Agent Instructions interaction against the staged result.
 For a standing instruction that stops worker dispatch, include `"effect":"hold-dispatch"` when recording the owner's direction. Use project scope to hold all new worker launches or use an issue number and the exact stage name to hold that stage. The reservation and the final send both enforce the hold. Record its release with the same scope, the original instruction ID in `supersedes`, the source of the release, and no hold effect. A context clear keeps the original and the release in order.
 
-## Review an onboarding pull request
+## Request an independent pull request assessment
+
+For an existing Task PR, run `process review-task-pr --project <checkout> --issue <task> --pr <pr> --head <full-head-sha> --base <full-base-sha>`. Reference the open Task in the PR description. Both commits must carry the registered project signer. The broker gives its independent security worker the Task, full patch, and read-only checkout. It publishes the signed assessment for those revisions. An identical request returns the prior receipt. The Director can stay stopped throughout the review.
 
 Use `~/.process/bin/process review-onboarding --project <checkout> --pr <number> --head <full-commit>` on the operator's host. The PR must introduce the registered journal signer and contain the two project configuration files. The broker gives its registered hosted security harness a read-only copy of the exact commit. This runs independently of Director startup and task intake. A repeated request publishes or returns the existing signed result. A different head requires its own review.

@@ -83,7 +83,7 @@ class TaskCompletionTests(unittest.TestCase):
                          actions={"approval":dict(stage="qa",disposition="approved",assessment=digest)})
             binding = dict(branch="main",project=dict(tracker=dict(completion=dict(status="Complete",finished=["Complete","Ready"]),
                                                                    openStatuses=["In Progress"])))
-            pull = dict(base="main",state="OPEN",body=qa["report"],head=head,unresolved=[],pendingChecks=[],
+            pull = dict(base="main",baseOid="b"*40,state="OPEN",body=qa["report"],head=head,unresolved=[],pendingChecks=[],
                         reviewedHead=True,mergeable="MERGEABLE")
             source = dict(criteria=[dict(number=1,text="Met")],criterionProblems=[],qaRecords={})
             packet = dict(pull=pull,task=source,metadata=dict(current=True,valid=True),qaGate=dict(required=True,passed=True),
@@ -102,7 +102,9 @@ class TaskCompletionTests(unittest.TestCase):
             self.assertEqual(advance()["next"],"review-task-security")
             security["verdict"]="passed"
             self.assertEqual(advance()["next"],"review-task-security")
-            state["tasks"]["7"]["securityReview"]=dict(head=head,verdict="pass")
+            state["tasks"]["7"]["securityReview"]=dict(head=head,base="c"*40,verdict="fail",review=4)
+            self.assertEqual(advance()["next"],"review-task-security")
+            state["tasks"]["7"]["securityReview"]=dict(head=head,base=pull["baseOid"],verdict="pass")
             pull["unresolved"]=["thread"]
             self.assertEqual(advance()["failed"],["threads"])
             write.assert_not_called()

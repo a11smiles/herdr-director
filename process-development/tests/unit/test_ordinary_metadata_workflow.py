@@ -1,0 +1,116 @@
+from pathlib import Path
+import tempfile
+import unittest
+import runpy
+import ast
+import html
+import textwrap
+from unittest.mock import patch
+
+from kit.runtime.registration import project_validator_files
+
+
+class OrdinaryMetadataWorkflowTests(unittest.TestCase):
+    def test_rendered_diagnostic_fits_the_hosted_comment_budget(self):
+        kit = Path(project_validator_files.__code__.co_filename).resolve().parents[1]
+        template = (kit/"templates/ordinary-pr-metadata.yml").read_text()
+        python = textwrap.dedent(template.split("  publish:\n",1)[1].split("        run: |\n",1)[1])
+        function = next(node for node in ast.parse(python).body if isinstance(node, ast.FunctionDef) and node.name == "render_report")
+        namespace = {"html": html}
+        exec(compile(ast.Module(body=[function],type_ignores=[]), "<publisher>", "exec"),namespace)
+        self.assertEqual(namespace["render_report"]("A & B"),"A &amp; B")
+        rendered = namespace["render_report"]("“A & B” " * 3000)
+        self.assertLessEqual(len(rendered.encode()), 60200)
+        rendered = namespace["render_report"]("'<&>" * 6000)
+        self.assertLessEqual(len(rendered.encode()), 60200)
+        self.assertIn("[report truncated]", rendered)
+
+    def test_signed_review_requires_a_current_base_in_both_action_and_receipt(self):
+        script = Path(project_validator_files.__code__.co_filename).resolve().parents[1] / "scripts/pr-metadata.py"
+        check = runpy.run_path(str(script))["recorded_security_review"]
+        head, base = "a" * 40, "b" * 40
+        pull = {"number": 1, "baseRefOid": base, "baseRef": {"target": {"oid": base}}}
+        marker = {"assessor": "test", "verdict": "pass"}
+        action = dict(pr=1, head=head, stage="security", status="settled", disposition="approved")
+        receipt = dict(marker, action="a", review=3, head=head)
+        state = {"actions": {"a": action}, "jobs": {"j": {"securityReview": receipt}}}
+        def accepts():
+            return check(state, pull, head, {"databaseId": 3}, marker)
+        self.assertFalse(accepts())
+        action["reviewBase"] = receipt["base"] = base
+        self.assertTrue(accepts())
+        pull["baseRef"]["target"]["oid"] = "c" * 40
+        self.assertFalse(accepts())
+
+    def test_staged_hosted_validator_routes_an_inherited_train_prefix_to_train_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            staged = root / "scripts"
+            staged.mkdir()
+            for source, content in project_validator_files(root).items():
+                if source.parent.name == "process-validator":
+                    (staged / source.name).write_bytes(content)
+            helper = runpy.run_path(str(staged / "train_project.py"))
+            project = helper["effective_project"]({"repository": {"slug": "o/r"}})
+            validator = runpy.run_path(str(staged / "pr-metadata.py"))
+            settings = validator["settings_of"](project)
+            pull = {"number": 1, "headRefOid": "f" * 40, "headRefName": "train/fixture", "body": ""}
+            with patch.dict(validator["validate"].__globals__, {"validate_train": lambda *args: (0, ["train"])}):
+                self.assertEqual(validator["validate"]("o/r", pull, "main", {}, settings), (0, ["train"]))
+
+    def test_required_review_does_not_accept_scanning_as_a_signed_review(self):
+        script = Path(project_validator_files.__code__.co_filename).resolve().parents[1] / "scripts/pr-metadata.py"
+        tools = runpy.run_path(str(script))
+        self.assertFalse(tools["security_review_complete"](True, "failed", True, False))
+        self.assertFalse(tools["security_review_complete"](True, "not run", True, False))
+        self.assertTrue(tools["security_review_complete"](True, "passed", False, False))
+        self.assertTrue(tools["security_review_complete"](True, "not run", False, True))
+
+    def test_authenticated_security_check_requires_its_provider_and_exact_dynamic_definition(self):
+        script = Path(project_validator_files.__code__.co_filename).resolve().parents[1] / "scripts/pr-metadata.py"
+        check = runpy.run_path(str(script))["trusted_security_check"]
+        head = "b" * 40
+        run = {"name": "Analyze (python)", "id": 12, "head_sha": head, "app": {"id": 15368},
+               "details_url": "https://github.com/o/r/actions/runs/4/job/12", "check_suite": {"id": 9}}
+        info = {"head_sha": head, "repository": {"full_name": "o/r"}, "event": "dynamic",
+                "path": "dynamic/github-code-scanning/codeql", "check_suite_id": 9}
+        with patch.dict(check.__globals__, {"gh": lambda *args: info}):
+            self.assertTrue(check("o/r", head, run, {}))
+            info["path"] = ".github/workflows/other.yml"
+            self.assertFalse(check("o/r", head, run, {}))
+        self.assertFalse(check("o/r", head, dict(run, app={"id": 999}), {}))
+
+    def test_known_legacy_workflow_is_replaced_with_base_validation_and_separate_publication(self):
+        original=Path(__file__).resolve().parents[1]/"fixtures/hosted/pr-metadata.workflow.txt"
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            workflow=root/".github/workflows/pr-metadata.yml"
+            workflow.parent.mkdir(parents=True)
+            workflow.write_bytes(original.read_bytes())
+            result=project_validator_files(root)[workflow].decode()
+            validation,publish=result.split("\n  publish:\n",1)
+            self.assertIn("pull_request_target:",validation)
+            self.assertIn("ref: ${{ github.sha }}",validation)
+            self.assertIn('os.environ["GITHUB_REF"] != "refs/heads/" + branch',validation)
+            self.assertIn("pull-requests: read",validation)
+            self.assertNotIn(": write",validation)
+            self.assertNotIn("actions/checkout",publish)
+            self.assertIn("pull-requests: write",publish)
+            self.assertIn("statuses: write",publish)
+            self.assertIn('f"pr-metadata/{number}/{revision}"', publish)
+            self.assertIn('"success" if passed else "failure"', publish)
+            self.assertLess(publish.index('api("statuses/"'), publish.index('comments=api('))
+
+    def test_pinned_commands_keep_the_same_release_and_digest_across_reinstall(self):
+        original = Path(__file__).resolve().parents[1] / "fixtures/hosted/pr-metadata-pinned.workflow.txt"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            workflow = root / ".github/workflows/pr-metadata.yml"
+            workflow.parent.mkdir(parents=True)
+            workflow.write_bytes(original.read_bytes())
+            assets = project_validator_files(root)
+            self.assertFalse(any(path.parent.name == "commands" for path in assets))
+            self.assertIn(b'KIT_TAG: "process-kit-6dffa286"', assets[workflow])
+            self.assertIn(b'KIT_SHA256: "6e809a59f5ddae83155cc017c82835df57737890ad90a26aea873659d6597a8c"', assets[workflow])
+            workflow.write_bytes(assets[workflow])
+            self.assertEqual(assets, project_validator_files(root))

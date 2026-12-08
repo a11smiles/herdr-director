@@ -176,12 +176,13 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
             return correction()
         review = initial["evidence"]["risk"]["intermediate"]
         recorded = task.get("securityReview") or {}
-        if recorded.get("head")==head and recorded.get("verdict")=="fail":
+        current_review = recorded.get("head")==head and bool(recorded.get("base")) and recorded["base"]==pull.get("baseOid")
+        if current_review and recorded.get("verdict")=="fail":
             return dict(next="resolve-task-gates",head=head,failed=["security"],review=recorded["review"])
         needs_review=review["verdict"]!="not required"
         followup=prior_security_findings(state,issue,storage)
         if (needs_review and review["verdict"]!="passed") or ((needs_review or followup) and
-                (recorded.get("head")!=head or recorded.get("verdict")!="pass")):
+                (not current_review or recorded.get("verdict")!="pass")):
             return dict(next="review-task-security",head=head,pr=pr)
         if followup and pull["unresolved"]:
             action=state["actions"][recorded["action"]]

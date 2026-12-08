@@ -112,6 +112,8 @@ URL_OR_SCP = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://|[^/]*:")  # a scheme:// URL
 FIELDS = ("id", "command", "cwd", "heavy", "note", "failures", "stream")  # stream (#2303): a unit row's stream
 PLACEHOLDER = "<pr number>"
 PROJECT = os.path.join(".process", "project.json")
+RETIRED_OFFLINE_LAUNCHER = ".process/project/train-check.sh"
+RETIRED_OFFLINE_TREE_ENTRY = "100644 blob 044c9575e83f219d3ef878cd91d8cc7133d8417c\t" + RETIRED_OFFLINE_LAUNCHER
 EXEMPTIONS = os.path.join(".process", "project", "qa-matrix-exemptions.md")
 HEAVY_LOCK = os.path.join(".process", "scripts", "heavy-lock")
 WAITED = re.compile(r"heavy-lock: waited ([0-9]+\.[0-9]) s for a slot \(waiting time, not working time\)")
@@ -203,7 +205,27 @@ def read_base_project(clone, base):
     where = "at the base %s" % base
     text = call(["git", "-C", clone, "cat-file", "blob", "%s:%s" % (base, PROJECT)],
                 "%s %s can't be read: git cat-file" % (PROJECT, where))
-    return project_object(lambda hook: json.loads(text, object_pairs_hook=hook), where)
+    project = project_object(lambda hook: json.loads(text, object_pairs_hook=hook), where)
+    rows = project.get("matrix")
+    if not isinstance(rows, list):
+        return project
+    retired = []
+    for row in rows:
+        command = row.get("command") if isinstance(row, dict) else None
+        if (isinstance(command, list) and len(command) == 3 and
+                command[:2] == ["sh", RETIRED_OFFLINE_LAUNCHER] and row.get("cwd", ".") == "."):
+            retired.append(row)
+    if retired:
+        def launcher_at(revision):
+            return call(["git", "-C", clone, "ls-tree", revision, "--", RETIRED_OFFLINE_LAUNCHER],
+                        "read offline launcher at " + revision).rstrip("\n")
+
+        # Only this exact base launcher has a shared equivalent. The selected script and
+        # all other row settings still come from the trusted base policy.
+        if launcher_at(base) == RETIRED_OFFLINE_TREE_ENTRY and not launcher_at("HEAD"):
+            for row in retired:
+                row["command"] = ["@process/scripts/pnpm-offline-check", row["command"][2]]
+    return project
 
 
 def entry_problem(entry, seen):

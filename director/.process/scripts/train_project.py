@@ -35,17 +35,17 @@ def shared_argument(word):
 def effective_project(value):
     """Use the shared release settings for commands running from the installed kit."""
     directory = Path(__file__).resolve().parent
-    if directory.name != "scripts":
+    kit = directory.parent
+    if directory.name == "scripts" and (kit / "config.json").is_file() and (kit / "runtime/settings.py").is_file():
+        settings = runpy.run_path(str(kit / "runtime/settings.py"))
+        return settings["project_settings"](value)
+    if directory.name != "scripts" or HOSTED_REPOSITORY is not None:
         if HOSTED_TRAIN_PREFIX is not None:
             value = {**value, "train": {"branchPrefix": HOSTED_TRAIN_PREFIX, **value.get("train", {})}}
         if HOSTED_REPOSITORY is not None and isinstance(value.get("repository"), dict):
             value = {**value, "repository": {**HOSTED_REPOSITORY, **value["repository"]}}
         return value
-    kit = directory.parent
-    if not (kit / "config.json").is_file() or not (kit / "runtime/settings.py").is_file():
-        return value
-    settings = runpy.run_path(str(kit / "runtime/settings.py"))
-    return settings["project_settings"](value)
+    return value
 
 
 def project_file(scripts=None):

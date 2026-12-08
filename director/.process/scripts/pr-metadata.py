@@ -205,7 +205,7 @@ PLACEHOLDER = {
                  "securityReview": "unknown"},
     },
 }
-FIELDS = ("number body headRefOid headRefName baseRefName headRepository { nameWithOwner } state mergeCommit { oid } "
+FIELDS = ("number body headRefOid headRefName baseRefName baseRef { target { oid } } headRepository { nameWithOwner } state mergeCommit { oid } "
           "closingIssuesReferences(first: 10) { nodes { number body labels(first: 50) { nodes { name } } } } "
           "comments(last: 100) { nodes { body createdAt } } "
           "reviews(last: 100) { nodes { databaseId body state submittedAt author { login __typename } commit { oid } } } "
@@ -886,7 +886,30 @@ def token_available():
         return False
 
 
-def check_runs(slug, head):
+def trusted_security_check(slug, head, run, workflows):
+    """Authenticate hosted CodeQL evidence independently of the check's display name."""
+    if run.get("head_sha") != head:
+        return False
+    app = (run.get("app") or {}).get("id")
+    if run.get("name") == "CodeQL":
+        return app == 57789  # GitHub Advanced Security
+    if app != 15368 or not fnmatch.fnmatchcase(run.get("name", ""), "Analyze (*)"):
+        return False
+    prefix = "https://github.com/" + slug + "/actions/runs/"
+    match = re.fullmatch(re.escape(prefix) + r"([1-9][0-9]*)/job/([1-9][0-9]*)", run.get("details_url") or "")
+    if not match or str(run.get("id")) != match[2]:
+        return False
+    if match[1] not in workflows:
+        workflows[match[1]] = gh("api", "repos/%s/actions/runs/%s" % (slug, match[1]))
+    workflow = workflows[match[1]]
+    return (workflow.get("event") == "dynamic" and workflow.get("head_sha") == head
+            and (workflow.get("repository") or {}).get("full_name") == slug
+            and workflow.get("path") in ("dynamic/github-code-scanning/codeql", "dynamic/github-code-quality/codeql")
+            and bool(workflow.get("check_suite_id"))
+            and workflow["check_suite_id"] == (run.get("check_suite") or {}).get("id"))
+
+
+def check_runs(slug, head, security_names):
     """{name: the newest run's result} of the head's check runs, one Checks API call per page of 100."""
     runs, page = [], 1
     while True:
@@ -897,8 +920,10 @@ def check_runs(slug, head):
         if len(batch) < 100:
             break
         page += 1
-    newest = {}
+    newest, workflows = {}, {}
     for run in runs:
+        if any(fnmatch.fnmatchcase(run["name"], name) for name in security_names) and not trusted_security_check(slug, head, run, workflows):
+            continue
         best = newest.get(run["name"])
         if best is None or str(run.get("started_at") or "") >= str(best.get("started_at") or ""):
             newest[run["name"]] = run
@@ -1171,7 +1196,20 @@ def recorded_result(entry, pr, head):
     return "not run", None
 
 
-def recorded_security_review(state, pr, head, review, marker):
+def referenced_task_scope(slug, issue, body, task):
+    description = re.sub(r"<!--\s*pr-metadata:.*?(?:-->|\Z)", " ", body or "", flags=re.DOTALL)
+    if (task.get("number") != issue or task.get("pull_request") or (task.get("type") or {}).get("name") != "Task"
+            or task.get("state") != "open" or not task.get("body") or not task.get("title")
+            or not re.search(rf"(?<![\w/#-])(?:{re.escape(slug)})?#{issue}(?!\d)", description, re.I)):
+        return None
+    return {"number":issue, "title":task["title"], "body":task["body"]}
+
+
+def scope_digest(scope):
+    return hashlib.sha256(json.dumps(scope,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+
+
+def recorded_security_review(state, pr, head, review, marker, read_task=None):
     for work in (*state.get("tasks", {}).values(), *state.get("jobs", {}).values()):
         receipt = work.get("securityReview") or {}
         if (type(review.get("databaseId")) is not int or receipt.get("review") != review["databaseId"]
@@ -1179,6 +1217,18 @@ def recorded_security_review(state, pr, head, review, marker):
                 or receipt.get("assessor") != marker.get("assessor")):
             continue
         action = state["actions"].get(receipt.get("action")) or {}
+        live_base = ((pr.get("baseRef") or {}).get("target") or {}).get("oid")
+        if (not isinstance(live_base, str) or not re.fullmatch("[0-9a-f]{40}", live_base)
+                or action.get("reviewBase") != live_base or receipt.get("base") != live_base
+                or action.get("issue") != receipt.get("issue")):
+            continue
+        if action.get("slot","").startswith("task-pr-security/") or "reviewScope" in action:
+            issue = action.get("issue")
+            if type(issue) is not int or not read_task:
+                continue
+            scope = referenced_task_scope(state["project"],issue,pr.get("body"),read_task(issue))
+            if scope is None or scope_digest(scope) != action.get("reviewScope"):
+                continue
         if (action.get("stage") == "security" and action.get("status") == "settled"
                 and action.get("pr") == pr["number"] and action.get("head") == head
                 and (action.get("disposition") == "approved") == (marker["verdict"] == "pass")):
@@ -1221,7 +1271,8 @@ def intermediate_review(pr, head, settings):
                         if not human_approval(pr, settings):
                             raise
                         signed = {}
-                trusted = recorded_security_review(signed, pr, head, review, marker)
+                trusted = recorded_security_review(signed, pr, head, review, marker,
+                    lambda issue: gh("api",f"repos/{repo['slug']}/issues/{issue}"))
             if not trusted:
                 ignored.append({"assessor": marker.get("assessor"), "verdict": marker["verdict"], "head": head})
                 continue
@@ -1248,6 +1299,10 @@ def human_approval(pr, settings):
     return any(state == "APPROVED" and sha == pr["headRefOid"] for _, state, sha in latest.values())
 
 
+def security_review_complete(required, intermediate, scanned, approved):
+    return approved or (intermediate == "passed" if required else scanned)
+
+
 def confidence_of(slug, pr, head, settings, paths, needs_review):
     """The confidence evidence, basis, limitations and securityReview of the PR at `head`; the intermediate security
     review is looked up and graded only when `needs_review`."""
@@ -1257,7 +1312,8 @@ def confidence_of(slug, pr, head, settings, paths, needs_review):
     runs = None
     qualified_runs = {}
     if any(entry["source"] == "check-run" for entry in entries) and token_available():
-        runs = check_runs(slug, head) if any(e["source"] == "check-run" and "workflow" not in e for e in entries) else {}
+        unbound = [e for e in entries if e["source"] == "check-run" and "workflow" not in e]
+        runs = check_runs(slug, head, [e["name"] for e in unbound if e["kind"] == "security"]) if unbound else {}
         for workflow in {e["workflow"] for e in entries if "workflow" in e}:
             qualified_runs[workflow] = workflow_jobs(slug, settings["repository"].get("defaultBranch", "main"),
                                                      head, pr["number"], workflow)
@@ -1320,7 +1376,7 @@ def confidence_of(slug, pr, head, settings, paths, needs_review):
         ceiling = "C0"
     else:
         ceiling = next((name for name, kinds in CEILING_KINDS if kinds <= passed), "C0")
-    secure = any(kind == "security" and state == "passed" for _, kind, state in graded) or human_approval(pr, settings)
+    secure = security_review_complete(needs_review, intermediate["verdict"], "security" in passed, human_approval(pr, settings))
     phrases = {NO_TOKEN} | {"%s %s" % (label, state) for label in [e["label"] for e in entries] + [INTERMEDIATE]
                             for state in ("passed", "failed", "not run")}
     return {"ceiling": ceiling, "checks": checks, "failed": failed, "basis": basis, "limitations": limitations,

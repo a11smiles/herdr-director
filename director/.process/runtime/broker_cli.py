@@ -282,13 +282,14 @@ def open_director(cfg, store):
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation",choices=["apply","state","serve","reconcile","import-merge","link-task","create-task","create-debt","create-requirement","create-question","assess-requirement","task-ready","prepare-iteration","record-direction","consume-review-permit","native-review","review-onboarding","receive-worker","prepare-start","open-director","govern","native-governor","inventory-due","commission-challenge","commission-enroll"])
+    parser.add_argument("operation",choices=["apply","state","serve","reconcile","import-merge","link-task","create-task","create-debt","create-requirement","create-question","assess-requirement","task-ready","prepare-iteration","record-direction","consume-review-permit","native-review","review-onboarding","review-task-pr","receive-worker","prepare-start","open-director","govern","native-governor","inventory-due","commission-challenge","commission-enroll"])
     parser.add_argument("--iteration")
     parser.add_argument("--issue",type=int)
     parser.add_argument("--for-start",action="store_true")
     parser.add_argument("--parent",type=int)
     parser.add_argument("--pr",type=int)
     parser.add_argument("--head")
+    parser.add_argument("--base")
     parser.add_argument("--action")
     from .jobs import MANAGED_JOBS
     parser.add_argument("--job", choices=MANAGED_JOBS)
@@ -296,6 +297,8 @@ def main(argv=None):
     parser.add_argument("--terminal")
     parser.add_argument("--config",type=Path,required=True)
     args=parser.parse_args(argv)
+    if args.base is not None and args.operation!="review-task-pr":
+        parser.error("--base belongs to review-task-pr")
     if bool(args.iteration)!=(args.operation=="prepare-iteration"):
         parser.error("prepare-iteration requires --iteration")
     if args.for_start and args.operation!="task-ready":
@@ -303,6 +306,9 @@ def main(argv=None):
     if args.operation == "import-merge":
         if not all((args.issue,args.pr,args.head)):
             parser.error("import-merge requires --issue, --pr and --head")
+    elif args.operation=="review-task-pr":
+        if not all((args.issue,args.pr,args.head,args.base)):
+            parser.error("review-task-pr requires --issue, --pr, --head and --base")
     elif args.operation=="review-onboarding":
         if args.issue is not None or args.parent is not None or not args.pr or not args.head:
             parser.error("review-onboarding requires --pr and --head")
@@ -454,9 +460,9 @@ def main(argv=None):
             result=operation(cfg,store,binding,args.issue,enabled,capacity)
             print(json.dumps(result,sort_keys=True))
             return
-        if args.operation=="review-onboarding":
+        if args.operation in {"review-onboarding","review-task-pr"}:
             from .onboarding_security import review
-            result=review(cfg,store,args.pr,args.head)
+            result=review(cfg,store,args.pr,args.head,issue=args.issue,expected_base=args.base)
         elif args.operation=="native-review":
             from .native_review_worker import review,result as read_result
             raw=sys.stdin.buffer.read(1048577)

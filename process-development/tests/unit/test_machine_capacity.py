@@ -14,6 +14,13 @@ from test_effects import MemoryStore
 
 
 class MachineCapacityTests(unittest.TestCase):
+    def test_two_project_prs_with_the_same_number_take_distinct_onboarding_slots(self):
+        from kit.runtime.machine_capacity import reservations
+        def reservation(project):
+            state = {"project":project, "onboardingReviewAttempts":{"onboarding/7":{"machine":"host","running":True,"turns":4}}}
+            return reservations(state,"host")
+        self.assertEqual(len({**reservation("org/a"), **reservation("org/b")}),2)
+
     def test_historical_reservation_expires_when_the_status_file_changes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

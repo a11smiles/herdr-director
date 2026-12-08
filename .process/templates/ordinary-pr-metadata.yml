@@ -1,0 +1,154 @@
+name: pr-metadata
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, ready_for_review, reopened, converted_to_draft]
+permissions: {}
+concurrency:
+  group: pr-metadata-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      checks: read
+      actions: read
+    outputs:
+      code: ${{ steps.measure.outputs.code }}
+      report: ${{ steps.measure.outputs.report }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Measure metadata from trusted base policy
+        id: measure
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROCESS_PROJECT_ROOT: ${{ github.workspace }}
+          KIT_TAG: ""
+          KIT_SHA256: ""
+        run: |
+          import base64, hashlib, json, os, re, runpy, shutil, subprocess, sys, tarfile, tempfile
+          from pathlib import Path
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          pull, repository = event["pull_request"], event["repository"]
+          slug, branch = repository["full_name"], repository["default_branch"]
+          number, head = pull["number"], pull["head"]["sha"]
+          def git(*args):
+              return subprocess.check_output(["git", "-c", "core.hooksPath=/dev/null", *args], text=True).strip()
+          if (slug != os.environ["GITHUB_REPOSITORY"] or pull["base"]["repo"]["full_name"] != slug
+                  or os.environ["GITHUB_REF"] != "refs/heads/" + branch or type(number) is not int or number < 1
+                  or not re.fullmatch("[a-f0-9]{40}", head) or git("rev-parse", "HEAD") != os.environ["GITHUB_SHA"]):
+              raise SystemExit("PR event does not match its trusted checkout")
+          git("fetch", "--no-tags", "origin", f"refs/pull/{number}/head:refs/process/metadata-head")
+          if git("rev-parse", "refs/process/metadata-head") != head:
+              raise SystemExit("superseded PR head")
+          trusted = Path(".github/process-validator")
+          scripts = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"])) / "scripts"
+          scripts.mkdir()
+          if os.environ["KIT_TAG"]:
+              archive = scripts.parent/"process-kit.tar.gz"
+              subprocess.run(["gh","release","download",os.environ["KIT_TAG"],"--repo",slug,
+                              "--pattern","process-kit.tar.gz","--output",archive],check=True)
+              if hashlib.sha256(archive.read_bytes()).hexdigest() != os.environ["KIT_SHA256"]:
+                  raise SystemExit("shared command archive differs from its pinned digest")
+              with tarfile.open(archive) as source:
+                  members = source.getmembers()
+                  paths = ("config.json", "runtime/settings.py", "scripts/board.py", "scripts/criteria.py",
+                           "scripts/delivery-check.sh", "scripts/delivery_check.py", "scripts/set_status.py")
+                  for path in paths:
+                      matching = [item for item in members if item.name.removeprefix("./") == path and item.isfile()]
+                      if len(matching) != 1:
+                          raise SystemExit("missing trusted command dependency: " + path)
+                      target = scripts.parent / path
+                      target.parent.mkdir(exist_ok=True)
+                      target.write_bytes(source.extractfile(matching[0]).read())
+          else:
+              shutil.copytree(trusted/"commands",scripts,dirs_exist_ok=True)
+              shutil.copyfile(trusted/"config.json",scripts.parent/"config.json")
+              shutil.copytree(trusted/"runtime",scripts.parent/"runtime")
+          for name in ("pr-metadata.py", "agent_logs.py", "train_project.py"):
+              shutil.copyfile(trusted / name, scripts / name)
+          validator = runpy.run_path(str(scripts / "pr-metadata.py"))
+          project_slug, configured_branch, policy = validator["project"]()
+          if (project_slug, configured_branch) != (slug, branch):
+              raise SystemExit("project policy does not match event repository and default branch")
+          allowed = {("bash","@process/scripts/delivery-check.sh","<pr>"),
+                     ("python3","-I","-B","@process/scripts/criteria.py","check","<issue>")}
+          if any(tuple(check["command"]) not in allowed for check in policy["requiredChecks"] if check["source"]=="command"):
+              raise SystemExit("unsupported command in hosted metadata policy")
+          # Keep PR content in the Git object database; every executed file comes from the base.
+          measured = subprocess.run([sys.executable,"-IB",str(scripts/"pr-metadata.py"),str(number),
+                                     "--notes-only","--expected-head",head,"--validate"],
+                                    stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+          raw = measured.stdout[:24000]
+          if len(measured.stdout)>len(raw):
+              raw += b"\n[report truncated]"
+          with open(os.environ["GITHUB_OUTPUT"],"a") as out:
+              print("code="+str(measured.returncode),file=out)
+              print("report="+base64.b64encode(raw).decode("ascii"),file=out)
+  publish:
+    needs: validate
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+      statuses: write
+    steps:
+      - name: Publish result for the evaluated PR head
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CODE: ${{ needs.validate.outputs.code }}
+          REPORT: ${{ needs.validate.outputs.report }}
+          RESULT: ${{ needs.validate.result }}
+        run: |
+          import base64, hashlib, html, json, os, subprocess
+          from pathlib import Path
+          event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          slug,default=event["repository"]["full_name"],event["repository"]["default_branch"]
+          pull=event["pull_request"]
+          number,head=pull["number"],pull["head"]["sha"]
+          if slug!=os.environ["GITHUB_REPOSITORY"] or pull["base"]["repo"]["full_name"]!=slug or os.environ["GITHUB_REF"]!="refs/heads/"+default:
+              raise SystemExit("unexpected publication target")
+          def api(path,method="GET",data=None,pages=False):
+              cmd=["gh","api","--method",method]
+              if pages: cmd+=["--paginate","--slurp"]
+              if data is not None: cmd+=["--input","-"]
+              result=subprocess.check_output([*cmd,f"repos/{slug}/{path}"],input=None if data is None else json.dumps(data).encode())
+              return json.loads(result)
+          def current():
+              live=api(f"pulls/{number}")
+              return all(live[s]["sha"]==pull[s]["sha"] for s in ("head","base")) and (
+                  live["base"]["repo"]["full_name"],live["base"]["ref"],live["body"],live["draft"],live["state"])==(
+                  slug,pull["base"]["ref"],pull["body"],pull["draft"],"open")
+          if not current(): raise SystemExit("superseded PR event")
+          code=os.environ["CODE"] if os.environ["RESULT"]=="success" else "infrastructure"
+          passed=code=="0"
+          report=base64.b64decode(os.environ["REPORT"],validate=True)[:24100].decode("utf-8","replace")
+          marker="<!-- pr-metadata-validate -->"
+          summary="pr-metadata: the block is valid." if passed else f"pr-metadata: the block needs fixing (exit {code})."
+          def render_report(text):
+              rendered = html.escape(text).encode("utf-8")
+              if len(rendered) > 60000:
+                  return rendered[:60000].decode("utf-8", "ignore") + "\n[report truncated]"
+              return rendered.decode("utf-8")
+          body=f"{marker}\n{summary}\n\nHead: `{head}`\n\n<pre>{render_report(report)}</pre>"
+          # Diagnostic only. Train admission independently revalidates the current PR and signed evidence.
+          snapshot = [number, head, pull["base"]["sha"], pull["base"]["ref"], pull["body"], pull["draft"]]
+          revision = hashlib.sha256(json.dumps(snapshot, separators=(",", ":")).encode()).hexdigest()
+          api("statuses/"+head,"POST",{"state":"success" if passed else "failure","context":f"pr-metadata/{number}/{revision}",
+              "description":"Metadata valid" if passed else "Metadata review required",
+              "target_url":f'{os.environ["GITHUB_SERVER_URL"]}/{slug}/actions/runs/{os.environ["GITHUB_RUN_ID"]}'})
+          comments=api(f"issues/{number}/comments?per_page=100",pages=True)
+          prior=next((c["id"] for page in comments for c in page if c["user"]["login"]=="github-actions[bot]"
+                      and c["user"]["type"]=="Bot" and c["body"].splitlines()[:1]==[marker]),None)
+          if not current(): raise SystemExit("superseded PR event")
+          if prior: api(f"issues/comments/{prior}","PATCH",{"body":body})
+          elif not passed: api(f"issues/{number}/comments","POST",{"body":body})
+          success=passed or (pull["draft"] and code!="infrastructure")
+          if not success: raise SystemExit("metadata validation failed")
