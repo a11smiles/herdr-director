@@ -1183,21 +1183,29 @@ def relocated_scope(root, allowed):
     if not project_paths:
         return allowed
     base=git_output(root,"merge-base","HEAD",default_ref(root)).decode().strip()
-    manifest=".process/project/approved-path-moves.json"
+    manifests={"tools/approved-path-moves.json",".process/project/approved-path-moves.json"}
     def tracked(paths):
         rows=git_output(root,"--no-replace-objects","ls-tree","-z",base,"--",
                         *[":(literal)"+path for path in sorted(paths)])
         return {os.fsdecode(path):meta.split()[0] for row in rows.split(b"\0") if row
                 for meta,path in [row.split(b"\t",1)]}
-    present=tracked(project_paths|{manifest})
+    present=tracked(project_paths|manifests)
     missing=project_paths-present.keys()
-    if not missing or present.get(manifest)!=b"100644":
+    candidates=manifests & present.keys()
+    if not missing or not candidates:
         return allowed
+    if len(candidates)!=1:
+        raise Refused("plan-review: ambiguous approved path move inventory")
+    manifest=candidates.pop()
+    if present[manifest]!=b"100644":
+        raise Refused("plan-review: invalid approved path move inventory")
     try:
         table=json.loads(git_output(root,"--no-replace-objects","show",base+":"+manifest))["moves"]
         proposed={old:table[old] for old in missing if old in table}
         if any(not isinstance(path,str) or scope_path_problem(path) for path in proposed.values()):
             raise ValueError("malformed destination")
+        if any(list(table.values()).count(destination)!=1 for destination in proposed.values()):
+            raise Refused("plan-review: ambiguous approved path destination")
     except (ValueError,KeyError,TypeError) as error:
         raise Refused("plan-review: invalid approved path move inventory") from error
     if not proposed:
