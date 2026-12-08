@@ -20,7 +20,8 @@ class InstalledManualOpsTests(unittest.TestCase):
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source / "scripts" / name, destination)
         self.program = self.kit / "scripts/manual-ops-audit"
-        for name in ("roles/demo.md", "workflows/demo.md", "adapters/codex/scripts/set-verdict"):
+        for name in ("roles/demo.md", "workflows/demo.md", "adapters/codex/scripts/set-verdict",
+                     "skills/test-skill/SKILL.md"):
             path = self.kit / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("Example.\n")
@@ -78,6 +79,16 @@ class InstalledManualOpsTests(unittest.TestCase):
                                 "/run/process-kit/adapters/codex/scripts/set-verdict")
         self.assertEqual(result.returncode, 1, result.stderr + result.stdout)
         self.assertIn("no manual step", result.stdout)
+
+    def test_installed_rows_accept_registered_skills_without_a_project_copy(self):
+        (self.project / ".claude/skills/test-skill").rmdir()
+        script = "/run/process-kit/adapters/codex/scripts/set-verdict"
+        result = self.checklist(script)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        (self.kit / "skills/test-skill/SKILL.md").unlink()
+        result = self.checklist(script)
+        self.assertEqual(result.returncode, 1, result.stderr + result.stdout)
+        self.assertIn("skill test-skill does not exist", result.stdout)
 
     def test_unregistered_folder_and_manifest_entry_replaced_with_symlink_are_refused(self):
         self.settings.write_text(json.dumps({"folders": ["/run/process-kit/scripts"], "covered": []}))

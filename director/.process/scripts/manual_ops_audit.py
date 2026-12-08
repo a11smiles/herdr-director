@@ -690,7 +690,9 @@ def row_problem(row, texts, files, root):
         names = script_names(root, script)
         if not names:
             return "script %s does not exist" % script
-        if not os.path.isdir(os.path.join(root, ".claude", "skills", skill)):
+        local_skill = os.path.isdir(os.path.join(root, ".claude", "skills", skill))
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", skill) or not (local_skill or (
+                installed_name(script) and installed_file("skills/%s/SKILL.md" % skill))):
             return "skill %s does not exist" % skill
         text = unit_at(texts, file, line)
         if not any(name in text for name in names):
