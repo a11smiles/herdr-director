@@ -2,12 +2,29 @@ from pathlib import Path
 import tempfile
 import unittest
 import runpy
+import ast
+import html
+import textwrap
 from unittest.mock import patch
 
 from kit.runtime.registration import project_validator_files
 
 
 class OrdinaryMetadataWorkflowTests(unittest.TestCase):
+    def test_rendered_diagnostic_fits_the_hosted_comment_budget(self):
+        kit = Path(project_validator_files.__code__.co_filename).resolve().parents[1]
+        template = (kit/"templates/ordinary-pr-metadata.yml").read_text()
+        python = textwrap.dedent(template.split("  publish:\n",1)[1].split("        run: |\n",1)[1])
+        function = next(node for node in ast.parse(python).body if isinstance(node, ast.FunctionDef) and node.name == "render_report")
+        namespace = {"html": html}
+        exec(compile(ast.Module(body=[function],type_ignores=[]), "<publisher>", "exec"),namespace)
+        self.assertEqual(namespace["render_report"]("A & B"),"A &amp; B")
+        rendered = namespace["render_report"]("“A & B” " * 3000)
+        self.assertLessEqual(len(rendered.encode()), 60200)
+        rendered = namespace["render_report"]("'<&>" * 6000)
+        self.assertLessEqual(len(rendered.encode()), 60200)
+        self.assertIn("[report truncated]", rendered)
+
     def test_signed_review_requires_a_current_base_in_both_action_and_receipt(self):
         script = Path(project_validator_files.__code__.co_filename).resolve().parents[1] / "scripts/pr-metadata.py"
         check = runpy.run_path(str(script))["recorded_security_review"]
