@@ -14,7 +14,7 @@ from .admission import project_admission
 from .iteration import check_iteration
 from .task_source import prepare_source
 from .scope_intake import check_registration_target
-from .config import board_action_enabled,project_binding,private_configuration as configuration
+from .config import board_action_enabled,broker_config,project_binding,private_configuration as configuration
 from .manual_merge import import_landed_task
 from .task_publication import TaskPublication
 from .promotion import PromotionService
@@ -29,7 +29,7 @@ from .commission import challenge, enroll
 from .dispatch import Refused
 from .harness import launch_argv
 from .herdr import find_director, find_launch, helper, launched, live_terminals, start_director, verify_director_session
-from .director import automation_window, claim, open_session
+from .director import automation_window, caller_identity, claim, finished_local_launch, open_session
 from .director_channel import DirectorChannel, mount_mailbox
 from .task_links import link_task
 from .task_create import create_task
@@ -37,7 +37,7 @@ from .debt_filing import DebtService,open_debt_requirement
 from .handoff import package
 from .handoff_transport import restore_retirement
 from .effects import reconcile_launch,send_herdr,NotDelivered
-from .journal import Journal, SignedJournal
+from .journal import Conflict, Journal, SignedJournal
 from .machine_capacity import MachineJournal
 from .job_cli import collect_due
 from .receipts import ObservedHead
@@ -211,7 +211,8 @@ def destination(config,store,stage):
                 file.write_text(json.dumps(directions))
                 file.chmod(0o444)
             worker=governed_command(spec,worker,config["workerImage"],target.parent/"grant")
-            call=helper(state["owner"]["terminal"],"task-"+action["id"][:20],config["worktree"],action["id"],worker)
+            call=helper(state["owner"]["terminal"],"task-"+action["id"][:20],config["worktree"],action["id"],worker,
+                        project=config["project"],issue=action["issue"],role=spec["role"])
         except Exception:
             release(target.parent, config["project"], action["id"])
             (target.parent/"grant/key").unlink(missing_ok=True)
@@ -259,6 +260,68 @@ def write_director_grant(path, cfg, authority, event):
             Path(grant.name).unlink(missing_ok=True)
 
 
+def attach_director(cfg,store,terminal):
+    from .director_channel import mailbox
+    import secrets
+    if os.environ.get("HC_TERMINAL_ID") != terminal:
+        raise Refused("Director attachment requires the calling Herdr terminal")
+    for _ in range(8):
+        revision,state=store.read()
+        if not state:
+            raise Refused("commission project before starting Director")
+        if state["owner"]:
+            return dict(state="owned",**state["owner"])
+        if state.get("retirement",{}).get("successor",cfg["machine"]) != cfg["machine"]:
+            raise Refused("another machine owns the handoff")
+        prior=state.get("directorLaunch")
+        if prior and prior["machine"]==cfg["machine"] and prior["state"]=="reserved":
+            return open_director(cfg,store)
+        if prior and prior["state"]!="attaching" and not finished_local_launch(cfg,prior):
+            return prior
+        info=verify_director_session(terminal,cfg["worktree"])
+        identity=caller_identity(info)
+        labels=info.get("labels") or {}
+        retired=state.get("retirement",{}).get("launch") or {}
+        old_label=prior.get("replaced") if prior else None
+        if (retired.get("machine"),retired.get("terminal"))==(cfg["machine"],terminal):
+            old_label=retired.get("id")
+        if (prior and prior["state"]=="attaching" and (prior["terminal"],prior["caller"])!=(terminal,identity)
+                and finished_local_launch(cfg,prior)):
+            if prior["machine"]==cfg["machine"] and prior["terminal"]==terminal:
+                old_label=prior["id"]
+            prior=None
+        if not identity or labels.get("process.action"):
+            raise Refused("start requires a live project agent")
+        if prior and prior.get("caller")!=identity and prior.get("terminal")==terminal and prior["state"]=="launched":
+            old_label=prior["id"]
+        if labels.get("process.director") and labels["process.director"] not in (old_label,(prior or {}).get("id")):
+            raise Refused("terminal belongs to another Director")
+        if prior and prior["state"]=="attaching":
+            if (prior["machine"],prior["terminal"],prior["caller"])!=(cfg["machine"],terminal,identity):
+                raise Refused("another Director attachment is pending")
+            receipt=prior["id"]
+            area=mailbox(cfg,receipt)
+            for directory in (area,area/"requests",area/"replies"):
+                directory.mkdir(mode=0o700,exist_ok=True)
+            subprocess.run(["hc","label",terminal,"process.director="+receipt],check=True,capture_output=True,timeout=10)
+            observed=verify_director_session(terminal,cfg["worktree"])
+            if caller_identity(observed)!=identity or observed["labels"].get("process.director")!=receipt:
+                raise Refused("calling agent changed during Director attachment")
+            prior["state"]="launched"
+        else:
+            state["directorLaunch"]=dict(id=secrets.token_hex(32),machine=cfg["machine"],
+                                         state="attaching",terminal=terminal,caller=identity)
+            if old_label:
+                state["directorLaunch"]["replaced"]=old_label
+        try:
+            store.append(revision,state)
+        except Conflict:
+            continue
+        if state["directorLaunch"]["state"]=="launched":
+            return state["directorLaunch"]
+    raise Conflict("Director attachment changed concurrently")
+
+
 def open_director(cfg, store):
     def launch(receipt):
         spec = cfg["director"]
@@ -266,7 +329,7 @@ def open_director(cfg, store):
                  "Use the installed hc.md and herdr-app.md manuals in that directory on demand. "
                  "When told to start, run process-director start. After a context clear, run "
                  "process-director resume to recover the current signed project brief. When selecting new work, "
-                 "run process-director next with the assigned stream labels. For an eligible registered "
+                 "run process-director next. Stream filters are optional. For an eligible registered "
                  "task, run process-director dispatch <issue>. Exit 5 returns the exact next action. Follow that "
                  "handoff once. Resume on its recorded change. Repeating dispatch cannot start another review.")
         cmd = launch_argv(spec["harness"], "director", brief, spec.get("model"))
@@ -277,7 +340,8 @@ def open_director(cfg, store):
         args = start_director(cfg["installedHerdr"], cfg["worktree"], spec["name"], worker, receipt=receipt)
         return launched(subprocess.run(args,text=True,capture_output=True,timeout=30,check=True).stdout)
     return open_session(store, cfg["machine"], launch,
-                        lambda receipt: find_director(receipt,cfg["worktree"]))
+                        lambda receipt: find_director(receipt,cfg["worktree"]),
+                        finished=lambda record: finished_local_launch(cfg,record))
 
 
 def main(argv=None):
@@ -336,12 +400,20 @@ def main(argv=None):
         witness = ObservedHead(Path(cfg["witness"]))
         store = SignedJournal(journal, cfg["project"], trust, cfg.get("signingKey"), witness)
         machine_home = Path.home() / ".process" / "state" / "admission"
-        def machine_capacity():
-            policy = machine_home / "policy.json"
-            cap = configuration(policy)["sessionCap"] if policy.exists() else 3
-            return cap, live_terminals()
+        def project_capacity():
+            binding = project_binding(cfg["worktree"])
+            if binding["slug"] != cfg["project"]:
+                raise Refused("project capacity registration changed")
+            from .settings import shared_settings
+            cap = binding["project"].get("director",{}).get("settings",{}).get("sessionCap")
+            if cap is None:
+                cap=shared_settings()["director"]["settings"]["sessionCap"]
+            if type(cap) is not int or cap < 1:
+                raise Refused("invalid project issue cap")
+            _,snapshot=store.read()
+            return cap, live_terminals(cfg["project"],state=snapshot)
         if args.operation != "state":
-            store = MachineJournal(store, machine_home, cfg["project"], cfg["machine"], machine_capacity)
+            store = MachineJournal(store, machine_home, cfg["project"], cfg["machine"], project_capacity)
         challenges = Path(cfg["witness"]).with_suffix(".challenges")
         def capacity():
             current = configuration(args.config)
@@ -349,7 +421,7 @@ def main(argv=None):
                 raise Refused("broker registration changed")
             if current.get("dispatchEnabled") is not True:
                 raise Refused("project dispatch is paused")
-            return current.get("sessionCap", 3), live_terminals()
+            return project_capacity()
         def archive_plan(text, criteria):
             return save_plan(Path(cfg["witness"]).with_suffix(".plans"), text, criteria)
         def finding(action):
@@ -397,7 +469,7 @@ def main(argv=None):
             def dispatch_enabled():
                 return configuration(args.config).get("dispatchEnabled") is True and bool(automation_window(cfg,store.read()[1]))
             from .registration import activate_start_defaults
-            director_channel = DirectorChannel(cfg,store,broker,trust,enabled=dispatch_enabled,
+            director_channel = DirectorChannel(cfg,store,broker,trust,enabled=dispatch_enabled,inventory_capacity=project_capacity,
                 on_start=lambda state:activate_start_defaults(args.config,cfg,state))
             def session_timers():
                 return configuration(args.config).get("sessionTimersEnabled") is True and bool(automation_window(cfg,store.read()[1]))
@@ -522,7 +594,7 @@ def main(argv=None):
             since = datetime.fromtimestamp(args.since_ms/1000,timezone.utc) if args.since_ms is not None else None
             result = collect_due(cfg,store,datetime.now(timezone.utc),job_name=args.job,since=since)
         elif args.operation == "open-director":
-            result = open_director(cfg, store)
+            result = attach_director(cfg,store,args.terminal) if args.terminal else open_director(cfg, store)
             if result.get("terminal") and result["machine"] == cfg["machine"] and result["state"] == "launched":
                 prepare_start(args.config, cfg, store, trust, result["terminal"])
         elif args.operation == "prepare-start":

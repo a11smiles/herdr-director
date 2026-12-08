@@ -280,7 +280,7 @@ class RequirementRefillTests(unittest.TestCase):
                 runnable.update({11,12})
                 launch(13)
                 launch(20)
-                self.assertEqual(run("next")["reason"],"machine session cap reached")
+                self.assertEqual(run("next")["reason"],"project issue cap reached")
                 observed.remove("t80")
                 tip,updated=store.read()
                 release_claims(updated["tasks"]["81"],["shared/existing.py"],"reassigned","fixture-owner-reassignment")

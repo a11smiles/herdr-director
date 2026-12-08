@@ -220,6 +220,7 @@ export const automationsView = {
         .when(r.state !== "live" && Boolean(r.worktree), (el) => el.child(button("ar-resume", r.kind === "script" ? "Open its worktree" : "Resume where it left off", this.resume(a, r), "primary", { h: 26 }))),
       muted([r.state === "failed" ? (r.exit != null ? `failed · exit ${r.exit}` : "failed") : r.state === "live" ? "running" : `done${r.exit != null ? ` · exit ${r.exit}` : ""}`,
         ran ? `ran ${ran}` : null, r.branch, r.kept ? "worktree kept (it has changes)" : r.worktree && r.state !== "live" ? "worktree removed, branch kept" : null,
+        r.schedulerRecovered ? `scheduler recovered ${when(r.schedulerRecovered)}` : null,
         r.manual ? "started by hand" : null].filter(Boolean).join(" · ")),
       r.error ? box(r.error, false) : null,
       r.state === "live" ? muted("Its last screen is kept here once it ends.") : box(r.screen || "(no output kept)"));

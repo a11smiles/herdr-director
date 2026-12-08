@@ -8,6 +8,7 @@ import tempfile
 
 from .dispatch import Refused
 from .broker import CapacityFull
+from .director import occupied_issues
 from .journal import Conflict
 
 
@@ -20,16 +21,10 @@ def reservations(state, machine):
             if review.get("machine")==machine and review.get("running"):
                 slot = state["project"] + "/" + key if attempts == "onboardingReviewAttempts" and key.startswith("onboarding/") else key
                 slots[slot]=None
-    director = state.get("directorLaunch")
-    if director and director["machine"] == machine:
-        slots[director["id"]] = director.get("terminal")
     if (state.get("owner") or {}).get("machine") == machine:
         for action in state["actions"].values():
             if action["status"] != "settled" and action["epoch"] == state["epoch"]:
                 slots[action["id"]] = action.get("terminal")
-    for key, question in state.get("questions",{}).items():
-        if question.get("machine") == machine and question["state"] in {"reserved","open"}:
-            slots[key] = question.get("terminal")
     return slots
 
 
@@ -97,11 +92,11 @@ class MachineJournal:
             if next_slots.keys() - prior.keys() or claiming:
                 cap, live = self.observe()
                 if type(cap) is not int or cap < 1:
-                    raise Refused("invalid machine session cap")
+                    raise Refused("invalid project issue cap")
                 rows[self.project] = next_slots
-                booked = {terminal or action for slots in rows.values() for action, terminal in slots.items()}
-                if len(booked.union(live)) > cap:
-                    raise CapacityFull("machine session cap reached")
+                booked=occupied_issues(proposed,live)
+                if len(booked)>cap and (claiming or booked-occupied_issues(current or {},live)):
+                    raise CapacityFull("project issue cap reached")
                 self._save(rows)
             result = self.store.append(parent, proposed)
             if rows.get(self.project, {}) != next_slots:

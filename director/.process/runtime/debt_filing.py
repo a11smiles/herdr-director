@@ -84,7 +84,7 @@ def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_c
     history=state["stages"].get(f'{item["issue"]}/{stage}',[])
     if any(state["actions"][key]["cause"]==identity or state["actions"][key]["status"]!="settled" for key in history):
         return
-    require_capacity(state,capacity)
+    require_capacity(state,capacity,item["issue"])
     storage=Path(cfg["witness"]).with_suffix(".incidental-evidence")
     packet=dict(finding=identity,observation=json.loads(read_plan(storage,item["digest"])),
                 context=context(binding,item["issue"]))
@@ -100,7 +100,7 @@ def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_c
     def admit(live,*args):
         if not enabled() or live["owner"]!=state["owner"] or live["incidentalFindings"].get(identity)!=item:
             raise Refused("backlog assignment lost its receipt or owner")
-        require_capacity(live,capacity)
+        require_capacity(live,capacity,item["issue"])
         action=reserve(live,*args)
         action["evidence"]=evidence
         return action

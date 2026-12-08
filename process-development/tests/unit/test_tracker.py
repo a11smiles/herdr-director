@@ -6,6 +6,17 @@ from kit.runtime.tracker import status_queue, selection_queue, recommend, ready_
 
 
 class TrackerTests(unittest.TestCase):
+    def test_repair_inventory_receives_the_real_tracker_item_id(self):
+        from kit.runtime.review_repair import inventory
+        page=self.page(9,count=1)
+        page["data"]["node"]["iterationField"]=None
+        row=page["data"]["node"]["items"]["nodes"][0]
+        row.update(iteration=None,status={"name":"Not Ready"})
+        row["content"].update(state="OPEN",issueType={"name":"Task"},createdAt="2026-12-03")
+        with patch("kit.runtime.review_repair.selected_iteration",return_value=None),patch("kit.runtime.review_repair.linked_pull_inventory",return_value={"pulls":[]}),patch("kit.runtime.review_repair.status_queue",return_value={"items":[]}):
+            result=inventory(self.config,date(2026,12,3),read=Mock(side_effect=[{"id":"P"},page,[[]]]))
+        self.assertEqual(result["items"][0]["item"],row["id"])
+
     def test_readiness_only_skips_a_measured_failure(self):
         for code,output,expected in [(1,b"Not ready: condition 5 failed.\n",False),
                                      (1,b"Not ready: conditions 1, 5 failed.\n",False),

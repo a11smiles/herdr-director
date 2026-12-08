@@ -212,7 +212,7 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
     failed_send=last and last.get("disposition")=="not-delivered"
     if last and (last["ordinal"]>=5 or (last["contextDigest"]==context["digest"] and not changed_source and not failed_send)):
         return pending(last,"resolve-requirement-review")
-    require_capacity(state,capacity)
+    require_capacity(state,capacity,number)
     with checkout(binding) as source:
         head=git(source["root"],"rev-parse","HEAD")
         packet=dict(context=context,head=head)
@@ -227,7 +227,7 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
             current=live["stages"].get(f"{number}/{stage}",[])
             if current!=history and (not current or live["actions"][current[-1]]["cause"]!=cause):
                 raise Refused("Requirement assessment changed before dispatch")
-            require_capacity(live,capacity)
+            require_capacity(live,capacity,number)
             row=reserve(live,*args,verified_delivery_head=True)
             row.update(evidence=evidence,contextDigest=context["digest"],inputHead=head)
             return row

@@ -1,6 +1,7 @@
 """Argument-level Herdr integration. Only the trusted broker applies these effect plans."""
 
 import json
+import hashlib
 from pathlib import Path
 import re
 import subprocess
@@ -39,9 +40,17 @@ def start_director(installed_home, cwd, name, worker, *, receipt=None):
     ]
 
 
-def helper(parent, name, cwd, action_id, worker):
+def helper(parent, name, cwd, action_id, worker, *, project, issue, role):
     if not re.fullmatch(r"[0-9a-f]{64}", action_id) or not worker:
         raise Refused("invalid worker request")
+    project_id=hashlib.sha256(project.casefold().encode()).hexdigest()[:32]
+    if issue is not None and (type(issue) is not int or issue<1):
+        raise Refused("invalid Herdr issue")
+    agent=label(role)
+    for prefix in ("codex-","claude-","copilot-"):
+        agent=agent.removeprefix(prefix)
+    group=f"issue-{project_id}-{issue}" if issue else "worker-"+action_id
+    tab=f"agent-{agent}-{issue}-{action_id}" if issue else "worker-"+action_id
     return [
         "hc",
         "run",
@@ -54,6 +63,12 @@ def helper(parent, name, cwd, action_id, worker):
         str(cwd),
         "--label",
         "process.action=" + action_id,
+        "--label",
+        "process.project=" + project,
+        "--label",
+        "herdr.space=" + group,
+        "--label",
+        "herdr.tab=" + tab,
         "--",
         *worker,
     ]
@@ -89,13 +104,24 @@ def launched(stdout):
     return address(json.loads(stdout)["address"])
 
 
-def live_terminals(run=subprocess.run):
-    result = run(["hc", "ls", "--json"], capture_output=True, text=True, timeout=15, check=True)
+def live_terminals(project, run=subprocess.run, *, state=None):
+    result = run(["hc", "ls", "--json", "--label", "process.project=" + project], capture_output=True, text=True, timeout=15, check=True)
     rows = json.loads(result.stdout)["terminals"]
     if not isinstance(rows, list):
         raise Refused("Herdr returned an incomplete terminal listing")
     terminals = {address(row["address"]) for row in rows}
-    return {terminal for terminal in terminals if "/" not in terminal}
+    local={terminal for terminal in terminals if "/" not in terminal}
+    legacy={row["terminal"]:key for key,row in (state or {}).get("actions",{}).items()
+            if row.get("terminal") and "/" not in row["terminal"] and row["terminal"] not in local}
+    if legacy:
+        listing=run(["hc","ls","--json"],capture_output=True,text=True,timeout=15,check=True)
+        for row in json.loads(listing.stdout)["terminals"]:
+            terminal=address(row["address"])
+            if terminal in legacy:
+                detail=run(["hc","get","--json",terminal],capture_output=True,text=True,timeout=15,check=True)
+                if json.loads(detail.stdout).get("labels",{}).get("process.action")==legacy[terminal]:
+                    local.add(terminal)
+    return local
 
 
 def verify_director_session(terminal, checkout, run=subprocess.run):
@@ -107,6 +133,7 @@ def verify_director_session(terminal, checkout, run=subprocess.run):
             or not labels.get("herdr.space") or not labels.get("herdr.tab")
             or Path(info["cwd"]).resolve() != Path(checkout).resolve()):
         raise Refused("terminal is not a live Herdr project session for this checkout")
+    return info
 
 
 def find_director(receipt, checkout, run=subprocess.run):

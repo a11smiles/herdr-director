@@ -114,9 +114,12 @@ export function automationOfSpace(spaceId) {
 
 /** Failed runs you haven't opened yet: they show in Alerts and badge the rail. */
 export function failures() {
-  return automations().flatMap((a) => runsOf(a.id).filter((r) => r.state === "failed" && !A.seen[r.id]).map((r) => ({ a, r })));
+  return automations().flatMap((a) => runsOf(a.id).filter((r) => r.state === "failed" && !r.schedulerRecovered && !A.seen[r.id]).map((r) => ({ a, r })));
 }
-export const lastFailed = (id) => runsOf(id).find((r) => r.state !== "skipped" && r.state !== "live")?.state === "failed";
+export function lastFailed(id) {
+  const last = runsOf(id).find((r) => r.state !== "skipped" && r.state !== "live");
+  return last?.state === "failed" && !last.schedulerRecovered;
+}
 
 export async function markSeen(runIds) {
   const ids = runIds.filter((id) => !A.seen[id]);

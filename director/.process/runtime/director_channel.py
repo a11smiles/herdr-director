@@ -28,7 +28,7 @@ from .admission import LaunchHeld
 from .skills import herdr_guidance
 from .scope_intake import register_selected
 from .governor import read_case
-from .bootstrap import first_action
+from .bootstrap import continue_queue,first_action
 
 
 def mailbox(cfg, receipt):
@@ -156,9 +156,10 @@ def bind_dispatch(area, packet, state):
 
 
 class DirectorChannel:
-    def __init__(self, cfg, store, broker, authority,*,enabled=None,on_start=None):
+    def __init__(self, cfg, store, broker, authority,*,enabled=None,on_start=None,inventory_capacity=None):
         self.cfg, self.store = cfg, store
         self.broker, self.authority = broker, authority
+        self.inventory_capacity=inventory_capacity
         self.prefix = ".director-" + hashlib.sha256(cfg["project"].encode()).hexdigest() + "-"
         self.next_scan = 0
         self.pool = ThreadPoolExecutor(max_workers=1)
@@ -185,7 +186,7 @@ class DirectorChannel:
         owner=(state or {}).get("owner") or {}
         if not saved or saved["epoch"]!=state["epoch"] or owner.get("machine")!=self.cfg["machine"]:
             return
-        if "action" in saved and saved.get("wakeAt",float("inf"))>now:
+        if "action" in saved and saved.get("wakeAt",0)>now:
             return
         if (saved.get("action") or {}).get("next")=="observe-project-hold" and not self.enabled():
             return
@@ -193,7 +194,7 @@ class DirectorChannel:
         if (launch.get("state")!="launched" or launch.get("terminal")!=owner["terminal"] or
                 find_director(launch["id"],self.cfg["worktree"])!=owner["terminal"]):
             return
-        self.boot_future=self.pool.submit(first_action,self,mailbox(self.cfg,launch["id"]),owner,state["epoch"],wake=True)
+        self.boot_future=self.pool.submit(continue_queue,self,mailbox(self.cfg,launch["id"]),owner,state["epoch"])
 
     def close(self):
         self.pool.shutdown(wait=True)
@@ -217,6 +218,12 @@ class DirectorChannel:
 
     def dispatch(self,area,packet,state):
         issue=packet["issue"]
+        if (str(issue) not in state.get("tasks",{}) and
+                state.get("migrationInventory",{}).get(str(issue),{}).get("next")=="resume-existing-pr"):
+            if packet.get("role") not in (None,self.cfg["targets"]["qa"]["role"]):
+                raise Refused("existing PR evidence is delegated to QA")
+            from .reviewer_launch import delegate_existing_qa
+            return delegate_existing_qa(self,issue)
         result,stage=bind_dispatch(area,packet,state)
         if "role" in packet:
             target=result["stage"] if result is not None else "development" if isinstance(stage,tuple) else stage
@@ -270,6 +277,14 @@ class DirectorChannel:
         current=state["actions"][receipt]
         owner=state.get("owner") or {}
         task=state.get("tasks",{}).get(str(action["issue"]),{})
+        if (current.get("existingPr") and current["stage"]=="qa" and current["status"]=="reserved"
+                and owner.get("machine")==self.cfg["machine"] and current["epoch"]==state["epoch"]):
+            observed=reconcile_launch(self.store,receipt,self.cfg["machine"],
+                        lambda key,parent:find_launch(key,parent,self.cfg["worktree"]))
+            if observed["status"]=="reserved" and observed.get("transport")=="not-sent" and self.enabled():
+                from .reviewer_launch import delegate_existing_qa
+                delegate_existing_qa(self,current["issue"],expected=current)
+            return self.store.read()[1]["actions"][receipt]
         if (owner.get("machine")!=self.cfg["machine"] or current["epoch"]!=state["epoch"]
                 or task.get("active")!=receipt or current["status"]!="reserved" or current["stage"] not in self.broker.executor):
             return current
@@ -286,9 +301,9 @@ class DirectorChannel:
             if observation.get("receipt")!=receipt or observation.get("next")!="recover-dispatch":
                 return observed
         cap,live=self.broker.capacity()
-        occupied=set(live)|{a.get("terminal") or a["id"] for a in state["actions"].values()
-                           if a["status"]!="settled" and a["id"]!=receipt}
-        if len(occupied)>=cap:
+        from .director import occupied_issues
+        occupied=occupied_issues(state,live)
+        if len(occupied)>cap or (current["issue"] not in occupied and len(occupied)>=cap):
             return observed
         if self.broker.check_iteration:
             self.broker.check_iteration(current["issue"])
@@ -330,7 +345,7 @@ class DirectorChannel:
             _,state=self.store.read()
             if not self.enabled() or state["owner"]!=owner or state["epoch"]!=epoch:
                 raise Refused("split registration lost its owning Director")
-            require_capacity(state,self.broker.capacity)
+            require_capacity(state,self.broker.capacity,issue)
             return True
         _,state=self.store.read()
         admitted=register_selected(self.cfg,self.store,binding,queue,set(map(int,state["tasks"])),epoch,enabled)
@@ -367,22 +382,24 @@ class DirectorChannel:
                     raise LaunchHeld("new task assignments are paused")
                 if not self.enabled() or live["owner"]["machine"]!=self.cfg["machine"] or live["epoch"]!=epoch:
                     raise Refused("selection lost its authorized owner or project dispatch is paused")
-                require_capacity(live,self.broker.capacity)
+                issue=next(iter(eligible)) if eligible and len(eligible)==1 else None
+                require_capacity(live,self.broker.capacity,issue)
                 return True
             options={"origin":origin} if origin else {}
             if binding["project"]["tracker"].get("requirementCoverage"):
                 from .analyst import task_review
                 options["coverage"]=lambda issue:task_review(self.cfg,self.store,binding,issue,self.enabled,self.broker.capacity)
-            return register_selected(self.cfg,self.store,binding,queue,claimed,epoch,enabled,**options)
+            result=register_selected(self.cfg,self.store,binding,queue,claimed,epoch,enabled,**options)
+            delivery=result.get("delivery") or {}
+            if result["next"]=="resume-existing-pr" and (delivery.get("missingQa") or delivery.get("qaWithoutExactHead")):
+                from .reviewer_launch import delegate_existing_qa
+                return delegate_existing_qa(self,result["issue"])
+            return result
         return recommend(queue, claimed, lambda issue: ready_in_checkout(binding["root"], issue))
 
     def next_task(self, packet, state):
         if state.get("taskIntakePaused"):
             return dict(next="no-eligible-task",reason="new task assignments are paused")
-        try:
-            require_capacity(state, self.broker.capacity)
-        except CapacityFull:
-            return dict(next="no-eligible-task",reason="machine session cap reached")
         tasks = state.get("tasks", {})
         landed = frozenset(map(int,state.get("landedTasks",{})))
         claimed = frozenset(map(int, tasks)) | landed
@@ -404,9 +421,13 @@ class DirectorChannel:
                         return dict(next="refresh-selection", reason="project work changed during selection")
                     return result
                 except CapacityFull:
-                    return dict(next="no-eligible-task",reason="machine session cap reached")
+                    return dict(next="no-eligible-task",reason="project issue cap reached")
                 except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
                     raise Refused("task selection measurement unavailable") from error
+        try:
+            require_capacity(state, self.broker.capacity)
+        except CapacityFull:
+            return dict(next="no-eligible-task",reason="project issue cap reached")
         future = self.pool.submit(self.select, tuple(packet["streams"]), claimed, active,state["epoch"])
         self.selection = packet["nonce"], identity, future
         return None
@@ -449,6 +470,11 @@ class DirectorChannel:
         terminal = find_director(receipt, self.cfg["worktree"])
         if not terminal or launch["terminal"] != terminal:
             raise Refused("Director mailbox requires the registered live terminal")
+        if launch.get("caller"):
+            from .director import caller_identity
+            from .herdr import verify_director_session
+            if caller_identity(verify_director_session(terminal,self.cfg["worktree"]))!=launch["caller"]:
+                raise Refused("Director request belongs to a previous caller session")
         operation = packet["operation"]
         if operation=="dispatch-role":
             operation="dispatch"
@@ -505,8 +531,9 @@ class DirectorChannel:
             elif operation=="sessions":
                 if state["owner"]!=dict(machine=self.cfg["machine"],terminal=terminal) or state.get("retirement"):
                     raise Refused("session inventory requires current ownership")
-                from .herdr import live_terminals
-                result=dict(live=len(live_terminals()),cap=self.cfg.get("sessionCap",3))
+                cap,live=(self.inventory_capacity or self.broker.capacity)()
+                from .director import occupied_issues
+                result=dict(live=len(occupied_issues(state,live)),cap=cap,workers=len(live))
             elif operation=="reap-session":
                 from .guard_sessions import reap_worker
                 if not self.enabled():
@@ -579,7 +606,8 @@ class DirectorChannel:
                 if state["owner"]!={"machine":self.cfg["machine"],"terminal":terminal}:
                     raise Refused("review evidence requires current project ownership")
                 issue=packet["issue"]
-                if str(issue) not in state.get("tasks",{}) and str(issue) not in state.get("planHistory",{}):
+                adopted=state.get("migrationInventory",{}).get(str(issue),{})
+                if not adopted and str(issue) not in state.get("tasks",{}) and str(issue) not in state.get("planHistory",{}):
                     raise Refused("unknown task")
                 def finding(action):
                     return action_area(self.cfg,action["id"])/("finding-"+action["finding"])
@@ -595,6 +623,18 @@ class DirectorChannel:
                                     observation=action.get("missingVerdict"),ordinal=action["ordinal"],
                                     previousVerdict=last_authoritative_review(state,action,lambda prior:load_review(self.cfg,prior)))
                         break
+                if result is None and adopted.get("pr"):
+                    from .directions import effective
+                    rows=[{k:a[k] for k in ("id","stage","reviewStage","status","disposition","assessment","inputHead","subject")
+                           if k in a} for a in state["actions"].values() if a["issue"]==issue and
+                          a["stage"] in {"qa","conformance","native-review","delivery-review"}]
+                    for review in rows:
+                        action=state["actions"][review["id"]]
+                        if action.get("existingPr")==adopted["pr"] and review["stage"]=="qa" and review.get("assessment"):
+                            review["report"]=json.loads(read_plan(Path(self.cfg["witness"]).with_suffix(".qa-evidence"),
+                                                                  review["assessment"]))
+                    result=dict(issue=issue,pr=adopted["pr"],observedHead=adopted["head"],reviews=rows,
+                                directions=effective(self.cfg,state,issue,"conformance"),planReview=history)
                 if result is None and not history["turnsUsed"]:
                     raise Refused("task has no current stopped review")
                 stop=state.get("tasks",{}).get(str(issue),{}).get("reviewStop",{})

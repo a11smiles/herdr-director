@@ -145,6 +145,7 @@ class ScopedRecoveryTraceTests(unittest.TestCase):
             finish(correction,"approved",head=corrected_head)
 
             # The saved prerequisite becomes eligible. Its rejected recovery returns to the Director.
+            occupied.clear()  # External fixture work ends; the independent issue keeps its own slot.
             hold = holds[prerequisite]
             record_direction(cfg,store,dict(scope=hold["scope"],source="fixture/available",
                 instruction="The fixture is available.",supersedes=hold["id"]))

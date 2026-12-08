@@ -7,7 +7,7 @@ import time
 from .dispatch import Refused, acknowledge, check_epoch, settle
 from .effects import deliver
 from .journal import Conflict
-from .director import archive_stopped_jobs, available_slots, claim, finished_local_director, retire
+from .director import archive_stopped_jobs, occupied_issues, claim, finished_local_director, retire
 from .context import recovery_brief
 from .herdr import address
 from .workflow import authorize_correction, authorize_stage, authorize_draft, begin_task, finish_stage
@@ -24,13 +24,12 @@ class CapacityFull(Refused):
     """The measured machine has no free session slot."""
 
 
-def require_capacity(state, capacity):
+def require_capacity(state, capacity, issue=None):
     if capacity is not None:
         cap, observed = capacity()
-        reservations = [action.get("terminal") or action["id"] for action in state["actions"].values()
-                        if action["status"] != "settled"]
-        if not available_slots(observed, reservations, cap):
-            raise CapacityFull("machine session cap reached")
+        occupied=occupied_issues(state,observed)
+        if issue not in occupied and len(occupied)>=cap:
+            raise CapacityFull("project issue cap reached")
 
 
 def require_project_resources(state, issue, stage, measure, capacity):
@@ -40,7 +39,7 @@ def require_project_resources(state, issue, stage, measure, capacity):
     if measure and ("launchAdmission" not in task or (stage == "development" and (task.get("recheckClaims") or legacy_claim))):
         task["launchAdmission"] = measure(state,issue)
         task.pop("recheckClaims",None)
-        require_capacity(state,capacity)
+        require_capacity(state,capacity,issue)
 
 
 def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_plan=False, project_admission=None, targets=None,
@@ -54,7 +53,7 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
         return state["actions"][requests[key]]
     if state.get("tasks", {}).get(str(issue), {}).get("active"):
         raise Refused("a different dispatch is already in flight")
-    require_capacity(state,capacity)
+    require_capacity(state,capacity,issue)
     if check_iteration:
         check_iteration(issue)
     task = state.get("tasks", {}).get(str(issue), {})
@@ -218,7 +217,9 @@ class Broker:
                 fields.add("assessment")
             if "attribution" in request:
                 fields.add("attribution")
-        assessing = request.get("operation") == "settle" and request.get("stage") in {"security","delivery-review","train-provenance","promotion-provenance","principal-review","backlog-filing","question-sweep","coaching","coaching-qa","coaching-metadata","native-review","requirement-review","prior-work-review","iteration-conflict-review"}
+        tip, state = self.store.read()
+        existing_qa = request.get("stage")=="qa" and isinstance(request.get("cause"),str) and (state or {}).get("actions",{}).get(request["cause"],{}).get("existingPr")
+        assessing = request.get("operation") == "settle" and (existing_qa or request.get("stage") in {"security","delivery-review","train-provenance","promotion-provenance","principal-review","backlog-filing","question-sweep","coaching","coaching-qa","coaching-metadata","native-review","requirement-review","prior-work-review","iteration-conflict-review"})
         handoff = request.get("operation")=="settle" and request.get("stage") in {"refinement","qa","completion"} and request.get("target")=="approved"
         plan_approval=request.get("operation")=="settle" and request.get("stage")=="plan" and request.get("target")=="approved"
         if assessing or handoff:
@@ -239,7 +240,6 @@ class Broker:
             raise Refused("invalid event shape or project")
         if type(request["expires"]) is not int or self.clock() >= request["expires"]:
             raise Refused("expired request")
-        tip, state = self.store.read()
         if not tip or not state or state.get("project") != self.project:
             raise Refused("no verified project state")
         op = request["operation"]
@@ -385,9 +385,9 @@ class Broker:
                     action["settledAt"]=int(self.clock())
                     if not assessing and action["disposition"] in {"revision-required","exhausted"}:
                         record_stop(state,state["tasks"][str(action["issue"])],action)
-                    if action["stage"] in {"plan","conformance","qa"} or (
+                    if not existing_qa and (action["stage"] in {"plan","conformance","qa"} or (
                             state.get("tasks",{}).get(str(action["issue"]),{}).get("stage")=="owner-decision"
-                            and action["disposition"] in {"exhausted","referred-to-owner"}):
+                            and action["disposition"] in {"exhausted","referred-to-owner"})):
                         from .reviews import assign_review
                         stop=state["tasks"][str(action["issue"])].get("reviewStop") or {}
                         if stop.get("receipt")==action["id"] or action["disposition"] in {"exhausted","referred-to-owner"}:
@@ -423,7 +423,7 @@ class Broker:
                 if (task.get("stage")!="development" or task.get("active")
                         or state["stages"][f"{issue}/development"][-1]!=prior):
                     return previous
-                require_capacity(state,self.capacity)
+                require_capacity(state,self.capacity,issue)
                 if self.check_iteration:
                     self.check_iteration(issue)
                 require_project_resources(state,issue,"development",self.project_admission,self.capacity)
@@ -444,7 +444,7 @@ class Broker:
             finding = self.load_measurement(receipt) if measured else self.load_finding(review)
             if finding["kind"] != "criterion-gap":
                 raise Refused("development correction requires a named criterion gap")
-            require_capacity(state,self.capacity)
+            require_capacity(state,self.capacity,issue)
             if self.check_iteration:
                 self.check_iteration(issue)
             require_project_resources(state,issue,"development",self.project_admission,self.capacity)

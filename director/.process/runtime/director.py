@@ -9,6 +9,31 @@ from pathlib import Path
 import subprocess
 
 
+def caller_identity(info):
+    foreground = info.get("foreground") or {}
+    app = (info.get("status") or {}).get("app")
+    if (app in {"claude-code","codex","copilot","github-copilot"}
+            and type(foreground.get("pid")) is int and foreground["pid"] > 0
+            and type(info.get("created_ms")) is int):
+        return dict(created=info["created_ms"],pid=foreground["pid"],app=app)
+    return None
+
+
+def active_director_program(info, receipt):
+    if not info.get("keep"):
+        return True
+    # A recoverable terminal can outlive its program. Herdr reports the
+    # foreground argv independently of the original launch, even after recovery.
+    original = info.get("argv") or []
+    foreground = info.get("foreground") or {}
+    current = foreground.get("argv") or []
+    return bool(info.get("pid") and foreground.get("pid") == info["pid"]
+                and len(original)>1 and original[1:]==current[1:]
+                and any(arg.startswith("type=bind,source=") and
+                        arg.endswith("-"+receipt+"/requests,target=/run/process-requests")
+                        for arg in original))
+
+
 def automation_window(cfg, state, run=subprocess.run):
     """Only the signed owning launch can run this project's automations."""
     if not state or state.get("project") != cfg["project"]:
@@ -28,8 +53,10 @@ def automation_window(cfg, state, run=subprocess.run):
     try:
         result = run(["hc","get","--json",address(terminal)],capture_output=True,text=True,timeout=10,check=True)
         info = json.loads(result.stdout)
-        if (info.get("state") == "live" and not info.get("keep") and info.get("address") == terminal
+        if (info.get("state") == "live" and info.get("address") == terminal
                 and (info.get("labels") or {}).get("process.director") == launch["id"]
+                and (caller_identity(info)==launch["caller"] if launch.get("caller")
+                     else active_director_program(info,launch["id"]))
                 and Path(info["cwd"]).resolve() == Path(cfg["worktree"]).resolve()):
             return {"terminal": terminal, "sinceMs": since}
     except (OSError, KeyError, ValueError, subprocess.SubprocessError):
@@ -50,14 +77,48 @@ def finished_local_director(cfg, state, run=subprocess.run):
     if (launch.get("state") != "launched" or owner.get("machine") != cfg["machine"]
             or launch.get("machine") != owner["machine"] or launch.get("terminal") != owner.get("terminal")):
         return False
-    info = json.loads(run(["hc","get","--json",address(owner["terminal"])],capture_output=True,
-                          text=True,timeout=10,check=True).stdout)
-    return (info.get("state") == "finished" and info.get("address") == owner["terminal"]
-            and (info.get("labels") or {}).get("process.director") == launch["id"]
-            and Path(info["cwd"]).resolve() == Path(cfg["worktree"]).resolve())
+    return finished_local_launch(cfg, launch, run)
 
 
-def open_session(store, machine, launch, observe):
+def finished_local_launch(cfg, launch, run=subprocess.run):
+    if launch.get("state") not in {"attaching","launched"} or launch.get("machine") != cfg["machine"]:
+        return False
+    terminal = address(launch["terminal"])
+    receipt = launch.get("id")
+    if not receipt:
+        return False
+    try:
+        info = json.loads(run(["hc","get","--json",terminal],capture_output=True,
+                              text=True,timeout=10,check=True).stdout)
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 3 or "/" in terminal:
+            raise
+        error = json.loads(exc.stderr or exc.stdout)["error"]
+        if error.get("kind") != "not_found" or error.get("message") != f'no terminal "{terminal}"':
+            raise
+    else:
+        if info.get("address") != terminal:
+            return False
+        if not isinstance(info.get("labels"), dict):
+            return False
+        observed = info["labels"].get("process.director")
+        if launch["state"]=="attaching" and info.get("state")=="live" and caller_identity(info)==launch.get("caller"):
+            return False
+        if observed == receipt:
+            if launch.get("caller") and info.get("state")=="live":
+                return caller_identity(info)!=launch["caller"]
+            return (info.get("state") == "finished"
+                    and Path(info["cwd"]).resolve() == Path(cfg["worktree"]).resolve())
+        if "/" in terminal:
+            return False
+    # Herdr may recycle addresses across restarts. Confirm the launch itself
+    # is absent independently of the terminal that submitted the prompt.
+    listing = run(["hc","ls","--json","--label","process.director="+receipt],
+                  capture_output=True,text=True,timeout=10,check=True)
+    return json.loads(listing.stdout).get("terminals") == []
+
+
+def open_session(store, machine, launch, observe, *, finished=None):
     """Reserve first. After an uncertain launch, read Herdr and never send the command again."""
     for _ in range(8):
         revision, state = store.read()
@@ -69,13 +130,19 @@ def open_session(store, machine, launch, observe):
             raise Refused("another machine owns the handoff")
         prior = state.get("directorLaunch")
         if prior:
-            if prior["machine"] != machine or prior.get("terminal"):
+            if prior["machine"] != machine:
                 return prior
-            terminal = observe(prior["id"])
-            if terminal is None:
-                return prior
-            receipt = prior["id"]
-            break
+            if prior.get("terminal"):
+                if finished is None or not finished(prior):
+                    return prior
+                # The unclaimed launch ended. Reserve its replacement against
+                # this revision so a concurrent claim or opener wins atomically.
+            else:
+                terminal = observe(prior["id"])
+                if terminal is None:
+                    return prior
+                receipt = prior["id"]
+                break
         receipt = secrets.token_hex(32)
         state["directorLaunch"] = {"id": receipt, "machine": machine, "state": "reserved"}
         try:
@@ -121,6 +188,8 @@ def retire(state, machine, terminal, successor):
     if any(q["state"] in {"reserved","open"} for q in state.get("questions",{}).values()):
         raise Refused("reconcile the live owner Alert before retirement")
     state["retirement"] = {"owner": state["owner"], "epoch": state["epoch"], "successor": successor}
+    if state.get("directorLaunch"):
+        state["retirement"]["launch"]={k:state["directorLaunch"].get(k) for k in ("id","terminal","machine")}
     state["epoch"] += 1
     state["owner"] = None
     state.pop("directorLaunch", None)
@@ -144,6 +213,33 @@ def claim(state, machine, terminal):
     state["owner"] = candidate
     state.pop("retirement", None)
     return state["epoch"]
+
+
+def occupied_issues(state, terminals):
+    occupied=set(terminals)
+    for action in state.get("actions",{}).values():
+        terminal=action.get("terminal")
+        issue=action.get("issue")
+        if terminal in terminals:
+            occupied.discard(terminal)
+        if type(issue) is not int:
+            continue
+        task=state.get("tasks",{}).get(str(issue),{})
+        continuing=(task.get("scope_evidence") and task.get("stage") not in
+                    {"complete","done","recover-development","await-split-delivery","owner-decision"}
+                    and str(issue) not in state.get("landedTasks",{}))
+        adopted=state.get("migrationInventory",{}).get(str(issue),{})
+        if (action.get("existingPr") and adopted.get("pr")==action["existingPr"] and
+                (adopted.get("completionCheck") or {}).get("next")!="complete" and
+                state.get("directorHandoffs",{}).get(str(action.get("epoch")),{}).get(action["id"])!="already-finished"):
+            continuing=True
+        if (terminal in terminals or (action.get("epoch",state.get("epoch"))==state.get("epoch")
+                and (action["status"]!="settled" or continuing))):
+            occupied.add(issue)
+    for review in state.get("taskPRReviewAttempts",{}).values():
+        if review.get("running") and review.get("issue"):
+            occupied.add(review["issue"])
+    return occupied
 
 
 def available_slots(open_sessions, reservations, cap):

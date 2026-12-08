@@ -42,7 +42,7 @@ def record(store, change):
     raise Refused("project journal changed during onboarding review")
 
 
-def book(state, key, machine, attempts="onboardingReviewAttempts", budget_key=None):
+def book(state, key, machine, attempts="onboardingReviewAttempts", budget_key=None, issue=None):
     if key in state["actions"]:
         raise Refused("onboarding security assessment already exists; read its signed result")
     rows = state.setdefault(attempts,{})
@@ -60,6 +60,8 @@ def book(state, key, machine, attempts="onboardingReviewAttempts", budget_key=No
     if work["turns"]>=5:
         raise Refused("onboarding security reached its five-turn limit for this head")
     work.update(machine=machine,turns=work["turns"]+1,running=True)
+    if issue is not None:
+        work["issue"]=issue
 
 
 def target(binding, pr, head, read=query, *, base=None):
@@ -280,7 +282,7 @@ def review(cfg, store, pr, head, *, issue=None, expected_base=None):
                     packet["task"]=scope
                 evidence = save_bytes(storage,canonical(packet))
                 fence()
-                record(store,lambda live: book(live,key,cfg["machine"],attempts,budget_key))
+                record(store,lambda live: book(live,key,cfg["machine"],attempts,budget_key,issue))
                 try:
                     report = assess(cfg,source,packet,storage,evidence)
                     disposition = "approved" if report.get("verdict")=="pass" else "revision-required"

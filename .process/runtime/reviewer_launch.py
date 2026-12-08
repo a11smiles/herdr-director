@@ -10,7 +10,7 @@ from .authority import canonical
 from .broker import require_capacity
 from .config import project_binding
 from .delivery_review import admit_review
-from .dispatch import Refused, check_epoch
+from .dispatch import BudgetExhausted, Refused, check_epoch
 from .effects import deliver
 from .harness import launch_argv
 from .herdr import helper, launched
@@ -56,7 +56,7 @@ def launch_reviewer(cfg,store,capacity,enabled,slot,row,prepared,cause):
     def admit(current,*args):
         if current["owner"]["machine"] != cfg["machine"] or not enabled():
             raise Refused("reviewer delivery owner changed or dispatch paused")
-        require_capacity(current,capacity)
+        require_capacity(current,capacity,args[0])
         return admit_review(current,*args,slot=slot,evidence=prepared["evidence"])
     args = (row["issue"],"delivery-review",cause,epoch)
     # Check before cloning. The signed CAS repeats admission before a terminal can be opened.
@@ -96,6 +96,108 @@ def launch_reviewer(cfg,store,capacity,enabled,slot,row,prepared,cause):
         return deliver(store,*args,send,admit=admit)
 
 
+def verify_existing_qa(action, report, outcome):
+    if (not isinstance(report,dict) or
+            (report.get("issue"),report.get("pr"),report.get("head")) !=
+            (action["issue"],action["existingPr"],action["inputHead"])):
+        raise Refused("QA result must identify the assigned issue, PR and full head")
+    rows=report.get("criteria")
+    if (not isinstance(rows,list) or len(rows)!=len(action["criteria"]) or
+            not all(isinstance(row,dict) and row.get("criterion")==expected and
+                    row.get("result") in ("passed","failed","unverified") and
+                    isinstance(row.get("evidence"),str) and row["evidence"].strip()
+                    for row,expected in zip(rows,action["criteria"]))):
+        raise Refused("QA must report the result and evidence for each assigned criterion")
+    passed=all(row["result"]=="passed" for row in rows)
+    if outcome!=("approved" if passed else "revision-required"):
+        raise Refused("QA disposition differs from its criterion results")
+
+
+def publish_existing_qa(cfg,action):
+    from .task_completion import write_qa
+    binding=project_binding(cfg["worktree"])
+    try:
+        measured=task_evidence(binding,action["issue"],action["existingPr"],action["inputHead"])
+    except ReviewTargetChanged:
+        return  # The signed result remains evidence for its original commit only.
+    if [row["text"] for row in measured["criteria"]]==action["criteria"]:
+        raw=read_plan(Path(cfg["witness"]).with_suffix(".qa-evidence"),action["assessment"])
+        write_qa(binding,action["issue"],raw)
+
+
+def delegate_existing_qa(channel,issue,*,expected=None):
+    from .dispatch import reserve
+    from .iteration import check_iteration
+    from .migration import linked_pull_inventory
+    cfg,store=channel.cfg,channel.store
+    binding=project_binding(cfg["worktree"])
+    _,state=store.read()
+    prior=state.get("migrationInventory",{}).get(str(issue),{})
+    if (prior.get("next")!="resume-existing-pr" or not channel.enabled() or state.get("taskIntakePaused")
+            or binding["slug"]!=cfg["project"] or state["owner"]["machine"]!=cfg["machine"]):
+        raise Refused("existing PR QA requires an active registered migration")
+    check_iteration(binding,issue)
+    pulls=[p for p in linked_pull_inventory(binding,issue)["pulls"] if p["state"]=="OPEN"]
+    if len(pulls)!=1 or pulls[0]["pr"]!=prior["pr"]:
+        raise Refused("existing QA needs one open closing PR")
+    pull=pulls[0]
+    pr,head=pull["pr"],pull["head"]
+    if (pull["base"]!=binding["branch"] or (pull["headRepository"] or "").casefold()!=binding["slug"].casefold()):
+        raise Refused("existing QA PR is outside its registered repository or base")
+    task=task_evidence(binding,issue,pr,head)
+    criteria=[row["text"] for row in task["criteria"]]
+    if not criteria:
+        raise Refused("existing QA needs written acceptance criteria")
+    identity=dict(issue=issue,pr=pr,head=head)
+    cause="existing-pr-qa/"+hashlib.sha256(canonical(dict(**identity,criteria=criteria))).hexdigest()
+    if expected is not None and expected["cause"]!=cause:
+        raise Refused("reserved QA candidate changed before recovery")
+    def handoff(action):
+        return dict(next="existing-pr-qa",**identity,receipt=action["id"],status=action["status"],
+                    terminal=action.get("terminal"),disposition=action.get("disposition"))
+    existing=next((a for a in state["actions"].values() if a["cause"]==cause),None)
+    if existing and existing.get("transport")!="not-sent":
+        return handoff(existing)
+    if all(row["ticked"] and task["qaRecords"].get(str(row["number"]),{}).get("evidence","").startswith(head+" ")
+           for row in task["criteria"]) and not task["criterionProblems"]:
+        return dict(next="resume-existing-pr",**identity,qa="verified")
+    checks=inspect_pull(binding,pr,head)
+    if pull["draft"] or checks["checkRollup"]!="SUCCESS" or checks["pendingChecks"]:
+        return dict(next="await-existing-pr-ci",**identity,checks=checks["checkRollup"],draft=pull["draft"])
+    spec=cfg["targets"]["qa"]
+    brief=(f"Independently verify Task #{issue} on PR #{pr} at commit {head}. "
+           "Run /run/process-grant/process-worker ack. Check git rev-parse HEAD against the full assigned SHA. "
+           "Read /run/process-grant/packet.json and guidance/worker.md under the grant. For pnpm projects use "
+           "the image's /opt/process-pnpm-store offline cache as shown in /run/process-kit/scripts/pnpm-offline-check. Run the relevant tests "
+           "in the assigned checkout. Return issue, pr, head and criteria in order, each with criterion, "
+           "result (passed, failed or unverified) and concrete evidence. Use process-worker settle approved "
+           "with the JSON file only when all pass. Otherwise settle revision-required with that file. "
+           "Use the process-worker executable under /run/process-grant. The broker records the result.")
+    def admit(current,*args):
+        if (current["owner"]!=state["owner"] or not channel.enabled() or current.get("taskIntakePaused")
+                or current.get("migrationInventory",{}).get(str(issue),{}).get("pr")!=pr):
+            raise Refused("existing PR QA admission changed")
+        if not any(a["cause"]==cause for a in current["actions"].values()):
+            require_capacity(current,channel.broker.capacity,issue)
+        action=reserve(current,*args,existing_qa=True)
+        action.update(existingPr=pr,inputHead=head,criteria=criteria)
+        return action
+    with review_checkout(binding) as source:
+        git=["git","-c","core.hooksPath=/dev/null","-C",source["root"]]
+        subprocess.run([*git,"fetch","--no-tags","origin",f"refs/pull/{pr}/head"],capture_output=True,check=True,timeout=180)
+        if subprocess.check_output([*git,"rev-parse","FETCH_HEAD"],text=True).strip()!=head:
+            raise ReviewTargetChanged("PR head moved before QA checkout")
+        def send(action):
+            task_evidence(binding,issue,pr,head)
+            command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
+            files={"packet.json":canonical(dict(**identity,criteria=criteria))}
+            return send_reviewer(cfg,store,channel.enabled,source,head,spec,command,files,action,writable=True)
+        try:
+            return handoff(deliver(store,issue,"qa",cause,state["epoch"],send,admit=admit))
+        except BudgetExhausted as error:
+            return dict(next="route-owner-decision",stage="qa",reason=str(error),**identity)
+
+
 def send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,*,writable):
     _,live = store.read()
     check_epoch(live,action["epoch"])
@@ -119,7 +221,8 @@ def send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,*,writ
             file.write_bytes(data)
             file.chmod(0o444)
         worker = governed_command(spec,worker,cfg["workerImage"],target.parent/"grant")
-        call = helper(live["owner"]["terminal"],"review-"+action["id"][:20],cfg["worktree"],action["id"],worker)
+        call = helper(live["owner"]["terminal"],"review-"+action["id"][:20],cfg["worktree"],action["id"],worker,
+                      project=cfg["project"],issue=action["issue"],role=spec["role"])
     except Exception:
         release(target.parent,cfg["project"],action["id"])
         (target.parent/"grant/key").unlink(missing_ok=True)
@@ -310,7 +413,7 @@ def deliver_train_review(cfg,store,capacity,enabled,binding,args,admit,spec,brie
             raise ReviewEvidenceChanged("train head advanced before worker review")
         def reserve(current,*arguments):
             if not any(current["actions"][a]["cause"]==cause for a in current["stages"].get(f"{number}/{stage}",[])):
-                require_capacity(current,capacity)
+                require_capacity(current,capacity,number)
             return admit(current,*arguments)
         def send(action):
             return send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,writable=False)

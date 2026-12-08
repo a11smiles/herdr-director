@@ -14,6 +14,25 @@ PROGRAM = Path(__file__).resolve().parents[2] / "director/bin/director-automatio
 
 
 class ManagedRegistrationTests(unittest.TestCase):
+    def test_issue_space_and_each_agents_tab_receive_their_own_names(self):
+        name_tabs=runpy.run_path(str(PROGRAM))["name_issue_tabs"]
+        project="org/glory"
+        space="issue-"+hashlib.sha256(project.encode()).hexdigest()[:32]+"-413"
+        roles=["developer","qa-analyst"]
+        tabs=[{"id":f"agent-{role}-413-"+str(i)*64,"name":str(i)} for i,role in enumerate(roles)]
+        window={"spaces":[dict(id=space,name="glory",tabs=tabs)]}
+        commands=[]
+        def desktop(argv, **kwargs):
+            if argv[1]=="ls":
+                return 0,json.dumps(window),""
+            commands.append(argv)
+            return 0,"",""
+        with patch.dict(name_tabs.__globals__,which=lambda _: "herdr-app",sh=desktop):
+            name_tabs({project:{"terminal":"t1"}})
+        self.assertEqual(commands,[["herdr-app","do","space.rename","--id",space,"--name","glory #413"],
+                                  *[["herdr-app","do","tab.rename","--id",tab["id"],"--name",role+"-413"]
+                                    for role,tab in zip(roles,tabs)]])
+
     def test_stopped_project_cancels_only_its_recorded_legacy_terminal(self):
         archive=runpy.run_path(str(PROGRAM))["archive_one"]
         job=dict(id="run-1",repo="owner/project",address="t9",state="live",started=1)
@@ -76,6 +95,15 @@ class ManagedRegistrationTests(unittest.TestCase):
             runs = json.loads((profile/"automations/runs"/(identity+".json")).read_bytes())["runs"]
             self.assertEqual([row["processReceipt"] for row in runs],[record["slot"]])
             self.assertEqual(json.loads(runs[0]["screen"].split("\n",1)[1]),record["report"])
+            client.write_text(client.read_text().split("cat <<'JSON'")[0]+"echo 'invalid project configuration' >&2; exit 1\n")
+            self.assertNotEqual(subprocess.run([PROGRAM,"tick"],env=env,capture_output=True).returncode,0)
+            client.write_text(client.read_text().split("echo 'invalid project configuration'")[0]+"echo '[]'\n")
+            for _ in range(2):
+                subprocess.run([PROGRAM,"tick"],env=env,capture_output=True,check=True)
+            history=json.loads((profile/"automations/runs"/(identity+".json")).read_bytes())["runs"]
+            self.assertEqual(len(history),2)
+            self.assertEqual(history[0]["state"],"failed")
+            self.assertGreaterEqual(history[0]["schedulerRecovered"],history[0]["started"])
 
     def test_registration_uses_only_the_selected_machines_checkout(self):
         with tempfile.TemporaryDirectory() as directory:

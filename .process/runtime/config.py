@@ -66,7 +66,7 @@ def project_binding(cwd):
         effective = project_settings(data)
         branch = effective["repository"]["defaultBranch"]
     except (OSError, KeyError, ValueError, TypeError) as error:
-        raise Refused("invalid project configuration") from error
+        raise Refused(f"invalid project configuration in {file}: {error}") from error
     if not isinstance(slug, str) or not re.fullmatch(
         r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", slug
     ):

@@ -157,6 +157,39 @@ class DirectorChannelTests(unittest.TestCase):
             self.assertEqual(output["planReview"],dict(turnsUsed=6,changedRevisions=1,completeHistory=True,latest=last))
             self.assertEqual(store.state["actions"],{})
 
+    def test_review_evidence_for_an_adopted_pr_reads_receipts_and_scope_without_dispatch(self):
+        from test_effects import MemoryStore
+        from kit.runtime.directions import record_direction
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg=dict(project="r",machine="m",worktree=tmp,witness=tmp+"/head",workerImage="image")
+            launch="d"*64
+            mount_mailbox(cfg,launch,["docker","run","image"])
+            area=mailbox(cfg,launch)
+            store=MemoryStore()
+            owner=dict(machine="m",terminal="t1")
+            store.state.update(owner=owner,directorLaunch=dict(owner,id=launch,state="launched"),
+                               migrationInventory={"413":dict(pr=440,head="a"*40)})
+            from kit.runtime.plans import save_bytes
+            report={"criteria":[{"criterion":"Render the label","result":"failed","evidence":"Label missing"}]}
+            digest=save_bytes(Path(cfg["witness"]).with_suffix(".qa-evidence"),json.dumps(report).encode())
+            qa=dict(id="q",issue=413,existingPr=440,stage="qa",status="settled",
+                    disposition="revision-required",inputHead="a"*40,assessment=digest)
+            store.state["actions"]={"q":qa,"other":dict(qa,id="other",issue=412)}
+            direction=record_direction(cfg,store,dict(scope=dict(issue=413,action="conformance"),
+                instruction="Keep the two incidental findings in backlog.",source="owner comment",supersedes=None))
+            channel=DirectorChannel(cfg,store,Mock(),Mock())
+            self.addCleanup(channel.close)
+            tip=store.tip
+            with patch("kit.runtime.director_channel.find_director",return_value="t1"):
+                (area/"requests/request").write_text(json.dumps(dict(nonce=str(uuid4()),operation="review-evidence",issue=413)))
+                channel.process(area)
+            result=json.loads((area/"replies/response").read_bytes())["result"]
+            self.assertEqual((result["pr"],result["observedHead"]),(440,"a"*40))
+            self.assertEqual([row["id"] for row in result["reviews"]],["q"])
+            self.assertEqual((result["reviews"][0]["report"],result["reviews"][0]["assessment"]),(report,digest))
+            self.assertEqual([row["id"] for row in result["directions"]],[direction["id"]])
+            self.assertEqual(store.tip,tip)
+
     def test_director_can_read_but_cannot_author_an_owner_instruction(self):
         from kit.runtime.directions import record_direction
         from test_effects import MemoryStore
@@ -220,6 +253,7 @@ class DirectorChannelTests(unittest.TestCase):
                     packet=dict(nonce="nonce",streams=[])
                     self.assertIsNone(channel.next_task(packet,store.read()[1]))
                     channel.selection[2].result(timeout=3)
+                    broker.capacity.return_value=(3,["t1","t2","t3"])
                     result=channel.next_task(packet,store.read()[1])
                     self.assertEqual((result["next"],result["issue"]),("dispatch",2))
                     self.assertEqual(store.read()[1]["tasks"]["2"]["scope_evidence"],result["scope"])
@@ -245,7 +279,7 @@ class DirectorChannelTests(unittest.TestCase):
             broker.capacity.return_value=(3,["t1","t2","t3"])
             with patch.object(channel,"select") as full:
                 self.assertEqual(channel.next_task(dict(nonce="full",streams=[]),state),
-                                 dict(next="no-eligible-task",reason="machine session cap reached"))
+                                 dict(next="no-eligible-task",reason="project issue cap reached"))
                 full.assert_not_called()
             broker.capacity.return_value=(3,["t1"])
             def observe(streams, claimed, active,epoch):

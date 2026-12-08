@@ -41,6 +41,8 @@ def provenance_cause(packet):
 def verify_provenance_assessment(packet,action,assessment,outcome):
     identity = {key:action[key] for key in ("pr","head","body","evidence")}
     keys = set(identity)|{"manual","findings","candidates"}
+    if isinstance(assessment,dict) and isinstance(assessment.get("summary"),str):
+        keys.add("summary")
     if outcome=="revision-required":
         keys.add("corrections")
     if (not isinstance(assessment,dict) or set(assessment)!=keys

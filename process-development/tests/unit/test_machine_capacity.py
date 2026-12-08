@@ -53,7 +53,7 @@ class MachineCapacityTests(unittest.TestCase):
         store.append(revision, state)
         return item["id"]
 
-    def test_two_projects_racing_for_last_slot_admit_only_one(self):
+    def test_two_projects_racing_for_their_own_last_slot_both_succeed(self):
         self.live.add("t1")
         start = Barrier(2)
         def compete(slug):
@@ -66,7 +66,41 @@ class MachineCapacityTests(unittest.TestCase):
                 self.assertFalse(store.read()[1]["actions"])
                 return "refused"
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            self.assertCountEqual(pool.map(compete, ["a", "b"]), ["reserved", "refused"])
+            self.assertCountEqual(pool.map(compete, ["a", "b"]), ["reserved", "reserved"])
+
+    def test_directors_do_not_consume_project_worker_slots(self):
+        first, second = self.project("first"), self.project("second")
+        revision,state = first.read()
+        state["directorLaunch"] = dict(machine="mac",id="director",terminal="t3")
+        first.append(revision,state)
+        self.live.add("t1")
+        self.reserve(first)
+        self.reserve(second)
+        with self.assertRaises(Refused):
+            revision,state = second.read()
+            reserve(state, 2, "plan", "start", 1)
+            second.append(revision,state)
+
+    def test_projects_fill_independently_to_their_configured_issue_limits(self):
+        projects=[(self.project("glory"),3),(self.project("multipli"),4)]
+        for store,limit in projects:
+            store.observe=lambda limit=limit: (limit,set())
+            revision,state=store.read()
+            state["directorLaunch"]=dict(machine="mac",id="director",terminal="t1")
+            store.append(revision,state)
+        for store,limit in projects:
+            for number in range(1,limit+2):
+                tip,state=store.read()
+                reserve(state,number,"plan","start",1)
+                if number<=limit:
+                    store.append(tip,state)
+                else:
+                    with self.assertRaisesRegex(Refused,"project issue cap"):
+                        store.append(tip,state)
+            tip,state=store.read()
+            reserve(state,1,"qa","verify",1)
+            store.append(tip,state)
+            self.assertEqual(len(store.read()[1]["actions"]),limit+1)
 
     def test_ambiguous_write_survives_restart_until_signed_project_is_reconciled(self):
         self.live.add("t1")
@@ -77,8 +111,7 @@ class MachineCapacityTests(unittest.TestCase):
         first.store.append = interrupt
         with self.assertRaises(TimeoutError):
             self.reserve(first)
-        with self.assertRaises(Refused):
-            self.reserve(second)
+        self.reserve(second)
         first.store.append = append
         first.recover()
         self.reserve(second)
@@ -95,7 +128,7 @@ class MachineCapacityTests(unittest.TestCase):
         def send(row):
             sent.append(row["id"])
             return "t3"
-        with self.assertRaisesRegex(Refused,"machine session cap"):
+        with self.assertRaisesRegex(Refused,"project issue cap"):
             send_reserved(first,action["id"],1,send)
         self.assertEqual((sent,first.read()[1]["actions"][action["id"]]["transport"]),([],"not-sent"))
         self.live.remove("t2")
@@ -116,8 +149,9 @@ class MachineCapacityTests(unittest.TestCase):
         revision, state = first.read()
         state["actions"][key].update(status="settled")
         first.append(revision, state)
-        third = self.project("third")
+        revision,state=second.read()
+        reserve(state, 2, "plan", "start", 1)
         with self.assertRaises(Refused):
-            self.reserve(third)
+            second.append(revision,state)
         self.live.remove("t2")
-        self.reserve(third)
+        second.append(revision,state)

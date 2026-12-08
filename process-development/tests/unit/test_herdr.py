@@ -4,9 +4,12 @@ from kit.runtime.herdr import start_director, helper, ask, launched, live_termin
 
 
 class HerdrTests(unittest.TestCase):
-    def test_capacity_counts_local_legacy_and_idle_terminals_across_projects(self):
+    def test_capacity_queries_only_this_projects_workers_and_excludes_remote_terminals(self):
         listing = '{"terminals":[{"address":"t1"},{"address":"t2","status":"idle"},{"address":"other/t1"}]}'
-        self.assertEqual(live_terminals(lambda *args, **kwargs: SimpleNamespace(stdout=listing)), {"t1", "t2"})
+        def observe(argv, **kwargs):
+            self.assertEqual(argv, ["hc","ls","--json","--label","process.project=org/glory"])
+            return SimpleNamespace(stdout=listing)
+        self.assertEqual(live_terminals("org/glory", observe), {"t1", "t2"})
 
     def test_different_project_and_worker_placement(self):
         cmd = start_director(
@@ -25,10 +28,24 @@ class HerdrTests(unittest.TestCase):
                 "foo",
             ],
         )
-        cmd = helper("mini/t1", "task-1", "/repo", "1" * 64, ["worker"])
-        self.assertIn("mini/t1", cmd)
-        self.assertIn("process.action=" + "1" * 64, cmd)
+        params=dict(project="org/glory",issue=413,role="codex-qa-analyst")
+        cmd = helper("mini/t1", "task-1", "/repo", "1" * 64, ["worker"], **params)
+        self.assertEqual(cmd[cmd.index("--parent") + 1], "mini/t1")
+        for receipt in ("1" * 64, "2" * 64):
+            argv = helper("mini/t1", "task-1", "/repo", receipt, ["worker"], **params)
+            labels = {argv[i + 1] for i in range(argv.index("--")) if argv[i] == "--label"}
+            self.assertEqual(labels, {"process.action=" + receipt, "process.project=org/glory",
+                                      next(l for l in cmd if l.startswith("herdr.space=issue-") and l.endswith("-413")),
+                                      "herdr.tab=agent-qa-analyst-413-" + receipt})
         self.assertEqual(launched('{"address":"t2af","state":"live"}'), "t2af")
+
+    def test_legacy_workers_require_matching_receipts_on_live_local_terminals(self):
+        from unittest.mock import Mock
+        run=Mock(side_effect=[SimpleNamespace(stdout=v) for v in (
+            '{"terminals":[]}', '{"terminals":[{"address":"t2"},{"address":"t3"}]}',
+            '{"labels":{"process.action":"first"}}','{"labels":{"process.action":"unrelated"}}')])
+        state={"actions":{"first":{"terminal":"t2"},"second":{"terminal":"t3"}}}
+        self.assertEqual(live_terminals("org/glory",run,state=state),{"t2"})
 
     def test_question_routes_to_owner_without_shell_interpolation(self):
         cmd = ask("/installed", "t3", "m1", "a", 'quote " literal', ["ok"])
@@ -37,7 +54,7 @@ class HerdrTests(unittest.TestCase):
 
     def test_bad_ids_are_refused(self):
         with self.assertRaises(Refused):
-            helper("--help", "n", "/w", "0" * 64, ["x"])
+            helper("--help", "n", "/w", "0" * 64, ["x"],project="org/glory",issue=413,role="developer")
         with self.assertRaises(Refused):
             ask("/installed", "t1", "x" * 33, "q", "why", [])
         with self.assertRaises(Refused):

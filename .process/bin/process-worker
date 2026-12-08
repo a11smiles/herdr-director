@@ -74,7 +74,8 @@ try {
   }
   const planResolution = assignment.stage === "plan" && outcome === "approved" && fs.existsSync(historyFile);
   const assignedProof = assignment.stage === "development" && outcome === "approved" && fs.existsSync(path.join(grant,"proof-assignment.json"));
-  const assessing = planResolution || assignedProof || ["security","delivery-review","train-provenance","promotion-provenance","principal-review","backlog-filing","question-sweep","coaching","coaching-qa","coaching-metadata","native-review","requirement-review","prior-work-review","iteration-conflict-review"].includes(assignment.stage)
+  const existingQa = assignment.stage==="qa" && assignment.pr !== undefined;
+  const assessing = existingQa || planResolution || assignedProof || ["security","delivery-review","train-provenance","promotion-provenance","principal-review","backlog-filing","question-sweep","coaching","coaching-qa","coaching-metadata","native-review","requirement-review","prior-work-review","iteration-conflict-review"].includes(assignment.stage)
     || (["refinement","qa","completion"].includes(assignment.stage) && outcome === "approved");
   if (findingPath && outcome !== "revision-required" && !assessing) {
     throw Error("unexpected settlement file");
@@ -108,6 +109,10 @@ try {
   }
   if (!target) throw Error("terminal identity required");
   const request = {...assignment, operation, target, expires: Math.floor(Date.now()/1000) + 3600};
+  if (existingQa) {
+    delete request.pr;
+    delete request.head;
+  }
   const coaching = path.join(grant, "coaching-source.json");
   if (["ack","settle"].includes(operation) && fs.existsSync(coaching) && process.env.PROCESS_COACHING_HOME) {
     const {harness} = JSON.parse(fs.readFileSync(coaching));
@@ -185,7 +190,7 @@ try {
     try { fs.writeFileSync(file, data, {flag:"wx", mode:0o644}); }
     catch (error) { if (error.code !== "EEXIST" || !fs.readFileSync(file).equals(data)) throw error; }
   }
-  if (outcome === "revision-required" && ["plan","conformance","qa"].includes(assignment.stage)) {
+  if (!existingQa && outcome === "revision-required" && ["plan","conformance","qa"].includes(assignment.stage)) {
     if (!findingPath) throw Error("supply the written review finding as a JSON file");
     const data = fs.readFileSync(findingPath);
     if (data.length > 32768) throw Error("review finding exceeds its size limit");

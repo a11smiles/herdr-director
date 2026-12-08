@@ -10,6 +10,75 @@ from kit.runtime.dispatch import new_state, reserve, acknowledge, settle, Refuse
 
 
 class DirectorTests(unittest.TestCase):
+    def test_attach_starts_in_calling_session_and_reuses_it_at_capacity(self):
+        from kit.runtime.broker_cli import attach_director
+        from kit.runtime.machine_capacity import MachineJournal
+        from pathlib import Path
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg=dict(project="org/project",machine="mac",worktree=tmp,witness=str(Path(tmp)/"head"))
+            store=MachineJournal(MemoryStore(),Path(tmp)/"admission",cfg["project"],"mac",lambda:(1,{"t1"}))
+            info=dict(created_ms=1,status=dict(app="claude-code"),foreground=dict(pid=12),labels={})
+            def label(args,**kwargs):
+                self.assertEqual(args[:3],["hc","label","t1"])
+                info["labels"]["process.director"]=args[3].split("=",1)[1]
+            with patch.dict("os.environ",HC_TERMINAL_ID="t1"), patch("kit.runtime.broker_cli.verify_director_session",return_value=info), patch("kit.runtime.broker_cli.subprocess.run",side_effect=label) as run:
+                record=attach_director(cfg,store,"t1")
+                self.assertEqual(record["terminal"],"t1")
+                self.assertEqual(record["state"],"launched")
+                run.assert_called_once()
+                with patch("kit.runtime.broker_cli.finished_local_launch",return_value=False):
+                    self.assertEqual(attach_director(cfg,store,"t1"),record)
+                run.assert_called_once()
+
+    def test_recoverable_terminal_counts_only_while_its_managed_program_is_running(self):
+        from kit.runtime.director import active_director_program
+        receipt="a"*64
+        args=["python","-IB","supervisor","type=bind,source=/run/.director-project-"+receipt+"/requests,target=/run/process-requests"]
+        info=dict(keep=True,pid=12,argv=args,foreground=dict(pid=12,argv=["/usr/bin/python",*args[1:]]))
+        self.assertTrue(active_director_program(info,receipt))
+        self.assertFalse(active_director_program(info,"b"*64))
+        info["foreground"]=dict(pid=12,argv=["/bin/zsh","-l"])
+        self.assertFalse(active_director_program(info,receipt))
+
+    def test_unclaimed_launch_replaced_once_after_terminal_disappears(self):
+        store=MemoryStore()
+        prior=dict(machine="mac",state="launched",terminal="t1",id="a"*64)
+        store.state["directorLaunch"]=prior
+        launch=Mock(return_value="t2")
+        observe=Mock(side_effect=AssertionError("already recorded"))
+        finished=lambda record: record["id"]==prior["id"]
+        replacement=open_session(store,"mac",launch,observe,finished=finished)
+        self.assertEqual(replacement["terminal"],"t2")
+        self.assertNotEqual(replacement["id"],prior["id"])
+        self.assertEqual(open_session(store,"mac",launch,observe,finished=finished),replacement)
+        launch.assert_called_once_with(replacement["id"])
+
+    def test_reused_address_is_not_the_previous_director(self):
+        owner = dict(machine="mac",terminal="t1")
+        state = dict(owner=owner,directorLaunch=dict(owner,state="launched",id="a"*64))
+        cfg = dict(machine="mac",worktree="/project")
+        caller = dict(address="t1",state="live",cwd="/project",labels={},keep=True)
+        for matches in ([],[{"address":"t2"}]):
+            run = Mock(side_effect=[subprocess.CompletedProcess([],0,stdout=json.dumps(reply))
+                                    for reply in (caller,dict(terminals=matches))])
+            self.assertEqual(finished_local_director(cfg,state,run),not matches)
+
+    def test_removed_owner_requires_exact_not_found_and_absent_launch_receipt(self):
+        owner = dict(machine="mac",terminal="t3yn")
+        state = dict(owner=owner,directorLaunch=dict(owner,state="launched",id="a"*64))
+        cfg = dict(machine="mac",worktree="/project")
+        def missing(kind):
+            return subprocess.CalledProcessError(3,["hc","get"],stderr=json.dumps(
+                {"error":{"kind":kind,"message":'no terminal "t3yn"'}}))
+        for terminals in ([],[{"address":"t3yw"}]):
+            run = Mock(side_effect=[missing("not_found"),subprocess.CompletedProcess([],0,
+                stdout=json.dumps({"terminals":terminals}))])
+            self.assertEqual(finished_local_director(cfg,state,run),terminals == [])
+            self.assertEqual(run.call_args.args[0],["hc","ls","--json","--label","process.director="+"a"*64])
+        with self.assertRaises(subprocess.CalledProcessError):
+            finished_local_director(cfg,state,Mock(side_effect=missing("unavailable")))
+
     def test_automation_needs_the_live_started_director_for_the_exact_project(self):
         cfg=dict(project="r",machine="mac",worktree="/project")
         owner=dict(machine="mac",terminal="t2")

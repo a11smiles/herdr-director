@@ -71,6 +71,9 @@ def main():
         shutil.copytree(source.parent/".process",root/"kit")
         shutil.copytree(source/"tests",root/"tests",ignore=shutil.ignore_patterns("__pycache__","*.pyc"))
         shutil.copytree(source/"packaging",root/"packaging")
+        if args.suite in ("integration","offline","all"):
+            (root/"director/bin").mkdir(parents=True)
+            shutil.copy2(source.parent/"director/bin/director-start",root/"director/bin/director-start")
         for helper in ("audit-executables.py","model-check.py"):
             shutil.copy2(source/helper,root/helper)
         home = root/"home"

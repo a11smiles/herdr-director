@@ -550,6 +550,27 @@ def archive_all(windows=None):
                 save_runs(aid, prune(runs))
 
 
+def name_issue_tabs(windows):
+    app=which("herdr-app")
+    active={hashlib.sha256(repo.casefold().encode()).hexdigest()[:32]:repo for repo,window in windows.items() if window}
+    if not app or not active:
+        return
+    code,out,_=sh([app,"ls"],timeout=5)
+    if code:
+        return
+    for space in json.loads(out).get("spaces",[]):
+        match=re.fullmatch(r"issue-([a-f0-9]{32})-([1-9][0-9]*)",space["id"])
+        if not match or match[1] not in active:
+            continue
+        name=f"{active[match[1]].split('/')[-1]} #{match[2]}"
+        if space["name"]!=name:
+            sh([app,"do","space.rename","--id",space["id"],"--name",name],timeout=5)
+        for tab in space["tabs"]:
+            agent=re.fullmatch(r"agent-([a-z0-9_-]+-"+match[2]+r")-[0-9a-f]{64}",tab["id"])
+            if agent and tab["name"]!=agent[1]:
+                sh([app,"do","tab.rename","--id",tab["id"],"--name",agent[1]],timeout=5)
+
+
 def tick():
     managed = []
     failed = False
@@ -562,6 +583,7 @@ def tick():
                 print(a["repo"], str(error), file=sys.stderr)
                 windows[a["repo"]] = None
                 failed = True
+    name_issue_tabs(windows)
     with Lock():
         archive_all(windows)
         state = read_json(os.path.join(AUTO, "state.json"), {})
@@ -596,7 +618,7 @@ def tick():
             if a.get("processJob") in PROCESS_JOBS and a["id"] == process_job_id(a.get("repo",""),a["processJob"]):
                 with Lock():
                     runs = load_runs(a["id"])
-                    if not runs or runs[0].get("schedulerError") != str(error):
+                    if not runs or runs[0].get("schedulerError") != str(error) or runs[0].get("schedulerRecovered"):
                         runs.insert(0,dict(id=uuid.uuid4().hex,state="failed",started=end,ended=now_ms(),
                                            exit=1,kind="script",repo=a["repo"],schedulerError=str(error),
                                            screen=str(error)))
@@ -606,8 +628,13 @@ def tick():
             path = os.path.join(AUTO,"state.json")
             state = read_json(path,{})
             checked = state.setdefault("checked",{})
+            runs = load_runs(a["id"])
+            recovered = False
+            for prior in runs:
+                if prior.get("schedulerError") and not prior.get("schedulerRecovered") and prior["started"] <= end:
+                    prior["schedulerRecovered"] = end
+                    recovered = True
             if rows:
-                runs = load_runs(a["id"])
                 known = {r["id"] for r in runs}
                 for row in rows:
                     if row["slot"] not in known:
@@ -617,6 +644,7 @@ def tick():
                         runs.insert(0,dict(id=row["slot"],state="done",started=end,ended=now_ms(),
                                            exit=0,kind="script",repo=a["repo"],processReceipt=row["slot"],
                                            screen=screen))
+            if rows or recovered:
                 save_runs(a["id"],prune(runs))
             # A failed history write must leave the slot eligible for receipt recovery.
             checked[a["id"]] = max(checked.get(a["id"],0),end)

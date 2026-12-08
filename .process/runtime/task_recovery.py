@@ -95,7 +95,7 @@ def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
             continue
         if row["next"] in {"dispatch","recover-development"}:
             try:
-                require_capacity(live,channel.broker.capacity)
+                require_capacity(live,channel.broker.capacity,issue)
                 if row["next"]=="dispatch":
                     nonce=str(uuid.uuid5(uuid.NAMESPACE_URL,row["source"]))
                     result=channel.dispatch(area,dict(issue=issue,nonce=nonce),live)
