@@ -5,10 +5,12 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import signal
 import stat
 import subprocess
 import tempfile
+from urllib.parse import quote
 
 from .authority import canonical
 from .config import project_binding
@@ -57,21 +59,26 @@ def target(binding, pr, head, read=query, *, base=None):
     pull = read(["api", f"repos/{slug}/pulls/{pr}"])
     if (pull["number"] != pr or pull["state"] != "open" or pull["merged"] or
             pull["head"]["sha"] != head or
-            (pull["base"]["sha"] != base if base else pull["base"]["ref"] != binding["branch"]) or
+            (not base and pull["base"]["ref"] != binding["branch"]) or
             any(pull[side]["repo"]["full_name"].casefold() != slug.casefold() for side in ("head","base"))):
         raise Refused("onboarding review requires the current open same-repository PR and exact head")
+    if base:
+        ref = quote(pull["base"]["ref"], safe="/")
+        current = read(["api", f"repos/{slug}/git/ref/heads/{ref}"])["object"]["sha"]
+        if current != base:
+            raise Refused("Task PR base has moved")
+        pull = {**pull, "base": {**pull["base"], "sha":current}}
     return pull
 
 
 def task_scope(binding, issue, body, read=query):
     slug = binding["slug"]
     task = read(["api", f"repos/{slug}/issues/{issue}"])
-    description = body.partition("<!-- pr-metadata:")[0]
-    if (task["number"] != issue or task.get("pull_request") or (task.get("type") or {}).get("name") != "Task"
-            or task.get("state") != "open" or not task.get("body")
-            or not re.search(rf"(?<![\w/#-])(?:{re.escape(slug)})?#{issue}(?!\d)", description, re.I)):
+    metadata = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/pr-metadata.py"))
+    scope = metadata["referenced_task_scope"](slug,issue,body,task)
+    if scope is None:
         raise Refused("PR must reference the named open Task in this repository")
-    return {"number":issue, "title":task["title"], "body":task["body"]}
+    return scope
 
 
 def check_task_anchor(source, cfg, base, head):
@@ -200,7 +207,6 @@ def review(cfg, store, pr, head, *, issue=None, expected_base=None):
     project = binding["project"]
     model = spec.get("model")
     selection = project.get("stageTargets",{}).get("security",{})
-    import runpy
     metadata=runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/pr-metadata.py"))
     policy = project.get("prMetadata",{}).get("security",{})
     limit = policy.get("blockAtLevel",metadata["SECURITY_DEFAULTS"]["blockAtLevel"])
@@ -219,12 +225,15 @@ def review(cfg, store, pr, head, *, issue=None, expected_base=None):
     attempts = "taskPRReviewAttempts" if ordinary else "onboardingReviewAttempts"
     slot = f"task-pr-security/{issue}/{pr}/{expected_base}/{head}" if ordinary else f"onboarding/{pr}/{head}"
     key = hashlib.sha256(canonical([binding["slug"],slot])).hexdigest()
-    budget_key = f"task-pr-security/{issue}" if ordinary else key
+    budget_key = f"{binding['slug']}/task-pr-security/{issue}" if ordinary else key
     storage.mkdir(mode=0o700,parents=True,exist_ok=True)
     lock_key = hashlib.sha256(budget_key.encode()).hexdigest() if ordinary else key
     with (storage/(lock_key+".lock")).open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         base, scope = fresh()
+        if ordinary:
+            slot += "/" + metadata["scope_digest"](scope)
+            key = hashlib.sha256(canonical([binding["slug"],slot])).hexdigest()
         def fence():
             if fresh()!=(base,scope):
                 raise Refused("PR base or Task scope changed during independent review")
@@ -265,6 +274,7 @@ def review(cfg, store, pr, head, *, issue=None, expected_base=None):
                                   patch=patch["sha256"])
                     if ordinary:
                         action["reviewBase"]=base
+                        action["reviewScope"]=metadata["scope_digest"](scope)
                     verify_security(packet,action,report,disposition)
                     action["assessment"]=save_bytes(storage,canonical(report))
                     fence()

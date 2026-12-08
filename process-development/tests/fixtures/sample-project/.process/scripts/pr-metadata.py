@@ -205,7 +205,7 @@ PLACEHOLDER = {
                  "securityReview": "unknown"},
     },
 }
-FIELDS = ("number body headRefOid headRefName baseRefName baseRefOid headRepository { nameWithOwner } state mergeCommit { oid } "
+FIELDS = ("number body headRefOid headRefName baseRefName baseRef { target { oid } } headRepository { nameWithOwner } state mergeCommit { oid } "
           "closingIssuesReferences(first: 10) { nodes { number body labels(first: 50) { nodes { name } } } } "
           "comments(last: 100) { nodes { body createdAt } } "
           "reviews(last: 100) { nodes { databaseId body state submittedAt author { login __typename } commit { oid } } } "
@@ -1171,7 +1171,20 @@ def recorded_result(entry, pr, head):
     return "not run", None
 
 
-def recorded_security_review(state, pr, head, review, marker):
+def referenced_task_scope(slug, issue, body, task):
+    description = (body or "").partition("<!-- pr-metadata:")[0]
+    if (task.get("number") != issue or task.get("pull_request") or (task.get("type") or {}).get("name") != "Task"
+            or task.get("state") != "open" or not task.get("body") or not task.get("title")
+            or not re.search(rf"(?<![\w/#-])(?:{re.escape(slug)})?#{issue}(?!\d)", description, re.I)):
+        return None
+    return {"number":issue, "title":task["title"], "body":task["body"]}
+
+
+def scope_digest(scope):
+    return hashlib.sha256(json.dumps(scope,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+
+
+def recorded_security_review(state, pr, head, review, marker, read_task=None):
     for work in (*state.get("tasks", {}).values(), *state.get("jobs", {}).values()):
         receipt = work.get("securityReview") or {}
         if (type(review.get("databaseId")) is not int or receipt.get("review") != review["databaseId"]
@@ -1179,9 +1192,15 @@ def recorded_security_review(state, pr, head, review, marker):
                 or receipt.get("assessor") != marker.get("assessor")):
             continue
         action = state["actions"].get(receipt.get("action")) or {}
-        if "reviewBase" in action and not (action["reviewBase"] == receipt.get("base") == pr.get("baseRefOid")
-                                           and action.get("issue") == receipt.get("issue")):
-            continue
+        if "reviewBase" in action:
+            current_base = ((pr.get("baseRef") or {}).get("target") or {}).get("oid")
+            issue = action.get("issue")
+            if not (current_base and action["reviewBase"] == receipt.get("base") == current_base
+                    and type(issue) is int and issue == receipt.get("issue") and read_task):
+                continue
+            scope = referenced_task_scope(state["project"],issue,pr.get("body"),read_task(issue))
+            if scope is None or scope_digest(scope) != action.get("reviewScope"):
+                continue
         if (action.get("stage") == "security" and action.get("status") == "settled"
                 and action.get("pr") == pr["number"] and action.get("head") == head
                 and (action.get("disposition") == "approved") == (marker["verdict"] == "pass")):
@@ -1224,7 +1243,8 @@ def intermediate_review(pr, head, settings):
                         if not human_approval(pr, settings):
                             raise
                         signed = {}
-                trusted = recorded_security_review(signed, pr, head, review, marker)
+                trusted = recorded_security_review(signed, pr, head, review, marker,
+                    lambda issue: gh("api",f"repos/{repo['slug']}/issues/{issue}"))
             if not trusted:
                 ignored.append({"assessor": marker.get("assessor"), "verdict": marker["verdict"], "head": head})
                 continue
