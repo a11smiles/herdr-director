@@ -31,7 +31,7 @@ class TrainSourceTests(unittest.TestCase):
         git(self.repo,"update-ref","refs/remotes/origin/main",base)
         calls = []
         with patch.object(build,"executor_load",side_effect=[49,49,48],create=True) as load, \
-             patch.object(build.time,"sleep",side_effect=lambda seconds:calls.append(seconds)), \
+             patch.object(build,"sleep",side_effect=lambda seconds:calls.append(seconds),create=True), \
              patch.object(Path,"home",return_value=self.repo.parent):
             result = build.verify_build(self.binding,base,base,"image",
                 run=lambda image,cmd,workspace:(calls.append(cmd) or 0,b"ok"))
@@ -39,6 +39,18 @@ class TrainSourceTests(unittest.TestCase):
         self.assertEqual(load.call_count,3)
         self.assertEqual([w["load"] for w in result["checks"][0]["admissionWaits"]],[49,49])
         self.assertNotIn("admissionWaits",result["checks"][1])
+
+    def test_stopped_train_cannot_launch_after_load_wait(self):
+        from kit.runtime import build_checks as build
+        owner = ["session"]
+        def attempt():
+            with build.train_admission("image",["compile"],48):
+                self.fail("stopped train acquired a slot")
+        with patch.object(build,"executor_load",return_value=49), \
+             patch.object(build,"sleep",side_effect=lambda _:owner.clear()), \
+             patch.object(Path,"home",return_value=self.repo.parent):
+            with self.assertRaisesRegex(Refused,"Director stopped"):
+                build.run_train_step(lambda:tuple(owner),attempt)
 
     def test_train_resolves_each_named_build_row_only_from_its_base_commit(self):
         config = self.repo / ".process/project.json"
