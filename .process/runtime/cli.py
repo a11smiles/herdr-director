@@ -111,6 +111,7 @@ def main(argv=None):
             transfer.add_argument("--size",type=int,required=True)
     registration = commands.add_parser("register",help="bind this project using existing machine authorities")
     registration.add_argument("--project",type=Path,required=True)
+    registration.add_argument("--worker-image", help="bind this project's worker to an immutable sha256 image ID")
     registration.add_argument("--enable-on-start",action="store_true",
                               help="migrate a legacy all-paused installation to activation on its next Director start")
     registration.add_argument("--profile",type=Path,help="owner-private broker profile (default: ~/.process/broker-profile.json)")
@@ -235,7 +236,8 @@ def main(argv=None):
             return 0
         binding = project_binding(args.project)
         if args.operation=="register":
-            result = register(binding,Path.home()/".process",args.profile,enable_on_start=args.enable_on_start)
+            result = register(binding,Path.home()/".process",args.profile,enable_on_start=args.enable_on_start,
+                              worker_image=args.worker_image)
         elif args.operation=="review-onboarding":
             result=broker_request(binding["slug"],args.operation,flags=["--pr",str(args.pr),"--head",args.head],timeout=2400)
         elif args.operation=="native-review":

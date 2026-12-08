@@ -480,7 +480,9 @@ def activate_start_defaults(path, cfg, state):
         write_registration(path,current)
 
 
-def register(binding,home,profile_path,*,enable_on_start=False):
+def register(binding,home,profile_path,*,enable_on_start=False,worker_image=None):
+    if worker_image is not None and not re.fullmatch(r"sha256:[0-9a-f]{64}", worker_image):
+        raise Refused("worker image must be an immutable sha256 image ID")
     profile = broker_profile(home,profile_path)
     remote = registered_remote(binding,profile)
     slug = binding["slug"]
@@ -546,9 +548,12 @@ def register(binding,home,profile_path,*,enable_on_start=False):
         native_changed = cfg.get("matrixExecutor") != native
         if native is not None:
             matrix_image({"matrixExecutor": native})
-        if (enable_on_start or native_changed or cfg.get("targets")!=targets or cfg.get("director")!=director or cfg.get("acknowledgmentDeadlineSeconds")!=deadline
+        image_changed = worker_image is not None and cfg["workerImage"] != worker_image
+        if (image_changed or enable_on_start or native_changed or cfg.get("targets")!=targets or cfg.get("director")!=director or cfg.get("acknowledgmentDeadlineSeconds")!=deadline
                 or cfg.get("sessionCap")!=session_cap or cfg.get("instructionSources")!=instructions):
             cfg=dict(cfg,targets=targets,director=director,sessionCap=session_cap,instructionSources=instructions)
+            if image_changed:
+                cfg["workerImage"] = worker_image
             if native_changed:
                 if native is None:
                     cfg.pop("matrixExecutor", None)
