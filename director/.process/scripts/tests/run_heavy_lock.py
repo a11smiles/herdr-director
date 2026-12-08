@@ -1679,6 +1679,51 @@ class WrapperKilledTests(TreeCase):
         code = self.killed(process)
         self.assertEqual((-9,) + self.expected(process.pid, command), (code,) + self.outcome(worker, release))
 
+    @unittest.skipUnless(sys.platform == "darwin" and os.getuid() != 0, "ordinary macOS user required")
+    def test_foreign_denial_releases_but_own_denial_retains_the_orphan_slot(self):
+        # The PID and credentials are real. Only the session-inspection error is injected.
+        denied = os.path.join(self.tmp, "denied")
+        seen = os.path.join(self.tmp, "seen")
+        with open(self.script) as source:
+            before, entry = source.read().rsplit('if __name__ == "__main__":', 1)
+        with open(self.script, "w") as target:
+            target.write(before + """
+real_getsid = os.getsid
+def fixture_getsid(pid):
+    if os.path.exists(%r):
+        with open(%r) as marker:
+            blocked = int(marker.read())
+        if pid == blocked:
+            with open(%r, 'w') as observed:
+                observed.write(str(pid))
+            raise PermissionError(errno.EPERM, 'injected session inspection denial')
+    return real_getsid(pid)
+os.getsid = fixture_getsid
+""" % (denied, denied, seen) + 'if __name__ == "__main__":' + entry)
+        for pid, expected in ((1, 0), (os.getpid(), 3)):
+            with self.subTest(pid=pid):
+                command, ready, release = self.workload_command("worker")
+                process = self.start(["--wait", "0"] + command, self.wrapper_env(), program=[self.wrapper])
+                worker, = self.started(ready)
+                self.assertEqual(self.killed(process), -9)
+                with open(denied, "w") as marker:
+                    marker.write(str(pid))
+                try:
+                    with open(release, "w"):
+                        pass
+                    self.wait_gone(worker)
+                    self.assertEqual(self.wait_for(seen), pid)
+                    wait = "5" if expected == 0 else "0"
+                    code, _, err = self.run_lock(["--wait", wait, sys.executable, "-I", "-c", "pass"])
+                    self.assertEqual(code, expected, err)
+                    if expected == 0:
+                        self.assertIn(self.reclaimed("slot-1", process.pid, command), err)
+                finally:
+                    os.unlink(denied)
+                    if os.path.exists(seen):
+                        os.unlink(seen)
+                    self.wait_free("slot-1")
+
     def test_a_sigkill_to_the_wrappers_whole_group_keeps_the_slot_while_its_command_runs(self):
         """The real wrapper starts in a session of its own, so its group is heavy-lock's; SIGKILL goes to that whole
         group (killpg), as a terminal or a supervisor may send it. The keeper must not be in it (Codex security review,
