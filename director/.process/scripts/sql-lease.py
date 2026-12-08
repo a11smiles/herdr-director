@@ -565,6 +565,11 @@ def open_folders(paths):
     # Validate and retain the project directory before creating a machine settings directory.
     # Iterate in the original lock order even if the settings and project paths alias each other.
     project_path = paths[1] if len(paths) > 1 else None
+    if project_path and not os.path.lexists(project_path):
+        machine = os.path.realpath(paths[0])
+        if os.path.commonpath([machine, os.path.realpath(project_path)]) == machine:
+            # Create this ancestor via open_folder(mode 0700), never via makedirs.
+            project_path = None
     project_folder = open_folder(project_path) if project_path is not None else None
     try:
         for path in paths:
