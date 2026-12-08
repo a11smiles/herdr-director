@@ -33,6 +33,32 @@ class HeavyProjectFilesTests(unittest.TestCase):
                 self.assertEqual(inspect(101), (42, (57, 8)))
             with patch("os.getsid", side_effect=PermissionError()), self.assertRaises(PermissionError):
                 inspect(101)
+            with patch("os.getsid", side_effect=[PermissionError(), ProcessLookupError()]), self.assertRaises(PermissionError):
+                inspect(101)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux keeper admission")
+    def test_pidfd_failure_cannot_start_the_payload(self):
+        import errno
+        import time
+        scripts = Path(__file__).resolve().parents[2] / "kit/scripts"
+        keep = runpy.run_path(str(scripts / "heavy-lock.py"))["keep_session"]
+        reader, writer = os.pipe()
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "command-started"
+            def refuse(_):
+                time.sleep(0.25)
+                raise OSError(errno.ENOTSUP, "unavailable")
+            keeper = os.fork()
+            if not keeper:
+                os.close(reader)
+                with patch("os.pidfd_open", side_effect=refuse):
+                    os._exit(keep([str(writer), "", "--", "/bin/sh", "-c", 'touch "$1"', "_", str(marker)]))
+            os.close(writer)
+            with os.fdopen(reader, "rb") as channel:
+                reports = channel.read()
+            self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(keeper, 0)[1]), 127)
+            self.assertFalse(marker.exists())
+            self.assertEqual(reports, b"E%d\n" % errno.ENOTSUP)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux pidfd identity")
     def test_linux_keeper_authenticates_only_the_child_its_pidfd_names(self):

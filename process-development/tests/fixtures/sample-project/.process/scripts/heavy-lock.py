@@ -1241,7 +1241,10 @@ def inspect_process(pid):
                             group = struct.unpack_from("i", rows, offset + 564)[0]
                             if group <= 0 or group == pid:
                                 raise
-                            session = os.getsid(group)
+                            try:
+                                session = os.getsid(group)
+                            except ProcessLookupError as missing_leader:
+                                raise PermissionError(errno.EACCES, "cannot establish member's session") from missing_leader
                             if os.getpgid(pid) != group:
                                 raise
                     return session, struct.unpack_from("qi", rows, offset)
@@ -1516,6 +1519,66 @@ def reap_until_empty(waitpid, report, command=None):
             time.sleep(KEEP_POLL)
 
 
+def launch_kept(command, environ, keep, status):
+    """Pin the still-blocked child's identity before admitting its executable."""
+    gate, admit = os.pipe()
+    errors, failed = os.pipe()
+    try:
+        child = os.fork()
+    except OSError:
+        for fd in (gate, admit, errors, failed):
+            os.close(fd)
+        raise
+    if not child:
+        try:
+            os.close(admit)
+            os.close(errors)
+            if os.read(gate, 1) != b"R":
+                os._exit(127)
+            os.close(gate)
+            os.setpgid(0, 0)
+            for number in STOPPING + (signal.SIGPIPE,):
+                signal.signal(number, signal.SIG_DFL)
+            os.write(status, b"C%d\n" % os.getpid())
+            for fd in keep:
+                os.set_inheritable(fd, True)
+            for entry in os.listdir("/proc/self/fd"):
+                fd = int(entry)
+                if fd >= 3 and fd != failed and fd not in keep:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass  # the directory listing's own descriptor is already closed
+            os.execvpe(command[0], command, os.environ if environ is None else environ)
+        except OSError as error:
+            os.write(failed, str(error.errno or errno.ENOEXEC).encode())
+        finally:
+            os._exit(127)
+    os.close(gate)
+    os.close(failed)
+    handle = None
+    try:
+        if not hasattr(os, "pidfd_open"):
+            raise OSError(errno.ENOTSUP, "pidfd support is required")
+        handle = os.pidfd_open(child)
+        os.write(admit, b"R")
+        error = os.read(errors, 32)
+        if error:
+            raise OSError(int(error), "cannot launch heavy command")
+        return child, handle
+    except BaseException:
+        os.close(admit)
+        admit = None
+        if handle is not None:
+            os.close(handle)
+        os.waitpid(child, 0)
+        raise
+    finally:
+        if admit is not None:
+            os.close(admit)
+        os.close(errors)
+
+
 def keep_session(args, environ=None, mask=None):
     """The Linux slot keeper, run in the child run_kept forks from the heavy-lock that holds the slots; `args` is
     [<status descriptor>, <slot descriptors>, "--", <command>...], `environ` the command's environment and `mask` the
@@ -1534,38 +1597,20 @@ def keep_session(args, environ=None, mask=None):
     if mask is not None:
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)  # the stopping signals stay ignored here
 
-    def started():
-        os.setpgid(0, 0)
-        for number in STOPPING:
-            signal.signal(number, signal.SIG_DFL)
-        os.write(status, b"C%d\n" % os.getpid())
-
     try:
-        process = subprocess.Popen(command, env=environ, preexec_fn=started, pass_fds=keep)
+        child, command_handle = launch_kept(command, environ, keep, status)
     except OSError as error:
         os.write(status, b"E%d\n" % (error.errno or errno.ENOEXEC))
         return 127
-    # This fork is the admission's only command parent. Its pidfd identifies the originally
-    # launched process even if arbitrary descendants are later reparented to this subreaper.
-    command_handle = None
-    if sys.platform.startswith("linux"):
-        try:
-            command_handle = os.pidfd_open(process.pid)
-        except (AttributeError, OSError):
-            process.kill()
-            process.wait()
-            os.write(status, b"E%d\n" % errno.ENOTSUP)
-            return 127
     try:
         os.write(status, b"R\n")
     except OSError:
         pass  # heavy-lock is gone (SIGKILL included): drop the report and keep the slot while the command lives
     quiet_descriptors()
     try:
-        reap_until_empty(os.waitpid, status_report(status, process.pid), process.pid)
+        reap_until_empty(os.waitpid, status_report(status, child), child)
     finally:
-        if command_handle is not None:
-            os.close(command_handle)
+        os.close(command_handle)
     return 0
 
 
