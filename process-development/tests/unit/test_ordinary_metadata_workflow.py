@@ -1,11 +1,35 @@
 from pathlib import Path
 import tempfile
 import unittest
+import runpy
+from unittest.mock import patch
 
 from kit.runtime.registration import project_validator_files
 
 
 class OrdinaryMetadataWorkflowTests(unittest.TestCase):
+    def test_required_review_does_not_accept_scanning_as_a_signed_review(self):
+        script = Path(project_validator_files.__code__.co_filename).resolve().parents[1] / "scripts/pr-metadata.py"
+        tools = runpy.run_path(str(script))
+        self.assertFalse(tools["security_review_complete"](True, "failed", True, False))
+        self.assertFalse(tools["security_review_complete"](True, "not run", True, False))
+        self.assertTrue(tools["security_review_complete"](True, "passed", False, False))
+        self.assertTrue(tools["security_review_complete"](True, "not run", False, True))
+
+    def test_authenticated_security_check_requires_its_provider_and_exact_dynamic_definition(self):
+        script = Path(project_validator_files.__code__.co_filename).resolve().parents[1] / "scripts/pr-metadata.py"
+        check = runpy.run_path(str(script))["trusted_security_check"]
+        head = "b" * 40
+        run = {"name": "Analyze (python)", "id": 12, "head_sha": head, "app": {"id": 15368},
+               "details_url": "https://github.com/o/r/actions/runs/4/job/12", "check_suite": {"id": 9}}
+        info = {"head_sha": head, "repository": {"full_name": "o/r"}, "event": "dynamic",
+                "path": "dynamic/github-code-scanning/codeql", "check_suite_id": 9}
+        with patch.dict(check.__globals__, {"gh": lambda *args: info}):
+            self.assertTrue(check("o/r", head, run, {}))
+            info["path"] = ".github/workflows/other.yml"
+            self.assertFalse(check("o/r", head, run, {}))
+        self.assertFalse(check("o/r", head, dict(run, app={"id": 999}), {}))
+
     def test_known_legacy_workflow_is_replaced_with_base_validation_and_separate_publication(self):
         original=Path(__file__).resolve().parents[1]/"fixtures/hosted/pr-metadata.workflow.txt"
         with tempfile.TemporaryDirectory() as tmp:
@@ -23,6 +47,9 @@ class OrdinaryMetadataWorkflowTests(unittest.TestCase):
             self.assertNotIn("actions/checkout",publish)
             self.assertIn("pull-requests: write",publish)
             self.assertIn("statuses: write",publish)
+            self.assertIn('f"pr-metadata/{number}/{revision}"', publish)
+            self.assertIn('"success" if passed else "failure"', publish)
+            self.assertLess(publish.index('api("statuses/"'), publish.index('comments=api('))
 
     def test_pinned_commands_keep_the_same_release_and_digest_across_reinstall(self):
         original = Path(__file__).resolve().parents[1] / "fixtures/hosted/pr-metadata-pinned.workflow.txt"
