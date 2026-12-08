@@ -162,7 +162,7 @@ def review(cfg, store, pr, head):
     def fresh():
         pull = target(binding,pr,head)
         _, data = metadata["blocks"](pull["body"] or "",metadata["PR_BLOCK"],"pr-metadata")
-        if not data or not isinstance(data.get("agents"),list) or any(
+        if not data or not isinstance(data.get("agents"),list) or not data["agents"] or any(
                 (agent.get("model") or "unknown").casefold() in {"unknown",model.casefold()} for agent in data["agents"]):
             raise Refused("cannot establish the configured reviewer's independence")
         return pull["base"]["sha"]
@@ -190,8 +190,13 @@ def review(cfg, store, pr, head):
                                 "--branch",binding["branch"],"--",origin,source],check=True,capture_output=True,timeout=240)
                 patch = review_patch(source,pr,head,base,None,lambda raw:save_bytes(storage,raw))
                 check_install(source,binding,cfg,patch["mergeBase"],head)
+                git(source,"fetch","--no-tags","origin","refs/notes/agent:refs/notes/onboarding-authors")
+                head_note=json.loads(git(source,"notes","--ref=onboarding-authors","show",head))
+                head_author=(head_note.get("agent",{}).get("model") or "unknown").casefold()
+                if head_author in {"unknown",model.casefold()}:
+                    raise Refused("exact-head author note must identify a different model")
                 packet = dict(project=cfg["project"],issue=None,pr=pr,head=head,model=model,harness=spec["harness"],
-                              blockAtLevel=limit,patch=patch,base=base)
+                              blockAtLevel=limit,patch=patch,base=base,headAuthorModel=head_author)
                 evidence = save_bytes(storage,canonical(packet))
                 fence()
                 record(store,lambda live: book(live,key,cfg["machine"]))

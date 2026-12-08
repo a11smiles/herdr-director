@@ -47,12 +47,14 @@ class OnboardingSecurityTests(unittest.TestCase):
             # The review clone must fetch PR refs advertised only by its origin.
             repo=root/"remote.git"; git("clone","-q","--bare","--no-local",str(root),str(repo))
             subprocess.run(["git","-C",repo,"update-ref","refs/pull/7/head",head],check=True)
+            git("notes","--ref=agent","add","-m",'{"agent":{"model":"author"}}',head)
+            git("push","-q",str(repo),"refs/notes/agent")
             binding=dict(slug="org/project",root=str(root),branch="main",project={"prMetadata":{"security":{"blockAtLevel":"R3"}}})
             cfg=dict(project="org/project",worktree=str(root),allowedSigners=str(allowed),machine="host",
                      targets={"development":{"model":"author"},"security":{"model":"reviewer","harness":"codex"}},
                      witness=str(root/"witness"))
             store=Store()
-            pull=dict(base={"sha":base},body='<!-- pr-metadata:\n{"agents":[]}\n-->')
+            pull=dict(base={"sha":base},body='<!-- pr-metadata:\n{"agents":[{"model":"author"}]}\n-->')
             def report(cfg, source, packet, storage, evidence):
                 self.assertEqual(head,packet["patch"]["head"])
                 self.assertTrue(reservations(store.state,"host"))
