@@ -152,6 +152,9 @@ class Fixture(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="loop-usage-test-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.home = os.path.join(self.tmp, "home")
+        self.bin = os.path.join(self.tmp, "bin")
+        os.mkdir(self.bin)
+        os.symlink(sys.executable, os.path.join(self.bin, "python3"))
         self.root = os.path.join(self.tmp, "project")
         scripts = os.path.join(self.root, ".process", "adapters", "codex", "scripts")
         os.makedirs(scripts)
@@ -173,7 +176,7 @@ class Fixture(unittest.TestCase):
                 f.write(text)
 
     def run_script(self, *args):
-        env = {"HOME": self.home, "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        env = {"HOME": self.home, "PATH": self.bin + os.pathsep + os.environ.get("PATH", os.defpath)}
         done = subprocess.run(["bash", self.wrapper] + list(args), capture_output=True, text=True, env=env)
         return done.returncode, done.stdout, done.stderr
 
