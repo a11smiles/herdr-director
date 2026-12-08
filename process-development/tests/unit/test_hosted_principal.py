@@ -232,7 +232,8 @@ class HostedPrincipalTest(unittest.TestCase):
         event = {"purpose": "project-state", "version": 1, "project": slug, "parent": None,
                  "state": {"project": slug, "jobs": {"slot": job, "build": build}, "actions": {"sample": action}}}
         updated = "2026-01-01T00:00:00Z"
-        event["state"]["journalProtection"] = {"ruleset": 23, "updatedAt": updated}
+        event["state"]["journalProtection"] = {"ruleset": 23, "updatedAt": updated,
+                                                "writer": {"ruleset": 24, "updatedAt": updated}}
         with tempfile.TemporaryDirectory() as folder:
             key = Path(folder) / "journal"
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
@@ -240,8 +241,11 @@ class HostedPrincipalTest(unittest.TestCase):
                                        input=canonical(event), capture_output=True, check=True).stdout.decode()
             api = {"git/ref/heads/main": {"object": {"type": "commit", "sha": base}},
                    "rulesets/23": {"id": 23, "source": slug, "enforcement": "active", "updated_at": updated},
+                   "rulesets/24": {"id": 24, "source": slug, "enforcement": "active", "updated_at": updated,
+                                   "bypass_actors": [{"actor_id": None, "actor_type": "DeployKey", "bypass_mode": "always"}]},
                    "rules/branches/process-state": [[{"ruleset_id": 23, "type": kind}
-                                                      for kind in ("non_fast_forward", "deletion")]],
+                                                      for kind in ("non_fast_forward", "deletion")] +
+                                                    [{"ruleset_id": 24, "type": "update"}]],
                    "git/ref/heads/process-state": {"object": {"type": "commit", "sha": journal}},
                    f"contents/state.json?ref={journal}": json.dumps({"event": event, "signature": signature}).encode(),
                    f"git/commits/{journal}": {"parents": []},
