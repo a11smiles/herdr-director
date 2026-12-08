@@ -1,9 +1,8 @@
 # Feature issue template
 
 Copy the body below into a new feature issue and replace every `<placeholder>`.
-The sections follow `.github/ISSUE_TEMPLATE/feature.yml`; the issue tracker's
-Commands section (`.process/project/issue-tracker.md`) says how
-`.claude/scripts/new-issue.sh` files it and which sections it requires.
+Use the installed kit’s `scripts/new-issue.sh` to file the Feature. It validates
+the required sections below before contacting the tracker.
 
 Required sections: Outcome; Acceptance criteria
 
