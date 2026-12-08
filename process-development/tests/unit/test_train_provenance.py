@@ -49,6 +49,10 @@ class TrainReviewTests(unittest.TestCase):
         assessment["findings"]=["Correct the included PR head in the description."]
         assessment["corrections"]=[dict(original="Referenced abc",replacement="Referenced def")]
         verify_provenance_assessment(self.packet,action,assessment,"revision-required")
+        verify_provenance_assessment(self.packet,action,dict(assessment,exit=2),"revision-required")
+        for invalid in (0,True,"2"):
+            with self.assertRaisesRegex(Refused,"measured check"):
+                verify_provenance_assessment(self.packet,action,dict(assessment,exit=invalid),"revision-required")
 
     def test_correction_uses_disjoint_original_spans_and_preserves_the_record(self):
         record = '<!-- train-record v1\n{"base":"correct"}\n-->'
