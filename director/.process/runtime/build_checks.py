@@ -116,6 +116,8 @@ def train_admission(image, command, limit):
     if limit is None:
         yield None
         return
+    if _train_guard.get() is None:
+        raise Refused("heavy train admission requires the owning Director's active train")
     wrapper = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/heavy-lock.py"))
     path = str(Path.home()/".process/state/train-admission")
     folder = wrapper["open_folder"](path)

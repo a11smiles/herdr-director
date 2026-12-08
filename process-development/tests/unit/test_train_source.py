@@ -33,8 +33,8 @@ class TrainSourceTests(unittest.TestCase):
         with patch.object(build,"executor_load",side_effect=[49,49,48],create=True) as load, \
              patch.object(build,"sleep",side_effect=lambda seconds:calls.append(seconds),create=True), \
              patch.object(Path,"home",return_value=self.repo.parent):
-            result = build.verify_build(self.binding,base,base,"image",
-                run=lambda image,cmd,workspace:(calls.append(cmd) or 0,b"ok"))
+            result = build.run_train_step(lambda:"fixture-owner",lambda:build.verify_build(
+                self.binding,base,base,"image",run=lambda image,cmd,workspace:(calls.append(cmd) or 0,b"ok")))
         self.assertEqual(calls,[30,30,["compile"],["check"]])
         self.assertEqual(load.call_count,3)
         self.assertEqual([w["load"] for w in result["checks"][0]["admissionWaits"]],[49,49])
