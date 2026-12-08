@@ -13,8 +13,7 @@ Verbs and their read-backs:
   milestone <n> <title>|none   `gh issue edit --milestone|--remove-milestone`: the title must be an open milestone (exit 2
                                otherwise, no write); reads the REST milestone back.
   iteration <n> <title>|none   sets or clears the project's Iteration with a GraphQL mutation and reads the item's Iteration
-                               back. The current iteration (the one whose dates contain today) and an unknown title are
-                               refused (exit 2, no write): an issue only moves out of the current iteration (#2337).
+                               back. Only a Task can inherit its direct Requirement's current iteration (#2337).
   status <n> <status>          set-status.sh's rules and read-back, the one Status path.
 sub-issue and blocked-by read both issues before any write, so a missing one exits 3 with nothing written.
 The text comes from the file, or from stdin for "-" (written to a temporary file for gh). It is read once as UTF-8; a
@@ -220,15 +219,19 @@ def set_milestone(number, title):
     return 0
 
 
-def check_iteration(ordered, title, day):
-    """A Refusal when title is unknown or is the current iteration on `day`; none is always allowed. #2337: an issue
-    is never put into the current iteration here, only moved out of it."""
+def check_iteration(ordered, title, day, number=None):
+    """Validate the target. Only a Task under a Requirement already in the current iteration can inherit it."""
     if title == "none":
         return
     if title not in [found["title"] for found in ordered]:
         raise new_issue.Refusal("the Iteration field has no iteration %r" % title)
     current = ordered[new_issue.current_iteration(ordered, day)]["title"]
     if title == current:
+        task = new_issue.read_issue(number) if number is not None else None
+        if task and task.kind == "Task":
+            parent = new_issue.read_parent(task.parent)
+            if parent and parent.kind == "Requirement" and parent.iteration == current:
+                return
         raise new_issue.Refusal("%s is the current iteration; only the product owner puts work into it (#2337). Moving "
                                 "an issue out of it is allowed" % title)
 
@@ -236,7 +239,7 @@ def check_iteration(ordered, title, day):
 def set_iteration(number, title):
     """`iteration`: the field is read once, the value checked, then one mutation and the item's Iteration read back."""
     field = new_issue.iteration_field()
-    check_iteration(new_issue.iterations(field), title, new_issue.today())
+    check_iteration(new_issue.iterations(field), title, new_issue.today(), number)
     item = set_status.project_item(set_status.REPOSITORY, number)
     if item is None:
         raise set_status.Failure("#%d isn't on project %s" % (number, set_status.PROJECT))
