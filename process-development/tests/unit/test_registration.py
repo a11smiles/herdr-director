@@ -4,8 +4,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from kit.runtime.registration import broker_profile, worker_targets
+from kit.runtime.registration import activate_start_defaults, broker_profile, worker_targets, DELIVERY_SWITCHES
 from kit.runtime.dispatch import Refused
 
 
@@ -146,3 +147,21 @@ class RegistrationTests(unittest.TestCase):
             run(cli, "register", "--profile", profile, "--project", project)
             self.assertEqual(json.loads(Path(updated["config"]).read_bytes())["matrixExecutor"], native)
             self.assertEqual(run("git","for-each-ref","--format=%(refname)",cwd=repo).stdout.strip(),"refs/heads/process-state")
+            registered_file=Path(updated["config"])
+            cfg=json.loads(registered_file.read_bytes())
+            self.assertTrue(all(cfg[key] is None for key in DELIVERY_SWITCHES))
+            cfg.update(dict.fromkeys(DELIVERY_SWITCHES,False))
+            registered_file.write_text(json.dumps(cfg))
+            run(cli,"register","--project",project,"--profile",profile)
+            self.assertTrue(all(json.loads(registered_file.read_bytes())[key] is False for key in DELIVERY_SWITCHES))
+            run(cli,"register","--project",project,"--profile",profile,"--enable-on-start")
+            cfg=json.loads(registered_file.read_bytes())
+            self.assertTrue(all(cfg[key] is None for key in DELIVERY_SWITCHES))
+            cfg["trainEnabled"]=False
+            registered_file.write_text(json.dumps(cfg))
+            with patch("kit.runtime.director.automation_window",side_effect=[None,dict(terminal="t2",sinceMs=1)]):
+                activate_start_defaults(registered_file,cfg,{})
+                self.assertEqual(json.loads(registered_file.read_bytes()),cfg)
+                activate_start_defaults(registered_file,cfg,{})
+            activated=json.loads(registered_file.read_bytes())
+            self.assertEqual([activated[key] for key in DELIVERY_SWITCHES],[True,False,True])

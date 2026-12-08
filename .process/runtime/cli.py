@@ -111,6 +111,8 @@ def main(argv=None):
             transfer.add_argument("--size",type=int,required=True)
     registration = commands.add_parser("register",help="bind this project using existing machine authorities")
     registration.add_argument("--project",type=Path,required=True)
+    registration.add_argument("--enable-on-start",action="store_true",
+                              help="migrate a legacy all-paused installation to activation on its next Director start")
     registration.add_argument("--profile",type=Path,help="owner-private broker profile (default: ~/.process/broker-profile.json)")
     inspect = commands.add_parser("inspect")
     inspect.add_argument("--project", type=Path, required=True)
@@ -167,6 +169,8 @@ def main(argv=None):
     candidates = commands.add_parser("candidates",help="read the current iteration's ordered task queue")
     candidates.add_argument("--project",type=Path,required=True)
     candidates.add_argument("--stream", action="append", default=[])
+    automation = commands.add_parser("automation-status", help="inspect the owning Director's live automation window")
+    automation.add_argument("--project", type=Path, required=True)
     tick = commands.add_parser("job-tick")
     tick.add_argument("--project",type=Path,required=True)
     tick.add_argument("--job",choices=MANAGED_JOBS,required=True)
@@ -216,7 +220,7 @@ def main(argv=None):
             return 0
         binding = project_binding(args.project)
         if args.operation=="register":
-            result = register(binding,Path.home()/".process",args.profile)
+            result = register(binding,Path.home()/".process",args.profile,enable_on_start=args.enable_on_start)
         elif args.operation=="native-review":
             raw=sys.stdin.buffer.read(1048577)
             if len(raw)>1048576:
@@ -323,6 +327,11 @@ def main(argv=None):
             result = broker_request(binding["slug"],args.operation,raw,flags=flags,timeout=360)
         elif args.operation == "candidates":
             result = selection_queue(binding,date.today(),streams=args.stream,selected=selected_iteration(binding))
+        elif args.operation == "automation-status":
+            from .config import private_configuration
+            from .director import automation_window
+            cfg = private_configuration(broker_config(binding["slug"]))
+            result = automation_window(cfg, broker_request(binding["slug"], "state")["state"])
         elif args.operation == "job-tick":
             if args.since_ms < 0:
                 raise Refused("invalid scheduler checkpoint")

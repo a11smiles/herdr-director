@@ -13,7 +13,7 @@ import subprocess
 import tarfile
 import tempfile
 
-from .build_checks import run_container
+from .build_checks import run_container, wait_for_train
 from .dispatch import Refused
 from .worker import worker_argv
 from .update import export_worker_payload
@@ -346,7 +346,7 @@ def run_native_matrix(job, executor, policy, args):
             command, cwd=registration, env=environment, stdin=subprocess.DEVNULL, stdout=log,
             stderr=subprocess.STDOUT, start_new_session=True) as proc:
         try:
-            code = proc.wait(timeout=7200)
+            code = wait_for_train(proc.wait,7200)
         except BaseException:
             try:
                 os.killpg(proc.pid, signal.SIGTERM)

@@ -156,7 +156,7 @@ def bind_dispatch(area, packet, state):
 
 
 class DirectorChannel:
-    def __init__(self, cfg, store, broker, authority,*,enabled=None):
+    def __init__(self, cfg, store, broker, authority,*,enabled=None,on_start=None):
         self.cfg, self.store = cfg, store
         self.broker, self.authority = broker, authority
         self.prefix = ".director-" + hashlib.sha256(cfg["project"].encode()).hexdigest() + "-"
@@ -167,6 +167,7 @@ class DirectorChannel:
         self.resume_request = None
         self.reconciled_request = None
         self.enabled=enabled or (lambda:self.cfg.get("dispatchEnabled") is True)
+        self.on_start=on_start
         self.boot_future=None
         self.boot_check_at=0
 
@@ -451,7 +452,7 @@ class DirectorChannel:
         operation = packet["operation"]
         if operation=="dispatch-role":
             operation="dispatch"
-        if operation == "start" and state["owner"] == {"machine": self.cfg["machine"], "terminal": terminal}:
+        if operation == "start" and launch.get("startedAtMs") and state["owner"] == {"machine": self.cfg["machine"], "terminal": terminal}:
             operation = "resume"
         event = dict(schema=1, operation=operation, project=self.cfg["project"],
                      machine=self.cfg["machine"], terminal=terminal)
@@ -640,6 +641,8 @@ class DirectorChannel:
                     event.update(epoch=state["epoch"])
                 signature=self.authority.sign(event,self.cfg["directorSigningKey"])
                 result=self.broker.apply(event,signature)
+                if packet["operation"]=="start" and self.on_start:
+                    self.on_start(self.store.read()[1])
                 if operation=="resume" and snapshot is not None:
                     sources,creations=snapshot
                     if sources:

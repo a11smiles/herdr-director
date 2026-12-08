@@ -13,7 +13,7 @@ from .assembly_source import assembly_inputs,file_digest
 from .assembly_worker import assemble_snapshot
 from .assembly_publish import publish_build,train_metadata,publish_empty
 from .authority import canonical
-from .build_checks import verify_build
+from .build_checks import run_train_step, verify_build
 from .config import project_binding
 from .dispatch import BudgetExhausted,Refused,check_epoch
 from .exemptions import screen_train
@@ -254,7 +254,7 @@ class AssemblyService:
             if not progressed:
                 self.next_at = time.monotonic()+60
                 return
-        self.future = self.pool.submit(self.advance)
+        self.future = self.pool.submit(run_train_step,self.enabled,self.advance)
 
     def close(self):
         self.pool.shutdown(wait=True)

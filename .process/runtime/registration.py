@@ -450,7 +450,35 @@ def install_journal_writer(journal, slug, authorized, api=journal_rules_api):
     return sorted(keys)
 
 
-def register(binding,home,profile_path):
+DELIVERY_SWITCHES = ("dispatchEnabled", "trainEnabled", "sessionTimersEnabled")
+
+
+def write_registration(path, cfg):
+    with tempfile.NamedTemporaryFile(mode="w",dir=path.parent,delete=False) as out:
+        json.dump(cfg,out)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(out.name,path)
+
+
+def activate_start_defaults(path, cfg, state):
+    """Consume unset registration defaults only after an authenticated live start."""
+    from .director import automation_window
+    with (Path(cfg["cache"]).parent/"registration-lock").open("a+b") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        current = private_configuration(path)
+        if not any(key in current and current[key] is None for key in DELIVERY_SWITCHES):
+            return
+        if (current["project"] != cfg["project"] or current["machine"] != cfg["machine"]
+                or current["worktree"] != cfg["worktree"] or not automation_window(current,state)):
+            return
+        for key in DELIVERY_SWITCHES:
+            if key in current and current[key] is None:
+                current[key] = True
+        write_registration(path,current)
+
+
+def register(binding,home,profile_path,*,enable_on_start=False):
     profile = broker_profile(home,profile_path)
     remote = registered_remote(binding,profile)
     slug = binding["slug"]
@@ -466,7 +494,9 @@ def register(binding,home,profile_path):
             existing = private_configuration(name)
             if (existing["project"],existing["machine"],existing["remote"])!=(slug,profile["machine"],remote):
                 raise Refused("existing broker registration belongs to another project or machine")
-            cfg = existing
+            cfg = dict(existing)
+            if enable_on_start and all(cfg.get(key) is False for key in DELIVERY_SWITCHES):
+                cfg.update(dict.fromkeys(DELIVERY_SWITCHES))
             binding = project_binding(cfg["worktree"])
             if binding["slug"]!=slug:
                 raise Refused("registered checkout identity changed")
@@ -485,7 +515,7 @@ def register(binding,home,profile_path):
                        checkoutRoot=str(workspace/"workers"),governorScratch=str(workspace/"governor"),
                        governorEvidence=str(workspace/"governor-evidence"),agentSocket=str(home/"channels"/project_id[:24]),
                        taskSources={},automaticSources=True,
-                       dispatchEnabled=False,trainEnabled=False,sessionTimersEnabled=False)
+                       dispatchEnabled=None,trainEnabled=None,sessionTimersEnabled=None)
         targets=worker_targets(profile,binding["project"])
         director=overlay_target(profile["director"],binding["project"].get("stageTargets",{}).get("director",{}))
         if director["harness"] not in profile["harnesses"]:
@@ -514,7 +544,7 @@ def register(binding,home,profile_path):
         native_changed = cfg.get("matrixExecutor") != native
         if native is not None:
             matrix_image({"matrixExecutor": native})
-        if (native_changed or cfg.get("targets")!=targets or cfg.get("director")!=director or cfg.get("acknowledgmentDeadlineSeconds")!=deadline
+        if (enable_on_start or native_changed or cfg.get("targets")!=targets or cfg.get("director")!=director or cfg.get("acknowledgmentDeadlineSeconds")!=deadline
                 or cfg.get("sessionCap")!=session_cap or cfg.get("instructionSources")!=instructions):
             cfg=dict(cfg,targets=targets,director=director,sessionCap=session_cap,instructionSources=instructions)
             if native_changed:
@@ -526,11 +556,7 @@ def register(binding,home,profile_path):
                 cfg.pop("acknowledgmentDeadlineSeconds",None)
             else:
                 cfg["acknowledgmentDeadlineSeconds"]=deadline
-            with tempfile.NamedTemporaryFile(mode="w",dir=brokers,delete=False) as out:
-                json.dump(cfg,out)
-                out.flush()
-                os.fsync(out.fileno())
-            os.replace(out.name,name)
+            write_registration(name,cfg)
         journal = Journal(cfg["cache"],cfg["remote"])
         store = SignedJournal(journal,slug,Authority(cfg["allowedSigners"]),
                               cfg["signingKey"],ObservedHead(cfg["witness"]))

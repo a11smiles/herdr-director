@@ -38,7 +38,9 @@ Supply `--stream <project label>` for each selected stream. Only tasks carrying 
 
 Inspect the checkout binding with `process inspect --project <checkout>`. Read the registered broker’s signed state with `process status --project <checkout>`. The broker verifies the signature and checks its saved journal head before returning a recovery brief. For a reserved action with an uncertain delivery outcome, reconcile the existing receipt before requesting another effect.
 
-For the delivery pipeline, read back the exact reviewed head, PR metadata, host merge result and tracker status. Pause applies to dispatch. Do not clear state to restart a stopped stage. During migration, keep the original train disabled until the replacement passes its gates and manually merged changes are reconciled.
+Stop a project's Director by ending its managed terminal in Herdr Sessions. Its scheduled automations and Run now commands require that exact live Director. Custom automation terminals are its children. The train checks the Director while builds run and before publishing. To start again, type `start` in an ordinary Herdr project session. The new Director starts a fresh schedule window and preserves each automation's enabled setting. Missed slots are skipped. Use `pause-intake` when you want assigned work and automations to continue while new task selection pauses.
+
+For the delivery pipeline, read back the exact reviewed head, PR metadata, host merge result and tracker status. Do not clear state to restart a stopped stage. During migration, keep the original train disabled until the replacement passes its gates and manually merged changes are reconciled.
 
 During cutover, run `process-broker import-merge --config <broker-config> --issue <task> --pr <number> --head <full-commit>` on the owning machine. The broker checks the PR's closing link to the Task, ancestry on the default branch and the Task's Merged or Done status on the configured project board. It records the evidence in the signed journal. Recovery, selection and dispatch honor that receipt across machines. Active deliveries require reconciliation before import. The command only reads GitHub.
 

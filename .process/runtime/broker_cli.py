@@ -29,7 +29,7 @@ from .commission import challenge, enroll
 from .dispatch import Refused
 from .harness import launch_argv
 from .herdr import find_director, find_launch, helper, launched, live_terminals, start_director, verify_director_session
-from .director import claim, open_session
+from .director import automation_window, claim, open_session
 from .director_channel import DirectorChannel, mount_mailbox
 from .task_links import link_task
 from .task_create import create_task
@@ -375,10 +375,10 @@ def main(argv=None):
                             {k:destination(cfg,store,k) for k in cfg["targets"]}, machine=cfg["machine"], capacity=capacity, archive_plan=archive_plan, load_finding=finding, review_deadline=cfg.get("acknowledgmentDeadlineSeconds") or 1800, **evidence)
             collector = ReceiptCollector(cfg, store)
             def train_enabled():
-                return configuration(args.config).get("trainEnabled") is True
+                return configuration(args.config).get("trainEnabled") is True and automation_window(cfg,store.read()[1])
             def workers_enabled():
                 current = configuration(args.config)
-                return current.get("trainEnabled") is True and current.get("dispatchEnabled") is True
+                return current.get("dispatchEnabled") is True and train_enabled()
             def assess_principal(slot,job,storage,observe):
                 return launch_principal(cfg,store,capacity,workers_enabled,slot,job,storage,observe)
             def assess_train(slot,job,storage):
@@ -387,15 +387,19 @@ def main(argv=None):
             assemblies = AssemblyService(cfg,store,train_enabled,assess=assess_train)
             def dispatch_enabled():
                 return configuration(args.config).get("dispatchEnabled") is True
-            director_channel = DirectorChannel(cfg,store,broker,trust,enabled=dispatch_enabled)
+            from .registration import activate_start_defaults
+            director_channel = DirectorChannel(cfg,store,broker,trust,enabled=dispatch_enabled,
+                on_start=lambda state:activate_start_defaults(args.config,cfg,state))
+            def session_timers():
+                return configuration(args.config).get("sessionTimersEnabled") is True and bool(automation_window(cfg,store.read()[1]))
             delivery_watch=DeliveryWatch(cfg,store,dispatch_enabled,broker.executor,director=director_channel,
-                session_timers=lambda:configuration(args.config).get("sessionTimersEnabled") is True)
+                session_timers=session_timers)
             def assess_task(binding,state,issue,storage,fence):
                 return run_task_security(cfg,store,capacity,dispatch_enabled,binding,state,issue,storage,fence)
             publications = TaskPublication(cfg,store,dispatch_enabled,security=assess_task,admission=admission,check_start=ensure_current)
             def session_enabled():
                 current=configuration(args.config)
-                return current.get("dispatchEnabled") is True and current.get("sessionTimersEnabled") is True
+                return current.get("dispatchEnabled") is True and session_timers()
             debts=DebtService(cfg,store,dispatch_enabled,capacity,session_enabled)
             def launch_hourly(slot,row,prepared,cause):
                 return launch_reviewer(cfg,store,capacity,workers_enabled,slot,row,prepared,cause)
