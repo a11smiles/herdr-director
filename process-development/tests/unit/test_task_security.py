@@ -16,7 +16,7 @@ from kit.runtime.security_threads import resolve_verified
 class TaskSecurityTests(unittest.TestCase):
     def setUp(self):
         self.head = "a"*40
-        self.packet = dict(issue=7,pr=77,head=self.head,blockAtLevel="R3")
+        self.packet = dict(issue=7,pr=77,head=self.head,base="c"*40,blockAtLevel="R3")
         self.identity = dict(issue=7,pr=77,head=self.head,evidence="b"*64)
         self.finding = dict(path="src/a.py",line=3,body="Missing access check",level="R3")
 

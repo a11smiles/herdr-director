@@ -89,7 +89,7 @@ class Metadata(unittest.TestCase):
            labels=(), issue_labels=(), issue_body=""):
         task = {"number": issue, "body": issue_body, "labels": {"nodes": [{"name": n} for n in issue_labels]}}
         return {"number": number, "body": body, "headRefOid": head or self.head, "headRefName": "feature",
-                "baseRefName": "main", "state": state, "mergeCommit": None,
+                "baseRefName": "main", "baseRef": {"target": {"oid": self.head}}, "state": state, "mergeCommit": None,
                 "closingIssuesReferences": {"nodes": [] if issue is None else [task]},
                 "comments": {"nodes": [c if isinstance(c, dict) else {"body": c} for c in comments]},
                 "reviews": {"nodes": list(reviews)},
@@ -734,8 +734,8 @@ class Values(Metadata):
         authority = runpy.run_path(str(Path(fx.KIT) / "runtime/authority.py"))["Authority"](anchor)
         timestamp = "2026-12-01T12:00:00Z"
         proof = dict(ruleset=4, updatedAt=timestamp, writer=dict(ruleset=5, updatedAt=timestamp))
-        receipt = dict(action="security-1", review=71, head=head, verdict=verdict, assessor=assessor)
-        action = dict(stage="security", status="settled", pr=12, head=head,
+        receipt = dict(action="security-1", review=71, head=head, base=self.head, verdict=verdict, assessor=assessor)
+        action = dict(stage="security", status="settled", pr=12, head=head, reviewBase=self.head,
                       disposition="approved" if verdict == "pass" else "revision-required")
         state = dict(project=SLUG, tasks={"40": {"securityReview": receipt}}, actions={"security-1": action},
                      journalProtection=proof)

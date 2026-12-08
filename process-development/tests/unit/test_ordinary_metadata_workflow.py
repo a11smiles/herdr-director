@@ -8,6 +8,23 @@ from kit.runtime.registration import project_validator_files
 
 
 class OrdinaryMetadataWorkflowTests(unittest.TestCase):
+    def test_signed_review_requires_a_current_base_in_both_action_and_receipt(self):
+        script = Path(project_validator_files.__code__.co_filename).resolve().parents[1] / "scripts/pr-metadata.py"
+        check = runpy.run_path(str(script))["recorded_security_review"]
+        head, base = "a" * 40, "b" * 40
+        pull = {"number": 1, "baseRefOid": base, "baseRef": {"target": {"oid": base}}}
+        marker = {"assessor": "test", "verdict": "pass"}
+        action = dict(pr=1, head=head, stage="security", status="settled", disposition="approved")
+        receipt = dict(marker, action="a", review=3, head=head)
+        state = {"actions": {"a": action}, "jobs": {"j": {"securityReview": receipt}}}
+        def accepts():
+            return check(state, pull, head, {"databaseId": 3}, marker)
+        self.assertFalse(accepts())
+        action["reviewBase"] = receipt["base"] = base
+        self.assertTrue(accepts())
+        pull["baseRef"]["target"]["oid"] = "c" * 40
+        self.assertFalse(accepts())
+
     def test_staged_hosted_validator_routes_an_inherited_train_prefix_to_train_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

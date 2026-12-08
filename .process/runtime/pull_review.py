@@ -246,7 +246,7 @@ query($owner:String!, $repo:String!, $number:Int!, $reviewer:String!, $after:Str
   repository(owner:$owner,name:$repo) {
     nameWithOwner
     pullRequest(number:$number) {
-      id number state isDraft baseRefName headRefOid mergeable updatedAt body
+      id number state isDraft baseRefName baseRef { target { oid } } headRefOid mergeable updatedAt body
       reviews(last:1,author:$reviewer) { nodes { id submittedAt commit { oid } } }
       commits(last:1) { nodes { commit { oid statusCheckRollup { state """+CONTEXTS+""" } } } }
       reviewThreads(first:100,after:$after) {
@@ -475,7 +475,7 @@ def inspect_pull(binding, number, head, *, read=query,include_body=False,promoti
     latest = reviews[0] if reviews else {}
     reviewed = bool(latest.get("submittedAt") and (latest.get("commit") or {}).get("oid") == head)
     rollup = commits[0]["commit"]["statusCheckRollup"]
-    details = {"body":first["body"]} if include_body else {}
+    details = {"body":first["body"],"baseOid":((first.get("baseRef") or {}).get("target") or {}).get("oid")} if include_body else {}
     if promotion:
         events = first["timelineItems"]["nodes"]
         details.update(mergeState=first["mergeStateStatus"], headBranch=first["headRefName"], lastEditedAt=first["lastEditedAt"],

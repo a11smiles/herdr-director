@@ -46,6 +46,14 @@ def book(state, key, machine, attempts="onboardingReviewAttempts", budget_key=No
     if key in state["actions"]:
         raise Refused("onboarding security assessment already exists; read its signed result")
     rows = state.setdefault(attempts,{})
+    if attempts == "onboardingReviewAttempts" and budget_key and budget_key.startswith("onboarding/") and budget_key not in rows:
+        # Prior releases recorded each head separately. Count every historical admission before continuing.
+        prefix = budget_key + "/"
+        historical = [v for k,v in rows.items() if "/" not in k and
+                      (k not in state["actions"] or state["actions"][k].get("slot","").startswith(prefix))]
+        if any(v["running"] for v in historical):
+            raise Refused("prior onboarding review is still running")
+        rows[budget_key] = dict(machine=machine, turns=sum(v["turns"] for v in historical), running=False)
     work = rows.setdefault(budget_key or key,dict(machine=machine,turns=0,running=False))
     if work["running"] and work["machine"]!=machine:
         raise Refused("another machine owns this onboarding review")
@@ -220,17 +228,24 @@ def review(cfg, store, pr, head, *, issue=None, expected_base=None):
         if not data or not isinstance(data.get("agents"),list) or not data["agents"] or any(
                 (agent.get("model") or "unknown").casefold() in {"unknown",model.casefold()} for agent in data["agents"]):
             raise Refused("cannot establish the configured reviewer's independence")
-        return pull["base"]["sha"], task_scope(binding,issue,pull["body"]) if ordinary else None
+        ref = "refs/heads/" + pull["base"]["ref"]
+        rev = subprocess.check_output(["git","ls-remote","--exit-code","--",origin,ref],text=True,timeout=30).split()
+        if len(rev)!=2 or rev[1]!=ref or not re.fullmatch("[0-9a-f]{40}",rev[0]) or (ordinary and rev[0]!=expected_base):
+            raise Refused("registered repository base differs from the requested revision")
+        return rev[0], task_scope(binding,issue,pull["body"]) if ordinary else None
     storage = Path(cfg["witness"]).with_suffix(".pr-evidence")
     attempts = "taskPRReviewAttempts" if ordinary else "onboardingReviewAttempts"
-    slot = f"task-pr-security/{issue}/{pr}/{expected_base}/{head}" if ordinary else f"onboarding/{pr}/{head}"
+    initial_base, _ = fresh()
+    slot = f"task-pr-security/{issue}/{pr}/{expected_base}/{head}" if ordinary else f"onboarding/{pr}/{initial_base}/{head}"
     key = hashlib.sha256(canonical([binding["slug"],slot])).hexdigest()
-    budget_key = f"{binding['slug']}/task-pr-security/{issue}" if ordinary else key
+    budget_key = f"{binding['slug']}/task-pr-security/{issue}" if ordinary else f"onboarding/{pr}"
     storage.mkdir(mode=0o700,parents=True,exist_ok=True)
-    lock_key = hashlib.sha256(budget_key.encode()).hexdigest() if ordinary else key
+    lock_key = hashlib.sha256(budget_key.encode()).hexdigest()
     with (storage/(lock_key+".lock")).open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         base, scope = fresh()
+        if base != initial_base:
+            raise Refused("PR base changed before acquiring its review lock")
         if ordinary:
             slot += "/" + metadata["scope_digest"](scope)
             key = hashlib.sha256(canonical([binding["slug"],slot])).hexdigest()
@@ -272,8 +287,8 @@ def review(cfg, store, pr, head, *, issue=None, expected_base=None):
                     action = dict(id=key,epoch=state["epoch"],issue=issue,pr=pr,head=head,evidence=evidence,stage="security",
                                   slot=slot,cause="security/"+evidence,status="settled",disposition=disposition,
                                   patch=patch["sha256"])
+                    action["reviewBase"]=base
                     if ordinary:
-                        action["reviewBase"]=base
                         action["reviewScope"]=metadata["scope_digest"](scope)
                     verify_security(packet,action,report,disposition)
                     action["assessment"]=save_bytes(storage,canonical(report))
@@ -304,7 +319,7 @@ def review(cfg, store, pr, head, *, issue=None, expected_base=None):
         if existing.get("securityReview"):
             return existing["securityReview"]
         review_id = publish_security(binding,action,report,model,fence,harness=spec["harness"])
-        receipt = dict(action=key,head=head,verdict=report["verdict"],review=review_id,assessor=spec["harness"]+":"+model)
+        receipt = dict(action=key,head=head,base=base,verdict=report["verdict"],review=review_id,assessor=spec["harness"]+":"+model)
         if ordinary:
             receipt.update(issue=issue,base=base)
         def finish(live):

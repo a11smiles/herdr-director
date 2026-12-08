@@ -1217,11 +1217,14 @@ def recorded_security_review(state, pr, head, review, marker, read_task=None):
                 or receipt.get("assessor") != marker.get("assessor")):
             continue
         action = state["actions"].get(receipt.get("action")) or {}
-        if "reviewBase" in action:
-            current_base = ((pr.get("baseRef") or {}).get("target") or {}).get("oid")
+        live_base = ((pr.get("baseRef") or {}).get("target") or {}).get("oid")
+        if (not isinstance(live_base, str) or not re.fullmatch("[0-9a-f]{40}", live_base)
+                or action.get("reviewBase") != live_base or receipt.get("base") != live_base
+                or action.get("issue") != receipt.get("issue")):
+            continue
+        if action.get("slot","").startswith("task-pr-security/") or "reviewScope" in action:
             issue = action.get("issue")
-            if not (current_base and action["reviewBase"] == receipt.get("base") == current_base
-                    and type(issue) is int and issue == receipt.get("issue") and read_task):
+            if type(issue) is not int or not read_task:
                 continue
             scope = referenced_task_scope(state["project"],issue,pr.get("body"),read_task(issue))
             if scope is None or scope_digest(scope) != action.get("reviewScope"):

@@ -58,13 +58,19 @@ jobs:
                   raise SystemExit("shared command archive differs from its pinned digest")
               with tarfile.open(archive) as source:
                   members = source.getmembers()
-                  for name in ("board.py", "criteria.py", "delivery-check.sh", "delivery_check.py", "set_status.py"):
-                      matching = [item for item in members if item.name.removeprefix("./") == "scripts/" + name and item.isfile()]
+                  paths = ("config.json", "runtime/settings.py", "scripts/board.py", "scripts/criteria.py",
+                           "scripts/delivery-check.sh", "scripts/delivery_check.py", "scripts/set_status.py")
+                  for path in paths:
+                      matching = [item for item in members if item.name.removeprefix("./") == path and item.isfile()]
                       if len(matching) != 1:
-                          raise SystemExit("missing trusted command implementation: " + name)
-                      (scripts / name).write_bytes(source.extractfile(matching[0]).read())
+                          raise SystemExit("missing trusted command dependency: " + path)
+                      target = scripts.parent / path
+                      target.parent.mkdir(exist_ok=True)
+                      target.write_bytes(source.extractfile(matching[0]).read())
           else:
               shutil.copytree(trusted/"commands",scripts,dirs_exist_ok=True)
+              shutil.copyfile(trusted/"config.json",scripts.parent/"config.json")
+              shutil.copytree(trusted/"runtime",scripts.parent/"runtime")
           for name in ("pr-metadata.py", "agent_logs.py", "train_project.py"):
               shutil.copyfile(trusted / name, scripts / name)
           validator = runpy.run_path(str(scripts / "pr-metadata.py"))
