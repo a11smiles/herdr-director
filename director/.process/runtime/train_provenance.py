@@ -43,6 +43,10 @@ def verify_provenance_assessment(packet,action,assessment,outcome):
     keys = set(identity)|{"manual","findings","candidates"}
     if isinstance(assessment,dict) and isinstance(assessment.get("summary"),str):
         keys.add("summary")
+    if isinstance(assessment,dict) and "exit" in assessment:
+        if type(assessment["exit"]) is not int or assessment["exit"]!=packet["report"]["exit"]:
+            raise Refused("reported train exit differs from the measured check")
+        keys.add("exit")
     if outcome=="revision-required":
         keys.add("corrections")
     if (not isinstance(assessment,dict) or set(assessment)!=keys
