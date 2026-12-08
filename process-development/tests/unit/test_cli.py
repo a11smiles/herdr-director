@@ -26,8 +26,13 @@ class CliTests(unittest.TestCase):
             log = root / "requests"
             env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
                        PROCESS_PROJECT_ROOT=str(root), TRACKER_LOG=str(log))
+            body = root / "body.md"
+            body.write_text("### Outcome\n\nRecord a decision.\n\n### Acceptance criteria\n\n- [ ] 1. The decision can be read.\n")
+            new_issue = ["Fixture", str(body), "Todo", "--kind", "Requirement",
+                         "--milestone", "MVP", "--label", "tooling", "--parent"]
             for name, flags, bad_exit in (("complete-check", ["1"], 2), ("complete-check", [], 2),
-                                          ("qa-gate-check", [], 2), ("delivery-check.sh", [], 1)):
+                                          ("qa-gate-check", [], 2), ("delivery-check.sh", [], 1),
+                                          ("new-issue.sh", new_issue, 2)):
                 for value in ("999999999", "1000000000", "١٢"):
                     with self.subTest(name=name, flags=flags, value=value):
                         log.unlink(missing_ok=True)
