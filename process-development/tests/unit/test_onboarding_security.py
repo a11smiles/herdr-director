@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -64,16 +65,39 @@ class OnboardingSecurityTests(unittest.TestCase):
                   patch.object(security,"target",return_value=pull),
                   patch.object(security,"assess",side_effect=report) as assess,
                   patch.object(security,"publish_security",side_effect=[Refused("unavailable"),72]) as publish):
+                with patch.object(security,"assess",side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                    security.review(cfg,store,7,head)
+                self.assertEqual({},reservations(store.state,"host"))
                 with self.assertRaisesRegex(Refused,"unavailable"):
                     security.review(cfg,store,7,head)
                 receipt=security.review(cfg,store,7,head)
                 self.assertEqual(receipt,security.review(cfg,store,7,head))
+                policy=binding["project"]["prMetadata"]["security"]
+                policy["blockAtLevel"]="R2"
+                with self.assertRaisesRegex(Refused,"policy changed"):
+                    security.review(cfg,store,7,head)
+                policy["blockAtLevel"]="R3"
+                policy["intermediateModel"]="replacement"
+                with self.assertRaisesRegex(Refused,"registered independent"):
+                    security.review(cfg,store,7,head)
             self.assertEqual(1,assess.call_count)
             self.assertEqual(2,publish.call_count)
             self.assertEqual(72,receipt["review"])
             self.assertEqual({},reservations(store.state,"host"))
             self.assertIsNone(store.state["owner"])
             self.assertNotIn("tasks",store.state)
+
+    def test_grant_access_for_unprivileged_reviewer_with_private_host_umask(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            grant=Path(tmp)/"grant"
+            out=Path(tmp)/"out"
+            previous=os.umask(0o077)
+            try:
+                security.prepare_grant(grant,out,{"packet.json":b"{}"})
+            finally:
+                os.umask(previous)
+            for path,mode in ((grant,0o755),(out,0o755),(grant/"packet.json",0o444),(out/"assessment.json",0o666)):
+                self.assertEqual(mode,path.stat().st_mode & 0o777)
 
     def test_rejects_changed_head_foreign_source_and_wrong_base(self):
         binding=dict(slug="org/project",branch="main")
