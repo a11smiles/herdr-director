@@ -1081,7 +1081,10 @@ print(json.dumps(value))
             env = dict(os.environ)
             env.pop("PROCESS_PROJECT_ROOT",None)
             record=dict(train="train/test",base="a"*40,head="b"*40,included=[],dropped=[],runs=[],matrix=None)
-            payload={"data":{"repository":{"pr":{"headRefName":record["train"],"body":"<!-- train-record v1\n"+json.dumps(record)+"\n-->"}}}}
+            source=root/"record.json"
+            source.write_text(json.dumps(record))
+            rendered=subprocess.check_output([SCRIPTS/"train-record","render",source,"--json"],cwd=nested,env=env,text=True)
+            payload={"data":{"repository":{"pr":{"headRefName":record["train"],"body":json.loads(rendered)["description"]}}}}
             gh=root/"gh"
             gh.write_text("#!/bin/sh\n"+"""case "$*" in *owner=example*name=demo*) ;; *) exit 1;; esac\n"""+
                           "cat <<'RESPONSE'\n"+json.dumps(payload)+"\nRESPONSE\n")
