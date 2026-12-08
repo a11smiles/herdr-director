@@ -80,7 +80,7 @@ class OnboardingSecurityTests(unittest.TestCase):
                 self.assertEqual((receipt["issue"],receipt["head"],receipt["base"]),(42,head,base))
                 metadata=runpy.run_path(str(Path(__file__).resolve().parents[2]/"kit/scripts/pr-metadata.py"))
                 def accepted(state, current_base=base):
-                    return metadata["recorded_security_review"](state,{"number":7,"baseRefOid":current_base},head,
+                    return metadata["recorded_security_review"](state,{"number":7,"baseRefOid":current_base,"baseRef":{"target":{"oid":current_base}}},head,
                         {"databaseId":88},{"assessor":receipt["assessor"],"verdict":"pass"})
                 self.assertTrue(accepted(store.state))
                 self.assertFalse(accepted(store.state,"a"*40))
@@ -157,7 +157,7 @@ class OnboardingSecurityTests(unittest.TestCase):
                      targets={"development":{"model":"author"},"security":{"model":"reviewer","harness":"codex"}},
                      witness=str(root/"witness"))
             store=Store()
-            pull=dict(base={"sha":base},body='<!-- pr-metadata:\n{"agents":[{"model":"author"}]}\n-->')
+            pull=dict(base={"sha":base, "ref":"main"},body='<!-- pr-metadata:\n{"agents":[{"model":"author"}]}\n-->')
             def report(cfg, source, packet, storage, evidence):
                 self.assertEqual(head,packet["patch"]["head"])
                 self.assertTrue(reservations(store.state,"host"))
@@ -184,6 +184,7 @@ class OnboardingSecurityTests(unittest.TestCase):
             self.assertEqual(1,assess.call_count)
             self.assertEqual(2,publish.call_count)
             self.assertEqual(72,receipt["review"])
+            self.assertEqual((receipt["base"],store.state["actions"][receipt["action"]]["reviewBase"]),(base,base))
             self.assertEqual({},reservations(store.state,"host"))
             self.assertIsNone(store.state["owner"])
             self.assertNotIn("tasks",store.state)
@@ -213,6 +214,18 @@ class OnboardingSecurityTests(unittest.TestCase):
             security.target(binding,7,head["sha"],lambda _:dict(pull,base={**base,"ref":"other"}))
 
     def test_broker_limits_attempts_and_refuses_another_machine(self):
+        prior = new_state("org/project")
+        prior["onboardingReviewAttempts"] = {}
+        for index in range(3):
+            key = str(index) * 64
+            prior["actions"][key] = {"slot": "onboarding/7/" + str(index) * 40}
+            prior["onboardingReviewAttempts"][key] = {"machine": "one", "turns": 1, "running": False}
+        for expected in (4,5):
+            security.book(prior,"new-head-"+str(expected),"one",budget_key="onboarding/7")
+            self.assertEqual(prior["onboardingReviewAttempts"]["onboarding/7"]["turns"],expected)
+            prior["onboardingReviewAttempts"]["onboarding/7"]["running"]=False
+        with self.assertRaisesRegex(Refused,"five-turn"):
+            security.book(prior,"different-base","one",budget_key="onboarding/7")
         state=new_state("org/project")
         security.book(state,"key","one")
         with self.assertRaisesRegex(Refused,"another machine"):

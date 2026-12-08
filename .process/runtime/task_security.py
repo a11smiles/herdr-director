@@ -52,11 +52,11 @@ def admit_security(state,issue,stage,cause,epoch,*,packet,evidence):
         raise Refused("security assignment differs from the published Task")
     for prior in state["stages"].get(f"{issue}/security",[]):
         record = state["actions"][prior]
-        if record["head"]==head and record["cause"]!=cause:
+        if record["head"]==head and record.get("reviewBase")==packet["base"] and record["cause"]!=cause:
             raise Refused("the published head already has a security assignment")
     action = reserve(state,issue,stage,cause,epoch,verified_delivery_head=True)
     if "evidence" not in action:
-        action.update(pr=pr,head=head,evidence=evidence)
+        action.update(pr=pr,head=head,evidence=evidence,reviewBase=packet["base"])
     return action
 
 
@@ -74,7 +74,7 @@ def admit_coaching_security(state,issue,stage,cause,epoch,*,packet,evidence):
     attempts = state["stages"].setdefault(slot+"/security",[])
     for receipt in attempts:
         prior = state["actions"][receipt]
-        if prior["head"]==packet["head"]:
+        if prior["head"]==packet["head"] and prior.get("reviewBase")==packet["base"]:
             if prior["evidence"]!=evidence:
                 raise Refused("the coaching head already has a different security assignment")
             return prior
@@ -82,7 +82,7 @@ def admit_coaching_security(state,issue,stage,cause,epoch,*,packet,evidence):
         raise Refused("coaching security reached its five-turn limit")
     receipt = hashlib.sha256(canonical([state["project"],slot,stage,evidence])).hexdigest()
     action = dict(id=receipt,epoch=epoch,issue=None,stage=stage,cause=cause,ordinal=len(attempts)+1,
-                  status="reserved",evidence=evidence,head=packet["head"],pr=packet["pr"],slot=slot)
+                  status="reserved",evidence=evidence,head=packet["head"],pr=packet["pr"],slot=slot,reviewBase=packet["base"])
     if packet.get("patch"):
         action["patch"] = packet["patch"]["sha256"]
     attempts.append(receipt)

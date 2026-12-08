@@ -205,7 +205,7 @@ PLACEHOLDER = {
                  "securityReview": "unknown"},
     },
 }
-FIELDS = ("number body headRefOid headRefName baseRefName baseRefOid headRepository { nameWithOwner } state mergeCommit { oid } "
+FIELDS = ("number body headRefOid headRefName baseRefName baseRefOid baseRef { target { oid } } headRepository { nameWithOwner } state mergeCommit { oid } "
           "closingIssuesReferences(first: 10) { nodes { number body labels(first: 50) { nodes { name } } } } "
           "comments(last: 100) { nodes { body createdAt } } "
           "reviews(last: 100) { nodes { databaseId body state submittedAt author { login __typename } commit { oid } } } "
@@ -1204,8 +1204,10 @@ def recorded_security_review(state, pr, head, review, marker):
                 or receipt.get("assessor") != marker.get("assessor")):
             continue
         action = state["actions"].get(receipt.get("action")) or {}
-        if "reviewBase" in action and not (action["reviewBase"] == receipt.get("base") == pr.get("baseRefOid")
-                                           and action.get("issue") == receipt.get("issue")):
+        live_base = ((pr.get("baseRef") or {}).get("target") or {}).get("oid")
+        if (not isinstance(live_base, str) or not re.fullmatch("[0-9a-f]{40}", live_base)
+                or action.get("reviewBase") != live_base or receipt.get("base") != live_base
+                or action.get("issue") != receipt.get("issue")):
             continue
         if (action.get("stage") == "security" and action.get("status") == "settled"
                 and action.get("pr") == pr["number"] and action.get("head") == head

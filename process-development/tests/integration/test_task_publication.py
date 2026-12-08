@@ -95,7 +95,7 @@ class TaskPublicationTests(unittest.TestCase):
                     return "tip",deepcopy(security_state)
                 def append(self,tip,state):
                     security_state.update(state)
-            pull = dict(state="OPEN",base="main",body='<!-- pr-metadata:\n{"agents":[{"model":"developer-model"}]}\n-->')
+            pull = dict(state="OPEN",base="main",baseOid=git(checkout,"rev-parse","origin/main"),body='<!-- pr-metadata:\n{"agents":[{"model":"developer-model"}]}\n-->')
             with patch("kit.runtime.reviewer_launch.inspect_pull",return_value=pull), \
                     patch("kit.runtime.reviewer_launch.send_reviewer",return_value="t2") as launch:
                 for _ in range(2):

@@ -118,6 +118,8 @@ def registered_remote(binding,profile):
 def previous_validator(root, path):
     previous = {
         ".github/workflows/pr-metadata.yml": {"3191d579892f472be37335efe1a33dad573a1f0dd518289a660c39972027248f",
+                                             "10e72ff7af09ec850b0e33f6b33b5a972c01cb5e0dc3ce6ed23d3b15e72d450e",
+                                             "84846cd14b5be9320972659f70a83129a022627738a5f3cb9911fed30c86a54b",
                                              "aaf303d70bce46f4e7b2a40ca93b18c9c940a3a1b579f36c4fdbd3f6b9213130",
                                              "9b0f2d8e8dbe0d71f9767bcafba69ba85c8d55018db550a894c7e217ff71b7db",
                                              "84705faeb2fdc07acdf1cf6ef2b6f0e4ef439ea1b5ff5e70dc2b816d6d14a418"},
@@ -128,6 +130,7 @@ def previous_validator(root, path):
                                                     "7f8310af63999a8f5d3eac03ff2b567d534b3491fe14301ddff7cf1039a5cf6d",
                                                     "5a25229c5a0596021d0f47868d3fb1cfce48974e77103de3233119f71fd99959"},
         ".github/process-validator/pr-metadata.py": {"66e59cf563bed5fd28995c66995749c67e2d3f29163b6537182aba41751e903d",
+                                                   "c1f4df0a7285c912189c7ce9582030bde0cbe00e4f045276344f12899c619832",
                                                    "0107c2e5f2860a0e747a3cff11d3b68c88e51d965b1e722e771008939c298b88",
                                                    "9d9be11d8af8868f3033108e853c52dd86546afccb54071dd9882764c892451e",
                                                    "1b5a9f023dc22b10adba018dd1831579e7c28e3bb11b62f85233b5b8e1bcee68",
@@ -164,6 +167,8 @@ def project_validator_files(root):
                 b'KIT_SHA256: ""',b'KIT_SHA256: "'+digest[1]+b'"')
         if previous_validator(root,workflow) or prior==ordinary:
             if not (tag and digest):
+                for path in ("config.json", "runtime/settings.py"):
+                    assets[root/".github/process-validator"/path]=(kit/path).read_bytes()
                 for name in ("board.py","criteria.py","delivery-check.sh","delivery_check.py","set_status.py"):
                     assets[root/".github/process-validator/commands"/name]=(kit/"scripts"/name).read_bytes()
             assets[workflow]=ordinary

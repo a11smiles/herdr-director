@@ -1,6 +1,7 @@
 """Launch an admitted Codex delivery reviewer inside its owning Director's Herdr session."""
 import json
 import hashlib
+import re
 import runpy
 from pathlib import Path
 import subprocess
@@ -228,11 +229,15 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
     if (not model or spec.get("model")!=model or spec["harness"]!=target.get("harness",spec["harness"])
             or (author_model or "").casefold()==model.casefold()):
         raise Refused("security requires the independent model registered for this project")
+    reviewed_base = None
     def fresh():
         fence()
         pull = inspect_pull(binding,pr,head,include_body=True)
         if pull["state"]!="OPEN" or pull["base"]!=binding["branch"]:
             raise ReviewTargetChanged("intermediate security target changed")
+        base = pull.get("baseOid")
+        if not isinstance(base,str) or not re.fullmatch("[a-f0-9]{40}",base) or (reviewed_base is not None and base != reviewed_base):
+            raise ReviewTargetChanged("intermediate security base changed")
         tools = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/pr-metadata.py"))
         _,metadata = tools["blocks"](pull["body"],tools["PR_BLOCK"],"pr-metadata")
         if not metadata or not isinstance(metadata.get("agents"),list):
@@ -241,9 +246,11 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
             author = agent.get("model")
             if not isinstance(author,str) or not author.strip() or author.casefold() in {"unknown",model.casefold()}:
                 raise Refused("cannot establish independent intermediate security review for this PR")
-    fresh()
+        return base
+    reviewed_base = fresh()
     history = state["stages"].get(f"{coaching_slot or issue}/security",[])
-    existing = next((state["actions"][key] for key in reversed(history) if state["actions"][key].get("head")==head),None)
+    existing = next((state["actions"][key] for key in reversed(history) if state["actions"][key].get("head")==head
+                     and state["actions"][key].get("reviewBase")==reviewed_base),None)
     if existing:
         if existing["status"]!="settled":
             return {}
@@ -254,12 +261,14 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
         result = existing["disposition"]
         verify_security(packet,existing,report,"revision-required" if result=="exhausted" else result)
         review = publish_security(binding,existing,report,model,fresh,harness=spec["harness"])
-        return dict(securityReview=dict(action=existing["id"],head=head,verdict=report["verdict"],review=review,
+        return dict(securityReview=dict(action=existing["id"],head=head,base=reviewed_base,issue=issue,verdict=report["verdict"],review=review,
                                         assessor=spec["harness"]+":"+model))
     with review_checkout(binding) as source:
         base = git(source["root"],"rev-parse","HEAD")
+        if base != reviewed_base:
+            raise ReviewTargetChanged("intermediate security checkout differs from current PR base")
         patch = review_patch(source["root"],pr,head,base,None,lambda raw:save_bytes(storage,raw))
-    packet = dict(issue=issue,pr=pr,head=head,model=model,harness=spec["harness"],patch=patch,blockAtLevel=settings.get("blockAtLevel","R3"))
+    packet = dict(issue=issue,pr=pr,head=head,base=base,model=model,harness=spec["harness"],patch=patch,blockAtLevel=settings.get("blockAtLevel","R3"))
     if coaching_slot:
         packet["slot"] = coaching_slot
     prior=(prior_security_findings(state,issue,storage) if coaching_slot is None else
