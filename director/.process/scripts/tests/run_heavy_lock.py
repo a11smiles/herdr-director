@@ -1694,8 +1694,11 @@ def fixture_getsid(pid):
         with open(%r) as marker:
             blocked = int(marker.read())
         if pid == blocked:
-            with open(%r, 'w') as observed:
+            marker = %r
+            temporary = marker + '.' + str(os.getpid())
+            with open(temporary, 'w') as observed:
                 observed.write(str(pid))
+            os.replace(temporary, marker)
             raise PermissionError(errno.EPERM, 'injected session inspection denial')
     return real_getsid(pid)
 os.getsid = fixture_getsid
