@@ -1683,6 +1683,40 @@ class WrapperKilledTests(TreeCase):
         code = self.killed(process)
         self.assertEqual((-9,) + self.expected(process.pid, command), (code,) + self.outcome(worker, release))
 
+    def test_native_wrapper_refuses_bounded_work_before_launch(self):
+        self.write_project(dict(MINIMAL, heavyRuns={"orphanReclaimSeconds": 2}))
+        marker = os.path.join(self.tmp, "started")
+        code, _, lines = self.run_lock([sys.executable, "-c", "open(%r, 'w').close()" % marker],
+                                       self.wrapper_env(), program=[self.wrapper])
+        self.assertEqual(code, 2)
+        self.assertIn("disposable executor", " ".join(lines))
+        self.assertFalse(os.path.exists(marker))
+
+    def test_disposable_removal_confirmation_at_reclaim_deadline(self):
+        for elapsed, expected in [(1.99, True), (2, True), (2.01, False)]:
+            clock = FakeClock()
+            def remove(identity, remaining):
+                self.assertEqual((identity, clock.now, remaining), ("fixture", 101, 1))
+                clock.now = 100 + elapsed
+                return True
+            self.assertEqual(load_module().retire_disposable("fixture", 2, remove, clock), expected)
+
+    def test_removal_and_absence_checks_share_the_remaining_time(self):
+        module = load_module()
+        clock = FakeClock()
+        calls = []
+        def docker(argv, capture_output, timeout):
+            calls.append((argv[1], timeout))
+            clock.sleep(1)
+            return subprocess.CompletedProcess(argv, int(argv[1]=="rm"), b"engine" if argv[1]=="info" else b"")
+        with unittest.mock.patch.object(module.time, "monotonic", clock.monotonic), \
+             unittest.mock.patch.object(module.subprocess, "run", docker):
+            self.assertTrue(module.remove_disposable("fixture", 3, b"engine"))
+            self.assertEqual(calls, [("rm",3), ("info",2), ("ps",1)])
+            calls.clear()
+            self.assertFalse(module.remove_disposable("fixture", 2, b"engine"))
+            self.assertEqual(calls, [("rm",2), ("info",1)])
+
     @unittest.skipUnless(sys.platform == "darwin" and os.getuid() != 0, "ordinary macOS user required")
     def test_foreign_denial_releases_but_own_denial_retains_the_orphan_slot(self):
         # The PID and credentials are real. Only the session-inspection error is injected.
