@@ -6,15 +6,15 @@ import tempfile
 import unittest
 
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[2]
 LEGACY = ".process/project/train-check.sh"
 CHECK = ["sh", LEGACY, "check:tests"]
 
 
 class RetiredLauncherTests(unittest.TestCase):
     def test_trusted_base_selects_only_the_known_retired_launcher(self):
-        runner = runpy.run_path(str(ROOT / ".process/scripts/qa-matrix.py"))
-        fixture = ROOT / "process-development/tests/fixtures/legacy-pnpm-offline-launcher.txt"
+        runner = runpy.run_path(str(ROOT / "kit/scripts/qa-matrix.py"))
+        fixture = ROOT / "tests/fixtures/legacy-pnpm-offline-launcher.txt"
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
 
