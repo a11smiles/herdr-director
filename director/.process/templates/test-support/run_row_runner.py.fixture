@@ -556,10 +556,15 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual((os.path.join(project, row.wrapper), True), (argv[0], hook()(argv[1:])))
 
     def test_the_sql_launch_runs_its_row_through_the_on_fixture_step(self):
-        row = self.row("sql")
-        argv = runner.sql_launch(row, ROOT, runner.timing_words(row, ROOT, self.RECORD))
-        self.assertEqual([script_path(ROOT, "row-runner"), "on-fixture", "--",
-                          script_path(ROOT, "row-timing")], argv[5:9])
+        for checkout_tools in (False, True):
+            with self.subTest(checkout_tools=checkout_tools):
+                project = dict(PROJECT, codex=dict(PROJECT["codex"], checkoutSqlRowTools=checkout_tools))
+                row = runner.Row(0, {"id": "dotnet-test-api", "command": ["dotnet", "test", "api/Api.sln"],
+                                     "heavy": True}, True, project=project)
+                argv = runner.sql_launch(row, ROOT, runner.timing_words(row, ROOT, self.RECORD))
+                directory = source_scripts if installed and not checkout_tools else os.path.join(ROOT, ".process", "scripts")
+                self.assertEqual([os.path.join(directory, "row-runner"), "on-fixture", "--",
+                                  os.path.join(directory, "row-timing")], argv[5:9])
 
     def test_a_heavy_row_runs_in_the_wrapper_with_the_reviewers_pool_and_its_offset(self):
         row = self.row("heavy")
