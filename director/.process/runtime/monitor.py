@@ -180,7 +180,7 @@ def observe_missing_verdict(cfg,store,receipt,enabled,*,read=None,clock=None,pro
         return (enabled() and owner.get("machine")==cfg["machine"] and state["owner"]==owner
                 and state["epoch"]==row["epoch"] and not state.get("retirement")
                 and row["stage"] in {"plan","conformance","qa"} and action["status"] in {"launched","acknowledged"}
-                and state["tasks"][str(row["issue"])].get("active")==receipt)
+                and state.get("tasks",{}).get(str(row["issue"]),{}).get("active")==receipt)
     if not pending(snapshot):
         return
     area=action_area(cfg,receipt)

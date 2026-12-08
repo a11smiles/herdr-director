@@ -23,7 +23,7 @@ def thread_pages(slug, route, read):
 
 
 def inventory(binding,today,*,read=query):
-    queue = selection_queue(binding,today,read=read,selected=selected_iteration(binding))
+    queue = selection_queue(binding,today,read=read,selected=selected_iteration(binding),include_items=True)
     items = []
     for row in queue["issues"]:
         if row["status"] != "Not Ready":

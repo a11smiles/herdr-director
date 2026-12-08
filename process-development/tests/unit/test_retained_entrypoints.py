@@ -1080,10 +1080,17 @@ print(json.dumps(value))
             nested.mkdir()
             env = dict(os.environ)
             env.pop("PROCESS_PROJECT_ROOT",None)
-            result = subprocess.run([SCRIPTS/"train-record","read","1"],cwd=nested,
+            record=dict(train="train/test",base="a"*40,head="b"*40,included=[],dropped=[],runs=[],matrix=None)
+            payload={"data":{"repository":{"pr":{"headRefName":record["train"],"body":"<!-- train-record v1\n"+json.dumps(record)+"\n-->"}}}}
+            gh=root/"gh"
+            gh.write_text("#!/bin/sh\n"+"""case "$*" in *owner=example*name=demo*) ;; *) exit 1;; esac\n"""+
+                          "cat <<'RESPONSE'\n"+json.dumps(payload)+"\nRESPONSE\n")
+            gh.chmod(0o755)
+            env["PATH"]=str(root)+os.pathsep+env["PATH"]
+            result = subprocess.run([SCRIPTS/"train-record","read","1","--json"],cwd=nested,
                                     env=env,capture_output=True,text=True)
-            self.assertEqual(result.returncode,0,result.stderr)
-            self.assertIn("train record is off",result.stdout)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertEqual(json.loads(result.stdout),record)
     def test_each_retained_wrapper_forwards_all_arguments(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake=Path(tmp)/"python3"

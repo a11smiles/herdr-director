@@ -51,7 +51,12 @@ def continue_queue(channel,area,owner,epoch):
             binding=project_binding(channel.cfg["worktree"])
             finished=binding["project"]["tracker"]["completion"]["finished"]
             status=task_status(binding,row["issue"])
-            if status and status not in finished:
+            if status in finished:
+                tip,live=channel.store.read()
+                if live["owner"]==owner and live["epoch"]==epoch and channel.enabled():
+                    live.setdefault("directorHandoffs",{}).setdefault(str(epoch),{}).setdefault(key,"already-finished")
+                    channel.store.append(tip,live)
+            elif status:
                 deliver_handoff(channel,owner,epoch,key,
                     f"QA for #{row['issue']} on PR #{row['existingPr']} settled {row['disposition']} at {row['inputHead']}. "
                     f"Read process-director review-evidence {row['issue']}, release the settled worker slot through the "
@@ -60,6 +65,11 @@ def continue_queue(channel,area,owner,epoch):
     cycle=first_action(channel,area,owner,epoch,wake=True)
     action=cycle.get("action",{})
     route=action.get("next")
+    if route=="existing-pr-qa" and action["status"] in {"launched","acknowledged"}:
+        deliver_handoff(channel,owner,epoch,"launch/"+action["receipt"],
+            f"The queue delegated Task #{action['issue']} PR #{action['pr']} to QA at {action['head']}. "
+            f"Monitor process-director session {action['receipt']}, continue the task from its signed settlement, "
+            "and select the next eligible work. The assigned worker owns QA execution.")
     if route in {"resume-existing-pr","reconcile-existing-task-history","resolve-inconsistent-plan-history"}:
         issues=action.get("issues") or [action.get("issue")]
         key=f"{route}/{issues}/{action.get('head','')}"
