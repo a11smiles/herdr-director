@@ -389,7 +389,7 @@ def main(argv=None):
             promotions = PromotionService(cfg,store,train_enabled,principal=assess_principal,provenance=assess_train)
             assemblies = AssemblyService(cfg,store,train_enabled,assess=assess_train)
             def dispatch_enabled():
-                return configuration(args.config).get("dispatchEnabled") is True
+                return configuration(args.config).get("dispatchEnabled") is True and bool(automation_window(cfg,store.read()[1]))
             from .registration import activate_start_defaults
             director_channel = DirectorChannel(cfg,store,broker,trust,enabled=dispatch_enabled,
                 on_start=lambda state:activate_start_defaults(args.config,cfg,state))
