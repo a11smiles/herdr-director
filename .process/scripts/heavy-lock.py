@@ -1336,16 +1336,27 @@ class KeptCommand:
         """The keeper's next report line, b"" at end of file; raises subprocess.TimeoutExpired after `timeout`."""
         end = None if timeout is None else time.monotonic() + timeout
         while b"\n" not in self.buffer:
-            if end is not None:
-                left = end - time.monotonic()
-                if left <= 0 or not select.select([self.status], [], [], left)[0]:
-                    raise subprocess.TimeoutExpired("the kept command", timeout)
-            chunk = os.read(self.status.fileno(), 256)
-            if not chunk:
-                return b""
-            self.buffer += chunk
-        found, _, self.buffer = self.buffer.partition(b"\n")
-        return found
+            left = None if end is None else max(0, end - time.monotonic())
+            if not select.select([self.status], [], [], left)[0]:
+                raise subprocess.TimeoutExpired("the kept command", timeout)
+            # There is one pipe reader. Only block stops while moving already-ready bytes
+            # into durable object state, never while waiting for a live command to exit.
+            previous = signal.pthread_sigmask(signal.SIG_BLOCK, STOPPING)
+            try:
+                chunk = os.read(self.status.fileno(), 256)
+                if not chunk:
+                    return b""
+                self.buffer += chunk
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+        previous = signal.pthread_sigmask(signal.SIG_BLOCK, STOPPING)
+        try:
+            found, _, self.buffer = self.buffer.partition(b"\n")
+            if found.startswith(b"S"):
+                self.returncode = int(found[1:])
+            return found
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
     def launched(self):
         """Reads the command's pid (C<pid>, written by its child before exec) and whether it started (R), raising
