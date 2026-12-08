@@ -61,7 +61,10 @@ unchanged, and the comments still carry each answer, follow-up and
      tracker has an iteration field), set the Question's iteration to the parent's, and change it whenever the
      parent's changes. A parent in the backlog means no iteration on the
      Question. The iteration only shows when the answer is needed; the
-     Question itself is never developed. A Question whose parent is in the
+     Question itself is never developed. In Multipli the `backlog-management` skill uses
+     `.claude/scripts/iteration-cascade.sh <issue>` to apply permitted changes. A Question
+     moving into the current iteration prevents the entire batch from running.
+     A Question whose parent is in the
      current iteration is refused by `new-issue.sh` (#2337, criterion 3): the
      product owner, received by 18:57:09 EST on 2026-11-19: "No new work
      except tasks (NOTHING) ever gets added to the current iteration."

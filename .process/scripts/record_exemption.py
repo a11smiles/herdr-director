@@ -1000,13 +1000,16 @@ def file_question(verdict, task, record):
     found = open_question(parent, title)
     if found is not None:
         return 0, "question #%d already open" % found
+    milestone = record.get("milestone")
+    if not milestone:
+        return 2, "question not filed: task #%d has no milestone" % task
     labels = [label["name"] for label in record["labels"] if label["name"].startswith(("area:", "stream:"))]
     with tempfile.TemporaryDirectory(prefix="verify-train-") as folder:
         path = os.path.join(folder, "question.md")
         with open(path, "w", encoding="utf-8", newline="") as f:
             f.write(question_body(verdict, task))
         command = [os.path.join(HERE, "new-issue.sh"), title, path, "Asked", "--kind", QUESTION_KIND, "--parent",
-                   str(parent), "--milestone", record["milestone"]["title"]]
+                   str(parent), "--milestone", milestone["title"]]
         for label in labels:
             command += ["--label", label]
         done = subprocess.run(command, capture_output=True, text=True, errors="replace")

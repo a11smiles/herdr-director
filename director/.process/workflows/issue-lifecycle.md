@@ -46,7 +46,9 @@ project keeps the same hierarchy by convention and says how in `project/`.
    placing an issue or changing an iteration, check the whole parent chain
    and fix a mismatch before moving on. Move a child that belongs earlier to
    its parent's iteration, cascading to its own descendants, then set each
-   parent, bottom-up, to its latest open child's iteration.
+   parent, bottom-up, to its latest open child's iteration. In Multipli,
+   the `backlog-management` skill uses `.claude/scripts/iteration-cascade.sh <issue> --dry-run`
+   to preview the complete move list. Omit `--dry-run` to apply it and verify each move.
 
 ## Status
 
