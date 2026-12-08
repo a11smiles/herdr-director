@@ -1088,20 +1088,25 @@ def retire_disposable(identity, bound, remove, clock=time, missed=None):
         if remove(identity, remaining if remaining > 0 else 30):
             return clock.monotonic() <= deadline
         # A disconnected daemon cannot prove termination. Keep the kernel lock.
-        clock.sleep(0.1)
+        remaining = deadline - clock.monotonic()
+        clock.sleep(min(0.1, remaining) if remaining > 0 else 0.1)
 
 
 def remove_disposable(identity, timeout, engine):
+    deadline = time.monotonic() + timeout
+    def invoke(args):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(args, timeout)
+        return subprocess.run(["docker", *args], capture_output=True, timeout=remaining)
     try:
-        removed = subprocess.run(["docker", "rm", "--force", "--volumes", identity],
-                                 capture_output=True, timeout=timeout)
+        removed = invoke(["rm", "--force", "--volumes", identity])
         if removed.returncode == 0:
             return True
-        actual = subprocess.run(["docker", "info", "--format", "{{.ID}}"], capture_output=True, timeout=timeout)
+        actual = invoke(["info", "--format", "{{.ID}}"])
         if actual.returncode or actual.stdout.strip() != engine:
             return False
-        inventory = subprocess.run(["docker", "ps", "-aq", "--no-trunc", "--filter", "id=" + identity],
-                                   capture_output=True, timeout=timeout)
+        inventory = invoke(["ps", "-aq", "--no-trunc", "--filter", "id=" + identity])
         return inventory.returncode == 0 and not inventory.stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         return False
