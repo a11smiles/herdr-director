@@ -6,13 +6,45 @@ import subprocess
 import tempfile
 import unittest
 from datetime import datetime
-from unittest.mock import Mock
-from kit.runtime.job_cli import collect_due
+from unittest.mock import Mock, patch
+from kit.runtime.job_cli import collect_due, ScheduledJournal
+from kit.runtime.dispatch import Refused
+from kit.runtime.build_checks import run_train_step, wait_for_train
 from test_effects import MemoryStore
 D=Path(__file__).resolve().parents[2]
 
 
 class JobEntryTests(unittest.TestCase):
+    def test_inventory_skips_stopped_window_then_executes_only_newly_due_jobs(self):
+        store=MemoryStore()
+        store.state["owner"]=dict(machine="m",terminal="t1")
+        cfg=dict(project="r",machine="m",worktree="/fixture",trainEnabled=True)
+        when=datetime.fromisoformat("2026-12-07T19:20:00+00:00")
+        previous=when.replace(hour=18)
+        new_start=int(when.replace(minute=18).timestamp()*1000)
+        observe=Mock(return_value=dict(terminal="t1",sinceMs=new_start))
+        read=Mock(return_value=dict(scanned=0,items=[],candidates=[],excluded=[]))
+        policy=dict(timezone="UTC",jobs={"train-build":dict(group="train",minutes=[17,21])})
+        binding=dict(slug="r",project=dict(train=dict(readyStatus="Ready")))
+        with patch("kit.runtime.job_cli.project_binding",return_value=binding),patch("kit.runtime.job_cli.schedules",return_value=policy):
+            self.assertEqual(collect_due(cfg,store,when,read,since=previous,director_window=observe),[])
+            observe.return_value=None
+            self.assertEqual(collect_due(cfg,store,when.replace(minute=21),read,since=previous,director_window=observe),[])
+            read.assert_not_called()
+            observe.return_value=dict(terminal="t1",sinceMs=new_start)
+            rows=collect_due(cfg,store,when.replace(minute=21),read,since=previous,director_window=observe)
+            self.assertEqual([r["slot"] for r in rows],["r/train-build/2026-12-07T19:21:00+00:00"])
+        with self.assertRaisesRegex(Refused,"stopped"):
+            ScheduledJournal(store,lambda state:False).append(store.tip,store.state)
+
+    def test_in_flight_train_wait_stops_if_a_different_director_starts(self):
+        window=dict(terminal="t1",sinceMs=1000)
+        changed=dict(terminal="t2",sinceMs=2000)
+        check=Mock(side_effect=[window,window,changed])
+        wait=Mock(side_effect=subprocess.TimeoutExpired("build",5))
+        with self.assertRaisesRegex(Refused,"Director stopped"):
+            run_train_step(check,lambda:wait_for_train(wait,3600))
+        wait.assert_called_once()
     def test_queue_entry_reads_github_without_writing_project_status(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

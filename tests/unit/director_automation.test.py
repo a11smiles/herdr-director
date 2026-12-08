@@ -4,14 +4,43 @@ import hashlib
 import os
 from pathlib import Path
 import subprocess
+import runpy
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 
 PROGRAM = Path(__file__).resolve().parents[2] / "director/bin/director-automation"
 
 
 class ManagedRegistrationTests(unittest.TestCase):
+    def test_stopped_project_cancels_only_its_recorded_legacy_terminal(self):
+        archive=runpy.run_path(str(PROGRAM))["archive_one"]
+        job=dict(id="run-1",repo="owner/project",address="t9",state="live",started=1)
+        info=dict(address="t9",state="live",labels={"director.automation":"a1","director.run":"run-1"})
+        hc=Mock(return_value=(0,json.dumps(info),""))
+        with patch.dict(archive.__globals__,hc=hc):
+            archive("a1",[job],{"owner/other":None})
+            hc.assert_called_once_with("get","t9","--json")
+            hc.reset_mock()
+            archive("a1",[job],{"owner/project":None})
+            hc.assert_called_with("kill","t9")
+            hc.reset_mock()
+            info["labels"]["director.run"]="another-run"
+            hc.return_value=(0,json.dumps(info),"")
+            archive("a1",[job],{"owner/project":None})
+            hc.assert_called_once_with("get","t9","--json")
+
+    def test_once_schedule_and_cron_skip_time_before_the_director_started(self):
+        due=runpy.run_path(str(PROGRAM))["due"]
+        now=1800000000000
+        for schedule in ({"once":now-60000},{"cron":"* * * * *"}):
+            a=dict(id="my-job",directorSince=now-1,schedule=schedule)
+            with self.subTest(schedule=schedule),patch.dict(due.__globals__,now_ms=lambda:now-1):
+                self.assertFalse(due(a,{}))
+        with patch.dict(due.__globals__,now_ms=lambda:now):
+            self.assertTrue(due(a,{}))
+
     def test_tick_displays_the_progress_report_without_repeating_the_slot(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
@@ -29,10 +58,18 @@ class ManagedRegistrationTests(unittest.TestCase):
                 "id":identity,"repo":slug,"processJob":"progress","active":True}]}))
             record = {"job":"progress","state":"complete","slot":slug+"/progress/stable",
                       "report":{"tracker":{"notReady":[8]},"work":[{"acknowledgedSeconds":90}]}}
-            client.write_text("#!/bin/sh\n[ \"$1\" = job-tick ] && [ \"$5\" = progress ] || exit 2\n"
+            client.write_text("#!/bin/sh\nif [ \"$1\" = automation-status ]; then cat \"$HOME/window\"; exit; fi\n"
+                              "[ \"$1\" = job-tick ] && [ \"$5\" = progress ] || exit 2\n"
                               + "cat <<'JSON'\n" + json.dumps([record]) + "\nJSON\n")
             client.chmod(0o700)
             env = dict(HOME=str(home),PATH=os.defpath,HERDR_APP_HOME=str(profile.parent))
+            (home/"window").write_text("null")
+            subprocess.run([PROGRAM,"tick"],env=env,check=True,capture_output=True)
+            self.assertFalse((profile/"automations/runs"/(identity+".json")).exists())
+            denied=subprocess.run([PROGRAM,"run",identity],env=env,capture_output=True,text=True)
+            self.assertNotEqual(denied.returncode,0)
+            self.assertIn("Director is stopped",denied.stderr)
+            (home/"window").write_text(json.dumps({"terminal":"t1","sinceMs":1}))
             for _ in range(2):
                 tick = subprocess.run([PROGRAM,"tick"],env=env,capture_output=True,text=True,timeout=10)
                 self.assertEqual(tick.returncode,0,tick.stderr)

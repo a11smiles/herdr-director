@@ -530,7 +530,8 @@ class PromotionService:
             except Exception as error:
                 print("Train reconciliation pending",type(error).__name__,file=sys.stderr,flush=True)
         self.next_at = time.monotonic()+60
-        self.future = self.pool.submit(self.advance)
+        from .build_checks import run_train_step
+        self.future = self.pool.submit(run_train_step,self.enabled,self.advance)
 
     def close(self):
         self.pool.shutdown(wait=True)

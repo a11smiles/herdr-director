@@ -7,7 +7,7 @@ import time
 from .dispatch import Refused, acknowledge, check_epoch, settle
 from .effects import deliver
 from .journal import Conflict
-from .director import available_slots, claim, retire
+from .director import archive_stopped_jobs, available_slots, claim, finished_local_director, retire
 from .context import recovery_brief
 from .herdr import address
 from .workflow import authorize_correction, authorize_stage, authorize_draft, begin_task, finish_stage
@@ -715,6 +715,10 @@ class Broker:
             raise Refused("stale Director ownership authorization")
         epoch = state["epoch"]
         if retiring:
+            if (self.premise_config and request["successor"] == request["machine"]
+                    and any(job["state"] != "complete" for job in state.get("jobs", {}).values())
+                    and finished_local_director(self.premise_config, state)):
+                archive_stopped_jobs(state)
             retire(state, request["machine"], terminal, request["successor"])
             if self.archive_handoff:
                 package=self.archive_handoff(state,tip,request["successor"])
@@ -727,6 +731,11 @@ class Broker:
                     raise Refused("successor must restore the signed project handoff before claiming ownership")
                 self.restore_handoff(state,previous["evidenceArchive"])
             claim(state, request["machine"], terminal)
-        if state["epoch"] != epoch:
+        launch = state.get("directorLaunch") or {}
+        activated = not retiring and launch.get("terminal") == terminal and not launch.get("startedAtMs")
+        if activated:
+            archive_stopped_jobs(state)
+            launch["startedAtMs"] = int(self.clock() * 1000)
+        if state["epoch"] != epoch or activated:
             tip = self.store.append(tip, state)
         return {"revision": tip, "brief": recovery_brief(state)}

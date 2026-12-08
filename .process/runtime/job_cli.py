@@ -11,6 +11,7 @@ from .config import broker_config, private_configuration, project_binding
 from .train_candidates import train_inventory
 from .jobs import MANAGED_JOBS, collect_delivery_queue, collect_progress, start_slot
 from .dispatch import Refused
+from .director import automation_window
 from .build_checks import verify_build
 from .authority import canonical
 from .plans import save_bytes
@@ -67,11 +68,35 @@ def progress_inventory(binding):
                              "createdAt":row["createdAt"]} for row in issues])
 
 
+class ScheduledJournal:
+    """A slot may write only while its original owning Director is still running."""
+    def __init__(self, store, current):
+        self.store = store
+        self.current = current
+
+    def read(self):
+        return self.store.read()
+
+    def append(self, revision, state):
+        if not self.current(state):
+            raise Refused("Director stopped during scheduled inventory")
+        return self.store.append(revision, state)
+
+
 def collect_due(cfg, store, now, read_queue=train_inventory, read_reviews=None, *,
-                job_name=None, since=None, observe=observe_train,read_questions=None,read_progress=progress_inventory):
+                job_name=None, since=None, observe=observe_train,read_questions=None,read_progress=progress_inventory,
+                director_window=automation_window):
     train=cfg.get("trainEnabled") is True
     session=cfg.get("sessionTimersEnabled") is True
     if not train and not session:
+        return []
+    window = director_window(cfg,store.read()[1])
+    if window is None:
+        return []
+    store = ScheduledJournal(store, lambda state: director_window(cfg, state) == window)
+    started = datetime.datetime.fromtimestamp(window["sinceMs"]/1000,datetime.timezone.utc)
+    since = max(since or now.replace(second=0,microsecond=0)-datetime.timedelta(minutes=1),started)
+    if since >= now:
         return []
     binding = project_binding(cfg["worktree"])
     if binding["slug"] != cfg["project"]:
@@ -87,6 +112,8 @@ def collect_due(cfg, store, now, read_queue=train_inventory, read_reviews=None, 
         raise Refused("schedule requires current ownership")
     results = []
     for job,slot in work:
+        if director_window(cfg,store.read()[1]) != window:
+            break
         if job == "coaching":
             from .coaching import prepare_window
             results.append(prepare_window(cfg,store,state["epoch"],slot))

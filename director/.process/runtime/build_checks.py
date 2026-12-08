@@ -1,5 +1,6 @@
 """Run the project's default-branch build commands on an isolated copy of an exact train commit."""
 import hashlib
+from contextvars import ContextVar
 import json
 from pathlib import Path
 import re
@@ -13,6 +14,40 @@ from .dispatch import Refused
 from .settings import project_settings
 from .worker import worker_argv
 from .workspace import checkout, mount_checkout
+
+
+_train_guard = ContextVar("train_guard", default=None)
+
+
+def run_train_step(enabled, advance):
+    """Keep a running build attached to the same Director start, including long subprocess waits."""
+    window = enabled()
+    if not window:
+        return
+    token = _train_guard.set(lambda: enabled() == window)
+    try:
+        return advance()
+    finally:
+        _train_guard.reset(token)
+
+
+def confirm_train_running():
+    guard = _train_guard.get()
+    if guard is not None and not guard():
+        raise Refused("Director stopped during train execution")
+
+
+def wait_for_train(wait, timeout):
+    if _train_guard.get() is None:
+        return wait(timeout=timeout)
+    deadline = time.monotonic() + timeout
+    while True:
+        confirm_train_running()
+        try:
+            return wait(timeout=min(5, max(0, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            if time.monotonic() >= deadline:
+                raise
 
 
 def build_policy(repository,base,head):
@@ -63,12 +98,21 @@ def run_container(argv,image,command,*,wait_timeout=3600):
     if proc.returncode or not re.fullmatch("[0-9a-f]{64}",identity):
         raise Refused("failed to create the isolated build container")
     try:
+        confirm_train_running()
         subprocess.run(["docker","start",identity],capture_output=True,timeout=60,check=True)
-        waited = subprocess.run(["docker","wait",identity],capture_output=True,text=True,timeout=wait_timeout,check=True)
+        with subprocess.Popen(["docker","wait",identity],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) as waiter:
+            try:
+                stdout, stderr = wait_for_train(waiter.communicate,wait_timeout)
+            finally:
+                if waiter.poll() is None:
+                    waiter.kill()
+                    waiter.communicate()
+            if waiter.returncode:
+                raise subprocess.CalledProcessError(waiter.returncode,waiter.args,stdout,stderr)
         info = subprocess.check_output(["docker","inspect","--format","{{json .State}}",identity],timeout=30)
         state = json.loads(info)
         if (state["Status"] != "exited" or state["Error"] or state["OOMKilled"]
-                or str(state["ExitCode"]) != waited.stdout.strip()):
+                or str(state["ExitCode"]) != stdout.strip()):
             raise Refused("train build container did not record a normal command exit")
         log = subprocess.run(["docker","logs",identity],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                              check=True,timeout=30).stdout
