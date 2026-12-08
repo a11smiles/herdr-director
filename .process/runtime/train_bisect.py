@@ -74,8 +74,18 @@ def registered_promotion(binding,record):
 
 def registered_search(project, record, rows):
     """Inspect a registered measured train, using only its isolated executor and signed baseline."""
-    import fcntl
+    from .build_checks import run_train_step
     from .director import automation_window
+    def window():
+        binding,cfg,_=registered_project(project)
+        return cfg.get("trainEnabled") is True and automation_window(cfg,registered_promotion(binding,record)[0])
+    if not run_train_step(window,lambda: search_rows(project,record,rows)):
+        raise Refused("bisection requires the owning Director's active train")
+
+
+def search_rows(project,record,rows):
+    import fcntl
+    from .build_checks import confirm_train_running
     from .plans import read_plan
     from .promotion import read_record
     from .promotion_baseline import isolate_matrix_failure
@@ -98,13 +108,12 @@ def registered_search(project, record, rows):
         for row in rows:
             candidate={key:value for key,value in prepared.items() if key not in ("matrixProbes","matrixBisectEstimate")}
             while candidate["next"]=="resolve-matrix-failures":
-                _,current,_=registered_project(project)
-                if not current.get("trainEnabled") or not automation_window(current,registered_promotion(binding,record)[0]):
-                    raise Refused("bisection requires the owning Director's active train")
+                confirm_train_running()
                 candidate=isolate_matrix_failure(binding,source,train,matrix_image(cfg),candidate,
                     lambda *_:record,storage,selected=row,announce=False)
             confirm_train_refs(binding,train)
             print(json.dumps({"row":row,"next":candidate["next"],"culprit":candidate.get("matrixDrop")}))
+        return True
 
 
 def ancestor(repo,older,newer):

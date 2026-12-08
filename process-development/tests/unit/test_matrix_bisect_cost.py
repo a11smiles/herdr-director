@@ -5,12 +5,26 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock,patch
 
 from kit.runtime import train_bisect
+from kit.runtime.build_checks import wait_for_train
+from kit.runtime.dispatch import Refused
 
 
 class MatrixBisectCostTests(unittest.TestCase):
+    def test_public_search_cancels_an_in_flight_wait_after_director_restarts(self):
+        def waiting(*_):
+            def wait(timeout):
+                raise subprocess.TimeoutExpired("row",timeout)
+            return wait_for_train(wait,7200)
+        with (patch.object(train_bisect,"registered_project",return_value=({},{"trainEnabled":True},None)),
+              patch.object(train_bisect,"registered_promotion",return_value=({},None,None)),
+              patch("kit.runtime.director.automation_window",side_effect=["original","original","replacement"]),
+              patch.object(train_bisect,"search_rows",side_effect=waiting),
+              self.assertRaisesRegex(Refused,"Director stopped")):
+            train_bisect.registered_search(None,{},["failed"])
+
     def test_entry_reads_only_exact_head_selected_row_timestamps(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
