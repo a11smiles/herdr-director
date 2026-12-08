@@ -59,7 +59,7 @@ class JournalProtectionTests(unittest.TestCase):
         check = tool["verify_journal_protection"]
         with self.assertRaisesRegex(ValueError, "writer"):
             check("org/project", proof, self.api)
-        check("org/project", proof, self.api, legacy_anchor=True)
+        check("org/project", proof, self.api, require_writer=False)
 
     def setUp(self):
         self.rules = []
@@ -131,8 +131,8 @@ class JournalProtectionTests(unittest.TestCase):
             if isinstance(result, dict):
                 return {k:v for k,v in result.items() if k != "bypass_actors"}
             return result
-        check("org/project", proof, read, legacy_anchor=True)
-        check("org/project", dict(proof, updatedAt="2026-01-01T07:34:56.789-05:00"), read, legacy_anchor=True)
+        check("org/project", proof, read, require_writer=False)
+        check("org/project", dict(proof, updatedAt="2026-01-01T07:34:56.789-05:00"), read, require_writer=False)
         for recorded in (None, dict(proof, updatedAt="older")):
             with self.subTest(recorded=recorded), self.assertRaises(ValueError):
                 check("org/project", recorded, read)

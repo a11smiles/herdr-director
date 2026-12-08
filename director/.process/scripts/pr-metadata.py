@@ -1604,7 +1604,7 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
 
 
-def verify_journal_protection(slug, proof, read):
+def verify_journal_protection(slug, proof, read, *, require_writer=True):
     if not isinstance(proof, dict) or type(proof.get("ruleset")) is not int or not proof.get("updatedAt"):
         raise ValueError("the signed journal has no verified GitHub protection revision")
     rule_id = proof["ruleset"]
@@ -1626,6 +1626,8 @@ def verify_journal_protection(slug, proof, read):
     effective = {row["type"] for row in rows if row.get("ruleset_id") == rule_id}
     if not {"non_fast_forward", "deletion"} <= effective:
         raise ValueError("the signed GitHub policy does not protect the project journal")
+    if require_writer and "writer" not in proof:
+        raise ValueError("the migrated project journal requires a verified writer policy")
     if "writer" in proof:
         writer = proof["writer"]
         if not isinstance(writer, dict) or type(writer.get("ruleset")) != int:
@@ -1686,7 +1688,8 @@ def signed_project_state(slug, default_branch):
             subprocess.run(["ssh-keygen", "-Y", "verify", "-I", "process-journal", "-n", "herdr-process-event-v1",
                             "-f", anchor.name, "-s", proof.name], input=canonical(event),
                            capture_output=True, timeout=15, check=True)
-        verify_journal_protection(slug, state.get("journalProtection"), journal_policy_read)
+        verify_journal_protection(slug, state.get("journalProtection"), journal_policy_read,
+                                  require_writer=anchor_path == ".process/journal.allowed-signers")
         if ref("process-state") != journal:
             raise ValueError("journal head changed during hosted validation")
         return trusted_base, state

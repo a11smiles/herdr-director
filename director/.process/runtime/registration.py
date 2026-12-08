@@ -339,7 +339,9 @@ def protect_journal(slug, api=journal_rules_api, *, previous=None):
     if previous is not None:
         check = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/pr-metadata.py"))["verify_journal_protection"]
         try:
-            check(slug, previous, api)
+            # This registration step verifies branch integrity. Commissioning
+            # separately enrolls the writer before publishing the signed proof.
+            check(slug, previous, api, require_writer=False)
             return previous
         except ValueError:
             # Registration can recertify changed settings only after verifying the
