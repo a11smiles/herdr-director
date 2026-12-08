@@ -117,6 +117,8 @@ def registered_remote(binding,profile):
 
 def previous_validator(root, path):
     previous = {
+        ".github/workflows/pr-metadata.yml": {"3191d579892f472be37335efe1a33dad573a1f0dd518289a660c39972027248f",
+                                             "84705faeb2fdc07acdf1cf6ef2b6f0e4ef439ea1b5ff5e70dc2b816d6d14a418"},
         ".github/process-validator/agent_logs.py": {"41e1a7ff009b97eae0da151d028a952c7d3e393e5b86128bbf499e60b00901dd"},
         ".github/process-validator/train_project.py": {"445b21b1b0570f415cf8f806fc16602b983e2d60dc2738136c6bfb0ae4af8959",
                                                     "cdb290f884d8db7f52bd446936fbc284d30650b1ba2a76a268c60579bcf41c86",
@@ -146,6 +148,21 @@ def project_validator_files(root):
             raise Refused("unexpected hosted configuration adapter")
         assets[helper] = assets[helper].replace(marker, f"\n{name} = {value!r}\n".encode())
     assets[root/".github/workflows/trusted-train.yml"] = (kit/"templates/trusted-train.yml").read_bytes()
+    # Upgrade the ordinary metadata check only in projects that already use its known managed workflow.
+    workflow=root/".github/workflows/pr-metadata.yml"
+    ordinary=(kit/"templates/ordinary-pr-metadata.yml").read_bytes()
+    if workflow.is_file() and not workflow.is_symlink():
+        prior=workflow.read_bytes()
+        tag=re.search(rb'(?:gh release download |KIT_TAG: ")(process-kit-[a-f0-9]{8,64})',prior)
+        digest=re.search(rb'(?:echo "|KIT_SHA256: ")([a-f0-9]{64})',prior)
+        if tag and digest:
+            ordinary=ordinary.replace(b'KIT_TAG: ""',b'KIT_TAG: "'+tag[1]+b'"').replace(
+                b'KIT_SHA256: ""',b'KIT_SHA256: "'+digest[1]+b'"')
+        if previous_validator(root,workflow) or prior==ordinary:
+            if not (tag and digest):
+                for name in ("board.py","criteria.py","delivery-check.sh","delivery_check.py","set_status.py"):
+                    assets[root/".github/process-validator/commands"/name]=(kit/"scripts"/name).read_bytes()
+            assets[workflow]=ordinary
     for path, content in assets.items():
         if path.resolve() != path or any(p.exists() and not p.is_dir() for p in (path.parent, root/".github")):
             raise Refused("invalid project validator path: "+str(path.relative_to(root)))

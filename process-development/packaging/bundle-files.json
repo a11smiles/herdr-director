@@ -187,6 +187,7 @@
   "templates/task-brief.md",
   "templates/task-issue.md",
   "templates/trusted-train.yml",
+  "templates/ordinary-pr-metadata.yml",
   "scripts/test-slot",
   "scripts/test_slot.py",
   "adapters/codex/scripts/set-verdict",
