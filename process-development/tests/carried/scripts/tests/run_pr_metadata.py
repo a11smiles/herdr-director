@@ -1100,7 +1100,7 @@ class Validate(Values):
         below = ("Refused: PR #12's lane Standard is below High, which risk R2 requires. Raise the lane: change the "
                  "task issue's Context `Lane:` line and the PR body to High, give every new commit `Lane: High`, and "
                  "for each earlier own commit get a product-owner delivery exemption `commit <sha8> has no Lane: High "
-                 "line` (.process/project/delivery-exemptions.md). Never lower the risk below what the diff supports.")
+                 "line`. See the project delivery-exemption procedure. Never lower the risk below what the diff supports.")
         cases = {"below the floor": (self.valid(level="R1"), {}),
                  "frontend": (self.valid(domains=["authentication", "business-logic", "frontend"]), {}),
                  "authentication": (self.valid(domains=["business-logic"]), {}),

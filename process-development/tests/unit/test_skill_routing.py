@@ -7,6 +7,22 @@ from kit.runtime.dispatch import PROJECT_STAGES,STAGES
 
 
 class SkillTests(unittest.TestCase):
+    def test_scheduled_review_guides_link_the_installed_exemption_procedure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "guidance"
+            herdr_guidance(folder, "worker", "plan")
+            target = folder / "skills/record-exemption/SKILL.md"
+            procedure = target.read_text()
+            for name in ("codex-review.md", "hourly-train-build.md", "twice-daily-merge-train.md"):
+                guide = folder / "adapters/codex" / name
+                link = "../../skills/record-exemption/SKILL.md#verify-at-train-time"
+                with self.subTest(name=name):
+                    self.assertIn(f"]({link})", guide.read_text())
+                    self.assertTrue((guide.parent / link.split("#")[0]).samefile(target))
+            self.assertIn("## Verify at train time", procedure)
+            self.assertIn("verify-train <pr>", procedure)
+            self.assertIn("verify-train <prs> --apply --train <train> --report <file>", procedure)
+
     def test_every_worker_stage_has_an_explicit_instruction_set(self):
         self.assertEqual(set(STAGE_SKILLS), STAGES | PROJECT_STAGES | {"director"})
         with tempfile.TemporaryDirectory() as temp:

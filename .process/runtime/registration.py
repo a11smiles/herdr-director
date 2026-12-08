@@ -137,7 +137,8 @@ def previous_validator(root, path):
                                                    "0107c2e5f2860a0e747a3cff11d3b68c88e51d965b1e722e771008939c298b88",
                                                    "9d9be11d8af8868f3033108e853c52dd86546afccb54071dd9882764c892451e",
                                                    "1b5a9f023dc22b10adba018dd1831579e7c28e3bb11b62f85233b5b8e1bcee68",
-                                                   "c0a7006ce8557c08813573a2b55c1ed19efcda695a0597694808490beb30cc2f"},
+                                                   "c0a7006ce8557c08813573a2b55c1ed19efcda695a0597694808490beb30cc2f",
+                                                   "4f306d97bf8186d26868cf70ff3a11c08dda0b7a3794eba414a2f42f5d0fe831"},
     }
     digests = previous.get(path.relative_to(root).as_posix(), set())
     return bool(digests and path.is_file() and not path.is_symlink() and hashlib.sha256(path.read_bytes()).hexdigest() in digests)
