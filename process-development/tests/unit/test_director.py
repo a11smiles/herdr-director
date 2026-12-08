@@ -10,6 +10,16 @@ from kit.runtime.dispatch import new_state, reserve, acknowledge, settle, Refuse
 
 
 class DirectorTests(unittest.TestCase):
+    def test_reused_address_is_not_the_previous_director(self):
+        owner = dict(machine="mac",terminal="t1")
+        state = dict(owner=owner,directorLaunch=dict(owner,state="launched",id="a"*64))
+        cfg = dict(machine="mac",worktree="/project")
+        caller = dict(address="t1",state="live",cwd="/project",labels={},keep=True)
+        for matches in ([],[{"address":"t2"}]):
+            run = Mock(side_effect=[subprocess.CompletedProcess([],0,stdout=json.dumps(reply))
+                                    for reply in (caller,dict(terminals=matches))])
+            self.assertEqual(finished_local_director(cfg,state,run),not matches)
+
     def test_removed_owner_requires_exact_not_found_and_absent_launch_receipt(self):
         owner = dict(machine="mac",terminal="t3yn")
         state = dict(owner=owner,directorLaunch=dict(owner,state="launched",id="a"*64))

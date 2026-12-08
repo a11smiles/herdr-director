@@ -51,23 +51,34 @@ def finished_local_director(cfg, state, run=subprocess.run):
             or launch.get("machine") != owner["machine"] or launch.get("terminal") != owner.get("terminal")):
         return False
     terminal = address(owner["terminal"])
+    receipt = launch.get("id")
+    if not receipt:
+        return False
     try:
         info = json.loads(run(["hc","get","--json",terminal],capture_output=True,
                               text=True,timeout=10,check=True).stdout)
     except subprocess.CalledProcessError as exc:
-        if exc.returncode != 3 or "/" in terminal or not launch.get("id"):
+        if exc.returncode != 3 or "/" in terminal:
             raise
         error = json.loads(exc.stderr)["error"]
         if error.get("kind") != "not_found" or error.get("message") != f'no terminal "{terminal}"':
             raise
-        # Herdr can discard finished terminals. Check for a surviving launch
-        # under its signed receipt before allowing same-machine retirement.
-        listing = run(["hc","ls","--json","--label","process.director="+launch["id"]],
-                      capture_output=True,text=True,timeout=10,check=True)
-        return json.loads(listing.stdout)["terminals"] == []
-    return (info.get("state") == "finished" and info.get("address") == owner["terminal"]
-            and (info.get("labels") or {}).get("process.director") == launch["id"]
-            and Path(info["cwd"]).resolve() == Path(cfg["worktree"]).resolve())
+    else:
+        if info.get("address") != terminal:
+            return False
+        if not isinstance(info.get("labels"), dict):
+            return False
+        observed = info["labels"].get("process.director")
+        if observed == receipt:
+            return (info.get("state") == "finished"
+                    and Path(info["cwd"]).resolve() == Path(cfg["worktree"]).resolve())
+        if "/" in terminal:
+            return False
+    # Herdr may recycle addresses across restarts. Confirm the launch itself
+    # is absent independently of the terminal that submitted the prompt.
+    listing = run(["hc","ls","--json","--label","process.director="+receipt],
+                  capture_output=True,text=True,timeout=10,check=True)
+    return json.loads(listing.stdout).get("terminals") == []
 
 
 def open_session(store, machine, launch, observe):

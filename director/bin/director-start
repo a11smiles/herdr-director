@@ -49,8 +49,6 @@ def route(cwd, source):
     if result.get("machine") != cfg["machine"] or result.get("state") not in ("owned","launched"):
         raise ValueError("Broker could not confirm a local Director for this project")
     terminal = address(result["terminal"])
-    if terminal == source:
-        raise ValueError("Use process-director start inside the managed Director")
     state = broker("state")["state"]
     launch = state["directorLaunch"]
     target = json.loads(command(["hc","get","--json",terminal]))
@@ -58,6 +56,8 @@ def route(cwd, source):
             (target.get("labels") or {}).get("process.director")!=launch["id"] or
             Path(target["cwd"]).resolve()!=Path(cfg["worktree"]).resolve()):
         raise ValueError("Director terminal no longer matches the signed project launch")
+    if terminal == source:
+        raise ValueError("Use process-director start inside the managed Director")
     command(["hc","send",terminal,"Start. Run process-director start and continue this project's eligible work through its configured gates."])
     return f"Start delivered to {cfg['project']} Director ({terminal})."
 
