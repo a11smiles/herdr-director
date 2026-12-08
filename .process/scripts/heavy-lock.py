@@ -1481,16 +1481,25 @@ def status_report(descriptor, command):
     return report
 
 
-def reap_until_empty(waitpid, report):
+def reap_until_empty(waitpid, report, command=None):
     """The Linux keeper's loop: reaps every child, the command and each descendant the kernel reparents to it,
     passing each to `report`, and returns only when `waitpid` raises ChildProcessError (ECHILD), the kernel's statement
     that none remains."""
+    observe_group = False
     while True:
         try:
-            pid, status = waitpid(-1, 0)
+            pid, status = waitpid(-1, os.WNOHANG if observe_group else 0)
         except ChildProcessError:
             return
-        report(pid, status)
+        if pid:
+            report(pid, status)
+            if pid == command:
+                observe_group = True
+        if observe_group and group_gone(command):
+            report(0, 0)  # G/K can follow a setpgid even when no further child has exited.
+            observe_group = False
+        elif not pid:
+            time.sleep(KEEP_POLL)
 
 
 def keep_session(args, environ=None, mask=None):
@@ -1522,12 +1531,27 @@ def keep_session(args, environ=None, mask=None):
     except OSError as error:
         os.write(status, b"E%d\n" % (error.errno or errno.ENOEXEC))
         return 127
+    # This fork is the admission's only command parent. Its pidfd identifies the originally
+    # launched process even if arbitrary descendants are later reparented to this subreaper.
+    command_handle = None
+    if sys.platform.startswith("linux"):
+        try:
+            command_handle = os.pidfd_open(process.pid)
+        except (AttributeError, OSError):
+            process.kill()
+            process.wait()
+            os.write(status, b"E%d\n" % errno.ENOTSUP)
+            return 127
     try:
         os.write(status, b"R\n")
     except OSError:
         pass  # heavy-lock is gone (SIGKILL included): drop the report and keep the slot while the command lives
     quiet_descriptors()
-    reap_until_empty(os.waitpid, status_report(status, process.pid))
+    try:
+        reap_until_empty(os.waitpid, status_report(status, process.pid), process.pid)
+    finally:
+        if command_handle is not None:
+            os.close(command_handle)
     return 0
 
 
