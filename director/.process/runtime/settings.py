@@ -150,23 +150,28 @@ def expand_qa(project):
     stream = project.get("streamTests") or {}
     prefix = stream.get("command") if isinstance(stream, dict) else None
     store = project.get("offlinePnpmStore")
-    if prefix is None and store is None:
+    matrix = project.get("matrix", [])
+    if prefix is None and store is None and not (
+        isinstance(matrix, list) and any(isinstance(row, dict) and "offlineScript" in row for row in matrix)
+    ):
         return project
     if prefix is not None and not (isinstance(prefix, list) and prefix and all(isinstance(w, str) and w for w in prefix)):
         raise ValueError("streamTests.command must be a nonempty argv")
     if store is not None and not (isinstance(store, str) and store.startswith("/")):
         raise ValueError("offlinePnpmStore must be an absolute path")
     rows = []
-    matrix = project.get("matrix", [])
     if not isinstance(matrix, list):
         raise ValueError("matrix must be a list")
     for row in matrix:
         if not isinstance(row, dict):
             raise ValueError("each matrix row must be an object")
         if "offlineScript" in row:
-            if not store or "command" in row or not isinstance(row["offlineScript"], str) or not row["offlineScript"]:
-                raise ValueError("offlineScript requires offlinePnpmStore and replaces command")
-            row = {**row, "command": ["@process/scripts/pnpm-offline-check", row["offlineScript"], store]}
+            if "command" in row or not isinstance(row["offlineScript"], str) or not row["offlineScript"]:
+                raise ValueError("offlineScript must name a package script and replaces command")
+            command = ["@process/scripts/pnpm-offline-check", row["offlineScript"]]
+            if store is not None:
+                command.append(store)
+            row = {**row, "command": command}
             del row["offlineScript"]
         elif prefix and "stream" in row and "command" not in row:
             row = {**row, "heavy": row.get("heavy", True), "command": [*prefix, row["stream"]]}

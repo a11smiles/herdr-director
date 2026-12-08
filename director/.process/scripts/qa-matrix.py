@@ -1180,6 +1180,15 @@ def run_entries(entries, fixture, exemptions, number, clone, folder, path, envir
 
 
 def run(number, environ, ref=None):
+    """Preserve the caller's mask even when a signal handler interrupts a mask transition."""
+    original = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    try:
+        return run_matrix(number, environ, ref)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, original)
+
+
+def run_matrix(number, environ, ref=None):
     """The exit code of running every row of PR `number`'s base matrix at its head; a Failure when nothing can run. With
     `ref`, (commit,
     chosen ids) and no `number`: the chosen rows at that commit, in a new evidence folder, with no gh call."""
@@ -1205,8 +1214,8 @@ def run(number, environ, ref=None):
         path = os.path.join(parent, "pr-%s-%s" % (number, head))
     clone = os.path.join(path, "clone")
     folder = open_folder(path)
-    held = signal.pthread_sigmask(signal.SIG_BLOCK, CAUGHT)  # delivered only inside unblocked(), so never mid-cleanup
     try:
+        held = signal.pthread_sigmask(signal.SIG_BLOCK, CAUGHT)
         if os.path.lexists(clone):
             raise Failure("qa-matrix: %s already exists" % clone)
         try:
@@ -1244,7 +1253,6 @@ def run(number, environ, ref=None):
         write_evidence(folder, path, subject, head, rows, timing)
         check_in_place(path, folder)
     finally:
-        signal.pthread_sigmask(signal.SIG_SETMASK, held)
         if ref:
             with contextlib.suppress(OSError):
                 os.rmdir(path)  # only an empty folder goes: a run that wrote evidence keeps it

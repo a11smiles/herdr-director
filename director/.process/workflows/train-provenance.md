@@ -5,10 +5,11 @@ pull request, and the loop that merges the train. Each loop's prompt points to
 this file. The loop that reviews single pull requests follows the reviewer
 role's Provenance entry in [reviewer.md](../roles/reviewer.md) instead.
 
+Set `kit=/run/process-kit` in the managed worker or `kit="$HOME/.process"` on the host.
 The check is the provenance skill, run on the train pull request. It runs
-`.process/scripts/provenance-check --pr <n>` and, only when
+`"$kit/scripts/provenance-check" --pr <n>` and, only when
 `PROVENANCE_LLM_URL` is set and the script exists,
-`.process/scripts/provenance-locate --pr <n>`; otherwise it writes `NOT-RUN`.
+`"$kit/scripts/provenance-locate" --pr <n>`; otherwise it writes `NOT-RUN`.
 The checks don't change what a train needs in order to merge beyond the wait
 in rule 3.
 

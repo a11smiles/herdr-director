@@ -112,6 +112,15 @@ class RegistrationTests(unittest.TestCase):
             self.assertEqual(Path(cfg["worktree"]), (root/"first").resolve())
             self.assertFalse(cfg["dispatchEnabled"] or cfg["trainEnabled"])
             project=root/"first"
+            config_path = Path(results[0]["config"])
+            rotated = "sha256:" + "2" * 64
+            run(cli, "register", "--project", project, "--worker-image", rotated)
+            self.assertEqual(json.loads(config_path.read_bytes()), {**cfg, "workerImage": rotated})
+            run(cli, "register", "--project", project)
+            self.assertNotEqual(run(cli, "register", "--project", project, "--worker-image", "mutable:latest",
+                                    check=False).returncode, 0)
+            cfg["workerImage"] = rotated
+            self.assertEqual(json.loads(config_path.read_bytes()), cfg)
             self.assertEqual(sorted(p.name for p in (project/".process").iterdir()),
                              ["journal.allowed-signers", "project.json"])
             self.assertEqual((project/".process/journal.allowed-signers").read_text(), allowed.read_text())

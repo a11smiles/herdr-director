@@ -504,4 +504,8 @@ def main(args):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        print("open-pr: interrupted", file=sys.stderr)
+        sys.exit(130)

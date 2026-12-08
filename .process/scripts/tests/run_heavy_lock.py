@@ -26,6 +26,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import unittest.mock
@@ -55,19 +56,32 @@ QUIET = ("import os, sys\n"
          "os.dup2(null, 2)\n"
          "os.execv(sys.argv[1], sys.argv[1:])\n")
 # Runs heavy-lock.py (argv[1])'s main on argv[4:], with a Popen that, once the command has started, writes its process
-# ID to argv[3] and sends this process signal argv[2]: a real signal arriving just as the command starts.
-SIGNAL_AT_SPAWN = ("import importlib.util, os, subprocess, sys\n"
+# ID to argv[3] and sends heavy-lock (this process, recorded at its start) signal argv[2]: a real signal arriving just as
+# the command starts. It names heavy-lock's pid rather than os.getpid(), so the signal still reaches heavy-lock when the
+# command is started by a process forked from it.
+LAUNCH_DRIVER = ("import importlib.util, os, subprocess, sys, time\n"
                    "spec = importlib.util.spec_from_file_location('heavy_lock', sys.argv[1])\n"
                    "module = importlib.util.module_from_spec(spec)\n"
-                   "spec.loader.exec_module(module)\n"
-                   "class Signaled(subprocess.Popen):\n"
-                   "    def __init__(self, *args, **options):\n"
-                   "        super().__init__(*args, **options)\n"
-                   "        with open(sys.argv[3] + '.tmp', 'w') as f:\n"
-                   "            f.write(str(self.pid))\n"
-                   "        os.rename(sys.argv[3] + '.tmp', sys.argv[3])\n"
-                   "        os.kill(os.getpid(), int(sys.argv[2]))\n"
-                   "subprocess.Popen = Signaled\n"
+                   "spec.loader.exec_module(module)\n")
+LAUNCH_HOOK = ("if sys.platform.startswith('linux'):\n"
+               "    original = module.KeptCommand.launched\n"
+               "    def launched(self):\n"
+               "        original(self)\n"
+               "        after_launch(self.pid)\n"
+               "    module.KeptCommand.launched = launched\n"
+               "else:\n"
+               "    class Observed(subprocess.Popen):\n"
+               "        def __init__(self, *args, **options):\n"
+               "            super().__init__(*args, **options)\n"
+               "            after_launch(self.pid)\n"
+               "    module.subprocess.Popen = Observed\n")
+SIGNAL_AT_SPAWN = (LAUNCH_DRIVER +
+                   "heavy_lock = os.getpid()\n"
+                   "def after_launch(pid):\n"
+                   "    with open(sys.argv[3] + '.tmp', 'w') as f:\n"
+                   "        f.write(str(pid))\n"
+                   "    os.rename(sys.argv[3] + '.tmp', sys.argv[3])\n"
+                   "    os.kill(heavy_lock, int(sys.argv[2]))\n" + LAUNCH_HOOK +
                    "sys.exit(module.main(sys.argv[4:]))\n")
 
 
@@ -145,7 +159,9 @@ LANE_DRIVER = ("import importlib.util, os, signal, subprocess, sys, time\n" +
                "                    raise RuntimeError('outer lock did not forward termination')\n" +
                "                time.sleep(0.01)\n" +
                "    subprocess.Popen = Paused\n" +
-               "sys.exit(module.main(sys.argv[1:], lock=True))\n")
+               "args = sys.argv[1:]\n"
+               "entry = args[:1] == ['--project-entry']\n"
+               "sys.exit(module.main(args[1:] if entry else args, lock=True, project_entry=entry))\n")
 LANE = os.path.join(here, "..")
 with open(os.path.join(here, "..", "..", "project.json"), encoding="utf-8") as project_source:
     CONFIGURED_WRAPPER = os.path.basename(json.load(project_source)["heavyRuns"]["wrapper"])
@@ -160,6 +176,135 @@ LEADER = ("import os, subprocess, sys, time\n"
           "         'time.sleep(%d)\\n')\n"
           "subprocess.Popen([sys.executable, '-I', '-c', child, sys.argv[1]])\n"
           "time.sleep(%d)\n" % (LIMIT, LIMIT))
+# A heavy workload that keeps no slot descriptor (#1902): WORKLOAD <mode> <ready> <release> [<go>]. A worker mode points
+# 0-2 at the null device, closes every inherited descriptor above 2 through the descriptor limit, exits 99 without its
+# ready file if any is still open (listing /dev/fd or /proc/self/fd), then writes its process ID to <ready> and runs
+# until <release> exists or LIMIT seconds pass. "worker" stays where it starts; "setsid" first leaves the session;
+# "nested-group" first moves to a new process group of its own and ignores SIGTERM. A leader mode writes its own process
+# ID to <ready>.leader, starts its worker (a distinct process) and waits for that worker's ready file: "leader" starts
+# "worker", "setsid-leader" starts "setsid", and "stubborn" ignores SIGTERM and starts "nested-group". Then the leader
+# exits 0 at once when <go> is "-", waits for <go> to exist and exits 0 otherwise, or, with no <go>, runs as the worker
+# does (until <release>).
+WORKLOAD = ("import os, resource, signal, subprocess, sys, time\n"
+            "mode, ready, release = sys.argv[1:4]\n"
+            "def publish(path, value):\n"
+            "    with open(path + '.tmp', 'w') as f:\n"
+            "        f.write(str(value))\n"
+            "    os.rename(path + '.tmp', path)\n"
+            "def wait_for(path):\n"
+            "    end = time.monotonic() + %d\n"
+            "    while not os.path.exists(path) and time.monotonic() < end:\n"
+            "        time.sleep(0.02)\n"
+            "def is_open(descriptor):\n"
+            "    try:\n"
+            "        os.fstat(descriptor)\n"
+            "    except OSError:\n"
+            "        return False\n"
+            "    return True\n"
+            "def close_inherited():\n"
+            "    null = os.open(os.devnull, os.O_RDWR)\n"
+            "    for descriptor in (0, 1, 2):\n"
+            "        os.dup2(null, descriptor)\n"
+            "    soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]\n"
+            "    os.closerange(3, os.sysconf('SC_OPEN_MAX') if soft == resource.RLIM_INFINITY else soft)\n"
+            "    folder = '/proc/self/fd' if sys.platform.startswith('linux') else '/dev/fd'\n"
+            "    if [name for name in os.listdir(folder) if int(name) > 2 and is_open(int(name))]:\n"
+            "        sys.exit(99)\n"
+            "if mode in ('worker', 'setsid', 'nested-group'):\n"
+            "    if mode == 'setsid':\n"
+            "        os.setsid()\n"
+            "    if mode == 'nested-group':\n"
+            "        os.setpgid(0, 0)\n"
+            "        signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "    close_inherited()\n"
+            "    publish(ready, os.getpid())\n"
+            "    wait_for(release)\n"
+            "    sys.exit(0)\n"
+            "if mode == 'stubborn':\n"
+            "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "publish(ready + '.leader', os.getpid())\n"
+            "worker = {'leader': 'worker', 'setsid-leader': 'setsid', 'stubborn': 'nested-group'}[mode]\n"
+            "subprocess.Popen([sys.executable, '-I', os.path.abspath(__file__), worker, ready, release],\n"
+            "                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            "wait_for(ready)\n"
+            "if len(sys.argv) < 5:\n"
+            "    wait_for(release)\n"
+            "elif sys.argv[4] != '-':\n"
+            "    wait_for(sys.argv[4])\n"
+            "sys.exit(0)\n" % LIMIT)
+# Runs heavy-lock.py (argv[1])'s main on argv[3:] with a Popen that, once the command is started, waits for the file
+# argv[2] (the command's ready file) and then pauses until killed: heavy-lock stopped right after the launch.
+LAUNCH_PAUSE = (LAUNCH_DRIVER +
+                "def after_launch(pid):\n"
+                "    with open(sys.argv[2] + '.paused.tmp', 'w') as f:\n"
+                "        f.write(str(pid))\n"
+                "    os.rename(sys.argv[2] + '.paused.tmp', sys.argv[2] + '.paused')\n"
+                "    time.sleep(%d)\n" % LIMIT + LAUNCH_HOOK +
+                "sys.exit(module.main(sys.argv[3:]))\n")
+# Runs heavy-lock.py (argv[1])'s main on argv[3:] with its release replaced: it writes this process's ID to argv[2] and
+# pauses until killed, so heavy-lock stops after run() and its hand-off, before main() releases anything.
+RELEASE_PAUSE = ("import importlib.util, os, sys, time\n"
+                 "spec = importlib.util.spec_from_file_location('heavy_lock', sys.argv[1])\n"
+                 "module = importlib.util.module_from_spec(spec)\n"
+                 "spec.loader.exec_module(module)\n"
+                 "def paused(*args, **options):\n"
+                 "    with open(sys.argv[2] + '.tmp', 'w') as f:\n"
+                 "        f.write(str(os.getpid()))\n"
+                 "    os.rename(sys.argv[2] + '.tmp', sys.argv[2])\n"
+                 "    time.sleep(%d)\n"
+                 "module.release = paused\n"
+                 "sys.exit(module.main(sys.argv[3:]))\n" % LIMIT)
+# Runs heavy-lock.py (argv[1])'s main on argv[4:] with GRACE 0.2 and stop() wrapped: once the real stop() returns, it
+# writes argv[2] and pauses until killed, so heavy-lock is still alive after stop() killed the command group.
+STOP_PAUSE = ("import importlib.util, sys, time\n"
+              "spec = importlib.util.spec_from_file_location('heavy_lock', sys.argv[1])\n"
+              "module = importlib.util.module_from_spec(spec)\n"
+              "spec.loader.exec_module(module)\n"
+              "module.GRACE = 0.2\n"
+              "real = module.stop\n"
+              "def paused(*args, **options):\n"
+              "    real(*args, **options)\n"
+              "    open(sys.argv[2], 'w').close()\n"
+              "    time.sleep(%d)\n"
+              "module.stop = paused\n"
+              "sys.exit(module.main(sys.argv[3:]))\n" % LIMIT)
+# Runs heavy-lock.py (argv[1])'s main on argv[3:] with the macOS kernel snapshot replaced by literal tables: within each
+# scan, the first snapshot holds only a foreign process A (start 1000) and later ones also hold S, a successor whose
+# start 900 is earlier than A's, in the session being scanned. Once the file argv[2] exists, every snapshot holds only
+# A. inspect gives A a foreign session and S the scanned session.
+SUCCESSOR = ("import importlib.util, os, sys\n"
+             "spec = importlib.util.spec_from_file_location('heavy_lock', sys.argv[1])\n"
+             "module = importlib.util.module_from_spec(spec)\n"
+             "spec.loader.exec_module(module)\n"
+             "A, S, scanned, taken = 4100, 4200, [], []\n"
+             "real = module.session_empty\n"
+             "def session_empty(pid, take_snapshot, inspect):\n"
+             "    scanned.append(pid)\n"
+             "    taken.clear()\n"
+             "    return real(pid, take_snapshot, inspect)\n"
+             "def snapshot():\n"
+             "    taken.append(1)\n"
+             "    if os.path.exists(sys.argv[2]) or len(taken) == 1:\n"
+             "        return [(A, (1000, 0))]\n"
+             "    return [(A, (1000, 0)), (S, (900, 0))]\n"
+             "def inspect(pid):\n"
+             "    return (1, (1000, 0)) if pid == A else (scanned[-1], (900, 0))\n"
+             "module.session_empty = session_empty\n"
+             "module.snapshot = snapshot\n"
+             "module.inspect_process = inspect\n"
+             "sys.exit(module.main(sys.argv[3:]))\n")
+# The 648-byte macOS kinfo_proc record: kp_proc.p_starttime (seconds, microseconds) at 0, p_stat at 36, p_pid at 40.
+RECORD_SIZE = 648
+
+
+def kinfo(pid, start, stat=2):
+    """One kinfo_proc record of process `pid` started at (seconds, microseconds) `start`, in state `stat` (2 runs, 5 is
+    a zombie)."""
+    found = bytearray(RECORD_SIZE)
+    struct.pack_into("qi", found, 0, *start)
+    struct.pack_into("b", found, 36, stat)
+    struct.pack_into("i", found, 40, pid)
+    return bytes(found)
 
 
 # macOS extended ACLs (#1858). On Linux a POSIX access ACL's named entries are effective only through its mask, which
@@ -375,6 +520,30 @@ class TreeCase(unittest.TestCase):
             time.sleep(0.02)
         with open(path) as f:
             return int(f.read())
+
+    def wait_gone(self, pid):
+        """Waits until process `pid` has ended and been reaped."""
+        end = time.monotonic() + LIMIT
+        while alive(pid):
+            self.assertLess(time.monotonic(), end, "timed out waiting for process %d to end" % pid)
+            time.sleep(0.02)
+
+    def wait_free(self, slot):
+        """Waits until no process holds the flock of the lock folder's file `slot`, taking and dropping it once."""
+        end = time.monotonic() + LIMIT
+        while True:
+            with open(os.path.join(self.lock_dir, slot), "a+") as found:
+                try:
+                    fcntl.flock(found, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return
+                except BlockingIOError:
+                    pass
+            self.assertLess(time.monotonic(), end, "timed out waiting for %s to be released" % slot)
+            time.sleep(0.02)
+
+    def reclaimed(self, slot, pid, command):
+        """The line a run prints when it takes `slot` from the stale holder `pid` running `command`."""
+        return "heavy-lock: reclaimed %s from a stale holder whose process is gone" % self.holder(slot, pid, command)
 
     def hold(self, wait=0, env=None):
         """A heavy-lock process holding a HOLD: (the process, the HOLD's command, its pid, its release file)."""
@@ -1348,18 +1517,22 @@ class WrapperInterruptTests(TreeCase):
                     held.append(number)
         return held
 
+    def lane_env(self, **extra):
+        """The environment that runs the real configured wrapper on this test's synthetic tools, plus `extra`."""
+        return self.env(PATH=self.bin + os.pathsep + os.environ.get("PATH", os.defpath),
+                        SYNTHETIC_PROJECT=os.path.join(self.tmp, ".process", "project.json"),
+                        SYNTHETIC_HOME=os.path.join(self.tmp, "home"),
+                        SYNTHETIC_LANE=os.path.join(LANE, CONFIGURED_SCRIPT), SYNTHETIC_LANE_DIR=self.lane_dir,
+                        SYNTHETIC_DOTNET=os.path.join(self.bin, "dotnet"), SYNTHETIC_POOL="qa",
+                        TEST_SLOT_DIR=os.path.join(self.tmp, "test-slots"), TEST_SLOT_LOAD="0", **extra)
+
     def interrupted(self, number, at_spawn=False):
         """(heavy-lock's exit code, whether the synthetic pnpm outlived it, the reviewer slot's record, the wrapper's
         slots still held) after heavy-lock gets signal `number` while the wrapper runs pnpm test, read the moment
         heavy-lock has ended; whatever outlived it is killed, group and all."""
         self.count += 1
         pidfile = os.path.join(self.tmp, "pid-%d" % self.count)
-        env = self.env(PATH=self.bin + os.pathsep + os.environ.get("PATH", os.defpath), SYNTHETIC_PID=pidfile,
-                       SYNTHETIC_PROJECT=os.path.join(self.tmp, ".process", "project.json"),
-                       SYNTHETIC_HOME=os.path.join(self.tmp, "home"),
-                       SYNTHETIC_LANE=os.path.join(LANE, CONFIGURED_SCRIPT), SYNTHETIC_LANE_DIR=self.lane_dir,
-                       SYNTHETIC_DOTNET=os.path.join(self.bin, "dotnet"), SYNTHETIC_POOL="qa",
-                       TEST_SLOT_DIR=os.path.join(self.tmp, "test-slots"), TEST_SLOT_LOAD="0")
+        env = self.lane_env(SYNTHETIC_PID=pidfile)
         boundary = pidfile + ".boundary"
         if at_spawn:
             env["SYNTHETIC_SPAWN_BOUNDARY"] = boundary
@@ -1399,6 +1572,667 @@ class WrapperInterruptTests(TreeCase):
             with self.subTest(at_spawn=at_spawn):
                 self.assertEqual((129, False, "", []), self.interrupted(signal.SIGHUP, at_spawn))
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the configured wrapper starts through test-slot, whose "
+                         "runner calls setsid(): on macOS that workload has left the run's session, criterion 1's "
+                         "documented limitation (#1902)")
+    def test_a_killed_heavy_lock_keeps_the_slot_for_a_nested_workload_group_on_the_configured_wrapper(self):
+        """#1902: the synthetic pnpm, in the configured wrapper's workload group, starts a worker in it that keeps
+        no slot descriptor, waits for a go file and exits 0. SIGKILL goes to heavy-lock's own pid only; once the leader,
+        the wrapper and the admission that holds slot-1 have all ended, a competitor is still refused while the worker
+        lives, and the next run reclaims the slot after it."""
+        workload = os.path.join(self.tmp, "workload.py")
+        with open(workload, "w") as f:
+            f.write(WORKLOAD)
+        with open(os.path.join(self.bin, "pnpm"), "w") as f:
+            f.write("#!/bin/sh\n[ -n \"$SYNTHETIC_GO\" ] || exit 0\n"
+                    "exec python3 -I \"$SYNTHETIC_WORKLOAD\" leader \"$SYNTHETIC_READY\" \"$SYNTHETIC_RELEASE\" "
+                    "\"$SYNTHETIC_GO\"\n")
+        self.count += 1
+        ready = os.path.join(self.tmp, "ready-%d" % self.count)
+        release, go = ready + ".release", ready + ".go"
+        self.releases.append(release)
+        process = self.start(["--wait", "0", "--wait", "0", "pnpm", "test"], self.lane_env(
+            SYNTHETIC_WORKLOAD=workload, SYNTHETIC_READY=ready, SYNTHETIC_RELEASE=release, SYNTHETIC_GO=go))
+        worker = self.wait_for(ready)
+        self.addCleanup(self.kill_group, worker)
+        leader = self.wait_for(ready + ".leader")
+        holder = json.loads(self.reviewer_text())  # the admission entry holding slot-1
+        os.kill(process.pid, signal.SIGKILL)
+        code = process.wait(timeout=LIMIT)
+        with open(go, "w"):
+            pass
+        for pid in (leader, holder["pid"]):
+            self.wait_gone(pid)
+        competitor = self.finish(self.start(["--wait", "0", "--wait", "0", "pnpm", "test"], self.lane_env()))
+        refused = (competitor[0], any("slot-1" in line for line in competitor[2]), alive(worker))
+        with open(release, "w"):
+            pass
+        self.wait_gone(worker)
+        self.wait_free("slot-1")
+        admitted = self.finish(self.start(["--wait", "5", "--wait", "0", "pnpm", "test"], self.lane_env()))
+        self.assertEqual((-9, 3, True, True, 0, True), (code,) + refused + (
+            admitted[0], self.reclaimed("slot-1", holder["pid"], holder["command"]) in admitted[2]))
+
+
+class WrapperKilledTests(TreeCase):
+    """main and run (#1902): heavy-lock killed with SIGKILL, sent to its own pid only and never a group, never lets a
+    second heavy run start while the first's command, or any process in the session it leads, still runs, even when that
+    workload keeps no slot descriptor. A competitor --wait 0 is refused with a line naming slot-1 while the workload
+    lives; once it has ended, the next run reclaims the slot from the stale holder. Where the real heavy-lock bash wrapper
+    runs, its python3 is this test's interpreter."""
+
+    def setUp(self):
+        super().setUp()
+        self.bin = os.path.join(self.tmp, "bin")
+        os.mkdir(self.bin)
+        os.symlink(sys.executable, os.path.join(self.bin, "python3"))
+        self.workload = os.path.join(self.tmp, "workload.py")
+        with open(self.workload, "w") as f:
+            f.write(WORKLOAD)
+
+    def wrapper_env(self):
+        return self.env(PATH=self.bin + os.pathsep + os.environ.get("PATH", os.defpath))
+
+    def workload_command(self, mode, go=None):
+        """(the WORKLOAD command in `mode`, its ready file, its release file). `go` "-" makes a leader exit at once,
+        "file" makes it wait for a go file, the command's last argument: its ready file followed by .go."""
+        self.count += 1
+        ready = os.path.join(self.tmp, "ready-%d" % self.count)
+        release = ready + ".release"
+        self.releases.append(release)
+        tail = {None: [], "-": ["-"], "file": [ready + ".go"]}[go]
+        return [sys.executable, "-I", self.workload, mode, ready, release] + tail, ready, release
+
+    def kill(self, pid):
+        if alive(pid):
+            os.kill(pid, signal.SIGKILL)  # by its process ID
+
+    def started(self, ready, *names):
+        """The process IDs the workload published: its worker's from `ready`, then each of `names`' (ready + name);
+        each is killed by its pid in cleanup."""
+        found = [self.wait_for(ready + name) for name in ("",) + names]
+        for pid in found:
+            self.addCleanup(self.kill, pid)
+        return found
+
+    def killed(self, process):
+        """The exit status of `process` after SIGKILL to its own pid."""
+        os.kill(process.pid, signal.SIGKILL)
+        return process.wait(timeout=LIMIT)
+
+    def outcome(self, worker, release):
+        """(a competitor --wait 0's exit code, whether a line of its stderr names slot-1, whether the worker still lives
+        after it returns, then a competitor --wait 5's (exit code, stdout, stderr lines) once the worker has been
+        released, has ended and slot-1 is free)."""
+        code, out, err = self.run_lock(["--wait", "0", sys.executable, "-I", "-c", "pass"])
+        refused = (code, any("slot-1" in line for line in err), alive(worker))
+        with open(release, "w"):
+            pass
+        self.wait_gone(worker)
+        self.wait_free("slot-1")
+        return refused + (self.run_lock(["--wait", "5", sys.executable, "-I", "-c", "pass"]),)
+
+    def expected(self, pid, command):
+        """The outcome when heavy-lock `pid` running `command` was killed and the slot is kept for its workload."""
+        return (3, True, True, (0, "", [self.reclaimed("slot-1", pid, command)]))
+
+    def test_a_killed_heavy_lock_keeps_the_slot_while_its_command_runs_without_the_descriptor(self):
+        command, ready, release = self.workload_command("worker")
+        process = self.start(["--wait", "0"] + command, self.wrapper_env(), program=[self.wrapper])
+        worker, = self.started(ready)
+        code = self.killed(process)
+        self.assertEqual((-9,) + self.expected(process.pid, command), (code,) + self.outcome(worker, release))
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.getuid() != 0, "ordinary macOS user required")
+    def test_foreign_denial_releases_but_own_denial_retains_the_orphan_slot(self):
+        # The PID and credentials are real. Only the session-inspection error is injected.
+        denied = os.path.join(self.tmp, "denied")
+        seen = os.path.join(self.tmp, "seen")
+        with open(self.script) as source:
+            before, entry = source.read().rsplit('if __name__ == "__main__":', 1)
+        with open(self.script, "w") as target:
+            target.write(before + """
+real_getsid = os.getsid
+def fixture_getsid(pid):
+    if os.path.exists(%r):
+        with open(%r) as marker:
+            blocked = int(marker.read())
+        if pid == blocked:
+            marker = %r
+            temporary = marker + '.' + str(os.getpid())
+            with open(temporary, 'w') as observed:
+                observed.write(str(pid))
+            os.replace(temporary, marker)
+            raise PermissionError(errno.EPERM, 'injected session inspection denial')
+    return real_getsid(pid)
+os.getsid = fixture_getsid
+""" % (denied, denied, seen) + 'if __name__ == "__main__":' + entry)
+        for pid, expected in ((1, 0), (os.getpid(), 3)):
+            with self.subTest(pid=pid):
+                command, ready, release = self.workload_command("worker")
+                process = self.start(["--wait", "0"] + command, self.wrapper_env(), program=[self.wrapper])
+                worker, = self.started(ready)
+                self.assertEqual(self.killed(process), -9)
+                with open(denied, "w") as marker:
+                    marker.write(str(pid))
+                try:
+                    with open(release, "w"):
+                        pass
+                    self.wait_gone(worker)
+                    self.assertEqual(self.wait_for(seen), pid)
+                    wait = "5" if expected == 0 else "0"
+                    code, _, err = self.run_lock(["--wait", wait, sys.executable, "-I", "-c", "pass"])
+                    self.assertEqual(code, expected, err)
+                    if expected == 0:
+                        self.assertIn(self.reclaimed("slot-1", process.pid, command), err)
+                finally:
+                    os.unlink(denied)
+                    if os.path.exists(seen):
+                        os.unlink(seen)
+                    self.wait_free("slot-1")
+
+    def test_a_sigkill_to_the_wrappers_whole_group_keeps_the_slot_while_its_command_runs(self):
+        """The real wrapper starts in a session of its own, so its group is heavy-lock's; SIGKILL goes to that whole
+        group (killpg), as a terminal or a supervisor may send it. The keeper must not be in it (Codex security review,
+        2026-12-02, criterion 1)."""
+        command, ready, release = self.workload_command("worker")
+        process = subprocess.Popen([self.wrapper, "--wait", "0"] + command, cwd=self.tmp, env=self.wrapper_env(),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                   preexec_fn=default_interrupt, start_new_session=True)
+        self.processes.append(process)
+        worker, = self.started(ready)
+        os.killpg(process.pid, signal.SIGKILL)
+        code = process.wait(timeout=LIMIT)
+        self.assertEqual((-9,) + self.expected(process.pid, command), (code,) + self.outcome(worker, release))
+
+    def test_a_killed_heavy_lock_keeps_the_slot_while_a_descendant_runs_after_its_leader_exits(self):
+        command, ready, release = self.workload_command("leader", "file")
+        process = self.start(["--wait", "0"] + command, self.wrapper_env(), program=[self.wrapper])
+        worker, leader = self.started(ready, ".leader")
+        code = self.killed(process)
+        with open(command[-1], "w"):
+            pass
+        self.wait_gone(leader)
+        self.assertEqual((-9,) + self.expected(process.pid, command), (code,) + self.outcome(worker, release))
+
+    def test_a_killed_heavy_lock_keeps_the_slot_at_the_launch_boundary(self):
+        """heavy-lock is paused right after the launch, before it waits on the command, and killed there."""
+        command, ready, release = self.workload_command("worker")
+        driver = os.path.join(self.tmp, "launch-pause.py")
+        with open(driver, "w") as f:
+            f.write(LAUNCH_PAUSE)
+        process = self.start([self.script, ready, "--wait", "0"] + command, program=[sys.executable, "-I", "-B", driver])
+        worker, = self.started(ready)
+        self.assertEqual(self.wait_for(ready + ".paused"), worker)
+        code = self.killed(process)
+        self.assertEqual((-9,) + self.expected(process.pid, command), (code,) + self.outcome(worker, release))
+
+    def test_a_killed_heavy_lock_keeps_the_slot_after_its_leader_exits_and_cleanup_ran(self):
+        """The leader exits 0 on its own, leaving its worker; heavy-lock is paused after run() and its hand-off, before
+        main() releases anything, and killed there."""
+        command, ready, release = self.workload_command("leader", "-")
+        marker = ready + ".released"
+        driver = os.path.join(self.tmp, "release-pause.py")
+        with open(driver, "w") as f:
+            f.write(RELEASE_PAUSE)
+        process = self.start([self.script, marker, "--wait", "0"] + command,
+                             program=[sys.executable, "-I", "-B", driver])
+        worker, leader = self.started(ready, ".leader")
+        self.wait_for(marker)
+        code = self.killed(process)
+        self.assertEqual((-9,) + self.expected(process.pid, command), (code,) + self.outcome(worker, release))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the Linux keeper is the child subreaper (#1902)")
+    def test_on_linux_a_killed_heavy_lock_keeps_the_slot_for_a_worker_that_left_the_session(self):
+        """The worker calls setsid() and closes its descriptors; heavy-lock is killed before the command exits, so the
+        keeper's exit report fails, and the command is reaped first."""
+        command, ready, release = self.workload_command("setsid-leader", "file")
+        process = self.start(["--wait", "0"] + command, self.wrapper_env(), program=[self.wrapper])
+        worker, leader = self.started(ready, ".leader")
+        code = self.killed(process)
+        with open(command[-1], "w"):
+            pass
+        self.wait_gone(leader)
+        self.assertEqual((-9,) + self.expected(process.pid, command), (code,) + self.outcome(worker, release))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the Linux keeper is outside the group stop() kills (#1902)")
+    def test_on_linux_stop_kills_the_command_group_and_the_keeper_keeps_the_slot_for_a_nested_group(self):
+        """The command ignores SIGTERM, so stop() reaches its group SIGKILL; its worker, in a nested group, ignores
+        SIGTERM and survives. heavy-lock, still alive after stop() returns, is then killed by its pid."""
+        command, ready, release = self.workload_command("stubborn")
+        stopped = ready + ".stopped"
+        driver = os.path.join(self.tmp, "stop-pause.py")
+        with open(driver, "w") as f:
+            f.write(STOP_PAUSE)
+        process = self.start([self.script, stopped, "--wait", "0"] + command,
+                             program=[sys.executable, "-I", "-B", driver])
+        worker, leader = self.started(ready, ".leader")
+        process.send_signal(signal.SIGTERM)
+        end = time.monotonic() + LIMIT
+        while not os.path.exists(stopped):
+            self.assertLess(time.monotonic(), end, "stop() never returned")
+            time.sleep(0.02)
+        self.wait_gone(leader)
+        after_stop = alive(worker)
+        code = self.killed(process)
+        self.assertEqual((True, -9) + self.expected(process.pid, command),
+                         (after_stop, code) + self.outcome(worker, release))
+
+
+class SessionScanTests(unittest.TestCase):
+    """scan_session (#1902): one scan of a kernel snapshot says the session `pid` leads is empty only when every
+    snapshot process was inspected, still has its snapshot start time and is in another session; injected tables, no
+    real processes."""
+
+    @staticmethod
+    def scan(processes, table):
+        """scan_session for session 77 over `processes`, inspect answering from `table` (raising an exception there)."""
+
+        def inspect(pid):
+            found = table[pid]
+            if isinstance(found, BaseException):
+                raise found
+            return found
+
+        return load_module().scan_session(77, processes, inspect)
+
+    def test_a_process_that_ended_after_the_snapshot_leaves_the_scan_unclean_and_its_successor_is_found(self):
+        """W forked S and exited between the snapshot and its inspection; the next scan's snapshot holds S."""
+        self.assertEqual((False, False), (self.scan([(10, (1, 0))], {10: ProcessLookupError(10)}),
+                                          self.scan([(11, (2, 0))], {11: (77, (2, 0))})))
+
+    def test_a_reused_pid_leaves_the_scan_unclean(self):
+        self.assertFalse(self.scan([(10, (1, 0))], {10: (55, (9, 0))}))
+
+    def test_only_a_clean_scan_of_foreign_processes_is_empty(self):
+        self.assertEqual((True, False), (self.scan([(10, (1, 0)), (11, (2, 0))], {10: (55, (1, 0)), 11: (56, (2, 0))}),
+                                         self.scan([(10, (1, 0))], {10: OSError(errno.EPERM, "denied")})))
+
+
+class RunningTests(unittest.TestCase):
+    """running (#1902, the zombie fix): a snapshot leaves out zombies (kp_proc.p_stat SZOMB, 5), which run nothing.
+    macOS's getsid() raises ESRCH for a zombie, and a zombie can last for days (measured at planning: pid 6947,
+    LogiTuneProvider, a zombie for 769417 s), so a scan that inspected one would never be clean."""
+
+    def test_a_zombie_record_is_left_out_and_a_live_one_is_kept(self):
+        self.assertEqual([(11, (2, 0))], load_module().running(kinfo(10, (1, 0), 5) + kinfo(11, (2, 0))))
+
+
+class SnapshotTests(unittest.TestCase):
+    """snapshot (#1902): one complete, atomic KERN_PROC_ALL table as [(pid, (seconds, microseconds))], read through an
+    injected sysctl(mib, size), which answers the size it needs when `size` is None and the table's bytes otherwise."""
+
+    @staticmethod
+    def sysctl(fills):
+        """A sysctl whose size queries answer two records and whose fills give the next of `fills`, raising it when it
+        is an exception."""
+
+        def sysctl(mib, size):
+            if size is None:
+                return 2 * RECORD_SIZE
+            found = fills.pop(0)
+            if isinstance(found, BaseException):
+                raise found
+            return found
+
+        return sysctl
+
+    def test_a_buffer_the_table_outgrew_is_sized_again_and_the_whole_table_is_read(self):
+        module = load_module()
+        found = module.snapshot(self.sysctl([OSError(errno.ENOMEM, "full"), kinfo(10, (1, 0)) + kinfo(11, (2, 0))]))
+        self.assertEqual(([(10, (1, 0)), (11, (2, 0))], False),
+                         (found, module.scan_session(77, found, {10: (55, (1, 0)), 11: (77, (2, 0))}.get)))
+
+    def test_a_partial_record_or_a_table_that_never_fits_raises(self):
+        module = load_module()
+        for label, fills in (("partial", [kinfo(10, (1, 0)) + b"\0"]), ("never fits", [OSError(errno.ENOMEM, "full")] * 8)):
+            with self.subTest(label), self.assertRaises((OSError, ValueError)):
+                module.snapshot(self.sysctl(list(fills)))
+
+    @unittest.skipUnless(sys.platform == "darwin", "KERN_PROC_ALL is the macOS kernel's table")
+    def test_the_real_snapshot_holds_this_process_with_its_kernel_start_time(self):
+        module = load_module()
+        self.assertIn((os.getpid(), module.native_process_info(os.getpid())[1]), module.snapshot())
+
+
+class SessionEmptyTests(TreeCase):
+    """session_empty (#1902, macOS release): a scan that would conclude empty takes another snapshot and concludes
+    only when it holds no (pid, start time) identity not already inspected; any new identity is inspected and scanned
+    again. No clock decides anything."""
+
+    @staticmethod
+    def empty(snapshots):
+        """session_empty for session 77 over `snapshots`, each (its processes, the inspect table in force from it on;
+        an exception there is raised)."""
+        module, table, listed = load_module(), {}, iter(snapshots)
+
+        def take_snapshot():
+            processes, found = next(listed)
+            table.update(found)
+            return processes
+
+        def inspect(pid):
+            if isinstance(table[pid], BaseException):
+                raise table[pid]
+            return table[pid]
+
+        return module.session_empty(77, take_snapshot, inspect)
+
+    def test_a_hand_off_missed_by_the_first_snapshot_is_found_in_the_second(self):
+        """Also when the first snapshot holds W, which ended before its inspection (ProcessLookupError): an ended
+        identity can't come back, so the later snapshot decides, and S, the successor W forked, is a new identity
+        there."""
+        foreign = [(10, (1, 0)), (11, (2, 0))]
+        table = {10: (55, (1, 0)), 11: (56, (2, 0))}
+        ended = {**table, 13: ProcessLookupError(13)}
+        successor = (foreign + [(12, (3, 0))], {12: (77, (3, 0))})
+        self.assertEqual((False, True, False, True), (
+            self.empty([(foreign, table), successor]), self.empty([(foreign, table), (foreign, {})]),
+            self.empty([(foreign + [(13, (4, 0))], ended), successor]),
+            self.empty([(foreign + [(13, (4, 0))], ended), (foreign, {})])))
+
+    def test_a_successor_with_an_earlier_start_time_or_a_changed_one_is_a_new_identity(self):
+        first = ([(10, (1000, 0))], {10: (55, (1000, 0))})
+        self.assertEqual((False, False), (
+            self.empty([first, ([(10, (1000, 0)), (12, (900, 0))], {12: (77, (900, 0))})]),
+            self.empty([first, ([(10, (1001, 0))], {10: (77, (1001, 0))})])))
+
+    @unittest.skipUnless(sys.platform == "darwin", "the snapshot scan is the macOS release condition")
+    def test_a_successor_with_an_earlier_start_time_keeps_the_slot_held(self):
+        """heavy-lock's own snapshot and inspection are replaced (SUCCESSOR); its command exits at once."""
+        gone = os.path.join(self.tmp, "successor-gone")
+        driver = os.path.join(self.tmp, "successor.py")
+        with open(driver, "w") as f:
+            f.write(SUCCESSOR)
+        command = [sys.executable, "-I", "-c", "pass"]
+        process = self.start([self.script, gone, "--wait", "0"] + command, program=[sys.executable, "-I", "-B", driver])
+        first = self.finish(process)
+        refused = self.run_lock(["--wait", "0"] + command)[0]
+        with open(gone, "w"):
+            pass
+        self.wait_free("slot-1")
+        admitted = self.run_lock(["--wait", "5"] + command)
+        self.assertEqual(((0, "", []), 3, (0, "", [self.reclaimed("slot-1", process.pid, command)])),
+                         (first, refused, admitted))
+
+
+class SessionEndedTests(unittest.TestCase):
+    """session_ended (#1902, macOS): the bounded end-of-run form of the release rule, which scans again until it has
+    positive evidence. One check in SNAPSHOT_TRIES that finds the session empty says ended; with no such check (a live
+    member, or no clean scan) it says not ended, and the keeper holds the slot."""
+
+    def test_one_empty_check_in_the_tries_ends_the_session_and_a_live_member_never_does(self):
+        module, found = load_module(), []
+        for answers in ([True, True, False], [True] * module.SNAPSHOT_TRIES):
+            checks = iter(answers)
+            with unittest.mock.patch.object(module, "session_alive", lambda pid: next(checks)):
+                found.append(module.session_ended(77))
+        self.assertEqual([True, False], found)
+
+
+GROUP_LEADER = """import subprocess, sys
+worker = subprocess.Popen([sys.executable, "-I", "-c", "import os, sys, time\\nend = time.monotonic() + 60\\n"
+                           "while not os.path.exists(sys.argv[1]) and time.monotonic() < end:\\n    time.sleep(0.05)",
+                           sys.argv[1]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+print(worker.pid, flush=True)
+"""
+
+
+class SessionAliveTests(unittest.TestCase):
+    """session_alive (#1902, macOS release): the command's process group is checked first, and a member alive there
+    holds the slot whatever the session snapshot shows. KERN_PROC_ALL isn't atomic: a worker that forks its successor
+    and is reaped between the kernel's pid collection and its record reads is missing from the table (Codex)."""
+
+    @contextlib.contextmanager
+    def group_worker(self):
+        """A leader of its own session starts a worker in its group and exits, and is reaped, so kill(leader, 0) gives
+        ESRCH. Yields (the leader's pid, a function that releases the worker and waits until it is gone)."""
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        release, worker = os.path.join(tmp, "release"), None
+        leader = subprocess.Popen([sys.executable, "-I", "-c", GROUP_LEADER, release], stdout=subprocess.PIPE,
+                                  start_new_session=True)
+
+        def ended():
+            with open(release, "w"):
+                pass
+            end = time.monotonic() + 10
+            while time.monotonic() < end:
+                try:
+                    os.kill(worker, 0)
+                except ProcessLookupError:
+                    return
+                time.sleep(0.05)
+
+        try:
+            worker = int(leader.stdout.readline())
+            leader.stdout.close()
+            leader.wait()
+            yield leader.pid, ended
+        finally:
+            if worker is not None:
+                try:
+                    os.kill(worker, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass  # the worker has already ended, as ended() waits for
+
+    @unittest.skipUnless(sys.platform == "darwin", "the session scan is the macOS release condition")
+    def test_a_live_group_member_missing_from_the_snapshot_holds_the_slot_until_it_ends(self):
+        """The snapshot is replaced by an empty one, which misses the live worker."""
+        module = load_module()
+        with self.group_worker() as (leader, ended), unittest.mock.patch.object(module, "snapshot", lambda: []):
+            while_member = module.session_alive(leader)
+            ended()
+            after = module.session_alive(leader)
+        self.assertEqual((True, False), (while_member, after))
+
+    @unittest.skipUnless(sys.platform == "darwin", "the session scan is the macOS release condition")
+    def test_a_group_check_refused_with_eperm_holds_the_slot_while_a_member_lives(self):
+        """XNU's group iterator can miss a same-user fork/reap handoff and still return EPERM (Director adjudication of
+        PR #3000): with kill(-leader, 0) raising PermissionError while the worker lives and the snapshot empty, the
+        slot is held. Once the worker has ended, with the real kill (ESRCH), it is released."""
+        module, real_kill = load_module(), os.kill
+        with self.group_worker() as (leader, ended), unittest.mock.patch.object(module, "snapshot", lambda: []):
+
+            def refused(pid, number):
+                if (pid, number) == (-leader, 0):
+                    raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+                return real_kill(pid, number)
+
+            with unittest.mock.patch.object(module.os, "kill", refused):
+                while_member = module.session_alive(leader)
+            ended()
+            after = module.session_alive(leader)
+        self.assertEqual((True, False), (while_member, after))
+
+
+class ReapTests(TreeCase):
+    """reap_until_empty and status_report (#1902, the Linux keeper's loop, run here with an injected waitpid): it reports
+    each reaped child and returns only when waitpid raises ChildProcessError (ECHILD), and a failed exit report never
+    ends it."""
+
+    def test_the_loop_returns_only_once_the_kernel_reports_no_child_left(self):
+        module, reported, steps, worker_ends = load_module(), [], [], threading.Event()
+
+        def waitpid(pid, options):
+            steps.append(pid)
+            if len(steps) == 1:
+                return 4242, 0  # the original command
+            if len(steps) == 2:
+                worker_ends.wait(LIMIT)  # the final worker, a distinct pid, lives until the event
+                return 4243, 0
+            raise ChildProcessError(errno.ECHILD, "no child")
+
+        loop = threading.Thread(target=module.reap_until_empty,
+                                args=(waitpid, lambda pid, status: reported.append((pid, status))))
+        loop.start()
+        end = time.monotonic() + LIMIT
+        while not reported or len(steps) < 2:
+            self.assertLess(time.monotonic(), end, "the command's reap was never reported")
+            time.sleep(0.01)
+        running = loop.is_alive()
+        worker_ends.set()
+        loop.join(LIMIT)
+        self.assertEqual((True, [(4242, 0), (4243, 0)], False), (running, reported, loop.is_alive()))
+
+    def test_a_loop_whose_children_keep_ending_keeps_reaping(self):
+        module, reported = load_module(), []
+
+        def waitpid(pid, options):
+            if len(reported) < 200:
+                return 5000 + len(reported), 0
+            raise ChildProcessError(errno.ECHILD, "no child")
+
+        module.reap_until_empty(waitpid, lambda pid, status: reported.append(pid))
+        self.assertEqual(list(range(5000, 5200)), reported)
+
+    def test_a_failed_exit_report_doesnt_end_the_keeper(self):
+        """A forked keeper holds a real slot-1 and reports to a pipe whose reader the test closes before the command is
+        reaped; it reaps the final worker only once the test lets it."""
+        module = load_module()
+        reap, report, quiet = module.reap_until_empty, module.status_report, module.keeper_signals
+        os.makedirs(self.lock_dir, 0o700)
+        held = open(os.path.join(self.lock_dir, "slot-1"), "a+")
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        module.record(held, ["keeper", "test"])
+        closed, reported, ends = (os.path.join(self.tmp, name) for name in ("closed", "reported", "worker-ends"))
+        reader, writer = os.pipe()
+        keeper = os.fork()
+        if keeper == 0:
+            code = 1
+            try:
+                os.close(reader)
+                quiet()
+                steps = []
+
+                def waitpid(pid, options):
+                    steps.append(pid)
+                    if len(steps) == 1:
+                        while not os.path.exists(closed):
+                            time.sleep(0.01)
+                        return 4242, 0
+                    if len(steps) == 2:
+                        open(reported, "w").close()
+                        while not os.path.exists(ends):
+                            time.sleep(0.01)
+                        return 4243, 0
+                    raise ChildProcessError(errno.ECHILD, "no child")
+
+                reap(waitpid, report(writer, 4242))
+                code = 0
+            finally:
+                os._exit(code)
+        self.addCleanup(lambda: alive(keeper) and os.kill(keeper, signal.SIGKILL))
+        held.close()
+        os.close(writer)
+        os.close(reader)
+        open(closed, "w").close()
+        end = time.monotonic() + LIMIT
+        while not os.path.exists(reported):
+            self.assertLess(time.monotonic(), end, "the keeper never reaped the command")
+            time.sleep(0.01)
+        running = os.waitpid(keeper, os.WNOHANG) == (0, 0)
+        code, out, err = self.run_lock(["--wait", "0", sys.executable, "-I", "-c", "pass"])
+        open(ends, "w").close()
+        status = os.waitpid(keeper, 0)[1]
+        self.wait_free("slot-1")
+        admitted = self.run_lock(["--wait", "5", sys.executable, "-I", "-c", "pass"])
+        self.assertEqual((True, 3, True, 0, (0, "", [self.reclaimed("slot-1", os.getpid(), ["keeper", "test"])])),
+                         (running, code, any("slot-1" in line for line in err), status, admitted))
+
+
+class KeptCommandTests(unittest.TestCase):
+    """KeptCommand (#1902, Linux): stop() of a command the Linux keeper started signals the command's group only and
+    reads the keeper's exit report; the keeper, its pid and its group are never signaled."""
+
+    def test_stop_signals_only_the_command_group_and_never_the_keeper(self):
+        module, events = load_module(), []
+        reader, writer = os.pipe()
+        os.write(writer, b"S0\n")
+        os.close(writer)
+        status = os.fdopen(reader, "rb")
+        self.addCleanup(status.close)
+
+        class Keeper:
+            pid = 5151
+
+        with unittest.mock.patch.object(module.os, "killpg", lambda group, number: events.append((group, number))), \
+                unittest.mock.patch.object(module.os, "kill", lambda pid, number: events.append((pid, number))), \
+                unittest.mock.patch.object(module.signal, "signal"), \
+                unittest.mock.patch.object(module.signal, "pthread_sigmask"):
+            module.stop(module.KeptCommand(Keeper(), 4242, status))
+        self.assertEqual([(4242, signal.SIGTERM), (4242, signal.SIGKILL)], events)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux pidfd, /proc and child subreaper")
+class KeepSessionTests(TreeCase):
+    """keep_session (#1902, the Linux keeper entry, run here in a forked child): heavy-lock killed after the command
+    starts, before the keeper reports R, leaves no reader; the failed R report is dropped and the keeper goes on to reap,
+    holding the slot while the command lives (Codex conformance 2026-12-02, criterion 1)."""
+
+    def test_a_started_report_with_no_reader_left_doesnt_end_the_keeper(self):
+        """In the forked keeper, prctl is stubbed (macOS has none), os.write closes the status pipe's only reader just
+        before the R report, and os.waitpid marks its first call. The parent waits for that mark or the keeper's end;
+        no fixed sleep decides anything."""
+        module = load_module()
+        workload = os.path.join(self.tmp, "workload.py")
+        with open(workload, "w") as f:
+            f.write(WORKLOAD)
+        ready = os.path.join(self.tmp, "ready")
+        release, reaping = ready + ".release", ready + ".reaping"
+        self.releases.append(release)
+        os.makedirs(self.lock_dir, 0o700)
+        held = open(os.path.join(self.lock_dir, "slot-1"), "a+")
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        module.record(held, ["keeper", "test"])
+        keeper = os.fork()
+        if keeper == 0:
+            code = 1
+            try:
+                reader, writer = os.pipe()
+                write, waitpid = os.write, os.waitpid
+
+                class Libc:
+                    @staticmethod
+                    def prctl(*arguments):
+                        return 0
+
+                def reader_closed_first(descriptor, data):
+                    if descriptor == writer and data == b"R\n":
+                        os.close(reader)  # heavy-lock killed: no reader is left for the R report
+                    return write(descriptor, data)
+
+                def marked(pid, options):
+                    if not os.path.exists(reaping):
+                        open(reaping, "w").close()
+                    return waitpid(pid, options)
+
+                module.libc = lambda: Libc()
+                os.write, os.waitpid = reader_closed_first, marked
+                code = module.keep_session([str(writer), str(held.fileno()), "--", sys.executable, "-I", workload,
+                                            "worker", ready, release])
+            finally:
+                os._exit(code)
+        self.addCleanup(lambda: alive(keeper) and os.kill(keeper, signal.SIGKILL))
+        held.close()
+        worker = self.wait_for(ready)
+        self.addCleanup(lambda: alive(worker) and os.kill(worker, signal.SIGKILL))
+        end, ended = time.monotonic() + LIMIT, None
+        while not os.path.exists(reaping) and ended is None:
+            self.assertLess(time.monotonic(), end, "the keeper neither reaped nor ended")
+            done, status = os.waitpid(keeper, os.WNOHANG)
+            ended = status if done else None
+            time.sleep(0.01)
+        code, out, err = self.run_lock(["--wait", "0", sys.executable, "-I", "-c", "pass"])
+        refused = (ended, code, any("slot-1" in line for line in err), alive(worker))
+        with open(release, "w"):
+            pass
+        status = ended if ended is not None else os.waitpid(keeper, 0)[1]
+        self.wait_free("slot-1")
+        admitted = self.run_lock(["--wait", "5", sys.executable, "-I", "-c", "pass"])
+        self.assertEqual((None, 3, True, True, 0, (0, "", [self.reclaimed("slot-1", os.getpid(), ["keeper", "test"])])),
+                         refused + (os.waitstatus_to_exitcode(status), admitted))
+
 
 class ExitCodeTests(TreeCase):
     """main: 2 with the usage line for bad arguments, before anything is made; 127 for a command that can't start;
@@ -1409,6 +2243,15 @@ class ExitCodeTests(TreeCase):
                      ["-x"], ["--wait", "0", "-x"], ["--wait", "1 ", "true"]):
             with self.subTest(args=args):
                 self.assertEqual((2, "", [USAGE], False), self.run_lock(args) + (os.path.exists(self.lock_dir),))
+
+    def test_the_slot_keeper_is_no_public_option_and_runs_nothing(self):
+        """#1902 security review (R3): `--slot-keeper <descriptor> <descriptors> -- <command>` is refused like any
+        other option, with the usage line, and its command never runs (it would write a marker file) and no slot or
+        lock folder is made: the keeper starts only inside a heavy-lock that already holds its slots."""
+        marker = os.path.join(self.tmp, "ran")
+        found = self.run_lock(["--slot-keeper", "1", "", "--", sys.executable, "-I", "-c",
+                               "import sys; open(sys.argv[1], 'w').close()", marker])
+        self.assertEqual((2, "", [USAGE], False, False), found + (os.path.exists(marker), os.path.exists(self.lock_dir)))
 
     def test_run_leaves_the_stopping_signals_unblocked_when_the_command_cant_start(self):
         """Characterization (mutation-red: the mutant that drops the unblock in run's Popen failure fails it)."""

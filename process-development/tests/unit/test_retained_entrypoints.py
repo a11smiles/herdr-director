@@ -22,7 +22,7 @@ class WrapperTests(unittest.TestCase):
             store = root/"cache"
             for name in ("files", "index"):
                 (store/"v10"/name).mkdir(parents=True)
-            project = {"offlinePnpmStore":str(store), "matrix":[{"id":"offline","offlineScript":"typecheck"}]}
+            project = {"matrix":[{"id":"offline","offlineScript":"typecheck"}]}
             (checkout/".process/project.json").write_text(json.dumps(project))
             subprocess.run(["git","-C",checkout,"-c","user.name=fixture","-c","user.email=fixture@example.test",
                             "commit","--allow-empty","-qm","fixture"], check=True)
@@ -30,11 +30,14 @@ class WrapperTests(unittest.TestCase):
             pnpm.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "$SEEN"\n')
             pnpm.chmod(0o755)
             seen=root/"seen"
-            env=dict(os.environ,PATH=str(root)+os.pathsep+os.environ["PATH"],SEEN=str(seen))
+            env=dict(os.environ,PATH=str(root)+os.pathsep+os.environ["PATH"],SEEN=str(seen),PROCESS_PNPM_STORE=str(store))
             result=subprocess.run([SCRIPTS/"row-runner","run","--serial","--record",root/"result.jsonl"],
                                   cwd=checkout,env=env,capture_output=True,text=True,timeout=30)
             self.assertEqual(result.returncode,0,(result.stdout,result.stderr))
             self.assertEqual(seen.read_text().splitlines(),["install","run"])
+            from kit.runtime.settings import project_settings
+            self.assertEqual(project_settings(project)["matrix"][0]["command"],
+                             ["@process/scripts/pnpm-offline-check","typecheck"])
 
     def test_compact_rows_preserve_ordered_argv_and_explicit_admission(self):
         from kit.runtime.settings import project_settings
