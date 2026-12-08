@@ -1,17 +1,54 @@
 import json
+from contextlib import nullcontext, redirect_stdout
+import io
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from kit.runtime.assembly_service import AssemblyService
+from kit.runtime.assembly_service import AssemblyService, isolate_build_failure
+from kit.runtime.plans import read_plan, save_bytes
 from kit.runtime.assembly_publish import verify_drop_receipts
 from kit.runtime.dispatch import Refused
 from test_effects import MemoryStore
 
 
 class AssemblyServiceTests(unittest.TestCase):
+    def test_bisection_reports_the_observed_build_count_and_the_correct_failing_log(self):
+        command = ["build", "app"]
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = Path(tmp)
+            lines = [f"ERROR {i}" for i in range(12)] + [f"tail {i}" for i in range(35)]
+            head_log = save_bytes(storage, "\n".join(lines).encode())
+            report = dict(base="base", head="pr", image="image", passed=False,
+                          checks=[dict(command=command, exit=1, log=head_log)])
+            job = dict(build=save_bytes(storage, json.dumps(report).encode()))
+            record = dict(base="base", head="pr", included=[dict(pr=7, issue=9, head="pr", added_by_run="run")])
+            for base_passes in (True, False):
+                with self.subTest(base_passes=base_passes):
+                    base_log = save_bytes(storage, b"BASE ERROR")
+                    run = Mock(return_value=dict(head="base", passed=base_passes,
+                               checks=[dict(command=command, exit=int(not base_passes), log=base_log)]))
+                    output = io.StringIO()
+                    with patch("kit.runtime.assembly_service.stored_assembly", return_value=nullcontext(
+                              (dict(root=tmp), dict(record=record, run="run")))), patch(
+                              "kit.runtime.assembly_service.train_prefixes", return_value=["base", "pr"]), redirect_stdout(output):
+                        result = isolate_build_failure({}, storage, job, "image", run=run)
+                    evidence = json.loads(read_plan(storage, result["buildBisection"]))
+                    self.assertEqual((evidence["builds"], evidence["maximumBuilds"]), (1, 1))
+                    self.assertEqual(evidence["command"], command)
+                    self.assertIn("1 of 1", output.getvalue())
+                    self.assertEqual(run.call_args.kwargs["selected"], command)
+                    if base_passes:
+                        self.assertIn("7", result["buildDrops"])
+                        self.assertEqual(evidence["errors"], lines[:10])
+                        self.assertEqual(evidence["tail"], lines[-30:])
+                    else:
+                        self.assertNotIn("buildDrops", result)
+                        self.assertIn("fails before this run's PRs", output.getvalue())
+                        self.assertEqual(evidence["errors"], ["BASE ERROR"])
+
     def test_publication_verifies_each_dropped_pr_and_its_closing_issue(self):
         record = dict(dropped=[dict(pr=2,reason="build",run="now"),dict(pr=5,reason="conflict",run="past")])
         saved = dict(buildDrops={"2":dict(issue=17)})
