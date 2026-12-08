@@ -9,6 +9,21 @@ from pathlib import Path
 import subprocess
 
 
+def active_director_program(info, receipt):
+    if not info.get("keep"):
+        return True
+    # A recoverable terminal can outlive its program. Herdr reports the
+    # foreground argv independently of the original launch, even after recovery.
+    original = info.get("argv") or []
+    foreground = info.get("foreground") or {}
+    current = foreground.get("argv") or []
+    return bool(info.get("pid") and foreground.get("pid") == info["pid"]
+                and len(original)>1 and original[1:]==current[1:]
+                and any(arg.startswith("type=bind,source=") and
+                        arg.endswith("-"+receipt+"/requests,target=/run/process-requests")
+                        for arg in original))
+
+
 def automation_window(cfg, state, run=subprocess.run):
     """Only the signed owning launch can run this project's automations."""
     if not state or state.get("project") != cfg["project"]:
@@ -28,8 +43,9 @@ def automation_window(cfg, state, run=subprocess.run):
     try:
         result = run(["hc","get","--json",address(terminal)],capture_output=True,text=True,timeout=10,check=True)
         info = json.loads(result.stdout)
-        if (info.get("state") == "live" and not info.get("keep") and info.get("address") == terminal
+        if (info.get("state") == "live" and info.get("address") == terminal
                 and (info.get("labels") or {}).get("process.director") == launch["id"]
+                and active_director_program(info,launch["id"])
                 and Path(info["cwd"]).resolve() == Path(cfg["worktree"]).resolve()):
             return {"terminal": terminal, "sinceMs": since}
     except (OSError, KeyError, ValueError, subprocess.SubprocessError):

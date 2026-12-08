@@ -280,7 +280,7 @@ def open_director(cfg, store):
                  "Use the installed hc.md and herdr-app.md manuals in that directory on demand. "
                  "When told to start, run process-director start. After a context clear, run "
                  "process-director resume to recover the current signed project brief. When selecting new work, "
-                 "run process-director next with the assigned stream labels. For an eligible registered "
+                 "run process-director next. Stream filters are optional. For an eligible registered "
                  "task, run process-director dispatch <issue>. Exit 5 returns the exact next action. Follow that "
                  "handoff once. Resume on its recorded change. Repeating dispatch cannot start another review.")
         cmd = launch_argv(spec["harness"], "director", brief, spec.get("model"))

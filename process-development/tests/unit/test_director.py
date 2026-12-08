@@ -10,6 +10,16 @@ from kit.runtime.dispatch import new_state, reserve, acknowledge, settle, Refuse
 
 
 class DirectorTests(unittest.TestCase):
+    def test_recoverable_terminal_counts_only_while_its_managed_program_is_running(self):
+        from kit.runtime.director import active_director_program
+        receipt="a"*64
+        args=["python","-IB","supervisor","type=bind,source=/run/.director-project-"+receipt+"/requests,target=/run/process-requests"]
+        info=dict(keep=True,pid=12,argv=args,foreground=dict(pid=12,argv=["/usr/bin/python",*args[1:]]))
+        self.assertTrue(active_director_program(info,receipt))
+        self.assertFalse(active_director_program(info,"b"*64))
+        info["foreground"]=dict(pid=12,argv=["/bin/zsh","-l"])
+        self.assertFalse(active_director_program(info,receipt))
+
     def test_unclaimed_launch_replaced_once_after_terminal_disappears(self):
         store=MemoryStore()
         prior=dict(machine="mac",state="launched",terminal="t1",id="a"*64)
