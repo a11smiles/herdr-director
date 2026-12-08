@@ -55,7 +55,7 @@ def check_epoch(state, epoch):
 
 
 def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new_governor_measurement=False,
-            verified_delivery_head=False,iteration_key=None):
+            verified_delivery_head=False,iteration_key=None,existing_qa=False):
     check_epoch(state, epoch)
     finding=state.get("incidentalFindings",{}).get(cause) if stage=="backlog-filing" and isinstance(cause,str) else None
     backlog=bool(finding and finding["issue"]==issue and finding["status"]=="awaiting-architect")
@@ -108,6 +108,8 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
             reopen = True
         if backlog and previous["disposition"]=="approved":
             reopen=True
+        if existing_qa and stage=="qa" and previous.get("existingPr") and previous["disposition"]=="approved":
+            reopen=True
         task=state.get("tasks",{}).get(str(issue),{})
         decision=task.get("scopeDecision")
         if (decision and decision in task.get("scopeDecisions",{}) and cause=="successor/"+decision
@@ -123,11 +125,15 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
     migrated=state.get("migrationInventory",{}).get(str(issue))
     if not backlog and not project_scope and not task and migrated:
         task=migrated.get("registration",{})
-        if stage!="delivery-review" or "historyBaseline" not in task:
+        if not (existing_qa and stage=="qa") and (stage!="delivery-review" or "historyBaseline" not in task):
             raise Refused("existing PR requires its original delivery history")
     if task.get("scope_evidence") and "historyBaseline" not in task:
         raise BudgetExhausted("historical stage evidence required")
     available = task["historyBaseline"]["remaining"].get(stage,0) if "historyBaseline" in task else 5
+    if existing_qa and "historyBaseline" not in task:
+        # A pre-cutover PR without a frozen budget gets a single verification,
+        # never a fresh five-turn QA cycle.
+        available = 1
     if type(available)==int:
         available-=state.get("nativeReviewCharges",{}).get(stage_key,0)
     if type(available)!=int or not 0<=available<=5 or len(history)>=available:

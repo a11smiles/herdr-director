@@ -100,7 +100,7 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
                 receipt=channel.dispatch(area,dict(issue=selected,nonce=origin),current)
                 action=dict(next="dispatched",issue=selected,receipt=receipt["id"],stage=receipt["stage"])
             else:
-                wait=action["next"] in {"no-eligible-task","refresh-selection","await-requirement-review"}
+                wait=action["next"] in {"no-eligible-task","refresh-selection","await-requirement-review","await-existing-pr-ci"}
         except CapacityFull:
             action=dict(next="observe-capacity")
             wait=True

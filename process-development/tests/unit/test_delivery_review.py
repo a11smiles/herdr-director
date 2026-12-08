@@ -16,6 +16,67 @@ from test_effects import MemoryStore
 
 
 class DeliveryReviewTests(unittest.TestCase):
+    def test_director_delegates_existing_pr_to_qa_for_the_live_fetched_revision(self):
+        from types import SimpleNamespace
+        from kit.runtime.director_channel import DirectorChannel
+        from kit.runtime.reviewer_launch import verify_existing_qa
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            repo=root/"repo"
+            subprocess.run(["git","init","--template=","-qb","main",repo],check=True)
+            def git(*args):
+                return subprocess.check_output(["git","-C",repo,*args],text=True).strip()
+            (repo/".process").mkdir()
+            (repo/".process/project.json").write_text(json.dumps(dict(repository=dict(slug="o/r"))))
+            git("add",".")
+            git("-c","user.name=test","-c","user.email=test@localhost","commit","-qm","base")
+            base=git("rev-parse","HEAD")
+            git("checkout","-qb","feature")
+            git("-c","user.name=test","-c","user.email=test@localhost","commit","--allow-empty","-qm","PR head")
+            head=git("rev-parse","HEAD")
+            git("update-ref","refs/pull/19/head",head)
+            git("checkout","-q","main")
+            git("remote","add","origin",repo.as_uri())
+            cfg=dict(project="o/r",machine="m",worktree=str(repo),witness=str(root/"head"),
+                     checkoutRoot=str(root/"workers"),workerImage="sha256:"+"a"*64,
+                     targets=dict(qa=dict(harness="codex",role="qa-analyst")))
+            db=MemoryStore()
+            self.state.update(owner=dict(machine="m",terminal="t2"),
+                              migrationInventory={"9":dict(next="resume-existing-pr",pr=19,head=base)})
+            db.append(0,self.state)
+            channel=SimpleNamespace(cfg=cfg,store=db,enabled=lambda:True,broker=SimpleNamespace(capacity=None))
+            pull=dict(state="OPEN",pr=19,head=head,base="main",headRepository="o/r",draft=False)
+            task=dict(criteria=[dict(number=1,text="Render label",ticked=False)],qaRecords={},criterionProblems=[])
+            checks=dict(checkRollup="PENDING",pendingChecks=["verify"])
+            def dispatch():
+                return DirectorChannel.dispatch(channel,root,dict(issue=9),db.read()[1])
+            with patch("kit.runtime.iteration.check_iteration"),patch("kit.runtime.migration.linked_pull_inventory",return_value=dict(pulls=[pull])),patch("kit.runtime.reviewer_launch.task_evidence",return_value=task),patch("kit.runtime.reviewer_launch.inspect_pull",return_value=checks),patch("kit.runtime.reviewer_launch.helper",return_value=["echo",'{"address":"t3"}']) as helper:
+                self.assertEqual(dispatch()["next"],"await-existing-pr-ci")
+                helper.assert_not_called()
+                checks.update(checkRollup="SUCCESS",pendingChecks=[])
+                result=dispatch()
+                self.assertEqual(dispatch(),result)
+                helper.assert_called_once()
+                self.assertEqual(helper.call_args.args[0],"t2")
+            action=db.state["actions"][result["receipt"]]
+            area=action_area(cfg,action["id"])
+            self.assertEqual(subprocess.check_output(["git","-C",area/"checkout","rev-parse","HEAD"],text=True).strip(),head)
+            assignment=json.loads((area/"grant/assignment.json").read_bytes())
+            self.assertEqual((assignment["issue"],assignment["pr"],assignment["head"]),(9,19,head))
+            answer=dict(issue=9,pr=19,head=head,criteria=[dict(criterion="Render label",result="passed",evidence="Rendered in the label test")])
+            with self.assertRaises(Refused):
+                verify_existing_qa(action,dict(answer,head=base),"approved")
+            env=dict(os.environ,PROCESS_WORKER_GRANT=str(area/"grant"),PROCESS_WORKER_OUTBOX=str(area/"outbox"),HC_TERMINAL_ID="t3")
+            worker=area/"grant/process-worker"
+            subprocess.run([worker,"ack"],env=env,check=True,capture_output=True)
+            report=root/"report.json"
+            report.write_text(json.dumps(answer))
+            subprocess.run([worker,"settle","approved",report],env=env,check=True,capture_output=True)
+            with patch("kit.runtime.reviewer_launch.task_evidence",return_value=task),patch("kit.runtime.task_completion.write_qa") as publish:
+                self.assertEqual(receive(cfg,db,action["id"])["disposition"],"approved")
+                self.assertEqual(json.loads(publish.call_args.args[2]),answer)
+            self.assertFalse(db.state["tasks"])
+
     def setUp(self):
         self.state = new_state("o/r")
         self.state.update(epoch=1,jobs={},tasks={})

@@ -217,6 +217,12 @@ class DirectorChannel:
 
     def dispatch(self,area,packet,state):
         issue=packet["issue"]
+        if (str(issue) not in state.get("tasks",{}) and
+                state.get("migrationInventory",{}).get(str(issue),{}).get("next")=="resume-existing-pr"):
+            if packet.get("role") not in (None,self.cfg["targets"]["qa"]["role"]):
+                raise Refused("existing PR evidence is delegated to QA")
+            from .reviewer_launch import delegate_existing_qa
+            return delegate_existing_qa(self,issue)
         result,stage=bind_dispatch(area,packet,state)
         if "role" in packet:
             target=result["stage"] if result is not None else "development" if isinstance(stage,tuple) else stage
@@ -373,7 +379,12 @@ class DirectorChannel:
             if binding["project"]["tracker"].get("requirementCoverage"):
                 from .analyst import task_review
                 options["coverage"]=lambda issue:task_review(self.cfg,self.store,binding,issue,self.enabled,self.broker.capacity)
-            return register_selected(self.cfg,self.store,binding,queue,claimed,epoch,enabled,**options)
+            result=register_selected(self.cfg,self.store,binding,queue,claimed,epoch,enabled,**options)
+            delivery=result.get("delivery") or {}
+            if result["next"]=="resume-existing-pr" and (delivery.get("missingQa") or delivery.get("qaWithoutExactHead")):
+                from .reviewer_launch import delegate_existing_qa
+                return delegate_existing_qa(self,result["issue"])
+            return result
         return recommend(queue, claimed, lambda issue: ready_in_checkout(binding["root"], issue))
 
     def next_task(self, packet, state):

@@ -89,6 +89,8 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
         (grant/"base").write_text(base+"\n")
         (grant/"base").chmod(0o444)
         (grant/"attribution-required").touch(mode=0o444)
+    if action.get("existingPr"):
+        assignment.update(pr=action["existingPr"],head=action["inputHead"])
     (grant/"assignment.json").write_text(json.dumps(assignment))
     if action["stage"]=="qa":
         (grant/"qa-commands.json").write_text(json.dumps(qa_commands))
@@ -280,6 +282,10 @@ def receive(cfg, store, action_id):
             return result
         if action["stage"]=="qa":
             raw = assessment_bytes(area,digest)
+            if action.get("existingPr"):
+                from .reviewer_launch import verify_existing_qa
+                verify_existing_qa(action,json.loads(raw),outcome)
+                return save_bytes(Path(cfg["witness"]).with_suffix(".qa-evidence"),raw)
             case_file=area/"grant/case-evidence.json"
             verify_qa_report(state,action,json.loads(raw),json.loads(case_file.read_bytes()) if case_file.exists() else None)
             return save_bytes(Path(cfg["witness"]).with_suffix(".qa-evidence"),raw)
@@ -335,6 +341,9 @@ def receive(cfg, store, action_id):
             raise Refused("worker receipt is outside its grant")
         action = broker.apply(request,packet["signature"])
     if action["status"] == "settled":
+        if action.get("existingPr") and action["disposition"]=="approved":
+            from .reviewer_launch import publish_existing_qa
+            publish_existing_qa(cfg,action)
         release(area,cfg["project"],action_id)
         (area/"grant/key").unlink(missing_ok=True)
     return action

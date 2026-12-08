@@ -144,6 +144,8 @@ def required_members(state):
             required.add("interrupted-work/"+action["interruptedEvidence"])
         if action.get("finding") and action.get("plan"):
             required.add("plans/"+action["plan"])
+        if action.get("existingPr") and action.get("assessment"):
+            required.add("qa-evidence/"+action["assessment"])
         if (action.get("stage")=="plan" or action.get("proofAssignment")) and action.get("assessment"):
             required.add("review-evidence/"+action["assessment"])
         if action.get("stage")=="question-sweep":
