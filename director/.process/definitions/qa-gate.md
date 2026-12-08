@@ -5,7 +5,7 @@ definition points here and restates no gate line.
 
 G17 and G24 name their tools in general terms (product owner, "Q-g24: A",
 received by 13:38:43 EST 2026-11-13). A project maps each term to its own name
-in `../project/qa-gate-terms.md`.
+in project-root `.process-records/notes/qa-gate-terms.md`, when present.
 
 ## QA gate (binding; product owner, "Q-qa-gate: approved", received by 00:57:23 EST 2026-11-13)
 

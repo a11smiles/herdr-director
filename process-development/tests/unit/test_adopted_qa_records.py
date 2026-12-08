@@ -11,6 +11,16 @@ GUIDES = ("roles/reviewer.md", "roles/qa-analyst.md", "definitions/qa-matrix.md"
 
 
 class AdoptedQaRecordsTests(unittest.TestCase):
+    def test_recorder_refusals_name_the_installed_procedure(self):
+        recorder = runpy.run_path(str(KIT / "scripts/record_exemption.py"))
+        skill = "skills/record-exemption/SKILL.md"
+        self.assertTrue((KIT / skill).is_file())
+        refusals = [recorder["argument_refusal"]('invalid "quote"', None, None, []),
+                    recorder["NOT_EXEMPTABLE"] % "test failed"]
+        for refusal in refusals:
+            self.assertIn(skill, refusal)
+            self.assertNotIn(".process/project/", refusal)
+
     def test_current_inline_guidance_resolves_against_the_project(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

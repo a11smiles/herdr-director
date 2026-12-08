@@ -14,9 +14,9 @@ Complete item after QA and the developer are finished, verifies the work and
 decides Ready or Not Ready. This file is the only definition of the role and
 of its review procedure; every harness that acts as the reviewer points here
 and restates nothing from it. A harness's own entry point, and the project's
-values, stay in that harness's adapter and in `../project/`.
+values, stay in that harness's adapter and the project's `.process-records/notes/reviewer.md`, when present.
 
-This role applies only when `../project.json` has `codex` (the separate
+This role applies only when the project's effective settings include `codex` (the separate
 reviewer). Without that key the project has no separate reviewer, and nothing
 here applies. A Codex session declares its agent first, as
 [declare-agent.md](../adapters/codex/declare-agent.md) says.
@@ -37,8 +37,8 @@ regressions.
 | [definition-of-complete.md](../definitions/definition-of-complete.md) | The conditions a Complete change already meets, including code scanning (condition 6) |
 | [definition-of-done.md](../definitions/definition-of-done.md) | Who sets Done, and what Ready and Merged mean |
 | [risk-lanes.md](../definitions/risk-lanes.md) | The lane, and the approval it needs |
-| `../project.json` | The `matrix` rows, `tracker.statuses`, `owners`, `review`, `sqlPools` and `train.generatedFiles` |
-| `../project/reviewer.md` | The project's values: the queue query and its cap, the verdict target, the retry interval, the pool, servers and ports, the limits, the commands never run on changed paths alone, and the stacking cutoff |
+| Project-root `.process/project.json` with the installed kit defaults | The effective `matrix` rows, `tracker.statuses`, `owners`, `review`, `sqlPools` and `train.generatedFiles` |
+| Project-root `.process-records/notes/reviewer.md`, when present | The project's values: the queue query and its cap, the verdict target, the retry interval, the pool, servers and ports, the limits, the commands never run on changed paths alone, and the stacking cutoff |
 
 ## Rules
 
@@ -70,7 +70,7 @@ regressions.
    rows; they only guide the diff review.
 3. **Only the reviewer sets Ready or Not Ready, and it never sets Done.** The
    statuses and who may set each are in `tracker.statuses` of
-   `../project.json`; Done is the product owner's alone
+   the project's effective configuration; Done is the product owner's alone
    ([definition-of-done.md](../definitions/definition-of-done.md)). The
    reviewer never changes code or a branch, never closes an issue, and
    skips an item that is waiting on the product owner's review (Needs
@@ -229,7 +229,7 @@ regressions.
    [definition-of-complete.md](../definitions/definition-of-complete.md)
    condition 6 says. An unresolved alert or review-bot comment is a finding.
    A head with no code-scanning runs hasn't passed, and the project's own
-   exception to "passes" is in `../project/`. This applies only when the
+   exception to "passes" is in its `.process-records/notes/complete-checks.md`, when present. This applies only when the
    project names a code-scanning tool or review bot.
 3. **Dependencies.** A dependency that is still waiting on the product
    owner's review blocks Ready: the reviewer comments that and leaves the
@@ -343,10 +343,10 @@ reviewing as this role does the same. The definitions are in the
 
 ## Project values
 
-Everything this role needs from a project comes from `../project.json` and
-`../project/reviewer.md`: the `matrix` rows, `tracker.statuses`, `owners`,
+Everything this role needs from a project comes from its effective configuration and
+its reviewer notes: the `matrix` rows, `tracker.statuses`, `owners`,
 `review`, `sqlPools`, `train.generatedFiles` and `repository.defaultBranch`,
-and the reviewer's values in `../project/reviewer.md`, where the project
+and the reviewer's values in project-root `.process-records/notes/reviewer.md`, where the project
 has that file. Each rule above that depends on one of these applies only
 when the project has it; a project without it loses nothing. This file names
 no tool, server, port, limit, time or product.
