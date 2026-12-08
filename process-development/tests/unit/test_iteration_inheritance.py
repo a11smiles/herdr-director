@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 class IterationInheritanceTests(unittest.TestCase):
     def test_only_direct_tasks_can_inherit_a_requirements_current_iteration(self):
-        scripts = Path(__file__).resolve().parents[3] / ".process/scripts"
+        root = Path(__file__).resolve().parents[2]
+        scripts = (root / "kit" if (root / "kit").is_dir() else root.parent / ".process") / "scripts"
         writer = runpy.run_path(str(scripts / "edit_issue.py"))
         tracker = writer["new_issue"]
         field = [dict(title="Current", startDate="2026-12-01", duration=14)]
