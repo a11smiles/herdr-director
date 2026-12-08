@@ -2,6 +2,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
 import unittest
@@ -27,6 +28,106 @@ class Store:
 
 
 class OnboardingSecurityTests(unittest.TestCase):
+    def test_existing_task_review_binds_revisions_and_returns_signed_result_without_intake(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            def git(*args):
+                return subprocess.check_output(["git","-c","core.hooksPath=/dev/null","-C",root,*args],text=True).strip()
+            git("init","-qb","main")
+            git("config","user.email","security@example.test")
+            git("config","user.name","Fixture")
+            (root/".process").mkdir()
+            trusted=root/"allowed"
+            trusted.write_text("process-journal ssh-ed25519 public\n")
+            security.install_journal_anchor(root,trusted)
+            git("add",".process")
+            git("commit","-qm","installed")
+            base=git("rev-parse","HEAD")
+            git("switch","-qc","task")
+            (root/"work").write_text("fixture\n")
+            git("add","work")
+            git("commit","-qm","task patch")
+            head=git("rev-parse","HEAD")
+            git("notes","--ref=agent","add","-m",'{"agent":{"model":"author"}}',head)
+            remote=root/"remote.git"
+            git("clone","-q","--bare","--no-local",str(root),str(remote))
+            git("push","-q",str(remote),head+":refs/pull/7/head","refs/notes/agent")
+            binding=dict(slug="org/project",root=str(root),branch="main",project={"prMetadata":{}})
+            cfg=dict(project="org/project",worktree=str(root),allowedSigners=str(trusted),machine="fixture",
+                     remote=str(remote),targets={"development":{"model":"author"},"security":{"model":"independent","harness":"codex"}},
+                     witness=str(root/"journal-head"))
+            body='Refs #42\n\n<!-- pr-metadata:\n{"agents":[{"model":"author"}]}\n-->'
+            pull=dict(number=7,state="open",merged=False,body=body,base=dict(sha=base,ref="main",repo={"full_name":"org/project"}),
+                      head=dict(sha=head,repo={"full_name":"org/project"}))
+            task=dict(number=42,type={"name":"Task"},state="open",title="Do work",body="Named criterion")
+            store=Store()
+            def assess(_,source,packet,storage,evidence):
+                self.assertEqual(packet["task"]["body"],task["body"])
+                self.assertEqual((packet["base"],packet["head"]),(base,head))
+                self.assertEqual(len(reservations(store.state,"fixture")),1)
+                self.assertIn(b"fixture",security.read_plan(storage,packet["patch"]["sha256"]))
+                return dict(issue=42,pr=7,head=head,evidence=evidence,findings=[],verdict="pass")
+            def dispatch():
+                return security.review(cfg,store,7,head,issue=42,expected_base=base)
+            normal_target, normal_scope = security.target, security.task_scope
+            with (patch.object(security,"project_binding",return_value=binding),
+                  patch.object(security,"registered_remote",return_value=str(remote)),
+                  patch.object(security,"target",side_effect=lambda b,p,h,**opts:normal_target(b,p,h,lambda _:pull,**opts)),
+                  patch.object(security,"task_scope",side_effect=lambda b,i,t:normal_scope(b,i,t,lambda _:task)),
+                  patch.object(security,"assess",side_effect=assess) as worker,
+                  patch.object(security,"publish_security",return_value=88) as publish):
+                receipt=dispatch()
+                self.assertEqual((receipt["issue"],receipt["head"],receipt["base"]),(42,head,base))
+                metadata=runpy.run_path(str(Path(__file__).resolve().parents[2]/"kit/scripts/pr-metadata.py"))
+                def accepted(state, current_base=base):
+                    return metadata["recorded_security_review"](state,{"number":7,"baseRefOid":current_base},head,
+                        {"databaseId":88},{"assessor":receipt["assessor"],"verdict":"pass"})
+                self.assertTrue(accepted(store.state))
+                self.assertFalse(accepted(store.state,"a"*40))
+                mismatched=copy.deepcopy(store.state)
+                mismatched["jobs"][next(iter(mismatched["jobs"]))]["securityReview"]["issue"]=43
+                self.assertFalse(accepted(mismatched))
+                self.assertEqual(dispatch(),receipt)
+                pull["base"]["sha"]="a"*40
+                with self.assertRaises(Refused):
+                    dispatch()
+                pull["base"]["sha"]=base
+                task["body"]="Changed criterion"
+                with self.assertRaisesRegex(Refused,"different Task scope"):
+                    dispatch()
+                worker.assert_called_once()
+                publish.assert_called_once()
+            self.assertFalse(reservations(store.state,"fixture"))
+            self.assertIsNone(store.state["owner"])
+            self.assertFalse(store.state.get("tasks"))
+
+    def test_operator_command_sends_only_the_named_task_and_revisions(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from kit.runtime import cli
+        head, base = "a"*40, "b"*40
+        with (patch.object(cli,"project_binding",return_value={"slug":"org/project"}),
+              patch.object(cli,"broker_request",return_value={"review":88}) as broker,
+              redirect_stdout(StringIO()) as output):
+            self.assertEqual(cli.main(["review-task-pr","--project",".","--issue","42","--pr","7",
+                                       "--head",head,"--base",base]),0)
+        broker.assert_called_once_with("org/project","review-task-pr",
+            flags=["--issue","42","--pr","7","--head",head,"--base",base],timeout=2400)
+        self.assertEqual(json.loads(output.getvalue()),{"review":88})
+
+    def test_task_must_be_explicitly_referenced_and_budget_survives_head_changes(self):
+        task=dict(number=42,type={"name":"Task"},state="open",title="Existing",body="criterion")
+        for text in ("#421","elsewhere/project#42","<!-- pr-metadata: #42 -->"):
+            with self.subTest(text=text),self.assertRaises(Refused):
+                security.task_scope({"slug":"org/project"},42,text,lambda _:task)
+        self.assertEqual(security.task_scope({"slug":"org/project"},42,"Refs org/project#42",lambda _:task)["number"],42)
+        state=new_state("org/project")
+        for i in range(5):
+            security.book(state,str(i),"machine","taskPRReviewAttempts","task-pr-security/42")
+            state["taskPRReviewAttempts"]["task-pr-security/42"]["running"]=False
+        with self.assertRaisesRegex(Refused,"five-turn"):
+            security.book(state,"changed-head","machine","taskPRReviewAttempts","task-pr-security/42")
+
     def test_ownerless_review_validates_anchor_publishes_once_and_does_not_start_work(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
