@@ -15,6 +15,31 @@ from kit.runtime.config import Refused
 
 
 class HeavyProjectFilesTests(unittest.TestCase):
+    def test_stop_after_the_status_read_preserves_the_exit_and_following_report(self):
+        import signal
+        scripts = Path(__file__).resolve().parents[2] / "kit/scripts"
+        kept = runpy.run_path(str(scripts / "heavy-lock.py"))["KeptCommand"]
+        reader, writer = os.pipe()
+        os.write(writer,b"S17\nK\n")
+        os.close(writer)
+        def stop(*_):
+            raise InterruptedError("stop")
+        previous=signal.signal(signal.SIGTERM,stop)
+        self.addCleanup(signal.signal,signal.SIGTERM,previous)
+        with os.fdopen(reader,"rb") as source:
+            keeper=Mock()
+            proc=kept(keeper,42,source)
+            read=proc.line
+            def interrupted(timeout=None):
+                result=read(timeout)
+                os.kill(os.getpid(),signal.SIGTERM)
+                return result
+            with patch.object(proc,"line",side_effect=interrupted),self.assertRaises(InterruptedError):
+                proc.wait()
+            self.assertEqual(proc.wait(0.1),17)
+            self.assertEqual(proc.line(),b"K")
+            keeper.wait.assert_not_called()
+
     def test_foreign_uid_never_discards_a_measured_workload_session(self):
         import struct
         scripts = Path(__file__).resolve().parents[2] / "kit/scripts"
