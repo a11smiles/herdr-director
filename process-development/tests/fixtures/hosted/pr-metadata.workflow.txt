@@ -1,0 +1,82 @@
+# For the product owner to add as .github/workflows/pr-metadata.yml (agents never write under .github/workflows).
+# Runs `.process/scripts/pr-metadata <pr> --validate` on every PR change and keeps one sticky comment listing the
+# failures. A draft PR only warns; a ready-for-review PR fails.
+name: pr-metadata
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+  checks: read
+
+concurrency:
+  group: pr-metadata-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch the agent notes
+        run: git fetch --no-tags origin +refs/notes/agent:refs/notes/agent || echo "no agent notes on origin"
+
+      - name: Validate the pr-metadata block
+        id: validate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set +e
+          .process/scripts/pr-metadata "$PR" --validate > validate.txt 2>&1
+          echo "code=$?" >> "$GITHUB_OUTPUT"
+          cat validate.txt
+
+      - name: Update the sticky comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          CODE: ${{ steps.validate.outputs.code }}
+        run: |
+          marker='<!-- pr-metadata-validate -->'
+          {
+            echo "$marker"
+            if [ "$CODE" = "0" ]; then
+              echo "pr-metadata: the block is valid."
+            else
+              echo "pr-metadata: the block needs fixing (exit $CODE):"
+            fi
+            echo
+            echo '```'
+            cat validate.txt
+            echo '```'
+          } > comment.md
+          id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+                 --jq "map(select(.body | startswith(\"$marker\"))) | .[0].id // empty" | head -n 1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@comment.md > /dev/null
+          elif [ "$CODE" != "0" ]; then
+            gh pr comment "$PR" --repo "$REPO" --body-file comment.md
+          fi
+
+      - name: Warn on drafts, fail when ready
+        env:
+          CODE: ${{ steps.validate.outputs.code }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          if [ "$CODE" = "0" ]; then
+            exit 0
+          fi
+          if [ "$DRAFT" = "true" ]; then
+            echo "::warning::pr-metadata --validate failed (exit $CODE); a draft only warns. See the sticky comment."
+            exit 0
+          fi
+          echo "::error::pr-metadata --validate failed (exit $CODE). See the sticky comment."
+          exit 1
