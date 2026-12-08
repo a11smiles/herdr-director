@@ -170,14 +170,14 @@ def review(cfg, store, pr, head):
     project = binding["project"]
     model = spec.get("model")
     selection = project.get("stageTargets",{}).get("security",{})
-    policy = project["prMetadata"]["security"]
-    limit = policy["blockAtLevel"]
+    import runpy
+    metadata=runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/pr-metadata.py"))
+    policy = project.get("prMetadata",{}).get("security",{})
+    limit = policy.get("blockAtLevel",metadata["SECURITY_DEFAULTS"]["blockAtLevel"])
     if (not model or model.casefold()==(cfg["targets"]["development"].get("model") or "").casefold()
             or model!=selection.get("model",policy.get("intermediateModel",model)) or spec["harness"]!=selection.get("harness",spec["harness"])
             or limit not in LEVELS):
         raise Refused("registered independent security target and blocking level required")
-    import runpy
-    metadata=runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/pr-metadata.py"))
     def fresh():
         pull = target(binding,pr,head)
         _, data = metadata["blocks"](pull["body"] or "",metadata["PR_BLOCK"],"pr-metadata")
