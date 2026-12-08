@@ -1,4 +1,6 @@
 import hashlib
+import contextlib
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -159,7 +161,12 @@ grep -q 'File too large' /tmp/file-error
             candidates = dict(base=base,head=train["head"],included=[
                 dict(head=prefix,pr=2,issue=20),dict(head=train["head"],pr=3,issue=30)])
             prepared = dict(matrix=record,baseline=dict(evidence=save_bytes(storage,json.dumps(decision).encode())))
-            isolated = isolate_matrix_failure(binding,source,train,image,prepared,lambda *_:candidates,storage)
+            announcements=io.StringIO()
+            def measured(*args,**kwargs):
+                self.assertRegex(announcements.getvalue(),r"^At most 1 row runs? for this bisection; estimated [0-9.]+ minutes\.\n$")
+                return snapshot_matrix(*args,**kwargs)
+            with contextlib.redirect_stderr(announcements):
+                isolated = isolate_matrix_failure(binding,source,train,image,prepared,lambda *_:candidates,storage,measured)
             self.assertEqual(isolated["next"],"drop-matrix-failure")
             self.assertEqual((isolated["matrixDrop"]["pr"],isolated["matrixDrop"]["test"]),(3,"ui.Label.test_label"))
             (root/"check.sh").write_text("echo measured-again\n")

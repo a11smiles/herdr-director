@@ -929,7 +929,7 @@ def check(number, red=None, command=None, expected_head=None, *, emit=print, cap
 
 
 def main(args):
-    if not args or not re.fullmatch(r"[1-9][0-9]*", args[0]) or (len(args) > 1 and (
+    if not args or not re.fullmatch(r"[1-9][0-9]{0,8}", args[0]) or (len(args) > 1 and (
             len(args) < 5 or args[1] != "--red" or not re.fullmatch(r"[0-9a-f]{7,40}", args[2]) or args[3] != "--")):
         print(USAGE, file=sys.stderr)
         return 1
