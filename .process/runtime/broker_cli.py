@@ -282,7 +282,7 @@ def open_director(cfg, store):
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation",choices=["apply","state","serve","reconcile","import-merge","link-task","create-task","create-debt","create-requirement","create-question","assess-requirement","task-ready","prepare-iteration","record-direction","consume-review-permit","native-review","receive-worker","prepare-start","open-director","govern","native-governor","inventory-due","commission-challenge","commission-enroll"])
+    parser.add_argument("operation",choices=["apply","state","serve","reconcile","import-merge","link-task","create-task","create-debt","create-requirement","create-question","assess-requirement","task-ready","prepare-iteration","record-direction","consume-review-permit","native-review","review-onboarding","receive-worker","prepare-start","open-director","govern","native-governor","inventory-due","commission-challenge","commission-enroll"])
     parser.add_argument("--iteration")
     parser.add_argument("--issue",type=int)
     parser.add_argument("--for-start",action="store_true")
@@ -303,6 +303,9 @@ def main(argv=None):
     if args.operation == "import-merge":
         if not all((args.issue,args.pr,args.head)):
             parser.error("import-merge requires --issue, --pr and --head")
+    elif args.operation=="review-onboarding":
+        if args.issue is not None or args.parent is not None or not args.pr or not args.head:
+            parser.error("review-onboarding requires --pr and --head")
     elif args.operation=="link-task":
         if not args.issue or not args.parent or args.pr or args.head:
             parser.error("link-task requires a parent Requirement and child Task")
@@ -447,7 +450,10 @@ def main(argv=None):
             result=operation(cfg,store,binding,args.issue,enabled,capacity)
             print(json.dumps(result,sort_keys=True))
             return
-        if args.operation=="native-review":
+        if args.operation=="review-onboarding":
+            from .onboarding_security import review
+            result=review(cfg,store,args.pr,args.head)
+        elif args.operation=="native-review":
             from .native_review_worker import review,result as read_result
             raw=sys.stdin.buffer.read(1048577)
             if len(raw)>1048576:
