@@ -51,7 +51,7 @@ class OnboardingSecurityTests(unittest.TestCase):
             git("notes","--ref=agent","add","-m",'{"agent":{"model":"author"}}',head)
             git("push","-q",str(repo),"refs/notes/agent")
             git("remote","add","origin",str(repo))
-            binding=dict(slug="org/project",root=str(root),branch="main",project={"prMetadata":{"security":{"blockAtLevel":"R3"}}})
+            binding=dict(slug="org/project",root=str(root),branch="main",project={"prMetadata":{}})
             cfg=dict(project="org/project",worktree=str(root),remote=str(repo),allowedSigners=str(allowed),machine="host",
                      targets={"development":{"model":"author"},"security":{"model":"reviewer","harness":"codex"}},
                      witness=str(root/"witness"))
@@ -72,7 +72,7 @@ class OnboardingSecurityTests(unittest.TestCase):
                     security.review(cfg,store,7,head)
                 receipt=security.review(cfg,store,7,head)
                 self.assertEqual(receipt,security.review(cfg,store,7,head))
-                policy=binding["project"]["prMetadata"]["security"]
+                policy=binding["project"]["prMetadata"].setdefault("security",{})
                 policy["blockAtLevel"]="R2"
                 with self.assertRaisesRegex(Refused,"policy changed"):
                     security.review(cfg,store,7,head)
