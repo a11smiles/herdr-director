@@ -625,6 +625,11 @@ class DirectorChannel:
                     rows=[{k:a[k] for k in ("id","stage","reviewStage","status","disposition","assessment","inputHead","subject")
                            if k in a} for a in state["actions"].values() if a["issue"]==issue and
                           a["stage"] in {"qa","conformance","native-review","delivery-review"}]
+                    for review in rows:
+                        action=state["actions"][review["id"]]
+                        if action.get("existingPr")==adopted["pr"] and review["stage"]=="qa" and review.get("assessment"):
+                            review["report"]=json.loads(read_plan(Path(self.cfg["witness"]).with_suffix(".qa-evidence"),
+                                                                  review["assessment"]))
                     result=dict(issue=issue,pr=adopted["pr"],observedHead=adopted["head"],reviews=rows,
                                 directions=effective(self.cfg,state,issue,"conformance"),planReview=history)
                 if result is None and not history["turnsUsed"]:

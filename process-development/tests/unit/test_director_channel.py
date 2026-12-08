@@ -169,7 +169,11 @@ class DirectorChannelTests(unittest.TestCase):
             owner=dict(machine="m",terminal="t1")
             store.state.update(owner=owner,directorLaunch=dict(owner,id=launch,state="launched"),
                                migrationInventory={"413":dict(pr=440,head="a"*40)})
-            qa=dict(id="q",issue=413,stage="qa",status="settled",disposition="approved",inputHead="a"*40)
+            from kit.runtime.plans import save_bytes
+            report={"criteria":[{"criterion":"Render the label","result":"failed","evidence":"Label missing"}]}
+            digest=save_bytes(Path(cfg["witness"]).with_suffix(".qa-evidence"),json.dumps(report).encode())
+            qa=dict(id="q",issue=413,existingPr=440,stage="qa",status="settled",
+                    disposition="revision-required",inputHead="a"*40,assessment=digest)
             store.state["actions"]={"q":qa,"other":dict(qa,id="other",issue=412)}
             direction=record_direction(cfg,store,dict(scope=dict(issue=413,action="conformance"),
                 instruction="Keep the two incidental findings in backlog.",source="owner comment",supersedes=None))
@@ -182,6 +186,7 @@ class DirectorChannelTests(unittest.TestCase):
             result=json.loads((area/"replies/response").read_bytes())["result"]
             self.assertEqual((result["pr"],result["observedHead"]),(440,"a"*40))
             self.assertEqual([row["id"] for row in result["reviews"]],["q"])
+            self.assertEqual((result["reviews"][0]["report"],result["reviews"][0]["assessment"]),(report,digest))
             self.assertEqual([row["id"] for row in result["directions"]],[direction["id"]])
             self.assertEqual(store.tip,tip)
 
