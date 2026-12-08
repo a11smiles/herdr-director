@@ -253,6 +253,7 @@ class DirectorChannelTests(unittest.TestCase):
                     packet=dict(nonce="nonce",streams=[])
                     self.assertIsNone(channel.next_task(packet,store.read()[1]))
                     channel.selection[2].result(timeout=3)
+                    broker.capacity.return_value=(3,["t1","t2","t3"])
                     result=channel.next_task(packet,store.read()[1])
                     self.assertEqual((result["next"],result["issue"]),("dispatch",2))
                     self.assertEqual(store.read()[1]["tasks"]["2"]["scope_evidence"],result["scope"])

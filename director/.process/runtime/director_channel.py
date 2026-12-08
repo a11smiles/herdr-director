@@ -400,10 +400,6 @@ class DirectorChannel:
     def next_task(self, packet, state):
         if state.get("taskIntakePaused"):
             return dict(next="no-eligible-task",reason="new task assignments are paused")
-        try:
-            require_capacity(state, self.broker.capacity)
-        except CapacityFull:
-            return dict(next="no-eligible-task",reason="project issue cap reached")
         tasks = state.get("tasks", {})
         landed = frozenset(map(int,state.get("landedTasks",{})))
         claimed = frozenset(map(int, tasks)) | landed
@@ -428,6 +424,10 @@ class DirectorChannel:
                     return dict(next="no-eligible-task",reason="project issue cap reached")
                 except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
                     raise Refused("task selection measurement unavailable") from error
+        try:
+            require_capacity(state, self.broker.capacity)
+        except CapacityFull:
+            return dict(next="no-eligible-task",reason="project issue cap reached")
         future = self.pool.submit(self.select, tuple(packet["streams"]), claimed, active,state["epoch"])
         self.selection = packet["nonce"], identity, future
         return None
