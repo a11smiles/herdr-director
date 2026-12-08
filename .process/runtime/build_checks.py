@@ -171,6 +171,26 @@ def isolated_command(image,command,workspace):
     return run_container(argv,image,command)
 
 
+def pinned_docker(executable):
+    """Resolve the selected endpoint once; later context selections cannot redirect a slot check."""
+    if os.environ.get("DOCKER_HOST") and not os.environ.get("DOCKER_CONTEXT"):
+        return [executable, "--host", os.environ["DOCKER_HOST"]]
+    info = json.loads(subprocess.check_output([executable,"context","inspect","--format","{{json .}}"],timeout=30))
+    endpoint = info["Endpoints"]["docker"]
+    if not endpoint.get("Host"):
+        raise Refused("disposable executor has no Docker endpoint")
+    prefix = [executable, "--host", endpoint["Host"]]
+    material = info.get("TLSMaterial") or {}
+    certificates = material.get("docker", [])
+    if certificates or endpoint.get("SkipTLSVerify"):
+        prefix.append("--tls" if endpoint.get("SkipTLSVerify") else "--tlsverify")
+        folder = Path(info["Storage"]["TLSPath"])/"docker"
+        for name, option in (("ca.pem","--tlscacert"),("cert.pem","--tlscert"),("key.pem","--tlskey")):
+            if name in certificates:
+                prefix.extend([option,str(folder/name)])
+    return prefix
+
+
 def run_container(argv,image,command,*,wait_timeout=3600,reservation=None):
     """Create, wait for, read and remove one isolated command container."""
     argv[1] = "create"
@@ -180,11 +200,13 @@ def run_container(argv,image,command,*,wait_timeout=3600,reservation=None):
     argv[pos:] = ["--log-driver=json-file","--log-opt=max-size=2m","--log-opt=max-file=1",
                   "--entrypoint",command[0],image,*command[1:]]
     reservation = reservation or _disposable_slot.get()
+    docker = [argv[0]]
     if reservation:
-        engine = subprocess.check_output(["docker","info","--format","{{.ID}}"],timeout=30).strip()
+        docker = pinned_docker(argv[0])
+        engine = subprocess.check_output([*docker,"info","--format","{{.ID}}"],timeout=30).strip()
         if not engine:
             raise Refused("cannot establish disposable executor identity")
-    proc = subprocess.run(argv,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=90)
+    proc = subprocess.run([*docker,*argv[1:]],stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=90)
     identity = proc.stdout.strip()
     if proc.returncode or not re.fullmatch("[0-9a-f]{64}",identity):
         raise Refused("failed to create the isolated build container")
@@ -192,10 +214,10 @@ def run_container(argv,image,command,*,wait_timeout=3600,reservation=None):
     try:
         if reservation:
             wrapper, slots, bound = reservation
-            guard = wrapper["guard_disposable"](identity, slots, bound, engine)
+            guard = wrapper["guard_disposable"](identity, slots, bound, engine, docker)
         confirm_train_running()
-        subprocess.run(["docker","start",identity],capture_output=True,timeout=60,check=True)
-        with subprocess.Popen(["docker","wait",identity],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) as waiter:
+        subprocess.run([*docker,"start",identity],capture_output=True,timeout=60,check=True)
+        with subprocess.Popen([*docker,"wait",identity],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) as waiter:
             try:
                 stdout, stderr = wait_for_train(waiter.communicate,wait_timeout)
             finally:
@@ -204,18 +226,18 @@ def run_container(argv,image,command,*,wait_timeout=3600,reservation=None):
                     waiter.communicate()
             if waiter.returncode:
                 raise subprocess.CalledProcessError(waiter.returncode,waiter.args,stdout,stderr)
-        info = subprocess.check_output(["docker","inspect","--format","{{json .State}}",identity],timeout=30)
+        info = subprocess.check_output([*docker,"inspect","--format","{{json .State}}",identity],timeout=30)
         state = json.loads(info)
         if (state["Status"] != "exited" or state["Error"] or state["OOMKilled"]
                 or str(state["ExitCode"]) != stdout.strip()):
             raise Refused("train build container did not record a normal command exit")
-        log = subprocess.run(["docker","logs",identity],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+        log = subprocess.run([*docker,"logs",identity],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                              check=True,timeout=30).stdout
         return state["ExitCode"],log
     finally:
         removed = False
         try:
-            subprocess.run(["docker","rm","--force","--volumes",identity],capture_output=True,check=True,timeout=60)
+            subprocess.run([*docker,"rm","--force","--volumes",identity],capture_output=True,check=True,timeout=60)
             removed = True
         finally:
             if guard:

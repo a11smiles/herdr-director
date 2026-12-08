@@ -30,6 +30,17 @@ class TrainBuildTests(unittest.TestCase):
                                                                                 "orphanReclaimSeconds":8}}))
             (root/"python3").symlink_to(sys.executable)
             env = dict(os.environ,PATH=str(root)+os.pathsep+os.environ["PATH"],DIRECTOR_SETTINGS_DIR=str(root))
+            endpoint = subprocess.check_output(["docker","context","inspect","--format","{{.Endpoints.docker.Host}}"],
+                                               text=True).strip()
+            env["DOCKER_CONFIG"] = str(root/"docker-config")
+            env.pop("DOCKER_CONTEXT",None)
+            env.pop("DOCKER_HOST",None)
+            for name,host in (("original",endpoint),("offline","unix://"+str(root/"absent.sock"))):
+                subprocess.run(["docker","context","create",name,"--docker","host="+host],env=env,
+                               check=True,capture_output=True)
+            def select(name):
+                subprocess.run(["docker","context","use",name],env=env,check=True,capture_output=True)
+            select("original")
             def command(wait,*args):
                 return [str(scripts/"heavy-lock"),"--wait",str(wait),"--disposable",image,*args]
             refusal = root/"refusal"
@@ -61,6 +72,7 @@ class TrainBuildTests(unittest.TestCase):
                 else:
                     self.fail("disposable child never became ready")
                 since = int(time.time())-1
+                select("offline")
                 started = time.monotonic()
                 owner.kill()
                 owner.wait(timeout=2)
@@ -75,6 +87,7 @@ class TrainBuildTests(unittest.TestCase):
                             self.assertLess(time.monotonic()-started,8)
                             time.sleep(.02)
                     self.assertLess(time.monotonic()-started,8)
+                select("original")
                 next_run = subprocess.run(command(10,"hostname"),cwd=root,env=env,capture_output=True,timeout=12)
                 self.assertEqual(next_run.returncode,0,next_run.stderr)
                 self.assertEqual(next_run.stderr.count(b"reclaimed slot-1"),1)

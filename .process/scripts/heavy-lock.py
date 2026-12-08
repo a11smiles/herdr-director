@@ -1092,13 +1092,13 @@ def retire_disposable(identity, bound, remove, clock=time, missed=None):
         clock.sleep(min(0.1, remaining) if remaining > 0 else 0.1)
 
 
-def remove_disposable(identity, timeout, engine):
+def remove_disposable(identity, timeout, engine, docker=("docker",)):
     deadline = time.monotonic() + timeout
     def invoke(args):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise subprocess.TimeoutExpired(args, timeout)
-        return subprocess.run(["docker", *args], capture_output=True, timeout=remaining)
+        return subprocess.run([*docker, *args], capture_output=True, timeout=remaining)
     try:
         removed = invoke(["rm", "--force", "--volumes", identity])
         if removed.returncode == 0:
@@ -1112,7 +1112,7 @@ def remove_disposable(identity, timeout, engine):
         return False
 
 
-def guard_disposable(identity, slots, bound, engine):
+def guard_disposable(identity, slots, bound, engine, docker):
     """Before docker start, give an independent keeper the live flocks and exact engine ID."""
     if not re.fullmatch("[a-f0-9]{64}", identity) or not slots or not whole(bound, 1) or not engine:
         raise Failure("invalid disposable slot reservation")
@@ -1156,7 +1156,7 @@ def guard_disposable(identity, slots, bound, engine):
             def report_missed():
                 for slot in slots:
                     record(slot, ["disposable container", identity, "deadline missed; awaiting confirmed removal"])
-            on_time = retire_disposable(identity, bound, lambda key, timeout: remove_disposable(key, timeout, engine),
+            on_time = retire_disposable(identity, bound, lambda key, timeout: remove_disposable(key, timeout, engine, docker),
                                         missed=report_missed)
             for slot in slots:
                 record(slot, ["retired disposable container", identity,
@@ -1166,7 +1166,7 @@ def guard_disposable(identity, slots, bound, engine):
         if not initialized:
             os._exit(1)
         # Never release a reservation on an unverified cleanup error.
-        while not remove_disposable(identity, 30, engine):
+        while not remove_disposable(identity, 30, engine, docker):
             time.sleep(1)
         os._exit(1)
 
