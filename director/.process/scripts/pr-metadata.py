@@ -886,7 +886,30 @@ def token_available():
         return False
 
 
-def check_runs(slug, head):
+def trusted_security_check(slug, head, run, workflows):
+    """Authenticate hosted CodeQL evidence independently of the check's display name."""
+    if run.get("head_sha") != head:
+        return False
+    app = (run.get("app") or {}).get("id")
+    if run.get("name") == "CodeQL":
+        return app == 57789  # GitHub Advanced Security
+    if app != 15368 or not fnmatch.fnmatchcase(run.get("name", ""), "Analyze (*)"):
+        return False
+    prefix = "https://github.com/" + slug + "/actions/runs/"
+    match = re.fullmatch(re.escape(prefix) + r"([1-9][0-9]*)/job/([1-9][0-9]*)", run.get("details_url") or "")
+    if not match or str(run.get("id")) != match[2]:
+        return False
+    if match[1] not in workflows:
+        workflows[match[1]] = gh("api", "repos/%s/actions/runs/%s" % (slug, match[1]))
+    workflow = workflows[match[1]]
+    return (workflow.get("event") == "dynamic" and workflow.get("head_sha") == head
+            and (workflow.get("repository") or {}).get("full_name") == slug
+            and workflow.get("path") in ("dynamic/github-code-scanning/codeql", "dynamic/github-code-quality/codeql")
+            and bool(workflow.get("check_suite_id"))
+            and workflow["check_suite_id"] == (run.get("check_suite") or {}).get("id"))
+
+
+def check_runs(slug, head, security_names):
     """{name: the newest run's result} of the head's check runs, one Checks API call per page of 100."""
     runs, page = [], 1
     while True:
@@ -897,8 +920,10 @@ def check_runs(slug, head):
         if len(batch) < 100:
             break
         page += 1
-    newest = {}
+    newest, workflows = {}, {}
     for run in runs:
+        if any(fnmatch.fnmatchcase(run["name"], name) for name in security_names) and not trusted_security_check(slug, head, run, workflows):
+            continue
         best = newest.get(run["name"])
         if best is None or str(run.get("started_at") or "") >= str(best.get("started_at") or ""):
             newest[run["name"]] = run
@@ -1251,6 +1276,10 @@ def human_approval(pr, settings):
     return any(state == "APPROVED" and sha == pr["headRefOid"] for _, state, sha in latest.values())
 
 
+def security_review_complete(required, intermediate, scanned, approved):
+    return approved or (intermediate == "passed" if required else scanned)
+
+
 def confidence_of(slug, pr, head, settings, paths, needs_review):
     """The confidence evidence, basis, limitations and securityReview of the PR at `head`; the intermediate security
     review is looked up and graded only when `needs_review`."""
@@ -1260,7 +1289,8 @@ def confidence_of(slug, pr, head, settings, paths, needs_review):
     runs = None
     qualified_runs = {}
     if any(entry["source"] == "check-run" for entry in entries) and token_available():
-        runs = check_runs(slug, head) if any(e["source"] == "check-run" and "workflow" not in e for e in entries) else {}
+        unbound = [e for e in entries if e["source"] == "check-run" and "workflow" not in e]
+        runs = check_runs(slug, head, [e["name"] for e in unbound if e["kind"] == "security"]) if unbound else {}
         for workflow in {e["workflow"] for e in entries if "workflow" in e}:
             qualified_runs[workflow] = workflow_jobs(slug, settings["repository"].get("defaultBranch", "main"),
                                                      head, pr["number"], workflow)
@@ -1323,7 +1353,7 @@ def confidence_of(slug, pr, head, settings, paths, needs_review):
         ceiling = "C0"
     else:
         ceiling = next((name for name, kinds in CEILING_KINDS if kinds <= passed), "C0")
-    secure = any(kind == "security" and state == "passed" for _, kind, state in graded) or human_approval(pr, settings)
+    secure = security_review_complete(needs_review, intermediate["verdict"], "security" in passed, human_approval(pr, settings))
     phrases = {NO_TOKEN} | {"%s %s" % (label, state) for label in [e["label"] for e in entries] + [INTERMEDIATE]
                             for state in ("passed", "failed", "not run")}
     return {"ceiling": ceiling, "checks": checks, "failed": failed, "basis": basis, "limitations": limitations,

@@ -101,7 +101,7 @@ jobs:
           REPORT: ${{ needs.validate.outputs.report }}
           RESULT: ${{ needs.validate.result }}
         run: |
-          import base64, html, json, os, subprocess
+          import base64, hashlib, html, json, os, subprocess
           from pathlib import Path
           event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
           slug,default=event["repository"]["full_name"],event["repository"]["default_branch"]
@@ -127,6 +127,12 @@ jobs:
           marker="<!-- pr-metadata-validate -->"
           summary="pr-metadata: the block is valid." if passed else f"pr-metadata: the block needs fixing (exit {code})."
           body=f"{marker}\n{summary}\n\nHead: `{head}`\n\n<pre>{html.escape(report)}</pre>"
+          # Diagnostic only. Train admission independently revalidates the current PR and signed evidence.
+          snapshot = [number, head, pull["base"]["sha"], pull["base"]["ref"], pull["body"], pull["draft"]]
+          revision = hashlib.sha256(json.dumps(snapshot, separators=(",", ":")).encode()).hexdigest()
+          api("statuses/"+head,"POST",{"state":"success" if passed else "failure","context":f"pr-metadata/{number}/{revision}",
+              "description":"Metadata valid" if passed else "Metadata review required",
+              "target_url":f'{os.environ["GITHUB_SERVER_URL"]}/{slug}/actions/runs/{os.environ["GITHUB_RUN_ID"]}'})
           comments=api(f"issues/{number}/comments?per_page=100",pages=True)
           prior=next((c["id"] for page in comments for c in page if c["user"]["login"]=="github-actions[bot]"
                       and c["user"]["type"]=="Bot" and c["body"].splitlines()[:1]==[marker]),None)
@@ -134,7 +140,4 @@ jobs:
           if prior: api(f"issues/comments/{prior}","PATCH",{"body":body})
           elif not passed: api(f"issues/{number}/comments","POST",{"body":body})
           success=passed or (pull["draft"] and code!="infrastructure")
-          api("statuses/"+head,"POST",{"state":"success" if success else "failure","context":"pr-metadata",
-              "description":"Metadata valid" if passed else "Metadata review required",
-              "target_url":f'{os.environ["GITHUB_SERVER_URL"]}/{slug}/actions/runs/{os.environ["GITHUB_RUN_ID"]}'})
           if not success: raise SystemExit("metadata validation failed")
