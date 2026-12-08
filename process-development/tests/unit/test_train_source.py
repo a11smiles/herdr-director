@@ -6,6 +6,7 @@ import subprocess
 import runpy
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from kit.runtime.dispatch import Refused
 from kit.runtime.build_checks import build_policy
@@ -17,6 +18,28 @@ def git(repo, *args):
 
 
 class TrainSourceTests(unittest.TestCase):
+    def test_registered_heavy_build_waits_for_executor_load_before_running_once(self):
+        from kit.runtime import build_checks as build
+        policy = self.repo / ".process/project.json"
+        policy.parent.mkdir()
+        policy.write_text(json.dumps({"gate": [{"id":"build","command":["compile"]},
+                                               {"id":"light","command":["check"]}],
+                                     "train":{"buildRows":["build","light"],
+                                              "loadAdmission":{"rows":["build"],"limit":48}}}))
+        git(self.repo,"add",".process/project.json")
+        base = self.commit("train admission")
+        git(self.repo,"update-ref","refs/remotes/origin/main",base)
+        calls = []
+        with patch.object(build,"executor_load",side_effect=[49,49,48],create=True) as load, \
+             patch.object(build.time,"sleep",side_effect=lambda seconds:calls.append(seconds)), \
+             patch.object(Path,"home",return_value=self.repo.parent):
+            result = build.verify_build(self.binding,base,base,"image",
+                run=lambda image,cmd,workspace:(calls.append(cmd) or 0,b"ok"))
+        self.assertEqual(calls,[30,30,["compile"],["check"]])
+        self.assertEqual(load.call_count,3)
+        self.assertEqual([w["load"] for w in result["checks"][0]["admissionWaits"]],[49,49])
+        self.assertNotIn("admissionWaits",result["checks"][1])
+
     def test_train_resolves_each_named_build_row_only_from_its_base_commit(self):
         config = self.repo / ".process/project.json"
         config.parent.mkdir()
