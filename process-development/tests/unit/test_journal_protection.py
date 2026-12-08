@@ -49,9 +49,13 @@ class JournalProtectionTests(unittest.TestCase):
                 self.assertEqual(address, "ssh://git@ssh.github.com:443/org/project.git")
                 self.assertIn("IdentityAgent=none", env["GIT_SSH_COMMAND"])
                 probe.assert_called_with("ls-remote", address, "HEAD", env=env)
-            keys.append({"key":"ssh-ed25519 unrelated", "read_only":False})
-            with self.assertRaisesRegex(Refused, "outside"):
-                install_journal_writer(journal, "org/project", allowed, api)
+                keys.append({"key":"ssh-ed25519 second-writer", "read_only":False})
+                keys.append({"key":"ssh-ed25519 reader", "read_only":True})
+                writers = install_journal_writer(journal, "org/project", allowed, api)
+                self.assertEqual(len(writers), 2)
+                self.assertTrue(set(allowed).issubset(writers))
+                keys.pop(1)
+                self.assertEqual(install_journal_writer(journal, "org/project", writers, api), allowed)
 
     def test_legacy_proof_requires_the_legacy_trusted_anchor(self):
         proof = protect_journal("org/project", self.api)
