@@ -21,7 +21,7 @@ placed in it and anything else is refused naming the rule, before the create (#2
 current iteration, so the parent's iteration stands then); a Feature goes to the backlog (only the product owner
 assigns it an iteration); a Bug goes to current + 2; a Requirement labeled `stream:security` goes to current + 1
 (even with `debt`); one labeled `debt` goes to current + 3; one whose parent is a Feature goes to the Feature's
-iteration when it is after the current one, else to current + 1 (nothing but a Task is added to the current
+iteration when it is after the current one, else to current + 1 (nothing but a Task of a Requirement is added to the current
 iteration), and to the backlog when the Feature has none; any other
 Requirement (a general application one) goes to current + 2. The capacity rule applies to every Bug and Requirement: the
 cap (`tracker.iterationTaskCap` of .process/project.json, checked against project.schema.json by task_cap before
@@ -816,7 +816,7 @@ def position(ordered, title, whose="the parent's"):
 
 def follow_feature(feature, ordered, day, tasks, cap, counts):
     """(iteration, rule) for a Requirement of a Feature (a Parent): the first iteration with room (see with_room) at or
-    after the Feature's when that is after the current one, else from current + 1 (nothing but a Task is added to the
+    after the Feature's when that is after the current one, else from current + 1 (nothing but a Task of a Requirement is added to the
     current iteration); a Feature with no iteration has no target and the Requirement goes to the backlog (only the
     product owner schedules a Feature), with no count read."""
     what = "Requirement of Feature #%d: the Feature's iteration %s" % (feature.number, feature.iteration)
