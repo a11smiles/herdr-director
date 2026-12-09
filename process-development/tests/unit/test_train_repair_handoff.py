@@ -56,6 +56,18 @@ class TrainRepairHandoffTests(unittest.TestCase):
         self.item["comments"] = [dict(id=1, body=f"<!-- train-drop train={self.branch} pr=440 head={self.head} -->")]
         self.assertNotIn("trainRejection", self.route())
 
+    def test_newer_build_failure_supersedes_older_conflict_on_the_same_head(self):
+        from kit.runtime.review_repair import published_conflicts
+        self.publish()
+        rejected = dict(self.drop, reason="build", files=[], against_pr=None)
+        branch = "train/2026-12-09-0230"
+        record = dict(train=branch, head="d"*40, included=[], dropped=[rejected])
+        digest = save_bytes(self.witness.with_suffix(".build-evidence"), canonical(record))
+        self.store.state["jobs"]["r/train-build/later"] = dict(job="train-build", state="complete",
+            publication=dict(branch=branch, head=record["head"], record=digest))
+        conflicts = published_conflicts(dict(witness=str(self.witness)), self.store.state, self.item["pulls"])
+        self.assertEqual(conflicts, {})
+
     def test_start_assigns_a_rejected_pull_to_its_issue_worker_once(self):
         from kit.runtime.bootstrap import first_action
         from kit.runtime.director_channel import DirectorChannel
