@@ -163,6 +163,14 @@ class ProjectLinkTests(unittest.TestCase):
                 attach({"slug": "org/project"}, 90, 13, read=read)
             read.assert_called_once_with(["api", "repos/org/project/issues/13"])
 
+    def test_missing_task_identity_refuses_reparenting_before_any_write(self):
+        for row in ({}, {"number": 13, "type": {"name": "Task"}},
+                    {"number": 13, "type": {"name": "Task"}, "id": 0}):
+            read = Mock(return_value=row)
+            with self.subTest(row=row), self.assertRaises(Refused):
+                attach({"slug": "org/project"}, 90, 13, read=read)
+            read.assert_called_once_with(["api", "repos/org/project/issues/13"])
+
     def test_interrupted_attachment_is_reconciled_before_a_competing_eleventh_task(self):
         store = MemoryStore()
         store.state["owner"] = dict(machine="m", terminal="director")
