@@ -354,16 +354,30 @@ def receive(cfg, store, action_id):
             from .review_repair import publish_repair
             from .train_source import git
             binding = project_binding(cfg["worktree"])
-            def push(ref, before, after):
+            def fence():
                 _, current = store.read()
                 if (current.get("owner") != state.get("owner") or current["epoch"]!=action["epoch"]
                         or current.get("retirement") or binding["slug"]!=cfg["project"]):
                     raise Refused("repair publication lost its project owner")
-                repo = area / ("verified-"+after+".git")
+            repo = area / ("verified-"+action["head"]+".git")
+            def push(ref, before, after):
+                fence()
                 git(repo,"check-ref-format",ref)
                 git(repo,"merge-base","--is-ancestor",before,after)
                 git(repo,"push","--force-with-lease="+ref+":"+before,"--",cfg["remote"],after+":"+ref)
             publish_repair(binding, action, linked_pull_inventory, push)
+            if git(repo,"ls-remote","--refs",repo,"refs/notes/agent"):
+                with tempfile.TemporaryDirectory() as tmp:
+                    git(tmp,"init","--quiet","--template=")
+                    git(tmp,"remote","add","origin",cfg["remote"])
+                    git(tmp,"config","user.name","Process")
+                    git(tmp,"config","user.email","process@localhost")
+                    git(tmp,"fetch","--no-tags",repo,"refs/notes/agent:refs/notes/agent")
+                    fence()
+                    helper = Path(__file__).resolve().parents[1]/"scripts/agent-note"
+                    shared = subprocess.run([helper,"push-notes","origin"],cwd=tmp,capture_output=True,timeout=110)
+                    if shared.returncode or shared.stderr:
+                        raise Refused("repair attribution needs confirmed publication")
         if action.get("existingPr") and action["disposition"]=="approved":
             from .reviewer_launch import publish_existing_qa
             publish_existing_qa(cfg,action)

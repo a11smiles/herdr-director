@@ -57,7 +57,7 @@ def observe_release(cfg,store,receipt,enabled,*,read=None):
     issue=prior["issue"]
     task=state.get("tasks",{}).get(str(issue),{})
     if (prior["stage"]!="development" or prior["epoch"]!=state["epoch"] or prior["status"]!="acknowledged"
-            or task.get("active")!=receipt):
+            or (not prior.get("repairPr") and task.get("active")!=receipt)):
         return
     area=action_area(cfg,receipt)
     if (area/"outbox/settle.json").exists():
@@ -67,6 +67,10 @@ def observe_release(cfg,store,receipt,enabled,*,read=None):
     if not missing and (info.get("address")!=prior["terminal"] or info.get("state") not in {"live","finished"}):
         return
     finished=not missing and info["state"]=="finished"
+    if prior.get("repairPr"):
+        if finished or missing:
+            return release_repair(store, receipt, owner, prior["epoch"], area, enabled)
+        return
     signal=legacy_signal(area)
     baseline=area/"initial-status.json"
     if signal and (not baseline.is_file() or signal==json.loads(baseline.read_bytes())):
@@ -122,6 +126,27 @@ def observe_release(cfg,store,receipt,enabled,*,read=None):
         except Conflict:
             continue
     raise Conflict("worker release observation changed")
+
+
+def release_repair(store, receipt, owner, epoch, area, enabled):
+    for _ in range(8):
+        tip, state = store.read()
+        check_epoch(state, epoch)
+        action = state["actions"][receipt]
+        if (not enabled() or state["owner"] != owner or action["status"] != "acknowledged"
+                or (area/"outbox/settle.json").exists()):
+            return
+        action.update(status="settled", disposition="interrupted", settledAt=int(time.time()))
+        for route in state.get("repairQueue", {}).get("routes", []):
+            if route["issue"] == action["issue"] and route.get("selection", {}).get("receipt") == receipt:
+                route.pop("selection")
+                route.pop("checkedSlot", None)
+        try:
+            store.append(tip, state)
+            return action
+        except Conflict:
+            continue
+    raise Conflict("repair worker exit changed during reconciliation")
 
 
 def recover_evidence(cfg,store,receipt,terminal,enabled):

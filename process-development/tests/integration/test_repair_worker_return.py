@@ -75,6 +75,9 @@ class RepairWorkerReturnTests(unittest.TestCase):
             with patch("kit.runtime.config.project_binding",return_value=binding), \
                  patch("kit.runtime.migration.linked_pull_inventory",side_effect=observe):
                 receipt = receive(cfg,store,action["id"])
+                self.assertEqual(json.loads(git(remote,"notes","--ref=agent","show",head)), json.loads(note))
+                git(remote,"update-ref","-d","refs/notes/agent")
+                receive(cfg,store,action["id"])
             self.assertEqual((receipt["status"],git(remote,"rev-parse","task-413")),("settled",head))
             self.assertEqual(git(remote,"rev-parse","main"),base)
             self.assertEqual(json.loads(git(remote,"notes","--ref=agent","show",head)), json.loads(note))

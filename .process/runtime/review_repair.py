@@ -69,6 +69,10 @@ def admit_repair(state, issue, rejection, epoch):
             or rejection_for_assignment(state, dict(observed, issue=issue)) != rejection):
         raise Refused("train repair requires the current issue and rejected PR revision")
     cause = "train-repair/" + hashlib.sha256(canonical([issue, observed["pr"], observed["head"], rejection])).hexdigest()
+    for receipt in state["stages"].get(f"{issue}/development", []):
+        previous = state["actions"][receipt]
+        if previous["cause"] == cause and previous.get("disposition") == "interrupted":
+            cause = "repair-recovery/" + receipt
     action = reserve(state, issue, "development", cause, epoch, train_repair=True)
     action.update(trainRejection=rejection, repairPr=observed["pr"], inputHead=observed["head"])
     return action
@@ -85,8 +89,10 @@ def conflict_reference(storage, rejection):
 
 def prepare_repair_checkout(cfg, action):
     from .config import project_binding
+    from .iteration import check_iteration
     from .task_source import materialize_source
     binding = project_binding(cfg["worktree"])
+    check_iteration(binding, action["issue"])
     pulls = [p for p in linked_pull_inventory(binding, action["issue"])["pulls"] if p["state"]=="OPEN"]
     if (binding["slug"] != cfg["project"] or len(pulls)!=1 or pulls[0]["pr"]!=action["repairPr"]
             or pulls[0]["head"]!=action["inputHead"] or pulls[0]["base"]!=binding["branch"]
@@ -98,6 +104,14 @@ def prepare_repair_checkout(cfg, action):
 
 
 def delegate_repair(channel, issue, rejection):
+    from .dispatch import BudgetExhausted
+    try:
+        return deliver_repair(channel, issue, rejection)
+    except BudgetExhausted as error:
+        return dict(issue=issue, next="route-owner-decision", stage="development", reason=str(error))
+
+
+def deliver_repair(channel, issue, rejection):
     from .broker import require_capacity
     from .effects import deliver
     from .harness import launch_argv
