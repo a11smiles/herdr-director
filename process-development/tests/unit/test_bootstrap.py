@@ -119,6 +119,32 @@ class DirectorBootstrapTests(unittest.TestCase):
         self.assertEqual(self.channel.dispatch.call_count,1)
         self.assertEqual(self.store.state["directorBootstrap"]["wakeAt"],240)
 
+    def test_dispatch_fills_remaining_project_slots_before_the_next_minute_then_sleeps_at_capacity(self):
+        self.store.state["directorBootstrap"]=dict(epoch=1,cycle=1,action=dict(next="no-eligible-task"),wakeAt=120)
+        live=set()
+        self.broker.capacity.side_effect=lambda: (3,set(live))
+        self.channel.select.side_effect=[dict(next="dispatch",issue=n) for n in (11,12,13)]
+        def dispatch(area,packet,current):
+            issue=packet["issue"]
+            terminal=f"t{issue}"
+            live.add(terminal)
+            action=dict(id=f"worker-{issue}",issue=issue,epoch=1,stage="refinement",
+                        status="acknowledged",terminal=terminal)
+            self.store.state["actions"][action["id"]]=action
+            return action
+        self.channel.dispatch.side_effect=dispatch
+        with patch("kit.runtime.director_channel.find_director",return_value="t1"), patch(
+                "kit.runtime.bootstrap.find_launch",return_value="t11"), patch("kit.runtime.bootstrap.time.time") as clock:
+            for now in (120,121,122,123):
+                clock.return_value=now
+                self.channel.scheduled_bootstrap(now)
+                if self.channel.boot_future:
+                    self.channel.boot_future.result(timeout=3)
+            self.assertEqual(live,{"t11","t12","t13"})
+            self.assertGreater(self.store.state["directorBootstrap"]["wakeAt"],123)
+            self.channel.scheduled_bootstrap(124)
+            self.assertEqual(self.channel.select.call_count,3)
+
     def test_settled_worker_wakes_director_once_even_at_capacity(self):
         from kit.runtime.bootstrap import continue_queue
         self.store.state["actions"]["a"]=dict(id="a",existingPr=22,issue=11,stage="qa",status="settled",

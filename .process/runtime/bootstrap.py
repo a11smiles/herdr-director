@@ -215,7 +215,8 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
             return prior
         prior["action"]=action
         prior["directions"]=directions
-        prior["wakeAt"]=(int(clock())//60+1)*60
+        finished_at=int(clock())
+        prior["wakeAt"]=finished_at if action["next"]=="dispatched" else (finished_at//60+1)*60
         if wait and selected is not None:
             prior.update(pendingIssue=selected,dispatchOrigin=origin)
         else:

@@ -172,15 +172,22 @@ class DirectorChannel:
         self.boot_future=None
         self.boot_check_at=0
 
+    def collect_bootstrap(self):
+        future,self.boot_future=self.boot_future,None
+        completed=future.result()
+        if completed and completed.get("action",{}).get("next")=="dispatched":
+            self.boot_check_at=0
+
     def scheduled_bootstrap(self,now):
-        if not self.cfg.get("automaticSources") or now<self.boot_check_at:
+        if not self.cfg.get("automaticSources"):
             return
         if self.boot_future and not self.boot_future.done():
             return
-        self.boot_check_at=(int(now)//60+1)*60
         if self.boot_future:
-            future,self.boot_future=self.boot_future,None
-            future.result()
+            self.collect_bootstrap()
+        if now<self.boot_check_at:
+            return
+        self.boot_check_at=(int(now)//60+1)*60
         _,state=self.store.read()
         saved=(state or {}).get("directorBootstrap") or {}
         owner=(state or {}).get("owner") or {}
@@ -717,8 +724,7 @@ class DirectorChannel:
                     elif not self.boot_future.done():
                         return
                     else:
-                        future,self.boot_future=self.boot_future,None
-                        future.result()
+                        self.collect_bootstrap()
                         return
             reply = dict(nonce=packet["nonce"], accepted=True, result=result)
         except LaunchHeld as hold:
