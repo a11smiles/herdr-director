@@ -404,6 +404,8 @@ class DirectorChannel:
                 require_capacity(live,self.broker.capacity,issue)
                 return True
             options={"origin":origin} if origin else {}
+            if origin and eligible is None and required_status is None and self.broker.capacity is not None:
+                options["capacity"]=self.broker.capacity
             if required_status=="Not Ready" and eligible and len(eligible)==1:
                 options["repair_issue"]=next(iter(eligible))
             if binding["project"]["tracker"].get("requirementCoverage"):
