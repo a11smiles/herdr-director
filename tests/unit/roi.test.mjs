@@ -128,9 +128,9 @@ await test("ROI collects recorded usage on a fresh installation and prices the b
   const day = iso(Date.now() - 8 * DAY).slice(0, 10);
   const dir = "/home/test/.process/state/ledger";
   let collections = 0;
-  X.R.files.ledger = {};
+  X.R.files.ledger = {"":{home:"/home/test",days:{[day]:{lines:[],present:false}},collectedAt:0}};
   host.exec = async (command, args) => {
-    if (command === "test") return {code:1};
+    if (command === "test") return {code:0};
     if (command === "/home/test/.process/scripts/agent-ledger") {
       collections++;
       assert.ok(args.includes(dir));
@@ -139,7 +139,7 @@ await test("ROI collects recorded usage on a fresh installation and prices the b
     }
     return {code:0, stdout:"", stderr:""};
   };
-  X.refreshRoi();
+  X.R.filesAt.ledger = Date.now() - 6 * 60000;
   const c = cx();
   X.roiTick(c);
   await settle(c);
