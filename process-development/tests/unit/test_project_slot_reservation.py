@@ -7,6 +7,25 @@ from test_effects import MemoryStore
 
 
 class ProjectSlotReservationTests(unittest.TestCase):
+    def test_parent_approval_arriving_mid_selection_releases_earlier_waiting_siblings_in_priority_order(self):
+        store=MemoryStore()
+        store.state.update(owner={"machine":"host"},scopeIntake={"issue":10,"since":"2026-12-01T00:00:00+00:00"})
+        rows=[dict(issue=n,parent=9,status="Planned") for n in (41,42,43)]
+        approved=False
+        def coverage(issue):
+            nonlocal approved
+            if issue==43:
+                approved=True
+            return dict(issue=issue,ready=approved,next="ready" if approved else "await-requirement-review")
+        def observe(binding,row):
+            return dict(createdAt="2026-12-02T00:00:00Z",closedByPullRequestsReferences=dict(totalCount=0)),["One result"]
+        with tempfile.TemporaryDirectory() as root:
+            selected=register_selected(dict(machine="host",witness=root+"/head"),store,dict(slug="r",root=root),
+                dict(issues=rows,iteration="week"),[],1,lambda:True,observe=observe,coverage=coverage,
+                origin="start",capacity=lambda:(3,set()))
+        self.assertEqual(selected["issue"],41)
+        self.assertEqual(occupied_issues(store.state,set()),{41,42,43})
+
     def test_start_reserves_only_available_planned_siblings_before_the_first_architect_launch(self):
         store = MemoryStore()
         store.state.update(owner={"machine": "host"}, scopeIntake={"issue": 10, "since": "2026-12-01T00:00:00+00:00"})
