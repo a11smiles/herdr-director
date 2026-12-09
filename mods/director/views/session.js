@@ -279,7 +279,10 @@ export const pr = {
     if (!s.repo || !s.branch) return empty("This session has no GitHub repo or branch yet.");
     const p = prOf(s);
     if (!p || (Date.now() - p.at > 60000 && !p.loading)) cx.spawn(async () => loadPr(s));
-    const primary = s.agents[0];
+    const primary = s.agents.find((agent) => {
+      const terminal = terminals().find((entry) => entry.address === agent.address);
+      return terminal && !terminal.labels?.["process.director"];
+    });
     const ask = (text) => () => primary ? sendText(primary.address, text).catch((e) => toastError("Couldn't send", e)) : null;
     if (!p || p.loading && !p.pr) return page("pr", muted("Looking for a pull request…"));
     if (p.error) return page("pr", panel("pr-err", null, div().text_color("#F2705F").text_size(12.5).child(p.error)));
