@@ -1,0 +1,35 @@
+import importlib.util
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+import hashlib
+
+
+spec = importlib.util.spec_from_file_location("director_pipeline", Path(__file__).resolve().parents[1]/"live/test_director_pipeline.py")
+pipeline = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pipeline)
+
+
+class PipelineEvidenceTests(unittest.TestCase):
+    def test_prior_commit_does_not_prove_work_by_the_launched_developer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            project="owner/fixture"
+            area=root/(hashlib.sha256(project.encode()).hexdigest()+"-action")
+            subprocess.run(["git","init","-q",area],check=True)
+            (area/"existing").write_text("preexisting")
+            subprocess.run(["git","-C",area,"add","existing"],check=True)
+            subprocess.run(["git","-C",area,"-c","user.name=Fixture","-c","user.email=fixture@example.org",
+                            "commit","-qm","Initial file"],check=True)
+            head=subprocess.check_output(["git","-C",area,"rev-parse","HEAD"],text=True).strip()
+            (area/"grant").mkdir()
+            (area/"grant/base").write_text(head+"\n")
+            subprocess.run(["git","clone","-q","--bare",area,area/("verified-"+head+".git")],check=True)
+            with self.assertRaises(AssertionError):
+                pipeline.verify_development(dict(project=project,checkoutRoot=tmp),dict(id="action",head=head))
+
+    def test_corrected_release_invalidates_both_previous_development_and_qa_proof(self):
+        proof=dict(refinement="scope",plan="plan",development="original",qa="old-verdict")
+        pipeline.align_artifact(proof,"correction")
+        self.assertEqual(proof,dict(refinement="scope",plan="plan"))
