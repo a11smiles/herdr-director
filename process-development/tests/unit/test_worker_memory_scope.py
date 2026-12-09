@@ -8,6 +8,19 @@ SCRIPTS = Path(__file__).resolve().parents[3] / ".process" / "scripts"
 
 
 class WorkerMemoryScopeTests(unittest.TestCase):
+    def test_only_full_matrix_execution_applies_the_free_memory_floor(self):
+        matrix = runpy.run_path(str(SCRIPTS / "qa-matrix.py"))
+        check = matrix["check_matrix_memory"]
+        policy = Mock(return_value=(3, 8))
+        entries = [{"id": "api"}, {"id": "web"}]
+        with patch.dict(check.__globals__, matrix_memory=policy):
+            check(entries, entries[:1])
+            policy.assert_not_called()
+            with self.assertRaisesRegex(matrix["Failure"], "free memory"):
+                check(entries, entries)
+            policy.return_value = (8, 8)
+            check(entries, entries)
+
     def test_task_admission_never_samples_memory_even_when_heavy_work_is_planned(self):
         decide = runpy.run_path(str(SCRIPTS / "launch-rules.py"))["decide"]
         sample = Mock(return_value=0)
