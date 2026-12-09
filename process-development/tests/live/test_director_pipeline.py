@@ -188,7 +188,10 @@ class DirectorPipeline(unittest.TestCase):
                            for tab in desktop.get(spaces[state["actions"][receipt]["issue"]], {}).get("tabs", []))
                 }
                 peak=max(peak,len(working_issues(state,current_issues)))
-                if peak>=3 and sum(all(stage in work for stage in stages) for work in progress.values())>=3:
+                live_settled = [worker for receipt,(worker,_) in tabs.items()
+                                if state["actions"][receipt]["status"]=="settled"
+                                and by_address.get(worker,{}).get("state")=="live"]
+                if peak>=3 and not live_settled and sum(all(stage in work for stage in stages) for work in progress.values())>=3:
                     if fixture and Path(terminal["argv"][0]).name == "claude":
                         transcript = subprocess.check_output(["hc","read","--lines","100",origin],text=True,timeout=20)
                         self.assertIn(f"Started {project} in {origin}.",transcript,
@@ -198,5 +201,6 @@ class DirectorPipeline(unittest.TestCase):
             if time.monotonic()>=deadline:
                 self.fail(json.dumps(dict(owner=owner,epoch=epoch,
                     bootstrap=(state.get("directorBootstrap") or {}).get("action"),
-                    selected=sorted(owned),peakConcurrentIssues=peak,sessions=spaces,tabs=tabs,work=progress),sort_keys=True))
+                    selected=sorted(owned),peakConcurrentIssues=peak,sessions=spaces,tabs=tabs,work=progress,
+                    liveSettled=live_settled if owner.get("terminal")==origin else []),sort_keys=True))
             time.sleep(min(3,max(0,deadline-time.monotonic())))
