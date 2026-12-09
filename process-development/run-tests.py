@@ -125,8 +125,34 @@ def main():
                            cwd=root,env=native,check=True)
 
 
+def linux_worker_groups(pid):
+    """Read descendants of every worker thread without launching another process."""
+    groups = {pid}
+    pending = [pid]
+    seen = {pid}
+    while pending:
+        parent = pending.pop()
+        for children in Path(f"/proc/{parent}/task").glob("*/children"):
+            try:
+                descendants = children.read_text().split()
+            except FileNotFoundError:
+                continue
+            for child in map(int, descendants):
+                if child in seen:
+                    continue
+                seen.add(child)
+                try:
+                    groups.add(os.getpgid(child))
+                except ProcessLookupError:
+                    continue
+                pending.append(child)
+    return groups
+
+
 def worker_groups(pid, deadline):
     """Include separate sessions created by suite drivers while their ancestry is still visible."""
+    if sys.platform.startswith("linux") and Path(f"/proc/{pid}/task/{pid}/children").is_file():
+        return linux_worker_groups(pid)
     groups = {pid}
     try:
         listing = subprocess.check_output(["ps","-axo","pid=,ppid=,pgid="], text=True,
