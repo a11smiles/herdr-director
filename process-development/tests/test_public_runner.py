@@ -1,6 +1,7 @@
 """Check which shipped adapter suites the public retained command invokes."""
 from pathlib import Path
 import json
+import os
 import runpy
 import subprocess
 import sys
@@ -66,8 +67,15 @@ class RetainedCommandTests(unittest.TestCase):
                 + f"with Path({str(marker)!r}).open('a') as stream: stream.write('attempt\\n')\n"
                 + f"subprocess.Popen([sys.executable,'-c',\"import time; from pathlib import Path; time.sleep(4); Path({str(finished)!r}).touch()\"],start_new_session=sys.platform!='win32')\n"
                 + "time.sleep(30)\n")
+            env = os.environ.copy()
+            if sys.platform.startswith("linux"):
+                # Minimal Linux workers may have procfs but no working ps utility.
+                ps = base / "ps"
+                ps.write_text("#!/bin/sh\nexit 1\n")
+                ps.chmod(0o755)
+                env["PATH"] = str(base) + os.pathsep + env["PATH"]
             start=time.monotonic()
-            result=subprocess.run([sys.executable,runner,"--suite","retained","--timeout-seconds","3"],capture_output=True,text=True,timeout=9)
+            result=subprocess.run([sys.executable,runner,"--suite","retained","--timeout-seconds","3"],capture_output=True,text=True,timeout=9,env=env)
             self.assertEqual(result.returncode,124,result.stderr)
             self.assertLess(time.monotonic()-start,4.0)
             self.assertEqual(marker.read_text(),"attempt\n")
