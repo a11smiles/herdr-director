@@ -45,9 +45,9 @@ def inventory(binding,today,*,read=query):
 
 
 def conflict_for_pull(drops, pull):
-    return next((drop for drop in reversed(drops)
-                 if drop["pr"] == pull["pr"] and drop["head"] == pull["head"]
-                 and drop["reason"] == "conflict"), None)
+    latest = next((drop for drop in reversed(drops)
+                   if drop["pr"] == pull["pr"] and drop["head"] == pull["head"]), None)
+    return latest if latest and latest["reason"] == "conflict" else None
 
 
 def published_conflicts(cfg, state, pulls):
@@ -66,11 +66,12 @@ def published_conflicts(cfg, state, pulls):
             raise Refused("train repair record differs from its publication")
         for member in record["included"]:
             candidates.pop((member["pr"], member["head"]), None)
-        for key, pull in list(candidates.items()):
+        rejected = {(row["pr"], row["head"]) for row in record["dropped"]}
+        for key in rejected & candidates.keys():
+            pull = candidates.pop(key)
             drop = conflict_for_pull(record["dropped"], pull)
             if drop:
                 found[key] = dict(record=digest, train=record["train"], drop=drop)
-                del candidates[key]
     return found
 
 
