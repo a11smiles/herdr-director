@@ -41,6 +41,16 @@ test("a run remains associated with its Herdr space when an unlabeled terminal i
   assert.equal(automationOfSpace("other"), null);
 });
 
+test("each machine shows only its own scheduled run when two issue spaces share a local ID", () => {
+  T.terminals = [
+    { machine: "worker", labels: { "herdr.space": "s1", "director.automation": "review-repair" } },
+    { machine: null, labels: { "herdr.space": "s1", "director.automation": "train-promotion" } },
+  ];
+  assert.equal(automationOfSpace("local/s1", null), "train-promotion");
+  assert.equal(automationOfSpace("worker/s1", "worker"), "review-repair");
+  assert.equal(automationOfSpace("another/s1", "another"), null);
+});
+
 test("the automation alerts show only unseen failures that still require attention", async () => {
   const root = "/home/test/.config/herdr-app/director";
   T.files = {
