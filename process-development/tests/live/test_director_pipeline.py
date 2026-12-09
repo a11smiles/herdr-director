@@ -36,7 +36,8 @@ def verify_development(settings,action,expected=None):
     area = Path(settings["checkoutRoot"])/(project+"-"+action["id"])
     head = action["head"]
     git = ["git","--git-dir",str(area/("verified-"+head+".git"))]
-    changed = subprocess.check_output([*git,"diff-tree","--root","--no-commit-id","--name-only","-r",head],
+    base = (area/"grant/base").read_text().strip()
+    changed = subprocess.check_output([*git,"diff","--name-only",base,head],
                                       text=True,timeout=15).splitlines()
     if not changed:
         raise AssertionError("Developer's reported commit contains no changed files")
@@ -46,6 +47,12 @@ def verify_development(settings,action,expected=None):
         if actual!=content.encode():
             raise AssertionError(f"Wrong file bytes at {head}:{path}")
     return head
+
+
+def align_artifact(work,head):
+    if work.get("development")!=head:
+        work.pop("development",None)
+        work.pop("qa",None)
 
 
 class DirectorPipeline(unittest.TestCase):
@@ -137,9 +144,11 @@ class DirectorPipeline(unittest.TestCase):
                         continue
                     self.assertTrue(action.get("acknowledgedAt"))
                     work = progress.setdefault(issue,{})
+                    task = state["tasks"][str(issue)]
+                    artifact = state["actions"].get(task.get("artifact"),{})
+                    align_artifact(work,artifact.get("head"))
                     if stage in work:
                         continue
-                    task = state["tasks"][str(issue)]
                     if stage=="refinement" and action.get("assessment"):
                         work[stage] = action["assessment"]
                     if stage=="plan" and action.get("plan")==task.get("approvedPlan") and action.get("plan"):
@@ -147,7 +156,7 @@ class DirectorPipeline(unittest.TestCase):
                         for criterion in task["criteria"]:
                             self.assertIn(criterion,plan)
                         work[stage] = action["plan"]
-                    if stage=="development" and action.get("head") and action["head"]!=action.get("inputHead"):
+                    if stage=="development" and action.get("head") and task.get("artifact")==receipt:
                         work[stage] = verify_development(settings,action,fixture.expected[issue] if fixture else None)
                     if stage=="qa" and action.get("assessment") and action.get("inputHead")==work.get("development") and work.get("development"):
                         qa = json.loads(archived(settings,".qa-evidence",action["assessment"]))
