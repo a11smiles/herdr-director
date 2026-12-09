@@ -69,9 +69,12 @@ class PromotionFinishTests(unittest.TestCase):
                     with self.subTest(step=step,code=code,manual=manual):
                         packet=dict(body="body",report=dict(exit=code,manual=manual))
                         _,result,_=finish({},dict(train=dict(body="body")),"slot",
-                            dict(next=step,publication={},metadata={}),{},Path(tmp),None,None,None,None,
+                            dict(next=step,publication={},metadata={},provenance="prior"),{},Path(tmp),None,None,None,None,
                             Mock(side_effect=AssertionError("unexpected agent dispatch")),measure=Mock(return_value=packet))
-                        self.assertEqual(result["next"],expected)
+                        if step in {"reconcile-promotion-provenance-limit","correct-train-description"}:
+                            self.assertEqual((result["next"],result["rejection"]),("reject-train","prior"))
+                        else:
+                            self.assertEqual(result["next"],expected)
 
     def test_pending_or_failed_checks_and_unresolved_threads_keep_the_merge_writer_idle(self):
         from contextlib import nullcontext

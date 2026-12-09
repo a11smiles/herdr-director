@@ -40,6 +40,8 @@ def finish(binding,observation,slot,candidate,state,storage,lock,read_record,obs
         digest = write(binding,intent,storage,lock)
         new_observation = confirm_body(digest)
         changes = dict(next="review-train-provenance",publication=intent["publication"],metadata=intent["metadata"])
+    elif step in {"reconcile-promotion-provenance-limit","correct-train-description"}:
+        changes = dict(next="reject-train",rejection=candidate.get("assessment") or candidate["provenance"])
     elif step in SCRIPTED_PROVENANCE_STEPS:
         latest = measure(binding,candidate["publication"],candidate["metadata"],storage)
         digest = save_bytes(storage,canonical(latest))

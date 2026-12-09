@@ -177,10 +177,16 @@ def current_train_checks(binding, train, run=subprocess.run):
     if result.returncode not in (0,1,8) or not result.stdout.strip():
         return False
     checks = json.loads(result.stdout)
+    scanning = any(row["id"]=="codeql" for row in binding["project"].get("matrix",[]))
+    if scanning and binding["project"].get("codeScanningBillingException") is True:
+        names = {row["name"] for row in checks if row["bucket"]=="fail" and gate["SCANNING"].fullmatch(row["name"])}
+        if names:
+            exempt = gate["billing_disabled"](binding["slug"],train["head"],names,gate["gh"])
+            checks = [dict(row,bucket="pass") if row["name"] in exempt and row["bucket"]=="fail" else row for row in checks]
     failed = [row["name"] for row in checks if row["bucket"] in {"fail","cancel"}]
     if failed:
         raise TrainRejected("failed hosted checks: "+", ".join(failed))
-    if any(row["id"]=="codeql" for row in binding["project"].get("matrix",[])):
+    if scanning:
         if gate["check_scanning"](str(train["pr"]),binding["slug"],train["head"],
                                   binding["project"].get("codeScanningBillingException") is True):
             return False
