@@ -91,6 +91,27 @@ class ManagedRegistrationTests(unittest.TestCase):
                                   *[["herdr-app","do","tab.rename","--id",tab["id"],"--name",role+"-413"]
                                     for role,tab in zip(roles,tabs)]])
 
+    def test_tab_naming_leaves_a_stopped_project_and_another_issues_tab_alone(self):
+        name_tabs = runpy.run_path(str(PROGRAM))["name_issue_tabs"]
+        active, stopped = "org/glory", "org/multipli"
+        def space(repo):
+            prefix = hashlib.sha256(repo.encode()).hexdigest()[:32]
+            return {"id": f"issue-{prefix}-413", "name": repo.split("/")[-1] + " #413",
+                    "tabs": [{"id": "agent-developer-414-" + "a"*64, "name": "personal"}]}
+        own, other = space(active), space(stopped)
+        other["name"] = "owner-selected"
+        desktop = Mock(return_value=(0, json.dumps({"spaces": [own, other]}), ""))
+        with patch.dict(name_tabs.__globals__, which=lambda _: "herdr-app", sh=desktop):
+            name_tabs({active: {"terminal": "t1"}, stopped: None})
+        desktop.assert_called_once_with(["herdr-app", "ls"], timeout=5)
+
+    def test_without_an_active_director_tab_naming_never_contacts_the_desktop(self):
+        name_tabs = runpy.run_path(str(PROGRAM))["name_issue_tabs"]
+        desktop = Mock()
+        with patch.dict(name_tabs.__globals__, which=lambda _: "herdr-app", sh=desktop):
+            name_tabs({"org/glory": None})
+        desktop.assert_not_called()
+
     def test_stopped_project_cancels_only_its_recorded_legacy_terminal(self):
         archive=runpy.run_path(str(PROGRAM))["archive_one"]
         job=dict(id="run-1",repo="owner/project",address="t9",state="live",started=1)
