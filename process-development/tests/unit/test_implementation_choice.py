@@ -90,6 +90,17 @@ class ImplementationChoiceTests(unittest.TestCase):
                     if cli.poll() is None:
                         cli.kill()
             model.assert_called_once()
+            # A crash after the signed result was written can leave the original reservation unsettled.
+            case_id=next(iter(store.state["governorCases"].values()))
+            governor_action=store.state["actions"][case_id]
+            governor_action.update(status="reserved")
+            governor_action.pop("evidence")
+            governor_action.pop("disposition")
+            (new_area/"grant"/("choice-"+digest+".json")).unlink()
+            handle_choices(cfg,store,Mock(),model)
+            self.assertEqual(store.state["actions"][case_id]["status"],"settled")
+            self.assertEqual(json.loads((new_area/"grant"/("choice-"+digest+".json")).read_bytes())["choice"],"reuse")
+            model.assert_called_once()
             direction=record_direction(cfg,store,dict(instruction="Use the certified source for this decision.",
                 source="recorded owner instruction",scope=dict(issue=11,action="implementation/"+successor["id"]),
                 supersedes=None))
