@@ -5,7 +5,7 @@ import uuid
 
 
 def gh(*args):
-    return subprocess.check_output(["gh",*args],text=True,timeout=60).strip()
+    return subprocess.check_output(["gh",*args],text=True,stderr=subprocess.PIPE,timeout=60).strip()
 
 
 class PaletteFixture:
@@ -35,7 +35,16 @@ class PaletteFixture:
         return number,url
 
     def assign_iteration(self, url):
-        item=json.loads(gh("project","item-add",str(self.board),"--owner",self.owner,"--url",url,"--format","json"))
+        try:
+            item=json.loads(gh("project","item-add",str(self.board),"--owner",self.owner,"--url",url,"--format","json"))
+        except subprocess.CalledProcessError as error:
+            if "Content already exists in this project" not in (error.stderr or ""):
+                raise
+            query="query($url:URI!){resource(url:$url){... on Issue{projectItems(first:100){nodes{id project{id}}}}}}"
+            rows=json.loads(gh("api","graphql","-f","query="+query,"-f","url="+url))["data"]["resource"]["projectItems"]["nodes"]
+            item=next((row for row in rows if row["project"]["id"]==self.project),None)
+            if item is None:
+                raise
         gh("project","item-edit","--project-id",self.project,"--id",item["id"],
            "--field-id",self.iteration["field"],"--iteration-id",self.iteration["value"])
         return item["id"]

@@ -12,6 +12,11 @@ spec.loader.exec_module(pipeline)
 
 
 class PipelineEvidenceTests(unittest.TestCase):
+    def test_plan_evidence_accepts_wrapped_criteria_but_requires_every_written_outcome(self):
+        plan="Criterion 1: preserve both\nteam IDs."
+        self.assertTrue(pipeline.includes_criteria(plan,["preserve both team IDs."]))
+        self.assertFalse(pipeline.includes_criteria(plan,["preserve both team IDs.","register the device"]))
+
     def test_concurrency_counts_distinct_issues_actively_owned_in_the_same_snapshot(self):
         state={"tasks":{"10":{"stage":"development"},"11":{"stage":"plan"},"12":{"stage":"complete"}},
                "actions":{"a":{"issue":10,"stage":"development","status":"acknowledged"},
