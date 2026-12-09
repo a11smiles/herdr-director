@@ -519,27 +519,49 @@ def worktree_changed(r):
     return code != 0 or out.strip() != "0"
 
 
+def read_run_terminal(address):
+    code, out, err = hc("get", address, "--json")
+    try:
+        info = json.loads((err or out) if code else out)
+    except ValueError:
+        return None
+    if not isinstance(info, dict):
+        return None
+    if code:
+        error = info.get("error")
+        if (code == 3 and isinstance(error, dict) and error.get("kind") == "not_found"
+                and error.get("message") == f'no terminal "{address}"'):
+            return {"state":"absent"}
+        return None
+    if info.get("address") == address and info.get("state") in ("live", "finished"):
+        return info
+    return None
+
+
+def archive_finished_run(r, info):
+    code, screen, _ = hc("read", r["address"], timeout=30)
+    r["screen"] = "\n".join(screen.rstrip().split("\n")[-300:]) if code == 0 else r.get("screen")
+    r["exit"] = info.get("exit_code")
+    r["ended"] = info.get("finished_ms") or now_ms()
+    r["state"] = "failed" if (r["exit"] not in (0, None)) else "done"
+    if r.get("agent") == "codex" and r.get("worktree"):
+        r["session"] = codex_session(r["worktree"], r.get("started", 0))
+    hc("rm", r["address"])
+    r["kept"] = worktree_changed(r)
+    if not r["kept"] and r.get("worktree") and r.get("clone"):
+        sh(["git", "-C", r["clone"], "worktree", "remove", "--force", r["worktree"]])
+
+
 def archive_one(aid, runs, windows=None):
     changed = False
     for r in runs:
         if r.get("state") != "live" or not r.get("address"):
             continue
-        code, out, err = hc("get", r["address"], "--json")
-        try:
-            info = json.loads((err or out) if code else out)
-        except ValueError:
-            continue
-        if not isinstance(info, dict):
-            continue
-        if code:
-            error = info.get("error") or {}
-            if (code != 3 or not isinstance(error, dict) or error.get("kind") != "not_found"
-                    or error.get("message") != f'no terminal "{r["address"]}"'):
-                continue
-        elif info.get("address") != r["address"] or info.get("state") not in ("live", "finished"):
+        info = read_run_terminal(r["address"])
+        if info is None:
             continue
         labels = info.get("labels") or {}
-        if code or labels.get("director.automation") != aid or labels.get("director.run") != r["id"]:
+        if info["state"]=="absent" or labels.get("director.automation") != aid or labels.get("director.run") != r["id"]:
             r.update(state="failed", ended=now_ms(), exit=None, kept=bool(r.get("worktree")),
                      error="The recorded automation terminal is no longer available.")
             changed = True
@@ -550,17 +572,7 @@ def archive_one(aid, runs, windows=None):
                     not windows[repo] or r.get("started", 0) < windows[repo]["sinceMs"]):
                 hc("kill", r["address"])
             continue
-        code, screen, _ = hc("read", r["address"], timeout=30)
-        r["screen"] = "\n".join(screen.rstrip().split("\n")[-300:]) if code == 0 else r.get("screen")
-        r["exit"] = info.get("exit_code")
-        r["ended"] = info.get("finished_ms") or now_ms()
-        r["state"] = "failed" if (r["exit"] not in (0, None)) else "done"
-        if r.get("agent") == "codex" and r.get("worktree"):
-            r["session"] = codex_session(r["worktree"], r.get("started", 0))
-        hc("rm", r["address"])
-        r["kept"] = worktree_changed(r)
-        if not r["kept"] and r.get("worktree") and r.get("clone"):
-            sh(["git", "-C", r["clone"], "worktree", "remove", "--force", r["worktree"]])
+        archive_finished_run(r,info)
         changed = True
     return changed
 

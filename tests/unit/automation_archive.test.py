@@ -14,9 +14,9 @@ class ArchiveTests(unittest.TestCase):
 
     def test_temporary_lookup_failure_preserves_the_run_for_reconciliation(self):
         hc = Mock(return_value=(1, "", "service unavailable"))
-        with patch.dict(ARCHIVE.__globals__, hc=hc):
-            self.assertFalse(ARCHIVE("schedule", [self.run]))
-        self.assertEqual(self.run["state"], "live")
+        read = ARCHIVE.__globals__["read_run_terminal"]
+        with patch.dict(read.__globals__, hc=hc):
+            self.assertIsNone(read(self.run["address"]))
         hc.assert_called_once_with("get", "t4", "--json")
 
     def test_reassigned_terminal_is_never_read_or_removed_and_the_worktree_is_preserved(self):

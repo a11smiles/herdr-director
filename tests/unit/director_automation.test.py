@@ -119,18 +119,18 @@ class ManagedRegistrationTests(unittest.TestCase):
             self.assertTrue(due(a,{}))
 
     def test_finished_script_keeps_its_exit_status_and_last_screen_before_removing_its_terminal(self):
-        archive = runpy.run_path(str(PROGRAM))["archive_one"]
+        archive = runpy.run_path(str(PROGRAM))["archive_finished_run"]
         row = dict(id="run", address="t8", state="live", kind="script")
         info = dict(address="t8", state="finished", exit_code=1, finished_ms=55,
                     labels={"director.automation":"job","director.run":"run"})
         screen = "\n".join(str(i) for i in range(305))
-        hc = Mock(side_effect=[(0,json.dumps(info),""), (0,screen,""), (0,"","")])
+        hc = Mock(side_effect=[(0,screen,""), (0,"","")])
         with patch.dict(archive.__globals__, hc=hc):
-            self.assertTrue(archive("job",[row]))
+            archive(row,info)
         self.assertEqual((row["state"],row["exit"],row["ended"]), ("failed",1,55))
         self.assertEqual(row["screen"].splitlines(),screen.splitlines()[-300:])
         self.assertEqual([entry.args for entry in hc.call_args_list],
-                         [("get","t8","--json"),("read","t8"),("rm","t8")])
+                         [("read","t8"),("rm","t8")])
 
     def test_a_missing_terminal_preserves_the_run_checkout_for_recovery(self):
         archive = runpy.run_path(str(PROGRAM))["archive_one"]
