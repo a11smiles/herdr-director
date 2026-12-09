@@ -50,6 +50,13 @@ class MigrationCompletionTests(unittest.TestCase):
         self.assertEqual(self.advance()["failed"],["threads"])
         self.writer.assert_called_once()
 
+    def test_failed_ci_after_qa_keeps_the_existing_task_out_of_complete(self):
+        self.pr["checkRollup"] = "FAILURE"
+        result = self.advance()
+        self.assertEqual(result["next"], "resolve-existing-pr-gates")
+        self.assertIn("checks", result["failed"])
+        self.writer.assert_not_called()
+
     def test_changed_written_criteria_or_unverified_existing_qa_cannot_be_imported(self):
         self.task["criteria"][0]["text"]="changed"
         with self.assertRaisesRegex(Refused,"another revision"):
