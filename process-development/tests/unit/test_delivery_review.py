@@ -57,10 +57,16 @@ class DeliveryReviewTests(unittest.TestCase):
             with patch("kit.runtime.iteration.check_iteration"),patch("kit.runtime.migration.linked_pull_inventory",return_value=dict(pulls=[pull])),patch("kit.runtime.reviewer_launch.task_evidence",return_value=task),patch("kit.runtime.reviewer_launch.inspect_pull",return_value=checks),patch("kit.runtime.reviewer_launch.helper",return_value=["echo",'{"address":"t3"}']) as helper:
                 self.assertEqual(dispatch()["next"],"await-existing-pr-ci")
                 helper.assert_not_called()
+                db.state["taskIntakePaused"]=True
+                with self.assertRaises(Refused):
+                    dispatch()
+                db.state["taskIntakePaused"]=False
                 checks.update(checkRollup="SUCCESS",pendingChecks=[])
                 with patch("kit.runtime.director_channel.selection_queue",return_value={}),patch("kit.runtime.director_channel.register_selected",return_value=dict(next="resume-existing-pr",issue=9,delivery=dict(missingQa=[1]))):
                     result=first_action(channel,root,self.state["owner"],1,clock=lambda:1)["action"]
+                db.state["taskIntakePaused"]=True
                 self.assertEqual(dispatch(),result)
+                db.state["taskIntakePaused"]=False
                 helper.assert_called_once()
                 self.assertEqual(helper.call_args.args[0],"t2")
             action=db.state["actions"][result["receipt"]]
