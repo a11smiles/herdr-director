@@ -106,6 +106,12 @@ def initial_worker(state,issue,origin):
                 return action
 
 
+def recovery_owns_stage(state,number,task):
+    from .task_recovery import assignment
+    entry=state.get("taskRecovery",{}).get(number)
+    return bool(entry and entry["source"]==assignment(state,number,task)["source"])
+
+
 def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
     store=channel.store
     clock=clock or time.time
@@ -129,7 +135,8 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
     ongoing=sorted((r for r in state["actions"].values() if r["status"]!="settled"),
                    key=lambda r:(r.get("transport")!="not-sent",r["id"]))
     waiting=sorted((int(n),t) for n,t in tasks.items() if t.get("scope_evidence") and not t["active"]
-                   and t["stage"] not in {"complete","done"} and n not in state.get("landedTasks",{}))
+                   and t["stage"] not in {"complete","done"} and n not in state.get("landedTasks",{})
+                   and not recovery_owns_stage(state,n,t))
     wait=False
     if channel.enabled() and selected is None and ongoing and all(r.get("terminal") for r in ongoing):
         cap,live=channel.broker.capacity()
