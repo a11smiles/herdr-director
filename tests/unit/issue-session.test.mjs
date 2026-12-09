@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 register("../render/hooks.mjs", import.meta.url);
 const { sessionData } = await import("../render/stubs/herdr.mjs");
 const { sessionList, workSessions } = await import("../../mods/director/lib/store.js");
+const { agentTabs } = await import("../../mods/director/views/session.js");
+const { walk } = await import("../render/el.mjs");
 
 test("a worker tab belongs to its issue even before Herdr reports it in agents()", () => {
   sessionData.spaces = [{ id: "local/s1", name: "413" }, { id: "local/s2", name: "415" }];
@@ -46,4 +48,20 @@ test("the broker's Director-parented QA launch immediately appears under the iss
   assert.deepEqual(visible.map((session) => session.id), ["local/director", issueSpace]);
   assert.deepEqual(visible[0].kids, []);
   assert.deepEqual(visible[1].kids.map((worker) => worker.name), ["qa-analyst-413"]);
+});
+
+test("clicking an issue worker opens its assigned Herdr tab", () => {
+  sessionData.spaces = [{ id: "local/s1", active: true }];
+  sessionData.agents = [];
+  sessionData.terminals = [{
+    address: "t2", name: "qa-analyst-413", parent: "t1", state: "live",
+    labels: { "process.action": "a".repeat(64), "herdr.space": "s1", "herdr.tab": "agent-qa-413" },
+  }];
+  sessionData.commands = [];
+  let worker;
+  walk(agentTabs.render(), (element) => { if (element.id === "at-t2") worker = element; });
+  assert.ok(worker?.kids.includes("qa-analyst-413"));
+  const [, [click]] = worker.calls.find(([name]) => name === "on_click");
+  click();
+  assert.deepEqual(sessionData.commands, [["pane.focus", { terminal: "t2" }]]);
 });

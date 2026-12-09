@@ -6,5 +6,6 @@ const state = (o = {}) => { let v = o.value ?? ""; return { value: () => v, set_
 export const InputState = { new: state };
 export const TextareaState = { new: state };
 export const Input = { new: () => el("input") };
+export const TextView = { new: () => el("text-view") };
 export const Textarea = { new: () => el("textarea") };
 export const Popup = { new: (_id, trigger) => { const p = el("popup"); if (trigger) p.child(trigger); return p; } }; // keeps the trigger; the list arrives through .content() (walk follows it)
