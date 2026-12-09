@@ -1,11 +1,13 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 from kit.runtime.broker_cli import prepare_start, write_director_grant
+from kit.runtime.cli import director_packet
 from kit.runtime.dispatch import Refused
 from test_effects import MemoryStore
 
@@ -33,6 +35,8 @@ class DirectorGrantTests(unittest.TestCase):
                                  (operation,"t42","r","m"))
                 authority.verify.assert_any_call(event, "signature", "process-owner")
                 self.assertEqual(grant.stat().st_mode & 0o077, 0)
+                with patch.dict(os.environ, HC_TERMINAL_ID="t42"), patch("kit.runtime.cli.broker_config", return_value=path):
+                    self.assertEqual(director_packet("r", operation), grant.read_bytes())
 
     def test_the_owner_grant_is_never_written_to_a_shared_directory(self):
         with tempfile.TemporaryDirectory() as scratch:
