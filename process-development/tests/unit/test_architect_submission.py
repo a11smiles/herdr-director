@@ -39,7 +39,8 @@ class ArchitectSubmissionTests(unittest.TestCase):
             area=action_area(cfg,action["id"])
             area.mkdir()
             qa = b'{"report":"Verified teal."}' if stage == "completion" else None
-            issue_grant(cfg,action,["docker","run","fixture","worker"],qa=qa)
+            criteria = ["Supply teal."] if stage == "refinement" else []
+            issue_grant(cfg,action,["docker","run","fixture","worker"],qa=qa,criteria=criteria)
             grant,out=area/"grant",area/"outbox"
             report=Path(scratch)/"submission.json"
             env=dict(os.environ,PROCESS_WORKER_GRANT=str(grant),PROCESS_WORKER_OUTBOX=str(out))
@@ -55,8 +56,13 @@ class ArchitectSubmissionTests(unittest.TestCase):
             self.assertTrue((out/"settle.json").is_file())
 
     def test_architect_can_remove_reviewer_only_fields_before_signing_the_draft(self):
-        draft=dict(issue=635,previous=None,text="Plan text",resources=dict(sql=False,heavy=False))
+        draft=dict(issue=635,previous=None,text="## Criterion 1\nSupply teal. Write the file.\n## Scope\n- `teal.txt`",resources=dict(sql=False,heavy=False))
         self.assert_correctable("refinement",dict(draft,resolutions=[]),draft)
+
+    def test_malformed_scope_returns_to_the_same_architect_before_the_receipt_is_signed(self):
+        text = "## Criterion 1\nSupply teal. Write the file.\n## Scope\n- `teal.txt`"
+        draft = dict(issue=635, previous=None, text=text)
+        self.assert_correctable("refinement", dict(draft,text=text+"\nNo other paths change."), draft)
 
     def test_architect_can_correct_an_unscoped_pr_title_before_signing_the_handoff(self):
         handoff=dict(issue=635,head="a"*40,qa="c"*64,branch="issue-635",title="[data] Supply teal",body="Closes #635")
