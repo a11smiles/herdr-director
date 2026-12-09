@@ -29,3 +29,9 @@ class WorkerAdmissionHoldTests(unittest.TestCase):
         self.assertEqual(recovered["admissionHold"],"launch held by free memory")
         self.assertEqual(store.tip,1)
         self.assertEqual(store.state["actions"],{})
+        channel.dispatch.side_effect=LaunchHeld("the task failed its readiness checks")
+        launch_pending(channel,"/journal",owner,1,"413",row)
+        recovered,=recovery_brief(store.state)["task_recovery"]
+        self.assertEqual(recovered["admissionHold"],"the task failed its readiness checks")
+        self.assertEqual(store.tip,2)
+        self.assertEqual(store.state["actions"],{})
