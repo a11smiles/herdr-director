@@ -50,6 +50,22 @@ def run_snapshot():
     Path("/receipt.json").write_bytes(canonical(dict(record=record,moved=details["moved"],run=checkout.parent.name,exit=code)))
 
 
+def receipt_candidates(packet,base,branch_head):
+    candidates = packet["prs"]
+    if not packet.get("prior"):
+        return candidates
+    assembler = assembly_script()
+    record, _ = assembler["record_of"](assembler["Support"]().record, packet["prior"], packet["branch"])
+    if record is None:
+        return candidates
+    selected = [dict(number=row["pr"], head=row["head"]) for row in candidates]
+    captured_heads = {row["number"]: row["headRefOid"]
+                      for page in packet["pages"] for row in page["data"]["prs"]["nodes"]}
+    _, changed = assembler["rebuild_reason"](record, selected, base, branch_head, captured_heads)
+    ordered = assembler["merge_order"](record, selected, changed)
+    return [dict(pr=row["number"], head=row["head"]) for row in ordered]
+
+
 def verify_members(candidates,included):
     remaining = iter(candidates)
     for item in included:
@@ -89,7 +105,8 @@ def assemble_snapshot(binding,packet,at,image,bundle_out):
         if (record["base"]!=refs["refs/heads/"+binding["branch"]] or record["train"]!=packet["branch"]
                 or result["exit"] not in (0,2)):
             raise Refused("assembled train record differs from the captured branch or base")
-        verify_members(packet["prs"],record["included"])
+        ordered = receipt_candidates(packet, record["base"], refs.get("refs/heads/"+packet["branch"]))
+        verify_members(ordered,record["included"])
         repo = folder/"source.git"
         git(repo,"-c","fetch.fsckObjects=true","fetch","--no-tags",product,"refs/process/assembled:refs/process/assembled")
         tip = git(repo,"rev-parse","refs/process/assembled^{commit}")

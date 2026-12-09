@@ -51,7 +51,19 @@ def run_snapshot():
 
 
 def receipt_candidates(packet,base,branch_head):
-    return packet["prs"]
+    candidates = packet["prs"]
+    if not packet.get("prior"):
+        return candidates
+    assembler = assembly_script()
+    record, _ = assembler["record_of"](assembler["Support"]().record, packet["prior"], packet["branch"])
+    if record is None:
+        return candidates
+    selected = [dict(number=row["pr"], head=row["head"]) for row in candidates]
+    captured_heads = {row["number"]: row["headRefOid"]
+                      for page in packet["pages"] for row in page["data"]["prs"]["nodes"]}
+    _, changed = assembler["rebuild_reason"](record, selected, base, branch_head, captured_heads)
+    ordered = assembler["merge_order"](record, selected, changed)
+    return [dict(pr=row["number"], head=row["head"]) for row in ordered]
 
 
 def verify_members(candidates,included):

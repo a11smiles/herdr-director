@@ -48,3 +48,8 @@ class PriorTrainOrderTests(unittest.TestCase):
         self.packet["pages"][0]["data"]["prs"]["nodes"][0]["headRefOid"] = self.newer["head"]
         expected = assembly_worker.receipt_candidates(self.packet,self.base,self.tip)
         self.assertEqual(expected, [self.older,self.newer])
+
+    def test_an_invalid_prior_record_cannot_reorder_the_first_build(self):
+        self.packet["prior"]["body"] = "No valid train record."
+        expected = assembly_worker.receipt_candidates(self.packet,self.base,self.tip)
+        self.assertEqual(expected, [self.older,self.newer])
