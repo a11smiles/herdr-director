@@ -36,7 +36,9 @@ export function nextCron(expr, from = Date.now()) {
   let c;
   try { c = parseCron(expr); } catch { return null; }
   const d = new Date(from); d.setSeconds(0, 0); d.setMinutes(d.getMinutes() + 1);
-  for (let i = 0; i < 366 * 24 * 60; i++) {
+  const deadline = new Date(from);
+  deadline.setFullYear(deadline.getFullYear() + 1);
+  while (d <= deadline) {
     if (matches(c, d)) return d.getTime();
     // Skip whole hours or days that can't match, so a yearly schedule doesn't take 500k steps.
     const day = c.dom.has(d.getDate()), wd = c.dow.has(d.getDay());
