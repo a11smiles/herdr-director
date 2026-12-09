@@ -9,6 +9,31 @@ from unittest.mock import patch
 
 
 class NativeWriterTests(unittest.TestCase):
+    def test_rejection_must_identify_the_assigned_revision_and_evidence(self):
+        from kit.runtime.dispatch import Refused
+        from kit.runtime.native_review_worker import verify_verdict
+        subject = dict(issue=42, head="a" * 40)
+        action = dict(subject=subject, evidence="e" * 64, reviewStage="plan")
+        report = dict(subject=subject, evidence=action["evidence"],
+                      text="VERDICT: REJECTED\nCriterion 2 has no verification step.")
+        verify_verdict({"subject": subject}, action, report, "revision-required")
+        for changed in (dict(subject=dict(subject, head="b"*40)), dict(evidence="f"*64)):
+            with self.subTest(changed=changed), self.assertRaises(Refused):
+                verify_verdict({"subject": subject}, action, dict(report, **changed), "revision-required")
+
+    def test_conformance_deviation_requires_reasons_and_a_matching_disposition(self):
+        from kit.runtime.dispatch import Refused
+        from kit.runtime.native_review_worker import verify_verdict
+        subject = dict(issue=42, head="a" * 40)
+        action = dict(subject=subject, evidence="e" * 64, reviewStage="conformance")
+        report = dict(subject=subject, evidence=action["evidence"],
+                      text="CONFORMANCE: DEVIATES\nCriterion 1 is missing.")
+        verify_verdict({"subject": subject}, action, report, "revision-required")
+        with self.assertRaises(Refused):
+            verify_verdict({"subject": subject}, action, report, "approved")
+        with self.assertRaises(Refused):
+            verify_verdict({"subject": subject}, action, dict(report, text="CONFORMANCE: DEVIATES"), "revision-required")
+
     def test_registered_rulings_follow_the_moved_project_file(self):
         kit = Path(__file__).resolve().parents[2] / "kit"
         read = runpy.run_path(str(kit / "scripts/plan_review.py"))["review_dispositions"]
