@@ -14,6 +14,28 @@ PROGRAM = Path(__file__).resolve().parents[2] / "director/bin/director-automatio
 
 
 class ManagedRegistrationTests(unittest.TestCase):
+    def test_stopped_director_refuses_manual_automation_before_launch(self):
+        run_now = runpy.run_path(str(PROGRAM))["run_now"]
+        job = dict(id="nightly", repo="owner/project", active=True)
+        launch = Mock()
+        with patch.dict(run_now.__globals__, automations=lambda: [job],
+                        director_window=lambda repo: None, start=launch):
+            with self.assertRaisesRegex(SystemExit, "project Director is stopped"):
+                run_now(job["id"])
+        launch.assert_not_called()
+
+    def test_unattended_model_and_effort_are_passed_to_the_selected_harness(self):
+        model_args = runpy.run_path(str(PROGRAM))["model_args"]
+        settings = {"model": "chosen-model", "reasoning": "high"}
+        expected = {
+            "claude": ["--model", "chosen-model", "--effort", "high"],
+            "copilot": ["--model", "chosen-model", "--reasoning-effort", "high"],
+            "codex": ["-m", "chosen-model", "-c", 'model_reasoning_effort="high"'],
+        }
+        for harness, flags in expected.items():
+            with self.subTest(harness=harness):
+                self.assertEqual(model_args(harness, settings), flags)
+
     def test_scheduler_only_records_receipts_for_its_own_project_and_job(self):
         helper = runpy.run_path(str(PROGRAM))
         dispatch = helper["process_tick"]
