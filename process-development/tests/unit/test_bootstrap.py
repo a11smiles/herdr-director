@@ -224,7 +224,8 @@ class DirectorBootstrapTests(unittest.TestCase):
         self.channel.dispatch.assert_called_once()
 
     def test_interruption_after_intake_recovers_the_registered_task_without_selecting_a_second_one(self):
-        def interrupted(streams,claimed,active,epoch,*,origin):
+        def interrupted(streams,claimed,active,epoch,*,origin,start_group):
+            self.assertTrue(start_group)
             begin_task(self.store.state,8,["Original scope."])
             self.store.state["tasks"]["8"].update(registrationOrigin=origin,scope_evidence="original")
             raise ConnectionError("interrupted after registration")
@@ -240,7 +241,8 @@ class DirectorBootstrapTests(unittest.TestCase):
     def test_start_records_the_original_architect_when_recovery_already_advanced_its_task(self):
         from kit.runtime.dispatch import reserve,record_launch
         from kit.runtime.migration import history_baseline
-        def registered(streams,claimed,active,epoch,*,origin):
+        def registered(streams,claimed,active,epoch,*,origin,start_group):
+            self.assertTrue(start_group)
             state = self.store.state
             begin_task(state,8,["Deliver the file"])
             state["tasks"]["8"].update(registrationOrigin=origin,scope_evidence="scope",
