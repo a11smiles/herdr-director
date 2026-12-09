@@ -7,12 +7,12 @@ from unittest.mock import patch
 from kit.runtime import settings
 
 
+with patch.object(sys, "path", sys.path.copy()):
+    metadata = runpy.run_path(str(Path(settings.__file__).resolve().parents[1] / "scripts/pr-metadata.py"))
+
+
 class MetadataRequiredCheckTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        script = Path(settings.__file__).resolve().parents[1] / "scripts/pr-metadata.py"
-        with patch.object(sys, "path", sys.path.copy()):
-            cls.expand = staticmethod(runpy.run_path(str(script))["expand_metadata"])
+    expand = staticmethod(metadata["expand_metadata"])
 
     def test_registered_code_scanning_check_uses_its_shared_security_classification(self):
         checks = self.expand({"requiredChecks": ["CodeQL"]})["requiredChecks"]
@@ -28,3 +28,23 @@ class MetadataRequiredCheckTests(unittest.TestCase):
     def test_unknown_shared_check_cannot_silently_disappear_from_required_metadata(self):
         with self.assertRaisesRegex(ValueError, "unknown shared PR check"):
             self.expand({"requiredChecks": ["Unregistered check"]})
+
+
+class MetadataQaRowTests(unittest.TestCase):
+    head = "a" * 40
+
+    def row(self, result, head=None):
+        return f"| Row | Head | Result |\n| --- | --- | --- |\n| unit | {head or self.head} | {result} |"
+
+    def test_later_review_replaces_an_older_comment_at_the_same_head(self):
+        pr = dict(body=self.row("PASS"), comments={"nodes": [{"createdAt": "2026-12-09T09:00:00Z",
+                                                             "body": self.row("PASS")}]},
+                  reviews={"nodes": [{"submittedAt": "2026-12-09T10:00:00Z", "body": self.row("FAIL")}]})
+        self.assertEqual(metadata["qa_rows"](pr, self.head), {"unit": "failed"})
+
+    def test_passing_row_for_a_prior_head_supplies_no_evidence_for_the_current_head(self):
+        self.assertEqual(metadata["qa_rows"]({"body": self.row("PASS", "b" * 40)}, self.head), {})
+
+    def test_a_truncated_table_row_cannot_be_reported_as_a_passing_check(self):
+        text = f"| Row | Head | Result | Notes |\n| --- | --- | --- | --- |\n| unit | {self.head} | PASS |"
+        self.assertEqual(metadata["qa_rows"]({"body": text}, self.head), {})
