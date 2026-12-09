@@ -86,6 +86,7 @@ class MonitorTests(unittest.TestCase):
                 row=reserve(store.state,7,stage,"one",1)
                 receipt=row["id"]
                 row.update(plan="a"*64,inputHead="b"*40)
+                store.state["workerLaunchParents"]={receipt:"t9"}
                 record_launch(store.state,receipt,1,"worker")
                 if stage=="plan":
                     acknowledge(store.state,receipt,1,"worker")
@@ -99,6 +100,7 @@ class MonitorTests(unittest.TestCase):
                 for observation in (None,dict(address="worker",state="live"),dict(address="foreign",state="finished")):
                     read.return_value=observation
                     self.assertIsNone(tick())
+                    read.assert_called_with(receipt,"t9",tmp)
                 read.return_value=dict(address="worker",state="finished",exit_code=1)
                 message=area/"outbox/settle.json"
                 message.touch()
@@ -136,7 +138,10 @@ class MonitorTests(unittest.TestCase):
                 tick(100)
                 tick(109)
                 self.assertFalse(find.called)
+                if initial=="send-claimed":
+                    store.state["workerLaunchParents"]={key:"t9"}
                 tick(110)
+                find.assert_called_with(key,"t9" if initial=="send-claimed" else "director","/fixture")
                 if initial=="not-sent":
                     send.assert_called_once()
                     find.return_value="worker"
