@@ -1,4 +1,5 @@
 import os
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -60,6 +61,8 @@ class RepairWorkerReturnTests(unittest.TestCase):
             file.write_text("corrected\n")
             git(repo,"commit","-qam","resolve conflict")
             head = git(repo,"rev-parse","HEAD")
+            note = json.dumps(dict(schemaVersion=1, agent={"role":"developer"}, session={}, lines={}))
+            git(repo,"notes","--ref=agent","add","-m", note, head)
             env = dict(os.environ,PROCESS_WORKER_GRANT=str(area/"grant"),PROCESS_WORKER_OUTBOX=str(area/"outbox"),
                        HC_TERMINAL_ID="worker")
             for args in (["ack"],["settle","approved"]):
@@ -74,3 +77,4 @@ class RepairWorkerReturnTests(unittest.TestCase):
                 receipt = receive(cfg,store,action["id"])
             self.assertEqual((receipt["status"],git(remote,"rev-parse","task-413")),("settled",head))
             self.assertEqual(git(remote,"rev-parse","main"),base)
+            self.assertEqual(json.loads(git(remote,"notes","--ref=agent","show",head)), json.loads(note))
