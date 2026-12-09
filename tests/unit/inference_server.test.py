@@ -11,6 +11,21 @@ OID = "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597"
 SPEC = {"id": "mini-fast", "model": {"hf": "unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M"}}
 
 
+class OperatingHours(unittest.TestCase):
+    def test_overnight_service_opens_at_start_and_closes_at_end(self):
+        hours = {"start": "22:00", "end": "06:00", "timeZone": "UTC"}
+        for hour, minute, expected in ((21, 59, False), (22, 0, True), (5, 59, True), (6, 0, False)):
+            with self.subTest(hour=hour, minute=minute):
+                instant = M.datetime(2026, 12, 9, hour, minute, tzinfo=M.zone(hours))
+                self.assertEqual(M.in_hours(hours, instant), expected)
+
+    def test_next_change_after_overnight_start_is_tomorrows_close(self):
+        hours = {"start": "22:00", "end": "06:00", "timeZone": "UTC"}
+        instant = M.datetime(2026, 12, 9, 22, tzinfo=M.zone(hours))
+        close = M.datetime(2026, 12, 10, 6, tzinfo=M.zone(hours))
+        self.assertEqual(M.next_boundary(hours, instant), close.timestamp())
+
+
 class Download(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp()
