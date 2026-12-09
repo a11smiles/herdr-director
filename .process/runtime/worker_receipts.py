@@ -149,9 +149,11 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
                        criterion=rules["CRITERION"].pattern, conjunction=rules["DEBT_CONJUNCTION"],
                        outcomeStart=rules["OUTCOME_START"])
         (grant/"filing-format.json").write_text(json.dumps(grammar))
+        (grant/"filing-format.json").chmod(0o444)
     if action["stage"] == "refinement":
         from .plans import SCOPE_ITEM
         (grant/"scope-format.json").write_text(json.dumps(SCOPE_ITEM))
+        (grant/"scope-format.json").chmod(0o444)
     assigned_stage = action.get("reviewStage",action["stage"]) if action["stage"]=="native-review" else action["stage"]
     if assigned_stage=="coaching-qa":
         assigned_stage="qa"
