@@ -21,6 +21,7 @@ from .task_create import creation_inputs,create_remote
 from .task_links import owned_state,requirement_lock
 from .journal import Conflict
 from .product_questions import advance_question_filing
+from .herdr import launch_info, worker_launch_parent
 
 
 def filing_context(binding,source,read=query):
@@ -69,6 +70,26 @@ def verify_filing(packet,action,spec,outcome):
         raise Refused("debt Requirement must cite the source Task")
 
 
+def observe_filing_exit(cfg, store, observed, enabled, *, read=launch_info):
+    from .worker_receipts import action_area
+    tip, state = store.read()
+    receipt = observed["id"]
+    owner = state.get("owner") or {}
+    if (not enabled() or state["project"] != cfg["project"] or owner.get("machine") != cfg["machine"]
+            or state["epoch"] != observed["epoch"] or state["actions"].get(receipt) != observed
+            or observed["stage"] != "backlog-filing" or observed["status"] != "launched"):
+        return
+    outbox = action_area(cfg, receipt) / "outbox"
+    if not outbox.is_dir() or (outbox / "ack.json").exists():
+        return
+    info = read(receipt, worker_launch_parent(state, receipt), cfg["worktree"])
+    if (not info or info["address"] != observed["terminal"] or info["state"] != "finished"
+            or (outbox / "ack.json").exists() or not enabled()):
+        return
+    state["actions"][receipt].update(status="settled", disposition="exhausted" if observed["ordinal"] >= 5 else "interrupted")
+    store.append(tip, state)
+
+
 def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_context):
     from .broker import require_capacity
     from .effects import deliver
@@ -82,8 +103,13 @@ def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_c
         return
     stage="backlog-filing"
     history=state["stages"].get(f'{item["issue"]}/{stage}',[])
-    if any(state["actions"][key]["cause"]==identity or state["actions"][key]["status"]!="settled" for key in history):
-        return
+    for key in reversed(history):
+        prior = state["actions"][key]
+        if prior["status"] != "settled":
+            observe_filing_exit(cfg, store, prior, enabled)
+            return
+        if prior["cause"] == identity and prior.get("disposition") != "interrupted":
+            return
     require_capacity(state,capacity,item["issue"])
     storage=Path(cfg["witness"]).with_suffix(".incidental-evidence")
     packet=dict(finding=identity,observation=json.loads(read_plan(storage,item["digest"])),
