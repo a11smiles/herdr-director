@@ -1,7 +1,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { T } from "./stubs/stub-herdr.mjs";
-import { A, automationOfSpace, ensureScheduler, failures, lastFailed, loadAutomations, onceDone, runNow } from "../../mods/director/lib/automations.js";
+import { A, automationOfSpace, ensureScheduler, failures, lastFailed, loadAutomations, onceDone, runNow, saveAutomation } from "../../mods/director/lib/automations.js";
+
+test("saving a new schedule without activation persists it paused without invoking the scheduler", async () => {
+  T.files = {};
+  const calls = [];
+  T.exec = async (...args) => { calls.push(args); };
+  const entry = await saveAutomation({ name: "Train", schedule: { once: 1000 } });
+  assert.equal(entry.active, false);
+  assert.deepEqual(JSON.parse(T.files["/home/test/.config/herdr-app/director/automations.json"]).items, [entry]);
+  assert.deepEqual(calls, []);
+});
+
+test("editing an active schedule's name preserves its activation time and other project schedules", async () => {
+  const path = "/home/test/.config/herdr-app/director/automations.json";
+  const train = { id: "train", active: true, activeSince: 10, schedule: { once: 1000 } };
+  const repair = { id: "repair", active: false };
+  T.files = { [path]: JSON.stringify({ items: [train, repair] }) };
+  T.exec = async () => ({ code: 0, stdout: '{"installed":true}' });
+  await saveAutomation({ id: "train", name: "Hourly train" });
+  assert.deepEqual(JSON.parse(T.files[path]).items, [{ ...train, name: "Hourly train" }, repair]);
+});
 
 test("a missing scheduler is installed for active automations and reused on the next refresh", async () => {
   A.sched = null;
