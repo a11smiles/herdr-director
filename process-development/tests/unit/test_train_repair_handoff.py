@@ -97,6 +97,7 @@ class TrainRepairHandoffTests(unittest.TestCase):
              patch("kit.runtime.director_channel.selected_iteration", return_value="MVP1"), \
              patch("kit.runtime.director_channel.selection_queue", return_value=dict(issues=[row])), \
              patch("kit.runtime.director_channel.register_selected", return_value=observed), \
+             patch("kit.runtime.review_repair.prepare_repair_checkout", return_value={"root":self.witness.parent}), \
              patch("kit.runtime.reviewer_launch.send_reviewer", return_value="t2"):
             for _ in range(2):
                 first_action(channel,self.witness.parent,owner,1)
@@ -104,3 +105,16 @@ class TrainRepairHandoffTests(unittest.TestCase):
         self.assertEqual(len(assignments),1,"start must deliver one repair assignment for the rejected issue")
         self.assertEqual(assignments[0]["terminal"],"t2")
         self.assertEqual(assignments[0]["inputHead"],self.head)
+
+    def test_failed_source_preparation_leaves_no_reserved_or_claimed_worker(self):
+        from kit.runtime.dispatch import Refused
+        from kit.runtime.review_repair import delegate_repair
+        self.publish()
+        rejection = self.route()["trainRejection"]
+        self.store.state["migrationInventory"] = {"413":dict(next="resume-existing-pr",pr=440,head=self.head)}
+        channel = SimpleNamespace(store=self.store, enabled=lambda:True, broker=SimpleNamespace(capacity=lambda:(3,set())),
+             cfg=dict(machine="m",targets={"development":dict(harness="codex",role="developer")}))
+        with patch("kit.runtime.review_repair.prepare_repair_checkout",side_effect=Refused("PR moved")), \
+             self.assertRaisesRegex(Refused,"PR moved"):
+            delegate_repair(channel,413,rejection)
+        self.assertEqual(self.store.state["actions"], {})
