@@ -910,8 +910,10 @@ export const workSessions = () => sessionList().filter((s) => !isPlainTerminal(s
 export const sessionLabel = (s) => (s.issue ? `#${s.issue} ${s.title}` : s.title || s.space?.name || "Session");
 /** The line under a session's name in lists: "claude, codex · mac-mini · 3 agents". */
 export function sessionMeta(s) {
-  const n = s.agents.length + s.kids.length;
-  return `${[...new Set(s.agents.map((a) => a.program?.name))].join(", ") || "no agent"} · ${machineName(s.machine)} · ${n} agent${n === 1 ? "" : "s"}`;
+  const participants = [...s.agents, ...s.kids];
+  const harnesses = new Set(participants.map((agent) => agent.program?.name).filter(Boolean));
+  const n = participants.length;
+  return `${[...harnesses].join(", ") || "no agent"} · ${machineName(s.machine)} · ${n} agent${n === 1 ? "" : "s"}`;
 }
 
 export const activeSession = () => sessionList().find((s) => s.space.active) ?? null;
