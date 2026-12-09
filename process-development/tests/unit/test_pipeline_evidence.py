@@ -23,10 +23,11 @@ class PipelineEvidenceTests(unittest.TestCase):
         self.assertFalse(pipeline.includes_criteria(plan,["preserve both team IDs.","register the device"]))
 
     def test_concurrency_counts_distinct_issues_actively_owned_in_the_same_snapshot(self):
-        state={"tasks":{"10":{"stage":"development"},"11":{"stage":"plan"},"12":{"stage":"complete"}},
+        state={"tasks":{"10":{"stage":"development"},"11":{"stage":"plan"},
+                        "12":{"stage":"complete"},"13":{"stage":"qa"}},
                "actions":{"a":{"issue":10,"stage":"development","status":"acknowledged"},
-                          "b":{"issue":10,"stage":"backlog-filing","status":"launched"},
-                          "c":{"issue":11,"stage":"plan","status":"acknowledged"}}}
+                          "b":{"issue":11,"stage":"refinement","status":"settled"}}}
+        # Issue 11 retains its visible session between agents. Issue 13 has no visible session.
         self.assertEqual(pipeline.working_issues(state,{10,11,12}),{10,11})
 
     def test_prior_commit_does_not_prove_work_by_the_launched_developer(self):
