@@ -9,7 +9,7 @@ import sys
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 class StartPromptTests(unittest.TestCase):
@@ -27,21 +27,29 @@ class StartPromptTests(unittest.TestCase):
             self.assertNotIn("--keep",managed)
             self.assertIn("process.director="+"b"*64,managed)
 
-    def prompt(self, text, env):
+    def prompt(self, text, env, mounts=()):
         helper = Path(__file__).resolve().parents[2]/"director/bin/director-start"
         main = runpy.run_path(str(helper))["main"]
         event = json.dumps({"prompt":text,"cwd":"/example/project"})
+        route = Mock(return_value="delivered")
         with patch.dict(os.environ,env,clear=True), patch.object(sys,"stdin",io.StringIO(event)), \
              patch.object(sys,"argv",[str(helper),"--claude-prompt"]), \
-             patch.dict(main.__globals__,route=lambda cwd,term: f"delivered {cwd} {term}"), \
+             patch.object(Path,"is_dir",lambda path:str(path) in mounts), \
+             patch.dict(main.__globals__,route=route), \
              contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(main(),0)
-            return output.getvalue()
+            self.assertEqual(output.getvalue(),"")
+            return route
 
     def test_only_an_exact_start_routes_to_the_registered_terminal(self):
-        self.assertEqual(self.prompt(" Start ",{"HC_TERMINAL_ID":"t2"}),"")
-        self.assertEqual(self.prompt("start a discussion",{"HC_TERMINAL_ID":"t2"}),"")
-        self.assertEqual(self.prompt("start",{}),"")
+        self.prompt(" Start ",{"HC_TERMINAL_ID":"t2"}).assert_called_once_with("/example/project","t2")
+        self.prompt("start a discussion",{"HC_TERMINAL_ID":"t2"}).assert_not_called()
+        self.prompt("start",{}).assert_not_called()
+
+    def test_managed_director_and_worker_never_route_start_back_to_the_host(self):
+        for mount in ("/run/process-requests", "/run/process-grant"):
+            with self.subTest(mount=mount):
+                self.prompt("start", {"HC_TERMINAL_ID":"t2"}, [mount]).assert_not_called()
 
 
 if __name__=="__main__":
