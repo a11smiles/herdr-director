@@ -5,8 +5,8 @@ import { beforeEach, test } from "node:test";
 register("../render/hooks.mjs", import.meta.url);
 const { sessionData } = await import("../render/stubs/herdr.mjs");
 const { jumpResults } = await import("../../mods/director/lib/jump.js");
-const { S } = await import("../../mods/director/lib/store.js");
-const { currentView, pick } = await import("../../mods/director/lib/nav.js");
+const { S, cfg } = await import("../../mods/director/lib/store.js");
+const { currentView, pick, setPick } = await import("../../mods/director/lib/nav.js");
 
 beforeEach(() => {
   sessionData.spaces = [];
@@ -14,6 +14,7 @@ beforeEach(() => {
   sessionData.terminals = [];
   sessionData.commands = [];
   S.projects = {};
+  S.config = null;
   S.repoOf = {};
 });
 
@@ -36,4 +37,19 @@ test("jump to a backlog question opens that question for the owner", () => {
   hits[0].open();
   assert.equal(currentView(), "questions");
   assert.equal(pick("q.sel"), "org/glory#72");
+});
+
+test("jump to a task on another board selects its project and clears filters that hide the task", () => {
+  S.config = { ...cfg(), projects: [{ project: { owner: "org", number: 12 } }] };
+  S.projects["org/12"] = { items: [{ repo: "org/glory", number: 413, title: "Color", type: "Task" }] };
+  setPick("board.project", "org/34");
+  setPick("board.iter", "MVP2");
+  setPick("board.type", "Bug");
+  const [task] = jumpResults("color");
+  task.open();
+  assert.equal(currentView(), "board");
+  assert.equal(pick("board.project"), "org/12");
+  assert.equal(pick("board.iter"), "all");
+  assert.equal(pick("board.type"), "all");
+  assert.equal(pick("board.card"), "org/glory#413");
 });
