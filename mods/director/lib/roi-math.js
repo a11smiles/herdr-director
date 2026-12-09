@@ -671,10 +671,10 @@ export function periodFigures(data, conf, pStart, pEnd, now) {
   let apiEq = null;
   const unpricedModels = new Set();
   if (conf.apiEquivalent && Object.keys(conf.apiEquivalent).length) {
-    apiEq = 0;
     for (const l of ledger) for (const m of tokensByModel(l)) {
       const price = priceFor(conf.apiEquivalent, m.model);
-      if (price) apiEq += tokenPrice(m.tokens, price); else if (m.total > 0) unpricedModels.add(m.model);
+      if (price && m.total > 0) apiEq = (apiEq ?? 0) + tokenPrice(m.tokens, price);
+      else if (m.total > 0) unpricedModels.add(m.model);
     }
   }
 
