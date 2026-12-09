@@ -129,15 +129,15 @@ await test("ROI collects recorded usage on a fresh installation and prices the b
   const dir = "/home/test/.process/state/ledger";
   let collections = 0;
   X.R.files.ledger = {"":{home:"/home/test",days:{[day]:{lines:[],present:false}},collectedAt:0}};
+  host.files["/home/test/.config/herdr-app/director/bin/roi-ledger.py"] = "test collector wrapper";
   host.exec = async (command, args) => {
-    if (command === "test") return {code:0};
-    if (command === "/home/test/.process/scripts/agent-ledger") {
+    if (command === "python3" && args.includes("/home/test/.process/scripts/agent-ledger")) {
       collections++;
       assert.ok(args.includes(dir));
-      assert.ok(args.includes("--since") && args[args.indexOf("--since") + 1] <= day);
+      assert.ok(args.at(-2) <= day);
       host.files[dir + "/" + day + ".jsonl"] = JSON.stringify({day, harness:"codex", session:"1", tokens:{input:1000000}, models:[{model:"gpt-6-astra", calls:1}]});
     }
-    return {code:0, stdout:"", stderr:""};
+    return {code:0, stdout:args.at(-2), stderr:""};
   };
   X.R.filesAt.ledger = Date.now() - 6 * 60000;
   const c = cx();

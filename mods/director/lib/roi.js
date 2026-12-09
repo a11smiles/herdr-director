@@ -203,18 +203,22 @@ async function limited(key, f) {
 }
 
 async function collectLedger(st, dir, machine) {
-  if (Date.now() - (st.collectedAt ?? 0) < 60 * 60000) return;
+  if (Date.now() - (st.collectedAt ?? 0) < 60 * 60000) return null;
   st.collectedAt = Date.now();
   const options = { on: machine, timeout: 600000 };
   try {
-    const existing = await exec("test", ["-d", dir], options);
-    const args = ["--out-dir", dir];
-    if (existing.code === 1) args.push("--since", isoDay(Date.now() - 2 * Math.max(...PERIODS) * DAY));
-    else if (existing.code !== 0) throw new Error("Couldn't check the session ledger directory");
-    const result = await exec(st.home + "/.process/scripts/agent-ledger", args, options);
+    const helper = await readTextFile(appHome() + "/director/bin/roi-ledger.py");
+    if (!helper) throw new Error("ROI ledger helper is missing");
+    const collector = st.home + "/.process/scripts/agent-ledger";
+    const installed = await exec("test", ["-x", collector], options);
+    if (installed.code !== 0) throw new Error("Session ledger collector is unavailable on this machine");
+    const first = isoDay(Date.now() - 2 * Math.max(...PERIODS) * DAY);
+    const result = await exec("python3", ["-I", "-c", helper, collector, dir, first, isoDay(Date.now())], options);
     if (result.code !== 0) throw new Error("Session ledger collection failed (exit " + result.code + ")");
     st.collectionError = null;
+    return result.stdout.trim();
   } catch (e) { st.collectionError = String(e?.message ?? e); }
+  return null;
 }
 
 async function loadFiles(kind, since) {
@@ -231,15 +235,15 @@ async function loadFiles(kind, since) {
       st.home ??= await machineHome(m.name);
       if (!st.home) throw new Error("couldn't find its home folder");
       const dir = DIRS[kind].replace("~", st.home);
-      if (kind === "ledger") await collectLedger(st, dir, m.name);
-      const todo = days.filter((d) => !st.days[d] || d >= recent || (kind === "ledger" && !st.days[d].present && !R.filesAt[kind]));
+      const collectedSince = kind === "ledger" ? await collectLedger(st, dir, m.name) : null;
+      const todo = days.filter((d) => !st.days[d] || d >= recent || (collectedSince && d >= collectedSince));
       for (let i = 0; i < todo.length; i += 8) {
         await Promise.all(todo.slice(i, i + 8).map(async (d) => {
           const text = await limited(key, () => readTextFile(`${dir}/${d}.jsonl`, { on: m.name ?? undefined }));
           const lines = [];
           if (text) for (const ln of text.split("\n")) { if (!ln.trim()) continue; try { lines.push(JSON.parse(ln)); } catch { /* skip a bad line */ } }
-          if (!st.days[d] || st.days[d].lines.length !== lines.length) changed = true;
-          st.days[d] = { at: Date.now(), lines, present: text != null };
+          if (!st.days[d] || st.days[d].text !== text) changed = true;
+          st.days[d] = { at: Date.now(), lines, text, present: text != null };
         }));
       }
       st.error = st.collectionError ?? null;
