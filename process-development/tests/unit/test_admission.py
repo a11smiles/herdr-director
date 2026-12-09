@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 from pathlib import Path
 import subprocess
 import tempfile
@@ -9,6 +10,25 @@ from kit.runtime.admission import LaunchHeld, Refused, check_files, declared_fil
 
 
 class AdmissionTests(unittest.TestCase):
+    def test_claim_release_is_atomic_when_one_file_is_unowned_or_the_worker_is_active(self):
+        for active, files in ((None, ["a.py", "other.py"]), ("receipt", ["a.py"])):
+            with self.subTest(active=active, files=files):
+                task = dict(active=active, launchAdmission=dict(hotFiles=["a.py"], writeFiles=["a.py"]))
+                before = deepcopy(task)
+                with self.assertRaises(Refused):
+                    release_claims(task, files, "reassigned", "ruling")
+                self.assertEqual(task, before)
+
+    def test_replaying_a_claim_release_preserves_the_other_grants_and_the_original_evidence(self):
+        task = dict(launchAdmission=dict(hotFiles=["a.py"], writeFiles=["a.py", "b.py"]))
+        self.assertTrue(release_claims(task, ["a.py"], "rescoped", "ruling"))
+        after = deepcopy(task)
+        self.assertFalse(release_claims(task, ["a.py"], "rescoped", "ruling"))
+        self.assertEqual(task, after)
+        self.assertEqual(task["launchAdmission"], {"hotFiles": [], "writeFiles": ["b.py"]})
+        self.assertEqual(list(task["claimReleases"].values()), [dict(files=["a.py"], reason="rescoped", evidence="ruling")])
+        self.assertTrue(task["recheckClaims"])
+
     def test_only_explicit_scope_entries_reserve_files_for_the_task(self):
         body = """## Context
 - `read-only.md`
