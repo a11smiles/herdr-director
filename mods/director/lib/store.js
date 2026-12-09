@@ -115,6 +115,8 @@ function normalize(obj) {
   return obj;
 }
 
+const HARNESS_ALIASES = { "claude-code":"claude", "github-copilot":"copilot" };
+
 export async function loadConfig() {
   let text = await readTextFile(`${dirHome()}/config.json`);
   if (text === null) {
@@ -132,7 +134,11 @@ export async function loadConfig() {
   if (text === null) { S.config = null; S.configError = "missing"; return; }
   if (text === S.configText && !S.configError) return;
   try {
-    const c = merge(DEFAULTS, normalize(JSON.parse(text.replaceAll("hq/bin/", "director/bin/"))));
+    const settings = normalize(JSON.parse(text.replaceAll("hq/bin/", "director/bin/")));
+    for (const [alias, harness] of Object.entries(HARNESS_ALIASES)) {
+      if (settings.resume?.[alias] && !Object.hasOwn(settings.resume, harness)) settings.resume[harness] = settings.resume[alias];
+    }
+    const c = merge(DEFAULTS, settings);
     // The GitHub projects to sync: one per repository that has one.
     c.projects = c.repos.filter((r) => r.repo && r.project?.owner && r.project?.number).map((r) => ({ repo: r.repo, project: r.project }));
     S.config = c;
@@ -1052,16 +1058,12 @@ export function historyList() {
 /** How to pick a past agent back up: its own session when we know it, else the config's resume line. */
 export function resumeArgv(h) {
   const sources = [h.harness, h.app, h.key, ...(h.argv ?? [])].filter(Boolean);
-  const aliases = { "claude-code":"claude", "github-copilot":"copilot" };
   const command = sources.map(value => String(value).split("/").pop().toLowerCase())
-    .map(name => aliases[name] ?? name)
+    .map(name => HARNESS_ALIASES[name] ?? name)
     .find(name => ["claude", "codex", "copilot"].includes(name));
   if (h.session && command) return [command, command === "codex" ? "resume" : "--resume", h.session];
   const r = cfg().resume ?? {};
-  if (command) {
-    const alias = Object.keys(aliases).find(name => aliases[name] === command && r[name]);
-    return r[command] ?? r[alias] ?? DEFAULTS.resume[command];
-  }
+  if (command) return r[command] ?? DEFAULTS.resume[command];
   const k = sources.join(" ").toLowerCase();
   const hit = Object.keys(r).find((name) => k.includes(name));
   return hit ? r[hit] : null;
