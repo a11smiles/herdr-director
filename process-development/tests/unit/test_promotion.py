@@ -20,7 +20,8 @@ class PromotionTests(unittest.TestCase):
         bad=dict(pr=22,issue=202,head="b"*40)
         members=[good,bad]
         refs="\n".join(row["head"]+"\trefs/pull/"+str(row["pr"])+"/head" for row in members)
-        def check(binding,row):
+        def check(binding,row,*,member):
+            self.assertTrue(member)
             if row==bad:
                 raise TrainRejected("failed hosted checks: verify")
             return True
@@ -36,6 +37,15 @@ class PromotionTests(unittest.TestCase):
         self.assertIn("failed hosted checks: verify",drops["22"]["message"])
         with self.assertRaises(ReviewEvidenceChanged):
             member_failures({"root":"checkout"},members,check=check,refs=Mock(side_effect=[refs,refs.replace("b"*40,"e"*40)]))
+
+    def test_only_the_train_workflow_is_excluded_from_member_checks(self):
+        from kit.runtime.promotion_record import member_check_rows
+        link="https://github.com/o/r/actions/runs/"
+        train=dict(name="validate",bucket="fail",workflow="trusted-train",link=link+"23/job/3")
+        same_name=dict(train,link=link+"24/job/4")
+        verify=dict(name="verify",bucket="fail",workflow="ci",link=link+"25/job/5")
+        read=Mock(side_effect=[dict(path=".github/workflows/trusted-train.yml"),dict(path=".github/workflows/member.yml")])
+        self.assertEqual(member_check_rows("o/r",[train,same_name,verify],read=read),[same_name,verify])
 
     slot = "example/repo/train-promotion/2026-12-03T06:30:00+00:00"
     branch = "train/2026-12-03-0130"
