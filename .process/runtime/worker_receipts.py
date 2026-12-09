@@ -142,6 +142,8 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
         (grant/"prior-pr.json").write_bytes(prior_handoff)
         (grant/"prior-pr.json").chmod(0o444)
     shutil.copy2(Path(__file__).resolve().parents[1]/"bin/process-worker",grant/"process-worker")
+    if action["stage"] == "backlog-filing":
+        shutil.copy2(Path(__file__).resolve().parents[1]/"scripts/criteria.py",grant/"criteria.py")
     if action["stage"] == "refinement":
         validators = grant/"plan_validation"
         validators.mkdir()

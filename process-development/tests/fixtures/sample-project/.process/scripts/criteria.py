@@ -93,6 +93,28 @@ def parse(body):
             for _, number, text, ticked in criterion_lines((body or "").splitlines())]
 
 
+def debt_items_refusal(spec, issue):
+    tasks = spec.get("tasks")
+    if not isinstance(tasks, list) or not 1 <= len(tasks) <= 10:
+        return "one debt outcome must fit one to ten direct Tasks"
+    titles = set()
+    for row in [spec.get("requirement"), *tasks]:
+        if (not isinstance(row, dict) or set(row) != {"title", "body"} or
+                any(not isinstance(value, str) or not value.strip() for value in row.values()) or
+                row["title"] in titles or "\n" in row["title"] or len(row["title"]) > 256):
+            return "each debt item needs a distinct title and a project-formatted body"
+        criteria = parse(row["body"])
+        if len(criteria) != 1 or criteria[0]["number"] != 1 or criteria[0]["ticked"]:
+            return "each filed debt item must have one unchecked observable criterion"
+        outcome = re.split(r"\bthen\b", criteria[0]["text"], maxsplit=1, flags=re.IGNORECASE)[-1]
+        if any(re.search(r"\band\b", text, re.IGNORECASE) for text in (row["title"], outcome)):
+            return "split compounded debt outcomes before filing"
+        titles.add(row["title"])
+    if not re.search(r"(?<!\w)#" + str(issue) + r"\b", spec["requirement"]["body"]):
+        return "debt Requirement must cite the source Task"
+    return None
+
+
 def raw_ledger(body):
     """The ledger line's whole JSON object; empty when the body has none, or it isn't JSON or nests too deep to read."""
     for line in reversed((body or "").splitlines()):
