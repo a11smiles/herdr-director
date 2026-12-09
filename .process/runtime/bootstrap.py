@@ -129,6 +129,14 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
         return cycle
     origin=cycle.get("dispatchOrigin") or str(uuid.uuid5(uuid.NAMESPACE_URL,f"{channel.cfg['project']}/director-start/{epoch}/{cycle['cycle']}"))
     _,state=store.read()
+    queue=state.get("repairQueue")
+    if queue and queue["epoch"]!=epoch and channel.enabled():
+        from .config import project_binding
+        from .review_repair import refresh_after_start
+        refresh_after_start(channel,project_binding(channel.cfg["worktree"]))
+        _,state=store.read()
+        if state["owner"]!=owner or state["epoch"]!=epoch or state["repairQueue"]["epoch"]!=epoch:
+            raise Refused("Director cannot select work before the current repair inventory is ready")
     directions=[r["id"] for r in effective(channel.cfg,state,None,None)]
     tasks=state.get("tasks",{})
     selected=cycle.get("pendingIssue") or next((int(number) for number,t in tasks.items() if t.get("registrationOrigin")==origin),None)
