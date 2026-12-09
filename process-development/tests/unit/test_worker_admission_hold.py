@@ -9,7 +9,7 @@ from test_effects import MemoryStore
 
 
 class WorkerAdmissionHoldTests(unittest.TestCase):
-    def test_a_resource_hold_is_visible_after_director_context_is_cleared_without_spending_a_turn(self):
+    def setUp(self):
         store=MemoryStore()
         state=store.state
         owner={"machine":"host","terminal":"t1"}
@@ -22,6 +22,10 @@ class WorkerAdmissionHoldTests(unittest.TestCase):
         channel=Mock(cfg={"project":"r","machine":"host"},store=store)
         channel.enabled.return_value=True
         channel.broker.capacity.return_value=(3,set())
+        self.channel, self.store, self.owner, self.row = channel, store, owner, row
+
+    def test_a_resource_hold_is_visible_after_director_context_is_cleared_without_spending_a_turn(self):
+        channel, store, owner, row = self.channel, self.store, self.owner, self.row
         channel.dispatch.side_effect=LaunchHeld("launch held by free memory")
         for _ in range(2):
             launch_pending(channel,"/journal",owner,1,"413",row)
@@ -35,3 +39,17 @@ class WorkerAdmissionHoldTests(unittest.TestCase):
         self.assertEqual(recovered["admissionHold"],"the task failed its readiness checks")
         self.assertEqual(store.tip,2)
         self.assertEqual(store.state["actions"],{})
+
+    def test_recovery_retries_the_same_issue_assignment_after_memory_becomes_available(self):
+        self.channel.dispatch.side_effect = [LaunchHeld("launch held by free memory"), {"receipt": "new"}]
+        launch_pending(self.channel, "/journal", self.owner, 1, "413", self.row)
+        self.assertTrue(launch_pending(self.channel, "/journal", self.owner, 1, "413", self.row))
+        first, second = self.channel.dispatch.call_args_list
+        self.assertEqual(first.args[1], second.args[1])
+        self.assertEqual(second.args[1]["issue"], 413)
+
+    def test_recovery_from_a_previous_director_terminal_cannot_launch_work(self):
+        previous = dict(self.owner, terminal="closed")
+        launch_pending(self.channel, "/journal", previous, 1, "413", self.row)
+        self.channel.dispatch.assert_not_called()
+        self.channel.recover_development.assert_not_called()
