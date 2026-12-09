@@ -310,8 +310,7 @@ class WorkerReceiptTests(unittest.TestCase):
             spec=dict(finding=identity,feature=3,milestone="Later",labels=["debt"],requirement=item("Display fallback"),
                       tasks=[item("Render fallback")])
             file.write_text(json.dumps(spec))
-            for args in (["ack"],["settle","approved",file]):
-                subprocess.run([folder/"grant/process-worker",*args],env=env,capture_output=True,check=True)
+            subprocess.run([folder/"grant/process-worker","settle","approved",file],env=env,capture_output=True,check=True)
             receive(cfg,store,filing["id"])
             self.assertEqual(store.state["incidentalFindings"][identity]["status"],"ready-to-file")
             self.assertEqual(len(store.state["stages"]["7/plan"]),1)
