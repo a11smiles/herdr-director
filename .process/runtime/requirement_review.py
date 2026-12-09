@@ -88,6 +88,26 @@ def verify_prerequisites(dependencies, tasks, repository, verify_existing):
         verified.add((n,p))
 
 
+def iteration_gaps(context):
+    number = context["requirement"]["number"]
+    work = context.get("workload", {})
+    capacity = context.get("capacity")
+    size = context["size"]
+    failures = []
+    if work.get("cycle"):
+        chain = " -> ".join(f"#{n}" for n in work["cycle"])
+        failures.append(dict(issue=number, reason=f"Native Task dependencies form a cycle: {chain}"))
+    if capacity and (work.get("longestKnownMinutes") or 0) > capacity["durationDays"] * 24 * 60:
+        chain = " -> ".join(f"#{n}" for n in work["longestKnownChain"])
+        failures.append(dict(issue=number, reason=f"Recorded sequential work on {chain} exceeds the full iteration duration"))
+    if capacity and not capacity["fits"]:
+        failures.append(dict(issue=number,reason=f"Iteration has {capacity['availableSlots']} available Task slots for "
+                             f"{len(capacity['additionalTasks'])} additional Tasks"))
+    if not size["ready"]:
+        failures.append(dict(issue=number,reason=f"Requirement sizing failed ({size['proposedCount']} Tasks, other iteration {size['otherIteration']})"))
+    return failures
+
+
 def evaluate(context,report,verify_existing,*,split_sources=()):
     root=context["requirement"]
     number=root["number"]
@@ -110,20 +130,10 @@ def evaluate(context,report,verify_existing,*,split_sources=()):
     failures=[]
     if "conflicts" in fields:
         failures.extend(scope_conflicts(items,report["conflicts"],tasks))
-    cycle=context.get("workload",{}).get("cycle",[])
-    if cycle:
-        failures.append(dict(issue=number,reason="Native Task dependencies form a cycle: "+" -> ".join(f"#{n}" for n in cycle)))
+    failures.extend(iteration_gaps(context))
     size=context["size"]
     capacity=context.get("capacity")
     work=context.get("workload",{})
-    if capacity and (work.get("longestKnownMinutes") or 0)>capacity["durationDays"]*24*60:
-        chain=" -> ".join(f"#{n}" for n in work["longestKnownChain"])
-        failures.append(dict(issue=number,reason=f"Recorded sequential work on {chain} exceeds the full iteration duration"))
-    if capacity and not capacity["fits"]:
-        failures.append(dict(issue=number,reason=f"Iteration has {capacity['availableSlots']} available Task slots for "
-                             f"{len(capacity['additionalTasks'])} additional Tasks"))
-    if not size["ready"]:
-        failures.append(dict(issue=number,reason=f"Requirement sizing failed ({size['proposedCount']} Tasks, other iteration {size['otherIteration']})"))
     outcomes=indexed(report["outcomes"],"issue",items,"Requirement or Task")
     compound={}
     for n,row in outcomes.items():
