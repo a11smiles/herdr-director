@@ -217,7 +217,7 @@ class RequirementRefillTests(unittest.TestCase):
                             watch.future.result(timeout=15)
                             self.assertEqual(len(notifications),1)
                             self.assertEqual(notifications[0][:3],["hc","send","t1"])
-                            self.assertIn("process-director blockers 80",notifications[0][-1])
+                            self.assertEqual(notifications[0][-1],"start")
                             run("blockers","80")
                             delivery=store.read()[1]["workerRefills"][original["id"]]["dependencies"]["delivery"]
                             self.assertEqual(delivery["state"],"acknowledged")

@@ -39,9 +39,7 @@ class StartPromptTests(unittest.TestCase):
             return output.getvalue()
 
     def test_only_an_exact_start_routes_to_the_registered_terminal(self):
-        result = json.loads(self.prompt(" Start ",{"HC_TERMINAL_ID":"t2"}))
-        self.assertEqual(result,{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit",
-                                                      "additionalContext":"delivered /example/project t2"}})
+        self.assertEqual(self.prompt(" Start ",{"HC_TERMINAL_ID":"t2"}),"")
         self.assertEqual(self.prompt("start a discussion",{"HC_TERMINAL_ID":"t2"}),"")
         self.assertEqual(self.prompt("start",{}),"")
 

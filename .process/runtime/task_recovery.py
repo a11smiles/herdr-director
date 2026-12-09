@@ -146,11 +146,8 @@ def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
             continue
         record["escalation"]=dict(state="claimed",at=now)
         channel.store.append(tip,current)
-        command="completion-evidence "+key if row["stage"] in {"publish-task-pr","verify-task-completion"} else "resume"
-        text=(f"Reconcile Task #{issue}, stage {row['stage']}, next action {row['next']}. "
-              f"Run process-director {command} and use the recorded receipt to resume the authorized work.")
         try:
-            delivered=(send or subprocess.run)(["hc","send",owner["terminal"],text],capture_output=True,timeout=15)
+            delivered=(send or subprocess.run)(["hc","send",owner["terminal"],"start"],capture_output=True,timeout=15)
             outcome="sent" if delivered.returncode==0 else "send-failed"
         except (OSError,subprocess.SubprocessError):
             outcome="delivery-unconfirmed"

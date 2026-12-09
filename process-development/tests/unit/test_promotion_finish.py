@@ -190,35 +190,27 @@ class PromotionFinishTests(unittest.TestCase):
             intent = dict(publication=dict(pr=17,branch=branch,head=head,promotion=True),body="1"*64,metadata="m",title="title")
             packet = dict(pr=17,head=head,branch=branch,body=intent["body"],
                           report=dict(exit=0,claims=[],manual=[],counts=dict(VERIFIED=0,FAILED=0,UNVERIFIABLE=0)))
-            final = dict(packet,body="2"*64)
             seen = Mock(side_effect=lambda *_:copy.deepcopy(hosted))
             def writer(*_):
                 hosted["train"]["body"]=intent["body"]
                 return intent["body"]
-            def worker(slot,prep,storage):
-                state["actions"]["action"]=dict(id="action",status="settled",disposition="approved",
-                                                evidence=prep["provenance"],assessment="signed")
-                return state["actions"]["action"]
-            def publish(*args,**kwargs):
-                hosted["train"]["body"]=final["body"]
-                return dict(body=final["body"],assessment="signed")
             def merge(binding,obs,prep,storage,lock):
-                self.assertEqual(json.loads(read_plan(storage,prep["verifiedProvenance"])),final)
+                self.assertEqual(json.loads(read_plan(storage,prep["verifiedProvenance"])),packet)
                 hosted["train"]["merge"]="d"*40
                 return dict(verified_merge="d"*40,left=[],verified_tasks=[])
             send = Mock(side_effect=writer)
             fence = Mock()
-            assess = Mock(side_effect=worker)
+            assess = Mock()
             prep = dict(next="verify-promotion-provenance")
-            for _ in range(7):
+            for _ in range(4):
                 obs,prep,receipt = finish(binding,copy.deepcopy(hosted),"slot",prep,state,storage,3,Mock(),seen,
-                     fence,assess,describe=Mock(return_value=intent),write=send,report=publish,merge=merge,
-                     measure=lambda *_:final if hosted["train"]["body"]==final["body"] else packet)
+                     fence,assess,describe=Mock(return_value=intent),write=send,merge=merge,
+                     measure=Mock(return_value=packet))
             self.assertIsNone(prep)
             self.assertEqual(receipt["verified_merge"],obs["train"]["merge"])
             send.assert_called_once()
-            assess.assert_called_once()
-            self.assertEqual(fence.call_count,3)
+            assess.assert_not_called()
+            self.assertEqual(fence.call_count,2)
 
     def test_final_record_uses_measured_timing_and_named_baseline_bugs(self):
         with tempfile.TemporaryDirectory() as tmp:

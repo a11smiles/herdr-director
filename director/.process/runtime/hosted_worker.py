@@ -66,12 +66,12 @@ def codex_endpoint(docker, container):
             thread.join()
 
 
-def provider_command(harness, model, brief, docker, container, *, endpoint=None, interactive=False):
+def provider_command(harness, model, brief, docker, container, *, endpoint=None, interactive=False, director=False):
     if not Path(docker).is_absolute() or not re.fullmatch(r"[a-f0-9]{64}",container):
         raise ValueError("an absolute Docker executable and immutable container ID are required")
     args = ["exec","-i",container,"node","/run/process-kit/runtime/worker-tool.cjs"]
     server = {"command":str(docker),"args":args}
-    prompt = (brief+"\nUse the workspace tool for every project action. It starts each command "
+    prompt = "start" if director else (brief+"\nUse the workspace tool for every project action. It starts each command "
               "in the assigned checkout. The action grant and project guidance are inside that worker.")
     selection = ["--model",model] if model else []
     if harness == "claude":
@@ -257,10 +257,13 @@ def supervise(mode, harness, model, grant, image, options):
                     env["CLAUDE_CONFIG_DIR"]=str(home)
                     (home/".claude.json").write_text(json.dumps({"hasCompletedOnboarding":True,
                         "projects":{str(cwd.resolve()):{"hasTrustDialogAccepted":True}}}))
-                prompt=("Read /run/process-guidance/hosted-brief.txt inside your worker. Follow the Director startup "
-                        "instructions and wait for the owner's direction." if director else
-                        "Read /run/process-grant/hosted-brief.txt inside your worker and carry out that assignment.")
-                cmd = provider_command(harness,model,prompt,docker,ident,endpoint=url,interactive=interactive)
+                if director:
+                    instructions={"codex":"AGENTS.md","claude":"CLAUDE.md","copilot":".github/copilot-instructions.md"}
+                    target=cwd/instructions[harness]
+                    target.parent.mkdir(exist_ok=True)
+                    shutil.copyfile(Path(grant)/"director.md",target)
+                prompt="Read /run/process-grant/hosted-brief.txt inside your worker and carry out that assignment."
+                cmd = provider_command(harness,model,prompt,docker,ident,endpoint=url,interactive=interactive,director=director)
                 if interactive:
                     if harness=="codex":
                         state=Path(tmp)/"state"

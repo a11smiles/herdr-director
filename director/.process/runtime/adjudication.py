@@ -39,11 +39,8 @@ def deliver_review_assignment(cfg,store,receipt,*,clock=time.time,send=subproces
     claim=dict(state="claimed",at=int(clock()),owner=owner)
     row["delivery"]=claim
     store.append(tip,state)
-    message=(f"Recover the {row['stage']} decision for #{row['issue']}. "
-             f"Run process-director accept-review {receipt}, then process-director review-evidence {row['issue']}. "
-             "Use the original receipt and route the named criterion or missing evidence to its authorized owner.")
     try:
-        result=send(["hc","send",owner["terminal"],message],capture_output=True,timeout=15)
+        result=send(["hc","send",owner["terminal"],"start"],capture_output=True,timeout=15)
         outcome="sent" if result.returncode==0 else "send-failed"
     except (OSError,subprocess.SubprocessError):
         outcome="delivery-unconfirmed"
