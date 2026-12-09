@@ -878,7 +878,7 @@ export function sessionList() {
     return {
       id: sp.id, space: sp, repo, group: repo ? repo.split("/")[1] : machineName(sp.machine),
       issue, item, title: item?.title ?? sp.name, status: sp.status ?? "idle", machine: sp.machine,
-      branch: sp.branch, folder: sp.folder, automation: automationOfSpace(sp.id),
+      branch: sp.branch, folder: sp.folder, automation: automationOfSpace(sp.id, sp.machine),
       agents: own.map((a) => ({ address: a.address, name: agentNameFrom(a, ts.find((t) => t.address === a.address)), program: a.program, status: a.status, primary: true, focused: a.focused })),
       kids,
     };

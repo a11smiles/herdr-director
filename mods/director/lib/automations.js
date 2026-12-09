@@ -113,8 +113,9 @@ const labelOf = (t, k) => t?.labels?.[k] ?? null;
 /** The automation a terminal belongs to, if a run started it. */
 export const automationOfTerminal = (t) => labelOf(t, "director.automation");
 /** The automation a herdr space is a run of (its terminals carry director.automation). */
-export function automationOfSpace(spaceId) {
+export function automationOfSpace(spaceId, machine = null) {
   for (const terminal of terminals()) {
+    if ((terminal.machine ?? null) !== machine) continue;
     const space = labelOf(terminal, "herdr.space");
     const id = automationOfTerminal(terminal);
     if (id && space && (space === spaceId || String(spaceId).endsWith(`/${space}`))) return id;
