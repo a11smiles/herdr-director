@@ -8,6 +8,13 @@ from test_effects import MemoryStore
 
 
 class AdmittedWorkerLaunchTests(unittest.TestCase):
+    def test_capacity_observation_failure_leaves_each_issue_for_individual_recovery(self):
+        channel = Mock()
+        channel.broker.capacity.side_effect = OSError("Herdr temporarily unavailable")
+        pending = {str(n): {"issue": n, "next": "recover-development"} for n in (41, 42)}
+        self.assertEqual(launch_admitted(channel, "/journal/requests", {}, pending), {})
+        channel.dispatch.assert_not_called()
+
     def test_slow_worker_startup_does_not_serialize_other_admitted_issues(self):
         store = MemoryStore()
         state = store.state
