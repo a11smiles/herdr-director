@@ -61,6 +61,15 @@ def review_index(text,criteria):
                 sections[-1]["end"]=n-1
             sections.append(dict(title=heading[1],start=n,end=len(lines)))
     definitions=[s for s in sections if not re.match(r"Criterion\s+\d+",s["title"],re.I) and s["title"]!="Scope"]
+    for parent in definitions.copy():
+        nested=[]
+        for n in range(parent["start"]+1,parent["end"]+1):
+            heading=re.fullmatch(r"###\s+(.+?)\s*",lines[n-1])
+            if heading:
+                if nested:
+                    nested[-1]["end"]=n-1
+                nested.append(dict(title=heading[1],start=n,end=parent["end"]))
+        definitions.extend(nested)
     rows=[]
     for n,criterion in enumerate(criteria,1):
         section=next(s for s in sections if re.match(rf"Criterion\s+{n}(?!\d)",s["title"]))
@@ -69,7 +78,8 @@ def review_index(text,criteria):
         for definition in definitions:
             title=definition["title"]
             anchor="#"+re.sub(r"[^\w-]","",title.lower().replace(" ","-"))
-            if title in body or anchor in body:
+            operation=re.match(r"([A-Za-z][\w-]*-\d+):",title)
+            if title in body or anchor in body or (operation and re.search(r"(?<![\w-])"+re.escape(operation[1])+r"(?![\w-])",body)):
                 refs.append(title)
         rows.append(dict(number=n,criterion=criterion,firstLine=section["start"],lastLine=section["end"],definitions=refs))
     paths=next(s for s in sections if s["title"]=="Scope")
