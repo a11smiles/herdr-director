@@ -90,6 +90,11 @@ class RepairWorkerReturnTests(unittest.TestCase):
                 self.assertEqual(abandoned.state["actions"][action["id"]]["repairPublication"],"superseded")
                 self.assertEqual(git(remote,"rev-parse","task-413"),base)
                 retire(abandoned.read()[1],"m","director","another-machine")
+                from kit.runtime.director import claim
+                store.state["directorLaunch"]=dict(machine="m",terminal="director",id="a"*64,state="launched")
+                retire(store.state,"m","director","m",replace_local=True)
+                store.state["directorLaunch"]=dict(machine="m",terminal="replacement",id="b"*64,state="launched")
+                claim(store.state,"m","replacement")
                 receipt = receive(cfg,store,action["id"],enabled=lambda:True)
                 self.assertEqual(json.loads(git(remote,"notes","--ref=agent","show",head)), json.loads(note))
                 git(remote,"update-ref","-d","refs/notes/agent")
@@ -100,4 +105,4 @@ class RepairWorkerReturnTests(unittest.TestCase):
             self.assertEqual((receipt["status"],git(remote,"rev-parse","task-413")),("settled",head))
             self.assertEqual(git(remote,"rev-parse","main"),base)
             self.assertEqual(json.loads(git(remote,"notes","--ref=agent","show",head)), json.loads(note))
-            retire(store.read()[1],"m","director","another-machine")
+            retire(store.read()[1],"m","replacement","another-machine")
