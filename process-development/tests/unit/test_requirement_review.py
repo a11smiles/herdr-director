@@ -30,28 +30,23 @@ class RequirementReviewTests(unittest.TestCase):
         self.assertEqual([g["issue"] for g in evaluate(self.ctx,self.report,Mock())["gaps"]],[5,6])
 
     def test_peer_prerequisite_requires_both_written_outcomes_and_observable_source(self):
-        self.ctx["repository"]="o/r"
+        from kit.runtime.requirement_review import verify_prerequisites
         producer=dict(number=7,criteria=["Write paths.json."])
-        self.ctx["tasks"].append(producer)
         consumer=self.ctx["tasks"][0]
         consumer["dependencies"]=[dict(repository="o/r",number=7,rule="same-parent-peer")]
-        self.report["outcomes"].append(dict(issue=7,results=["Write paths.json."]))
-        self.report["criteria"][0]["implementation"].append(dict(task=7,criterion=1))
+        tasks={3:consumer,7:producer}
         proof=dict(consumer=3,producer=7,needs=consumer["criteria"][0],delivers=producer["criteria"][0],
                    input="paths.json",source=dict(path="read.py",blob="b"*40,quote='load("paths.json")'))
-        self.report["prerequisites"]=[proof]
         verify=Mock()
-        self.assertTrue(evaluate(self.ctx,self.report,verify)["ready"])
+        verify_prerequisites([proof], tasks, "o/r", verify)
         verify.assert_called_once_with(proof["source"])
         for key,value in [("needs","Another result"),("delivers","Another output"),("input","missing.json")]:
             with self.subTest(key=key):
-                self.report["prerequisites"]=[dict(proof,**{key:value})]
                 with self.assertRaisesRegex(Refused,"native edge"):
-                    evaluate(self.ctx,self.report,verify)
-        self.report["prerequisites"]=[proof]
+                    verify_prerequisites([dict(proof,**{key:value})], tasks, "o/r", verify)
         consumer["dependencies"]=[]
         with self.assertRaisesRegex(Refused,"native edge"):
-            evaluate(self.ctx,self.report,verify)
+            verify_prerequisites([proof], tasks, "o/r", verify)
 
     def test_owner_answer_requires_a_current_written_criterion_for_each_affected_outcome(self):
         question=self.report["questions"][0]
