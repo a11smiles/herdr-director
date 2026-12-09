@@ -86,8 +86,9 @@ class DirectorContainerTests(unittest.TestCase):
                 "process-director ruling \"$caseid\" | node -pe 'JSON.parse(require(\"fs\").readFileSync(0)).closure'\n"
                 "echo READ-GOVERNOR\nread line\n")
             label = "org.herdr.qualification.director=" + root.name
-            cleanup.callback(remove_fixture_containers, docker, label)
             image = subprocess.check_output([docker,"build","--label",label,"-q",build],text=True,timeout=90).strip()
+            cleanup.callback(subprocess.run,[docker,"image","rm",image],check=True,capture_output=True,timeout=30)
+            cleanup.callback(remove_fixture_containers, docker, label)
             config = root/"broker.json"
             key = root/"key"
             run("ssh-keygen","-q","-t","ed25519","-N","","-f",key)
