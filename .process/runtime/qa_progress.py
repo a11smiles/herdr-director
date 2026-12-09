@@ -34,12 +34,21 @@ def command_state(cfg,receipt,prior=None,*,run=subprocess.run):
         return dict(state="unknown")
     def docker(*arguments):
         return run(["docker",*arguments],timeout=12,capture_output=True,text=True,check=True).stdout
-    containers=docker("ps","-aq","--no-trunc","--filter","label=process.worker="+receipt,"--filter",
-                      "label=process.worker.project="+cfg["project"]).splitlines()
+    selection=("ps","-aq","--no-trunc","--filter","label=process.worker="+receipt,"--filter",
+               "label=process.worker.project="+cfg["project"])
+    containers=docker(*selection).splitlines()
     if len(containers)!=1 or not re.fullmatch("[0-9a-f]{64}",containers[0]):
         return dict(state="exited",**prior) if not containers and prior else dict(state="unknown")
     container=containers[0]
-    info,=json.loads(docker("inspect","--type","container",container))
+    try:
+        info,=json.loads(docker("inspect","--type","container",container))
+    except subprocess.CalledProcessError:
+        remaining=docker(*selection).splitlines()
+        if container in remaining:
+            raise
+        if not remaining and prior and prior["container"]==container:
+            return dict(state="exited",**prior)
+        return dict(state="unknown")
     if (info["Id"]!=container or info["Image"]!=cfg["workerImage"] or not any(
             m["Destination"]=="/run/process-grant" and Path(m["Source"]).resolve()==(area/"grant").resolve() and not m["RW"]
             for m in info["Mounts"])):
