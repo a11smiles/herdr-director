@@ -85,7 +85,7 @@ def read_answer(n, show_question):
         # either the terminal prompt or an Alerts button can solicit a reply.
         tty.setcbreak(fd)
         show_question()
-        first = os.read(fd, 1).decode(errors="replace")
+        first = sys.stdin.read(1)
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
     if first.isdigit() and 1 <= int(first) <= min(n, 9):
