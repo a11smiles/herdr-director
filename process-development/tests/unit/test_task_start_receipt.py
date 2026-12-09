@@ -61,3 +61,19 @@ class TaskStartReceiptTests(unittest.TestCase):
         status.assert_called_once_with(self.binding,3)
         self.assertEqual((result["receipt"],result["status"]),("signed-history","In Progress"))
         self.assertEqual((self.logs/result["log"]).read_bytes(),b"status applied\n")
+
+    def test_native_plan_refusal_reaches_director_before_development_changes_tracker_status(self):
+        self.state["stages"]["3/plan"] = ["plan-review"]
+        self.state["actions"]["plan-review"] = dict(id="plan-review", issue=3, stage="plan",
+            status="settled", disposition="approved", plan=self.digest)
+        reason = "Approved file list differs from the recorded scope"
+        response = subprocess.CompletedProcess([], 2, json.dumps({"refusal": reason}), "")
+        status = Mock()
+        with patch("kit.runtime.task_start.review_checkout", return_value=contextlib.nullcontext(self.binding)), \
+             patch("kit.runtime.task_start.git"), patch("kit.runtime.task_start.registered_program", return_value="/kit/test"), \
+             patch("kit.runtime.task_start.subprocess.run", return_value=response) as native:
+            with self.assertRaisesRegex(Refused, reason):
+                self.start(status)
+        native.assert_called_once()
+        self.fence.assert_not_called()
+        status.assert_not_called()
