@@ -136,7 +136,9 @@ def publish_task(binding,state,issue,source,storage,qa_storage,fence,*,lookup=br
         opener = registered_program(trusted, "openPr")
         remote = git(root,"remote","get-url","origin")
         checkout = Path(tmp)/"task"
-        git(root,"clone","--no-local","--no-checkout","--single-branch","--branch",binding["branch"],"--",remote,checkout)
+        # A detached maintenance process could still write objects while this short-lived clone is removed.
+        git(root,"clone","--config","maintenance.auto=false","--no-local","--no-checkout",
+            "--single-branch","--branch",binding["branch"],"--",remote,checkout)
         git(checkout,"config","core.hooksPath","/dev/null")
         git(checkout,"-c","fetch.fsckObjects=true","fetch","--no-tags","--",source["repository"],head)
         git(checkout,"checkout","-qb",branch,head)
