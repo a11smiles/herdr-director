@@ -173,8 +173,14 @@ def open_session(store, machine, launch, observe, *, finished=None):
 
 
 def pending_repair(state):
-    return any(action.get("repairPr") and (action["status"]=="acknowledged" or action.get("repairPublication")=="pending")
-               for action in state["actions"].values())
+    for action in state["actions"].values():
+        if not action.get("repairPr"):
+            continue
+        if action["status"] == "acknowledged" or action.get("repairPublication") == "pending":
+            return True
+        if action.get("epoch") == state["epoch"] and action["status"] in {"reserved", "launched"}:
+            return True
+    return False
 
 
 def retire(state, machine, terminal, successor, *, replace_local=False):
