@@ -2,7 +2,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from kit.runtime.task_recovery import assignment, launch_admitted
+from kit.runtime.task_recovery import assignment, launch_admitted, recovery_capacity
 from kit.runtime.workflow import begin_task
 from test_effects import MemoryStore
 
@@ -27,6 +27,12 @@ class AdmittedWorkerLaunchTests(unittest.TestCase):
         with patch("kit.runtime.task_recovery.launch_pending") as launch:
             self.assertEqual(launch_admitted(channel, "/requests", {"epoch": 1}, pending), {})
         launch.assert_not_called()
+
+    def test_capacity_observation_failure_leaves_each_issue_for_individual_recovery(self):
+        channel = Mock()
+        channel.broker.capacity.side_effect = OSError("Herdr temporarily unavailable")
+        self.assertEqual(recovery_capacity(channel, {}), (0, set()))
+        channel.dispatch.assert_not_called()
 
     def test_slow_worker_startup_does_not_serialize_other_admitted_issues(self):
         store = MemoryStore()

@@ -141,13 +141,34 @@ def launched(stdout):
     return address(json.loads(stdout)["address"])
 
 
+class ProjectTerminals(set):
+    """Observed local addresses and launch receipts verified during discovery."""
+
+    def __init__(self, addresses):
+        super().__init__(addresses)
+        self.pending_by_receipt = {}
+
+
 def live_terminals(project, run=subprocess.run, *, state=None):
     result = run(["hc", "ls", "--json", "--label", "process.project=" + project], capture_output=True, text=True, timeout=15, check=True)
     rows = json.loads(result.stdout)["terminals"]
     if not isinstance(rows, list):
         raise Refused("Herdr returned an incomplete terminal listing")
     terminals = {address(row["address"]) for row in rows}
-    local={terminal for terminal in terminals if "/" not in terminal}
+    local = ProjectTerminals(terminal for terminal in terminals if "/" not in terminal)
+    actions = (state or {}).get("actions", {})
+    unregistered = local.difference(action.get("terminal") for action in actions.values())
+    if unregistered:
+        for receipt, action in actions.items():
+            if (action.get("transport") != "send-claimed" or action.get("terminal")
+                    or action.get("status") != "reserved" or action.get("epoch") != state.get("epoch")
+                    or type(action.get("issue")) is not int):
+                continue
+            listing = run(["hc", "ls", "--json", "--label", "process.action=" + receipt],
+                          capture_output=True, text=True, timeout=15, check=True)
+            matches = json.loads(listing.stdout)["terminals"]
+            if len(matches) == 1 and address(matches[0]["address"]) in unregistered:
+                local.pending_by_receipt[receipt] = matches[0]["address"]
     legacy={row["terminal"]:key for key,row in (state or {}).get("actions",{}).items()
             if row.get("terminal") and "/" not in row["terminal"] and row["terminal"] not in local}
     if legacy:

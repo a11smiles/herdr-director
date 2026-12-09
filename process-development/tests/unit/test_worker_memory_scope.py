@@ -10,6 +10,34 @@ SCRIPTS = Path(admission.__file__).resolve().parents[1] / "scripts"
 
 
 class WorkerMemoryScopeTests(unittest.TestCase):
+    def test_explicit_selection_of_every_row_checks_memory_before_running_rows(self):
+        import json
+        import os
+        import shutil
+        import subprocess
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder) / "project"
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            (repo / ".process").mkdir()
+            config = {"matrix": [{"id": name, "command": ["echo", name]} for name in ("api", "web")],
+                      "director": {"settings": {"memoryFloorGiB": 1000000}}}
+            (repo / ".process/project.json").write_text(json.dumps(config))
+            def git(*args):
+                return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
+            git("add", ".")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "matrix")
+            git("remote", "add", "origin", str(repo))
+            scripts = Path(folder) / "kit/scripts"
+            shutil.copytree(SCRIPTS, scripts)
+            result = subprocess.run([scripts / "qa-matrix.sh", "--ref", git("rev-parse", "HEAD"),
+                                     "--rows", "api,web"], cwd=repo, capture_output=True, text=True,
+                                    env=dict(os.environ, PROCESS_PROJECT_ROOT=str(repo), TMPDIR=folder,
+                                             DIRECTOR_SETTINGS_DIR=str(Path(folder) / "settings")), timeout=45)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("full matrix floor", result.stderr)
+
     def test_only_full_matrix_execution_applies_the_free_memory_floor(self):
         matrix = runpy.run_path(str(SCRIPTS / "qa-matrix.py"))
         check = matrix["check_matrix_memory"]

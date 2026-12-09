@@ -1274,8 +1274,7 @@ def run_matrix(number, environ, ref=None):
             exemptions = read_exemptions(clone, [entry["id"] for entry in entries])
             selection = (base,capture[3:]) if snapshot and len(capture)>3 else ref
             selected = chosen_rows(entries, selection)
-            if not selection:
-                check_matrix_memory(entries, selected)
+            check_matrix_memory(entries, selected)
             entries = selected
             extra = {}
             captured = os.path.join(os.path.dirname(os.path.dirname(HERE)), "process-scanning.json")
