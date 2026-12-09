@@ -14,6 +14,14 @@ from test_effects import MemoryStore
 
 
 class MachineCapacityTests(unittest.TestCase):
+    def test_finished_parent_review_leaves_third_slot_for_an_eligible_task(self):
+        from kit.runtime.broker import require_capacity
+        state = dict(epoch=1, actions={
+            "parent":dict(stage="requirement-review",issue=634,terminal="t1",status="settled"),
+            "first":dict(stage="development",issue=635,terminal="t2",status="acknowledged"),
+            "second":dict(stage="refinement",issue=637,terminal="t3",status="acknowledged")})
+        require_capacity(state,lambda:(3,{"t1","t2","t3"}),636)
+
     def test_two_project_prs_with_the_same_number_take_distinct_onboarding_slots(self):
         from kit.runtime.machine_capacity import reservations
         def reservation(project):
