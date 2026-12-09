@@ -160,7 +160,9 @@ def find_director(receipt, checkout, run=subprocess.run):
     if not rows:
         return None
     terminal = address(rows[0]["address"])
-    verify_director_session(terminal,checkout,run)
+    info = verify_director_session(terminal,checkout,run)
+    if info["labels"].get("process.director") != receipt:
+        raise Refused("Director terminal no longer holds the requested launch receipt")
     return terminal
 
 
