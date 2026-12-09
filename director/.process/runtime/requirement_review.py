@@ -68,6 +68,26 @@ def scope_conflicts(items,rows,tasks):
     return failures
 
 
+def verify_prerequisites(dependencies, tasks, repository, verify_existing):
+    if not isinstance(dependencies,list):
+        raise Refused("prerequisite evidence must identify individual Task relationships")
+    verified=set()
+    for proof in dependencies:
+        if not isinstance(proof,dict) or set(proof)!={"consumer","producer","needs","delivers","input","source"}:
+            raise Refused("a prerequisite must name the needed input, its source and both written outcomes")
+        n,p=proof["consumer"],proof["producer"]
+        if (not description(repository) or type(n)!=int or type(p)!=int or n==p or n not in tasks or p not in tasks or (n,p) in verified
+                or proof["needs"] not in tasks[n]["criteria"] or proof["delivers"] not in tasks[p]["criteria"]
+                or not description(proof["input"]) or not isinstance(proof["source"],dict) or not description(proof["source"].get("quote"))
+                or proof["input"] not in proof["source"].get("quote","")
+                or not any(edge["number"]==p and edge["rule"]=="same-parent-peer"
+                           and edge["repository"].casefold()==repository.casefold()
+                           for edge in tasks[n].get("dependencies",[]))):
+            raise Refused("prerequisite evidence must match the native edge, both written criteria and observed input")
+        verify_existing(proof["source"])
+        verified.add((n,p))
+
+
 def evaluate(context,report,verify_existing,*,split_sources=()):
     root=context["requirement"]
     number=root["number"]
@@ -85,24 +105,7 @@ def evaluate(context,report,verify_existing,*,split_sources=()):
     if set(report) not in (fields,fields|{"splitCoverage"}):
         raise Refused("invalid coverage assessment fields")
     tasks={row["number"]:row for row in context["tasks"]}
-    dependencies=report.get("prerequisites",[])
-    if not isinstance(dependencies,list):
-        raise Refused("prerequisite evidence must identify individual Task relationships")
-    verified=set()
-    for proof in dependencies:
-        if not isinstance(proof,dict) or set(proof)!={"consumer","producer","needs","delivers","input","source"}:
-            raise Refused("a prerequisite must name the needed input, its source and both written outcomes")
-        n,p=proof["consumer"],proof["producer"]
-        if (type(n)!=int or type(p)!=int or n==p or n not in tasks or p not in tasks or (n,p) in verified
-                or proof["needs"] not in tasks[n]["criteria"] or proof["delivers"] not in tasks[p]["criteria"]
-                or not description(proof["input"]) or not isinstance(proof["source"],dict) or not description(proof["source"].get("quote"))
-                or proof["input"] not in proof["source"].get("quote","")
-                or not any(edge["number"]==p and edge["rule"]=="same-parent-peer"
-                           and edge["repository"].casefold()==context["repository"].casefold()
-                           for edge in tasks[n].get("dependencies",[]))):
-            raise Refused("prerequisite evidence must match the native edge, both written criteria and observed input")
-        verify_existing(proof["source"])
-        verified.add((n,p))
+    verify_prerequisites(report.get("prerequisites",[]), tasks, context.get("repository"), verify_existing)
     items={number:root,**tasks}
     failures=[]
     if "conflicts" in fields:
