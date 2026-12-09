@@ -94,6 +94,13 @@ class HerdrTests(unittest.TestCase):
         self.assertEqual(cmd[-4:], ["m1", "a", 'quote " literal', "ok"])
         self.assertIn("--outlive-parent", cmd)
 
+    def test_an_explicit_director_launch_binds_the_full_receipt_to_the_session_helper(self):
+        receipt = "a" * 64
+        cmd = start_director("/installed", "/project", "director", ["worker"], receipt=receipt)
+        self.assertEqual(cmd[cmd.index("--receipt"):], ["--receipt", receipt, "--", "worker"])
+        with self.assertRaisesRegex(Refused, "invalid Director launch receipt"):
+            start_director("/installed", "/project", "director", ["worker"], receipt=receipt[:7])
+
     def test_bad_ids_are_refused(self):
         with self.assertRaises(Refused):
             helper("--help", "n", "/w", "0" * 64, ["x"],project="org/glory",issue=413,role="developer")
