@@ -7,7 +7,7 @@ import time
 from .dispatch import Refused, acknowledge, check_epoch, settle
 from .effects import deliver
 from .journal import Conflict
-from .director import archive_stopped_jobs, occupied_issues, claim, finished_local_director, retire
+from .director import archive_stopped_jobs, occupied_issues, claim, finished_local_director, pending_repair, retire
 from .context import recovery_brief
 from .herdr import address
 from .workflow import authorize_correction, authorize_stage, authorize_draft, begin_task, finish_stage
@@ -721,13 +721,15 @@ class Broker:
         if tip != request["revision"]:
             raise Refused("stale Director ownership authorization")
         epoch = state["epoch"]
+        replace_local=False
         if retiring:
             if (self.premise_config and request["successor"] == request["machine"]
-                    and any(job["state"] != "complete" for job in state.get("jobs", {}).values())
+                    and (pending_repair(state) or any(job["state"] != "complete" for job in state.get("jobs", {}).values()))
                     and finished_local_director(self.premise_config, state)):
                 archive_stopped_jobs(state)
-            retire(state, request["machine"], terminal, request["successor"])
-            if self.archive_handoff:
+                replace_local=pending_repair(state)
+            retire(state, request["machine"], terminal, request["successor"],replace_local=replace_local)
+            if self.archive_handoff and not replace_local:
                 package=self.archive_handoff(state,tip,request["successor"])
                 if package:
                     state["retirement"]["evidenceArchive"]=package
@@ -743,6 +745,6 @@ class Broker:
         if activated:
             archive_stopped_jobs(state)
             launch["startedAtMs"] = int(self.clock() * 1000)
-        if state["epoch"] != epoch or activated:
+        if state["epoch"] != epoch or activated or replace_local:
             tip = self.store.append(tip, state)
         return {"revision": tip, "brief": recovery_brief(state)}

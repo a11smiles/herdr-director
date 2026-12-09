@@ -112,6 +112,9 @@ class DirectorTests(unittest.TestCase):
             broker.apply(event,"signature")
         self.assertEqual(store.state["stoppedJobs"],{slot:job})
         self.assertFalse(store.state["jobs"])
+        self.assertIsNone(store.state["owner"])
+        with self.assertRaises(Refused):
+            claim(store.read()[1],"mac","t1")
         owner=dict(machine="mac",terminal="t3")
         store.state["directorLaunch"]=dict(owner,state="launched",id="b"*64)
         broker.apply(dict(schema=1,operation="start",project="r",revision=store.tip,**owner,expires=101),"signature")

@@ -172,15 +172,27 @@ def open_session(store, machine, launch, observe, *, finished=None):
     raise Conflict("Director launched and awaits receipt reconciliation")
 
 
-def retire(state, machine, terminal, successor):
+def pending_repair(state):
+    return any(action.get("repairPr") and (action["status"]=="acknowledged" or action.get("repairPublication")=="pending")
+               for action in state["actions"].values())
+
+
+def retire(state, machine, terminal, successor, *, replace_local=False):
     if state.get("owner") != {"machine": machine, "terminal": terminal}:
         raise Refused("only the current Director can retire this ownership")
     if not isinstance(successor, str) or not 0 < len(successor) <= 200:
         raise Refused("invalid successor machine")
+    if replace_local:
+        if successor!=machine or not pending_repair(state):
+            raise Refused("repair recovery requires the original machine")
+        launch=state.pop("directorLaunch")
+        state["retirement"]=dict(owner=state["owner"],epoch=state["epoch"],successor=machine,
+                                 launch={key:launch[key] for key in ("id","terminal","machine")},localRepairRecovery=True)
+        state["owner"]=None
+        return
     if any(a["status"] in {"reserved", "launched"} for a in state["actions"].values()):
         raise Refused("reconcile uncertain deliveries before retirement")
-    if any(a.get("repairPr") and (a["status"] == "acknowledged" or a.get("repairPublication") == "pending")
-           for a in state["actions"].values()):
+    if pending_repair(state):
         raise Refused("finish repair publication before retirement")
     if any(j["state"] != "complete" for j in state.get("jobs", {}).values()):
         raise Refused("reconcile outstanding job slots before retirement")
@@ -212,7 +224,11 @@ def claim(state, machine, terminal):
         raise Refused("Director belongs to the designated successor")
     if state["owner"] is not None:
         raise Refused("existing Director owns project")
-    state["epoch"] += 1
+    if retirement and retirement.get("localRepairRecovery"):
+        if not pending or pending.get("state")!="launched" or pending.get("id")==retirement["launch"]["id"]:
+            raise Refused("repair recovery requires a confirmed replacement Director")
+    else:
+        state["epoch"] += 1
     state["owner"] = candidate
     state.pop("retirement", None)
     return state["epoch"]
