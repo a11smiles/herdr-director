@@ -87,8 +87,10 @@ export function priceFor(table, model) {
   let best = null;
   for (const [k, v] of Object.entries(table)) {
     const kl = k.toLowerCase();
-    if (kl === m) return v;
-    if (m.startsWith(kl) && (!best || kl.length > best[0].length)) best = [kl, v];
+    if (kl === name) return v;
+    const literal = name.startsWith(kl);
+    if ((literal || m.startsWith(kl)) && (!best || kl.length > best[0].length ||
+        (kl.length === best[0].length && literal))) best = [kl, v];
   }
   return best ? best[1] : null;
 }
