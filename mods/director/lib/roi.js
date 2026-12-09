@@ -198,6 +198,21 @@ async function limited(key, f) {
   try { return await f(); } finally { s.n -= 1; s.waiting.shift()?.(); }
 }
 
+async function collectLedger(st, dir, machine) {
+  if (Date.now() - (st.collectedAt ?? 0) < 60 * 60000) return;
+  st.collectedAt = Date.now();
+  const options = { on: machine, timeout: 600000 };
+  try {
+    const existing = await exec("test", ["-d", dir], options);
+    const args = ["--out-dir", dir];
+    if (existing.code === 1) args.push("--since", isoDay(Date.now() - 2 * Math.max(...PERIODS) * DAY));
+    else if (existing.code !== 0) throw new Error("Couldn't check the session ledger directory");
+    const result = await exec(st.home + "/.process/scripts/agent-ledger", args, options);
+    if (result.code !== 0) throw new Error("Session ledger collection failed (exit " + result.code + ")");
+    st.collectionError = null;
+  } catch (e) { st.collectionError = String(e?.message ?? e); }
+}
+
 async function loadFiles(kind, since) {
   R.filesBusy[kind] = true;
   const days = [];
@@ -212,7 +227,8 @@ async function loadFiles(kind, since) {
       st.home ??= await machineHome(m.name);
       if (!st.home) throw new Error("couldn't find its home folder");
       const dir = DIRS[kind].replace("~", st.home);
-      const todo = days.filter((d) => !st.days[d] || d >= recent);
+      if (kind === "ledger") await collectLedger(st, dir, m.name);
+      const todo = days.filter((d) => !st.days[d] || d >= recent || (kind === "ledger" && !st.days[d].present && !R.filesAt[kind]));
       for (let i = 0; i < todo.length; i += 8) {
         await Promise.all(todo.slice(i, i + 8).map(async (d) => {
           const text = await limited(key, () => readTextFile(`${dir}/${d}.jsonl`, { on: m.name ?? undefined }));
@@ -222,7 +238,7 @@ async function loadFiles(kind, since) {
           st.days[d] = { at: Date.now(), lines, present: text != null };
         }));
       }
-      st.error = null;
+      st.error = st.collectionError ?? null;
     } catch (e) { st.error = String(e?.message ?? e); }
   }));
   R.filesAt[kind] = Date.now();
