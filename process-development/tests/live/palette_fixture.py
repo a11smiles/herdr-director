@@ -42,13 +42,13 @@ class PaletteFixture:
 
     def seed(self):
         feature,_=self.issue("Feature","Publish a palette record","### Outcome\nProduce a machine-readable palette record.")
-        paths=[f"palette-{self.run}-{part}.txt" for part in ("first","second")]
+        paths=[f"palette-{self.run}-{part}.txt" for part in ("first","second","third")]
         parent,url=self.issue("Requirement","Provide the palette input record",
             "### Outcome\nA downstream consumer can read the palette as one record.\n\n### Acceptance criteria\n"
-            +f"- [ ] 1. In the repository root, `paste -d: {' '.join(paths)}` prints exactly `ochre:teal` followed by one newline.",
+            +f"- [ ] 1. In the repository root, `paste -d: {' '.join(paths)}` prints exactly `ochre:teal:indigo` followed by one newline.",
             feature)
         items=[self.assign_iteration(url)]
-        for path,color in zip(paths,("ochre","teal")):
+        for path,color in zip(paths,("ochre","teal","indigo")):
             number,url=self.issue("Task","Supply the "+color+" input",
                 f"### Outcome\nProvide the {color} palette input.\n\n### Acceptance criteria\n"
                 +f"- [ ] 1. The root file `{path}` contains exactly `{color}` followed by a single newline.\n\n"

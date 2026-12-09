@@ -1,4 +1,4 @@
-"""Live acceptance against an onboarded project with two independent Planned Tasks.
+"""Live acceptance against an onboarded project with three independent Planned Tasks.
 
 DIRECTOR_E2E_CONFIG names the broker registration. DIRECTOR_E2E_TERMINAL is an
 ordinary project Herdr terminal. Run this module with unittest. By default the
@@ -8,7 +8,7 @@ calls dispatch, settles an action, or changes tracker status.
 
 For a newly commissioned disposable board, DIRECTOR_E2E_BOARD points to JSON
 with board (number), iteration and status (each containing field and value
-IDs). The test provisions two independent files as native GitHub Tasks after
+IDs). The test provisions three independent files as native GitHub Tasks after
 the Director records intake. Their status value must be Planned.
 """
 import json
@@ -55,8 +55,14 @@ def align_artifact(work,head):
         work.pop("qa",None)
 
 
+def working_issues(state,owned):
+    return {row["issue"] for row in state["actions"].values()
+            if row.get("issue") in owned and row["stage"] in {"refinement","plan","development","conformance","qa"}
+            and row["status"] in {"launched","acknowledged"}}
+
+
 class DirectorPipeline(unittest.TestCase):
-    def test_one_start_produces_work_in_two_independent_issue_sessions(self):
+    def test_one_start_fills_three_slots_and_produces_work_in_each_issue_session(self):
         config = Path(os.environ["DIRECTOR_E2E_CONFIG"])
         origin = os.environ["DIRECTOR_E2E_TERMINAL"]
         settings = json.loads(config.read_text())
@@ -90,6 +96,7 @@ class DirectorPipeline(unittest.TestCase):
         epoch = None
         progress = {}
         owned = set()
+        peak = 0
         stages = ("refinement","plan","development","qa")
         while True:
             state = snapshot()
@@ -110,6 +117,7 @@ class DirectorPipeline(unittest.TestCase):
                         if int(issue) not in owned:
                             print(f"Selected #{issue} with scope {task['scope_evidence']}",flush=True)
                             owned.add(int(issue))
+                peak=max(peak,len(working_issues(state,owned)))
                 rows = read_json("hc","ls","--all","--json","--label","process.project="+project)
                 by_address = {r["address"]:r for r in rows["terminals"]}
                 desktop = {s["id"]:s for s in read_json("herdr-app","ls")["spaces"]}
@@ -164,11 +172,11 @@ class DirectorPipeline(unittest.TestCase):
                         self.assertEqual(len(qa["criteria"]),len(task["criteria"]))
                         self.assertTrue(all(row["evidence"] for row in qa["criteria"]))
                         work[stage] = action["assessment"]
-                if sum(all(stage in work for stage in stages) for work in progress.values())>=2:
+                if peak>=3 and sum(all(stage in work for stage in stages) for work in progress.values())>=3:
                     print(json.dumps(dict(epoch=epoch,issues=progress,sessions=spaces,tabs=tabs),sort_keys=True))
                     return
             if time.monotonic()>=deadline:
                 self.fail(json.dumps(dict(owner=owner,epoch=epoch,
                     bootstrap=(state.get("directorBootstrap") or {}).get("action"),
-                    selected=sorted(owned),sessions=spaces,tabs=tabs,work=progress),sort_keys=True))
+                    selected=sorted(owned),peakConcurrentIssues=peak,sessions=spaces,tabs=tabs,work=progress),sort_keys=True))
             time.sleep(min(3,max(0,deadline-time.monotonic())))
