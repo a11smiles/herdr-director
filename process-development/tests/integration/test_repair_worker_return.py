@@ -78,6 +78,9 @@ class RepairWorkerReturnTests(unittest.TestCase):
                 with self.assertRaisesRegex(Refused,"owner"):
                     receive(cfg,store,action["id"],enabled=lambda:False)
                 self.assertEqual(git(remote,"rev-parse","task-413"),base)
+                from kit.runtime.director import retire
+                with self.assertRaisesRegex(Refused,"publication"):
+                    retire(store.read()[1],"m","director","another-machine")
                 receipt = receive(cfg,store,action["id"],enabled=lambda:True)
                 self.assertEqual(json.loads(git(remote,"notes","--ref=agent","show",head)), json.loads(note))
                 git(remote,"update-ref","-d","refs/notes/agent")
@@ -88,3 +91,4 @@ class RepairWorkerReturnTests(unittest.TestCase):
             self.assertEqual((receipt["status"],git(remote,"rev-parse","task-413")),("settled",head))
             self.assertEqual(git(remote,"rev-parse","main"),base)
             self.assertEqual(json.loads(git(remote,"notes","--ref=agent","show",head)), json.loads(note))
+            retire(store.read()[1],"m","director","another-machine")
