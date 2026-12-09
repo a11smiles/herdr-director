@@ -130,7 +130,7 @@ export async function loadConfig() {
     }
   }
   if (text === null) { S.config = null; S.configError = "missing"; return; }
-  if (text === S.configText) return;
+  if (text === S.configText && !S.configError) return;
   try {
     const c = merge(DEFAULTS, normalize(JSON.parse(text.replaceAll("hq/bin/", "director/bin/"))));
     // The GitHub projects to sync: one per repository that has one.
