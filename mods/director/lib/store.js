@@ -14,7 +14,7 @@ import { exec, hc, run, home, spaces, agents, terminals, machines, appHome, read
 import * as fs from "fs/promises";
 import { buildWanted, refreshBuilt } from "./models.js";
 import { refreshIterations } from "./iterations.js";
-import { automationOfSpace, automationOfTerminal, refreshAutomations } from "./automations.js";
+import { automationOfSpace, automationOfTerminal, refreshAutomations, terminalInSpace } from "./automations.js";
 import { refreshInference } from "./inference.js";
 import { roiTick } from "./roi.js";
 import { complianceTick } from "./compliance-state.js";
@@ -871,9 +871,9 @@ export function sessionList() {
     const item = repo && issue ? findIssue(repo, issue) : null;
     const own = ag.filter((a) => a.space === sp.id);
     const addrs = new Set(own.map((a) => a.address));
-    // Sub-agents: started by one of this session's agents and given no place of their own. One an
-    // agent started as a new session (director-session: herdr.space labels) is its own session.
-    const kids = ts.filter((t) => t.state === "live" && t.parent && addrs.has(t.parent) && !placed.has(t.address) && !JSON.stringify(t.labels ?? "").includes("herdr.space"))
+    // A child with its own issue space stays there. Herdr may report its terminal before its agent.
+    const kids = ts.filter((t) => t.state === "live" && t.parent && addrs.has(t.parent) && !placed.has(t.address)
+      && (!t.labels?.["herdr.space"] || terminalInSpace(t, sp.id, sp.machine)))
       .map((t) => ({ address: t.address, name: t.name || t.program?.name || t.address, program: t.program, status: kidStatus(t), parent: t.parent }));
     return {
       id: sp.id, space: sp, repo, group: repo ? repo.split("/")[1] : machineName(sp.machine),
