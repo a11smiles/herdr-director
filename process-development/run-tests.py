@@ -117,7 +117,7 @@ def main():
             for name in retained_groups(bound_suites | codex_suites, args.shard):
                 folder = carried / ("adapters/codex/scripts/tests" if name in codex_suites else "scripts/tests")
                 print(f"Retained suite {name}", flush=True)
-                run(sys.executable,"-IB",folder/("run_"+name.replace("-","_")+".py"))
+                run(sys.executable,"-IB",folder/("run_"+name.replace("-","_")+".py"),"-v")
         if args.suite in ("provider","all"):
             native = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", DISABLE_AUTOUPDATER="1",
                           DISABLE_INSTALLATION_CHECKS="1")
