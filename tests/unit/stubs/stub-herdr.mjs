@@ -4,5 +4,5 @@ export const writeTextFile = async (p, text) => { T.files[p] = text; T.writes.pu
 export const machines = () => [{ name: null, layout: "ready" }];
 export const home = () => "/home/test";
 export const appHome = () => "/home/test/.config/herdr-app";
-export const exec = async () => ({ code: 0, stdout: '{"items":[]}', stderr: "" });
+export const exec = async (...args) => T.exec ? T.exec(...args) : ({ code: 0, stdout: '{"items":[]}', stderr: "" });
 export const checking = () => true; // no build.log writes from tests
