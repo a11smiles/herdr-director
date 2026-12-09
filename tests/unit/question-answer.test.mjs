@@ -47,4 +47,29 @@ test("external question selection preserves separate drafts without allocating t
   (await select(repos[0])).set_value("Answer for project one");
   assert.equal((await select(repos[1])).value(), "");
   assert.equal((await select(repos[0])).value(), "Answer for project one");
+  for (const project of Object.values(S.projects)) {
+    project.status = {id:"status", options:[{id:"answered", name:cfg().statuses.question.answered}]};
+  }
+  t.after(() => { delete globalThis.__exec; });
+  for (const switched of [false, true]) for (const edited of [false, true]) {
+    const field = await select(repos[0]);
+    field.set_value("submitted");
+    const pending = Promise.withResolvers();
+    globalThis.__exec = async (_cmd, args) => {
+      if (args[0] === "issue") await pending.promise;
+      return {code:0, stdout:'{"data":{}}'};
+    };
+    let sent;
+    const cx = {spawn: job => { sent = job(cx); }, notify() {}};
+    walk(view.render(cx), node => {
+      if (node.id === "qa-example/one#7") node.calls.find(([name]) => name === "on_click")[1][0]({}, cx);
+    });
+    assert.ok(view.sending);
+    if (edited) field.set_value("new draft");
+    if (switched) (await select(repos[1])).set_value("other draft");
+    pending.resolve();
+    await sent;
+    if (switched) assert.equal(view.editor.value(), "other draft");
+    assert.equal((await select(repos[0])).value(), edited ? "new draft" : "");
+  }
 });
