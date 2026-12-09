@@ -123,5 +123,28 @@ await test("ledger and inference files are read at most 6 at a time per machine 
   assert.ok(peak <= 6, `at most 6 reads at once on one machine, saw ${peak}`);
 });
 
+await test("ROI collects recorded usage on a fresh installation and prices the backfilled ledger", async () => {
+  const { T: host } = await import("./stubs/stub-herdr.mjs");
+  const day = iso(Date.now() - 8 * DAY).slice(0, 10);
+  const dir = "/home/test/.process/state/ledger";
+  let collections = 0;
+  host.exec = async (command, args) => {
+    if (command === "/home/test/.process/scripts/agent-ledger") {
+      collections++;
+      assert.ok(args.includes(dir));
+      assert.ok(args.includes("--since") && args[args.indexOf("--since") + 1] <= day);
+      host.files[dir + "/" + day + ".jsonl"] = JSON.stringify({day, harness:"codex", session:"1", tokens:{input:1000000}, models:[{model:"gpt-6-astra", calls:1}]});
+    }
+    return {code:0, stdout:"", stderr:""};
+  };
+  X.refreshRoi();
+  const c = cx();
+  X.roiTick(c);
+  await settle(c);
+  assert.equal(collections, 1);
+  assert.equal(X.roiModel().cur.apiEq, 10);
+  host.exec = null;
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);
