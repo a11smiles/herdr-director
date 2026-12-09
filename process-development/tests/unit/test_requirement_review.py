@@ -201,16 +201,17 @@ class RequirementReviewTests(unittest.TestCase):
         self.assertTrue(evaluate(self.ctx,self.report,Mock())["ready"])
 
     def test_fit_checks_capacity_native_cycles_and_sequential_work_without_inventing_available_hours(self):
+        from kit.runtime.requirement_review import iteration_gaps
         self.ctx["capacity"]=dict(durationDays=1,availableSlots=0,additionalTasks=[3],fits=False)
         self.ctx["workload"]=dict(cycle=[],longestKnownMinutes=1500,longestKnownChain=[3,4])
-        gaps=evaluate(self.ctx,self.report,Mock())["gaps"]
+        gaps=iteration_gaps(self.ctx)
         self.assertIn("#3 -> #4",gaps[0]["reason"])
         self.assertIn("0 available Task slots",gaps[1]["reason"])
         self.ctx["capacity"].update(fits=True,additionalTasks=[])
         self.ctx["workload"].update(cycle=[3,4,3],longestKnownMinutes=None,longestKnownChain=[])
-        self.assertIn("#3 -> #4 -> #3",evaluate(self.ctx,self.report,Mock())["gaps"][0]["reason"])
+        self.assertIn("#3 -> #4 -> #3",iteration_gaps(self.ctx)[0]["reason"])
         self.ctx["workload"]["cycle"]=[]
-        self.assertTrue(evaluate(self.ctx,self.report,Mock())["ready"])
+        self.assertEqual(iteration_gaps(self.ctx),[])
 
     def test_stale_context_is_rejected_and_already_delivered_work_needs_current_code_and_verification(self):
         self.report["digest"]="b"*64
