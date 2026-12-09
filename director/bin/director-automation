@@ -524,23 +524,32 @@ def archive_one(aid, runs, windows=None):
     for r in runs:
         if r.get("state") != "live" or not r.get("address"):
             continue
-        code, out, _ = hc("get", r["address"], "--json")
-        info = {}
-        if code == 0:
-            try:
-                info = json.loads(out)
-            except ValueError:
-                info = {}
-            if info.get("state") == "live":
-                # Old runs used --no-parent. Only stop the terminal identified by both run labels.
-                repo = r.get("repo")
-                if windows is not None and repo in windows and (
-                        not windows[repo] or r.get("started", 0) < windows[repo]["sinceMs"]):
-                    labels = info.get("labels") or {}
-                    if (info.get("address") == r["address"] and labels.get("director.automation") == aid
-                            and labels.get("director.run") == r["id"]):
-                        hc("kill", r["address"])
+        code, out, err = hc("get", r["address"], "--json")
+        try:
+            info = json.loads((err or out) if code else out)
+        except ValueError:
+            continue
+        if not isinstance(info, dict):
+            continue
+        if code:
+            error = info.get("error") or {}
+            if (code != 3 or not isinstance(error, dict) or error.get("kind") != "not_found"
+                    or error.get("message") != f'no terminal "{r["address"]}"'):
                 continue
+        elif info.get("address") != r["address"] or info.get("state") not in ("live", "finished"):
+            continue
+        labels = info.get("labels") or {}
+        if code or labels.get("director.automation") != aid or labels.get("director.run") != r["id"]:
+            r.update(state="failed", ended=now_ms(), exit=None, kept=bool(r.get("worktree")),
+                     error="The recorded automation terminal is no longer available.")
+            changed = True
+            continue
+        if info["state"] == "live":
+            repo = r.get("repo")
+            if windows is not None and repo in windows and (
+                    not windows[repo] or r.get("started", 0) < windows[repo]["sinceMs"]):
+                hc("kill", r["address"])
+            continue
         code, screen, _ = hc("read", r["address"], timeout=30)
         r["screen"] = "\n".join(screen.rstrip().split("\n")[-300:]) if code == 0 else r.get("screen")
         r["exit"] = info.get("exit_code")
