@@ -80,8 +80,12 @@ def release_stalled_qa(cfg,store,receipt,enabled):
     _,state=store.read()
     row=state["actions"][receipt]
     subject=(row.get("missingVerdict") or {}).get("exitedTest")
-    if (not enabled() or row.get("capacityReleased") or not subject or row["status"]!="settled"
-            or state.get("retirement") or (state.get("owner") or {}).get("machine")!=cfg["machine"]):
+    def still_owned(live):
+        action=live["actions"].get(receipt) or {}
+        return (enabled() and live["owner"]==state["owner"] and live["epoch"]==state["epoch"]
+                and not live.get("retirement") and action.get("status")=="settled" and not action.get("capacityReleased")
+                and (action.get("missingVerdict") or {}).get("exitedTest")==subject)
+    if not subject or (state.get("owner") or {}).get("machine")!=cfg["machine"] or not still_owned(state):
         return
     # A newer test or an unverifiable container leaves the original worker intact.
     if command_state(cfg,receipt,subject)["state"]!="exited":
@@ -94,12 +98,12 @@ def release_stalled_qa(cfg,store,receipt,enabled):
         return result.stdout.splitlines()
     present=remaining()
     if present==[identity]:
+        if not still_owned(store.read()[1]):
+            return
         subprocess.run(["docker","stop","--time","5",identity],check=True,capture_output=True,timeout=30)
     if remaining():
         return
     tip,live=store.read()
-    action=live["actions"][receipt]
-    if (enabled() and live["owner"]==state["owner"] and live["epoch"]==state["epoch"] and not live.get("retirement")
-            and not action.get("capacityReleased") and (action.get("missingVerdict") or {}).get("exitedTest")==subject):
-        action["capacityReleased"]=dict(container=identity,grantRetained=True)
+    if still_owned(live):
+        live["actions"][receipt]["capacityReleased"]=dict(container=identity,grantRetained=True)
         store.append(tip,live)
