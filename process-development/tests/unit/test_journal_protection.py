@@ -65,6 +65,20 @@ class JournalProtectionTests(unittest.TestCase):
             check("org/project", proof, self.api)
         check("org/project", proof, self.api, require_writer=False)
 
+    def test_first_writer_is_not_enabled_if_the_repository_only_confirms_read_access(self):
+        keys = []
+        def api(path, body=None):
+            self.assertEqual(path, "repos/org/project/keys")
+            if body:
+                keys.append(dict(body, read_only=True))
+            return keys
+        with tempfile.TemporaryDirectory() as directory:
+            journal = Journal(directory, "https://github.com/org/project.git")
+            with patch.object(journal, "_run") as probe, self.assertRaisesRegex(Refused, "write credential"):
+                install_journal_writer(journal, "org/project", [], api)
+            probe.assert_not_called()
+            self.assertFalse((journal.cache/"process-writer/enabled").exists())
+
     def setUp(self):
         self.rules = []
         self.created = []
