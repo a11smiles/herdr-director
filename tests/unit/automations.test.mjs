@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { T } from "./stubs/stub-herdr.mjs";
-import { runNow } from "../../mods/director/lib/automations.js";
+import { A, automationOfSpace, failures, lastFailed, loadAutomations, onceDone, runNow } from "../../mods/director/lib/automations.js";
 
 test("an automation failure reports the runner error and executes the scheduled action once", async () => {
   const attempts = [];
@@ -28,4 +28,34 @@ test("a lost runner connection cannot repeat the action", async () => {
   T.exec = async () => { attempts++; throw new Error("connection closed"); };
   await assert.rejects(runNow("train-promotion"), { message: "connection closed" });
   assert.equal(attempts, 1);
+});
+
+test("a run remains associated with its Herdr space when an unlabeled terminal is first", () => {
+  T.terminals = [
+    { labels: { "herdr.space": "qa" } },
+    { labels: { "herdr.space": "qa", "director.automation": "completed-work-review" } },
+    { labels: { "herdr.space": "train", "director.automation": "train-build" } },
+  ];
+  assert.equal(automationOfSpace("qa"), "completed-work-review");
+  assert.equal(automationOfSpace("local/train"), "train-build");
+  assert.equal(automationOfSpace("other"), null);
+});
+
+test("the automation alerts show only unseen failures that still require attention", async () => {
+  const root = "/home/test/.config/herdr-app/director";
+  T.files = {
+    [root + "/automations.json"]: JSON.stringify({ items: [{ id: "train" }] }),
+    [root + "/automations/state.json"]: JSON.stringify({ once: { train: 90 } }),
+    [root + "/automations/seen.json"]: JSON.stringify({ seen: 10 }),
+    [root + "/automations/runs/train.json"]: JSON.stringify({ runs: [
+      { id: "busy", state: "live" }, { id: "skip", state: "skipped" },
+      { id: "open", state: "failed" }, { id: "seen", state: "failed" },
+      { id: "fixed", state: "failed", schedulerRecovered: true },
+    ] }),
+  };
+  await loadAutomations();
+  assert.deepEqual(failures().map(({ r }) => r.id), ["open"]);
+  assert.equal(lastFailed("train"), true);
+  assert.equal(onceDone({ ...A.items[0], schedule: { once: 90 } }), true);
+  assert.equal(onceDone({ ...A.items[0], schedule: { once: 95 } }), false);
 });
