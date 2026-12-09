@@ -152,9 +152,16 @@ class ProjectLinkTests(unittest.TestCase):
     def test_reparent_moves_the_existing_task_in_one_host_write(self):
         tracker = Mock(side_effect=[dict(number=9, id=91, type=dict(name="Task")), {}])
         attach(dict(slug="o/r"), 8, 9, read=tracker)
-        writes = [call.args[0] for call in tracker.call_args_list if "POST" in call.args[0]]
-        self.assertEqual(writes, [["api", "--method", "POST", "repos/o/r/issues/8/sub_issues",
+        self.assertEqual([call.args[0] for call in tracker.call_args_list],
+                         [["api", "repos/o/r/issues/9"], ["api", "--method", "POST", "repos/o/r/issues/8/sub_issues",
                                    "-F", "sub_issue_id=91", "-F", "replace_parent=true"]])
+
+    def test_wrong_issue_or_non_task_never_writes_a_parent_relationship(self):
+        for number, kind in ((19, "Task"), (13, "Bug"), (13, "Requirement")):
+            read = Mock(return_value={"number": number, "id": 7024, "type": {"name": kind}})
+            with self.subTest(number=number, kind=kind), self.assertRaises(Refused):
+                attach({"slug": "org/project"}, 90, 13, read=read)
+            read.assert_called_once_with(["api", "repos/org/project/issues/13"])
 
     def test_interrupted_attachment_is_reconciled_before_a_competing_eleventh_task(self):
         store = MemoryStore()
