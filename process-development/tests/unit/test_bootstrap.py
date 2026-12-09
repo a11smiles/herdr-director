@@ -54,6 +54,18 @@ class DirectorBootstrapTests(unittest.TestCase):
     def start(self,**kwargs):
         return first_action(self.channel,self.root,self.owner,1,**kwargs)
 
+    def test_restart_refreshes_old_repair_queue_before_selecting_even_without_a_timer(self):
+        self.store.state["repairQueue"]=dict(epoch=0,slot="old",routes=[])
+        def refresh(director,binding):
+            director.store.state["repairQueue"]["epoch"]=1
+        def select(*args,**kwargs):
+            self.assertEqual(self.store.state["repairQueue"]["epoch"],1)
+            return dict(next="no-eligible-task")
+        self.channel.select.side_effect=select
+        with patch("kit.runtime.config.project_binding",return_value={"slug":"r"}),patch(
+                "kit.runtime.review_repair.refresh_after_start",side_effect=refresh):
+            self.start()
+
     def test_live_worker_leaves_remaining_project_slots_available_for_intake(self):
         self.store.state["actions"]["work"]=dict(id="work",issue=11,status="acknowledged",
                                                 terminal="t2",stage="qa")
