@@ -169,3 +169,21 @@ class DirectorBootstrapTests(unittest.TestCase):
         self.assertEqual(self.start(),recovered)
         self.channel.select.assert_called_once()
         self.channel.dispatch.assert_called_once()
+
+    def test_start_records_the_original_architect_when_recovery_already_advanced_its_task(self):
+        from kit.runtime.dispatch import reserve,record_launch
+        from kit.runtime.migration import history_baseline
+        def registered(streams,claimed,active,epoch,*,origin):
+            state = self.store.state
+            begin_task(state,8,["Deliver the file"])
+            state["tasks"]["8"].update(registrationOrigin=origin,scope_evidence="scope",
+                                       historyBaseline=history_baseline({"newTask":True}))
+            action = reserve(state,8,"refinement","initial",epoch)
+            record_launch(state,action["id"],epoch,"t7")
+            raise ConnectionError("lost selection reply")
+        self.channel.select.side_effect=registered
+        with self.assertRaises(ConnectionError):
+            self.start()
+        receipt=self.store.state["stages"]["8/refinement"][0]
+        self.assertEqual(self.start()["action"],dict(issue=8,next="dispatched",stage="refinement",receipt=receipt))
+        self.channel.dispatch.assert_not_called()
