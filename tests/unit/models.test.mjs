@@ -54,6 +54,13 @@ await test("a date-only value is that day at local midnight, not the evening bef
   assert.deepEqual([d.getFullYear(), d.getMonth(), d.getDate(), d.getHours()], [2026, 10, 9, 0]);
 });
 
+await test("an impossible project date cannot move an iteration into the following month", async () => {
+  for (const date of ["2026-02-29", "2026-04-31", "2026-00-01"]) {
+    assert.ok(Number.isNaN(dateOnly(date)), date);
+  }
+  assert.equal(new Date(dateOnly("2028-02-29")).getDate(), 29);
+});
+
 await test("an iteration's range names its first and last day: Nov 9 for 17 days is Nov 9 – Nov 25", async () => {
   assert.equal(rangeLabel({ startDate: "2026-11-09", duration: 17 }), "Nov 9 – Nov 25");
   assert.equal(rangeLabel({ startDate: "2026-11-26", duration: 14 }), "Nov 26 – Dec 9");
