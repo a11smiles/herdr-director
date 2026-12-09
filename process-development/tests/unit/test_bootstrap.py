@@ -104,6 +104,16 @@ class DirectorBootstrapTests(unittest.TestCase):
         self.assertEqual(self.start()["action"]["issue"],12)
         self.assertIn(11,self.channel.select.call_args.args[1])
 
+    def test_pending_backlog_filing_does_not_claim_the_delivery_slot_of_its_source_issue(self):
+        self.store.state["actions"]["filing"]=dict(id="filing",issue=11,status="reserved",
+            transport="send-claimed",stage="backlog-filing")
+        self.channel.select.return_value=dict(next="existing-pr-qa",issue=11,receipt="qa",
+            terminal="t2",status="launched")
+        cycle=self.start(clock=lambda:1)
+        self.assertNotIn(11,self.channel.select.call_args.args[1])
+        self.assertEqual(cycle["action"]["terminal"],"t2")
+        self.assertEqual(cycle["wakeAt"],1)
+
     def test_registered_project_without_tracker_waits_for_work_after_start(self):
         subprocess.run(["git","init","-q",self.root],check=True)
         (self.root/".process").mkdir()

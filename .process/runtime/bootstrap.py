@@ -138,6 +138,11 @@ def dispatch_start_group(channel,area,state,selected,origin):
         return jobs[selected].result()
 
 
+def launched_issue(action):
+    return action.get("next")=="dispatched" or (action.get("next")=="existing-pr-qa"
+        and action.get("status") in {"launched","acknowledged"} and bool(action.get("terminal")))
+
+
 def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
     store=channel.store
     clock=clock or time.time
@@ -164,7 +169,8 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
     directions=[r["id"] for r in effective(channel.cfg,state,None,None)]
     tasks=state.get("tasks",{})
     selected=cycle.get("pendingIssue") or next((int(number) for number,t in tasks.items() if t.get("registrationOrigin")==origin),None)
-    ongoing=sorted((r for r in state["actions"].values() if r["status"]!="settled"),
+    delivery=[r for r in state["actions"].values() if r["status"]!="settled" and r["stage"]!="backlog-filing"]
+    ongoing=sorted(delivery,
                    key=lambda r:(r.get("transport")!="not-sent",r["id"]))
     waiting=sorted((int(n),t) for n,t in tasks.items() if t.get("scope_evidence") and not t["active"]
                    and t["stage"] not in {"complete","done"} and n not in state.get("landedTasks",{})
@@ -206,7 +212,7 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
             elif selected is None:
                 require_capacity(state,channel.broker.capacity)
                 landed=set(map(int,state.get("landedTasks",{})))
-                in_progress={r["issue"] for r in state["actions"].values() if r["status"]!="settled" and r.get("issue")}
+                in_progress={r["issue"] for r in delivery if r.get("issue")}
                 claimed=set(map(int,tasks))|landed|in_progress
                 active={int(n) for n,t in tasks.items() if int(n) not in landed and t["stage"] not in {"complete","done"}}
                 action=channel.select((),claimed,active|in_progress,epoch,origin=origin,start_group=True)
@@ -241,7 +247,7 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
         prior["action"]=action
         prior["directions"]=directions
         finished_at=int(clock())
-        prior["wakeAt"]=finished_at if action["next"]=="dispatched" else (finished_at//60+1)*60
+        prior["wakeAt"]=finished_at if launched_issue(action) else (finished_at//60+1)*60
         if wait and selected is not None:
             prior.update(pendingIssue=selected,dispatchOrigin=origin)
         else:

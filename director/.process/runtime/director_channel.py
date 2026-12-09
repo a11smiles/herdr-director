@@ -28,7 +28,7 @@ from .admission import LaunchHeld
 from .skills import herdr_guidance
 from .scope_intake import register_selected
 from .governor import read_case
-from .bootstrap import continue_queue,first_action,released_hold
+from .bootstrap import continue_queue,first_action,launched_issue,released_hold
 
 
 def mailbox(cfg, receipt):
@@ -175,7 +175,7 @@ class DirectorChannel:
     def collect_bootstrap(self):
         future,self.boot_future=self.boot_future,None
         completed=future.result()
-        if completed and completed.get("action",{}).get("next")=="dispatched":
+        if completed and launched_issue(completed.get("action",{})):
             self.boot_check_at=0
 
     def scheduled_bootstrap(self,now):

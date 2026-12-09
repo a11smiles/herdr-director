@@ -111,7 +111,10 @@ class StartRoutingTests(unittest.TestCase):
         box = self.root/"box"
         self.enter(patch("runtime.director_channel.mailbox", return_value=box))
         invoke = self.enter(patch("subprocess.run"))
-        self.assertEqual(self.route(self.root,"t2"), "Started org/test in t2.")
+        invoke.return_value.stdout=json.dumps({"bootstrap":{"action":{"next":"route-owner-decision",
+            "issue":413,"reason":"stage limit reached"}}})
+        self.assertEqual(self.route(self.root,"t2"),
+                         "Director org/test in t2. Task #413 requires an owner decision (stage limit reached).")
         invoke.assert_called_once()
         self.assertEqual(invoke.call_args.args[0],[self.root/".process/bin/process-director","start"])
         self.assertEqual(invoke.call_args.kwargs["env"]["PROCESS_DIRECTOR_REQUESTS"],str(box/"requests"))
