@@ -230,6 +230,13 @@ def retire(state, machine, terminal, successor, *, replace_local=False):
     state.pop("directorLaunch", None)
 
 
+def next_bootstrap_cycle(prior):
+    following = dict(epoch=prior["epoch"], cycle=prior["cycle"] + 1)
+    if "pendingIssue" in prior:
+        following.update(pendingIssue=prior["pendingIssue"], dispatchOrigin=prior["dispatchOrigin"])
+    return following
+
+
 def claim(state, machine, terminal):
     if not all(isinstance(v, str) and 0 < len(v) <= 200 for v in (machine, terminal)):
         raise Refused("invalid Director address")
@@ -247,6 +254,9 @@ def claim(state, machine, terminal):
     if retirement and retirement.get("localRepairRecovery"):
         if not pending or pending.get("state")!="launched" or pending.get("id")==retirement["launch"]["id"]:
             raise Refused("repair recovery requires a confirmed replacement Director")
+        bootstrap = state.get("directorBootstrap") or {}
+        if bootstrap.get("epoch") == state["epoch"] and "action" in bootstrap:
+            state["directorBootstrap"] = next_bootstrap_cycle(bootstrap)
     else:
         state["epoch"] += 1
     state["owner"] = candidate
