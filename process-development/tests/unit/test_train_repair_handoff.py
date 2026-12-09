@@ -123,6 +123,20 @@ class TrainRepairHandoffTests(unittest.TestCase):
             delegate_repair(channel,413,rejection)
         self.assertEqual(self.store.state["actions"], {})
 
+    def test_retry_after_another_build_uses_the_original_pending_repair(self):
+        from kit.runtime.review_repair import admit_repair
+        self.publish()
+        original = self.route()["trainRejection"]
+        state = self.store.state
+        state["migrationInventory"] = {"413":dict(next="resume-existing-pr",pr=440,head=self.head)}
+        pending = admit_repair(state,413,original,1)
+        later = dict(original,record="e"*64)
+        state["repairQueue"]["routes"][0]["trainRejection"] = later
+        for supplied in (original,later):
+            resumed = admit_repair(state,413,supplied,1)
+            self.assertEqual((resumed["id"],resumed["trainRejection"]), (pending["id"],original))
+        self.assertEqual(len(state["actions"]),1)
+
     def test_exhausted_issue_returns_its_own_decision_without_opening_a_terminal(self):
         from kit.runtime.review_repair import delegate_repair
         self.publish()
