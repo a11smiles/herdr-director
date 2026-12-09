@@ -31,9 +31,11 @@ def owned_state(cfg, store, binding, enabled):
 def attach(binding,parent,child,read=query):
     path="repos/"+binding["slug"]+"/issues/"
     task=read(["api",path+str(child)])
-    if task["number"]!=child or (task.get("type") or {}).get("name")!="Task" or type(task["id"])!=int:
+    task_id=task.get("id")
+    if (task.get("number")!=child or (task.get("type") or {}).get("name")!="Task"
+            or type(task_id)!=int or task_id<1):
         raise Refused("Task link target changed before writing")
-    read(["api","--method","POST",path+str(parent)+"/sub_issues","-F","sub_issue_id="+str(task["id"]),
+    read(["api","--method","POST",path+str(parent)+"/sub_issues","-F","sub_issue_id="+str(task_id),
           "-F","replace_parent=true"])
 
 
