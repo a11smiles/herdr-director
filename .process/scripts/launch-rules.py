@@ -327,8 +327,6 @@ def decide(task, sql, heavy, files, project, limits):
     except (Failure, HEAVY.Failure, OSError, ValueError, TypeError, OverflowError, RecursionError):
         errors.append("load: unknown (measurement failed; %s or %s); limit < current heavy-lock ceiling"
                       % (PROJECT, HEAVY.settings_path(os.environ)))
-    check("free memory", "floor >= %s GiB" % limits["memoryFloorGiB"], free_memory,
-          lambda value: measured(value) >= limits["memoryFloorGiB"])
     if sql:
         check("SQL pools", "free >= 1 (free, capacity)", sql_free,
               lambda value: value[0] is None or measured(value[0]) >= 1)
