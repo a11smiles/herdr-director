@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import Mock
 
 from kit.runtime.dispatch import Refused
-from kit.runtime.requirement_review import evaluate,verify_source
+from kit.runtime.requirement_review import evaluate,question_routes,scope_conflicts,verify_source
 
 
 class RequirementReviewTests(unittest.TestCase):
@@ -49,13 +49,15 @@ class RequirementReviewTests(unittest.TestCase):
             verify_prerequisites([proof], tasks, "o/r", verify)
 
     def test_owner_answer_requires_a_current_written_criterion_for_each_affected_outcome(self):
+        def assess():
+            return question_routes(self.ctx["questions"],self.report["questions"],self.ctx["requirement"]["criteria"],1,None)
         question=self.report["questions"][0]
         self.ctx["requirement"]["criteria"][0]="Return a value."
-        self.assertIn("criterion",evaluate(self.ctx,self.report,Mock())["gaps"][0]["reason"])
+        self.assertIn("criterion",assess()[1][0]["reason"])
         self.ctx["requirement"]["criteria"][0]="Return the recorded value."
-        self.assertTrue(evaluate(self.ctx,self.report,Mock())["ready"])
+        self.assertEqual(assess(),([],[]))
         del question["answer"]["incorporated"]
-        self.assertFalse(evaluate(self.ctx,self.report,Mock())["ready"])
+        self.assertTrue(assess()[1])
 
     def test_requirement_split_preserves_closed_tasks_criteria_and_native_prerequisites(self):
         self.ctx["repository"]="o/r"
@@ -145,16 +147,19 @@ class RequirementReviewTests(unittest.TestCase):
             evaluate(self.ctx,self.report,Mock())
 
     def test_unanswered_product_decision_stays_on_its_issue_and_an_existing_reply_goes_back_to_the_analyst(self):
-        self.ctx["decisionOwner"]="owner"
+        def route_for_question():
+            routes, _ = question_routes(self.ctx["questions"],self.report["questions"],self.ctx["requirement"]["criteria"],1,"owner")
+            route, = routes
+            return route
         q=self.ctx["questions"][0]
         q["resolved"]=False
         original=q["ownerComments"]
         q["ownerComments"]=[]
         self.report["questions"][0]["answer"]=None
-        route,=evaluate(self.ctx,self.report,Mock())["questionRoutes"]
+        route=route_for_question()
         self.assertEqual((route["issue"],route["owner"],route["next"]),(5,"owner","record-answer-on-backlog-question"))
         q["ownerComments"]=original
-        route,=evaluate(self.ctx,self.report,Mock())["questionRoutes"]
+        route=route_for_question()
         self.assertEqual((route["role"],route["comments"],route["next"]),("business-analyst",[10],"reconcile-owner-response"))
 
     def test_conflicts_require_distinct_current_citations_and_identify_every_affected_issue(self):
@@ -177,6 +182,11 @@ class RequirementReviewTests(unittest.TestCase):
             evaluate(self.ctx,self.report,Mock())
         self.report["conflicts"]=[]
         self.assertTrue(evaluate(self.ctx,self.report,Mock())["ready"])
+
+    def test_invalid_conflict_kind_is_returned_as_an_assessment_refusal(self):
+        invalid = dict(kind=["contradiction"], reason="The outcomes disagree", citations=[])
+        with self.assertRaisesRegex(Refused, "scope conflict"):
+            scope_conflicts({}, [invalid], {})
 
     def test_compound_results_missing_task_coverage_and_oversize_each_name_the_affected_issue(self):
         self.report["outcomes"][1]["results"]=["Release the interrupted slow-driver runner.","Honor the first signal."]
