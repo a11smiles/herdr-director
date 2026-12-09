@@ -143,12 +143,15 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
         (grant/"prior-pr.json").chmod(0o444)
     shutil.copy2(Path(__file__).resolve().parents[1]/"bin/process-worker",grant/"process-worker")
     if action["stage"] == "backlog-filing":
-        shutil.copy2(Path(__file__).resolve().parents[1]/"scripts/criteria.py",grant/"criteria.py")
+        import runpy
+        rules = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/criteria.py"))
+        grammar = dict(heading=rules["HEADING"].pattern, nextHeading=rules["ANY_HEADING"].pattern,
+                       criterion=rules["CRITERION"].pattern, conjunction=rules["DEBT_CONJUNCTION"],
+                       outcomeStart=rules["OUTCOME_START"])
+        (grant/"filing-format.json").write_text(json.dumps(grammar))
     if action["stage"] == "refinement":
-        validators = grant/"plan_validation"
-        validators.mkdir()
-        for name in ("dispatch.py", "plans.py"):
-            shutil.copyfile(Path(__file__).with_name(name), validators/name)
+        from .plans import SCOPE_ITEM
+        (grant/"scope-format.json").write_text(json.dumps(SCOPE_ITEM))
     assigned_stage = action.get("reviewStage",action["stage"]) if action["stage"]=="native-review" else action["stage"]
     if assigned_stage=="coaching-qa":
         assigned_stage="qa"

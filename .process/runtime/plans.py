@@ -8,6 +8,8 @@ import tempfile
 
 from .dispatch import Refused
 
+SCOPE_ITEM = r"- `([^`]+)`"
+
 
 def review_contract(text,baseline):
     """Keep the registered reference set independent of the revision's three representations."""
@@ -99,7 +101,7 @@ def extract_scope(text, criteria):
     for line in sections.get("Scope", []):
         if not line.strip():
             continue
-        item = re.fullmatch(r"- `([^`]+)`",line.rstrip())
+        item = re.fullmatch(SCOPE_ITEM,line.rstrip())
         if not item:
             raise Refused("malformed plan scope")
         name = item.group(1)
