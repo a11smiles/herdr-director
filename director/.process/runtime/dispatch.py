@@ -54,8 +54,19 @@ def check_epoch(state, epoch):
         raise Refused("invalid owner epoch")
 
 
+def worker_task(state, issue, receipt):
+    task = state.get("tasks", {}).get(str(issue))
+    if task:
+        return task
+    action = state["actions"].get(receipt, {})
+    if (action.get("repairPr") and action["issue"] == issue and action["epoch"] == state["epoch"]
+            and action["status"] == "acknowledged" and action.get("criteria")):
+        return dict(active=receipt, stage="development", criteria=action["criteria"])
+    return {}
+
+
 def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new_governor_measurement=False,
-            verified_delivery_head=False,iteration_key=None,existing_qa=False,train_repair=False):
+            verified_delivery_head=False,iteration_key=None,existing_qa=False,train_repair=False,repair_worker=None):
     check_epoch(state, epoch)
     finding=state.get("incidentalFindings",{}).get(cause) if stage=="backlog-filing" and isinstance(cause,str) else None
     backlog=bool(finding and finding["issue"]==issue and finding["status"]=="awaiting-architect")
@@ -129,13 +140,14 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
     migrated=state.get("migrationInventory",{}).get(str(issue))
     if not backlog and not project_scope and not task and migrated:
         task=migrated.get("registration",{})
-        standalone = (existing_qa and stage=="qa") or (train_repair and stage=="development")
+        repair_choice = stage == "governor" and repair_worker and worker_task(state, issue, repair_worker).get("active") == repair_worker
+        standalone = (existing_qa and stage=="qa") or (train_repair and stage=="development") or repair_choice
         if not standalone and (stage!="delivery-review" or "historyBaseline" not in task):
             raise Refused("existing PR requires its original delivery history")
     if task.get("scope_evidence") and "historyBaseline" not in task:
         raise BudgetExhausted("historical stage evidence required")
     available = task["historyBaseline"]["remaining"].get(stage,0) if "historyBaseline" in task else 5
-    if (existing_qa or train_repair) and "historyBaseline" not in task:
+    if (existing_qa or train_repair or repair_worker) and "historyBaseline" not in task:
         # A pre-cutover PR without a frozen budget gets a single verification,
         # never a fresh five-turn QA cycle.
         available = 1

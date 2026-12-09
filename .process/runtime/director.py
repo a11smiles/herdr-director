@@ -179,6 +179,9 @@ def retire(state, machine, terminal, successor):
         raise Refused("invalid successor machine")
     if any(a["status"] in {"reserved", "launched"} for a in state["actions"].values()):
         raise Refused("reconcile uncertain deliveries before retirement")
+    if any(a.get("repairPr") and (a["status"] == "acknowledged" or a.get("repairPublication") == "pending")
+           for a in state["actions"].values()):
+        raise Refused("finish repair publication before retirement")
     if any(j["state"] != "complete" for j in state.get("jobs", {}).values()):
         raise Refused("reconcile outstanding job slots before retirement")
     if (state.get("pendingTaskLinks") or state.get("pendingTaskCreates") or

@@ -7,7 +7,7 @@ import time
 
 from .alerts import queue_question
 from .authority import canonical
-from .dispatch import Refused,BudgetExhausted
+from .dispatch import Refused,BudgetExhausted,worker_task
 from .directions import applicable,effective
 from .governor import decide_case, governor_target
 from .incidental import signed_report
@@ -27,8 +27,8 @@ def owner_readback(cfg,state,reply):
     if key!=expected or reply["action"]!=details["action"]:
         raise Refused("owner answer differs from the original implementation choice")
     answer=read_plan(root,question["answer"]).decode()
-    task=state["tasks"][str(reply["issue"])]
-    if task["active"]!=reply["receipt"] or not set(details["criteria"])<=set(task["criteria"]):
+    task=worker_task(state,reply["issue"],reply["receipt"])
+    if task.get("active")!=reply["receipt"] or not set(details["criteria"])<=set(task["criteria"]):
         return None
     resolution=dict(reply,route="owner-direction",direction=answer,criteria=details["criteria"],
                     answer=question["answer"],authority="product-owner")
@@ -41,7 +41,7 @@ def owner_readback(cfg,state,reply):
 
 def choice_packet(cfg,state,action,proposal):
     issue=action["issue"]
-    task=state["tasks"][str(issue)]
+    task=worker_task(state,issue,action["id"])
     scoped={"criterion","options"}
     check_fields={"checkPath","onPass","onFail"}
     if not isinstance(proposal,dict) or set(proposal) not in (scoped,scoped|check_fields):
@@ -52,7 +52,7 @@ def choice_packet(cfg,state,action,proposal):
             or not all(isinstance(value,str) and value.strip()==value and 0<len(value)<=300 for value in options)
             or len(set(options))!=len(options)):
         raise Refused("implementation choices require one written criterion and distinct options")
-    source=source_for(cfg,state,issue)
+    source=dict(revision=action["inputHead"]) if action.get("repairPr") else source_for(cfg,state,issue)
     facts=dict(criterion=criterion,revision=source["revision"],stage=action["stage"])
     directions=effective(cfg,state,issue,"implementation/"+action["id"])
     if directions:
@@ -102,10 +102,10 @@ def handle_choices(cfg,store,authority,evaluate):
     _,snapshot=store.read()
     if not snapshot or (snapshot.get("owner") or {}).get("machine")!=cfg["machine"]:
         return
-    for task in snapshot.get("tasks",{}).values():
-        active=task.get("active")
-        if not active:
-            continue
+    active_workers = {t["active"] for t in snapshot.get("tasks",{}).values() if t.get("active")}
+    active_workers.update(a["id"] for a in snapshot["actions"].values()
+                          if a.get("repairPr") and a["status"] == "acknowledged" and a["epoch"] == snapshot["epoch"])
+    for active in sorted(active_workers):
         area=action_area(cfg,active)
         for path in sorted((area/"outbox").glob("choice-*.json")):
             reply=area/"grant"/path.name
@@ -122,7 +122,7 @@ def handle_choices(cfg,store,authority,evaluate):
                     continue
             action=state["actions"][active]
             if (state["owner"]!=snapshot["owner"] or state["epoch"]!=action["epoch"]
-                    or state["tasks"][str(action["issue"])]["active"]!=active):
+                    or worker_task(state,action["issue"],active).get("active")!=active):
                 break
             if action["status"]!="acknowledged":
                 continue
@@ -149,7 +149,7 @@ def handle_choices(cfg,store,authority,evaluate):
                     continue
                 _,current=store.read()
                 if (current["owner"]!=state["owner"] or current["epoch"]!=state["epoch"]
-                        or current["tasks"][str(action["issue"])]["active"]!=active or
+                        or worker_task(current,action["issue"],active).get("active")!=active or
                         direction_ids!=[r["id"] for r in applicable(current,action["issue"],"implementation/"+active)]):
                     break
                 question=queue_question(cfg,store,state["epoch"],packet,result)

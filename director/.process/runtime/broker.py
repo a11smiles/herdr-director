@@ -364,6 +364,8 @@ class Broker:
                             item.update(status="ready-to-file",assessment=action["assessment"],architect=action["id"])
                     elif action.get("repairPr"):
                         settle(state, action["id"], request["epoch"], request["target"])
+                        if action["disposition"] == "approved":
+                            action["repairPublication"] = "pending"
                         from .review_repair import reconcile_repair_outcome
                         reconcile_repair_outcome(state, action)
                     elif action["stage"]=="refinement":

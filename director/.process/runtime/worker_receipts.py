@@ -378,6 +378,22 @@ def receive(cfg, store, action_id, *, enabled=None):
                     shared = subprocess.run([helper,"push-notes","origin"],cwd=tmp,capture_output=True,timeout=110)
                     if shared.returncode or shared.stderr:
                         raise Refused("repair attribution needs confirmed publication")
+            from .journal import Conflict
+            for _ in range(8):
+                tip, current = store.read()
+                saved = current["actions"][action_id]
+                if saved.get("repairPublication") == "published":
+                    break
+                if current["epoch"] != action["epoch"] or saved.get("head") != action["head"]:
+                    raise Refused("repair publication lost its confirmed revision")
+                saved["repairPublication"] = "published"
+                try:
+                    store.append(tip, current)
+                    break
+                except Conflict:
+                    continue
+            else:
+                raise Conflict("repair publication awaits journal confirmation")
         if action.get("existingPr") and action["disposition"]=="approved":
             from .reviewer_launch import publish_existing_qa
             publish_existing_qa(cfg,action)

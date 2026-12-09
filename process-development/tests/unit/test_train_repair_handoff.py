@@ -121,7 +121,7 @@ class TrainRepairHandoffTests(unittest.TestCase):
              patch("kit.runtime.director_channel.selected_iteration", return_value="MVP1"), \
              patch("kit.runtime.director_channel.selection_queue", return_value=dict(issues=[row])), \
              patch("kit.runtime.director_channel.register_selected", return_value=observed), \
-             patch("kit.runtime.review_repair.prepare_repair_checkout", return_value={"root":self.witness.parent}), \
+             patch("kit.runtime.review_repair.prepare_repair_checkout", return_value={"root":self.witness.parent,"criteria":["Keep both rows."]}), \
              patch("kit.runtime.reviewer_launch.send_reviewer", return_value="t2"):
             for _ in range(2):
                 first_action(channel,self.witness.parent,owner,1)

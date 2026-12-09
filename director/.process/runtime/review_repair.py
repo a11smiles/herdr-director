@@ -117,6 +117,7 @@ def prepare_repair_checkout(cfg, action):
     from .config import project_binding
     from .iteration import check_iteration
     from .task_source import materialize_source
+    from .pull_review import task_evidence
     binding = project_binding(cfg["worktree"])
     check_iteration(binding, action["issue"])
     pulls = [p for p in linked_pull_inventory(binding, action["issue"])["pulls"] if p["state"]=="OPEN"]
@@ -126,7 +127,11 @@ def prepare_repair_checkout(cfg, action):
         raise Refused("repair checkout requires the registered task's current PR head")
     pinned = materialize_source(cfg, dict(ref=f"refs/pull/{action['repairPr']}/head", revision=action["inputHead"]))
     reference = conflict_reference(Path(cfg["witness"]).with_suffix(".build-evidence"), action["trainRejection"])
-    return dict(root=pinned["repository"], repairReference=materialize_source(cfg,reference))
+    task = task_evidence(binding, action["issue"], action["repairPr"], action["inputHead"])
+    if task["criterionProblems"] or not task["criteria"]:
+        raise Refused("repair requires the linked Task's written acceptance criteria")
+    return dict(root=pinned["repository"], repairReference=materialize_source(cfg,reference),
+                criteria=[row["text"] for row in task["criteria"]])
 
 
 def delegate_repair(channel, issue, rejection):
@@ -189,12 +194,29 @@ def deliver_repair(channel, issue, rejection):
     source = prepare_repair_checkout(cfg, action)
     spec = cfg["targets"]["development"]
     def send(assigned):
+        for _ in range(8):
+            tip, live = store.read()
+            check_epoch(live, assigned["epoch"])
+            if not channel.enabled() or live["owner"] != owner:
+                raise Refused("repair assignment lost its project owner")
+            assigned = live["actions"][assigned["id"]]
+            if assigned.get("criteria"):
+                break
+            assigned["criteria"] = source["criteria"]
+            try:
+                store.append(tip, live)
+                break
+            except Conflict:
+                continue
+        else:
+            raise Conflict("repair criteria await journal confirmation")
         brief = ("Read packet.json in /run/process-grant. Acknowledge with process-worker ack. "
                  "Compare the conflicted files with refs/process/repair-target in your checkout. "
                  "Repair only the recorded train conflict in the assigned PR checkout. "
                  "Run the affected tests and submit the corrected commit using process-worker settle approved.")
         command = launch_argv(spec["harness"], spec["role"], brief, spec.get("model"))
-        packet = dict(issue=issue, pr=assigned["repairPr"], head=assigned["inputHead"], rejection=assigned["trainRejection"])
+        packet = dict(issue=issue, pr=assigned["repairPr"], head=assigned["inputHead"],
+                      rejection=assigned["trainRejection"],criteria=assigned["criteria"])
         return send_reviewer(cfg, store, channel.enabled, source, assigned["inputHead"], spec, command,
                              {"packet.json":canonical(packet)}, assigned, writable=True)
     receipt = deliver(store, issue, "development", action["cause"], state["epoch"], send, admit=admit)
@@ -347,11 +369,12 @@ def route_existing(director):
                 or route.get("checkedSlot")==queue["slot"]):
             continue
         from .broker import CapacityFull,require_capacity
+        from .admission import LaunchHeld
         try:
             require_capacity(state,director.broker.capacity,issue)
-        except CapacityFull:
+            result = director.select((),list(map(int,state.get("tasks",{}))),(),epoch,eligible={issue},required_status="Not Ready")
+        except (CapacityFull, LaunchHeld):
             continue
-        result = director.select((),list(map(int,state.get("tasks",{}))),(),epoch,eligible={issue},required_status="Not Ready")
         # Other routes and receipts may have progressed while the tracker was read.
         for _ in range(8):
             tip,live = director.store.read()

@@ -344,7 +344,9 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target):
                 (state.get("owner") or {}).get("machine") != machine):
             raise Refused("governor case belongs to another broker")
         check_epoch(state, epoch)
-        task = state.get("tasks", {}).get(str(packet["issue"]))
+        from .dispatch import worker_task
+        worker = packet["action"].removeprefix("implementation/") if packet["action"].startswith("implementation/") else None
+        task = worker_task(state, packet["issue"], worker)
         if not task or not set(packet["criteria"]) <= set(task["criteria"]):
             raise Refused("governor packet exceeds registered criteria")
         if packet["category"] == "product":
@@ -370,7 +372,9 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target):
         measurements = state.setdefault("governorMeasurements", {})
         if measurement_key in measurements:
             raise Refused("existing governor case already owns this measurement")
-        action = reserve(state, packet["issue"], "governor", digest, epoch, new_governor_measurement=True)
+        repair_worker = worker if state["actions"].get(worker, {}).get("repairPr") else None
+        action = reserve(state, packet["issue"], "governor", digest, epoch, new_governor_measurement=True,
+                         repair_worker=repair_worker)
         action["assignedAgent"]={key:target[key] for key in ("harness","model")}
         if packet["action"].startswith("implementation/"):
             action["workerReceipt"]=task["active"]
