@@ -90,7 +90,9 @@ class RequirementRefillTests(unittest.TestCase):
             (root/".process/project.json").write_text(json.dumps(project))
             binding=dict(root=tmp,slug=slug,project=project)
             parents={80:50,81:41,10:41,11:41,12:41,13:41,20:50,30:40}
-            runnable={10,13,20,30}
+            runnable={10,20,30}
+            if signal:
+                runnable.add(13)
             def inventory(args):
                 if args[0]=="project":
                     return {"id":"P"}
@@ -282,7 +284,7 @@ class RequirementRefillTests(unittest.TestCase):
                 self.assertLessEqual(recovered["wakeAt"],int(time.time()))
                 self.assertEqual(recovered,dict(start,wakeAt=recovered["wakeAt"]))
                 self.assertEqual(launches,[10])
-                runnable.update({11,12})
+                runnable.update({11,12,13})
                 launch(13)
                 launch(20)
                 self.assertEqual(run("next")["reason"],"project issue cap reached")
