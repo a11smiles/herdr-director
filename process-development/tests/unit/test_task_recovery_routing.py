@@ -37,6 +37,7 @@ class RecoveryRoutingTests(unittest.TestCase):
         for issue in (43, 44):
             begin_task(state, issue, ["Verify the written criterion."])
             state["tasks"][str(issue)].update(stage="development", scope_evidence="accepted")
+        state["tasks"]["44"].update(stage="recover-development", interruptedWorker="prior-worker")
         live = set()
         self.channel.broker.capacity.side_effect = lambda: (3, set(live))
         def launch(area, packet, snapshot):
@@ -52,3 +53,7 @@ class RecoveryRoutingTests(unittest.TestCase):
         reconcile_task_actions(self.channel, clock=lambda: 10, locate=lambda *_: "director")
         self.assertEqual(live, {"t41", "t42", "t43"})
         self.assertIsNone(self.store.state["tasks"]["44"]["active"])
+        remind = Mock(return_value=Mock(returncode=0))
+        reconcile_task_actions(self.channel, clock=lambda: 1810, locate=lambda *_: "director", send=remind)
+        self.channel.recover_development.assert_not_called()
+        self.assertEqual(self.store.state["taskRecovery"]["44"].get("escalation"), {"state": "sent", "at": 1810})
