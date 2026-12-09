@@ -1,4 +1,6 @@
 import unittest
+from pathlib import Path
+from subprocess import CompletedProcess
 from unittest.mock import patch
 
 from kit.runtime.pull_review import ReviewTargetChanged
@@ -28,3 +30,26 @@ class AdoptedQAPublicationTests(unittest.TestCase):
         self.task_evidence.return_value = {"criteria": [{"text": "Show verified team IDs"}]}
         publish_existing_qa(self.cfg, self.action)
         publish.assert_not_called()
+
+
+class QALedgerWriterTests(unittest.TestCase):
+    def test_ledger_receives_the_exact_signed_report_in_the_registered_project(self):
+        from kit.runtime.task_completion import write_qa
+        raw=b'{"head":"original bytes","criteria":[]}\n'
+        def apply(argv,**options):
+            self.assertEqual(argv[1:3],["apply-qa","413"])
+            self.assertEqual(argv[4:],["--by","qa-analyst"])
+            self.assertEqual(Path(argv[3]).read_bytes(),raw)
+            self.assertEqual(options["cwd"],"/project")
+            self.assertEqual(options["env"]["PROCESS_PROJECT_ROOT"],"/project")
+            return CompletedProcess(argv,0)
+        with patch("kit.runtime.task_completion.subprocess.run",side_effect=apply):
+            write_qa({"root":"/project"},413,raw)
+
+    def test_failed_ledger_write_requires_readback_before_qa_is_published(self):
+        from kit.runtime.task_completion import write_qa
+        from kit.runtime.dispatch import Refused
+        with patch("kit.runtime.task_completion.subprocess.run",return_value=CompletedProcess([],1)), \
+             self.assertRaisesRegex(Refused,"QA ledger update needs readback"):
+            write_qa({"root":"/project"},413,b"{}")
+
