@@ -78,7 +78,7 @@ class DirectorLaunchRecoveryTests(unittest.TestCase):
             tick()
             tick()
             self.assertEqual(len(messages),1)
-            self.assertIn("completion-evidence 42",messages[0][-1])
+            self.assertEqual(messages[0][-1],"start")
             clock[0]=32
             tick()
             state=store.read()[1]
