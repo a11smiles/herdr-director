@@ -872,8 +872,11 @@ export function sessionList() {
     const own = ag.filter((a) => a.space === sp.id);
     const addrs = new Set(own.map((a) => a.address));
     // A child with its own issue space stays there. Herdr may report its terminal before its agent.
-    const kids = ts.filter((t) => t.state === "live" && t.parent && addrs.has(t.parent) && !placed.has(t.address)
-      && (!t.labels?.["herdr.space"] || terminalInSpace(t, sp.id, sp.machine)))
+    const kids = ts.filter((t) => {
+      if (t.state !== "live" || !t.parent || placed.has(t.address)) return false;
+      if (!t.labels?.["herdr.space"]) return addrs.has(t.parent);
+      return terminalInSpace(t, sp.id, sp.machine) && (addrs.has(t.parent) || Boolean(t.labels["process.action"] && t.labels["herdr.tab"]));
+    })
       .map((t) => ({ address: t.address, name: t.name || t.program?.name || t.address, program: t.program, status: kidStatus(t), parent: t.parent }));
     return {
       id: sp.id, space: sp, repo, group: repo ? repo.split("/")[1] : machineName(sp.machine),
