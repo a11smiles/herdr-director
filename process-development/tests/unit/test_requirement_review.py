@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import Mock
 
 from kit.runtime.dispatch import Refused
-from kit.runtime.requirement_review import evaluate,verify_source
+from kit.runtime.requirement_review import evaluate,question_routes,scope_conflicts,verify_source
 
 
 class RequirementReviewTests(unittest.TestCase):
@@ -30,37 +30,34 @@ class RequirementReviewTests(unittest.TestCase):
         self.assertEqual([g["issue"] for g in evaluate(self.ctx,self.report,Mock())["gaps"]],[5,6])
 
     def test_peer_prerequisite_requires_both_written_outcomes_and_observable_source(self):
-        self.ctx["repository"]="o/r"
+        from kit.runtime.requirement_review import verify_prerequisites
         producer=dict(number=7,criteria=["Write paths.json."])
-        self.ctx["tasks"].append(producer)
         consumer=self.ctx["tasks"][0]
         consumer["dependencies"]=[dict(repository="o/r",number=7,rule="same-parent-peer")]
-        self.report["outcomes"].append(dict(issue=7,results=["Write paths.json."]))
-        self.report["criteria"][0]["implementation"].append(dict(task=7,criterion=1))
+        tasks={3:consumer,7:producer}
         proof=dict(consumer=3,producer=7,needs=consumer["criteria"][0],delivers=producer["criteria"][0],
                    input="paths.json",source=dict(path="read.py",blob="b"*40,quote='load("paths.json")'))
-        self.report["prerequisites"]=[proof]
         verify=Mock()
-        self.assertTrue(evaluate(self.ctx,self.report,verify)["ready"])
+        verify_prerequisites([proof], tasks, "o/r", verify)
         verify.assert_called_once_with(proof["source"])
         for key,value in [("needs","Another result"),("delivers","Another output"),("input","missing.json")]:
             with self.subTest(key=key):
-                self.report["prerequisites"]=[dict(proof,**{key:value})]
                 with self.assertRaisesRegex(Refused,"native edge"):
-                    evaluate(self.ctx,self.report,verify)
-        self.report["prerequisites"]=[proof]
+                    verify_prerequisites([dict(proof,**{key:value})], tasks, "o/r", verify)
         consumer["dependencies"]=[]
         with self.assertRaisesRegex(Refused,"native edge"):
-            evaluate(self.ctx,self.report,verify)
+            verify_prerequisites([proof], tasks, "o/r", verify)
 
     def test_owner_answer_requires_a_current_written_criterion_for_each_affected_outcome(self):
+        def assess():
+            return question_routes(self.ctx["questions"],self.report["questions"],self.ctx["requirement"]["criteria"],1,None)
         question=self.report["questions"][0]
         self.ctx["requirement"]["criteria"][0]="Return a value."
-        self.assertIn("criterion",evaluate(self.ctx,self.report,Mock())["gaps"][0]["reason"])
+        self.assertIn("criterion",assess()[1][0]["reason"])
         self.ctx["requirement"]["criteria"][0]="Return the recorded value."
-        self.assertTrue(evaluate(self.ctx,self.report,Mock())["ready"])
+        self.assertEqual(assess(),([],[]))
         del question["answer"]["incorporated"]
-        self.assertFalse(evaluate(self.ctx,self.report,Mock())["ready"])
+        self.assertTrue(assess()[1])
 
     def test_requirement_split_preserves_closed_tasks_criteria_and_native_prerequisites(self):
         self.ctx["repository"]="o/r"
@@ -150,16 +147,19 @@ class RequirementReviewTests(unittest.TestCase):
             evaluate(self.ctx,self.report,Mock())
 
     def test_unanswered_product_decision_stays_on_its_issue_and_an_existing_reply_goes_back_to_the_analyst(self):
-        self.ctx["decisionOwner"]="owner"
+        def route_for_question():
+            routes, _ = question_routes(self.ctx["questions"],self.report["questions"],self.ctx["requirement"]["criteria"],1,"owner")
+            route, = routes
+            return route
         q=self.ctx["questions"][0]
         q["resolved"]=False
         original=q["ownerComments"]
         q["ownerComments"]=[]
         self.report["questions"][0]["answer"]=None
-        route,=evaluate(self.ctx,self.report,Mock())["questionRoutes"]
+        route=route_for_question()
         self.assertEqual((route["issue"],route["owner"],route["next"]),(5,"owner","record-answer-on-backlog-question"))
         q["ownerComments"]=original
-        route,=evaluate(self.ctx,self.report,Mock())["questionRoutes"]
+        route=route_for_question()
         self.assertEqual((route["role"],route["comments"],route["next"]),("business-analyst",[10],"reconcile-owner-response"))
 
     def test_conflicts_require_distinct_current_citations_and_identify_every_affected_issue(self):
@@ -182,6 +182,11 @@ class RequirementReviewTests(unittest.TestCase):
             evaluate(self.ctx,self.report,Mock())
         self.report["conflicts"]=[]
         self.assertTrue(evaluate(self.ctx,self.report,Mock())["ready"])
+
+    def test_invalid_conflict_kind_is_returned_as_an_assessment_refusal(self):
+        invalid = dict(kind=["contradiction"], reason="The outcomes disagree", citations=[])
+        with self.assertRaisesRegex(Refused, "scope conflict"):
+            scope_conflicts({}, [invalid], {})
 
     def test_compound_results_missing_task_coverage_and_oversize_each_name_the_affected_issue(self):
         self.report["outcomes"][1]["results"]=["Release the interrupted slow-driver runner.","Honor the first signal."]
@@ -206,16 +211,17 @@ class RequirementReviewTests(unittest.TestCase):
         self.assertTrue(evaluate(self.ctx,self.report,Mock())["ready"])
 
     def test_fit_checks_capacity_native_cycles_and_sequential_work_without_inventing_available_hours(self):
+        from kit.runtime.requirement_review import iteration_gaps
         self.ctx["capacity"]=dict(durationDays=1,availableSlots=0,additionalTasks=[3],fits=False)
         self.ctx["workload"]=dict(cycle=[],longestKnownMinutes=1500,longestKnownChain=[3,4])
-        gaps=evaluate(self.ctx,self.report,Mock())["gaps"]
+        gaps=iteration_gaps(self.ctx)
         self.assertIn("#3 -> #4",gaps[0]["reason"])
         self.assertIn("0 available Task slots",gaps[1]["reason"])
         self.ctx["capacity"].update(fits=True,additionalTasks=[])
         self.ctx["workload"].update(cycle=[3,4,3],longestKnownMinutes=None,longestKnownChain=[])
-        self.assertIn("#3 -> #4 -> #3",evaluate(self.ctx,self.report,Mock())["gaps"][0]["reason"])
+        self.assertIn("#3 -> #4 -> #3",iteration_gaps(self.ctx)[0]["reason"])
         self.ctx["workload"]["cycle"]=[]
-        self.assertTrue(evaluate(self.ctx,self.report,Mock())["ready"])
+        self.assertEqual(iteration_gaps(self.ctx),[])
 
     def test_stale_context_is_rejected_and_already_delivered_work_needs_current_code_and_verification(self):
         self.report["digest"]="b"*64

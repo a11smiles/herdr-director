@@ -10,6 +10,22 @@ import unittest
 from unittest.mock import patch
 
 
+class ProviderDiscoveryTests(unittest.TestCase):
+    def test_provider_suite_loads_its_own_integration_helpers_on_a_developer_machine(self):
+        source = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as directory:
+            other = Path(directory)/"tests"
+            other.mkdir()
+            (other/"__init__.py").write_text('"""An unrelated installed test package."""')
+            command = ["import sys", "sys.path[:0]=sys.argv[1:3]",
+                       "from tests.integration import provider_fixture",
+                       "print(provider_fixture.__file__)"]
+            actual = subprocess.run([sys.executable,"-IB","-c",";".join(command),str(source),directory],
+                                    capture_output=True,text=True)
+            self.assertEqual(actual.returncode,0,actual.stderr)
+            self.assertEqual(Path(actual.stdout.strip()),source/"tests/integration/provider_fixture.py")
+
+
 class RetainedCommandTests(unittest.TestCase):
     def test_four_retained_shards_partition_the_actual_inventory_and_balance_slow_groups(self):
         runner = Path(__file__).resolve().parents[1] / "run-tests.py"

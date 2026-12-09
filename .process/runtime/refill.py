@@ -11,7 +11,7 @@ import uuid
 from .admission import LaunchHeld
 from .broker import CapacityFull,require_capacity
 from .dispatch import Refused,check_epoch
-from .herdr import launch_info
+from .herdr import launch_info,worker_launch_parent
 from .journal import Conflict
 from .worker_receipts import action_area
 from .interrupted_work import capture
@@ -47,6 +47,11 @@ def legacy_signal(area):
     return dict(kind=token[0].decode(),digest=hashlib.sha256(line).hexdigest())
 
 
+def needs_exit_observation(action):
+    return action["stage"] == "development" and (
+        action["status"] == "acknowledged" or (action["status"] == "launched" and bool(action.get("repairPr"))))
+
+
 def observe_release(cfg,store,receipt,enabled,*,read=None):
     read=read or launch_info
     _,state=store.read()
@@ -56,17 +61,21 @@ def observe_release(cfg,store,receipt,enabled,*,read=None):
     prior=state["actions"][receipt]
     issue=prior["issue"]
     task=state.get("tasks",{}).get(str(issue),{})
-    if (prior["stage"]!="development" or prior["epoch"]!=state["epoch"] or prior["status"]!="acknowledged"
-            or task.get("active")!=receipt):
+    if (not needs_exit_observation(prior) or prior["epoch"]!=state["epoch"]
+            or (not prior.get("repairPr") and task.get("active")!=receipt)):
         return
     area=action_area(cfg,receipt)
     if (area/"outbox/settle.json").exists():
         return
-    info=read(receipt,owner["terminal"],cfg["worktree"])
+    info=read(receipt,worker_launch_parent(state,receipt),cfg["worktree"])
     missing=info is None
     if not missing and (info.get("address")!=prior["terminal"] or info.get("state") not in {"live","finished"}):
         return
     finished=not missing and info["state"]=="finished"
+    if prior.get("repairPr"):
+        if finished or (missing and prior["status"] == "acknowledged"):
+            return release_repair(store, receipt, owner, prior, area, enabled)
+        return
     signal=legacy_signal(area)
     baseline=area/"initial-status.json"
     if signal and (not baseline.is_file() or signal==json.loads(baseline.read_bytes())):
@@ -122,6 +131,29 @@ def observe_release(cfg,store,receipt,enabled,*,read=None):
         except Conflict:
             continue
     raise Conflict("worker release observation changed")
+
+
+def release_repair(store, receipt, owner, observed, area, enabled):
+    for _ in range(8):
+        tip, state = store.read()
+        check_epoch(state, observed["epoch"])
+        action = state["actions"][receipt]
+        if (not enabled() or state["owner"] != owner or action["status"] != observed["status"]
+                or action.get("terminal") != observed.get("terminal")
+                or (action["status"] == "launched" and (area/"outbox/ack.json").exists())
+                or (area/"outbox/settle.json").exists()):
+            return
+        action.update(status="settled", disposition="interrupted", settledAt=int(time.time()))
+        for route in state.get("repairQueue", {}).get("routes", []):
+            if route["issue"] == action["issue"] and route.get("selection", {}).get("receipt") == receipt:
+                route.pop("selection")
+                route.pop("checkedSlot", None)
+        try:
+            store.append(tip, state)
+            return action
+        except Conflict:
+            continue
+    raise Conflict("repair worker exit changed during reconciliation")
 
 
 def recover_evidence(cfg,store,receipt,terminal,enabled):

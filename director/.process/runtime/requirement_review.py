@@ -47,7 +47,7 @@ def scope_conflicts(items,rows,tasks):
     failures=[]
     for row in rows:
         if (not isinstance(row,dict) or set(row)!={"kind","reason","citations"} or
-                row["kind"] not in {"contradiction","duplicate-owner","dependency-conflict"} or not description(row["reason"])
+                row["kind"] not in ("contradiction","duplicate-owner","dependency-conflict") or not description(row["reason"])
                 or not isinstance(row["citations"],list) or len(row["citations"])<2):
             raise Refused("scope conflict needs its type, reason and both affected criteria")
         affected=set()
@@ -68,6 +68,46 @@ def scope_conflicts(items,rows,tasks):
     return failures
 
 
+def verify_prerequisites(dependencies, tasks, repository, verify_existing):
+    if not isinstance(dependencies,list):
+        raise Refused("prerequisite evidence must identify individual Task relationships")
+    verified=set()
+    for proof in dependencies:
+        if not isinstance(proof,dict) or set(proof)!={"consumer","producer","needs","delivers","input","source"}:
+            raise Refused("a prerequisite must name the needed input, its source and both written outcomes")
+        n,p=proof["consumer"],proof["producer"]
+        if (not description(repository) or type(n)!=int or type(p)!=int or n==p or n not in tasks or p not in tasks or (n,p) in verified
+                or proof["needs"] not in tasks[n]["criteria"] or proof["delivers"] not in tasks[p]["criteria"]
+                or not description(proof["input"]) or not isinstance(proof["source"],dict) or not description(proof["source"].get("quote"))
+                or proof["input"] not in proof["source"].get("quote","")
+                or not any(edge["number"]==p and edge["rule"]=="same-parent-peer"
+                           and edge["repository"].casefold()==repository.casefold()
+                           for edge in tasks[n].get("dependencies",[]))):
+            raise Refused("prerequisite evidence must match the native edge, both written criteria and observed input")
+        verify_existing(proof["source"])
+        verified.add((n,p))
+
+
+def iteration_gaps(context):
+    number = context["requirement"]["number"]
+    work = context.get("workload", {})
+    capacity = context.get("capacity")
+    size = context["size"]
+    failures = []
+    if work.get("cycle"):
+        chain = " -> ".join(f"#{n}" for n in work["cycle"])
+        failures.append(dict(issue=number, reason=f"Native Task dependencies form a cycle: {chain}"))
+    if capacity and (work.get("longestKnownMinutes") or 0) > capacity["durationDays"] * 24 * 60:
+        chain = " -> ".join(f"#{n}" for n in work["longestKnownChain"])
+        failures.append(dict(issue=number, reason=f"Recorded sequential work on {chain} exceeds the full iteration duration"))
+    if capacity and not capacity["fits"]:
+        failures.append(dict(issue=number,reason=f"Iteration has {capacity['availableSlots']} available Task slots for "
+                             f"{len(capacity['additionalTasks'])} additional Tasks"))
+    if not size["ready"]:
+        failures.append(dict(issue=number,reason=f"Requirement sizing failed ({size['proposedCount']} Tasks, other iteration {size['otherIteration']})"))
+    return failures
+
+
 def evaluate(context,report,verify_existing,*,split_sources=()):
     root=context["requirement"]
     number=root["number"]
@@ -85,42 +125,15 @@ def evaluate(context,report,verify_existing,*,split_sources=()):
     if set(report) not in (fields,fields|{"splitCoverage"}):
         raise Refused("invalid coverage assessment fields")
     tasks={row["number"]:row for row in context["tasks"]}
-    dependencies=report.get("prerequisites",[])
-    if not isinstance(dependencies,list):
-        raise Refused("prerequisite evidence must identify individual Task relationships")
-    verified=set()
-    for proof in dependencies:
-        if not isinstance(proof,dict) or set(proof)!={"consumer","producer","needs","delivers","input","source"}:
-            raise Refused("a prerequisite must name the needed input, its source and both written outcomes")
-        n,p=proof["consumer"],proof["producer"]
-        if (type(n)!=int or type(p)!=int or n==p or n not in tasks or p not in tasks or (n,p) in verified
-                or proof["needs"] not in tasks[n]["criteria"] or proof["delivers"] not in tasks[p]["criteria"]
-                or not description(proof["input"]) or not isinstance(proof["source"],dict) or not description(proof["source"].get("quote"))
-                or proof["input"] not in proof["source"].get("quote","")
-                or not any(edge["number"]==p and edge["rule"]=="same-parent-peer"
-                           and edge["repository"].casefold()==context["repository"].casefold()
-                           for edge in tasks[n].get("dependencies",[]))):
-            raise Refused("prerequisite evidence must match the native edge, both written criteria and observed input")
-        verify_existing(proof["source"])
-        verified.add((n,p))
+    verify_prerequisites(report.get("prerequisites",[]), tasks, context.get("repository"), verify_existing)
     items={number:root,**tasks}
     failures=[]
     if "conflicts" in fields:
         failures.extend(scope_conflicts(items,report["conflicts"],tasks))
-    cycle=context.get("workload",{}).get("cycle",[])
-    if cycle:
-        failures.append(dict(issue=number,reason="Native Task dependencies form a cycle: "+" -> ".join(f"#{n}" for n in cycle)))
+    failures.extend(iteration_gaps(context))
     size=context["size"]
     capacity=context.get("capacity")
     work=context.get("workload",{})
-    if capacity and (work.get("longestKnownMinutes") or 0)>capacity["durationDays"]*24*60:
-        chain=" -> ".join(f"#{n}" for n in work["longestKnownChain"])
-        failures.append(dict(issue=number,reason=f"Recorded sequential work on {chain} exceeds the full iteration duration"))
-    if capacity and not capacity["fits"]:
-        failures.append(dict(issue=number,reason=f"Iteration has {capacity['availableSlots']} available Task slots for "
-                             f"{len(capacity['additionalTasks'])} additional Tasks"))
-    if not size["ready"]:
-        failures.append(dict(issue=number,reason=f"Requirement sizing failed ({size['proposedCount']} Tasks, other iteration {size['otherIteration']})"))
     outcomes=indexed(report["outcomes"],"issue",items,"Requirement or Task")
     compound={}
     for n,row in outcomes.items():

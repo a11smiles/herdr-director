@@ -34,12 +34,21 @@ def command_state(cfg,receipt,prior=None,*,run=subprocess.run):
         return dict(state="unknown")
     def docker(*arguments):
         return run(["docker",*arguments],timeout=12,capture_output=True,text=True,check=True).stdout
-    containers=docker("ps","-aq","--no-trunc","--filter","label=process.worker="+receipt,"--filter",
-                      "label=process.worker.project="+cfg["project"]).splitlines()
+    selection=("ps","-aq","--no-trunc","--filter","label=process.worker="+receipt,"--filter",
+               "label=process.worker.project="+cfg["project"])
+    containers=docker(*selection).splitlines()
     if len(containers)!=1 or not re.fullmatch("[0-9a-f]{64}",containers[0]):
         return dict(state="exited",**prior) if not containers and prior else dict(state="unknown")
     container=containers[0]
-    info,=json.loads(docker("inspect","--type","container",container))
+    try:
+        info,=json.loads(docker("inspect","--type","container",container))
+    except subprocess.CalledProcessError:
+        remaining=docker(*selection).splitlines()
+        if container in remaining:
+            raise
+        if not remaining and prior and prior["container"]==container:
+            return dict(state="exited",**prior)
+        return dict(state="unknown")
     if (info["Id"]!=container or info["Image"]!=cfg["workerImage"] or not any(
             m["Destination"]=="/run/process-grant" and Path(m["Source"]).resolve()==(area/"grant").resolve() and not m["RW"]
             for m in info["Mounts"])):
@@ -71,8 +80,12 @@ def release_stalled_qa(cfg,store,receipt,enabled):
     _,state=store.read()
     row=state["actions"][receipt]
     subject=(row.get("missingVerdict") or {}).get("exitedTest")
-    if (not enabled() or row.get("capacityReleased") or not subject or row["status"]!="settled"
-            or state.get("retirement") or (state.get("owner") or {}).get("machine")!=cfg["machine"]):
+    def still_owned(live):
+        action=live["actions"].get(receipt) or {}
+        return (enabled() and live["owner"]==state["owner"] and live["epoch"]==state["epoch"]
+                and not live.get("retirement") and action.get("status")=="settled" and not action.get("capacityReleased")
+                and (action.get("missingVerdict") or {}).get("exitedTest")==subject)
+    if not subject or (state.get("owner") or {}).get("machine")!=cfg["machine"] or not still_owned(state):
         return
     # A newer test or an unverifiable container leaves the original worker intact.
     if command_state(cfg,receipt,subject)["state"]!="exited":
@@ -85,12 +98,12 @@ def release_stalled_qa(cfg,store,receipt,enabled):
         return result.stdout.splitlines()
     present=remaining()
     if present==[identity]:
+        if not still_owned(store.read()[1]):
+            return
         subprocess.run(["docker","stop","--time","5",identity],check=True,capture_output=True,timeout=30)
     if remaining():
         return
     tip,live=store.read()
-    action=live["actions"][receipt]
-    if (enabled() and live["owner"]==state["owner"] and live["epoch"]==state["epoch"] and not live.get("retirement")
-            and not action.get("capacityReleased") and (action.get("missingVerdict") or {}).get("exitedTest")==subject):
-        action["capacityReleased"]=dict(container=identity,grantRetained=True)
+    if still_owned(live):
+        live["actions"][receipt]["capacityReleased"]=dict(container=identity,grantRetained=True)
         store.append(tip,live)

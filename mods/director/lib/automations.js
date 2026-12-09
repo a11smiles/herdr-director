@@ -76,8 +76,14 @@ export async function deleteAutomation(id) {
 async function callRunner(args, timeout = 60000) {
   let last = null;
   for (const py of ["python3", "python", "py"]) {
-    const r = await exec(py, [runner(), ...args], { timeout }).catch((e) => ({ code: 127, stderr: String(e?.message ?? e) }));
-    if (r.code === 127 || /not found|No such file|cannot find/i.test(r.stderr ?? "") && !r.stdout) { last = r; continue; }
+    let r;
+    try { r = await exec(py, [runner(), ...args], { timeout }); }
+    catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+      last = { stderr: String(error.message) };
+      continue;
+    }
+    if (r.code === 127 && (r.stderr ?? "").includes(py) && /not found|No such file|cannot find/i.test(r.stderr)) { last = r; continue; }
     if (r.code !== 0) throw new Error((r.stderr || r.stdout || `director-automation ${args[0]} failed`).trim().split("\n").pop());
     return r.stdout;
   }
@@ -106,10 +112,18 @@ export async function ensureScheduler(force) {
 const labelOf = (t, k) => t?.labels?.[k] ?? null;
 /** The automation a terminal belongs to, if a run started it. */
 export const automationOfTerminal = (t) => labelOf(t, "director.automation");
+export function terminalInSpace(terminal, spaceId, machine) {
+  if ((terminal.machine ?? null) !== (machine ?? null)) return false;
+  const space = labelOf(terminal, "herdr.space");
+  return Boolean(space && (space === spaceId || String(spaceId).endsWith(`/${space}`)));
+}
 /** The automation a herdr space is a run of (its terminals carry director.automation). */
-export function automationOfSpace(spaceId) {
-  const t = terminals().find((x) => labelOf(x, "herdr.space") === spaceId || (spaceId && String(spaceId).endsWith(`/${labelOf(x, "herdr.space")}`)));
-  return t ? automationOfTerminal(t) : null;
+export function automationOfSpace(spaceId, machine = null) {
+  for (const terminal of terminals()) {
+    const id = automationOfTerminal(terminal);
+    if (id && terminalInSpace(terminal, spaceId, machine)) return id;
+  }
+  return null;
 }
 
 /** Failed runs you haven't opened yet: they show in Alerts and badge the rail. */

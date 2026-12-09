@@ -437,7 +437,7 @@ class WorkerReceiptTests(unittest.TestCase):
                 box = action_area(cfg, action)/"outbox"
                 box.mkdir(parents=True)
                 (box/"ack.json").touch()
-            def consume(cfg, store, action):
+            def consume(cfg, store, action, *, enabled):
                 if action == bad:
                     raise ValueError("invalid receipt")
                 return {"status": "settled" if (action_area(cfg, action)/"outbox/settle.json").exists()

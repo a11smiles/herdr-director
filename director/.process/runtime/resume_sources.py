@@ -4,7 +4,7 @@ import subprocess
 from .delivery import SHA
 from .config import project_binding
 from .dispatch import Refused
-from .herdr import launch_info
+from .herdr import launch_info,worker_launch_parent
 from .migration import linked_pull_inventory
 from .task_completion import task_status
 from .task_source import validate_source
@@ -81,7 +81,7 @@ def observe_tasks(cfg,binding,state,*,only=None,status=None,pulls=None,worker=No
                 refs[ref]=remote[0] if len(remote)==2 and remote[1]==ref and SHA.fullmatch(remote[0]) else None
             row["refHead"]=refs[ref]
             row["next"]="verify-worker"
-            live=worker(receipt,state["owner"]["terminal"],cfg["worktree"])
+            live=worker(receipt,worker_launch_parent(state,receipt),cfg["worktree"])
             row["worker"]=dict(address=live["address"],state=live["state"]) if live else None
             publication=task.get("publication") or {}
             if linked["state"]!="OPEN":

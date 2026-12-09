@@ -15,6 +15,17 @@ from test_effects import MemoryStore
 
 
 class AssemblyServiceTests(unittest.TestCase):
+    def test_unmeasured_build_cannot_trigger_bisection_or_drop_any_member(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = Path(tmp)
+            run = Mock()
+            for checks in ([], [dict(exit=0)]):
+                build = dict(passed=False, image="image", checks=checks)
+                job = dict(build=save_bytes(storage,json.dumps(build).encode()))
+                with self.subTest(checks=checks), self.assertRaisesRegex(Refused,"no measured build failure"):
+                    isolate_build_failure({}, storage, job, "image", run=run)
+            run.assert_not_called()
+
     def test_failed_member_is_reported_before_another_build(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg=dict(machine="host",worktree=tmp,witness=str(Path(tmp)/"journal"))

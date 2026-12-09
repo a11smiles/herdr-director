@@ -2,6 +2,7 @@
 
 import json
 import hashlib
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -124,6 +125,18 @@ def live_terminals(project, run=subprocess.run, *, state=None):
     return local
 
 
+def director_checkout(cwd, checkout):
+    folder, root = Path(cwd).resolve(), Path(checkout).resolve()
+    if folder == root:
+        return True
+    if root not in folder.parents:
+        return False
+    result = subprocess.run(["git", "-C", str(folder), "rev-parse", "--show-toplevel"],
+                            env={k:v for k,v in os.environ.items() if not k.startswith("GIT_")},
+                            capture_output=True, text=True, timeout=10)
+    return result.returncode == 0 and Path(result.stdout.rstrip("\n")).resolve() == root
+
+
 def verify_director_session(terminal, checkout, run=subprocess.run):
     terminal = address(terminal)
     reply = run(["hc","get","--json",terminal],capture_output=True,text=True,timeout=15,check=True)
@@ -131,7 +144,7 @@ def verify_director_session(terminal, checkout, run=subprocess.run):
     labels = info.get("labels") or {}
     if (info.get("address") != terminal or info.get("state") != "live"
             or not labels.get("herdr.space") or not labels.get("herdr.tab")
-            or Path(info["cwd"]).resolve() != Path(checkout).resolve()):
+            or not director_checkout(info["cwd"], checkout)):
         raise Refused("terminal is not a live Herdr project session for this checkout")
     return info
 
@@ -156,6 +169,10 @@ def find_launch(action, owner, cwd, run=subprocess.run):
     return info["address"] if info else None
 
 
+def worker_launch_parent(state,receipt):
+    return state.get("workerLaunchParents",{}).get(receipt,state["owner"]["terminal"])
+
+
 def owned_session(cfg,state,owner,receipt,run=subprocess.run):
     """Return a bounded observation of one worker owned by the live project Director."""
     action=state["actions"].get(receipt)
@@ -163,7 +180,7 @@ def owned_session(cfg,state,owner,receipt,run=subprocess.run):
             or owner["machine"]!=cfg["machine"] or state.get("retirement") or not action
             or action["epoch"]!=state["epoch"]):
         raise Refused("worker observation requires a current project receipt")
-    observed=launch_info(receipt,owner["terminal"],cfg["worktree"],run)
+    observed=launch_info(receipt,worker_launch_parent(state,receipt),cfg["worktree"],run)
     terminal=observed["address"] if observed else None
     if terminal and action.get("terminal") not in (None,terminal):
         raise Refused("worker terminal differs from its delivery receipt")

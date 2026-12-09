@@ -205,6 +205,11 @@ def send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,*,writ
             or live["actions"][action["id"]]["status"] != "reserved"):
         raise Refused("delivery reservation no longer owns the review")
     target = checkout(cfg["checkoutRoot"],source["root"],cfg["project"],action["id"],head,writable=writable)
+    if action.get("repairPr"):
+        from .train_source import git
+        reference = source["repairReference"]
+        git(target, "fetch", "--no-tags", "--depth=1", Path(reference["repository"]).resolve().as_uri(),
+            reference["revision"]+":refs/process/repair-target")
     if action["stage"]=="prior-work-review":
         from .train_source import git
         refs=source["priorWorkRefs"]
@@ -215,7 +220,7 @@ def send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,*,writ
               if "localInference" in spec else worker_argv(cfg["workerImage"],command,terminal=True))
     try:
         worker = mount_checkout(worker,cfg["workerImage"],target,writable=writable)
-        worker = issue_grant(cfg,action,worker)
+        worker = issue_grant(cfg,action,worker,base=head,criteria=action["criteria"]) if action.get("repairPr") else issue_grant(cfg,action,worker)
         for name,data in files.items():
             file = target.parent/"grant"/name
             file.write_bytes(data)

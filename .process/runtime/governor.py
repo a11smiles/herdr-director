@@ -314,7 +314,7 @@ def provider_answer(cwd,target,prompt,contract,*,run=subprocess.run,timeout=120,
     return provider_verdict(reply.stdout,target,classify,native=native)
 
 
-def decide_case(store, machine, epoch, packet, authority, evidence_dir, evaluate, *, target=DEFAULT_TARGET):
+def decide_case(store, machine, epoch, packet, authority, evidence_dir, evaluate, *, target=DEFAULT_TARGET, successor=None):
     """Use a preauthenticated case. Journal identifiers only. A private signed record carries the ruling."""
     validate_packet(packet)
     digest = hashlib.sha256(canonical(packet)).hexdigest()
@@ -332,10 +332,10 @@ def decide_case(store, machine, epoch, packet, authority, evidence_dir, evaluate
                 raise Refused("governor case belongs to another broker")
             check_epoch(state,epoch)
             return {"route":"await-evidence","receipt":state.get("governorCases",{}).get(digest)}
-        return settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target)
+        return settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,successor=successor)
 
 
-def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target):
+def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,successor=None):
     digest = artifact.name
     diagnostic=None
     for _ in range(8):
@@ -344,7 +344,16 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target):
                 (state.get("owner") or {}).get("machine") != machine):
             raise Refused("governor case belongs to another broker")
         check_epoch(state, epoch)
-        task = state.get("tasks", {}).get(str(packet["issue"]))
+        from .dispatch import worker_task
+        worker = packet["action"].removeprefix("implementation/") if packet["action"].startswith("implementation/") else None
+        task = worker_task(state, packet["issue"], successor or worker)
+        if successor:
+            reservation=state.get("governorCases",{}).get(digest)
+            current=state["actions"].get(successor,{})
+            if (task.get("active")!=successor or current.get("status")!="acknowledged"
+                    or current.get("issue")!=packet["issue"] or current.get("epoch")!=epoch
+                    or not reservation or state["actions"][reservation].get("workerReceipt")!=worker):
+                raise Refused("successor must own the active grant for the reserved Governor case")
         if not task or not set(packet["criteria"]) <= set(task["criteria"]):
             raise Refused("governor packet exceeds registered criteria")
         if packet["category"] == "product":
@@ -370,7 +379,9 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target):
         measurements = state.setdefault("governorMeasurements", {})
         if measurement_key in measurements:
             raise Refused("existing governor case already owns this measurement")
-        action = reserve(state, packet["issue"], "governor", digest, epoch, new_governor_measurement=True)
+        repair_worker = worker if state["actions"].get(worker, {}).get("repairPr") else None
+        action = reserve(state, packet["issue"], "governor", digest, epoch, new_governor_measurement=True,
+                         repair_worker=repair_worker)
         action["assignedAgent"]={key:target[key] for key in ("harness","model")}
         if packet["action"].startswith("implementation/"):
             action["workerReceipt"]=task["active"]

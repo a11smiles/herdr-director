@@ -7,7 +7,7 @@ import time
 from .dispatch import Refused, acknowledge, check_epoch, settle
 from .effects import deliver
 from .journal import Conflict
-from .director import archive_stopped_jobs, occupied_issues, claim, finished_local_director, retire
+from .director import archive_stopped_jobs, occupied_issues, claim, finished_local_director, pending_repair, retire
 from .context import recovery_brief
 from .herdr import address
 from .workflow import authorize_correction, authorize_stage, authorize_draft, begin_task, finish_stage
@@ -324,7 +324,8 @@ class Broker:
                         else:
                             self.verify_head(state, action, request["head"])
                         action["head"] = request["head"]
-                        state["tasks"][str(action["issue"])]["artifact"] = action["id"]
+                        if not action.get("repairPr"):
+                            state["tasks"][str(action["issue"])]["artifact"] = action["id"]
                     if assessing or handoff or revised_approval or assigned_proof:
                         if self.verify_assessment is None or action["status"] != "acknowledged":
                             raise Refused("authenticated delivery assessment required")
@@ -361,6 +362,12 @@ class Broker:
                         if action["stage"]=="backlog-filing":
                             item=state["incidentalFindings"][action["cause"]]
                             item.update(status="ready-to-file",assessment=action["assessment"],architect=action["id"])
+                    elif action.get("repairPr"):
+                        settle(state, action["id"], request["epoch"], request["target"])
+                        if action["disposition"] == "approved":
+                            action["repairPublication"] = "pending"
+                        from .review_repair import reconcile_repair_outcome
+                        reconcile_repair_outcome(state, action)
                     elif action["stage"]=="refinement":
                         task=state["tasks"][str(action["issue"])]
                         if task.get("active")!=action["id"] or task["stage"]!="plan" or task.get("candidatePlan")!=action["previousPlan"]:
@@ -383,7 +390,7 @@ class Broker:
                             key = "qaReceipt" if action["stage"]=="qa" else "prReceipt"
                             state["tasks"][str(action["issue"])][key] = action["id"]
                     action["settledAt"]=int(self.clock())
-                    if not assessing and action["disposition"] in {"revision-required","exhausted"}:
+                    if not assessing and not action.get("repairPr") and action["disposition"] in {"revision-required","exhausted"}:
                         record_stop(state,state["tasks"][str(action["issue"])],action)
                     if not existing_qa and (action["stage"] in {"plan","conformance","qa"} or (
                             state.get("tasks",{}).get(str(action["issue"]),{}).get("stage")=="owner-decision"
@@ -714,13 +721,15 @@ class Broker:
         if tip != request["revision"]:
             raise Refused("stale Director ownership authorization")
         epoch = state["epoch"]
+        replace_local=False
         if retiring:
             if (self.premise_config and request["successor"] == request["machine"]
-                    and any(job["state"] != "complete" for job in state.get("jobs", {}).values())
+                    and (pending_repair(state) or any(job["state"] != "complete" for job in state.get("jobs", {}).values()))
                     and finished_local_director(self.premise_config, state)):
                 archive_stopped_jobs(state)
-            retire(state, request["machine"], terminal, request["successor"])
-            if self.archive_handoff:
+                replace_local=pending_repair(state)
+            retire(state, request["machine"], terminal, request["successor"],replace_local=replace_local)
+            if self.archive_handoff and not replace_local:
                 package=self.archive_handoff(state,tip,request["successor"])
                 if package:
                     state["retirement"]["evidenceArchive"]=package
@@ -736,6 +745,6 @@ class Broker:
         if activated:
             archive_stopped_jobs(state)
             launch["startedAtMs"] = int(self.clock() * 1000)
-        if state["epoch"] != epoch or activated:
+        if state["epoch"] != epoch or activated or replace_local:
             tip = self.store.append(tip, state)
         return {"revision": tip, "brief": recovery_brief(state)}

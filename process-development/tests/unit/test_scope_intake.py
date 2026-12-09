@@ -10,6 +10,21 @@ from test_effects import MemoryStore
 
 
 class ScopeIntakeTests(unittest.TestCase):
+    def test_targeted_repair_refreshes_the_existing_pr_even_with_an_unchanged_tracker_row(self):
+        store=MemoryStore()
+        row=dict(issue=7,status="Not Ready",parent=9)
+        store.state.update(owner=dict(machine="m"),scopeIntake=dict(issue=15,since="2026-12-01T00:00:00+00:00"))
+        task=dict(id="I",state="OPEN",createdAt="2026-11-29T00:00:00Z",closedByPullRequestsReferences=dict(totalCount=1))
+        pull=dict(state="OPEN",pr=81,head="a"*40)
+        inspect=Mock(return_value=dict(next="resume-existing-pr",node="I",state="OPEN",pulls=[pull]))
+        with tempfile.TemporaryDirectory() as tmp:
+            args=(dict(witness=tmp+"/head",machine="m"),store,dict(slug="r"),dict(issues=[row],iteration="week"),[],1,lambda:True)
+            options=dict(observe=lambda *_:(task,["AC1"]),inspect=inspect,clock=lambda:60)
+            register_selected(*args,**options)
+            result=register_selected(*args,**options,repair_issue=7)
+            self.assertEqual((result["next"],result["issue"],result["pr"]),("resume-existing-pr",7,81))
+            self.assertEqual(inspect.call_count,2)
+
     def test_signed_registration_cannot_start_planning_before_the_first_pr_inventory(self):
         from kit.runtime.scope_intake import check_registration_target
         links=dict(totalCount=1,nodes=[dict(number=22,state="OPEN",headRefOid="a"*40)])
@@ -141,7 +156,8 @@ class ScopeIntakeTests(unittest.TestCase):
         self.assertEqual(read(False)[1],["Verify output"])
         row["iteration"]="A"
         task["body"]=task["body"].replace("1.","3.")
-        with self.assertRaises(Refused):
+        from kit.runtime.review_repair import RepairCriteriaMissing
+        with self.assertRaises(RepairCriteriaMissing):
             read()
         task["parent"]["number"]=10
         with self.assertRaisesRegex(Refused,"parent changed"):

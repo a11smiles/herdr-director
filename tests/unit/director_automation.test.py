@@ -14,6 +14,64 @@ PROGRAM = Path(__file__).resolve().parents[2] / "director/bin/director-automatio
 
 
 class ManagedRegistrationTests(unittest.TestCase):
+    def test_scheduler_only_records_receipts_for_its_own_project_and_job(self):
+        helper = runpy.run_path(str(PROGRAM))
+        dispatch = helper["process_tick"]
+        repo, job = "owner/one", "train-promotion"
+        config = dict(repo=repo, processJob=job, id=helper["process_job_id"](repo,job))
+        for slot in ("owner/two/train-promotion/today", "owner/one/train-build/today"):
+            row = dict(job=job, slot=slot, state="complete")
+            with self.subTest(slot=slot), patch.dict(dispatch.__globals__, process_clone=lambda *_: "/project",
+                    sh=lambda *_, **kw: (0,json.dumps([row]),"")):
+                with self.assertRaisesRegex(ValueError, "scheduled broker receipt"):
+                    dispatch(config, 100)
+
+    def test_malformed_receipt_is_a_recoverable_scheduler_error(self):
+        helper = runpy.run_path(str(PROGRAM))
+        dispatch = helper["process_tick"]
+        repo, job = "owner/one", "progress"
+        config = dict(repo=repo, processJob=job, id=helper["process_job_id"](repo,job))
+        for row in (None, dict(job=job), dict(job=job,slot=repo+"/progress/due",state="complete")):
+            with self.subTest(row=row), patch.dict(dispatch.__globals__, process_clone=lambda *_: "/project",
+                    sh=lambda *_, **kw: (0,json.dumps([row]),"")):
+                with self.assertRaisesRegex(ValueError, "scheduled broker receipt"):
+                    dispatch(config, 100)
+
+    def test_manual_train_request_uses_the_scheduled_job_after_director_start(self):
+        run_now = runpy.run_path(str(PROGRAM))["run_now"]
+        job = dict(id="process-train", repo="owner/project", processJob="train-promotion", active=True)
+        tick = Mock(return_value={"state":"complete"})
+        with patch.dict(run_now.__globals__, automations=lambda: [job],
+                        director_window=lambda repo: {"sinceMs":90000}, now_ms=lambda: 100000,
+                        process_tick=tick, start=Mock(side_effect=AssertionError("started a terminal"))), patch("builtins.print") as output:
+            run_now(job["id"])
+        tick.assert_called_once_with(job, 90000)
+        self.assertEqual(json.loads(output.call_args.args[0]), {"state":"complete"})
+
+    def test_manual_train_request_honors_a_paused_schedule(self):
+        run_now = runpy.run_path(str(PROGRAM))["run_now"]
+        job = dict(id="process-train", repo="owner/project", processJob="train-promotion", active=False)
+        tick = Mock()
+        with patch.dict(run_now.__globals__, automations=lambda: [job],
+                        director_window=lambda repo: {"sinceMs":90000}, process_tick=tick):
+            with self.assertRaisesRegex(SystemExit, "managed delivery is paused"):
+                run_now(job["id"])
+        tick.assert_not_called()
+
+    def test_scheduler_accepts_the_verified_director_on_the_selected_machine(self):
+        window = runpy.run_path(str(PROGRAM))["director_window"]
+        for terminal in ("t8", "mac-mini-1/t8"):
+            expected = {"terminal":terminal,"sinceMs":1500}
+            command = Mock(return_value=(0,json.dumps(expected),""))
+            with self.subTest(terminal=terminal), patch.dict(window.__globals__,process_clone=lambda _: "/project",sh=command):
+                self.assertEqual(window("example/glory"),expected)
+                self.assertEqual(command.call_args.args[0][1:],["automation-status","--project","/project"])
+
+    def test_stopped_project_has_no_automation_window(self):
+        window = runpy.run_path(str(PROGRAM))["director_window"]
+        with patch.dict(window.__globals__,process_clone=lambda _: "/project",sh=lambda _: (0,"null","")):
+            self.assertIsNone(window("example/glory"))
+
     def test_issue_space_and_each_agents_tab_receive_their_own_names(self):
         name_tabs=runpy.run_path(str(PROGRAM))["name_issue_tabs"]
         project="org/glory"

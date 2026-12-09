@@ -61,7 +61,7 @@ elif op=="ls": print(json.dumps(dict(terminals=[dict(address="t7")])))
 elif op=="get":
     labels={"herdr.space":"s","herdr.tab":"t"}
     if label.exists(): labels["process.director"]=label.read_text()
-    print(json.dumps(dict(address="t7",cwd=str(root/"project"),state="live",created_ms=10,
+    print(json.dumps(dict(address="t7",cwd=(root/"terminal-cwd").read_text(),state="live",created_ms=10,
                           foreground=dict(pid=11),status=dict(app="claude-code"),keep=True,labels=labels)))
 else: sys.exit(42)
 """)
@@ -74,9 +74,12 @@ else: sys.exit(42)
                         if server.poll() is not None: self.fail(server.stderr.read())
                         if sock.exists(): break
                         time.sleep(.05)
-                    for _ in range(2):
-                        result=subprocess.run([helper,"--claude-prompt"],env=env,cwd=project,timeout=35,
-                            input=json.dumps(dict(prompt="start",cwd=str(project))),capture_output=True,text=True)
+                    nested = project / "source"
+                    nested.mkdir()
+                    for cwd in (nested, project):
+                        (home/"terminal-cwd").write_text(str(cwd))
+                        result=subprocess.run([helper,"--claude-prompt"],env=env,cwd=cwd,timeout=35,
+                            input=json.dumps(dict(prompt="start",cwd=str(cwd))),capture_output=True,text=True)
                         self.assertEqual(result.returncode,0,result.stderr)
                         self.assertEqual(result.stdout,"")
                     self.assertEqual(store.read()[1]["owner"],dict(machine="host",terminal="t7"))

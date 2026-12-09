@@ -9,7 +9,7 @@ so the numbers are as fresh as your last Codex reply on this computer (Codex use
 as the web, an IDE or another machine, isn't in these files). Also prints the plan and credits.
 Prints nothing if there's no data.
 """
-import glob, json, os, sys
+import glob, json, os
 
 root = os.path.join(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"), "sessions")
 files = sorted(glob.glob(os.path.join(root, "*", "*", "*", "rollout-*.jsonl")), key=os.path.getmtime, reverse=True)[:5]
@@ -20,6 +20,7 @@ def label(w):
     if mins == 10080: return "7d"
     return f"{round(mins / 60)}h" if mins else None
 
+latest = None
 for path in files:
     found = None
     found_at = None
@@ -53,6 +54,8 @@ for path in files:
         out = {"windows": wins, "at": found_at or int(os.path.getmtime(path) * 1000), "plan": found.get("plan_type"),
                "credits": {"has": bool(cr.get("has_credits")), "unlimited": bool(cr.get("unlimited")), "balance": cr.get("balance")},
                "reached": found.get("rate_limit_reached_type")}
-        if wins or cr:
-            print(json.dumps(out))
-            sys.exit(0)
+        if (wins or cr) and (latest is None or out["at"] > latest["at"]):
+            latest = out
+
+if latest is not None:
+    print(json.dumps(latest))

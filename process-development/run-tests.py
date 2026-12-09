@@ -73,7 +73,8 @@ def main():
         shutil.copytree(source/"packaging",root/"packaging")
         if args.suite in ("integration","offline","all"):
             (root/"director/bin").mkdir(parents=True)
-            shutil.copy2(source.parent/"director/bin/director-start",root/"director/bin/director-start")
+            for helper in ("director-start", "director-session", "director-ask"):
+                shutil.copy2(source.parent/"director/bin"/helper, root/"director/bin"/helper)
         for helper in ("audit-executables.py","model-check.py"):
             shutil.copy2(source/helper,root/helper)
         home = root/"home"

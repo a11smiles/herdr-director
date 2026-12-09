@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { T } from "./stubs/stub-herdr.mjs";
+import { A, automationOfSpace, failures, lastFailed, loadAutomations, onceDone, runNow } from "../../mods/director/lib/automations.js";
+
+test("an automation failure reports the runner error and executes the scheduled action once", async () => {
+  const attempts = [];
+  T.exec = async (python, args) => {
+    attempts.push([python, ...args.slice(1)]);
+    return { code: 1, stderr: "train-promotion: project configuration not found", stdout: "" };
+  };
+  await assert.rejects(runNow("train-promotion"), { message: "train-promotion: project configuration not found" });
+  assert.deepEqual(attempts, [["python3", "run", "train-promotion"]]);
+});
+
+test("an unavailable interpreter falls back to one that can launch the automation", async () => {
+  const attempts = [];
+  T.exec = async (python) => {
+    attempts.push(python);
+    return python === "python3" ? { code: 127, stderr: "python3: command not found" } : { code: 0, stdout: "" };
+  };
+  await runNow("review-repair");
+  assert.deepEqual(attempts, ["python3", "python"]);
+});
+
+test("a lost runner connection cannot repeat the action", async () => {
+  let attempts = 0;
+  T.exec = async () => { attempts++; throw new Error("connection closed"); };
+  await assert.rejects(runNow("train-promotion"), { message: "connection closed" });
+  assert.equal(attempts, 1);
+});
+
+test("a run remains associated with its Herdr space when an unlabeled terminal is first", () => {
+  T.terminals = [
+    { labels: { "herdr.space": "qa" } },
+    { labels: { "herdr.space": "qa", "director.automation": "completed-work-review" } },
+    { labels: { "herdr.space": "train", "director.automation": "train-build" } },
+  ];
+  assert.equal(automationOfSpace("qa"), "completed-work-review");
+  assert.equal(automationOfSpace("local/train"), "train-build");
+  assert.equal(automationOfSpace("other"), null);
+});
+
+test("each machine shows only its own scheduled run when two issue spaces share a local ID", () => {
+  T.terminals = [
+    { machine: "worker", labels: { "herdr.space": "s1", "director.automation": "review-repair" } },
+    { machine: null, labels: { "herdr.space": "s1", "director.automation": "train-promotion" } },
+  ];
+  assert.equal(automationOfSpace("local/s1", null), "train-promotion");
+  assert.equal(automationOfSpace("worker/s1", "worker"), "review-repair");
+  assert.equal(automationOfSpace("another/s1", "another"), null);
+});
+
+test("the automation alerts show only unseen failures that still require attention", async () => {
+  const root = "/home/test/.config/herdr-app/director";
+  T.files = {
+    [root + "/automations.json"]: JSON.stringify({ items: [{ id: "train" }] }),
+    [root + "/automations/state.json"]: JSON.stringify({ once: { train: 90 } }),
+    [root + "/automations/seen.json"]: JSON.stringify({ seen: 10 }),
+    [root + "/automations/runs/train.json"]: JSON.stringify({ runs: [
+      { id: "busy", state: "live" }, { id: "skip", state: "skipped" },
+      { id: "open", state: "failed" }, { id: "seen", state: "failed" },
+      { id: "fixed", state: "failed", schedulerRecovered: true },
+    ] }),
+  };
+  await loadAutomations();
+  assert.deepEqual(failures().map(({ r }) => r.id), ["open"]);
+  assert.equal(lastFailed("train"), true);
+  assert.equal(onceDone({ ...A.items[0], schedule: { once: 90 } }), true);
+  assert.equal(onceDone({ ...A.items[0], schedule: { once: 95 } }), false);
+});

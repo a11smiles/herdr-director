@@ -10,7 +10,7 @@ import { iterationsOf, fmtRange } from "./dashboard.js";
 
 export const questions = {
   init() {
-    this.answer = TextareaState.new({ placeholder: "Write an answer (posted as a comment)", rows: 4 });
+    this.answers = new Map();
     this.sending = false;
   },
   render(cx) {
@@ -26,14 +26,21 @@ export const questions = {
     const iters = iterationsOf(shown);
     const groups = [...iters.map((i) => [i, shown.filter((it) => it.iteration?.title === i.title)]), [null, shown.filter((it) => !it.iteration)]].filter(([, l]) => l.length);
     const selKey = pick("q.sel", null);
+    if (selKey && !this.answers.has(selKey)) {
+      this.answers.set(selKey, TextareaState.new({ placeholder: "Write an answer (posted as a comment)", rows: 4 }));
+    }
+    const answer = this.answers.get(selKey);
 
     const send = (_e, hcx) => {
       const it = list.find((x) => `${x.repo}#${x.number}` === selKey);
-      const text = this.answer.value().trim();
+      const text = answer?.value().trim();
       if (!it || !text || this.sending) return;
       this.sending = true;
       hcx.spawn(async (cx) => {
-        try { await answerQuestion(it, text); this.answer.set_value(""); }
+        try {
+          await answerQuestion(it, text);
+          if (answer.value().trim() === text) this.answers.delete(selKey);
+        }
         catch (e) { toastError("Couldn't answer", e); }
         this.sending = false; cx.notify();
       });
@@ -53,7 +60,7 @@ export const questions = {
         .when(open, (el) => el
           .when(Boolean(it.parent), (e2) => e2.child(muted(`About ${it.parent.type ?? "issue"} #${it.parent.number} · ${it.parent.title}`)))
           .child(div().text_size(13).child(sp?.error ? sp.error : sp && !sp.loading ? TextView.markdown(`qb-${key}`, sp.body || "_No description._") : "Loading…"))
-          .child(div().p(10).rounded(8).bg(t.canvas).border(1).border_color(t.input).text_size(13).child(Textarea.new(this.answer)))
+          .child(div().p(10).rounded(8).bg(t.canvas).border(1).border_color(t.input).text_size(13).child(Textarea.new(answer)))
           .child(h_flex().gap(8)
             .child(button(`qa-${key}`, this.sending ? "Sending…" : `Answer and mark ${q.answered}`, send, "primary", { disabled: this.sending }))
             .when(it.status === q.answered, (e2) => e2.child(button(`qr-${key}`, `Mark ${q.resolved}`, () => setStatus(it, q.resolved).catch((e) => toastError("Couldn't resolve", e)))))

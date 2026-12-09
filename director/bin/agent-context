@@ -50,16 +50,21 @@ def proc_start(pid):
 def codex_file(pid):
     for line in run("lsof", "-p", str(pid), "-Fn").splitlines():
         if line.startswith("n") and re.search(r"/rollout-[^/]*\.jsonl$", line): return line[1:]
-    # Not held open: the newest rollout for this folder since the process started.
+    # Without an open handle, identify the rollout only when the checkout and time select one.
     cwd, start = proc_cwd(pid), proc_start(pid)
-    files = sorted(glob.glob(os.path.join(CODEX, "*", "*", "*", "rollout-*.jsonl")), key=os.path.getmtime, reverse=True)[:30]
-    for path in files:
+    if not cwd or not start: return None
+    files = sorted(glob.glob(os.path.join(CODEX, "*", "*", "*", "rollout-*.jsonl")), key=os.path.getmtime, reverse=True)
+    candidate = None
+    for index, path in enumerate(files):
         if os.path.getmtime(path) < start - 5: break
+        if index == 30: return None
         try:
             with open(path, "rb") as f: first = json.loads(f.readline() or b"{}")
         except Exception: continue
-        if cwd and (first.get("payload") or {}).get("cwd") == cwd: return path
-    return None
+        if (first.get("payload") or {}).get("cwd") == cwd:
+            if candidate is not None: return None
+            candidate = path
+    return candidate
 
 def codex_ctx(path):
     found = None

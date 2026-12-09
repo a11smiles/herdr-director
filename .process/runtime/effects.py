@@ -4,7 +4,7 @@ import time
 import subprocess
 from .dispatch import Refused, check_epoch,record_launch, reserve
 from .journal import Conflict
-from .herdr import launched
+from .herdr import launched,worker_launch_parent
 
 
 class NotDelivered(Refused):
@@ -120,7 +120,7 @@ def reconcile_launch(store, action_id, machine, observe):
             raise Refused("unknown reservation")
         if action["status"] != "reserved":
             return action
-        terminal = observe(action_id, owner["terminal"])
+        terminal = observe(action_id, worker_launch_parent(state,action_id))
         if terminal is None:
             return action
         record_launch(state, action_id, state["epoch"], terminal)

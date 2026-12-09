@@ -37,12 +37,19 @@ def claude_todos():
         data = json.load(sys.stdin)
     except ValueError:
         return
-    if data.get("tool_name") != "TodoWrite":
+    if not isinstance(data, dict) or data.get("tool_name") != "TodoWrite":
         return
-    todos = (data.get("tool_input") or {}).get("todos") or []
+    tool_input = data.get("tool_input")
+    todos = tool_input.get("todos") if isinstance(tool_input, dict) else None
+    if not isinstance(todos, list):
+        return
+    displayed = todos[:200]
+    if any(not isinstance(todo, dict) or any(todo.get(key) is not None and not isinstance(todo[key], str)
+           for key in ("content", "activeForm", "status")) for todo in displayed):
+        return
     clear()
     states = {"completed": "done", "in_progress": "working"}
-    for i, t in enumerate(todos[:200], 1):
+    for i, t in enumerate(displayed, 1):
         step(i, states.get(t.get("status"), "idle"), t.get("content") or t.get("activeForm") or f"Step {i}")
 
 def main(argv):

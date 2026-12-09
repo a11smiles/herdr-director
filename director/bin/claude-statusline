@@ -11,16 +11,20 @@ Context: Claude Code's context_window figures when present, else the last assist
 input tokens in the transcript over the model's window (1M for "[1m]" models, else 200k).
 Only agents on this computer get a meter: the file lands where Director reads it.
 """
-import json, os, sys, time
+import json, os, sys, tempfile, time
+from pathlib import Path
 
 home = os.environ.get("HERDR_APP_HOME") or os.path.expanduser("~/.config/herdr-app")
 
 def write(path, obj):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(obj, f)
-    os.replace(tmp, path)
+    tmp = tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(path), delete=False)
+    try:
+        with tmp:
+            json.dump(obj, tmp)
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 def from_transcript(path):
     used = None
@@ -99,11 +103,10 @@ def run(d):
     size = cw.get("context_window_size") or (1_000_000 if "1m" in f"{model.get('id', '')}{model.get('display_name', '')}".lower() else 200_000)
     cu = cw.get("current_usage") or {}
     used = sum(cu.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")) if cu else None
-    if pct is None or not used:
-        t = from_transcript(d.get("transcript_path") or "")
-        if t is not None:
-            used = used or t
-            if pct is None: pct = t / size * 100
+    if pct is None:
+        if used is None:
+            used = from_transcript(d.get("transcript_path") or "")
+        if used is not None: pct = used / size * 100
     if used is None and pct is not None: used = round(float(pct) / 100 * size)
     term = os.environ.get("HC_TERMINAL_ID")
     now = int(time.time() * 1000)

@@ -9,6 +9,56 @@ import unittest
 
 
 class MachineUpdateTests(unittest.TestCase):
+    def test_install_from_theme_then_use_without_theme_or_development_tree(self):
+        source=Path(__file__).resolve().parents[2]/"director"
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            theme=root/"distribution"
+            shutil.copytree(source/".process",theme/".process")
+            (theme/"bin").mkdir()
+            for name in ("bin/director-process-update","process-release.allowed-signers","process-release.sig"):
+                shutil.copy2(source/name,theme/name)
+            home=root/"user"
+            home.mkdir()
+            env=dict(os.environ,HOME=str(home))
+            digest=subprocess.check_output([theme/"bin/director-process-update"],env=env,cwd=root,text=True).strip()
+            shutil.rmtree(theme)
+            cli=home/".process/bin/process"
+            def run(*args):
+                return subprocess.run([cli,*args],cwd=root,env=env,text=True,capture_output=True)
+            verified=run("verify")
+            self.assertEqual(verified.returncode,0,verified.stderr)
+            self.assertEqual(json.loads(verified.stdout)["release"],digest)
+            project=root/"another project"
+            subprocess.run(["git","init","-q",project],check=True)
+            (project/".process").mkdir()
+            (project/".process/project.json").write_text(json.dumps({"repository":{"slug":"test/sample","defaultBranch":"stable"}}))
+            inspected=run("inspect","--project",project)
+            self.assertEqual(inspected.returncode,0,inspected.stderr)
+            self.assertEqual(json.loads(inspected.stdout)["branch"],"stable")
+            (home/".process/guide/worker.md").write_text("changed")
+            self.assertNotEqual(run("verify").returncode,0)
+
+    def test_director_distributes_the_current_process_source_under_its_signed_manifest(self):
+        source = Path(__file__).resolve().parents[2] / ".process"
+        director = source.parent / "director"
+        payload = director / ".process"
+        raw = (payload / "release-manifest.json").read_bytes()
+        event = json.dumps(dict(digest=hashlib.sha256(raw).hexdigest(), namespace="process-release"),
+                           separators=(",", ":")).encode()
+        subprocess.run(["ssh-keygen", "-Y", "verify", "-f", director / "process-release.allowed-signers",
+                        "-I", "publisher", "-n", "herdr-process-event-v1", "-s", director / "process-release.sig"],
+                       input=event, capture_output=True, check=True)
+        manifest = json.loads(raw)["files"]
+        paths = subprocess.check_output(["git", "ls-files", "-z", "--", ".process"], cwd=source.parent)
+        tracked = {Path(os.fsdecode(path)).relative_to(".process").as_posix() for path in paths.split(b"\0") if path}
+        self.assertEqual(set(manifest), tracked)
+        for name, receipt in manifest.items():
+            with self.subTest(file=name):
+                self.assertEqual((source / name).read_bytes(), (payload / name).read_bytes())
+                self.assertEqual(hashlib.sha256((payload / name).read_bytes()).hexdigest(), receipt["sha256"])
+                self.assertEqual((source / name).stat().st_mode & 0o111, (payload / name).stat().st_mode & 0o111)
+
     def test_signed_install_migrates_managed_entry_and_repeats_in_place(self):
         source = Path(__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory() as temp:

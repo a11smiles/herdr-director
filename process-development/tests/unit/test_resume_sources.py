@@ -33,7 +33,12 @@ class ResumeSourcesTests(unittest.TestCase):
                 if n==1806:
                     raise OSError("tracker offline")
                 return "In Progress"
-            measured=observe_tasks(cfg,binding,state,status=status,pulls=pulls,worker=lambda *_:None)
+            prior=state["tasks"]["1804"]["active"]
+            state["workerLaunchParents"]={prior:"t9"}
+            def observe_worker(key,parent,checkout):
+                self.assertEqual(parent,"t9" if key==prior else owner["terminal"])
+                return None
+            measured=observe_tasks(cfg,binding,state,status=status,pulls=pulls,worker=observe_worker)
             self.assertEqual(measured["1804"]["next"],"recover-dispatch")
             self.assertEqual(measured["1804"]["refHead"],head)
             self.assertEqual(measured["1805"]["next"],"reconcile-pull-request")

@@ -24,10 +24,12 @@ export function agentDefinitionName(t) {
  * The name Director shows for an agent. The app's agent data has no name of its own (only the program, "Claude Code"),
  * so every agent read "Claude Code". Its own name comes first from the agent definition it was started as
  * (--agent application-architect, qa-analyst, tooling-developer: the names in .claude/agents), exactly as defined;
- * then from the name hc gave the terminal; then as before.
+ * An assigned role terminal keeps its issue number and optional instance number.
  * a: an agents() entry. t: that address's terminals() entry, or undefined.
  */
 export function agentNameFrom(a, t) {
   const named = t?.name && t.name !== a.address ? t.name : null;
-  return agentDefinitionName(t) || named || a.pane_name || a.program?.name || a.app || a.address;
+  const role = agentDefinitionName(t);
+  if (role && named?.startsWith(role + "-") && /^\d+(?:-\d+)?$/.test(named.slice(role.length + 1))) return named;
+  return role || named || a.pane_name || a.program?.name || a.app || a.address;
 }

@@ -56,8 +56,8 @@ def isolate_build_failure(binding,storage,job,image,run=verify_build):
     The failing final build is already measured. Recovering a journaled probe costs zero new builds.
     """
     build = json.loads(read_plan(storage,job["build"]))
-    broken = build["checks"][-1]
-    if build["passed"] or not broken["exit"] or build["image"]!=image:
+    broken = build["checks"][-1] if build["checks"] else None
+    if build["passed"] or not broken or not broken["exit"] or build["image"]!=image:
         raise Refused("no measured build failure to isolate")
     with stored_assembly(binding,storage,job) as (source,assembly):
         record = assembly["record"]

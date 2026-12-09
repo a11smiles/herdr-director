@@ -2,10 +2,9 @@
 
 from .dispatch import Refused
 from .journal import Conflict
-from .herdr import address
+from .herdr import address, director_checkout
 import secrets
 import json
-from pathlib import Path
 import subprocess
 
 
@@ -57,7 +56,7 @@ def automation_window(cfg, state, run=subprocess.run):
                 and (info.get("labels") or {}).get("process.director") == launch["id"]
                 and (caller_identity(info)==launch["caller"] if launch.get("caller")
                      else active_director_program(info,launch["id"]))
-                and Path(info["cwd"]).resolve() == Path(cfg["worktree"]).resolve()):
+                and director_checkout(info["cwd"], cfg["worktree"])):
             return {"terminal": terminal, "sinceMs": since}
     except (OSError, KeyError, ValueError, subprocess.SubprocessError):
         pass
@@ -108,7 +107,7 @@ def finished_local_launch(cfg, launch, run=subprocess.run):
             if launch.get("caller") and info.get("state")=="live":
                 return caller_identity(info)!=launch["caller"]
             return (info.get("state") == "finished"
-                    and Path(info["cwd"]).resolve() == Path(cfg["worktree"]).resolve())
+                    and director_checkout(info["cwd"], cfg["worktree"]))
         if "/" in terminal:
             return False
     # Herdr may recycle addresses across restarts. Confirm the launch itself
@@ -172,13 +171,38 @@ def open_session(store, machine, launch, observe, *, finished=None):
     raise Conflict("Director launched and awaits receipt reconciliation")
 
 
-def retire(state, machine, terminal, successor):
+def pending_repair(state):
+    for action in state["actions"].values():
+        if not action.get("repairPr"):
+            continue
+        if action["status"] == "acknowledged" or action.get("repairPublication") == "pending":
+            return True
+        if action.get("epoch") == state["epoch"] and action["status"] in {"reserved", "launched"}:
+            return True
+    return False
+
+
+def retire(state, machine, terminal, successor, *, replace_local=False):
     if state.get("owner") != {"machine": machine, "terminal": terminal}:
         raise Refused("only the current Director can retire this ownership")
     if not isinstance(successor, str) or not 0 < len(successor) <= 200:
         raise Refused("invalid successor machine")
+    if replace_local:
+        if successor!=machine or not pending_repair(state):
+            raise Refused("repair recovery requires the original machine")
+        parents=state.setdefault("workerLaunchParents",{})
+        for receipt,action in state["actions"].items():
+            if action.get("epoch")==state["epoch"] and (action.get("terminal") or action.get("transport")=="send-claimed"):
+                parents.setdefault(receipt,terminal)
+        launch=state.pop("directorLaunch")
+        state["retirement"]=dict(owner=state["owner"],epoch=state["epoch"],successor=machine,
+                                 launch={key:launch[key] for key in ("id","terminal","machine")},localRepairRecovery=True)
+        state["owner"]=None
+        return
     if any(a["status"] in {"reserved", "launched"} for a in state["actions"].values()):
         raise Refused("reconcile uncertain deliveries before retirement")
+    if pending_repair(state):
+        raise Refused("finish repair publication before retirement")
     if any(j["state"] != "complete" for j in state.get("jobs", {}).values()):
         raise Refused("reconcile outstanding job slots before retirement")
     if (state.get("pendingTaskLinks") or state.get("pendingTaskCreates") or
@@ -209,7 +233,11 @@ def claim(state, machine, terminal):
         raise Refused("Director belongs to the designated successor")
     if state["owner"] is not None:
         raise Refused("existing Director owns project")
-    state["epoch"] += 1
+    if retirement and retirement.get("localRepairRecovery"):
+        if not pending or pending.get("state")!="launched" or pending.get("id")==retirement["launch"]["id"]:
+            raise Refused("repair recovery requires a confirmed replacement Director")
+    else:
+        state["epoch"] += 1
     state["owner"] = candidate
     state.pop("retirement", None)
     return state["epoch"]

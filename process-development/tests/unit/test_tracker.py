@@ -6,6 +6,54 @@ from kit.runtime.tracker import status_queue, selection_queue, recommend, ready_
 
 
 class TrackerTests(unittest.TestCase):
+    def test_repair_queue_does_not_carry_an_observation_as_a_completed_assignment(self):
+        from kit.runtime.review_repair import route_existing
+        from test_effects import MemoryStore
+        store=MemoryStore()
+        head="a"*40
+        observation=dict(next="resume-existing-pr",issue=413,pr=440,head=head)
+        route=dict(issue=413,next="verify-existing-pr",pulls=[dict(pr=440,head=head)],selection=observation)
+        store.state.update(owner=dict(machine="m"),repairQueue=dict(epoch=1,routes=[route],slot="hour",evidence="packet"))
+        director=Mock(cfg=dict(machine="m",automaticSources=True),store=store)
+        director.broker.capacity.return_value=(3,set())
+        director.select.return_value=dict(next="existing-pr-qa",issue=413,pr=440,head=head,receipt="signed-action")
+        route_existing(director)
+        route_existing(director)
+        self.assertEqual(store.read()[1]["repairQueue"]["routes"][0]["selection"].get("receipt"),"signed-action")
+        director.select.assert_called_once()
+
+    def test_repair_skips_a_full_slot_and_advances_the_issue_that_owns_it(self):
+        from kit.runtime.review_repair import route_existing
+        from test_effects import MemoryStore
+        store=MemoryStore()
+        routes=[dict(issue=n,next="verify-existing-pr",pulls=[dict(pr=n+10)]) for n in (1,2)]
+        store.state.update(owner=dict(machine="m"),repairQueue=dict(epoch=1,routes=routes,slot="hour",evidence="packet"))
+        store.state["actions"]["active"]=dict(issue=2,status="acknowledged",epoch=1,terminal="t2")
+        director=Mock(cfg=dict(machine="m",automaticSources=True),store=store)
+        director.broker.capacity.return_value=(1,{"t2"})
+        director.select.return_value=dict(next="existing-pr-qa",receipt="active")
+        route_existing(director)
+        recorded=store.read()[1]["repairQueue"]["routes"]
+        self.assertNotIn("selection",recorded[0])
+        self.assertEqual(recorded[1]["selection"]["receipt"],"active")
+        self.assertEqual(director.select.call_args.kwargs["eligible"],{2})
+
+    def test_file_claim_on_the_first_repair_does_not_hold_an_independent_issue(self):
+        from kit.runtime.admission import LaunchHeld
+        from kit.runtime.review_repair import route_existing, RepairCriteriaMissing
+        from test_effects import MemoryStore
+        store = MemoryStore()
+        routes = [dict(issue=n,next="verify-existing-pr",pulls=[dict(pr=n+10)]) for n in (1,2,3)]
+        store.state.update(owner=dict(machine="m"),repairQueue=dict(epoch=1,routes=routes,slot="hour",evidence="packet"))
+        director = Mock(cfg=dict(machine="m",automaticSources=True),store=store)
+        director.broker.capacity.return_value = (3,set())
+        director.select.side_effect = [LaunchHeld("write scope overlaps"),RepairCriteriaMissing("missing criteria"),dict(issue=3,receipt="third")]
+        route_existing(director)
+        first, second, third = store.state["repairQueue"]["routes"]
+        self.assertNotIn("checkedSlot",first)
+        self.assertEqual(second["selection"]["reason"],"missing criteria")
+        self.assertEqual(third["selection"]["receipt"],"third")
+
     def test_repair_inventory_receives_the_real_tracker_item_id(self):
         from kit.runtime.review_repair import inventory
         page=self.page(9,count=1)

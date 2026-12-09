@@ -162,7 +162,7 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
             "--env=HC_TERMINAL_ID",*role,*argv[pos:]]
 
 
-def receive(cfg, store, action_id):
+def receive(cfg, store, action_id, *, enabled=None):
     area = action_area(cfg,action_id)
     _, state = store.read()
     action = state["actions"].get(action_id) if state else None
@@ -172,10 +172,17 @@ def receive(cfg, store, action_id):
     def verify(state, action, head,attribution=None):
         if (area/"grant/attribution-required").exists() and attribution is None:
             raise Refused("developer handoff requires the commit note inventory")
-        text = read_plan(Path(cfg["witness"]).with_suffix(".plans"),action["plan"]).decode()
-        scope = extract_scope(text,state["tasks"][str(action["issue"])]["criteria"])
+        if action.get("repairPr"):
+            if head == action["inputHead"]:
+                raise Refused("repair settlement needs a corrected commit")
+            source = materialize_source(cfg, dict(ref=f"refs/pull/{action['repairPr']}/head", revision=action["inputHead"]))
+            scope = action["trainRejection"]["drop"]["files"]
+        else:
+            text = read_plan(Path(cfg["witness"]).with_suffix(".plans"),action["plan"]).decode()
+            scope = extract_scope(text,state["tasks"][str(action["issue"])]["criteria"])
+            source = source_for(cfg, state, action["issue"])
         from .instruction_sources import protected_files
-        import_head(area, source_for(cfg, state, action["issue"]), head, scope=scope,attribution=attribution,
+        import_head(area, source, head, scope=scope,attribution=attribution,
                     protected=protected_files(cfg))
     def finding(state, action, digest):
         text = read_plan(Path(cfg["witness"]).with_suffix(".plans"),action["plan"]).decode()
@@ -341,6 +348,58 @@ def receive(cfg, store, action_id):
             raise Refused("worker receipt is outside its grant")
         action = broker.apply(request,packet["signature"])
     if action["status"] == "settled":
+        if action.get("repairPr") and action["disposition"]=="approved" and action.get("repairPublication")!="superseded":
+            from .config import project_binding
+            from .migration import linked_pull_inventory
+            from .review_repair import publish_repair, RepairSuperseded
+            from .train_source import git
+            binding = project_binding(cfg["worktree"])
+            def fence():
+                _, current = store.read()
+                if (enabled is None or not enabled() or current.get("owner") != state.get("owner") or current["epoch"]!=action["epoch"]
+                        or current.get("retirement") or binding["slug"]!=cfg["project"]):
+                    raise Refused("repair publication lost its project owner")
+            repo = area / ("verified-"+action["head"]+".git")
+            def push(ref, before, after):
+                git(repo,"check-ref-format",ref)
+                git(repo,"merge-base","--is-ancestor",before,after)
+                fence()
+                git(repo,"push","--force-with-lease="+ref+":"+before,"--",cfg["remote"],after+":"+ref)
+            publication = "published"
+            try:
+                publish_repair(binding, action, linked_pull_inventory, push)
+            except RepairSuperseded:
+                fence()
+                publication = "superseded"
+            if publication == "published" and git(repo,"ls-remote","--refs",repo,"refs/notes/agent"):
+                with tempfile.TemporaryDirectory() as tmp:
+                    git(tmp,"init","--quiet","--template=")
+                    git(tmp,"remote","add","origin",cfg["remote"])
+                    git(tmp,"config","user.name","Process")
+                    git(tmp,"config","user.email","process@localhost")
+                    git(tmp,"fetch","--no-tags",repo,"refs/notes/agent:refs/notes/agent")
+                    fence()
+                    helper = Path(__file__).resolve().parents[1]/"scripts/agent-note"
+                    shared = subprocess.run([helper,"push-notes","origin"],cwd=tmp,capture_output=True,timeout=110)
+                    if shared.returncode or shared.stderr:
+                        raise Refused("repair attribution needs confirmed publication")
+            from .journal import Conflict
+            for _ in range(8):
+                tip, current = store.read()
+                saved = current["actions"][action_id]
+                if saved.get("repairPublication") in {"published","superseded"}:
+                    break
+                if (current["epoch"] != action["epoch"] or saved.get("head") != action["head"]
+                        or current.get("owner")!=state.get("owner") or current.get("retirement")):
+                    raise Refused("repair publication lost its confirmed revision")
+                saved["repairPublication"] = publication
+                try:
+                    store.append(tip, current)
+                    break
+                except Conflict:
+                    continue
+            else:
+                raise Conflict("repair publication awaits journal confirmation")
         if action.get("existingPr") and action["disposition"]=="approved":
             from .reviewer_launch import publish_existing_qa
             publish_existing_qa(cfg,action)
@@ -395,8 +454,9 @@ def verify_qa_report(state,action,report,cases=None):
 class ReceiptCollector:
     """Consume worker outboxes from the existing broker service, including after restart."""
 
-    def __init__(self, cfg, store, clock=time.monotonic):
+    def __init__(self, cfg, store, clock=time.monotonic, *, enabled=None):
         self.cfg = cfg
+        self.enabled = enabled
         self.store = store
         self.clock = clock
         self.next_scan = 0
@@ -418,7 +478,7 @@ class ReceiptCollector:
             ack_ready = (area/"outbox/ack.json").is_file() and not (area/"received-ack").exists()
             try:
                 if not settled.exists() and (ack_ready or (area/"outbox/settle.json").is_file()):
-                    action = receive(self.cfg, self.store, action_id)
+                    action = receive(self.cfg, self.store, action_id, enabled=self.enabled)
                     for status, marker in (("acknowledged", "ack"), ("settled", "settle")):
                         if action["status"] == status:
                             (area/("received-" + marker)).touch(mode=0o600)

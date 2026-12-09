@@ -142,7 +142,12 @@ def governed_command(spec, worker, image, grant, *, director=False):
     brief.write_text(worker[-1])
     brief.chmod(0o444)
     options = [arg for arg in worker[2:pos] if arg!="--tty"]
-    return [sys.executable,"-IB",str(supervisor),"director" if director else "worker",spec["harness"],spec.get("model",""),
+    host_env=[]
+    if spec["harness"]=="codex" and os.environ.get("CODEX_HOME"):
+        # Herdr can discard caller environment variables when it creates the terminal.
+        # Only the host supervisor needs this path for login and session metrics.
+        host_env=["/usr/bin/env","CODEX_HOME="+str(Path(os.environ["CODEX_HOME"]).resolve())]
+    return [*host_env,sys.executable,"-IB",str(supervisor),"director" if director else "worker",spec["harness"],spec.get("model",""),
             str(grant.resolve()),image,*options]
 
 

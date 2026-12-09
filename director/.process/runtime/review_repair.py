@@ -1,15 +1,24 @@
 """Read current-iteration repair evidence and route only already-authorized task work."""
 from pathlib import Path
 import hashlib
+import json
 
 from .authority import canonical
 from .dispatch import Refused, check_epoch
 from .jobs import start_slot
 from .journal import Conflict
 from .migration import linked_pull_inventory
-from .plans import save_bytes
+from .plans import read_plan, save_bytes
 from .iteration import selected_iteration
 from .tracker import query,selection_queue,status_queue
+
+
+class RepairCriteriaMissing(Refused):
+    """The selected repair lacks an executable Task contract."""
+
+
+class RepairSuperseded(Refused):
+    """The original PR closed or a different commit replaced its repair target."""
 
 
 def thread_pages(slug, route, read):
@@ -43,6 +52,257 @@ def inventory(binding,today,*,read=query):
     return dict(iteration=queue["iteration"],items=items,needsReview=[row["issue"] for row in review["items"]])
 
 
+def conflict_for_pull(drops, pull):
+    latest = next((drop for drop in reversed(drops)
+                   if drop["pr"] == pull["pr"] and drop["head"] == pull["head"]), None)
+    return latest if latest and latest["reason"] == "conflict" else None
+
+
+def rejection_for_assignment(state, observation):
+    queue = state.get("repairQueue", {})
+    if queue.get("epoch") != state["epoch"] or observation.get("next") != "resume-existing-pr":
+        return None
+    for route in queue["routes"]:
+        rejection = route.get("trainRejection")
+        if route["issue"] == observation["issue"] and route["next"] == "verify-existing-pr" and rejection:
+            if conflict_for_pull([rejection["drop"]], observation):
+                return rejection
+    return None
+
+
+def admit_repair(state, issue, rejection, epoch):
+    from .dispatch import reserve
+    check_epoch(state, epoch)
+    observed = state.get("migrationInventory", {}).get(str(issue), {})
+    current = rejection_for_assignment(state, dict(observed, issue=issue))
+    if (not rejection or state.get("taskIntakePaused") or str(issue) in state.get("tasks", {})
+            or not current or str(issue) in state.get("landedTasks", {})):
+        raise Refused("train repair requires the current issue and rejected PR revision")
+    history = state["stages"].get(f"{issue}/development", [])
+    if history:
+        previous = state["actions"][history[-1]]
+        if (previous["epoch"] == epoch and previous["status"] != "settled"
+                and previous.get("repairPr") == observed["pr"] and previous.get("inputHead") == observed["head"]
+                and rejection in (previous["trainRejection"], current)):
+            return previous
+    if current != rejection:
+        raise Refused("train repair requires the current rejection")
+    cause = "train-repair/" + hashlib.sha256(canonical([issue, observed["pr"], observed["head"], rejection])).hexdigest()
+    for receipt in state["stages"].get(f"{issue}/development", []):
+        previous = state["actions"][receipt]
+        if previous["cause"] == cause and previous.get("disposition") in {"interrupted", "revision-required"}:
+            cause = "repair-recovery/" + receipt
+    action = reserve(state, issue, "development", cause, epoch, train_repair=True)
+    action.update(trainRejection=rejection, repairPr=observed["pr"], inputHead=observed["head"])
+    return action
+
+
+def conflict_reference(storage, rejection):
+    from .task_source import validate_source
+    packet = json.loads(read_plan(storage, rejection["record"]))
+    record = packet.get("record", packet)
+    if record["train"] != rejection["train"]:
+        raise Refused("repair comparison belongs to a different train")
+    return validate_source(dict(ref="refs/heads/"+record["train"], revision=record["head"]))
+
+
+def reserve_repair_files(binding, state, issue, rejection, epoch):
+    from .admission import check_files, resource_scope
+    history = state["stages"].get(f"{issue}/development", [])
+    pending = state["actions"][history[-1]] if history else {}
+    source = rejection
+    if (pending.get("status") == "reserved" and pending.get("repairPr") == rejection["drop"]["pr"]
+            and pending.get("inputHead") == rejection["drop"]["head"]):
+        source = pending["trainRejection"]
+    paths = resource_scope(dict(files=source["drop"]["files"], sql=False, heavy=False))["files"]
+    files, _ = check_files(binding, state, issue, paths)
+    action = admit_repair(state, issue, rejection, epoch)
+    action.setdefault("repairFiles", files)
+    return action
+
+
+def prepare_repair_checkout(cfg, action):
+    from .config import project_binding
+    from .iteration import check_iteration
+    from .task_source import materialize_source
+    from .pull_review import task_evidence
+    binding = project_binding(cfg["worktree"])
+    check_iteration(binding, action["issue"])
+    pulls = [p for p in linked_pull_inventory(binding, action["issue"])["pulls"] if p["state"]=="OPEN"]
+    if (binding["slug"] != cfg["project"] or len(pulls)!=1 or pulls[0]["pr"]!=action["repairPr"]
+            or pulls[0]["head"]!=action["inputHead"] or pulls[0]["base"]!=binding["branch"]
+            or (pulls[0]["headRepository"] or "").casefold()!=cfg["project"].casefold()):
+        raise Refused("repair checkout requires the registered task's current PR head")
+    task = task_evidence(binding, action["issue"], action["repairPr"], action["inputHead"])
+    if task["criterionProblems"] or not task["criteria"]:
+        raise RepairCriteriaMissing("repair requires the linked Task's written acceptance criteria")
+    pinned = materialize_source(cfg, dict(ref=f"refs/pull/{action['repairPr']}/head", revision=action["inputHead"]))
+    reference = conflict_reference(Path(cfg["witness"]).with_suffix(".build-evidence"), action["trainRejection"])
+    return dict(root=pinned["repository"], repairReference=materialize_source(cfg,reference),
+                criteria=[row["text"] for row in task["criteria"]])
+
+
+def delegate_repair(channel, issue, rejection):
+    from .dispatch import BudgetExhausted
+    _, state = channel.store.read()
+    history = state["stages"].get(f"{issue}/development", [])
+    if history:
+        decision = repair_decision(state["actions"][history[-1]], rejection)
+        if decision:
+            return decision
+    try:
+        return deliver_repair(channel, issue, rejection)
+    except BudgetExhausted as error:
+        return dict(issue=issue, next="route-owner-decision", stage="development", reason=str(error))
+
+
+def repair_decision(action, rejection):
+    if (action.get("disposition") in {"exhausted", "referred-to-owner"} and rejection
+            and (action.get("repairPr"), action.get("inputHead")) == (rejection["drop"]["pr"], rejection["drop"]["head"])):
+        return dict(next="route-owner-decision", issue=action["issue"], stage="development",
+                    receipt=action["id"], reason=action["disposition"])
+
+
+def reconcile_repair_outcome(state, action):
+    for route in state.get("repairQueue", {}).get("routes", []):
+        if route["issue"] == action["issue"]:
+            update_repair_route(route, action)
+
+
+def update_repair_route(route, action):
+    decision = repair_decision(action, route.get("trainRejection"))
+    if decision:
+        route["selection"] = decision
+    elif (action.get("repairPr") and (route.get("selection") or {}).get("receipt") == action["id"]
+          and action.get("disposition") == "revision-required"):
+        route.pop("selection", None)
+        route.pop("checkedSlot", None)
+
+
+def deliver_repair(channel, issue, rejection):
+    from .broker import require_capacity
+    from .effects import deliver
+    from .harness import launch_argv
+    from .reviewer_launch import send_reviewer
+    cfg, store = channel.cfg, channel.store
+    _, state = store.read()
+    owner = state["owner"]
+    def admit(current, number, stage, cause, epoch):
+        if not channel.enabled() or current["owner"] != owner or owner["machine"] != cfg["machine"]:
+            raise Refused("train repair ownership changed")
+        require_capacity(current, channel.broker.capacity, number)
+        return reserve_repair_files(dict(root=cfg["worktree"]), current, number, rejection, epoch)
+    prior = set(state["actions"])
+    action = admit(state, issue, "development", None, state["epoch"])
+    def handoff(receipt):
+        return dict(next="existing-pr-repair", issue=issue, stage="development", receipt=receipt["id"],
+                    status=receipt["status"], terminal=receipt.get("terminal"))
+    if action["id"] in prior and action.get("transport")!="not-sent":
+        return handoff(action)
+    source = prepare_repair_checkout(cfg, action)
+    spec = cfg["targets"]["development"]
+    def send(assigned):
+        for _ in range(8):
+            tip, live = store.read()
+            check_epoch(live, assigned["epoch"])
+            if not channel.enabled() or live["owner"] != owner:
+                raise Refused("repair assignment lost its project owner")
+            assigned = live["actions"][assigned["id"]]
+            if assigned.get("criteria"):
+                break
+            assigned["criteria"] = source["criteria"]
+            try:
+                store.append(tip, live)
+                break
+            except Conflict:
+                continue
+        else:
+            raise Conflict("repair criteria await journal confirmation")
+        brief = ("Read packet.json in /run/process-grant. Acknowledge with process-worker ack. "
+                 "Compare the conflicted files with refs/process/repair-target in your checkout. "
+                 "Repair only the recorded train conflict in the assigned PR checkout. "
+                 "Run the affected tests and submit the corrected commit using process-worker settle approved.")
+        command = launch_argv(spec["harness"], spec["role"], brief, spec.get("model"))
+        packet = dict(issue=issue, pr=assigned["repairPr"], head=assigned["inputHead"],
+                      rejection=assigned["trainRejection"],criteria=assigned["criteria"])
+        return send_reviewer(cfg, store, channel.enabled, source, assigned["inputHead"], spec, command,
+                             {"packet.json":canonical(packet)}, assigned, writable=True)
+    receipt = deliver(store, issue, "development", action["cause"], state["epoch"], send, admit=admit)
+    return handoff(receipt)
+
+
+def publish_repair(binding, action, observe, push):
+    def pull():
+        observed = observe(binding, action["issue"])["pulls"]
+        if any(p["pr"]==action["repairPr"] and p["state"] in {"CLOSED","MERGED"} for p in observed):
+            raise RepairSuperseded("the original repair PR closed")
+        rows = [p for p in observed if p["state"]=="OPEN"]
+        if len(rows)!=1 or rows[0]["pr"]!=action["repairPr"]:
+            raise Refused("repair no longer has its original open PR")
+        row = rows[0]
+        slug = binding["slug"].casefold()
+        if (any((row[k] or "").casefold()!=slug for k in ("headRepository","baseRepository"))
+                or row["base"]!=binding["branch"] or row["branch"]==binding["branch"]
+                or row["branch"].startswith(binding["project"].get("train", {}).get("branchPrefix","train/"))):
+            raise Refused("repair publication target is outside the issue branch")
+        return row
+    prior = pull()
+    if prior["head"] == action["head"]:
+        return
+    if prior["head"] != action["inputHead"]:
+        raise RepairSuperseded("another writer advanced the issue branch before repair")
+    push("refs/heads/"+prior["branch"], prior["head"], action["head"])
+    current = pull()
+    if (current["branch"], current["head"]) != (prior["branch"], action["head"]):
+        raise Refused("repair requires readback of the corrected PR head")
+
+
+def repair_record(storage, job):
+    publication = job.get("publication")
+    if publication:
+        digest = publication["record"]
+        record = json.loads(read_plan(storage, digest))
+        if (record["train"], record["head"]) != (publication["branch"], publication["head"]):
+            raise Refused("train repair record differs from its publication")
+        return digest, record
+    if job.get("result") == "empty-train" and job.get("assembly"):
+        digest = job["receipt"]
+        packet = json.loads(read_plan(storage, digest))
+        if "result" in packet and "record" in packet:
+            from .assembly_publish import verify_drop_receipts
+            result, record = packet["result"], packet["record"]
+            if result["exit"] or result["pr"] or result["pushed"] or result["problems"] or record["included"]:
+                raise Refused("unexpected empty train publication")
+            run = json.loads(read_plan(storage, job["assembly"]))["run"]
+            verify_drop_receipts(record, run, result, job)
+            return digest, dict(record, dropped=[r for r in record["dropped"]
+                                                 if r["run"] == run and r["reason"] in {"conflict","build"}])
+
+
+def published_conflicts(cfg, state, pulls):
+    storage = Path(cfg["witness"]).with_suffix(".build-evidence")
+    candidates = {(pull["pr"], pull["head"]): pull for pull in pulls}
+    found = {}
+    for _, job in sorted(state.get("jobs", {}).items(), reverse=True):
+        if not candidates:
+            break
+        if job["job"] != "train-build" or job["state"] != "complete":
+            continue
+        observed = repair_record(storage, job)
+        if not observed:
+            continue
+        digest, record = observed
+        for member in record["included"]:
+            candidates.pop((member["pr"], member["head"]), None)
+        rejected = {(row["pr"], row["head"]) for row in record["dropped"]}
+        for key in rejected & candidates.keys():
+            pull = candidates.pop(key)
+            drop = conflict_for_pull(record["dropped"], pull)
+            if drop:
+                found[key] = dict(record=digest, train=record["train"], drop=drop)
+    return found
+
+
 def collect(cfg,store,epoch,slot,binding,today,*,read_inventory=inventory):
     _, current = store.read()
     if (current.get("owner") or {}).get("machine") != cfg["machine"] or current["project"] != binding["slug"]:
@@ -63,6 +323,7 @@ def collect(cfg,store,epoch,slot,binding,today,*,read_inventory=inventory):
         routes = []
         previous = state.get("repairQueue",{})
         prior_routes = {r["issue"]:r for r in previous.get("routes",[])} if previous.get("epoch")==epoch else {}
+        conflicts = published_conflicts(cfg, state, (pull for item in packet["items"] for pull in item["pulls"]))
         for item in packet["items"]:
             issue = item["issue"]
             task = state.get("tasks",{}).get(str(issue))
@@ -70,6 +331,11 @@ def collect(cfg,store,epoch,slot,binding,today,*,read_inventory=inventory):
                 continue
             material = hashlib.sha256(canonical(item)).hexdigest()
             route = dict(issue=issue, evidence=evidence, material=material)
+            for pull in item["pulls"]:
+                conflict = conflicts.get((pull["pr"], pull["head"]))
+                if conflict:
+                    route["trainRejection"] = conflict
+                    break
             if task and task.get("active"):
                 route.update(next="observe-current-action",receipt=task["active"])
             elif task and task.get("scope_evidence") and task["stage"] not in {"done","complete"}:
@@ -78,8 +344,12 @@ def collect(cfg,store,epoch,slot,binding,today,*,read_inventory=inventory):
             else:
                 route.update(next="verify-existing-pr",pulls=[dict(pr=p["pr"],head=p["head"]) for p in item["pulls"]])
                 prior = prior_routes.get(issue,{})
-                if prior.get("material")==material and "selection" in prior:
+                if (prior.get("material")==material and prior.get("trainRejection")==route.get("trainRejection")
+                        and (prior.get("selection") or {}).get("receipt")):
                     route["selection"] = prior["selection"]
+                history = state["stages"].get(f"{issue}/development", [])
+                if history:
+                    update_repair_route(route, state["actions"][history[-1]])
             routes.append(route)
         record.update(state="complete",receipt=evidence,iteration=packet["iteration"],routes=routes,
                       needsReview=packet["needsReview"])
@@ -104,12 +374,20 @@ def route_existing(director):
         return
     for route in queue["routes"]:
         issue = route["issue"]
+        selection = route.get("selection") or {}
         if (route["next"] != "verify-existing-pr" or not route["pulls"] or str(issue) in state.get("tasks",{})
-                or str(issue) in state.get("landedTasks",{}) or "selection" in route):
+                or str(issue) in state.get("landedTasks",{}) or selection.get("receipt")
+                or route.get("checkedSlot")==queue["slot"]):
             continue
-        from .broker import require_capacity
-        require_capacity(state,director.broker.capacity,issue)
-        result = director.select((),list(map(int,state.get("tasks",{}))),(),epoch,eligible={issue},required_status="Not Ready")
+        from .broker import CapacityFull,require_capacity
+        from .admission import LaunchHeld
+        try:
+            require_capacity(state,director.broker.capacity,issue)
+            result = director.select((),list(map(int,state.get("tasks",{}))),(),epoch,eligible={issue},required_status="Not Ready")
+        except (CapacityFull, LaunchHeld):
+            continue
+        except RepairCriteriaMissing as error:
+            result = dict(issue=issue, next="route-owner-decision", stage="development", reason=str(error))
         # Other routes and receipts may have progressed while the tracker was read.
         for _ in range(8):
             tip,live = director.store.read()
@@ -119,12 +397,19 @@ def route_existing(director):
                     or not director.enabled() or live["owner"]["machine"] != director.cfg["machine"]):
                 return
             row = next(r for r in current["routes"] if r["issue"] == issue)
-            if "selection" in row:
+            if row.get("selection")!=route.get("selection") or row.get("checkedSlot")==queue["slot"]:
                 return
             row["selection"] = result
+            row["checkedSlot"] = queue["slot"]
+            selected_action = live["actions"].get(result.get("receipt"))
+            if selected_action and selected_action.get("repairPr"):
+                update_repair_route(row, selected_action)
             try:
                 director.store.append(tip,live)
+                if result.get("next") == "route-owner-decision" and not result.get("receipt"):
+                    break
                 return
             except Conflict:
                 continue
-        raise Conflict("repair selection needs reconciliation")
+        else:
+            raise Conflict("repair selection needs reconciliation")

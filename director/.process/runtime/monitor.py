@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from .dispatch import Refused
 from .effects import reconcile_launch,send_reserved
 from .journal import Conflict
-from .herdr import find_launch
+from .herdr import find_launch,worker_launch_parent
 
 
 def observe(previous, *, project, task, kind, evidence, owner, wake):
@@ -64,7 +64,7 @@ def reconcile_ack(cfg,store,action_id,enabled,send,*,find=find_launch,now=time.t
         return
     readable=True
     try:
-        terminal=find(action_id,owner["terminal"],cfg["worktree"])
+        terminal=find(action_id,worker_launch_parent(state,action_id),cfg["worktree"])
     except (ValueError,RuntimeError,OSError,subprocess.SubprocessError):
         terminal=None
         readable=False
@@ -190,7 +190,7 @@ def observe_missing_verdict(cfg,store,receipt,enabled,*,read=None,clock=None,pro
         return (area/"grant").is_dir() and (area/"outbox").is_dir() and not (area/"outbox/settle.json").exists()
     if not awaiting():
         return
-    info=(read or launch_info)(receipt,owner["terminal"],cfg["worktree"])
+    info=(read or launch_info)(receipt,worker_launch_parent(snapshot,receipt),cfg["worktree"])
     if not info or info.get("address")!=row["terminal"]:
         return
     stopped_test=None
@@ -300,11 +300,11 @@ class DeliveryWatch:
                 except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
                     print("Worker acknowledgment reconciliation pending",key,type(error).__name__,file=sys.stderr,flush=True)
         if self.director is not None and self.enabled():
-            from .refill import check_dependency_wait,dependency_waits,observe_release,refill
+            from .refill import check_dependency_wait,dependency_waits,needs_exit_observation,observe_release,refill
             from .director_channel import mailbox
             from .herdr import find_director
             for key,row in state["actions"].items():
-                if row["stage"]=="development" and row["status"]=="acknowledged":
+                if needs_exit_observation(row):
                     try:
                         observe_release(self.cfg,self.store,key,self.enabled)
                     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
