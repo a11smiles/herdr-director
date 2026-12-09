@@ -13,6 +13,14 @@ from .iteration import selected_iteration
 from .tracker import query,selection_queue,status_queue
 
 
+class RepairCriteriaMissing(Refused):
+    """The selected repair lacks an executable Task contract."""
+
+
+class RepairSuperseded(Refused):
+    """The original PR closed or a different commit replaced its repair target."""
+
+
 def thread_pages(slug, route, read):
     pages = read(["api","--paginate","--slurp",f"repos/{slug}/{route}?per_page=100"])
     if not isinstance(pages,list) or not all(isinstance(page,list) for page in pages):
@@ -125,11 +133,11 @@ def prepare_repair_checkout(cfg, action):
             or pulls[0]["head"]!=action["inputHead"] or pulls[0]["base"]!=binding["branch"]
             or (pulls[0]["headRepository"] or "").casefold()!=cfg["project"].casefold()):
         raise Refused("repair checkout requires the registered task's current PR head")
-    pinned = materialize_source(cfg, dict(ref=f"refs/pull/{action['repairPr']}/head", revision=action["inputHead"]))
-    reference = conflict_reference(Path(cfg["witness"]).with_suffix(".build-evidence"), action["trainRejection"])
     task = task_evidence(binding, action["issue"], action["repairPr"], action["inputHead"])
     if task["criterionProblems"] or not task["criteria"]:
-        raise Refused("repair requires the linked Task's written acceptance criteria")
+        raise RepairCriteriaMissing("repair requires the linked Task's written acceptance criteria")
+    pinned = materialize_source(cfg, dict(ref=f"refs/pull/{action['repairPr']}/head", revision=action["inputHead"]))
+    reference = conflict_reference(Path(cfg["witness"]).with_suffix(".build-evidence"), action["trainRejection"])
     return dict(root=pinned["repository"], repairReference=materialize_source(cfg,reference),
                 criteria=[row["text"] for row in task["criteria"]])
 
@@ -225,7 +233,10 @@ def deliver_repair(channel, issue, rejection):
 
 def publish_repair(binding, action, observe, push):
     def pull():
-        rows = [p for p in observe(binding, action["issue"])["pulls"] if p["state"]=="OPEN"]
+        observed = observe(binding, action["issue"])["pulls"]
+        if any(p["pr"]==action["repairPr"] and p["state"] in {"CLOSED","MERGED"} for p in observed):
+            raise RepairSuperseded("the original repair PR closed")
+        rows = [p for p in observed if p["state"]=="OPEN"]
         if len(rows)!=1 or rows[0]["pr"]!=action["repairPr"]:
             raise Refused("repair no longer has its original open PR")
         row = rows[0]
@@ -239,7 +250,7 @@ def publish_repair(binding, action, observe, push):
     if prior["head"] == action["head"]:
         return
     if prior["head"] != action["inputHead"]:
-        raise Refused("another writer advanced the issue branch before repair")
+        raise RepairSuperseded("another writer advanced the issue branch before repair")
     push("refs/heads/"+prior["branch"], prior["head"], action["head"])
     current = pull()
     if (current["branch"], current["head"]) != (prior["branch"], action["head"]):
@@ -375,6 +386,8 @@ def route_existing(director):
             result = director.select((),list(map(int,state.get("tasks",{}))),(),epoch,eligible={issue},required_status="Not Ready")
         except (CapacityFull, LaunchHeld):
             continue
+        except RepairCriteriaMissing as error:
+            result = dict(issue=issue, next="route-owner-decision", stage="development", reason=str(error))
         # Other routes and receipts may have progressed while the tracker was read.
         for _ in range(8):
             tip,live = director.store.read()
@@ -393,7 +406,10 @@ def route_existing(director):
                 update_repair_route(row, selected_action)
             try:
                 director.store.append(tip,live)
+                if result.get("next") == "route-owner-decision" and not result.get("receipt"):
+                    break
                 return
             except Conflict:
                 continue
-        raise Conflict("repair selection needs reconciliation")
+        else:
+            raise Conflict("repair selection needs reconciliation")

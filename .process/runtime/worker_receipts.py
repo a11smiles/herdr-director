@@ -348,10 +348,10 @@ def receive(cfg, store, action_id, *, enabled=None):
             raise Refused("worker receipt is outside its grant")
         action = broker.apply(request,packet["signature"])
     if action["status"] == "settled":
-        if action.get("repairPr") and action["disposition"]=="approved":
+        if action.get("repairPr") and action["disposition"]=="approved" and action.get("repairPublication")!="superseded":
             from .config import project_binding
             from .migration import linked_pull_inventory
-            from .review_repair import publish_repair
+            from .review_repair import publish_repair, RepairSuperseded
             from .train_source import git
             binding = project_binding(cfg["worktree"])
             def fence():
@@ -365,8 +365,13 @@ def receive(cfg, store, action_id, *, enabled=None):
                 git(repo,"merge-base","--is-ancestor",before,after)
                 fence()
                 git(repo,"push","--force-with-lease="+ref+":"+before,"--",cfg["remote"],after+":"+ref)
-            publish_repair(binding, action, linked_pull_inventory, push)
-            if git(repo,"ls-remote","--refs",repo,"refs/notes/agent"):
+            publication = "published"
+            try:
+                publish_repair(binding, action, linked_pull_inventory, push)
+            except RepairSuperseded:
+                fence()
+                publication = "superseded"
+            if publication == "published" and git(repo,"ls-remote","--refs",repo,"refs/notes/agent"):
                 with tempfile.TemporaryDirectory() as tmp:
                     git(tmp,"init","--quiet","--template=")
                     git(tmp,"remote","add","origin",cfg["remote"])
@@ -382,11 +387,12 @@ def receive(cfg, store, action_id, *, enabled=None):
             for _ in range(8):
                 tip, current = store.read()
                 saved = current["actions"][action_id]
-                if saved.get("repairPublication") == "published":
+                if saved.get("repairPublication") in {"published","superseded"}:
                     break
-                if current["epoch"] != action["epoch"] or saved.get("head") != action["head"]:
+                if (current["epoch"] != action["epoch"] or saved.get("head") != action["head"]
+                        or current.get("owner")!=state.get("owner") or current.get("retirement")):
                     raise Refused("repair publication lost its confirmed revision")
-                saved["repairPublication"] = "published"
+                saved["repairPublication"] = publication
                 try:
                     store.append(tip, current)
                     break

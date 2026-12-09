@@ -9,7 +9,7 @@ from .alerts import queue_question
 from .authority import canonical
 from .dispatch import Refused,BudgetExhausted,worker_task
 from .directions import applicable,effective
-from .governor import decide_case, governor_target
+from .governor import decide_case, governor_target, read_case
 from .incidental import signed_report
 from .plans import read_plan,extract_scope
 from .worker_receipts import source_for,action_area,publish_grant_reply
@@ -135,14 +135,20 @@ def handle_choices(cfg,store,authority,evaluate):
                     raise Refused("choice does not match the current worker grant")
                 packet=choice_packet(cfg,state,action,json.loads(raw))
                 prior=state.get("governorMeasurements",{}).get(str(action["issue"])+"/"+packet["measurement"])
+                cached=None
                 if prior and state["actions"][prior].get("workerReceipt"):
                     original=state["actions"][prior]
                     replay=dict(packet,action="implementation/"+original["workerReceipt"])
                     if hashlib.sha256(canonical(replay)).hexdigest()==original["cause"]:
                         packet=replay
+                        if original["workerReceipt"]!=active:
+                            cached=original["cause"]
                 try:
-                    result=decide_case(store,cfg["machine"],state["epoch"],packet,authority,cfg["governorEvidence"],evaluate,
-                                       target=governor_target(cfg))
+                    if cached:
+                        result=read_case(state,cached,cfg["governorEvidence"],authority)
+                    else:
+                        result=decide_case(store,cfg["machine"],state["epoch"],packet,authority,cfg["governorEvidence"],evaluate,
+                                           target=governor_target(cfg))
                 except BudgetExhausted:
                     result=dict(route="owner",reason="Governor stage budget exhausted")
                 if result["route"]=="await-evidence":
