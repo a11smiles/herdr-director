@@ -1043,13 +1043,14 @@ export function historyList() {
 
 /** How to pick a past agent back up: its own session when we know it, else the config's resume line. */
 export function resumeArgv(h) {
-  const k = `${h.key ?? ""} ${h.app ?? ""} ${h.harness ?? ""} ${(h.argv ?? []).join(" ")}`.toLowerCase();
-  if (h.session) {
-    if (k.includes("claude")) return ["claude", "--resume", h.session];
-    if (k.includes("codex")) return ["codex", "resume", h.session];
-    if (k.includes("copilot")) return ["copilot", "--resume", h.session];
-  }
+  const sources = [h.harness, h.app, h.key, ...(h.argv ?? [])].filter(Boolean);
+  const command = sources.map(value => String(value).split("/").pop().toLowerCase())
+    .map(name => ({ "claude-code":"claude", "github-copilot":"copilot" }[name] ?? name))
+    .find(name => ["claude", "codex", "copilot"].includes(name));
+  if (h.session && command) return [command, command === "codex" ? "resume" : "--resume", h.session];
   const r = cfg().resume ?? {};
+  if (command) return r[command] ?? null;
+  const k = sources.join(" ").toLowerCase();
   const hit = Object.keys(r).find((name) => k.includes(name));
   return hit ? r[hit] : null;
 }
