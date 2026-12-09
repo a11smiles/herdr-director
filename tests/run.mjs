@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 // roi.test.mjs and models.test.mjs load lib modules that import which imports the app's store; stubs/register.mjs swaps in stand-ins.
-const needsStubs = new Set(["roi.test.mjs", "models.test.mjs", "process-update.test.mjs", "automations.test.mjs", "nav.test.mjs"]);
+const needsStubs = new Set(["roi.test.mjs", "models.test.mjs", "board-work-model.test.mjs", "process-update.test.mjs", "automations.test.mjs", "nav.test.mjs"]);
 const runs = [
   ...readdirSync(here("./unit")).filter((f) => f.endsWith(".test.mjs")).sort().map((f) => ({
     name: `unit/${f}`, args: [...(needsStubs.has(f) ? ["--import", here("./unit/stubs/register.mjs")] : []), here(`./unit/${f}`)] })),
