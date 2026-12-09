@@ -271,8 +271,11 @@ def occupied_issues(state, terminals):
                 task.get("stage") not in {"complete","done","recover-development","await-split-delivery","owner-decision"}
                 and key not in state.get("landedTasks",{})):
             occupied.add(int(key))
-    for action in state.get("actions",{}).values():
+    for receipt, action in state.get("actions",{}).items():
         terminal=action.get("terminal")
+        if (not terminal and action.get("transport") == "send-claimed" and action.get("status") == "reserved"
+                and action.get("epoch") == state.get("epoch") and type(action.get("issue")) is int):
+            terminal = getattr(terminals, "pending_by_receipt", {}).get(receipt)
         issue=action.get("issue")
         if terminal in terminals:
             occupied.discard(terminal)
