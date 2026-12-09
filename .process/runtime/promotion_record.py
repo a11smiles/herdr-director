@@ -165,17 +165,25 @@ def train_metadata_check_passed(slug, branch, train, changed, read=query):
     return any(job["name"]==receipt and job["status"]=="completed" and job["conclusion"]=="success" for job in jobs)
 
 
+class TrainRejected(Refused):
+    """A measured final failure ends this promotion slot."""
+
+
 def current_train_checks(binding, train, run=subprocess.run):
     """Use the train PR's current job results. The commit rollup also counts superseded runs."""
     gate = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/qa-gate-check.py"))
-    if any(row["id"]=="codeql" for row in binding["project"].get("matrix",[])):
-        return not gate["check_scanning"](str(train["pr"]),binding["slug"],train["head"],
-                                          binding["project"].get("codeScanningBillingException") is True)
     result = run(["gh","pr","checks",str(train["pr"]),"--repo",binding["slug"],"--json","name,bucket"],
                  text=True,capture_output=True,timeout=90)
     if result.returncode not in (0,1,8) or not result.stdout.strip():
         return False
     checks = json.loads(result.stdout)
+    failed = [row["name"] for row in checks if row["bucket"] in {"fail","cancel"}]
+    if failed:
+        raise TrainRejected("failed hosted checks: "+", ".join(failed))
+    if any(row["id"]=="codeql" for row in binding["project"].get("matrix",[])):
+        if gate["check_scanning"](str(train["pr"]),binding["slug"],train["head"],
+                                  binding["project"].get("codeScanningBillingException") is True):
+            return False
     return bool(checks) and all(row["bucket"] in (("pass",) if gate["SCANNING"].fullmatch(row["name"])
                                                   else gate["PASSING_CHECKS"]) for row in checks)
 
@@ -196,12 +204,14 @@ def promote_verified(binding,observation,prepared,storage,lock,*,run=subprocess.
                 or hashlib.sha256(pull["body"].encode()).hexdigest()!=train["body"]):
             raise ReviewEvidenceChanged("the hosted train changed after provenance review")
         if pull["unresolved"]:
-            raise Refused("train has unresolved review threads")
+            raise TrainRejected("train has unresolved review threads")
+        if pull.get("mergeable")=="CONFLICTING" or pull["mergeState"]=="DIRTY":
+            raise TrainRejected("train conflicts with the default branch")
         if pull["draft"]:
             run(["gh","pr","ready",str(train["pr"]),"--repo",binding["slug"]],check=True,cwd=source["root"],
                 pass_fds=(lock,),text=True,capture_output=True,timeout=90)
             return None
-        if pull["mergeState"] not in ("CLEAN","HAS_HOOKS","UNSTABLE") or not current_train_checks(binding,train):
+        if not current_train_checks(binding,train) or pull["mergeState"] not in ("CLEAN","HAS_HOOKS","UNSTABLE"):
             return None
         changed = max(filter(None,(pull["lastEditedAt"],pull["readyAt"])),default=None)
         if not pull["readyAt"] or not train_metadata_check_passed(binding["slug"],branch,train,changed):

@@ -295,6 +295,8 @@ def stamp_promotion(store,machine,epoch,slot,observation,report,preparation=None
             record["promotion"] = observation
             if preparation and preparation["next"]=="empty-promotion":
                 record.update(state="complete",result="empty-train",receipt=preparation["emptyEvidence"])
+            elif preparation and preparation["next"]=="reject-train":
+                record.update(state="complete",result="rejected-train",receipt=preparation["rejection"])
             if preparation and preparation["next"]=="resolve-train-security-findings":
                 record.update(state="complete",result="assembly-security-failed",receipt=preparation["principalReport"]["assessment"])
         else:

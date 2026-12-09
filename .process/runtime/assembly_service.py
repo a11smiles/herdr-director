@@ -21,7 +21,7 @@ from .journal import Conflict
 from .plans import read_plan,save_bytes
 from .pull_review import review_checkout,ReviewEvidenceChanged
 from .train_source import git
-from .train_provenance import draft_provenance
+from .train_provenance import draft_provenance, SCRIPTED_PROVENANCE_STEPS, script_verdict
 from .train_report import publish_report,report_confirmed
 from .train_bisect import train_prefixes,next_probe
 
@@ -200,44 +200,15 @@ class AssemblyService:
                         return
                     result = metadata(binding,job["publication"],storage,lock.fileno())
                     update = dict(metadata=result,next="review-train-provenance")
-                elif step=="review-train-provenance":
+                elif step in {"reconcile-train-provenance-limit","correct-train-description"}:
+                    update = dict(state="complete",next="reject-train",result="rejected-train",
+                                  receipt=job.get("assessment") or job["provenance"])
+                elif step in SCRIPTED_PROVENANCE_STEPS:
                     result = provenance(binding,job["publication"],job["metadata"],storage)
-                    update = dict(provenance=save_bytes(storage,canonical(result)),next="assess-train-provenance")
-                elif step=="assess-train-provenance" and self.assess:
-                    try:
-                        action = self.assess(slot,job,storage)
-                    except ReviewEvidenceChanged:
-                        update = dict(next="verify-train-metadata")
-                    except BudgetExhausted:
-                        update = dict(next="reconcile-train-provenance-limit")
-                    else:
-                        if not action or action["status"]!="settled":
-                            continue
-                        next_step = {"approved":"report-train-provenance","revision-required":"correct-train-description",
-                                     "exhausted":"reconcile-train-provenance-limit"}[action["disposition"]]
-                        update = dict(next=next_step,provenanceReview=action["id"],assessment=action["assessment"])
-                elif step in {"report-train-provenance","correct-train-description"}:
-                    _,live = self.store.read()
-                    check_epoch(live,state["epoch"])
-                    if not self.enabled() or live["owner"]["machine"]!=self.cfg["machine"] or live["jobs"][slot]!=job:
-                        return
-                    action = live["actions"][job["provenanceReview"]]
-                    try:
-                        correction = step=="correct-train-description"
-                        receipt = report(binding,job,action,storage,lock.fileno(),correction=correction)
-                        update = (dict(next="review-train-provenance",descriptionCorrection=receipt) if correction
-                                  else dict(next="verify-reported-train",provenanceReport=receipt))
-                    except ReviewEvidenceChanged:
-                        update = dict(next="verify-train-metadata")
-                elif step=="verify-reported-train":
-                    latest = provenance(binding,job["publication"],job["metadata"],storage)
-                    digest = save_bytes(storage,canonical(latest))
-                    reviewed = state["actions"][job["provenanceReview"]]["evidence"]
-                    prior = json.loads(read_plan(storage,reviewed))
-                    if latest["body"]==job["provenanceReport"]["body"] and report_confirmed(prior,latest):
-                        update = dict(state="complete",result="verified-draft",receipt=digest)
-                    else:
-                        update = dict(next="assess-train-provenance",provenance=digest)
+                    digest = save_bytes(storage,canonical(result))
+                    accepted = script_verdict(result)
+                    update = dict(state="complete",next="verified-draft" if accepted else "reject-train",
+                                  result="verified-draft" if accepted else "rejected-train",receipt=digest)
                 else:
                     continue
                 for _ in range(8):

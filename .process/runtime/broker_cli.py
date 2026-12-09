@@ -20,7 +20,7 @@ from .task_publication import TaskPublication
 from .promotion import PromotionService
 from .assembly_service import AssemblyService
 from .scheduled_review import ScheduledReview
-from .reviewer_launch import launch_reviewer,launch_train_provenance,launch_principal,run_task_security
+from .reviewer_launch import launch_reviewer,launch_principal,run_task_security
 from .delivery_publish import publish
 from .adjudication import ReviewService
 from .alerts import queue_question
@@ -462,10 +462,8 @@ def main(argv=None):
                 return current.get("dispatchEnabled") is True and train_enabled()
             def assess_principal(slot,job,storage,observe):
                 return launch_principal(cfg,store,capacity,workers_enabled,slot,job,storage,observe)
-            def assess_train(slot,job,storage):
-                return launch_train_provenance(cfg,store,capacity,workers_enabled,slot,job,storage)
-            promotions = PromotionService(cfg,store,train_enabled,principal=assess_principal,provenance=assess_train)
-            assemblies = AssemblyService(cfg,store,train_enabled,assess=assess_train)
+            promotions = PromotionService(cfg,store,train_enabled,principal=assess_principal)
+            assemblies = AssemblyService(cfg,store,train_enabled)
             def dispatch_enabled():
                 return configuration(args.config).get("dispatchEnabled") is True and bool(automation_window(cfg,store.read()[1]))
             from .registration import activate_start_defaults

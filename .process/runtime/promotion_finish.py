@@ -4,14 +4,14 @@ import json
 from .authority import canonical
 from .dispatch import BudgetExhausted,Refused
 from .plans import read_plan,save_bytes
-from .promotion_record import final_description,publish_final_description,promote_verified
+from .promotion_record import final_description,publish_final_description,promote_verified,TrainRejected
 from .pull_review import ReviewEvidenceChanged
-from .train_provenance import draft_provenance
+from .train_provenance import draft_provenance, SCRIPTED_PROVENANCE_STEPS, script_verdict
 from .train_report import publish_report,report_confirmed
 
 
 WRITES = {"publish-final-description","report-train-provenance","correct-train-description"}
-STEPS = WRITES|{"verify-promotion-provenance","review-train-provenance","assess-train-provenance",
+STEPS = SCRIPTED_PROVENANCE_STEPS|WRITES|{"verify-promotion-provenance","review-train-provenance","assess-train-provenance",
                "verify-reported-train","merge-verified-train"}
 
 
@@ -40,41 +40,23 @@ def finish(binding,observation,slot,candidate,state,storage,lock,read_record,obs
         digest = write(binding,intent,storage,lock)
         new_observation = confirm_body(digest)
         changes = dict(next="review-train-provenance",publication=intent["publication"],metadata=intent["metadata"])
-    elif step in {"review-train-provenance","verify-reported-train"}:
+    elif step in SCRIPTED_PROVENANCE_STEPS:
         latest = measure(binding,candidate["publication"],candidate["metadata"],storage)
         digest = save_bytes(storage,canonical(latest))
         if latest["body"]!=observation["train"]["body"]:
             raise ReviewEvidenceChanged("promotion body changed during its provenance check")
-        changes = dict(next="assess-train-provenance",provenance=digest)
-        if step=="verify-reported-train" and latest["body"]==candidate["provenanceReport"]["body"]:
-            action = state["actions"][candidate["provenanceReview"]]
-            prior = json.loads(read_plan(storage,action["evidence"]))
-            if report_confirmed(prior,latest):
-                changes = dict(next="merge-verified-train",verifiedProvenance=digest)
-    elif step=="assess-train-provenance":
-        if not assess:
-            return observation,None,None
-        try:
-            action = assess(slot,candidate,storage)
-        except BudgetExhausted:
-            changes = dict(next="reconcile-promotion-provenance-limit")
+        if script_verdict(latest):
+            changes = dict(next="merge-verified-train",verifiedProvenance=digest,
+                           provenanceReport=dict(body=latest["body"]))
         else:
-            if not action or action["status"]!="settled":
-                return observation,None,None
-            following = {"approved":"report-train-provenance","revision-required":"correct-train-description",
-                         "exhausted":"reconcile-promotion-provenance-limit"}[action["disposition"]]
-            changes = dict(next=following,provenanceReview=action["id"],assessment=action["assessment"])
-    elif step in {"report-train-provenance","correct-train-description"}:
-        correction = step=="correct-train-description"
-        action = state["actions"][candidate["provenanceReview"]]
-        fence()
-        published = report(binding,candidate,action,storage,lock,correction=correction)
-        new_observation = confirm_body(published["body"])
-        changes = (dict(next="review-train-provenance",descriptionCorrection=published) if correction
-                   else dict(next="verify-reported-train",provenanceReport=published))
+            changes = dict(next="reject-train",rejection=digest)
     elif step=="merge-verified-train":
         fence()
-        result = merge(binding,observation,candidate,storage,lock)
+        try:
+            result = merge(binding,observation,candidate,storage,lock)
+        except TrainRejected as error:
+            rejection = save_bytes(storage,canonical(dict(train=observation,reason=str(error))))
+            return observation,dict(candidate,next="reject-train",rejection=rejection),None
         if result is None:
             return observation,candidate,None
         landed = observe(binding,slot)

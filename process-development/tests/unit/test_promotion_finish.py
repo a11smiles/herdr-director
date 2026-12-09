@@ -54,7 +54,24 @@ class PromotionFinishTests(unittest.TestCase):
                                      (1,[("validate","fail")],False),(0,[("CodeQL","skipping")],False),(0,[],False)):
             with self.subTest(checks=checks):
                 observed = Mock(returncode=code,stdout=json.dumps([dict(name=n,bucket=b) for n,b in checks]))
-                self.assertEqual(current_train_checks(binding,train,Mock(return_value=observed)),expected)
+                if code==1:
+                    from kit.runtime.promotion_record import TrainRejected
+                    with self.assertRaisesRegex(TrainRejected,"failed hosted checks: validate"):
+                        current_train_checks(binding,train,Mock(return_value=observed))
+                else:
+                    self.assertEqual(current_train_checks(binding,train,Mock(return_value=observed)),expected)
+
+    def test_script_resumes_old_review_slots_without_dispatching_an_agent(self):
+        from kit.runtime.train_provenance import SCRIPTED_PROVENANCE_STEPS
+        with tempfile.TemporaryDirectory() as tmp:
+            for step in SCRIPTED_PROVENANCE_STEPS:
+                for code,manual,expected in [(0,[],"merge-verified-train"),(0,[1],"reject-train"),(2,[],"reject-train")]:
+                    with self.subTest(step=step,code=code,manual=manual):
+                        packet=dict(body="body",report=dict(exit=code,manual=manual))
+                        _,result,_=finish({},dict(train=dict(body="body")),"slot",
+                            dict(next=step,publication={},metadata={}),{},Path(tmp),None,None,None,None,
+                            Mock(side_effect=AssertionError("unexpected agent dispatch")),measure=Mock(return_value=packet))
+                        self.assertEqual(result["next"],expected)
 
     def test_pending_or_failed_checks_and_unresolved_threads_keep_the_merge_writer_idle(self):
         from contextlib import nullcontext
