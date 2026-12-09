@@ -271,6 +271,12 @@ try {
       if (!added.has(commit)) continue;
       const note = git("cat-file","blob",blob);
       if (Buffer.byteLength(note)>16384) throw Error("agent note exceeds its size limit");
+      let entry;
+      try { entry = JSON.parse(note); } catch { entry = null; }
+      const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
+      if (!record(entry) || entry.schemaVersion !== 1 || !["agent","session","lines"].every(key => record(entry[key]))) {
+        throw Error("Invalid commit attribution for "+commit+". Correct its refs/notes/agent note before settling: schemaVersion must be 1 and agent, session and lines must be objects.");
+      }
       notes[commit] = note;
     }
     const noteBytes = Buffer.from(JSON.stringify(notes));
