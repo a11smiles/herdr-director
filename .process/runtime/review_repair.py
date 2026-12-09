@@ -74,6 +74,15 @@ def admit_repair(state, issue, rejection, epoch):
     return action
 
 
+def conflict_reference(storage, rejection):
+    from .task_source import validate_source
+    packet = json.loads(read_plan(storage, rejection["record"]))
+    record = packet.get("record", packet)
+    if record["train"] != rejection["train"]:
+        raise Refused("repair comparison belongs to a different train")
+    return validate_source(dict(ref="refs/heads/"+record["train"], revision=record["head"]))
+
+
 def prepare_repair_checkout(cfg, action):
     from .config import project_binding
     from .task_source import materialize_source
@@ -84,7 +93,8 @@ def prepare_repair_checkout(cfg, action):
             or (pulls[0]["headRepository"] or "").casefold()!=cfg["project"].casefold()):
         raise Refused("repair checkout requires the registered task's current PR head")
     pinned = materialize_source(cfg, dict(ref=f"refs/pull/{action['repairPr']}/head", revision=action["inputHead"]))
-    return dict(root=pinned["repository"])
+    reference = conflict_reference(Path(cfg["witness"]).with_suffix(".build-evidence"), action["trainRejection"])
+    return dict(root=pinned["repository"], repairReference=materialize_source(cfg,reference))
 
 
 def delegate_repair(channel, issue, rejection):
@@ -111,6 +121,7 @@ def delegate_repair(channel, issue, rejection):
     spec = cfg["targets"]["development"]
     def send(assigned):
         brief = ("Read packet.json in /run/process-grant. Acknowledge with process-worker ack. "
+                 "Compare the conflicted files with refs/process/repair-target in your checkout. "
                  "Repair only the recorded train conflict in the assigned PR checkout. "
                  "Run the affected tests and submit the corrected commit using process-worker settle approved.")
         command = launch_argv(spec["harness"], spec["role"], brief, spec.get("model"))
