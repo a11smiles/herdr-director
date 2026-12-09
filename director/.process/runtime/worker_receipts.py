@@ -167,6 +167,11 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
             "--env=HC_TERMINAL_ID",*role,*argv[pos:]]
 
 
+def release_worker_grant(area, project, action_id):
+    release(area, project, action_id)
+    (area/"grant/key").unlink(missing_ok=True)
+
+
 def receive(cfg, store, action_id, *, enabled=None):
     area = action_area(cfg,action_id)
     _, state = store.read()
@@ -408,8 +413,7 @@ def receive(cfg, store, action_id, *, enabled=None):
         if action.get("existingPr") and action["disposition"]=="approved":
             from .reviewer_launch import publish_existing_qa
             publish_existing_qa(cfg,action)
-        release(area,cfg["project"],action_id)
-        (area/"grant/key").unlink(missing_ok=True)
+        release_worker_grant(area, cfg["project"], action_id)
     return action
 
 

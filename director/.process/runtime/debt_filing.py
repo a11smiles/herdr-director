@@ -71,7 +71,7 @@ def verify_filing(packet,action,spec,outcome):
 
 
 def observe_filing_exit(cfg, store, observed, enabled, *, read=launch_info):
-    from .worker_receipts import action_area
+    from .worker_receipts import action_area, release_worker_grant
     tip, state = store.read()
     receipt = observed["id"]
     owner = state.get("owner") or {}
@@ -82,11 +82,18 @@ def observe_filing_exit(cfg, store, observed, enabled, *, read=launch_info):
     outbox = action_area(cfg, receipt) / "outbox"
     if not outbox.is_dir() or (outbox / "ack.json").exists():
         return
-    info = read(receipt, worker_launch_parent(state, receipt), cfg["worktree"])
-    if (not info or info["address"] != observed["terminal"] or info["state"] != "finished"
-            or (outbox / "ack.json").exists() or not enabled()):
+    action = state["actions"][receipt]
+    if not action.get("filingExitConfirmed"):
+        info = read(receipt, worker_launch_parent(state, receipt), cfg["worktree"])
+        if (not info or info["address"] != observed["terminal"] or info["state"] != "finished"
+                or (outbox / "ack.json").exists() or not enabled()):
+            return
+        action["filingExitConfirmed"] = True
+        tip = store.append(tip, state)
+    if not enabled():
         return
-    state["actions"][receipt].update(status="settled", disposition="exhausted" if observed["ordinal"] >= 5 else "interrupted")
+    release_worker_grant(outbox.parent, cfg["project"], receipt)
+    action.update(status="settled", disposition="exhausted" if observed["ordinal"] >= 5 else "interrupted")
     store.append(tip, state)
 
 
