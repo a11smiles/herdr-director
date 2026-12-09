@@ -61,7 +61,7 @@ class PaletteFixture:
             number,url=self.issue("Task","Supply the "+color+" input",
                 f"### Outcome\nProvide the {color} palette input.\n\n### Acceptance criteria\n"
                 +f"- [ ] 1. The root file `{path}` contains exactly `{color}` followed by a single newline.\n\n"
-                +"### Area\n- Lane: Trivial\n\n### Context\n- Budget: Unmeasured (development, QA, delivery).\n"
+                +"### Area\n- Lane: Standard\n\n### Context\n- Budget: Unmeasured (development, QA, delivery).\n"
                 +f"- Blocked by: none.\n- Verification: `printf '{color}\\n' | cmp - {path}` exits zero.\n\n"
                 +f"### Write scope\n- `{path}`\n",parent)
             items.append(self.assign_iteration(url))

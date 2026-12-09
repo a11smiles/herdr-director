@@ -80,7 +80,7 @@ class RequirementRefillTests(unittest.TestCase):
             if cap==3:
                 observed.remove("t82")
             broker=Broker(slug,store,authority,{"refinement":send,"development":send},machine="m",capacity=lambda:(cap,observed))
-            channel=DirectorChannel(cfg,store,broker,authority)
+            channel=DirectorChannel(cfg,store,broker,authority,team_transport=send)
             self.addCleanup(channel.close)
             mount_mailbox(cfg,receipt,["docker","run","fixture"])
             run=partial(director_command,channel,mailbox(cfg,receipt))
@@ -299,5 +299,5 @@ class RequirementRefillTests(unittest.TestCase):
                 self.assertEqual(run("next")["next"],"no-eligible-task")
                 self.assertEqual(launches,[10,13,20,11,30])
                 saved=store.read()[1]["tasks"]
-                self.assertTrue(all(saved[str(n)]["active"] for n in launches))
+                self.assertTrue(all(str(n) in store.read()[1]["issueTeams"] for n in launches))
                 self.assertNotIn("12",saved)

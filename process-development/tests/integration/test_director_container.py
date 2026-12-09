@@ -64,7 +64,9 @@ class DirectorContainerTests(unittest.TestCase):
             (build/"Dockerfile").write_text("FROM process-vetting-harnesses:disposable\n"
                 "ENV PATH=/probe:$PATH\nCOPY --chmod=755 codex /probe/codex\n")
             (build/"codex").write_text("#!/bin/sh\nset -eu\ntest -t 0\n"
-                "case \"$*\" in *'Assigned role: reviewer'*) "
+                "case \"$*\" in *'Assigned role: application-architect'*) "
+                "/run/process-grant/process-worker ack; /run/process-kit/bin/process-director dispatch-role 11 reviewer; read line;; "
+                "*'Assigned role: reviewer'*) "
                 "node -e 'const r=require(\"/run/process-grant/guidance/instructions.json\").rules;"
                 "if(r.sessionCap.value!==1 || r.planReviewer.value.harness!==\"codex\" || "
                 "!r.launch.value.includes(\"--dangerously-bypass-approvals-and-sandbox\"))process.exit(1)' ; "
@@ -120,7 +122,8 @@ class DirectorContainerTests(unittest.TestCase):
                 installedHerdr=str(source),workerImage=image,dispatchEnabled=True,
                 automaticSources=True,sessionCap=1,
                 checkoutRoot=str(root/"workers"),taskSources={"11":dict(repository=str(project),revision=revision)},
-                targets={"plan":dict(role="reviewer",harness="codex",brief="Review the supplied plan.")},
+                targets={"plan":dict(role="reviewer",harness="codex",brief="Review the supplied plan."),
+                         "refinement":dict(role="application-architect",harness="codex",brief="Lead the issue team.")},
                 director=dict(harness="codex",name="owner",brief="Start this project."))))
             config.chmod(0o600)
             if hosted:

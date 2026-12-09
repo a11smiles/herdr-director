@@ -59,7 +59,7 @@ class DirectorLaunchRecoveryTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv,0)
             def tick():
                 broker=Broker("fixture",store,authority,{"plan":send},machine="host",capacity=lambda:(2,occupied))
-                channel=DirectorChannel(cfg,store,broker,authority)
+                channel=DirectorChannel(cfg,store,broker,authority,team_transport=send)
                 watch=DeliveryWatch(cfg,store,lambda:True,{},director=channel)
                 try:
                     with patch("kit.runtime.task_recovery.reconcile_task_actions",
@@ -88,7 +88,8 @@ class DirectorLaunchRecoveryTests(unittest.TestCase):
             occupied.remove("t2")
             tick()
             self.assertEqual(workers,[41])
-            self.assertEqual(len(store.read()[1]["stages"]["41/plan"]),1)
+            live=store.read()[1]
+            self.assertEqual(live["actions"][live["issueTeams"]["41"]]["stage"],"issue-team")
 
     def test_resume_reconciles_before_and_after_transport_without_a_second_worker(self):
         for when in ("before-send", "claimed-before-send", "after-send", "uninterrupted"):
@@ -126,7 +127,7 @@ class DirectorLaunchRecoveryTests(unittest.TestCase):
                     return "t5"
                 def fresh():
                     broker=Broker("fixture",store,auth,{"plan":send},machine="host",capacity=lambda:(5,occupied))
-                    channel=DirectorChannel(cfg,store,broker,auth)
+                    channel=DirectorChannel(cfg,store,broker,auth,team_transport=send)
                     self.addCleanup(channel.close)
                     return channel
                 channel=fresh()

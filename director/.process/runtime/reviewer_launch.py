@@ -205,7 +205,7 @@ def send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,*,writ
             or live["actions"][action["id"]]["status"] != "reserved"):
         raise Refused("delivery reservation no longer owns the review")
     target = checkout(cfg["checkoutRoot"],source["root"],cfg["project"],action["id"],head,writable=writable)
-    if action.get("repairPr"):
+    if action.get("trainRejection"):
         from .train_source import git
         reference = source["repairReference"]
         git(target, "fetch", "--no-tags", "--depth=1", Path(reference["repository"]).resolve().as_uri(),

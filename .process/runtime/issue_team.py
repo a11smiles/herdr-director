@@ -28,6 +28,12 @@ def admit_team(channel,state,issue,epoch):
     key=hashlib.sha256(canonical([state["project"],epoch,issue,"issue-team"])).hexdigest()
     if key not in state["actions"]:
         require_capacity(state,channel.broker.capacity,issue)
+        verify_iteration=getattr(channel.broker,"check_iteration",None)
+        if verify_iteration:
+            verify_iteration(issue)
+        from .directions import require_released
+        if task.get("stage"):
+            require_released(state,issue,task["stage"])
         state["actions"][key]=dict(id=key,epoch=epoch,issue=issue,stage="issue-team",
                                    cause="issue-assignment",ordinal=1,status="reserved")
         state.setdefault("issueTeams",{})[str(issue)]=key
@@ -44,23 +50,30 @@ def assign(channel,issue,state):
         from .task_source import prepare_source,materialize_source
         from .workspace import checkout,mount_checkout
         from .pull_review import task_evidence
-        binding=project_binding(cfg["worktree"])
         prior=live.get("migrationInventory",{}).get(str(issue),{})
         if prior.get("pr"):
+            binding=project_binding(cfg["worktree"])
             pin=dict(revision=prior["head"],ref=f"refs/pull/{prior['pr']}/head")
             criteria=[row["text"] for row in task_evidence(binding,issue,prior["pr"],pin["revision"])["criteria"]]
+            source=materialize_source(cfg,pin)
         else:
-            pin=prepare_source(cfg,live,issue,binding)
             criteria=live["tasks"][str(issue)]["criteria"]
-        source=materialize_source(cfg,pin)
-        target=checkout(cfg["checkoutRoot"],source["repository"],cfg["project"],action["id"],pin["revision"],writable=False)
+            if cfg.get("automaticSources"):
+                pin=prepare_source(cfg,live,issue,project_binding(cfg["worktree"]))
+                source=materialize_source(cfg,pin)
+            else:
+                from .worker_receipts import source_for
+                source=source_for(cfg,live,issue)
+        target=checkout(cfg["checkoutRoot"],source["repository"],cfg["project"],action["id"],source["revision"],writable=False)
         area=target.parent
         spec=cfg["targets"]["refinement"]
         brief=(f"You own the delivery team for issue #{issue} until the PR is ready. "
                "Use the workspace tool. Acknowledge with /run/process-grant/process-worker ack. "
                "Run /run/process-kit/bin/process-director resume to read your issue status and available role. "
                "Coordinate each handoff with /run/process-kit/bin/process-director dispatch-role "
-               f"{issue} <role>. Read returned evidence, route fixes to development and the corrected head "
+               f"{issue} <role>. If the reply contains assignment, perform that stage yourself. Read its "
+               "instructions file and use its grant, outbox and checkout for every stage command. "
+               "Read returned evidence, route fixes to development and the corrected head "
                "back to independent QA. When waiting for a worker, finish this response and stay available "
                "for the broker's resume message. Never declare a result for a specialist.")
         args=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
@@ -72,12 +85,15 @@ def assign(channel,issue,state):
         replies=area/"grant"/"team-replies"
         replies.mkdir(mode=0o755,exist_ok=True)
         pos=worker.index(image)
-        worker[pos:pos]=["--env=PROCESS_DIRECTOR_REQUESTS=/run/process-outbox",
+        stage_out=area/"stage-out"
+        stage_out.mkdir(mode=0o755,exist_ok=True)
+        worker[pos:pos]=["--mount",f"type=bind,source={stage_out},target=/run/team-stage-out",
+                         "--env=PROCESS_DIRECTOR_REQUESTS=/run/process-outbox",
                          "--env=PROCESS_DIRECTOR_REPLIES=/run/process-grant/team-replies"]
         worker=governed_command(spec,worker,image,area/"grant")
         return send_herdr(helper(live["owner"]["terminal"],"architect-"+action["id"][:20],
                          cfg["worktree"],action["id"],worker,project=cfg["project"],issue=issue,role=spec["role"]))
-    return deliver(channel.store,issue,"issue-team","issue-assignment",state["epoch"],send,
+    return deliver(channel.store,issue,"issue-team","issue-assignment",state["epoch"],channel.team_transport or send,
                    admit=lambda current,n,stage,cause,epoch:admit_team(channel,current,n,epoch))
 
 
@@ -91,11 +107,50 @@ def member_request(channel,area,state,lead,packet):
         return team_status(channel,state,issue)
     if packet["operation"]!="dispatch-role" or packet.get("issue")!=issue:
         raise Refused("architect mailbox is limited to its own issue")
-    token=team_request.set(dict(lead=lead["id"],nonce=packet["nonce"]))
+    context=dict(lead=lead["id"],nonce=packet["nonce"])
+    if str(issue) in state.get("tasks",{}):
+        status=team_status(channel,state,issue)
+        if status["selfStage"]:
+            context["selfStage"]=status["stage"]
+    token=team_request.set(context)
     try:
-        return channel.dispatch_member(area,packet,state)
+        result=channel.dispatch_member(area,packet,state)
+        if result.get("architectRequest",{}).get("selfStage"):
+            return dict(result,assignment=stage_packet(result["id"]))
+        return result
     finally:
         team_request.reset(token)
+
+
+def performs_in_lead(targets,stage,lane):
+    if stage=="qa":
+        return lane=="Trivial"
+    return stage in {"refinement","completion"} and targets[stage]["role"]==targets["refinement"]["role"]
+
+
+def stage_packet(receipt):
+    base="/run/process-grant/team-stages/"+receipt
+    return dict(workspace=base+"/checkout",grant=base+"/grant",outbox="/run/team-stage-out/"+receipt,
+                instructions=base+"/brief.txt")
+
+
+def attach_stage(lead_area,stage_area,receipt,brief):
+    """The parent mounts grant read-only. Only receipt-specific output is writable by the worker UID."""
+    shared=lead_area/"grant/team-stages"/receipt
+    shared.mkdir(mode=0o755,parents=True)
+    for name in ("grant","checkout"):
+        original=stage_area/name
+        original.rename(shared/name)
+        original.symlink_to(shared/name,target_is_directory=True)
+    out=stage_area/"outbox"
+    assigned=lead_area/"stage-out"/receipt
+    out.rename(assigned)
+    out.symlink_to(assigned,target_is_directory=True)
+    packet=stage_packet(receipt)
+    (shared/"brief.txt").write_text(brief.replace("/run/process-grant",packet["grant"])+
+        "\nFor each work command set PROCESS_WORKER_GRANT="+packet["grant"]+
+        " and PROCESS_WORKER_OUTBOX="+packet["outbox"]+". Work from "+packet["workspace"]+".")
+    return packet
 
 
 def team_status(channel,state,issue):
@@ -111,11 +166,30 @@ def team_status(channel,state,issue):
     elif task and (stage=="recover-development" or (not task.get("active") and correction_for_head(state,issue,task))):
         stage="development"
     elif not task and prior.get("pr"):
-        stage="development" if rejection_for_assignment(state,dict(prior,issue=issue)) else "qa"
-    return dict(issue=issue,stage=stage,role=channel.cfg["targets"].get(stage,{}).get("role"),
+        stage="development" if (rejection_for_assignment(state,dict(prior,issue=issue))
+                                or rejected_qa(state,issue,prior)) else "qa"
+    from .scope_intake import delivery_lane
+    lane=delivery_lane(channel.cfg,task) if stage=="qa" and task else None
+    local=bool(task and performs_in_lead(channel.cfg["targets"],stage,lane))
+    target="refinement" if local else stage
+    active=state["actions"].get(task.get("active"),{})
+    own=stage_packet(active["id"]) if active.get("architectRequest",{}).get("selfStage") else None
+    return dict(issue=issue,stage=stage,role=channel.cfg["targets"].get(target,{}).get("role"),
+                selfStage=local,assignment=own,reviewVerdict=(state["actions"].get(
+                    state.get("issueTeams",{}).get(str(issue)),{})).get("reviewVerdict"),
                 pr=prior.get("pr"),head=prior.get("head"),criteria=task.get("criteria",[]),
                 actions=[{k:a[k] for k in ("id","stage","status","disposition","terminal","inputHead","head","finding")
                           if k in a} for a in rows])
+
+
+def rejected_qa(state,issue,pull):
+    history=state["stages"].get(f"{issue}/qa",[])
+    if history:
+        verdict=state["actions"][history[-1]]
+        if (verdict.get("existingPr")==pull.get("pr") and verdict.get("inputHead")==pull.get("head")
+                and verdict.get("status")=="settled" and verdict.get("disposition")=="revision-required"
+                and verdict.get("assessment")):
+            return verdict
 
 
 def record_team_verdict(state,issue,receipt,*,approved):
@@ -131,11 +205,11 @@ def record_team_verdict(state,issue,receipt,*,approved):
 def wake_architect(channel,area,state,lead):
     from .herdr import find_launch
     from .worker_receipts import publish_grant_reply
-    receipts=sorted(row["id"] for row in state["actions"].values()
+    receipts=sorted((row["id"],row.get("repairPublication")) for row in state["actions"].values()
                     if row.get("architectRequest",{}).get("lead")==lead["id"] and row["status"]=="settled")
     if not receipts:
         return
-    path=area/("wake-"+hashlib.sha256(canonical(receipts)).hexdigest())
+    path=area/("wake-"+hashlib.sha256(canonical([receipts,lead.get("reviewVerdict")])).hexdigest())
     if path.exists() or not channel.enabled():
         return
     _,live=channel.store.read()
@@ -151,15 +225,26 @@ def wake_architect(channel,area,state,lead):
 
 def service(channel):
     _,state=channel.store.read()
+    for key,job in list(channel.mailbox_jobs.items()):
+        if job.done():
+            if job.exception():
+                print("Issue architect mailbox",key,type(job.exception()).__name__,file=sys.stderr,flush=True)
+            del channel.mailbox_jobs[key]
     for key in (state or {}).get("issueTeams",{}).values():
         lead=state["actions"][key]
-        if lead["epoch"]==state["epoch"] and lead["status"]=="acknowledged":
-            try:
-                area=action_area(channel.cfg,key)
-                wake_architect(channel,area,state,lead)
-                service_request(channel,area,state,lead)
-            except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
-                print("Issue architect mailbox",lead["issue"],type(error).__name__,file=sys.stderr,flush=True)
+        if lead.get("readyReceipt") and lead["status"]=="settled":
+            area=action_area(channel.cfg,key)
+            if area.is_dir() and not (area/"received-settle").exists():
+                (area/"received-settle").touch(mode=0o600)
+            continue
+        if lead["epoch"]==state["epoch"] and lead["status"]=="acknowledged" and key not in channel.mailbox_jobs:
+            channel.mailbox_jobs[key]=channel.mailboxes.submit(service_lead,channel,state,lead)
+
+
+def service_lead(channel,state,lead):
+    area=action_area(channel.cfg,lead["id"])
+    service_request(channel,area,state,lead)
+    wake_architect(channel,area,state,lead)
 
 
 def service_request(channel,area,state,lead):

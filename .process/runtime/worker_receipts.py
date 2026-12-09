@@ -200,7 +200,7 @@ def receive(cfg, store, action_id, *, enabled=None):
             if head == action["inputHead"]:
                 raise Refused("repair settlement needs a corrected commit")
             source = materialize_source(cfg, dict(ref=f"refs/pull/{action['repairPr']}/head", revision=action["inputHead"]))
-            scope = action["trainRejection"]["drop"]["files"]
+            scope = action["approvedRepairFiles"] if action.get("qaRejection") else action["trainRejection"]["drop"]["files"]
         else:
             text = read_plan(Path(cfg["witness"]).with_suffix(".plans"),action["plan"]).decode()
             scope = extract_scope(text,state["tasks"][str(action["issue"])]["criteria"])
@@ -417,6 +417,12 @@ def receive(cfg, store, action_id, *, enabled=None):
                         or current.get("owner")!=state.get("owner") or current.get("retirement")):
                     raise Refused("repair publication lost its confirmed revision")
                 saved["repairPublication"] = publication
+                prior=current.get("migrationInventory",{}).get(str(saved["issue"]),{})
+                if (publication=="published" and saved.get("qaRejection") and
+                        (prior.get("pr"),prior.get("head"))==(saved["repairPr"],saved["inputHead"])):
+                    prior["head"]=saved["head"]
+                    prior.pop("planGate",None)
+                    prior.pop("delivery",None)
                 try:
                     store.append(tip, current)
                     break
@@ -496,11 +502,6 @@ class ReceiptCollector:
             if not re.fullmatch("[a-f0-9]{64}", action_id) or now < self.retry_after.get(action_id, 0):
                 continue
             settled=area/"received-settle"
-            if not settled.exists() and (area/"grant/team-replies").is_dir():
-                _,live=self.store.read()
-                team=(live or {}).get("actions",{}).get(action_id,{})
-                if team.get("status")=="settled" and team.get("readyReceipt"):
-                    settled.touch(mode=0o600)
             if settled.exists() and (area/"received-reports").exists():
                 continue
             ack_ready = (area/"outbox/ack.json").is_file() and not (area/"received-ack").exists()

@@ -123,7 +123,7 @@ class DirectorPipeline(unittest.TestCase):
         peak = 0
         start_confirmed = not fixture or Path(terminal["argv"][0]).name != "claude"
         stages = ("refinement","plan","development","qa")
-        observed_stages = (*stages, "conformance", "completion")
+        observed_stages = (*stages, "conformance", "completion", "issue-team")
         while True:
             state = snapshot()
             if fixture:
@@ -155,22 +155,31 @@ class DirectorPipeline(unittest.TestCase):
                         continue
                     receipt = action["id"]
                     worker = action.get("terminal")
+                    self_stage=action.get("architectRequest",{}).get("selfStage")==stage
                     if receipt not in tabs and worker in by_address:
                         row = read_json("hc","get","--json",worker)
                         labels = row["labels"]
-                        self.assertEqual(labels["process.action"],receipt)
+                        lead=state["issueTeams"][str(issue)]
+                        self.assertEqual(labels["process.action"],lead if self_stage else receipt)
                         self.assertEqual(labels["process.project"],project)
+                        if stage=="issue-team" or self_stage:
+                            self.assertEqual(worker,state["actions"][lead]["terminal"])
+                            self.assertEqual(row["parent"],origin)
+                        else:
+                            self.assertEqual(action["architectRequest"]["lead"],lead)
+                            self.assertEqual(row["parent"],state["actions"][lead]["terminal"])
                         group = desktop_id(worker, labels["herdr.space"])
                         tab = desktop_id(worker, labels["herdr.tab"])
                         self.assertNotEqual(group,director_space)
                         self.assertEqual(spaces.setdefault(issue,group),group)
                         self.assertEqual(len(set(spaces.values())),len(spaces))
-                        self.assertNotIn(tab,[item[1] for item in tabs.values()])
-                        self.assertNotIn(worker,[item[0] for item in tabs.values()])
+                        if not self_stage and stage!="issue-team":
+                            self.assertNotIn(tab,[item[1] for item in tabs.values()])
+                            self.assertNotIn(worker,[item[0] for item in tabs.values()])
                         tabs[receipt] = (worker,tab)
                     if receipt in tabs and receipt not in visible:
                         screen = desktop.get(spaces[issue],{})
-                        role = settings["targets"][stage]["role"]
+                        role = settings["targets"]["refinement" if stage=="issue-team" or self_stage else stage]["role"]
                         for prefix in ("codex-","claude-","copilot-"):
                             role = role.removeprefix(prefix)
                         if any(t["id"]==tabs[receipt][1] and t["name"]==f"{role}-{issue}"
@@ -182,6 +191,12 @@ class DirectorPipeline(unittest.TestCase):
                     self.assertTrue(action.get("acknowledgedAt"))
                     work = progress.setdefault(issue,{})
                     task = state["tasks"][str(issue)]
+                    if stage=="issue-team":
+                        review=state["actions"][action["readyReceipt"]]
+                        self.assertEqual((review["issue"],review["stage"],review["disposition"]),
+                                         (issue,"delivery-review","approved"))
+                        self.assertEqual(action["reviewVerdict"]["head"],review["head"])
+                        work["ready"]=review["head"]
                     artifact = state["actions"].get(task.get("artifact"),{})
                     align_artifact(work,artifact.get("head"))
                     if stage in work:
@@ -211,8 +226,10 @@ class DirectorPipeline(unittest.TestCase):
                 peak=max(peak,len(working_issues(state,current_issues)))
                 live_settled = [worker for receipt,(worker,_) in tabs.items()
                                 if state["actions"][receipt]["status"]=="settled"
+                                and not state["actions"][receipt].get("architectRequest",{}).get("selfStage")
                                 and by_address.get(worker,{}).get("state")=="live"]
-                if peak>=3 and not live_settled and sum(all(stage in work for stage in stages) for work in progress.values())>=3:
+                if peak>=3 and not live_settled and sum(all(stage in work for stage in stages)
+                        and work.get("ready")==work["development"] for work in progress.values())>=3:
                     self.assertTrue(start_confirmed, "The ordinary Claude session must show the successful broker start to its user")
                     print(json.dumps(dict(epoch=epoch,peakConcurrentIssues=peak,issues=progress,sessions=spaces,tabs=tabs),sort_keys=True))
                     return

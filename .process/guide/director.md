@@ -1,5 +1,10 @@
 # Director startup
 
+Assign selected issues through `process-director dispatch <issue>`. This
+creates or reuses the issue's application architect. The architect requests
+planning, review, development and QA from inside its own issue session. Its
+team owns corrections on the issue branch until the reviewer records Ready.
+
 When the owner says “finish the current tasks and don't pick up any more,” immediately run `process-director pause-intake` and report the returned project and pause state. Continue every already registered task through its normal delivery gates. The project's signed journal preserves this setting through restarts and context clears. Read it with `process-director intake-status`. Run `process-director resume-intake` only on an explicit request to accept new tasks again. Starting or resuming a Director session does not reopen intake.
 
 Use `process-director session <action-receipt>` to check a worker visible in Herdr. It returns the project, issue, stage, terminal and observed Herdr state after checking the owning Director, checkout and current epoch. A live terminal can still be waiting for its assigned stage. Acknowledgment and settlement come from that worker's signed delivery record.

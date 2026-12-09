@@ -77,3 +77,44 @@ class IssueTeamTests(unittest.TestCase):
         self.assertEqual(lead["status"],"acknowledged")
         record_team_verdict(self.state,413,dict(receipt,status="Ready"),approved=True)
         self.assertEqual((lead["status"],lead["readyReceipt"]),("settled","delivery"))
+
+
+class ArchitectStageTests(unittest.TestCase):
+    def test_returning_pr_routes_only_its_latest_failed_qa_head_to_development(self):
+        from kit.runtime.issue_team import rejected_qa
+        state=new_state("r")
+        state["actions"]["qa"]=dict(id="qa",issue=7,stage="qa",status="settled",existingPr=5,
+                                    inputHead="a"*40,disposition="revision-required",assessment="b"*64)
+        state["stages"]["7/qa"]=["qa"]
+        self.assertEqual(rejected_qa(state,7,dict(pr=5,head="a"*40))["id"],"qa")
+        self.assertIsNone(rejected_qa(state,7,dict(pr=5,head="c"*40)))
+        self.assertIsNone(rejected_qa(state,8,dict(pr=5,head="a"*40)))
+    def test_refinement_belongs_to_the_lead_and_only_trivial_qa_can_be_a_self_check(self):
+        from kit.runtime.issue_team import performs_in_lead
+        targets={"refinement":{"role":"application-architect"},"completion":{"role":"project-manager"},
+                 "qa":{"role":"qa-analyst"}}
+        self.assertTrue(performs_in_lead(targets,"refinement","Standard"))
+        self.assertTrue(performs_in_lead(targets,"qa","Trivial"))
+        for lane in ("Standard","High",None):
+            self.assertFalse(performs_in_lead(targets,"qa",lane))
+        self.assertFalse(performs_in_lead(targets,"completion","Standard"))
+
+    def test_self_assignment_exposes_only_its_workspace_grant_and_private_outbox(self):
+        from kit.runtime.issue_team import attach_stage
+        from pathlib import Path
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            lead=root/"lead"
+            stage=root/"stage"
+            for directory in (lead/"grant",lead/"stage-out",stage/"grant",stage/"outbox",stage/"checkout"):
+                directory.mkdir(parents=True)
+            (stage/"grant"/"assignment.json").write_text("assigned")
+            (stage/"private-host-file").touch()
+            packet=attach_stage(lead,stage,"a"*64,"Read the assigned plan.")
+            visible=lead/"grant"/"team-stages"/("a"*64)
+            self.assertEqual((visible/"grant"/"assignment.json").read_text(),"assigned")
+            self.assertFalse((visible/"private-host-file").exists())
+            (lead/"stage-out"/("a"*64)/"ack.json").write_text("ack")
+            self.assertEqual((stage/"outbox"/"ack.json").read_text(),"ack")
+            self.assertIn("a"*64,packet["workspace"])

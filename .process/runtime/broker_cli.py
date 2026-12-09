@@ -193,7 +193,8 @@ def destination(config,store,stage):
                           verified_history=bool(task.get("artifact")))
         if writable:
             (target.parent/"initial-status.json").write_text(json.dumps(legacy_signal(target.parent)))
-        if "localInference" in spec:
+        self_stage=action.get("architectRequest",{}).get("selfStage")==stage
+        if "localInference" in spec and not self_stage:
             worker = provision(target.parent,config["project"],action["id"],config["workerImage"],command,spec)
         else:
             worker = worker_argv(config["workerImage"],command,terminal=True)
@@ -222,6 +223,12 @@ def destination(config,store,stage):
                 file=target.parent/"grant/directions.json"
                 file.write_text(json.dumps(directions))
                 file.chmod(0o444)
+            if self_stage:
+                from .issue_team import attach_stage
+                from .worker_receipts import action_area
+                lead=state["actions"][action["architectRequest"]["lead"]]
+                attach_stage(action_area(config,lead["id"]),target.parent,action["id"],brief)
+                return lead["terminal"]
             worker=governed_command(spec,worker,config["workerImage"],target.parent/"grant")
             call=helper(worker_launch_parent(state,action["id"]),"task-"+action["id"][:20],config["worktree"],action["id"],worker,
                         project=config["project"],issue=action["issue"],role=spec["role"])

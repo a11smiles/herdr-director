@@ -66,7 +66,7 @@ def worker_task(state, issue, receipt):
 
 
 def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new_governor_measurement=False,
-            verified_delivery_head=False,iteration_key=None,existing_qa=False,train_repair=False,repair_worker=None):
+            verified_delivery_head=False,iteration_key=None,existing_qa=False,train_repair=False,repair_worker=None,qa_repair=False):
     check_epoch(state, epoch)
     finding=state.get("incidentalFindings",{}).get(cause) if stage=="backlog-filing" and isinstance(cause,str) else None
     backlog=bool(finding and finding["issue"]==issue and finding["status"]=="awaiting-architect")
@@ -131,7 +131,7 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
             observed=state.get("migrationInventory",{}).get(str(issue),{})
             reopen=(observed.get("pr")==previous["existingPr"] and isinstance(existing_qa,str)
                     and previous.get("inputHead")!=existing_qa)
-        if train_repair and stage=="development" and previous.get("repairPr") and previous["disposition"]=="approved":
+        if (train_repair or qa_repair) and stage=="development" and previous.get("repairPr") and previous["disposition"]=="approved":
             observed = state.get("migrationInventory", {}).get(str(issue), {})
             reopen = (previous["repairPr"] == observed.get("pr") and previous.get("head") == observed.get("head")
                       and previous["inputHead"] != observed.get("head"))
@@ -151,7 +151,7 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
     if not backlog and not project_scope and not task and migrated:
         task=migrated.get("registration",{})
         repair_choice = stage == "governor" and repair_worker and worker_task(state, issue, repair_worker).get("active") == repair_worker
-        standalone = (existing_qa and stage=="qa") or (train_repair and stage=="development") or repair_choice
+        standalone = (existing_qa and stage=="qa") or ((train_repair or qa_repair) and stage=="development") or repair_choice
         if not standalone and (stage!="delivery-review" or "historyBaseline" not in task):
             raise Refused("existing PR requires its original delivery history")
     if task.get("scope_evidence") and "historyBaseline" not in task:

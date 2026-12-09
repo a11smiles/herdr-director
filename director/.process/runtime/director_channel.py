@@ -163,14 +163,17 @@ def correction_for_head(state,issue,task):
 
 
 class DirectorChannel:
-    def __init__(self, cfg, store, broker, authority,*,enabled=None,on_start=None,inventory_capacity=None):
+    def __init__(self, cfg, store, broker, authority,*,enabled=None,on_start=None,inventory_capacity=None,team_transport=None):
         self.cfg, self.store = cfg, store
         self.broker, self.authority = broker, authority
         self.inventory_capacity=inventory_capacity
+        self.team_transport=team_transport
         self.prefix = ".director-" + hashlib.sha256(cfg["project"].encode()).hexdigest() + "-"
         self.next_scan = 0
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.team_pool=ThreadPoolExecutor(max_workers=1)
+        self.mailboxes=ThreadPoolExecutor()
+        self.mailbox_jobs={}
         self.team_future=None
         self.selection = None
         self.tracker_request = None
@@ -214,6 +217,7 @@ class DirectorChannel:
 
     def close(self):
         self.team_pool.shutdown(wait=True)
+        self.mailboxes.shutdown(wait=True)
         self.pool.shutdown(wait=True)
 
     def read_resume_sources(self,nonce,state):
@@ -251,6 +255,13 @@ class DirectorChannel:
                 state.get("migrationInventory",{}).get(str(issue),{}).get("next")=="resume-existing-pr"):
             from .review_repair import delegate_repair, rejection_for_assignment
             observation = state["migrationInventory"][str(issue)]
+            from .issue_team import rejected_qa
+            qa=rejected_qa(state,issue,observation)
+            if qa:
+                if packet.get("role")!=self.cfg["targets"]["development"]["role"]:
+                    raise Refused("the signed QA finding requires the issue developer")
+                from .review_repair import delegate_qa_repair
+                return delegate_qa_repair(self,issue,qa)
             rejection = rejection_for_assignment(state, dict(observation, issue=issue))
             if rejection:
                 if packet.get("role") not in (None,self.cfg["targets"]["development"]["role"]):
@@ -263,6 +274,9 @@ class DirectorChannel:
         result,stage=bind_dispatch(area,packet,state)
         if "role" in packet:
             target=result["stage"] if result is not None else "development" if isinstance(stage,tuple) else stage
+            from .effects import team_request
+            if (team_request.get() or {}).get("selfStage")==target:
+                target="refinement"
             if self.cfg["targets"].get(target,{}).get("role")!=packet["role"]:
                 raise Refused("requested role differs from the registered next stage")
         if result is not None:
@@ -296,6 +310,9 @@ class DirectorChannel:
             if row["state"]=="pending" and row.get("action","parent-capacity")=="parent-capacity":
                 refresh_placement(self.cfg,self.store,key)
         for prior in live["actions"].values():
+            if prior.get("stage")=="issue-team" and prior["status"]=="reserved":
+                self.recover_delivery(prior)
+                continue
             source=sources.get(str(prior["issue"]),{})
             if (prior.get("status")=="reserved" and source.get("receipt")==prior["id"]
                     and source["next"]=="recover-dispatch"):
@@ -313,12 +330,29 @@ class DirectorChannel:
         current=state["actions"][receipt]
         owner=state.get("owner") or {}
         task=state.get("tasks",{}).get(str(action["issue"]),{})
+        if (current["stage"]=="issue-team" and current["epoch"]==state["epoch"]
+                and owner.get("machine")==self.cfg["machine"]):
+            observed=reconcile_launch(self.store,receipt,self.cfg["machine"],
+                        lambda key,parent:find_launch(key,parent,self.cfg["worktree"]))
+            if observed.get("transport")=="not-sent" and observed["status"]=="reserved" and self.enabled():
+                from .directions import dispatch_hold
+                if dispatch_hold(state,current["issue"],task.get("stage") or "issue-team"):
+                    return observed
+                try:
+                    require_capacity(state,self.broker.capacity,current["issue"])
+                except CapacityFull:
+                    return observed
+                return self.assign_team(current["issue"],state)
+            return observed
         if ((current.get("repairPr") or (current.get("existingPr") and current["stage"]=="qa")) and current["status"]=="reserved"
                 and owner.get("machine")==self.cfg["machine"] and current["epoch"]==state["epoch"]):
             observed=reconcile_launch(self.store,receipt,self.cfg["machine"],
                         lambda key,parent:find_launch(key,parent,self.cfg["worktree"]))
             if observed["status"]=="reserved" and observed.get("transport")=="not-sent" and self.enabled():
-                if current.get("repairPr"):
+                if current.get("qaRejection"):
+                    from .review_repair import delegate_qa_repair
+                    delegate_qa_repair(self,current["issue"],state["actions"][current["qaRejection"]])
+                elif current.get("repairPr"):
                     from .review_repair import delegate_repair
                     delegate_repair(self,current["issue"],current["trainRejection"])
                 else:
@@ -482,7 +516,7 @@ class DirectorChannel:
             return
         self.next_scan = now + 1
         from .issue_team import service
-        if self.cfg.get("automaticSources") and (self.team_future is None or self.team_future.done()):
+        if self.cfg.get("checkoutRoot") and (self.team_future is None or self.team_future.done()):
             if self.team_future and self.team_future.exception():
                 print("Issue mailbox polling failed",type(self.team_future.exception()).__name__,file=sys.stderr,flush=True)
             self.team_future=self.team_pool.submit(service,self)

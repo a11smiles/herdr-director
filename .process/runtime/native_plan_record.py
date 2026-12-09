@@ -78,6 +78,8 @@ def verify_existing(request):
         native["check_plan"](number,record["versions"][version-1]["text"],body,record)
         native["require_findings"](number,record)
         result.update(approved=True,version=version,plan=record["approved"]["sha256"])
+        if "scope_paths" in native:
+            result["files"]=sorted(native["scope_paths"](record["versions"][version-1]["text"]))
         diff = native["task_diff"](str(tree),request["record"])
         result["diff"] = diff.digest
         if not diff.empty():

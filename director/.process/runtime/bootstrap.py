@@ -12,7 +12,7 @@ from .directions import effective
 from .director import next_bootstrap_cycle
 from .context import stop_guidance
 from .reviews import ReviewStopped
-from .herdr import find_launch,worker_launch_parent
+from .herdr import find_launch,terminal_identity
 
 
 def deliver_handoff(channel,owner,epoch,key):
@@ -167,7 +167,7 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
         if row["status"]=="reserved" and row.get("transport") in {"not-sent","send-claimed"}:
             row=channel.recover_delivery(row)
             _,live=channel.broker.capacity()
-        measured=find_launch(row["id"],worker_launch_parent(state,row["id"]),channel.cfg["worktree"])
+        measured=find_launch(*terminal_identity(state,row["id"]),channel.cfg["worktree"])
         action=dict(next="reconcile-existing-action",receipt=row["id"],stage=row["stage"],
                     observed=bool(measured and measured in live and row.get("terminal") in (None,measured)))
         wait=True
