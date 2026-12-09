@@ -97,6 +97,7 @@ def assign(channel,issue,state):
         stage_out.mkdir(mode=0o755,exist_ok=True)
         worker[pos:pos]=["--mount",f"type=bind,source={stage_out},target=/run/team-stage-out",
                          "--env=PROCESS_DIRECTOR_REQUESTS=/run/process-outbox",
+                         "--env=PROCESS_ISSUE_TEAM_MAILBOX=1",
                          "--env=PROCESS_DIRECTOR_REPLIES=/run/process-grant/team-replies"]
         worker=governed_command(spec,worker,image,area/"grant")
         return send_herdr(helper(live["owner"]["terminal"],"architect-"+action["id"][:20],
@@ -284,12 +285,18 @@ def service_request(channel,area,state,lead):
     from .director_channel import request_at
     from .worker_receipts import publish_grant_reply
     from .context import stop_guidance
-    try:
-        packet=request_at(area/"outbox"/"request")
-    except FileNotFoundError:
-        return
-    path=area/"grant/team-replies"/packet["nonce"]
-    if path.exists():
+    inbox=area/"outbox"
+    for request in [*sorted(inbox.glob("request-*")),inbox/"request"]:
+        try:
+            packet=request_at(request)
+        except FileNotFoundError:
+            continue
+        if request.name not in {"request","request-"+packet["nonce"]}:
+            continue
+        path=area/"grant/team-replies"/packet["nonce"]
+        if not path.exists():
+            break
+    else:
         return
     try:
         result=member_request(channel,area,state,lead,packet)
@@ -299,3 +306,5 @@ def service_request(channel,area,state,lead):
         reply=dict(nonce=packet["nonce"],accepted=False,
                    stop=stop_guidance(live,lead["issue"]) or dict(reason=str(error)))
     publish_grant_reply(path,reply)
+    if request.name!="request":
+        request.unlink(missing_ok=True)

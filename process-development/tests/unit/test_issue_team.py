@@ -7,6 +7,28 @@ from kit.runtime.issue_team import admit_team,member_request
 
 
 class IssueTeamTests(unittest.TestCase):
+    def test_status_request_cannot_replace_a_pending_specialist_handoff(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from uuid import uuid4
+        from kit.runtime.issue_team import service_request
+        with tempfile.TemporaryDirectory() as tmp:
+            area=Path(tmp)
+            (area/"outbox").mkdir()
+            replies=area/"grant/team-replies"
+            replies.mkdir(parents=True)
+            packets=[dict(operation="dispatch-role",issue=413,role="developer"),dict(operation="resume")]
+            for packet in packets:
+                packet["nonce"]=str(uuid4())
+                (area/"outbox"/("request-"+packet["nonce"])).write_text(json.dumps(packet))
+            with patch("kit.runtime.issue_team.member_request",return_value={"issue":413}) as perform:
+                for _ in range(3):
+                    service_request(self.channel,area,self.state,{})
+                self.assertEqual(perform.call_count,2)
+            for packet in packets:
+                self.assertTrue(json.loads((replies/packet["nonce"]).read_text())["accepted"])
+
     def setUp(self):
         self.state=new_state("org/repo")
         self.state.update(epoch=2,owner=dict(machine="local",terminal="director"),
