@@ -257,6 +257,8 @@ def occupied_issues(state, terminals):
                     {"complete","done","recover-development","await-split-delivery","owner-decision"}
                     and str(issue) not in state.get("landedTasks",{}))
         continuing=unfinished and task.get("scope_evidence")
+        if action.get("repairPr") and action.get("repairPublication")=="pending":
+            continuing=True
         adopted=state.get("migrationInventory",{}).get(str(issue),{})
         if (action.get("existingPr") and adopted.get("pr")==action["existingPr"] and
                 (adopted.get("completionCheck") or {}).get("next")!="complete" and
