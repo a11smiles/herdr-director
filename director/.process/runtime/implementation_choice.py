@@ -146,6 +146,9 @@ def handle_choices(cfg,store,authority,evaluate):
                 try:
                     if cached:
                         result=read_case(state,cached,cfg["governorEvidence"],authority)
+                        if result["route"]=="await-evidence":
+                            result=decide_case(store,cfg["machine"],state["epoch"],packet,authority,
+                                               cfg["governorEvidence"],evaluate,successor=active)
                     else:
                         result=decide_case(store,cfg["machine"],state["epoch"],packet,authority,cfg["governorEvidence"],evaluate,
                                            target=governor_target(cfg))
