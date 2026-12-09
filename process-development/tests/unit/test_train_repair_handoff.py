@@ -56,6 +56,27 @@ class TrainRepairHandoffTests(unittest.TestCase):
         from kit.runtime.review_repair import conflict_for_pull
         self.assertIsNone(conflict_for_pull([self.drop], dict(pr=441,head=self.head)))
 
+    def test_repair_and_normal_development_respect_each_others_write_claims(self):
+        from kit.runtime.admission import check_files, LaunchHeld
+        from kit.runtime.review_repair import reserve_repair_files
+        state = self.store.state
+        binding = dict(root=self.witness.parent)
+        self.publish()
+        rejection = self.route()["trainRejection"]
+        state = self.store.state
+        state["migrationInventory"] = {"413":dict(next="resume-existing-pr",pr=440,head=self.head)}
+        path = rejection["drop"]["files"][0]
+        state["tasks"]["15"] = dict(launchAdmission=dict(writeFiles=[path]))
+        with self.assertRaises(LaunchHeld):
+            reserve_repair_files(binding,state,413,rejection,1)
+        self.assertFalse(state["actions"])
+        del state["tasks"]["15"]
+        repair = reserve_repair_files(binding,state,413,rejection,1)
+        with self.assertRaises(LaunchHeld):
+            check_files(binding,state,15,[path])
+        repair.update(status="settled",disposition="interrupted")
+        self.assertEqual(check_files(binding,state,15,[path])[0],[path])
+
     def test_issue_comment_alone_does_not_authorize_train_repair(self):
         self.item["comments"] = [dict(id=1, body=f"<!-- train-drop train={self.branch} pr=440 head={self.head} -->")]
         self.assertNotIn("trainRejection", self.route())
@@ -117,7 +138,7 @@ class TrainRepairHandoffTests(unittest.TestCase):
         rejection = self.route()["trainRejection"]
         self.store.state["migrationInventory"] = {"413":dict(next="resume-existing-pr",pr=440,head=self.head)}
         channel = SimpleNamespace(store=self.store, enabled=lambda:True, broker=SimpleNamespace(capacity=lambda:(3,set())),
-             cfg=dict(machine="m",targets={"development":dict(harness="codex",role="developer")}))
+             cfg=dict(machine="m",worktree=str(self.witness.parent),targets={"development":dict(harness="codex",role="developer")}))
         with patch("kit.runtime.review_repair.prepare_repair_checkout",side_effect=Refused("PR moved")), \
              self.assertRaisesRegex(Refused,"PR moved"):
             delegate_repair(channel,413,rejection)
@@ -144,7 +165,7 @@ class TrainRepairHandoffTests(unittest.TestCase):
         self.store.state["migrationInventory"] = {"413":dict(next="resume-existing-pr",pr=440,head=self.head,
             registration=dict(historyBaseline=dict(remaining=dict(development=0))))}
         channel = SimpleNamespace(store=self.store, enabled=lambda:True, broker=SimpleNamespace(capacity=lambda:(3,set())),
-                                  cfg=dict(machine="m"))
+                                  cfg=dict(machine="m",worktree=str(self.witness.parent)))
         result = delegate_repair(channel,413,rejection)
         self.assertEqual((result["issue"],result["next"],result["stage"]),(413,"route-owner-decision","development"))
         self.assertEqual(self.store.state["actions"],{})
