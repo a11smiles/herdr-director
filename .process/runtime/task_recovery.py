@@ -81,7 +81,10 @@ def launch_admitted(channel,area,state,pending):
     candidates=[(key,row) for key,row in pending.items() if row["next"] in {"dispatch","recover-development"}]
     if len(candidates)<2 or channel.broker.capacity is None:
         return {}
-    cap,terminals=channel.broker.capacity()
+    try:
+        cap,terminals=channel.broker.capacity()
+    except (Refused, Conflict, OSError, ValueError, subprocess.SubprocessError):
+        return {}
     admitted=occupied_issues(state,terminals)
     ready=[(key,row) for key,row in candidates if row["issue"] in admitted]
     if len(ready)<2 or cap<2:
