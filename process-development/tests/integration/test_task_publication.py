@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -65,10 +66,19 @@ class TaskPublicationTests(unittest.TestCase):
                 if hosted.is_file():
                     return dict(pr=42,state="open",merged=False,body=hosted.read_text(),head=git(origin,"rev-parse",branch))
             verify,fence = Mock(),Mock()
-            for _ in range(2):
-                receipt = publish_task(project_binding(checkout),state,7,source,pr_storage,qa_storage,
-                                       fence,lookup=lookup,verify=verify,confirm_issue=Mock())
-                self.assertEqual(receipt,dict(pr=42,head=head,merged=False,handoff=handoff))
+            trace = root / "publication-git.jsonl"
+            with patch.dict(os.environ, GIT_TRACE2_EVENT=str(trace)):
+                for _ in range(2):
+                    receipt = publish_task(project_binding(checkout),state,7,source,pr_storage,qa_storage,
+                                           fence,lookup=lookup,verify=verify,confirm_issue=Mock())
+                    self.assertEqual(receipt,dict(pr=42,head=head,merged=False,handoff=handoff))
+            events = [json.loads(line) for line in trace.read_text().splitlines()]
+            scratch = {event["sid"] for event in events if event["event"] == "def_repo"
+                       and Path(event["worktree"]).name == "task"}
+            self.assertTrue(scratch)
+            self.assertFalse(any(event["sid"] in scratch and event["event"] == "child_start"
+                                 and "maintenance" in event["argv"] and "--detach" in event["argv"]
+                                 for event in events), "background maintenance can outlive the publication checkout")
             self.assertEqual(fence.call_count,4)
             self.assertEqual(git(origin,"notes","--ref=agent","show",head),"worker attribution")
             self.assertEqual(git(origin,"notes","--ref=agent","show",base),"existing attribution")
