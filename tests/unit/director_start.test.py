@@ -53,7 +53,10 @@ class StartPromptTests(unittest.TestCase):
              patch.dict(main.__globals__,route=route), \
              contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(main(),0)
-            self.assertEqual(output.getvalue(),"")
+            if route.called:
+                self.assertEqual(json.loads(output.getvalue()), {"continue":False, "stopReason":route.return_value})
+            else:
+                self.assertEqual(output.getvalue(),"")
             return route
 
     def test_only_an_exact_start_routes_to_the_registered_terminal(self):
