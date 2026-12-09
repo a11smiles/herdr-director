@@ -115,16 +115,9 @@ def bind_dispatch(area, packet, state):
         stage="refinement"
     intent = {"issue":issue,"epoch":state["epoch"],"stage":stage,"active":task.get("active"),
               "candidate":task.get("candidatePlan"), "artifact":task.get("artifact")}
-    history = state["stages"].get(str(issue)+"/"+task["stage"],[])
-    if history and task["stage"] in {"conformance","qa"}:
-        last = state["actions"][history[-1]]
-        if (last.get("disposition") == "revision-required" and task.get("artifact")
-                and last.get("inputHead") == state["actions"][task["artifact"]]["head"]):
-            intent["correction"] = last["id"]
-        measurement = task.get("currentMeasurement") or {}
-        if (task.get("artifact") and measurement.get("receipt") == last["id"]
-                and measurement["head"] == state["actions"][task["artifact"]]["head"]):
-            intent["correction"] = measurement["digest"]
+    correction = correction_for_head(state,issue,task)
+    if correction:
+        intent["correction"] = correction
     if not record.exists():
         with tempfile.NamedTemporaryFile(dir=area,delete=False) as pending:
             tmp = Path(pending.name)
@@ -155,6 +148,20 @@ def bind_dispatch(area, packet, state):
     return None, saved["stage"]
 
 
+def correction_for_head(state,issue,task):
+    history=state["stages"].get(f'{issue}/{task["stage"]}',[])
+    if task["stage"] not in {"conformance","qa"} or not history or not task.get("artifact"):
+        return None
+    receipt=history[-1]
+    head=state["actions"][task["artifact"]]["head"]
+    measurement=task.get("currentMeasurement") or {}
+    if measurement.get("receipt")==receipt and measurement["head"]==head:
+        return measurement["digest"]
+    verdict=state["actions"][receipt]
+    if verdict.get("disposition")=="revision-required" and verdict.get("inputHead")==head:
+        return receipt
+
+
 class DirectorChannel:
     def __init__(self, cfg, store, broker, authority,*,enabled=None,on_start=None,inventory_capacity=None):
         self.cfg, self.store = cfg, store
@@ -163,6 +170,8 @@ class DirectorChannel:
         self.prefix = ".director-" + hashlib.sha256(cfg["project"].encode()).hexdigest() + "-"
         self.next_scan = 0
         self.pool = ThreadPoolExecutor(max_workers=1)
+        self.team_pool=ThreadPoolExecutor(max_workers=1)
+        self.team_future=None
         self.selection = None
         self.tracker_request = None
         self.resume_request = None
@@ -204,6 +213,7 @@ class DirectorChannel:
         self.boot_future=self.pool.submit(continue_queue,self,mailbox(self.cfg,launch["id"]),owner,state["epoch"])
 
     def close(self):
+        self.team_pool.shutdown(wait=True)
         self.pool.shutdown(wait=True)
 
     def read_resume_sources(self,nonce,state):
@@ -224,6 +234,18 @@ class DirectorChannel:
         return None
 
     def dispatch(self,area,packet,state):
+        if packet.get("role"):
+            raise Refused("only the assigned issue architect can dispatch a specialist")
+        guidance=stop_guidance(state,packet["issue"])
+        if guidance and guidance["next"]=="await-governor-receipt":
+            raise ReviewStopped("stage is awaiting the Governor's recorded decision")
+        return self.assign_team(packet["issue"],state)
+
+    def assign_team(self,issue,state):
+        from .issue_team import assign
+        return assign(self,issue,state)
+
+    def dispatch_member(self,area,packet,state):
         issue=packet["issue"]
         if (str(issue) not in state.get("tasks",{}) and
                 state.get("migrationInventory",{}).get(str(issue),{}).get("next")=="resume-existing-pr"):
@@ -412,14 +434,10 @@ class DirectorChannel:
                 from .analyst import task_review
                 options["coverage"]=lambda issue:task_review(self.cfg,self.store,binding,issue,self.enabled,self.broker.capacity)
             result=register_selected(self.cfg,self.store,binding,queue,claimed,epoch,enabled,**options)
-            from .review_repair import delegate_repair, rejection_for_assignment
-            rejection = rejection_for_assignment(self.store.read()[1], result)
-            if rejection:
-                return delegate_repair(self, result["issue"], rejection)
-            delivery=result.get("delivery") or {}
-            if result["next"]=="resume-existing-pr" and (delivery.get("missingQa") or delivery.get("qaWithoutExactHead")):
-                from .reviewer_launch import delegate_existing_qa
-                return delegate_existing_qa(self,result["issue"])
+            if result["next"]=="resume-existing-pr":
+                assigned=self.assign_team(result["issue"],self.store.read()[1])
+                return dict(next="dispatched",issue=result["issue"],receipt=assigned["id"],
+                            terminal=assigned.get("terminal"),stage=assigned["stage"])
             return result
         return recommend(queue, claimed, lambda issue: ready_in_checkout(binding["root"], issue))
 
@@ -463,6 +481,11 @@ class DirectorChannel:
         if now < self.next_scan:
             return
         self.next_scan = now + 1
+        from .issue_team import service
+        if self.cfg.get("automaticSources") and (self.team_future is None or self.team_future.done()):
+            if self.team_future and self.team_future.exception():
+                print("Issue mailbox polling failed",type(self.team_future.exception()).__name__,file=sys.stderr,flush=True)
+            self.team_future=self.team_pool.submit(service,self)
         try:
             self.scheduled_bootstrap(time.time())
         except (Refused,RuntimeError,OSError,ValueError,KeyError,subprocess.SubprocessError) as error:

@@ -28,7 +28,7 @@ from .broker import Broker
 from .commission import challenge, enroll
 from .dispatch import Refused
 from .harness import launch_argv
-from .herdr import find_director, find_launch, helper, launched, live_terminals, start_director, verify_director_session
+from .herdr import find_director, find_launch, helper, launched, live_terminals, start_director, verify_director_session,worker_launch_parent
 from .director import automation_window, caller_identity, claim, finished_local_launch, open_session
 from .director_channel import DirectorChannel, mount_mailbox
 from .task_links import link_task
@@ -223,7 +223,7 @@ def destination(config,store,stage):
                 file.write_text(json.dumps(directions))
                 file.chmod(0o444)
             worker=governed_command(spec,worker,config["workerImage"],target.parent/"grant")
-            call=helper(state["owner"]["terminal"],"task-"+action["id"][:20],config["worktree"],action["id"],worker,
+            call=helper(worker_launch_parent(state,action["id"]),"task-"+action["id"][:20],config["worktree"],action["id"],worker,
                         project=config["project"],issue=action["issue"],role=spec["role"])
         except Exception:
             release(target.parent, config["project"], action["id"])

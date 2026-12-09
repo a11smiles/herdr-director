@@ -2,9 +2,12 @@
 
 import time
 import subprocess
+from contextvars import ContextVar
 from .dispatch import Refused, check_epoch,record_launch, reserve
 from .journal import Conflict
 from .herdr import launched,name_desktop_worker,worker_launch_parent
+
+team_request=ContextVar("team_request",default=None)
 
 
 class NotDelivered(Refused):
@@ -39,6 +42,14 @@ def deliver(store, issue, stage, cause, epoch, send, *, admit=reserve,before_adm
         action = admit(state, issue, stage, cause, epoch)
         if action["id"] in existing_ids:
             break
+        request=team_request.get()
+        if request:
+            lead=state["actions"].get(request["lead"],{})
+            if (lead.get("issue")!=issue or lead.get("epoch")!=epoch or lead.get("status")!="acknowledged"
+                    or state.get("issueTeams",{}).get(str(issue))!=lead["id"]):
+                raise Refused("issue architect assignment changed before dispatch")
+            action["architectRequest"]=request
+            state.setdefault("workerLaunchParents",{})[action["id"]]=lead["terminal"]
         action.update(transport="not-sent",reservedAt=int(time.time()))
         try:
             store.append(revision, state)

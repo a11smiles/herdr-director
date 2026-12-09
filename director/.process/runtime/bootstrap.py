@@ -44,31 +44,10 @@ def deliver_handoff(channel,owner,epoch,key):
 
 
 def continue_queue(channel,area,owner,epoch):
-    from .config import project_binding
-    from .task_completion import task_status
-    _,state=channel.store.read()
-    # A settled QA terminal can still occupy the final project slot.
-    for row in state["actions"].values():
-        if row.get("existingPr") and row["stage"]=="qa" and row["status"]=="settled" and row["epoch"]==epoch:
-            key=row["id"]
-            if state.get("directorHandoffs",{}).get(str(epoch),{}).get(key)=="already-finished":
-                continue
-            binding=project_binding(channel.cfg["worktree"])
-            finished=binding["project"]["tracker"]["completion"]["finished"]
-            status=task_status(binding,row["issue"])
-            if status in finished:
-                tip,live=channel.store.read()
-                if live["owner"]==owner and live["epoch"]==epoch and channel.enabled():
-                    live.setdefault("directorHandoffs",{}).setdefault(str(epoch),{})[key]="already-finished"
-                    channel.store.append(tip,live)
-            elif status:
-                deliver_handoff(channel,owner,epoch,key)
     cycle=first_action(channel,area,owner,epoch,wake=True)
     action=cycle.get("action",{})
     route=action.get("next")
-    if route=="existing-pr-qa" and action["status"] in {"launched","acknowledged"}:
-        deliver_handoff(channel,owner,epoch,"launch/"+action["receipt"])
-    if route in {"resume-existing-pr","reconcile-existing-task-history","resolve-inconsistent-plan-history"}:
+    if route in {"reconcile-existing-task-history","resolve-inconsistent-plan-history"}:
         issues=action.get("issues") or [action.get("issue")]
         key=f"{route}/{issues}/{action.get('head','')}"
         deliver_handoff(channel,owner,epoch,key)
@@ -100,12 +79,10 @@ def released_hold(cycle,enabled):
 
 
 def initial_worker(state,issue,origin):
-    task=state.get("tasks",{}).get(str(issue),{})
-    if task.get("registrationOrigin")==origin:
-        for receipt in state["stages"].get(f"{issue}/refinement",[]):
-            action=state["actions"][receipt]
-            if action["epoch"]==state["epoch"] and action.get("terminal"):
-                return action
+    receipt=state.get("issueTeams",{}).get(str(issue))
+    action=state["actions"].get(receipt,{})
+    if action.get("epoch")==state["epoch"] and action.get("terminal") and action["status"]!="settled":
+        return action
 
 
 def recovery_owns_stage(state,number,task):

@@ -109,6 +109,8 @@ def publish_locked(cfg,store,enabled,slot,row,action_id,measure,write):
                 raise Refused("conflicting review verdict receipt")
             return True
         verdicts[key] = receipt
+        from .issue_team import record_team_verdict
+        record_team_verdict(state,action["issue"],receipt,approved=approved)
         state.get("deliveryReviewStops",{}).pop(key,None)
         finish_review_inventory(job)
         try:

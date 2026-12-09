@@ -13,7 +13,7 @@ from .delivery_review import admit_review
 from .dispatch import BudgetExhausted, Refused, check_epoch
 from .effects import deliver
 from .harness import launch_argv
-from .herdr import helper,name_desktop_worker,launched
+from .herdr import helper,name_desktop_worker,launched,worker_launch_parent
 from .inference import provision, release
 from .plans import read_plan,save_bytes
 from .pull_review import refresh_attribution,review_checkout,review_inputs,stale_domains,task_evidence,inspect_pull,ReviewTargetChanged,ReviewEvidenceChanged
@@ -226,7 +226,7 @@ def send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,*,writ
             file.write_bytes(data)
             file.chmod(0o444)
         worker = governed_command(spec,worker,cfg["workerImage"],target.parent/"grant")
-        call = helper(live["owner"]["terminal"],"review-"+action["id"][:20],cfg["worktree"],action["id"],worker,
+        call = helper(worker_launch_parent(live,action["id"]),"review-"+action["id"][:20],cfg["worktree"],action["id"],worker,
                       project=cfg["project"],issue=action["issue"],role=spec["role"])
     except Exception:
         release(target.parent,cfg["project"],action["id"])
