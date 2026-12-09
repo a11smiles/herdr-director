@@ -57,7 +57,9 @@ def iteration_membership(binding,issue,*,read=query):
         item=source.get("issue") or {}
         if response.get("errors") or source.get("nameWithOwner","").casefold()!=slug.casefold() or item.get("number")!=issue:
             raise LaunchHeld("tracker did not confirm the selected task")
-        items=item["projectItems"]
+        items=item.get("projectItems")
+        if not isinstance(items,dict) or not isinstance(items.get("nodes"),list) or not isinstance(items.get("pageInfo"),dict):
+            raise LaunchHeld("incomplete task iteration read")
         for row in items["nodes"]:
             project=row["project"]
             if (not row["isArchived"] and project["number"]==tracker["number"] and
