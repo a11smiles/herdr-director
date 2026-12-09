@@ -784,9 +784,12 @@ export async function setStatus(item, name) {
   const proj = item.project;
   const opt = statusOption(proj, name);
   if (!proj?.status || !opt) throw new Error(`No "${name}" option on the Status field`);
-  await graphql(`mutation($p: ID!, $i: ID!, $f: ID!, $o: String!) {
+  const reply = await graphql(`mutation($p: ID!, $i: ID!, $f: ID!, $o: String!) {
     updateProjectV2ItemFieldValue(input: { projectId: $p, itemId: $i, fieldId: $f, value: { singleSelectOptionId: $o } }) { projectV2Item { id } } }`,
     { p: proj.id, i: item.itemId, f: proj.status.id, o: opt.id });
+  if (!item.itemId || reply?.updateProjectV2ItemFieldValue?.projectV2Item?.id !== item.itemId) {
+    throw new Error("GitHub did not confirm the selected project item");
+  }
   const it = proj.items.find((x) => x.itemId === item.itemId);
   if (it) it.status = name;
   proj.ver = (proj.ver ?? 0) + 1; // charts and the board rebuild
