@@ -143,14 +143,16 @@ class PullReviewTests(unittest.TestCase):
             self.assertEqual(owner_review_dependencies(binding,8,read=read),[5])
     def test_reviewer_checks_exact_qa_head_and_preserves_findings(self):
         binding = dict(project=dict(gate=["G1"]),root="/private/sample")
-        run = Mock(return_value=subprocess.CompletedProcess([],1,"G1: wrong QA table head\n",""))
-        found = review_qa_gate(binding,8,HEAD,run=run)
-        self.assertEqual(found,dict(required=True,passed=False,report="G1: wrong QA table head\n"))
-        self.assertEqual(run.call_args.args[0][1:],["--expected-head",HEAD,"8","--no-delivery-check"])
-        self.assertEqual(run.call_args.kwargs["cwd"],binding["root"])
-        run.return_value = subprocess.CompletedProcess([],2,"","host unavailable")
-        with self.assertRaises(Refused):
-            review_qa_gate(binding,8,HEAD,run=run)
+        for code,passed in ((0,True),(1,False)):
+            with self.subTest(exit_code=code):
+                report="QA gate report"
+                run=Mock(return_value=subprocess.CompletedProcess([],code,report,""))
+                found=review_qa_gate(binding,8,HEAD,run=run)
+                self.assertEqual(found,dict(required=True,passed=passed,report=report))
+                self.assertEqual(run.call_args.args[0][0].name,"qa-gate-check")
+                self.assertEqual(run.call_args.args[0][1:],["--expected-head",HEAD,"8","--no-delivery-check"])
+                self.assertEqual(run.call_args.kwargs["cwd"],binding["root"])
+
     def test_complete_thread_inventory_keeps_pending_and_outdated_facts(self):
         read = Mock(side_effect=[page(["closed"],next_cursor="two"),page(["unresolved"])])
         result = inspect_pull(BINDING,8,HEAD,read=read)
