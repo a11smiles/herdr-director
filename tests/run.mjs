@@ -10,12 +10,8 @@ const needsStubs = new Set(["roi.test.mjs", "models.test.mjs", "process-update.t
 const runs = [
   ...readdirSync(here("./unit")).filter((f) => f.endsWith(".test.mjs")).sort().map((f) => ({
     name: `unit/${f}`, args: [...(needsStubs.has(f) ? ["--import", here("./unit/stubs/register.mjs")] : []), here(`./unit/${f}`)] })),
-  { name: "unit/inference_server.test.py", cmd: "python3", args: ["-I", here("./unit/inference_server.test.py")] },
-  { name: "unit/usage_gate.test.py", cmd: "python3", args: ["-I", here("./unit/usage_gate.test.py")] },
-  { name: "unit/director_ask.test.py", cmd: "python3", args: ["-I", here("./unit/director_ask.test.py")] },
-  { name: "unit/director_automation.test.py", cmd: "python3", args: ["-I", here("./unit/director_automation.test.py")] },
-  { name: "unit/director_start.test.py", cmd: "python3", args: ["-I", here("./unit/director_start.test.py")] },
-  { name: "unit/director_process_update.test.py", cmd: "python3", args: ["-I", here("./unit/director_process_update.test.py")] },
+  ...readdirSync(here("./unit")).filter((f) => f.endsWith(".test.py")).sort().map((f) => ({
+    name: `unit/${f}`, cmd: "python3", args: ["-I", here(`./unit/${f}`)] })),
   { name: "render", args: [here("./render/run.mjs")] },
 ];
 let failed = 0;
