@@ -287,6 +287,20 @@ test("apportion / amortize", () => {
 test("tokenPrice: per million, cache writes as input, reasoning as output", () =>
   near(M.tokenPrice({ input: 1e6, cachedInput: 2e6, cacheWrite: 1e6, output: 1e6, reasoning: 1e6 }, { input: 3, cachedInput: 0.3, output: 15 }), 3 + 0.6 + 3 + 30, 1e-9));
 
+test("cached tokens use the input price when unspecified and honor an explicit zero price", () => {
+  const tokens = { cachedInput: 2e6 };
+  assert.equal(M.tokenPrice(tokens, { input: 3 }), 6);
+  assert.equal(M.tokenPrice(tokens, { input: 3, cachedInput: 0 }), 0);
+  assert.equal(M.tokenPrice(tokens, null), null);
+});
+
+test("API pricing uses the most specific configured model rate and leaves unknown models unpriced", () => {
+  const prices = { example: { input: 1 }, "Example-Pro": { input: 3 } };
+  assert.equal(M.priceFor(prices, "example-pro"), prices["Example-Pro"]);
+  assert.equal(M.priceFor(prices, "EXAMPLE-PRO-2026"), prices["Example-Pro"]);
+  assert.equal(M.priceFor(prices, "unknown"), null);
+});
+
 // ---------- local models: estimated API-equivalent cost avoided (hand-computed) ----------
 // qwen3-4b on "mini" displaces claude-haiku at $1 in / $5 out per million.
 // Day 1: two up samples (10 min): 1,500,000 prompt + 300,000 output → gross 1.5 + 1.5 = $3.00.
