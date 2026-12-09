@@ -87,3 +87,16 @@ print(json.dumps(result))
         result=inspect_planned(binding,"id",[91],read=unavailable)
         self.assertFalse(result["complete"])
         self.assertIsNone(result["count"])
+
+    def test_a_changing_board_never_reports_a_final_issue_count(self):
+        from unittest.mock import patch
+        binding = dict(slug="org/repo", project=dict(tracker=dict(iterationField="Iteration")))
+        metadata = {"configuration": {"iterations": [{"id": "i"}], "completedIterations": []}}
+        def observation(number):
+            row = dict(content={"number": number}, status={"name": "Planned"}, iteration={"iterationId": "i"})
+            return "project", 1, [row], metadata
+        with patch("kit.runtime.planned_inventory.project_items", side_effect=map(observation, [1, 2, 3])):
+            result = inspect_planned(binding, "i", [1])
+        self.assertFalse(result["complete"])
+        self.assertIsNone(result["count"])
+        self.assertEqual(result["changes"], [{"added": [2], "removed": [1]}, {"added": [3], "removed": [2]}])
