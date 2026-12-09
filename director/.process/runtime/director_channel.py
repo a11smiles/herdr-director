@@ -28,7 +28,7 @@ from .admission import LaunchHeld
 from .skills import herdr_guidance
 from .scope_intake import register_selected
 from .governor import read_case
-from .bootstrap import continue_queue,first_action
+from .bootstrap import continue_queue,first_action,released_hold
 
 
 def mailbox(cfg, receipt):
@@ -386,6 +386,8 @@ class DirectorChannel:
                 require_capacity(live,self.broker.capacity,issue)
                 return True
             options={"origin":origin} if origin else {}
+            if required_status=="Not Ready" and eligible and len(eligible)==1:
+                options["repair_issue"]=next(iter(eligible))
             if binding["project"]["tracker"].get("requirementCoverage"):
                 from .analyst import task_review
                 options["coverage"]=lambda issue:task_review(self.cfg,self.store,binding,issue,self.enabled,self.broker.capacity)
@@ -692,7 +694,7 @@ class DirectorChannel:
                         result["brief"]["creationReadback"]={key:creations[key] for key in list(creations)[:5]}
                 if packet["operation"]=="start" and self.cfg.get("automaticSources"):
                     saved=result["brief"].pop("director_bootstrap",{})
-                    if saved.get("epoch")==result["brief"]["epoch"] and "action" in saved:
+                    if saved.get("epoch")==result["brief"]["epoch"] and "action" in saved and not released_hold(saved,self.enabled):
                         result["bootstrap"]=saved
                     elif self.boot_future is None:
                         self.boot_future=self.pool.submit(first_action,self,area,result["brief"]["owner"],result["brief"]["epoch"])

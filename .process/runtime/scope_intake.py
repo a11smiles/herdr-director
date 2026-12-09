@@ -114,7 +114,8 @@ def observe_scope(binding,row,*,read=query):
 
 
 def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_scope,ready=ready_in_checkout,
-                      inspect=inspect_existing_task,import_merge=import_landed_task,clock=time.time,origin=None,coverage=None):
+                      inspect=inspect_existing_task,import_merge=import_landed_task,clock=time.time,origin=None,coverage=None,
+                      repair_issue=None):
     cutoff=intake_start(store,cfg["machine"],epoch,enabled)
     legacy=[]
     pending=[]
@@ -208,7 +209,8 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
         created=datetime.fromisoformat(task["createdAt"].replace("Z","+00:00"))
         if (issue<=cutoff["issue"] or created<=datetime.fromisoformat(cutoff["since"]) or row["status"]!="Planned"
                 or task["closedByPullRequestsReferences"]["totalCount"]!=0):
-            if task["closedByPullRequestsReferences"]["totalCount"] and receipts.get(str(issue),{}).get("row")!=row:
+            if task["closedByPullRequestsReferences"]["totalCount"] and (
+                    receipts.get(str(issue),{}).get("row")!=row or (issue==repair_issue and row["status"]=="Not Ready")):
                 return reconcile(row,task,criteria)
             legacy.append(issue)
             continue

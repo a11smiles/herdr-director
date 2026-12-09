@@ -78,7 +78,7 @@ def collect(cfg,store,epoch,slot,binding,today,*,read_inventory=inventory):
             else:
                 route.update(next="verify-existing-pr",pulls=[dict(pr=p["pr"],head=p["head"]) for p in item["pulls"]])
                 prior = prior_routes.get(issue,{})
-                if prior.get("material")==material and "selection" in prior:
+                if prior.get("material")==material and (prior.get("selection") or {}).get("receipt"):
                     route["selection"] = prior["selection"]
             routes.append(route)
         record.update(state="complete",receipt=evidence,iteration=packet["iteration"],routes=routes,
@@ -107,8 +107,11 @@ def route_existing(director):
         if (route["next"] != "verify-existing-pr" or not route["pulls"] or str(issue) in state.get("tasks",{})
                 or str(issue) in state.get("landedTasks",{}) or "selection" in route):
             continue
-        from .broker import require_capacity
-        require_capacity(state,director.broker.capacity,issue)
+        from .broker import CapacityFull,require_capacity
+        try:
+            require_capacity(state,director.broker.capacity,issue)
+        except CapacityFull:
+            continue
         result = director.select((),list(map(int,state.get("tasks",{}))),(),epoch,eligible={issue},required_status="Not Ready")
         # Other routes and receipts may have progressed while the tracker was read.
         for _ in range(8):

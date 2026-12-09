@@ -93,13 +93,17 @@ def record(store,owner,epoch,change):
     raise Conflict("Director bootstrap state changed during verification")
 
 
+def released_hold(cycle,enabled):
+    return (cycle.get("action") or {}).get("next")=="observe-project-hold" and enabled()
+
+
 def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
     store=channel.store
     clock=clock or time.time
     now=int(clock())
     def begin(prior):
         due=prior.get("wakeAt")
-        if wake and "action" in prior and (due is None or due<=now):
+        if released_hold(prior,channel.enabled) or (wake and "action" in prior and (due is None or due<=now)):
             following=dict(epoch=epoch,cycle=prior["cycle"]+1)
             if "pendingIssue" in prior:
                 following.update(pendingIssue=prior["pendingIssue"],dispatchOrigin=prior["dispatchOrigin"])

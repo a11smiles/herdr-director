@@ -74,6 +74,16 @@ class DirectorBootstrapTests(unittest.TestCase):
         self.assertEqual(result["wakeAt"],60)
         self.channel.dispatch.assert_not_called()
 
+    def test_start_after_hold_dispatches_before_old_wake_time_and_reuses_receipt(self):
+        self.enabled.return_value=False
+        self.assertEqual(self.start(clock=lambda:1)["action"]["next"],"observe-project-hold")
+        self.enabled.return_value=True
+        self.channel.select.return_value=dict(next="dispatch",issue=13)
+        resumed=self.start(clock=lambda:2)
+        self.assertEqual(resumed["action"]["next"],"dispatched")
+        self.assertEqual(self.start(clock=lambda:3),resumed)
+        self.channel.dispatch.assert_called_once()
+
     def test_scheduler_recovers_previously_terminal_selection_and_selects_again_after_dispatch(self):
         self.store.state["directorBootstrap"]=dict(epoch=1,cycle=1,action=dict(next="resume-existing-pr",issue=10))
         self.channel.select.side_effect=[dict(next="dispatch",issue=11),dict(next="no-eligible-task")]

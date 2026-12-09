@@ -6,6 +6,22 @@ from kit.runtime.tracker import status_queue, selection_queue, recommend, ready_
 
 
 class TrackerTests(unittest.TestCase):
+    def test_repair_skips_a_full_slot_and_advances_the_issue_that_owns_it(self):
+        from kit.runtime.review_repair import route_existing
+        from test_effects import MemoryStore
+        store=MemoryStore()
+        routes=[dict(issue=n,next="verify-existing-pr",pulls=[dict(pr=n+10)]) for n in (1,2)]
+        store.state.update(owner=dict(machine="m"),repairQueue=dict(epoch=1,routes=routes,slot="hour",evidence="packet"))
+        store.state["actions"]["active"]=dict(issue=2,status="acknowledged",epoch=1,terminal="t2")
+        director=Mock(cfg=dict(machine="m",automaticSources=True),store=store)
+        director.broker.capacity.return_value=(1,{"t2"})
+        director.select.return_value=dict(next="existing-pr-qa",receipt="active")
+        route_existing(director)
+        recorded=store.read()[1]["repairQueue"]["routes"]
+        self.assertNotIn("selection",recorded[0])
+        self.assertEqual(recorded[1]["selection"]["receipt"],"active")
+        self.assertEqual(director.select.call_args.kwargs["eligible"],{2})
+
     def test_repair_inventory_receives_the_real_tracker_item_id(self):
         from kit.runtime.review_repair import inventory
         page=self.page(9,count=1)
