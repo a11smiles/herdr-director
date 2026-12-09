@@ -115,7 +115,7 @@ def read_draft(binding,number,branch,head,read,*,require_draft=True):
     pr = read(["api",f'repos/{binding["slug"]}/pulls/{number}'])
     if (pr["number"]!=number or pr["state"]!="open" or type(pr["draft"])!=bool or (require_draft and not pr["draft"]) or
             pr["head"]["ref"]!=branch or pr["head"]["sha"]!=head or pr["base"]["ref"]!=binding["branch"] or
-            any(pr[side]["repo"]["full_name"].casefold()!=binding["slug"].casefold() for side in ("base","head"))):
+            any((pr[side].get("repo") or {}).get("full_name", "").casefold()!=binding["slug"].casefold() for side in ("base","head"))):
         raise Refused("hosted draft PR does not reference the published train")
     return pr
 
