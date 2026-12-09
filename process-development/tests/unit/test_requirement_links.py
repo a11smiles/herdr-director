@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 from pathlib import Path
 import runpy
 import sys
@@ -15,6 +16,56 @@ from test_effects import MemoryStore
 
 
 class ProjectLinkTests(unittest.TestCase):
+    def test_native_task_filing_uses_the_original_parent_iteration_and_resumes_missing_blockers(self):
+        root = Path(__file__).resolve().parents[2]
+        status = SimpleNamespace(QUESTION_LABEL="question", REPOSITORY="o/r", Failure=ValueError,
+                                 OWNER_FIELD="organization", PROJECT_FILE=str(root/".process/project.json"),
+                                 status_ids=lambda _: ["board"], PROJECT=2, RateLimited=TimeoutError,
+                                 api_listing=lambda _: [dict(number=5)])
+        editor = SimpleNamespace(link=Mock())
+        with patch.dict(sys.modules, dict(set_status=status, state=SimpleNamespace(), edit_issue=editor)), \
+                patch.object(sys, "path", sys.path.copy()):
+            native = runpy.run_path(str(root/"kit/scripts/new_issue.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            body = Path(tmp)/"body.md"
+            body.write_text("written criterion")
+            spec = native["Spec"]("one", str(body), "Todo", "Task", "MVP", ["tools"], 40, [5,6],
+                                  body.read_text(), None, None)
+            parent = native["Parent"](40, "Requirement", "current")
+            blockers = [SimpleNamespace(number=n) for n in spec.blockers]
+            settle = Mock(return_value=0)
+            stubs = dict(validate_remote=Mock(), read_parent=lambda _:parent, read_blockers=lambda *_:(blockers, []),
+                         boundary=lambda *_:([5,6], [], None), plan_iteration=lambda *_:("current", "inherit", ("field","it"), [], None),
+                         removal_lines=lambda *_:[], naming=lambda links,f:f(), settle=settle,
+                         make_links=Mock(), iteration_moves=lambda *_:[], create_issue=Mock(side_effect=AssertionError))
+            token = "d"*48
+            response = SimpleNamespace(returncode=0, stdout=json.dumps(dict(number=43, parent=40, token=token)))
+            filed = []
+            with patch.dict(native["new_issue"].__globals__, stubs), patch("subprocess.run",return_value=response) as run, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(native["new_issue"](spec,filed), 0)
+            self.assertEqual(filed, [43])
+            self.assertEqual(run.call_args.args[0][1:], ["create-task","--project",root,"--requirement","40"])
+            self.assertEqual(json.loads(run.call_args.kwargs["input"])["blockers"],[5,6])
+            self.assertEqual(json.loads(run.call_args.kwargs["input"])["expectedIteration"],"it")
+            self.assertEqual(settle.call_args.args[3]["Body"], "<!-- process-task:"+token+" -->\n\nwritten criterion")
+            self.assertEqual(settle.call_args.args[-2:], ("board",("field","it")))
+            editor.link.assert_called_once_with("blocked-by",43,6)
+            with patch("subprocess.run", side_effect=FileNotFoundError), \
+                    self.assertRaisesRegex(status.Failure, "Requirement Task creation could not start"):
+                native["create_requirement_task"](spec, {}, None)
+            delivered=dict(settle.call_args.args[3],Status="In Progress")
+            settle.reset_mock()
+            with patch.dict(native["new_issue"].__globals__,dict(stubs,read_back=lambda n:delivered)), \
+                    patch.dict("os.environ",PROCESS_RESUME_PLANNED_TASK="1"),patch("subprocess.run",return_value=response), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(native["new_issue"](spec),0)
+            settle.assert_not_called()
+            fallback=native["Parent"](1945,"Task",None)
+            with patch.dict(native["new_issue"].__globals__,dict(stubs,read_parent=lambda _:fallback)), \
+                    self.assertRaisesRegex(native["Refusal"],"#1945.*Task"):
+                native["new_issue"](spec._replace(parent=1945,blockers=[]))
+
     def test_new_requirement_with_eleven_planned_tasks_is_refused_before_tracker_access(self):
         script = Path(__file__).resolve().parents[2] / "kit/scripts/new_issue.py"
         status = SimpleNamespace(QUESTION_LABEL="question", REPOSITORY="o/r", OWNER_FIELD="organization", REFUSALS={},
