@@ -1033,7 +1033,10 @@ async function trackHistory() {
 export function historyList() {
   const own = S.history ?? [];
   const core = terminals().filter((x) => x.state && x.state !== "live" && (x.program?.agent || x.report) && !automationOfTerminal(x))
-    .filter((x) => !own.some((h) => h.address === x.address && Math.abs((h.ended ?? 0) - (x.finished_ms ?? 0)) < 120000))
+    .filter((x) => !own.some((h) => h.address === x.address
+      && (h.started == null || x.finished_ms == null || h.started <= x.finished_ms)
+      && (x.started_ms == null || h.ended == null || x.started_ms <= h.ended)
+      && Math.abs((h.ended ?? 0) - (x.finished_ms ?? 0)) < 120000))
     .map((x) => ({ id: `${x.address}-${x.started_ms ?? 0}`, address: x.address, name: x.name || x.program?.name || x.argv?.[0] || x.address,
       program: x.program?.name ?? null, key: x.program?.key ?? null, app: x.report?.app ?? null, argv: x.argv ?? null, cwd: x.cwd ?? null,
       machine: x.machine ?? null, space: x.labels?.["herdr.space"] ?? null, started: x.started_ms ?? null, ended: x.finished_ms ?? Date.now(),
