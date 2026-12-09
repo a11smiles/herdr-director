@@ -129,8 +129,8 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
             reopen=True
         if existing_qa and stage=="qa" and previous.get("existingPr") and previous["disposition"]=="approved":
             observed=state.get("migrationInventory",{}).get(str(issue),{})
-            reopen=(observed.get("pr")==previous["existingPr"] and bool(observed.get("head"))
-                    and previous.get("inputHead")!=observed["head"])
+            reopen=(observed.get("pr")==previous["existingPr"] and isinstance(existing_qa,str)
+                    and previous.get("inputHead")!=existing_qa)
         if train_repair and stage=="development" and previous.get("repairPr") and previous["disposition"]=="approved":
             observed = state.get("migrationInventory", {}).get(str(issue), {})
             reopen = (previous["repairPr"] == observed.get("pr") and previous.get("head") == observed.get("head")

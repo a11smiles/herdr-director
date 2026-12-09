@@ -12,10 +12,10 @@ class ExistingQaHeadBudgetTests(unittest.TestCase):
             head = f"{turn:040x}"
             observed["head"] = head
             cause = "existing-pr-qa/" + str(turn)
-            action = reserve(state, 413, "qa", cause, 1, existing_qa=True)
+            action = reserve(state, 413, "qa", cause, 1, existing_qa=head)
             action.update(existingPr=440, inputHead=head, status="settled", disposition="approved")
             self.assertEqual(action["ordinal"], turn)
-            self.assertEqual(reserve(state, 413, "qa", cause, 1, existing_qa=True)["id"], action["id"])
+            self.assertEqual(reserve(state, 413, "qa", cause, 1, existing_qa=head)["id"], action["id"])
         observed["head"] = "f" * 40
         with self.assertRaises(BudgetExhausted):
-            reserve(state, 413, "qa", "existing-pr-qa/six", 1, existing_qa=True)
+            reserve(state, 413, "qa", "existing-pr-qa/six", 1, existing_qa=observed["head"])

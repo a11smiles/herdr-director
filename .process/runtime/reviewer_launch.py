@@ -175,12 +175,11 @@ def delegate_existing_qa(channel,issue,*,expected=None):
            "Use the process-worker executable under /run/process-grant. The broker records the result.")
     def admit(current,*args):
         if (current["owner"]!=state["owner"] or not channel.enabled() or current.get("taskIntakePaused")
-                or current.get("migrationInventory",{}).get(str(issue),{}).get("pr")!=pr
-                or current["migrationInventory"][str(issue)].get("head")!=head):
+                or current.get("migrationInventory",{}).get(str(issue),{}).get("pr")!=pr):
             raise Refused("existing PR QA admission changed")
         if not any(a["cause"]==cause for a in current["actions"].values()):
             require_capacity(current,channel.broker.capacity,issue)
-        action=reserve(current,*args,existing_qa=True)
+        action=reserve(current,*args,existing_qa=head)
         action.update(existingPr=pr,inputHead=head,criteria=criteria)
         return action
     with review_checkout(binding) as source:
