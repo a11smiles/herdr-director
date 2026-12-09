@@ -199,7 +199,8 @@ class WrapperTests(unittest.TestCase):
             command = ["python3", "-c", "import os, shutil; shutil.copyfile('report.json', os.environ['BROWSER_MANIFEST']); raise SystemExit(1)"]
             row = {"id": "browser", "command": command,
                    "failures": {"parser": "playwright-json", "path": "browser.playwright.json"}}
-            project = {"matrix": [row], "codex": {"splitRows": {"browser": {"manifest": "BROWSER_MANIFEST"}}}}
+            project = {"matrix": [row], "director": {"settings": {"memoryFloorGiB": 0}},
+                       "codex": {"splitRows": {"browser": {"manifest": "BROWSER_MANIFEST"}}}}
             (repo / ".process/project.json").write_text(json.dumps(project))
             subprocess.run(["git", "-C", repo, "add", "."], check=True)
             subprocess.run(["git", "-C", repo, "remote", "add", "origin", str(repo)], check=True)
