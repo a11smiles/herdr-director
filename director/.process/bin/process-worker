@@ -334,8 +334,9 @@ try {
       catch (error) { if (error.code !== "EEXIST") throw error; }
     } finally { fs.rmSync(temp, {force:true}); }
   }
-  function publishSignedRequest() {
-    const bytes = JSON.stringify(request, Object.keys(request).sort());
+  function publishSignedRequest(requestToSign = request) {
+    const {operation, target} = requestToSign;
+    const bytes = JSON.stringify(requestToSign, Object.keys(requestToSign).sort());
     const scratch = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "worker-key-"));
     let proof;
     try {
@@ -349,23 +350,28 @@ try {
     if (proof.status !== 0) throw Error("worker signing failed");
     const temp = path.join(out, "." + randomUUID());
     const dest = path.join(out, operation + (reportOperation ? "-"+target : "") + ".json");
-    fs.writeFileSync(temp, JSON.stringify({request, signature: proof.stdout}), {flag:"wx", mode:0o644});
+    fs.writeFileSync(temp, JSON.stringify({request:requestToSign, signature: proof.stdout}), {flag:"wx", mode:0o644});
     try {
       fs.linkSync(temp, dest);
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
       const prior = JSON.parse(fs.readFileSync(dest, "utf8")).request;
-      if (prior.target !== target || prior.cause !== request.cause || prior.operation !== operation ||
-          prior.head !== request.head || prior.finding !== request.finding || prior.assessment !== request.assessment ||
-          prior.attribution !== request.attribution) {
+      if (prior.target !== target || prior.cause !== requestToSign.cause || prior.operation !== operation ||
+          prior.head !== requestToSign.head || prior.finding !== requestToSign.finding || prior.assessment !== requestToSign.assessment ||
+          prior.attribution !== requestToSign.attribution) {
         throw Error("conflicting worker response already exists");
       }
-      if (operation === "rate-limit" && prior.expires < request.expires - 300) {
+      if (operation === "rate-limit" && prior.expires < requestToSign.expires - 300) {
         fs.renameSync(temp, dest);
       }
     } finally {
       fs.rmSync(temp, {force:true});
     }
+  }
+  if (operation === "settle" && assignment.stage === "backlog-filing" && !fs.existsSync(path.join(out, "ack.json"))) {
+    const terminal = process.env.HC_TERMINAL_ID;
+    if (!terminal) throw Error("terminal identity required to acknowledge backlog filing");
+    publishSignedRequest({...assignment, operation:"ack", target:terminal, expires:request.expires});
   }
   publishSignedRequest();
   if (operation === "rate-limit") {
