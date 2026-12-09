@@ -62,6 +62,69 @@ def rejection_for_assignment(state, observation):
     return None
 
 
+def admit_repair(state, issue, rejection, epoch):
+    from .dispatch import reserve
+    observed = state.get("migrationInventory", {}).get(str(issue), {})
+    if (not rejection or state.get("taskIntakePaused") or str(issue) in state.get("tasks", {})
+            or rejection_for_assignment(state, dict(observed, issue=issue)) != rejection):
+        raise Refused("train repair requires the current issue and rejected PR revision")
+    cause = "train-repair/" + hashlib.sha256(canonical([issue, observed["pr"], observed["head"], rejection])).hexdigest()
+    action = reserve(state, issue, "development", cause, epoch, train_repair=True)
+    action.update(trainRejection=rejection, repairPr=observed["pr"], inputHead=observed["head"])
+    return action
+
+
+def delegate_repair(channel, issue, rejection):
+    from .broker import require_capacity
+    from .effects import deliver
+    from .harness import launch_argv
+    from .reviewer_launch import send_reviewer
+    cfg, store = channel.cfg, channel.store
+    _, state = store.read()
+    owner = state["owner"]
+    def admit(current, number, stage, cause, epoch):
+        if not channel.enabled() or current["owner"] != owner or owner["machine"] != cfg["machine"]:
+            raise Refused("train repair ownership changed")
+        require_capacity(current, channel.broker.capacity, number)
+        return admit_repair(current, number, rejection, epoch)
+    action = admit_repair(state, issue, rejection, state["epoch"])
+    spec = cfg["targets"]["development"]
+    def send(assigned):
+        brief = ("Read packet.json in /run/process-grant. Acknowledge with process-worker ack. "
+                 "Repair only the recorded train conflict in the assigned PR checkout. "
+                 "Run the affected tests and submit the corrected commit using process-worker settle approved.")
+        command = launch_argv(spec["harness"], spec["role"], brief, spec.get("model"))
+        packet = dict(issue=issue, pr=assigned["repairPr"], head=assigned["inputHead"], rejection=rejection)
+        return send_reviewer(cfg, store, channel.enabled, None, assigned["inputHead"], spec, command,
+                             {"packet.json":canonical(packet)}, assigned, writable=True)
+    receipt = deliver(store, issue, "development", action["cause"], state["epoch"], send, admit=admit)
+    return dict(next="existing-pr-repair", issue=issue, stage="development", receipt=receipt["id"],
+                status=receipt["status"], terminal=receipt.get("terminal"))
+
+
+def publish_repair(binding, action, observe, push):
+    def pull():
+        rows = [p for p in observe(binding, action["issue"])["pulls"] if p["state"]=="OPEN"]
+        if len(rows)!=1 or rows[0]["pr"]!=action["repairPr"]:
+            raise Refused("repair no longer has its original open PR")
+        row = rows[0]
+        slug = binding["slug"].casefold()
+        if (any((row[k] or "").casefold()!=slug for k in ("headRepository","baseRepository"))
+                or row["base"]!=binding["branch"] or row["branch"]==binding["branch"]
+                or row["branch"].startswith(binding["project"].get("train", {}).get("branchPrefix","train/"))):
+            raise Refused("repair publication target is outside the issue branch")
+        return row
+    prior = pull()
+    if prior["head"] == action["head"]:
+        return
+    if prior["head"] != action["inputHead"]:
+        raise Refused("another writer advanced the issue branch before repair")
+    push("refs/heads/"+prior["branch"], prior["head"], action["head"])
+    current = pull()
+    if (current["branch"], current["head"]) != (prior["branch"], action["head"]):
+        raise Refused("repair requires readback of the corrected PR head")
+
+
 def repair_record(storage, job):
     publication = job.get("publication")
     if publication:

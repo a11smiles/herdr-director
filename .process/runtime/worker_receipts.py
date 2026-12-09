@@ -172,10 +172,17 @@ def receive(cfg, store, action_id):
     def verify(state, action, head,attribution=None):
         if (area/"grant/attribution-required").exists() and attribution is None:
             raise Refused("developer handoff requires the commit note inventory")
-        text = read_plan(Path(cfg["witness"]).with_suffix(".plans"),action["plan"]).decode()
-        scope = extract_scope(text,state["tasks"][str(action["issue"])]["criteria"])
+        if action.get("repairPr"):
+            if head == action["inputHead"]:
+                raise Refused("repair settlement needs a corrected commit")
+            source = materialize_source(cfg, dict(ref=f"refs/pull/{action['repairPr']}/head", revision=action["inputHead"]))
+            scope = action["trainRejection"]["drop"]["files"]
+        else:
+            text = read_plan(Path(cfg["witness"]).with_suffix(".plans"),action["plan"]).decode()
+            scope = extract_scope(text,state["tasks"][str(action["issue"])]["criteria"])
+            source = source_for(cfg, state, action["issue"])
         from .instruction_sources import protected_files
-        import_head(area, source_for(cfg, state, action["issue"]), head, scope=scope,attribution=attribution,
+        import_head(area, source, head, scope=scope,attribution=attribution,
                     protected=protected_files(cfg))
     def finding(state, action, digest):
         text = read_plan(Path(cfg["witness"]).with_suffix(".plans"),action["plan"]).decode()
@@ -341,6 +348,22 @@ def receive(cfg, store, action_id):
             raise Refused("worker receipt is outside its grant")
         action = broker.apply(request,packet["signature"])
     if action["status"] == "settled":
+        if action.get("repairPr") and action["disposition"]=="approved":
+            from .config import project_binding
+            from .migration import linked_pull_inventory
+            from .review_repair import publish_repair
+            from .train_source import git
+            binding = project_binding(cfg["worktree"])
+            def push(ref, before, after):
+                _, current = store.read()
+                if (current.get("owner") != state.get("owner") or current["epoch"]!=action["epoch"]
+                        or current.get("retirement") or binding["slug"]!=cfg["project"]):
+                    raise Refused("repair publication lost its project owner")
+                repo = area / ("verified-"+after+".git")
+                git(repo,"check-ref-format",ref)
+                git(repo,"merge-base","--is-ancestor",before,after)
+                git(repo,"push","--force-with-lease="+ref+":"+before,"--",cfg["remote"],after+":"+ref)
+            publish_repair(binding, action, linked_pull_inventory, push)
         if action.get("existingPr") and action["disposition"]=="approved":
             from .reviewer_launch import publish_existing_qa
             publish_existing_qa(cfg,action)

@@ -324,7 +324,8 @@ class Broker:
                         else:
                             self.verify_head(state, action, request["head"])
                         action["head"] = request["head"]
-                        state["tasks"][str(action["issue"])]["artifact"] = action["id"]
+                        if not action.get("repairPr"):
+                            state["tasks"][str(action["issue"])]["artifact"] = action["id"]
                     if assessing or handoff or revised_approval or assigned_proof:
                         if self.verify_assessment is None or action["status"] != "acknowledged":
                             raise Refused("authenticated delivery assessment required")
@@ -361,6 +362,8 @@ class Broker:
                         if action["stage"]=="backlog-filing":
                             item=state["incidentalFindings"][action["cause"]]
                             item.update(status="ready-to-file",assessment=action["assessment"],architect=action["id"])
+                    elif action.get("repairPr"):
+                        settle(state, action["id"], request["epoch"], request["target"])
                     elif action["stage"]=="refinement":
                         task=state["tasks"][str(action["issue"])]
                         if task.get("active")!=action["id"] or task["stage"]!="plan" or task.get("candidatePlan")!=action["previousPlan"]:
@@ -383,7 +386,7 @@ class Broker:
                             key = "qaReceipt" if action["stage"]=="qa" else "prReceipt"
                             state["tasks"][str(action["issue"])][key] = action["id"]
                     action["settledAt"]=int(self.clock())
-                    if not assessing and action["disposition"] in {"revision-required","exhausted"}:
+                    if not assessing and not action.get("repairPr") and action["disposition"] in {"revision-required","exhausted"}:
                         record_stop(state,state["tasks"][str(action["issue"])],action)
                     if not existing_qa and (action["stage"] in {"plan","conformance","qa"} or (
                             state.get("tasks",{}).get(str(action["issue"]),{}).get("stage")=="owner-decision"

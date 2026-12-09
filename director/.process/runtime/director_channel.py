@@ -220,6 +220,13 @@ class DirectorChannel:
         issue=packet["issue"]
         if (str(issue) not in state.get("tasks",{}) and
                 state.get("migrationInventory",{}).get(str(issue),{}).get("next")=="resume-existing-pr"):
+            from .review_repair import delegate_repair, rejection_for_assignment
+            observation = state["migrationInventory"][str(issue)]
+            rejection = rejection_for_assignment(state, dict(observation, issue=issue))
+            if rejection:
+                if packet.get("role") not in (None,self.cfg["targets"]["development"]["role"]):
+                    raise Refused("train conflict is delegated to the issue developer")
+                return delegate_repair(self,issue,rejection)
             if packet.get("role") not in (None,self.cfg["targets"]["qa"]["role"]):
                 raise Refused("existing PR evidence is delegated to QA")
             from .reviewer_launch import delegate_existing_qa
@@ -277,13 +284,17 @@ class DirectorChannel:
         current=state["actions"][receipt]
         owner=state.get("owner") or {}
         task=state.get("tasks",{}).get(str(action["issue"]),{})
-        if (current.get("existingPr") and current["stage"]=="qa" and current["status"]=="reserved"
+        if ((current.get("repairPr") or (current.get("existingPr") and current["stage"]=="qa")) and current["status"]=="reserved"
                 and owner.get("machine")==self.cfg["machine"] and current["epoch"]==state["epoch"]):
             observed=reconcile_launch(self.store,receipt,self.cfg["machine"],
                         lambda key,parent:find_launch(key,parent,self.cfg["worktree"]))
             if observed["status"]=="reserved" and observed.get("transport")=="not-sent" and self.enabled():
-                from .reviewer_launch import delegate_existing_qa
-                delegate_existing_qa(self,current["issue"],expected=current)
+                if current.get("repairPr"):
+                    from .review_repair import delegate_repair
+                    delegate_repair(self,current["issue"],current["trainRejection"])
+                else:
+                    from .reviewer_launch import delegate_existing_qa
+                    delegate_existing_qa(self,current["issue"],expected=current)
             return self.store.read()[1]["actions"][receipt]
         if (owner.get("machine")!=self.cfg["machine"] or current["epoch"]!=state["epoch"]
                 or task.get("active")!=receipt or current["status"]!="reserved" or current["stage"] not in self.broker.executor):
@@ -392,6 +403,10 @@ class DirectorChannel:
                 from .analyst import task_review
                 options["coverage"]=lambda issue:task_review(self.cfg,self.store,binding,issue,self.enabled,self.broker.capacity)
             result=register_selected(self.cfg,self.store,binding,queue,claimed,epoch,enabled,**options)
+            from .review_repair import delegate_repair, rejection_for_assignment
+            rejection = rejection_for_assignment(self.store.read()[1], result)
+            if rejection:
+                return delegate_repair(self, result["issue"], rejection)
             delivery=result.get("delivery") or {}
             if result["next"]=="resume-existing-pr" and (delivery.get("missingQa") or delivery.get("qaWithoutExactHead")):
                 from .reviewer_launch import delegate_existing_qa

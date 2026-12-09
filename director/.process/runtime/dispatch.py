@@ -55,7 +55,7 @@ def check_epoch(state, epoch):
 
 
 def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new_governor_measurement=False,
-            verified_delivery_head=False,iteration_key=None,existing_qa=False):
+            verified_delivery_head=False,iteration_key=None,existing_qa=False,train_repair=False):
     check_epoch(state, epoch)
     finding=state.get("incidentalFindings",{}).get(cause) if stage=="backlog-filing" and isinstance(cause,str) else None
     backlog=bool(finding and finding["issue"]==issue and finding["status"]=="awaiting-architect")
@@ -125,12 +125,13 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
     migrated=state.get("migrationInventory",{}).get(str(issue))
     if not backlog and not project_scope and not task and migrated:
         task=migrated.get("registration",{})
-        if not (existing_qa and stage=="qa") and (stage!="delivery-review" or "historyBaseline" not in task):
+        standalone = (existing_qa and stage=="qa") or (train_repair and stage=="development")
+        if not standalone and (stage!="delivery-review" or "historyBaseline" not in task):
             raise Refused("existing PR requires its original delivery history")
     if task.get("scope_evidence") and "historyBaseline" not in task:
         raise BudgetExhausted("historical stage evidence required")
     available = task["historyBaseline"]["remaining"].get(stage,0) if "historyBaseline" in task else 5
-    if existing_qa and "historyBaseline" not in task:
+    if (existing_qa or train_repair) and "historyBaseline" not in task:
         # A pre-cutover PR without a frozen budget gets a single verification,
         # never a fresh five-turn QA cycle.
         available = 1
