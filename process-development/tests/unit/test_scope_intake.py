@@ -156,7 +156,8 @@ class ScopeIntakeTests(unittest.TestCase):
         self.assertEqual(read(False)[1],["Verify output"])
         row["iteration"]="A"
         task["body"]=task["body"].replace("1.","3.")
-        with self.assertRaises(Refused):
+        from kit.runtime.review_repair import RepairCriteriaMissing
+        with self.assertRaises(RepairCriteriaMissing):
             read()
         task["parent"]["number"]=10
         with self.assertRaisesRegex(Refused,"parent changed"):
