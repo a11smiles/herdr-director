@@ -83,7 +83,9 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
         try:
             fence()
             saved=json.loads(read_plan(archive,entry["evidence"]))
-            pull=next(p for p in saved["inventory"]["pulls"] if p["state"]=="OPEN")
+            pull=next((p for p in saved["inventory"]["pulls"] if p["state"]=="OPEN"),None)
+            if pull is None:
+                continue
             if (saved["inventory"]["issue"],pull["pr"],pull["head"])!=(int(key),entry["pr"],entry["head"]):
                 raise Refused("migration archive differs from registered task")
             outcome=complete(binding,int(key),pull,archive,fence)
