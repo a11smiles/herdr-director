@@ -33,6 +33,7 @@ class HerdrTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--parent") + 1], "mini/t1")
         for receipt in ("1" * 64, "2" * 64):
             argv = helper("mini/t1", "task-1", "/repo", receipt, ["worker"], **params)
+            self.assertEqual(argv[argv.index("--name")+1], "qa-analyst-413")
             labels = {argv[i + 1] for i in range(argv.index("--")) if argv[i] == "--label"}
             self.assertEqual(labels, {"process.action=" + receipt, "process.project=org/glory",
                                       next(l for l in cmd if l.startswith("herdr.space=issue-") and l.endswith("-413")),
