@@ -2,14 +2,27 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
-from kit.runtime.alerts import queue_question
+from kit.runtime.alerts import advance_question, queue_question
 from kit.runtime.dispatch import Refused
 from kit.runtime.plans import read_plan
 from test_effects import MemoryStore
 
 
 class OwnerReferralTests(unittest.TestCase):
+    def test_cleanup_of_an_answered_alert_cannot_remove_another_terminal(self):
+        self.cfg["worktree"] = "/project"
+        row = dict(state="answered", machine="machine", parent="director", terminal="ask-original")
+        self.store.state["questions"] = {"question": row}
+        commands = Mock()
+        with patch("kit.runtime.alerts.find_launch", return_value="different-terminal"):
+            with self.assertRaisesRegex(Refused, "answered question terminal changed"):
+                advance_question(self.cfg, self.store, "question", commands)
+        commands.assert_not_called()
+        self.assertEqual(self.store.tip, 0)
+        self.assertNotIn("released", self.store.state["questions"]["question"])
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
