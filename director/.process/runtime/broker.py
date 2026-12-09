@@ -364,6 +364,8 @@ class Broker:
                             item.update(status="ready-to-file",assessment=action["assessment"],architect=action["id"])
                     elif action.get("repairPr"):
                         settle(state, action["id"], request["epoch"], request["target"])
+                        from .review_repair import reconcile_repair_outcome
+                        reconcile_repair_outcome(state, action)
                     elif action["stage"]=="refinement":
                         task=state["tasks"][str(action["issue"])]
                         if task.get("active")!=action["id"] or task["stage"]!="plan" or task.get("candidatePlan")!=action["previousPlan"]:

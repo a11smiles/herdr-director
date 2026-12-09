@@ -82,7 +82,7 @@ def admit_repair(state, issue, rejection, epoch):
     cause = "train-repair/" + hashlib.sha256(canonical([issue, observed["pr"], observed["head"], rejection])).hexdigest()
     for receipt in state["stages"].get(f"{issue}/development", []):
         previous = state["actions"][receipt]
-        if previous["cause"] == cause and previous.get("disposition") == "interrupted":
+        if previous["cause"] == cause and previous.get("disposition") in {"interrupted", "revision-required"}:
             cause = "repair-recovery/" + receipt
     action = reserve(state, issue, "development", cause, epoch, train_repair=True)
     action.update(trainRejection=rejection, repairPr=observed["pr"], inputHead=observed["head"])
@@ -131,10 +131,39 @@ def prepare_repair_checkout(cfg, action):
 
 def delegate_repair(channel, issue, rejection):
     from .dispatch import BudgetExhausted
+    _, state = channel.store.read()
+    history = state["stages"].get(f"{issue}/development", [])
+    if history:
+        decision = repair_decision(state["actions"][history[-1]], rejection)
+        if decision:
+            return decision
     try:
         return deliver_repair(channel, issue, rejection)
     except BudgetExhausted as error:
         return dict(issue=issue, next="route-owner-decision", stage="development", reason=str(error))
+
+
+def repair_decision(action, rejection):
+    if (action.get("disposition") in {"exhausted", "referred-to-owner"} and rejection
+            and (action.get("repairPr"), action.get("inputHead")) == (rejection["drop"]["pr"], rejection["drop"]["head"])):
+        return dict(next="route-owner-decision", issue=action["issue"], stage="development",
+                    receipt=action["id"], reason=action["disposition"])
+
+
+def reconcile_repair_outcome(state, action):
+    for route in state.get("repairQueue", {}).get("routes", []):
+        if route["issue"] == action["issue"]:
+            update_repair_route(route, action)
+
+
+def update_repair_route(route, action):
+    decision = repair_decision(action, route.get("trainRejection"))
+    if decision:
+        route["selection"] = decision
+    elif (action.get("repairPr") and (route.get("selection") or {}).get("receipt") == action["id"]
+          and action.get("disposition") == "revision-required"):
+        route.pop("selection", None)
+        route.pop("checkedSlot", None)
 
 
 def deliver_repair(channel, issue, rejection):
@@ -285,6 +314,9 @@ def collect(cfg,store,epoch,slot,binding,today,*,read_inventory=inventory):
                 if (prior.get("material")==material and prior.get("trainRejection")==route.get("trainRejection")
                         and (prior.get("selection") or {}).get("receipt")):
                     route["selection"] = prior["selection"]
+                history = state["stages"].get(f"{issue}/development", [])
+                if history:
+                    update_repair_route(route, state["actions"][history[-1]])
             routes.append(route)
         record.update(state="complete",receipt=evidence,iteration=packet["iteration"],routes=routes,
                       needsReview=packet["needsReview"])
@@ -333,6 +365,9 @@ def route_existing(director):
                 return
             row["selection"] = result
             row["checkedSlot"] = queue["slot"]
+            selected_action = live["actions"].get(result.get("receipt"))
+            if selected_action and selected_action.get("repairPr"):
+                update_repair_route(row, selected_action)
             try:
                 director.store.append(tip,live)
                 return
