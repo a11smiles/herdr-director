@@ -118,3 +118,15 @@ class TrainRepairHandoffTests(unittest.TestCase):
              self.assertRaisesRegex(Refused,"PR moved"):
             delegate_repair(channel,413,rejection)
         self.assertEqual(self.store.state["actions"], {})
+
+    def test_exhausted_issue_returns_its_own_decision_without_opening_a_terminal(self):
+        from kit.runtime.review_repair import delegate_repair
+        self.publish()
+        rejection = self.route()["trainRejection"]
+        self.store.state["migrationInventory"] = {"413":dict(next="resume-existing-pr",pr=440,head=self.head,
+            registration=dict(historyBaseline=dict(remaining=dict(development=0))))}
+        channel = SimpleNamespace(store=self.store, enabled=lambda:True, broker=SimpleNamespace(capacity=lambda:(3,set())),
+                                  cfg=dict(machine="m"))
+        result = delegate_repair(channel,413,rejection)
+        self.assertEqual((result["issue"],result["next"],result["stage"]),(413,"route-owner-decision","development"))
+        self.assertEqual(self.store.state["actions"],{})

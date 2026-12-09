@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from kit.runtime.authority import canonical
 from kit.runtime.plans import save_bytes
@@ -8,6 +9,16 @@ from kit.runtime import review_repair
 
 
 class ConflictReferenceTests(unittest.TestCase):
+    def test_issue_outside_selected_iteration_cannot_prepare_a_repair_checkout(self):
+        from kit.runtime.dispatch import Refused
+        cfg = dict(project="owner/r", worktree="/work")
+        with patch("kit.runtime.config.project_binding", return_value={"slug":"owner/r","branch":"main"}), \
+             patch("kit.runtime.iteration.check_iteration", side_effect=Refused("left selected iteration")), \
+             patch("kit.runtime.review_repair.linked_pull_inventory") as observe, \
+             self.assertRaisesRegex(Refused, "left selected iteration"):
+            review_repair.prepare_repair_checkout(cfg, dict(issue=413,repairPr=440,inputHead="a"*40))
+        observe.assert_not_called()
+
     def test_worker_receives_the_published_train_tree_for_comparison(self):
         with tempfile.TemporaryDirectory() as directory:
             record = dict(train="train/night", head="a"*40, base="b"*40)
