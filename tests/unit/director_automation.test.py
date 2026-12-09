@@ -14,6 +14,29 @@ PROGRAM = Path(__file__).resolve().parents[2] / "director/bin/director-automatio
 
 
 class ManagedRegistrationTests(unittest.TestCase):
+    def test_scheduler_only_records_receipts_for_its_own_project_and_job(self):
+        helper = runpy.run_path(str(PROGRAM))
+        dispatch = helper["process_tick"]
+        repo, job = "owner/one", "train-promotion"
+        config = dict(repo=repo, processJob=job, id=helper["process_job_id"](repo,job))
+        for slot in ("owner/two/train-promotion/today", "owner/one/train-build/today"):
+            row = dict(job=job, slot=slot, state="complete")
+            with self.subTest(slot=slot), patch.dict(dispatch.__globals__, process_clone=lambda *_: "/project",
+                    sh=lambda *_, **kw: (0,json.dumps([row]),"")):
+                with self.assertRaisesRegex(ValueError, "scheduled broker receipt"):
+                    dispatch(config, 100)
+
+    def test_malformed_receipt_is_a_recoverable_scheduler_error(self):
+        helper = runpy.run_path(str(PROGRAM))
+        dispatch = helper["process_tick"]
+        repo, job = "owner/one", "progress"
+        config = dict(repo=repo, processJob=job, id=helper["process_job_id"](repo,job))
+        for row in (None, dict(job=job), dict(job=job,slot=repo+"/progress/due",state="complete")):
+            with self.subTest(row=row), patch.dict(dispatch.__globals__, process_clone=lambda *_: "/project",
+                    sh=lambda *_, **kw: (0,json.dumps([row]),"")):
+                with self.assertRaisesRegex(ValueError, "scheduled broker receipt"):
+                    dispatch(config, 100)
+
     def test_manual_train_request_uses_the_scheduled_job_after_director_start(self):
         run_now = runpy.run_path(str(PROGRAM))["run_now"]
         job = dict(id="process-train", repo="owner/project", processJob="train-promotion", active=True)
