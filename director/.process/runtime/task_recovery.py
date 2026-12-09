@@ -73,15 +73,13 @@ def launch_pending(channel,area,owner,epoch,key,row):
     except CapacityFull:
         return True
     except LaunchHeld as held:
-        reason=str(held)
-        if reason.startswith("launch held by "):
-            record_resource_hold(channel,owner,epoch,key,row,reason)
+        record_admission_hold(channel,owner,epoch,key,row,str(held))
         return False
     except (Refused,Conflict,OSError,ValueError,subprocess.SubprocessError):
         return False
 
 
-def record_resource_hold(channel,owner,epoch,key,row,reason):
+def record_admission_hold(channel,owner,epoch,key,row,reason):
     tip,live=channel.store.read()
     record=live.get("taskRecovery",{}).get(key)
     task=live.get("tasks",{}).get(key)
