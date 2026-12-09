@@ -9,7 +9,7 @@ import time
 import unittest
 
 from kit.runtime.authority import Authority
-from kit.runtime.dispatch import new_state
+from kit.runtime.dispatch import new_state, reserve
 from kit.runtime.journal import Journal, SignedJournal
 from kit.runtime.receipts import ObservedHead
 
@@ -101,6 +101,22 @@ else: sys.exit(42)
                     state = store.read()[1]
                     self.assertEqual(state["owner"],dict(machine="host",terminal="t8"))
                     self.assertGreater(state["epoch"],previous_epoch)
+                    tip, state = store.read()
+                    epoch = state["epoch"]
+                    state["incidentalFindings"] = {"source": dict(issue=413, status="awaiting-architect")}
+                    filing = reserve(state, 413, "backlog-filing", "source", epoch)
+                    filing.update(status="launched", terminal="worker")
+                    store.append(tip, state)
+                    (home/"terminal").write_text("t9")
+                    env["HC_TERMINAL_ID"] = "t9"
+                    resumed = subprocess.run([helper,"--claude-prompt"],env=env,cwd=project,timeout=35,
+                        input=json.dumps(dict(prompt="start",cwd=str(project))),capture_output=True,text=True)
+                    self.assertEqual(resumed.returncode, 0, resumed.stderr)
+                    self.assertEqual(json.loads(resumed.stdout)["stopReason"], f"Started {slug} in t9.")
+                    state = store.read()[1]
+                    self.assertEqual(state["epoch"], epoch)
+                    self.assertEqual(state["owner"]["terminal"], "t9")
+                    self.assertEqual(state["actions"][filing["id"]], filing)
                     status=subprocess.run([kit/"bin/process-director","intake-status"],env=env,cwd=project,
                                           capture_output=True,text=True,timeout=35)
                     self.assertEqual(status.returncode,0,status.stderr)
