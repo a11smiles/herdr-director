@@ -4,6 +4,14 @@ from kit.runtime.herdr import start_director, helper, ask, launched, live_termin
 
 
 class HerdrTests(unittest.TestCase):
+    def test_closed_desktop_does_not_invalidate_the_terminal_launch(self):
+        from unittest.mock import Mock
+        from kit.runtime.herdr import name_desktop_worker
+        run=Mock(side_effect=FileNotFoundError("herdr-app"))
+        argv=helper("t1","task-unique","/repo","a"*64,["worker"],project="org/glory",issue=413,role="developer")
+        name_desktop_worker(argv,"t2",run=run)
+        self.assertEqual([call.args[0] for call in run.call_args_list],[["herdr-app","ls"]])
+
     def test_worker_launch_names_the_actual_desktop_tab_in_its_own_issue_space(self):
         from unittest.mock import Mock
         import json

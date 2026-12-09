@@ -78,6 +78,8 @@ def helper(parent, name, cwd, action_id, worker, *, project, issue, role):
 
 def name_desktop_worker(argv, terminal, *,run=subprocess.run):
     """Name a worker pane only after the desktop attaches its actual terminal."""
+    if "--" not in argv:
+        return
     options = argv[:argv.index("--")]
     labels = dict(options[i+1].split("=",1) for i,option in enumerate(options) if option=="--label")
     space = labels.get("herdr.space","")
