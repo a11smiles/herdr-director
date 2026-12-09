@@ -11,6 +11,8 @@ import { iterationsOf, fmtRange } from "./dashboard.js";
 export const questions = {
   init() {
     this.answers = new Map();
+    this.editor = TextareaState.new({ placeholder: "Write an answer (posted as a comment)", rows: 4 });
+    this.editorKey = pick("q.sel", null);
     this.sending = false;
   },
   render(cx) {
@@ -26,10 +28,20 @@ export const questions = {
     const iters = iterationsOf(shown);
     const groups = [...iters.map((i) => [i, shown.filter((it) => it.iteration?.title === i.title)]), [null, shown.filter((it) => !it.iteration)]].filter(([, l]) => l.length);
     const selKey = pick("q.sel", null);
-    if (selKey && !this.answers.has(selKey)) {
-      this.answers.set(selKey, TextareaState.new({ placeholder: "Write an answer (posted as a comment)", rows: 4 }));
+    const answer = this.editorKey === selKey ? this.editor : null;
+    if (!answer && selKey && !this.switchPending) {
+      this.switchPending = true;
+      cx.spawn(async (cx) => {
+        const nextKey = pick("q.sel", null);
+        if (this.editorKey !== nextKey) {
+          if (this.editorKey) this.answers.set(this.editorKey, this.editor.value());
+          this.editor.set_value(this.answers.get(nextKey) ?? "");
+          this.editorKey = nextKey;
+        }
+        this.switchPending = false;
+        cx.notify();
+      });
     }
-    const answer = this.answers.get(selKey);
 
     const send = (_e, hcx) => {
       const it = list.find((x) => `${x.repo}#${x.number}` === selKey);
@@ -39,7 +51,11 @@ export const questions = {
       hcx.spawn(async (cx) => {
         try {
           await answerQuestion(it, text);
-          if (answer.value().trim() === text) this.answers.delete(selKey);
+          if (this.editorKey === selKey) {
+            if (this.editor.value().trim() === text) this.editor.set_value("");
+          } else if (this.answers.get(selKey)?.trim() === text) {
+            this.answers.delete(selKey);
+          }
         }
         catch (e) { toastError("Couldn't answer", e); }
         this.sending = false; cx.notify();
@@ -60,9 +76,9 @@ export const questions = {
         .when(open, (el) => el
           .when(Boolean(it.parent), (e2) => e2.child(muted(`About ${it.parent.type ?? "issue"} #${it.parent.number} · ${it.parent.title}`)))
           .child(div().text_size(13).child(sp?.error ? sp.error : sp && !sp.loading ? TextView.markdown(`qb-${key}`, sp.body || "_No description._") : "Loading…"))
-          .child(div().p(10).rounded(8).bg(t.canvas).border(1).border_color(t.input).text_size(13).child(Textarea.new(answer)))
+          .when(Boolean(answer), (body) => body.child(div().p(10).rounded(8).bg(t.canvas).border(1).border_color(t.input).text_size(13).child(Textarea.new(answer))))
           .child(h_flex().gap(8)
-            .child(button(`qa-${key}`, this.sending ? "Sending…" : `Answer and mark ${q.answered}`, send, "primary", { disabled: this.sending }))
+            .child(button(`qa-${key}`, this.sending ? "Sending…" : `Answer and mark ${q.answered}`, send, "primary", { disabled: this.sending || !answer }))
             .when(it.status === q.answered, (e2) => e2.child(button(`qr-${key}`, `Mark ${q.resolved}`, () => setStatus(it, q.resolved).catch((e) => toastError("Couldn't resolve", e)))))
             .child(div().flex_1())
             .child(button(`qg-${key}`, "Open on GitHub", (_e, cx) => cx.open_url(it.url), null, { icon: "external" }))));
