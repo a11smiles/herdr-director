@@ -85,10 +85,11 @@ def verify_assessment(packet,action,assessment,outcome):
             or not all(isinstance(line,str) and line.strip() for line in checks+findings)):
         raise Refused("delivery assessment must name the verified checks and findings")
     if outcome == "approved":
+        from .pull_review import hosted_checks_failed
         qa,exempt,pr = packet["qaGate"],packet["exemptions"],packet["pull"]
         trunk = packet["trunk"]
         if (not results or any(row["result"] != "passed" for row in results) or findings or packet["task"]["criterionProblems"]
-                or pr["unresolved"] or pr["draft"] or pr["state"] != "OPEN" or pr["mergeable"] != "MERGEABLE"
+                or hosted_checks_failed(pr) or pr["unresolved"] or pr["draft"] or pr["state"] != "OPEN" or pr["mergeable"] != "MERGEABLE"
                 or (qa["required"] and not qa["passed"]) or (exempt["required"] and not exempt["eligible"])
                 or (trunk["required"] and not trunk["passed"])
                 or packet["provenance"].get("exit",0) != 0

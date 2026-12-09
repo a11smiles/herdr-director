@@ -107,13 +107,14 @@ def write_status(binding,issue,status,pr,head,fence):
 
 
 def failed_completion_gates(packet):
+    from .pull_review import hosted_checks_failed
     pull = packet["pull"]
     provenance = packet["provenance"]
     provenance_passed = (provenance["exit"] == 0 if "exit" in provenance
                          else not provenance.get("required"))
     def satisfied(key):
         return not packet[key].get("required") or packet[key]["passed"]
-    gates = dict(criteria=not packet["task"]["criterionProblems"], threads=not pull["unresolved"],
+    gates = dict(checks=not hosted_checks_failed(pull), criteria=not packet["task"]["criterionProblems"], threads=not pull["unresolved"],
                  mergeable=pull["mergeable"]=="MERGEABLE", reviewed=pull["reviewedHead"],
                  metadata=packet["metadata"]["current"] and packet["metadata"]["valid"],
                  qa=satisfied("qaGate"), trunk=satisfied("trunk"),

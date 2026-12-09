@@ -16,6 +16,10 @@ from .dispatch import Refused
 from .tracker import query,status_queue
 
 
+def hosted_checks_failed(pull):
+    return pull.get("checkRollup") in {"ERROR", "FAILURE"}
+
+
 def pull_facts(pull):
     """GitHub can advance updatedAt while all measured review facts stay identical."""
     return {key:value for key,value in pull.items() if key != "updatedAt"}
