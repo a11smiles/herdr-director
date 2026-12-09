@@ -68,3 +68,21 @@ class MetadataRiskLaneTests(unittest.TestCase):
         facts = dict(number=9, lane=None, floor="R0", bodyLanes=[])
         failure, = metadata["lane_failures"]("R0", facts)
         self.assertIn("lane is unknown", failure)
+
+
+class MetadataSecurityReviewTests(unittest.TestCase):
+    def test_required_intermediate_review_needs_a_passing_verdict_even_after_a_green_scan(self):
+        complete = metadata["security_review_complete"]
+        for verdict in (None, "failed", "not run"):
+            with self.subTest(verdict=verdict):
+                self.assertFalse(complete(required=True, intermediate=verdict, scanned=True, approved=False))
+        self.assertTrue(complete(required=True, intermediate="passed", scanned=False, approved=False))
+
+    def test_dedicated_scan_completes_security_when_intermediate_review_is_optional(self):
+        complete = metadata["security_review_complete"]
+        self.assertTrue(complete(required=False, intermediate=None, scanned=True, approved=False))
+        self.assertFalse(complete(required=False, intermediate=None, scanned=False, approved=False))
+
+    def test_verified_human_approval_is_a_valid_security_review_disposition(self):
+        self.assertTrue(metadata["security_review_complete"](required=True, intermediate=None,
+                                                            scanned=False, approved=True))
