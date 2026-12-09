@@ -22,6 +22,6 @@ class ArchitectMetadataRoutingTests(unittest.TestCase):
                          "- assessments.risk.level needs a completed security review"))
 
     def test_an_unreadable_agent_roster_requires_adjudication_instead_of_retrying_publication(self):
-        for agents in (None, {}, [dict(self.architect, id=[]) ]):
+        for agents in (None, {}, [dict(self.architect, id=[])]):
             with self.subTest(agents=agents):
                 self.assertFalse(self.eligible(agents, "unknown"))
