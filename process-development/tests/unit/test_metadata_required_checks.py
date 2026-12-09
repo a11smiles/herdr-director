@@ -48,3 +48,23 @@ class MetadataQaRowTests(unittest.TestCase):
     def test_a_truncated_table_row_cannot_be_reported_as_a_passing_check(self):
         text = f"| Row | Head | Result | Notes |\n| --- | --- | --- | --- |\n| unit | {self.head} | PASS |"
         self.assertEqual(metadata["qa_rows"]({"body": text}, self.head), {})
+
+
+class MetadataRiskLaneTests(unittest.TestCase):
+    def test_lane_must_cover_both_the_reported_risk_and_the_path_based_floor(self):
+        for reported, floor in (("R2", "R0"), ("R0", "R2")):
+            with self.subTest(reported=reported, floor=floor):
+                facts = dict(number=9, lane="Standard", floor=floor, bodyLanes=["Standard"])
+                failure, = metadata["lane_failures"](reported, facts)
+                self.assertIn("High", failure)
+                self.assertEqual(metadata["lane_failures"](reported, dict(facts, lane="High", bodyLanes=["High"])), [])
+
+    def test_two_body_lane_declarations_require_a_single_unambiguous_choice(self):
+        facts = dict(number=9, lane="High", floor="R2", bodyLanes=["Standard", "High"])
+        failure, = metadata["lane_failures"]("R2", facts)
+        self.assertIn("2 Lane: lines", failure)
+
+    def test_an_unknown_lane_cannot_pass_even_for_the_lowest_risk(self):
+        facts = dict(number=9, lane=None, floor="R0", bodyLanes=[])
+        failure, = metadata["lane_failures"]("R0", facts)
+        self.assertIn("lane is unknown", failure)
