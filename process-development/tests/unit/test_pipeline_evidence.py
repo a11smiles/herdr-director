@@ -12,6 +12,11 @@ spec.loader.exec_module(pipeline)
 
 
 class PipelineEvidenceTests(unittest.TestCase):
+    def test_desktop_ids_follow_the_machine_of_the_actual_terminal(self):
+        self.assertEqual(pipeline.desktop_id("mini/t2", "issue-42"), "mini/issue-42")
+        self.assertEqual(pipeline.desktop_id("mini/t2", "agent-qa-42"), "mini/agent-qa-42")
+        self.assertEqual(pipeline.desktop_id("t2", "issue-42"), "issue-42")
+
     def test_plan_evidence_accepts_wrapped_criteria_but_requires_every_written_outcome(self):
         plan="Criterion 1: preserve both\nteam IDs."
         self.assertTrue(pipeline.includes_criteria(plan,["preserve both team IDs."]))
