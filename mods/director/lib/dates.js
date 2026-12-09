@@ -6,7 +6,12 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 /** "2026-11-09" -> that day at local midnight (ms); NaN when it isn't a date. */
 export function dateOnly(s) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s ?? ""));
-  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() : NaN;
+  if (!m) return NaN;
+  const year = Number(m[1]), month = Number(m[2]) - 1, day = Number(m[3]);
+  const date = new Date(2000, 0, 1);
+  date.setFullYear(year, month, day);
+  return date.getFullYear() === year && date.getMonth() === month && date.getDate() === day
+    ? date.getTime() : NaN;
 }
 
 /** The local midnight n whole days after a local midnight (a day is 23 or 25 hours when the clocks change). */
