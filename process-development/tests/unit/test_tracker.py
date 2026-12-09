@@ -6,6 +6,22 @@ from kit.runtime.tracker import status_queue, selection_queue, recommend, ready_
 
 
 class TrackerTests(unittest.TestCase):
+    def test_repair_queue_does_not_carry_an_observation_as_a_completed_assignment(self):
+        from kit.runtime.review_repair import route_existing
+        from test_effects import MemoryStore
+        store=MemoryStore()
+        head="a"*40
+        observation=dict(next="resume-existing-pr",issue=413,pr=440,head=head)
+        route=dict(issue=413,next="verify-existing-pr",pulls=[dict(pr=440,head=head)],selection=observation)
+        store.state.update(owner=dict(machine="m"),repairQueue=dict(epoch=1,routes=[route],slot="hour",evidence="packet"))
+        director=Mock(cfg=dict(machine="m",automaticSources=True),store=store)
+        director.broker.capacity.return_value=(3,set())
+        director.select.return_value=dict(next="existing-pr-qa",issue=413,pr=440,head=head,receipt="signed-action")
+        route_existing(director)
+        route_existing(director)
+        self.assertEqual(store.read()[1]["repairQueue"]["routes"][0]["selection"].get("receipt"),"signed-action")
+        director.select.assert_called_once()
+
     def test_repair_skips_a_full_slot_and_advances_the_issue_that_owns_it(self):
         from kit.runtime.review_repair import route_existing
         from test_effects import MemoryStore
