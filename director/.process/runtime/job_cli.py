@@ -64,7 +64,7 @@ def progress_inventory(binding):
     issues = query(["issue","list","--repo",binding["slug"],"--state","open","--limit","10",
                     "--json","number,title,author,createdAt"])
     return dict(notReady=[row["issue"] for row in not_ready],needsReview=[row["issue"] for row in needs_review],
-                recentOpen=[{"issue":row["number"],"title":row["title"],"author":row["author"]["login"],
+                recentOpen=[{"issue":row["number"],"title":row["title"],"author":(row["author"] or {}).get("login"),
                              "createdAt":row["createdAt"]} for row in issues])
 
 
