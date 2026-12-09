@@ -1340,9 +1340,10 @@ export async function loadPr(session, force) {
     const out = await gh(["pr", "view", session.branch, "-R", session.repo, "--json",
       "number,title,state,isDraft,url,mergeable,reviewDecision,statusCheckRollup,headRefName"]);
     const pr = JSON.parse(out);
-    let comments = [];
-    try { comments = JSON.parse(await gh(["api", `repos/${session.repo}/pulls/${pr.number}/comments`])); } catch { /* none */ }
-    S.prs[key] = { pr, comments, at: Date.now() };
+    let comments = [], commentsError = null;
+    try { comments = JSON.parse(await gh(["api", `repos/${session.repo}/pulls/${pr.number}/comments`])); }
+    catch (error) { commentsError = String(error?.message ?? error); }
+    S.prs[key] = { pr, comments, commentsError, at: Date.now() };
   } catch (e) {
     const msg = String(e?.message ?? e);
     S.prs[key] = { pr: null, none: /no pull requests found/i.test(msg), error: /no pull requests found/i.test(msg) ? null : msg, at: Date.now() };

@@ -312,7 +312,7 @@ export const pr = {
           .child(div().font_family("JetBrains Mono").text_color(t.dim).child(`${c.path}:${c.line ?? c.original_line ?? ""}`)))
         .child(div().text_size(13).child(c.body))
         .child(div().child(button(`send-${c.id}`, "Send to primary", ask(`Review comment on ${c.path}:${c.line ?? ""} from @${c.user?.login}: ${c.body}`), null, { h: 26, disabled: !primary }))))
-        : muted("No review comments yet.")));
+        : muted(p.commentsError ? `Couldn't load review comments: ${p.commentsError}` : "No review comments yet.")));
   },
 };
 
