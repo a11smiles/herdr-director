@@ -13,6 +13,26 @@ from test_effects import MemoryStore
 
 
 class DirectorGrantTests(unittest.TestCase):
+    def test_an_uncommissioned_project_cannot_issue_a_start_grant(self):
+        store = Mock()
+        store.read.return_value = (None, None)
+        authority = Mock()
+        with patch("kit.runtime.broker_cli.verify_director_session"), self.assertRaisesRegex(Refused, "commission project"):
+            prepare_start(Path("broker.json"), {"worktree": "/project"}, store, authority, "t42")
+        authority.sign.assert_not_called()
+        store.append.assert_not_called()
+
+    def test_another_live_directors_owner_cannot_be_displaced_by_preparing_a_grant(self):
+        store = MemoryStore()
+        owner = dict(machine="first", terminal="t1")
+        store.state["owner"] = owner
+        authority = Mock()
+        cfg = dict(machine="second", worktree="/project")
+        with patch("kit.runtime.broker_cli.verify_director_session"), self.assertRaisesRegex(Refused, "existing Director"):
+            prepare_start(Path("broker.json"), cfg, store, authority, "t42")
+        authority.sign.assert_not_called()
+        self.assertEqual((store.tip, store.state["owner"]), (0, owner))
+
     def test_fresh_start_and_context_recovery_are_bound_to_the_same_registered_terminal(self):
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch)/"broker.json"
