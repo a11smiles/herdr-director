@@ -21,6 +21,26 @@ class RepairExitTests(unittest.TestCase):
             next="resume-existing-pr",pr=440,head="a"*40)},repairQueue=dict(epoch=1,routes=[
                 dict(issue=413,next="verify-existing-pr",trainRejection=self.rejection)]))
 
+    def test_confirmed_worker_exit_before_ack_releases_the_original_delivery(self):
+        from kit.runtime.worker_receipts import action_area
+        state = self.store.state
+        action = admit_repair(state,413,self.rejection,1)
+        action.update(status="launched", terminal="t2")
+        receipt = action["id"]
+        ack = action_area(self.cfg,receipt)/"outbox/ack.json"
+        ack.parent.mkdir(parents=True)
+        def observe(info):
+            observe_release(self.cfg,self.store,receipt,lambda:True,read=lambda *_:info)
+            return self.store.state["actions"][receipt]["status"]
+        self.assertEqual(observe(None), "launched")
+        self.assertEqual(observe(dict(address="t2",state="live")), "launched")
+        self.assertEqual(observe(dict(address="t9",state="finished")), "launched")
+        ack.touch()
+        self.assertEqual(observe(dict(address="t2",state="finished")), "launched")
+        ack.unlink()
+        self.assertEqual(observe(dict(address="t2",state="finished")), "settled")
+        self.assertEqual(self.store.state["actions"][receipt]["disposition"], "interrupted")
+
     def exit(self):
         action = admit_repair(self.store.state,413,self.rejection,1)
         action.update(status="acknowledged", terminal="worker")
