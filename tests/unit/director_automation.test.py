@@ -14,6 +14,20 @@ PROGRAM = Path(__file__).resolve().parents[2] / "director/bin/director-automatio
 
 
 class ManagedRegistrationTests(unittest.TestCase):
+    def test_scheduler_accepts_the_verified_director_on_the_selected_machine(self):
+        window = runpy.run_path(str(PROGRAM))["director_window"]
+        for terminal in ("t8", "mac-mini-1/t8"):
+            expected = {"terminal":terminal,"sinceMs":1500}
+            command = Mock(return_value=(0,json.dumps(expected),""))
+            with self.subTest(terminal=terminal), patch.dict(window.__globals__,process_clone=lambda _: "/project",sh=command):
+                self.assertEqual(window("example/glory"),expected)
+                self.assertEqual(command.call_args.args[0][1:],["automation-status","--project","/project"])
+
+    def test_stopped_project_has_no_automation_window(self):
+        window = runpy.run_path(str(PROGRAM))["director_window"]
+        with patch.dict(window.__globals__,process_clone=lambda _: "/project",sh=lambda _: (0,"null","")):
+            self.assertIsNone(window("example/glory"))
+
     def test_issue_space_and_each_agents_tab_receive_their_own_names(self):
         name_tabs=runpy.run_path(str(PROGRAM))["name_issue_tabs"]
         project="org/glory"
