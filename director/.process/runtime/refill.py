@@ -47,6 +47,11 @@ def legacy_signal(area):
     return dict(kind=token[0].decode(),digest=hashlib.sha256(line).hexdigest())
 
 
+def needs_exit_observation(action):
+    return action["stage"] == "development" and (
+        action["status"] == "acknowledged" or (action["status"] == "launched" and bool(action.get("repairPr"))))
+
+
 def observe_release(cfg,store,receipt,enabled,*,read=None):
     read=read or launch_info
     _,state=store.read()
@@ -56,7 +61,7 @@ def observe_release(cfg,store,receipt,enabled,*,read=None):
     prior=state["actions"][receipt]
     issue=prior["issue"]
     task=state.get("tasks",{}).get(str(issue),{})
-    if (prior["stage"]!="development" or prior["epoch"]!=state["epoch"] or prior["status"]!="acknowledged"
+    if (not needs_exit_observation(prior) or prior["epoch"]!=state["epoch"]
             or (not prior.get("repairPr") and task.get("active")!=receipt)):
         return
     area=action_area(cfg,receipt)
@@ -68,8 +73,8 @@ def observe_release(cfg,store,receipt,enabled,*,read=None):
         return
     finished=not missing and info["state"]=="finished"
     if prior.get("repairPr"):
-        if finished or missing:
-            return release_repair(store, receipt, owner, prior["epoch"], area, enabled)
+        if finished or (missing and prior["status"] == "acknowledged"):
+            return release_repair(store, receipt, owner, prior, area, enabled)
         return
     signal=legacy_signal(area)
     baseline=area/"initial-status.json"
@@ -128,12 +133,14 @@ def observe_release(cfg,store,receipt,enabled,*,read=None):
     raise Conflict("worker release observation changed")
 
 
-def release_repair(store, receipt, owner, epoch, area, enabled):
+def release_repair(store, receipt, owner, observed, area, enabled):
     for _ in range(8):
         tip, state = store.read()
-        check_epoch(state, epoch)
+        check_epoch(state, observed["epoch"])
         action = state["actions"][receipt]
-        if (not enabled() or state["owner"] != owner or action["status"] != "acknowledged"
+        if (not enabled() or state["owner"] != owner or action["status"] != observed["status"]
+                or action.get("terminal") != observed.get("terminal")
+                or (action["status"] == "launched" and (area/"outbox/ack.json").exists())
                 or (area/"outbox/settle.json").exists()):
             return
         action.update(status="settled", disposition="interrupted", settledAt=int(time.time()))

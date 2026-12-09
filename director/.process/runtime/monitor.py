@@ -300,11 +300,11 @@ class DeliveryWatch:
                 except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
                     print("Worker acknowledgment reconciliation pending",key,type(error).__name__,file=sys.stderr,flush=True)
         if self.director is not None and self.enabled():
-            from .refill import check_dependency_wait,dependency_waits,observe_release,refill
+            from .refill import check_dependency_wait,dependency_waits,needs_exit_observation,observe_release,refill
             from .director_channel import mailbox
             from .herdr import find_director
             for key,row in state["actions"].items():
-                if row["stage"]=="development" and row["status"]=="acknowledged":
+                if needs_exit_observation(row):
                     try:
                         observe_release(self.cfg,self.store,key,self.enabled)
                     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
