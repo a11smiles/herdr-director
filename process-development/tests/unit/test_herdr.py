@@ -4,6 +4,22 @@ from kit.runtime.herdr import start_director, helper, ask, launched, live_termin
 
 
 class HerdrTests(unittest.TestCase):
+    def test_remote_worker_renames_only_its_machine_scoped_tab_and_space(self):
+        import json
+        from unittest.mock import Mock,patch
+        from kit.runtime.herdr import name_desktop_worker
+        argv=helper("mini/t1","unique","/repo","a"*64,["worker"],project="org/glory",issue=413,role="developer")
+        labels=dict(v.split("=",1) for v in argv if v.startswith("herdr."))
+        def space(prefix):
+            tab=dict(id=prefix+labels["herdr.tab"],name="1",terminals=[dict(terminal=prefix+"t2")])
+            return dict(id=prefix+labels["herdr.space"],name="repo",tabs=[tab])
+        run=Mock()
+        run.return_value.stdout=json.dumps(dict(spaces=[space(""),space("mini/")]))
+        with patch("kit.runtime.herdr.time.sleep"):
+            name_desktop_worker(argv,"mini/t2",run=run)
+        self.assertEqual([c.args[0][4] for c in run.call_args_list if c.args[0][1]=="do"],
+                         ["mini/"+labels["herdr.space"],"mini/"+labels["herdr.tab"]])
+
     def test_closed_desktop_does_not_invalidate_the_terminal_launch(self):
         from unittest.mock import Mock
         from kit.runtime.herdr import name_desktop_worker

@@ -88,6 +88,9 @@ def name_desktop_worker(argv, terminal, *,run=subprocess.run):
     tab = labels["herdr.tab"]
     name = tab.removeprefix("agent-").rsplit("-",1)[0]
     space_name = labels["process.project"].split("/")[-1]+" #"+space.rsplit("-",1)[1]
+    machine,separator,_ = terminal.rpartition("/")
+    space = machine+separator+space
+    tab = machine+separator+tab
     try:
         for attempt in range(4):
             reply = run(["herdr-app","ls"],capture_output=True,text=True,check=True,timeout=2)
