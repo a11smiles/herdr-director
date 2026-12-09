@@ -180,7 +180,7 @@ class ScheduledReview:
                 return True
 
     def poll(self):
-        if time.monotonic() < self.next_at:
+        if not self.enabled() or time.monotonic() < self.next_at:
             return
         if self.future:
             if not self.future.done():
