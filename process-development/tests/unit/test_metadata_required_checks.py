@@ -86,3 +86,23 @@ class MetadataSecurityReviewTests(unittest.TestCase):
     def test_verified_human_approval_is_a_valid_security_review_disposition(self):
         self.assertTrue(metadata["security_review_complete"](required=True, intermediate=None,
                                                             scanned=False, approved=True))
+
+
+class TrainPrincipalDispositionTests(unittest.TestCase):
+    policy = {"security": {"principalMinLevel": "R2", "blockAtLevel": "R3", "recordAtLevel": "R1"}}
+
+    def test_below_the_principal_review_floor_no_assessment_is_required(self):
+        self.assertEqual(metadata["principal_security"](9, "R1", {}, self.policy),
+                         ({"verdict": "not required"}, []))
+
+    def test_a_missing_assessment_for_the_train_member_is_reported_as_not_run(self):
+        self.assertEqual(metadata["principal_security"](9, "R2", {"8": {}}, self.policy),
+                         ({"verdict": "not run"}, []))
+
+    def test_only_blocking_findings_drop_the_member_and_recordable_findings_remain_visible(self):
+        findings = [{"summary": name, "level": level} for name, level in
+                    (("informational", "R0"), ("recorded", "R1"), ("blocking", "R3"))]
+        assessment = {"9": {"assessor": "security", "verdict": "reviewed", "findings": findings}}
+        record, blockers = metadata["principal_security"](9, "R2", assessment, self.policy)
+        self.assertEqual(blockers, ["blocking"])
+        self.assertEqual(record, dict(assessor="security", verdict="reviewed", findings=findings[1:], dropped=True))
