@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from kit.runtime.director import occupied_issues
+from kit.runtime.director import occupied_issues, retire, claim
 from kit.runtime.dispatch import BudgetExhausted
 from kit.runtime.refill import observe_release
 from kit.runtime.review_repair import admit_repair
@@ -24,8 +24,16 @@ class RepairExitTests(unittest.TestCase):
     def exit(self):
         action = admit_repair(self.store.state,413,self.rejection,1)
         action.update(status="acknowledged", terminal="worker")
+        state=self.store.state
+        state["directorLaunch"]=dict(machine="m",terminal="director",state="launched",id="a"*64)
+        retire(state,"m","director","m",replace_local=True)
+        state["directorLaunch"]=dict(machine="m",terminal="replacement",state="launched",id="b"*64)
+        claim(state,"m","replacement")
+        def read(receipt,parent,worktree):
+            self.assertEqual((receipt,parent,worktree),(action["id"],"director",self.cfg["worktree"]))
+            return dict(address="worker",state="finished")
         observe_release(self.cfg,self.store,action["id"],lambda:True,
-                        read=lambda *_:dict(address="worker",state="finished"))
+                        read=read)
         return action["id"]
 
     def test_finished_worker_frees_capacity_without_granting_a_new_legacy_budget(self):
