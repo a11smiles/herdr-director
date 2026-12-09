@@ -110,6 +110,10 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
             reopen=True
         if existing_qa and stage=="qa" and previous.get("existingPr") and previous["disposition"]=="approved":
             reopen=True
+        if train_repair and stage=="development" and previous.get("repairPr") and previous["disposition"]=="approved":
+            observed = state.get("migrationInventory", {}).get(str(issue), {})
+            reopen = (previous["repairPr"] == observed.get("pr") and previous.get("head") == observed.get("head")
+                      and previous["inputHead"] != observed.get("head"))
         task=state.get("tasks",{}).get(str(issue),{})
         decision=task.get("scopeDecision")
         if (decision and decision in task.get("scopeDecisions",{}) and cause=="successor/"+decision

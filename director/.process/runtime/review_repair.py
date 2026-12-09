@@ -256,7 +256,8 @@ def collect(cfg,store,epoch,slot,binding,today,*,read_inventory=inventory):
             else:
                 route.update(next="verify-existing-pr",pulls=[dict(pr=p["pr"],head=p["head"]) for p in item["pulls"]])
                 prior = prior_routes.get(issue,{})
-                if prior.get("material")==material and (prior.get("selection") or {}).get("receipt"):
+                if (prior.get("material")==material and prior.get("trainRejection")==route.get("trainRejection")
+                        and (prior.get("selection") or {}).get("receipt")):
                     route["selection"] = prior["selection"]
             routes.append(route)
         record.update(state="complete",receipt=evidence,iteration=packet["iteration"],routes=routes,
