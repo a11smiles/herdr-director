@@ -225,8 +225,22 @@ def install_start_hook(clone):
         config = {}
     groups = config.setdefault("hooks",{}).setdefault("UserPromptSubmit",[])
     hook = {"type":"command","command":'"${HERDR_APP_HOME:-$HOME/.config/herdr-app}/director/bin/director-start" --claude-prompt',"timeout":180}
-    if not any(h == hook for group in groups for h in group["hooks"]):
-        groups.append({"hooks":[hook]})
+    updated = []
+    installed = False
+    for group in groups:
+        kept = []
+        for existing in group["hooks"]:
+            if existing.get("type") != "command" or existing.get("command") != hook["command"]:
+                kept.append(existing)
+            elif not installed and not group.get("matcher"):
+                kept.append(hook)
+                installed = True
+        if kept or not group["hooks"]:
+            updated.append(dict(group, hooks=kept))
+    if not installed:
+        updated.append({"hooks":[hook]})
+    if updated != groups:
+        config["hooks"]["UserPromptSubmit"] = updated
         import tempfile
         os.makedirs(os.path.dirname(settings),exist_ok=True)
         with tempfile.NamedTemporaryFile(mode="w",dir=os.path.dirname(settings),delete=False) as out:
