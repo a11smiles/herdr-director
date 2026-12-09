@@ -30,6 +30,11 @@ class SkillTests(unittest.TestCase):
             herdr_guidance(folder,"worker","plan")
             self.assertEqual({p.name for p in folder.glob("skill-*.md")},{"skill-plan-approval.md"})
             guide = folder/"skill-plan-approval.md"
+            self.assertEqual(guide.read_bytes(),(folder/"skills/plan-approval/SKILL.md").read_bytes())
+            for entry, revision in [(guide,"For a revision"),(folder/"workflows/plan-approval.md","On a completed rejection")]:
+                contents=entry.read_text()
+                stop=contents.index("On exit 5, stop automatic review immediately.")
+                self.assertLess(contents.index("Needs Review for human review",stop), contents.index(revision,stop))
             self.assertIn("written acceptance criterion",guide.read_text())
             self.assertEqual(guide.stat().st_mode & 0o222,0)
             template=folder/"templates/pr-body.md"
