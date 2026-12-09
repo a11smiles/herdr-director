@@ -83,7 +83,7 @@ export const agentTabs = {
     const t = theme(), s = activeSession();
     if (!s) return div();
     const f = focused();
-    const tabs = [...s.agents.map((a, i) => ({ ...a, label: agentTabLabel(a, i) })), ...s.kids.map((k) => ({ ...k, label: k.name, sub: true }))];
+    const tabs = [...s.agents.map((a, i) => ({ ...a, label: agentTabLabel(a, i) })), ...s.kids.map((k) => ({ ...k, label: k.name, sub: !k.tab }))];
     return h_flex().size_full().gap(2).items_end().overflow_x_scrollbar().border_b(1).border_color(t.border)
       .children(tabs.map((a) => {
         const on = f?.terminal === a.address;

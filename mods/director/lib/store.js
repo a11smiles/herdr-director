@@ -877,7 +877,8 @@ export function sessionList() {
       if (!t.labels?.["herdr.space"]) return addrs.has(t.parent);
       return terminalInSpace(t, sp.id, sp.machine) && (addrs.has(t.parent) || Boolean(t.labels["process.action"] && t.labels["herdr.tab"]));
     })
-      .map((t) => ({ address: t.address, name: t.name || t.program?.name || t.address, program: t.program, status: kidStatus(t), parent: t.parent }));
+      .map((t) => ({ address: t.address, name: t.name || t.program?.name || t.address, program: t.program,
+        status: kidStatus(t), parent: t.parent, tab: t.labels?.["herdr.tab"] }));
     return {
       id: sp.id, space: sp, repo, group: repo ? repo.split("/")[1] : machineName(sp.machine),
       issue, item, title: item?.title ?? sp.name, status: sp.status ?? "idle", machine: sp.machine,
