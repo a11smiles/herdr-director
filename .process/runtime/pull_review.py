@@ -17,7 +17,8 @@ from .tracker import query,status_queue
 
 
 def hosted_checks_failed(pull):
-    return pull.get("checkRollup") in {"ERROR", "FAILURE"}
+    state = pull.get("checkRollup")
+    return state=="ERROR" or (state=="FAILURE" and not pull.get("verifiedBillingChecks"))
 
 
 def pull_facts(pull):
@@ -51,7 +52,7 @@ CONTEXTS = """contexts(first:100,after:$checksAfter){totalCount pageInfo{hasNext
     nodes{__typename ... on CheckRun{id databaseId name status conclusion checkSuite{id workflowRun{id}}} ... on StatusContext{id context state createdAt}}}"""
 
 
-def pending_checks(binding,head,rollup,read):
+def pending_checks(binding,head,rollup,read,*,current=None):
     if not rollup:
         return []
     page = rollup["contexts"]
@@ -78,6 +79,8 @@ def pending_checks(binding,head,rollup,read):
                 raise Refused("unknown CI check type")
             if key not in latest or latest[key]<observation:
                 latest[key]=observation
+                if current is not None:
+                    current[key]=row
         more = page["pageInfo"]
         if more["hasNextPage"] is False:
             break
@@ -99,6 +102,32 @@ def pending_checks(binding,head,rollup,read):
     if len(seen)!=count or (rollup["state"] in {"PENDING","EXPECTED"} and not names):
         raise Refused("pending CI inventory could not be confirmed")
     return sorted(names)
+
+
+def verified_billing_checks(binding,head,rows,read):
+    """Return exact run IDs only if the billing policy explains every hosted failure."""
+    gate = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/qa-gate-check.py"))
+    runs = {}
+    for row in rows:
+        if row["__typename"]=="StatusContext":
+            if row["state"]!="SUCCESS":
+                return []
+        elif row["status"]!="COMPLETED":
+            return []
+        elif row.get("conclusion")!="SUCCESS":
+            if row.get("conclusion") in {"SKIPPED","NEUTRAL"} and not gate["SCANNING"].fullmatch(row["name"]):
+                continue
+            number = row.get("databaseId")
+            if row.get("conclusion")!="FAILURE" or not gate["SCANNING"].fullmatch(row["name"]) or type(number)!=int:
+                return []
+            runs.setdefault(row["name"],set()).add(number)
+    if not runs:
+        return []
+    try:
+        proven = gate["billing_disabled"](binding["slug"],head,runs,lambda *args:read(list(args)),expected_runs=runs)
+    except gate["BadInput"] as error:
+        raise Refused("could not verify hosted billing refusal") from error
+    return sorted(n for ids in runs.values() for n in ids) if proven==set(runs) else []
 
 
 DEPENDENCIES = """query($owner:String!,$repo:String!,$number:Int!,$cursor:String){
@@ -484,7 +513,13 @@ def inspect_pull(binding, number, head, *, read=query,include_body=False,promoti
         events = first["timelineItems"]["nodes"]
         details.update(mergeState=first["mergeStateStatus"], headBranch=first["headRefName"], lastEditedAt=first["lastEditedAt"],
                        readyAt=events[-1]["createdAt"] if events else first["createdAt"])
+    current = {}
+    pending = pending_checks(binding,head,rollup,read,current=current)
+    if rollup and rollup["state"]=="FAILURE" and binding["project"].get("codeScanningBillingException") is True:
+        verified = verified_billing_checks(binding,head,current.values(),read)
+        if verified:
+            details["verifiedBillingChecks"]=verified
     return dict(**details,repository=binding["slug"],pr=number,head=head,state=first["state"],draft=first["isDraft"],
                 base=first["baseRefName"],mergeable=first["mergeable"],reviewer=reviewer,
                 reviewedHead=reviewed,updatedAt=first["updatedAt"],threadCount=count,unresolved=unresolved,
-                checkRollup=rollup["state"] if rollup else None,pendingChecks=pending_checks(binding,head,rollup,read))
+                checkRollup=rollup["state"] if rollup else None,pendingChecks=pending)
