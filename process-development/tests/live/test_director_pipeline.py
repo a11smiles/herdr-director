@@ -65,10 +65,9 @@ def includes_criteria(plan,criteria):
     return all(" ".join(criterion.split()) in text for criterion in criteria)
 
 
-def working_issues(state,owned):
-    return {row["issue"] for row in state["actions"].values()
-            if row.get("issue") in owned and row["stage"] in {"refinement","plan","development","conformance","qa"}
-            and row["status"] in {"launched","acknowledged"}}
+def working_issues(state, visible_issues):
+    active_stages = {"refinement", "plan", "development", "conformance", "qa", "completion"}
+    return {issue for issue in visible_issues if state["tasks"][str(issue)]["stage"] in active_stages}
 
 
 class DirectorPipeline(unittest.TestCase):
@@ -127,7 +126,6 @@ class DirectorPipeline(unittest.TestCase):
                         if int(issue) not in owned:
                             print(f"Selected #{issue} with scope {task['scope_evidence']}",flush=True)
                             owned.add(int(issue))
-                peak=max(peak,len(working_issues(state,owned)))
                 rows = read_json("hc","ls","--all","--json","--label","process.project="+project)
                 by_address = {r["address"]:r for r in rows["terminals"]}
                 desktop = {s["id"]:s for s in read_json("herdr-app","ls")["spaces"]}
@@ -182,8 +180,15 @@ class DirectorPipeline(unittest.TestCase):
                         self.assertEqual(len(qa["criteria"]),len(task["criteria"]))
                         self.assertTrue(all(row["evidence"] for row in qa["criteria"]))
                         work[stage] = action["assessment"]
+                current_issues = {
+                    state["actions"][receipt]["issue"] for receipt in visible
+                    if any(tab["id"] == tabs[receipt][1] and
+                           any(pane["terminal"] == tabs[receipt][0] for pane in tab["terminals"])
+                           for tab in desktop.get(spaces[state["actions"][receipt]["issue"]], {}).get("tabs", []))
+                }
+                peak=max(peak,len(working_issues(state,current_issues)))
                 if peak>=3 and sum(all(stage in work for stage in stages) for work in progress.values())>=3:
-                    print(json.dumps(dict(epoch=epoch,issues=progress,sessions=spaces,tabs=tabs),sort_keys=True))
+                    print(json.dumps(dict(epoch=epoch,peakConcurrentIssues=peak,issues=progress,sessions=spaces,tabs=tabs),sort_keys=True))
                     return
             if time.monotonic()>=deadline:
                 self.fail(json.dumps(dict(owner=owner,epoch=epoch,
