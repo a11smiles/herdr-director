@@ -13,6 +13,21 @@ from unittest.mock import Mock, patch
 
 
 class StartPromptTests(unittest.TestCase):
+    def test_invalid_managed_session_receipt_never_launches_an_ordinary_session(self):
+        helper = Path(__file__).resolve().parents[2]/"director/bin/director-session"
+        with tempfile.TemporaryDirectory() as folder:
+            fake = Path(folder)/"hc"
+            launched = Path(folder)/"launched"
+            fake.write_text('#!/bin/sh\n[ "$2" = "--help" ] || touch "$LAUNCHED"\n')
+            fake.chmod(0o700)
+            env = dict(os.environ, PATH=folder+os.pathsep+os.defpath, LAUNCHED=str(launched))
+            for receipt in ("", "b"*63, "z"*64):
+                with self.subTest(receipt=receipt):
+                    launched.unlink(missing_ok=True)
+                    result = subprocess.run([helper, "--receipt", receipt, "--", "worker"], env=env)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertFalse(launched.exists())
+
     def test_only_ordinary_sessions_can_fall_back_to_a_shell_on_director_exit(self):
         helper = Path(__file__).resolve().parents[2]/"director/bin/director-session"
         with tempfile.TemporaryDirectory() as folder:
