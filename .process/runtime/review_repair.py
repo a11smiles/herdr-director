@@ -104,8 +104,10 @@ def route_existing(director):
         return
     for route in queue["routes"]:
         issue = route["issue"]
+        selection = route.get("selection") or {}
         if (route["next"] != "verify-existing-pr" or not route["pulls"] or str(issue) in state.get("tasks",{})
-                or str(issue) in state.get("landedTasks",{}) or "selection" in route):
+                or str(issue) in state.get("landedTasks",{}) or selection.get("receipt")
+                or route.get("checkedSlot")==queue["slot"]):
             continue
         from .broker import CapacityFull,require_capacity
         try:
@@ -122,9 +124,10 @@ def route_existing(director):
                     or not director.enabled() or live["owner"]["machine"] != director.cfg["machine"]):
                 return
             row = next(r for r in current["routes"] if r["issue"] == issue)
-            if "selection" in row:
+            if row.get("selection")!=route.get("selection") or row.get("checkedSlot")==queue["slot"]:
                 return
             row["selection"] = result
+            row["checkedSlot"] = queue["slot"]
             try:
                 director.store.append(tip,live)
                 return
