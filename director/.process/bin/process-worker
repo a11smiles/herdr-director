@@ -158,6 +158,20 @@ try {
         (typeof report?.title !== "string" || !/^\[[^\[\]\r\n]+\] [^\r\n]+$/.test(report.title))) {
       throw Error("Use a PR title in the form [area] imperative summary before settling.");
     }
+    if (assignment.stage === "completion" && outcome === "approved") {
+      const qa = fs.readFileSync(path.join(grant, "qa.json"));
+      const narrative = JSON.parse(qa).report;
+      if (createHash("sha256").update(qa).digest("hex") !== report.qa ||
+          typeof narrative !== "string" || !narrative.trim() ||
+          typeof report.body !== "string" || !report.body.trim()) {
+        throw Error("Supply a PR body and the digest of the assigned QA assessment.");
+      }
+      if (!report.body.includes(narrative)) {
+        report.body += "\n\n" + narrative;
+        data = Buffer.from(JSON.stringify(report));
+        if (data.length > 131072) throw Error("PR body with its QA report exceeds the assessment size limit");
+      }
+    }
     if (assignment.stage === "prior-work-review") {
       const packet = JSON.parse(fs.readFileSync(path.join(grant,"packet.json"),"utf8"));
       const keys = Object.keys(report || {}).sort().join();
