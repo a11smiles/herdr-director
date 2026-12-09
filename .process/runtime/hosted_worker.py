@@ -213,6 +213,10 @@ def await_worker_tool(docker, ident, holder, deadline):
     raise RuntimeError("assigned workspace tool did not become ready")
 
 
+def wait_for_assignment(child, area):
+    return child.wait()
+
+
 def supervise(mode, harness, model, grant, image, options):
     docker = shutil.which("docker")
     if not docker or not re.fullmatch(r"sha256:[a-f0-9]{64}",image):
@@ -284,7 +288,8 @@ def supervise(mode, harness, model, grant, image, options):
                     observer=threading.Thread(target=interactive_metrics,args=(grant,Path(tmp),harness,cwd,env,stopped))
                     observer.start()
                     try:
-                        return subprocess.run(cmd,cwd=cwd,env=env).returncode
+                        with subprocess.Popen(cmd,cwd=cwd,env=env) as child:
+                            return wait_for_assignment(child, Path(grant).parent)
                     finally:
                         stopped.set()
                         observer.join()
