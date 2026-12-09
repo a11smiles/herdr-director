@@ -154,6 +154,8 @@ await test("recorded OpenAI models and Claude version spellings receive their co
     ["gpt-6.2-astra", 8, 0.4, 40], ["gpt-6.2-sol", 2, 0.1, 10],
     ["gpt-5.6-luna", 0.2, 0.02, 1.2], ["claude-opus-5.5", 4, 0.2, 20],
   ]) assert.deepEqual(priceFor(X.DEFAULT_PRICES, model), {input, cachedInput, output}, model);
+  const override = {input: 17, output: 24};
+  assert.equal(priceFor({...X.DEFAULT_PRICES, "claude-opus-5.5": override}, "Claude-Opus-5.5-20261103"), override);
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);
