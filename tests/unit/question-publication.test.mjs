@@ -17,7 +17,7 @@ test("publishing the owner's answer records it on the issue before moving the bo
   const commands = [];
   globalThis.__exec = async (program, args) => {
     commands.push([program, args]);
-    return { code: 0, stdout: JSON.stringify({ data: {} }) };
+    return { code: 0, stdout: JSON.stringify({ data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: item.itemId } } } }) };
   };
   await answerQuestion(item, "East US 2 only");
   assert.deepEqual(commands[0], ["gh", ["issue", "comment", "42", "-R", "org/glory", "--body", "East US 2 only"]]);

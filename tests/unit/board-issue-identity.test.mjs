@@ -24,3 +24,21 @@ test("an unavailable board status leaves the issue and board revision intact", a
   assert.equal(issue.status, "Todo");
   assert.equal(project.ver, 4);
 });
+
+test("a status change is shown only after GitHub confirms the selected board item", async (t) => {
+  t.after(() => { delete globalThis.__exec; });
+  const issue = { itemId: "item-413", status: "Todo" };
+  issue.project = { id: "glory", items: [issue], ver: 4,
+    status: { id: "status-field", options: [{ id: "ready", name: "Ready" }] } };
+  for (const id of [null, "item-412", "item-413"]) {
+    const data = { updateProjectV2ItemFieldValue: { projectV2Item: id ? { id } : null } };
+    globalThis.__exec = async () => ({ code: 0, stdout: JSON.stringify({ data }) });
+    if (id === issue.itemId) {
+      await setStatus(issue, "Ready");
+      assert.deepEqual([issue.status, issue.project.ver], ["Ready", 5]);
+    } else {
+      await assert.rejects(setStatus(issue, "Ready"), /confirm/i);
+      assert.deepEqual([issue.status, issue.project.ver], ["Todo", 4]);
+    }
+  }
+});
