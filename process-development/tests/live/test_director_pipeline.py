@@ -55,6 +55,11 @@ def align_artifact(work,head):
         work.pop("qa",None)
 
 
+def includes_criteria(plan,criteria):
+    text=" ".join(plan.split())
+    return all(" ".join(criterion.split()) in text for criterion in criteria)
+
+
 def working_issues(state,owned):
     return {row["issue"] for row in state["actions"].values()
             if row.get("issue") in owned and row["stage"] in {"refinement","plan","development","conformance","qa"}
@@ -161,8 +166,7 @@ class DirectorPipeline(unittest.TestCase):
                         work[stage] = action["assessment"]
                     if stage=="plan" and action.get("plan")==task.get("approvedPlan") and action.get("plan"):
                         plan = archived(settings,".plans",action["plan"]).decode()
-                        for criterion in task["criteria"]:
-                            self.assertIn(criterion,plan)
+                        self.assertTrue(includes_criteria(plan,task["criteria"]),f"Plan omits a criterion of #{issue}")
                         work[stage] = action["plan"]
                     if stage=="development" and action.get("head") and task.get("artifact")==receipt:
                         work[stage] = verify_development(settings,action,fixture.expected[issue] if fixture else None)
