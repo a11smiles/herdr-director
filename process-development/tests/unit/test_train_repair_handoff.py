@@ -25,11 +25,11 @@ class TrainRepairHandoffTests(unittest.TestCase):
         self.item = dict(issue=413, status="Not Ready", item="item", comments=[],
                          pulls=[dict(pr=440, head=self.head, comments=[], reviews=[])])
 
-    def publish(self):
-        record = dict(train=self.branch, head="b"*40, dropped=[self.drop], included=[])
+    def publish(self, slot="hour", record=None):
+        record = record or dict(train=self.branch, head="b"*40, dropped=[self.drop], included=[])
         digest = save_bytes(self.witness.with_suffix(".build-evidence"), canonical(record))
-        self.store.state.setdefault("jobs", {})["r/train-build/hour"] = dict(
-            job="train-build", state="complete", publication=dict(branch=self.branch, head=record["head"], record=digest))
+        self.store.state.setdefault("jobs", {})["r/train-build/" + slot] = dict(
+            job="train-build", state="complete", publication=dict(branch=record["train"], head=record["head"], record=digest))
         return digest
 
     def route(self):
@@ -62,11 +62,19 @@ class TrainRepairHandoffTests(unittest.TestCase):
         rejected = dict(self.drop, reason="build", files=[], against_pr=None)
         branch = "train/2026-12-09-0230"
         record = dict(train=branch, head="d"*40, included=[], dropped=[rejected])
-        digest = save_bytes(self.witness.with_suffix(".build-evidence"), canonical(record))
-        self.store.state["jobs"]["r/train-build/later"] = dict(job="train-build", state="complete",
-            publication=dict(branch=branch, head=record["head"], record=digest))
+        self.publish("later", record)
         conflicts = published_conflicts(dict(witness=str(self.witness)), self.store.state, self.item["pulls"])
         self.assertEqual(conflicts, {})
+
+    def test_later_inclusion_clears_repair_for_that_revision(self):
+        from kit.runtime.review_repair import published_conflicts
+        self.publish()
+        branch = "train/2026-12-09-0230"
+        record = dict(train=branch, head="d"*40, dropped=[],
+                      included=[dict(pr=440, head=self.head)])
+        self.publish("later", record)
+        self.assertEqual(published_conflicts(dict(witness=str(self.witness)), self.store.state,
+                                             self.item["pulls"]), {})
 
     def test_start_assigns_a_rejected_pull_to_its_issue_worker_once(self):
         from kit.runtime.bootstrap import first_action
