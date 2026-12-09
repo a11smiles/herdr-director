@@ -1,6 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { describe, fromSchedule, nextCron, toSchedule } from "../../mods/director/lib/cron.js";
+import { describe, fromSchedule, nextCron, parseCron, toSchedule } from "../../mods/director/lib/cron.js";
+
+test("both Sunday spellings select the same weekly automation day", () => {
+  assert.deepEqual([...parseCron("15 7 * * 0,7").dow], [0]);
+});
+
+test("custom automation ranges preserve their steps and additional times", () => {
+  const schedule = parseCron("5-25/10,55 8-12/2 * * 1-5");
+  assert.deepEqual([...schedule.mi], [5, 15, 25, 55]);
+  assert.deepEqual([...schedule.ho], [8, 10, 12]);
+  assert.deepEqual([...schedule.dow], [1, 2, 3, 4, 5]);
+});
+
+test("an invalid custom schedule cannot become a runnable automation", () => {
+  for (const expression of ["0 * * *", "60 * * * *", "0 2-1 * * *", "*/0 * * * *", "0 * * * x"]) {
+    assert.throws(() => parseCron(expression), Error, expression);
+  }
+});
 
 test("the schedule preview omits a leap day outside its one-year window", () => {
   assert.equal(nextCron("0 9 29 2 *", new Date(2025, 2, 1, 9).getTime()), null);
