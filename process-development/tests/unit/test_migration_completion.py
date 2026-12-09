@@ -71,3 +71,21 @@ class MigrationCompletionTests(unittest.TestCase):
         self.assertEqual(store.state["migrationInventory"]["7"]["completionCheck"]["status"],"Complete")
         self.assertFalse(store.state["actions"])
         complete.assert_called_once()
+
+    def test_unavailable_open_pr_does_not_prevent_another_adopted_task_from_completing(self):
+        store=MemoryStore()
+        store.state["owner"]=dict(machine="m",terminal="director")
+        witness=self.root/"head"
+        entries={}
+        for issue,status in ((7,"CLOSED"),(8,"OPEN")):
+            pull=dict(self.pull,pr=issue+1,state=status)
+            snapshot=dict(inventory=dict(issue=issue,pulls=[pull]))
+            digest=save_bytes(witness.with_suffix(".scope-evidence"),canonical(snapshot))
+            entries[str(issue)]=dict(pr=issue+1,head=self.head,verifyCompletion=True,evidence=digest)
+        store.state["migrationInventory"]=entries
+        complete=Mock(return_value=dict(next="complete"))
+        advance_migrations(dict(machine="m",witness=str(witness)),store,self.config,store.read()[1],lambda:True,complete=complete)
+        results=store.state["migrationInventory"]
+        self.assertNotIn("completionCheck",results["7"])
+        self.assertEqual(results["8"]["completionCheck"],dict(next="complete"))
+        self.assertEqual([c.args[1] for c in complete.call_args_list],[8])
