@@ -1,0 +1,29 @@
+import runpy
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+
+SCRIPTS = Path(__file__).resolve().parents[3] / ".process" / "scripts"
+
+
+class WorkerMemoryScopeTests(unittest.TestCase):
+    def test_task_admission_never_samples_memory_even_when_heavy_work_is_planned(self):
+        decide = runpy.run_path(str(SCRIPTS / "launch-rules.py"))["decide"]
+        sample = Mock(return_value=0)
+        limits = dict(openPrLimit=3, apiFloorPoints=1000, memoryFloorGiB=8)
+        with patch.dict(decide.__globals__, free_memory=sample, open_prs=lambda _: 0,
+                        task_cap=lambda _: None, machine_load=lambda: (0, None),
+                        heavy_free=lambda: 1, api_points=lambda: 2000, hot_conflicts=lambda *_: []):
+            for heavy in (False, True):
+                with self.subTest(heavy=heavy):
+                    self.assertEqual(decide(413, False, heavy, [], {}, limits), (0, []))
+        sample.assert_not_called()
+
+    def test_low_memory_alone_does_not_make_the_director_wait(self):
+        decide = runpy.run_path(str(SCRIPTS / "director-state.py"))["decide"]
+        limits = dict(openPrLimit=3, apiFloorPoints=1000, memoryFloorGiB=8)
+        with patch.dict(decide.__globals__, read_settings=lambda *_: limits), \
+                patch.object(decide.__globals__["HEAVY_LOCK"], "ceiling", return_value=None):
+            result, _ = decide(dict(openPrs=0, load=0, freeMemoryGiB=0, apiPoints=2000), None)
+        self.assertEqual(result, "launch")
