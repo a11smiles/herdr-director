@@ -9,6 +9,18 @@ from kit.runtime import review_repair
 
 
 class ConflictReferenceTests(unittest.TestCase):
+    def test_missing_criteria_is_local_to_the_rejected_task_and_precedes_checkout(self):
+        cfg = dict(project="owner/r", worktree="/work")
+        action = dict(issue=413,repairPr=440,inputHead="a"*40)
+        pull = dict(pr=440,head="a"*40,state="OPEN",base="main",headRepository="owner/r")
+        with patch("kit.runtime.config.project_binding", return_value={"slug":"owner/r","branch":"main"}), \
+             patch("kit.runtime.iteration.check_iteration"), \
+             patch("kit.runtime.review_repair.linked_pull_inventory",return_value=dict(pulls=[pull])), \
+             patch("kit.runtime.pull_review.task_evidence",return_value=dict(criterionProblems=["invalid"],criteria=[])), \
+             patch("kit.runtime.task_source.materialize_source") as checkout, \
+             self.assertRaises(review_repair.RepairCriteriaMissing):
+            review_repair.prepare_repair_checkout(cfg,action)
+        checkout.assert_not_called()
     def test_issue_outside_selected_iteration_cannot_prepare_a_repair_checkout(self):
         from kit.runtime.dispatch import Refused
         cfg = dict(project="owner/r", worktree="/work")
