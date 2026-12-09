@@ -107,6 +107,12 @@ class TaskCompletionTests(unittest.TestCase):
             def tick(*_):
                 source["qaRecords"]={"1":dict(evidence=head+" 2 tests passed")}
             ledger.side_effect=tick
+            state["actions"]["approval"]["verificationKind"]="architect-self-check"
+            for rollup in (None,"PENDING","FAILURE"):
+                pull["checkRollup"]=rollup
+                self.assertEqual(advance()["next"],"await-task-checks")
+                write.assert_not_called()
+            pull["checkRollup"]="SUCCESS"
             self.assertEqual(advance()["next"],"review-task-security")
             security["verdict"]="passed"
             self.assertEqual(advance()["next"],"review-task-security")

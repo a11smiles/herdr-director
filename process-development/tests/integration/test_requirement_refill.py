@@ -263,10 +263,17 @@ class RequirementRefillTests(unittest.TestCase):
                             self.assertEqual(launches,[expected,80])
                             dep=store.read()[1]["workerRefills"][original["id"]]["dependencies"]
                             self.assertEqual(dep["removedEdges"],[11,12])
-                            recovered=run("recover-development","80")
+                            lead=run("recover-development","80")
+                            self.assertEqual(lead["stage"],"issue-team")
+                            self.assertEqual(run("recover-development","80")["id"],lead["id"])
+                            from kit.runtime.issue_team import member_request
+                            tip,live=store.read()
+                            acknowledge(live,lead["id"],1,lead["terminal"])
+                            store.append(tip,live)
+                            recovered=member_request(channel,mailbox(cfg,receipt),live,live["actions"][lead["id"]],
+                                dict(operation="dispatch-role",issue=80,role="developer",nonce="resumed-developer"))
                             self.assertEqual(recovered["interruptedWork"]["receipt"],original["id"])
-                            self.assertEqual(run("recover-development","80")["id"],recovered["id"])
-                            self.assertEqual(launches,[expected,80])
+                            self.assertEqual(launches,[expected,80,80])
                     finally:
                         watch.close()
                     return

@@ -121,6 +121,8 @@ class MachineAdmissionTests(unittest.TestCase):
             # The first issue still owns its slot between stages after the worker exits.
             self.assertIsNone(entries[loser]())
             tip,state=seed.read()
+            from kit.runtime.issue_team import record_team_verdict
+            record_team_verdict(state,winner,dict(status="Ready",action="review"),approved=True)
             state["landedTasks"]={str(winner):{"head":"a"*40}}
             seed.append(tip,state)
             self.assertEqual(entries[loser]()["issue"],loser)

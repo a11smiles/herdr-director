@@ -145,6 +145,9 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
     status = binding["project"]["tracker"]["completion"]["status"]
     starting = current_status(binding,issue)
     pull = inspect(binding,pr,head,include_body=True)
+    if signed.get("verificationKind")=="architect-self-check" and (
+            pull.get("checkRollup")!="SUCCESS" or pull["pendingChecks"]):
+        return dict(next="await-task-checks",checks=pull["pendingChecks"],head=head,rollup=pull.get("checkRollup"))
     if qa["report"] not in pull["body"] or pull["state"]!="OPEN" or pull["base"]!=binding["branch"]:
         raise Refused("PR changed after the architect handoff")
     already_written = starting in binding["project"]["tracker"]["completion"]["finished"]

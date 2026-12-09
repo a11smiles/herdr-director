@@ -251,6 +251,13 @@ class DirectorChannel:
 
     def dispatch_member(self,area,packet,state):
         issue=packet["issue"]
+        task=state.get("tasks",{}).get(str(issue),{})
+        if task.get("stage")=="recover-development":
+            from .refill import recover_evidence
+            if packet.get("role")!=self.cfg["targets"]["development"]["role"]:
+                raise Refused("interrupted development belongs to the issue developer")
+            recover_evidence(self.cfg,self.store,task["interruptedWorker"],state["owner"]["terminal"],self.enabled)
+            _,state=self.store.read()
         if (str(issue) not in state.get("tasks",{}) and
                 state.get("migrationInventory",{}).get(str(issue),{}).get("next")=="resume-existing-pr"):
             from .review_repair import delegate_repair, rejection_for_assignment
@@ -338,10 +345,11 @@ class DirectorChannel:
                 from .directions import dispatch_hold
                 if dispatch_hold(state,current["issue"],task.get("stage") or "issue-team"):
                     return observed
-                try:
-                    require_capacity(state,self.broker.capacity,current["issue"])
-                except CapacityFull:
-                    return observed
+                if self.broker.capacity:
+                    cap,terminals=self.broker.capacity()
+                    from .director import occupied_issues
+                    if len(occupied_issues(state,terminals) | {current["issue"]})>cap:
+                        return observed
                 return self.assign_team(current["issue"],state)
             return observed
         if ((current.get("repairPr") or (current.get("existingPr") and current["stage"]=="qa")) and current["status"]=="reserved"
@@ -396,7 +404,7 @@ class DirectorChannel:
         if task["stage"]=="recover-development":
             recover_evidence(self.cfg,self.store,source,terminal,self.enabled)
             _,state=self.store.read()
-        elif not (area/("dispatch-"+nonce)).is_file():
+        elif not state["actions"].get(source,{}).get("interruptedEvidence") and not (area/("dispatch-"+nonce)).is_file():
             raise Refused("Task no longer awaits interrupted-work recovery")
         return self.dispatch(area,dict(issue=issue,nonce=nonce),state)
 

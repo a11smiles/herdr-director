@@ -49,6 +49,8 @@ def deliver(store, issue, stage, cause, epoch, send, *, admit=reserve,before_adm
                     or state.get("issueTeams",{}).get(str(issue))!=lead["id"]):
                 raise Refused("issue architect assignment changed before dispatch")
             action["architectRequest"]=request
+            if request.get("selfStage")=="qa":
+                action["verificationKind"]="architect-self-check"
             state.setdefault("workerLaunchParents",{})[action["id"]]=lead["terminal"]
         action.update(transport="not-sent",reservedAt=int(time.time()))
         try:

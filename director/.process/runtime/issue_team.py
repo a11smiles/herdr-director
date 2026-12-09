@@ -1,10 +1,12 @@
 """Keep an issue architect and its bounded command mailbox alive across specialist turns."""
 import hashlib
+import json
+from pathlib import Path
 import subprocess
 import sys
 
 from .authority import canonical
-from .broker import require_capacity
+from .broker import CapacityFull
 from .dispatch import Refused,check_epoch
 from .effects import deliver,send_herdr,team_request
 from .harness import launch_argv
@@ -26,14 +28,20 @@ def admit_team(channel,state,issue,epoch):
     if str(issue) in state.get("landedTasks",{}) or task.get("stage") in {"done","complete"}:
         raise Refused("issue delivery already finished")
     key=hashlib.sha256(canonical([state["project"],epoch,issue,"issue-team"])).hexdigest()
-    if key not in state["actions"]:
-        require_capacity(state,channel.broker.capacity,issue)
+    existing=state["actions"].get(key)
+    if existing is None or (existing["status"]=="reserved" and existing.get("transport")=="not-sent"):
+        if channel.broker.capacity:
+            from .director import occupied_issues
+            limit,observed=channel.broker.capacity()
+            if len(occupied_issues(state,observed) | {issue})>limit:
+                raise CapacityFull("project issue cap reached")
         verify_iteration=getattr(channel.broker,"check_iteration",None)
         if verify_iteration:
             verify_iteration(issue)
         from .directions import require_released
         if task.get("stage"):
             require_released(state,issue,task["stage"])
+    if existing is None:
         state["actions"][key]=dict(id=key,epoch=epoch,issue=issue,stage="issue-team",
                                    cause="issue-assignment",ordinal=1,status="reserved")
         state.setdefault("issueTeams",{})[str(issue)]=key
@@ -104,7 +112,9 @@ def member_request(channel,area,state,lead,packet):
             or (state.get("owner") or {}).get("machine")!=channel.cfg["machine"]):
         raise Refused("only the current issue architect can coordinate delivery")
     if packet["operation"]=="resume":
-        return team_status(channel,state,issue)
+        status=team_status(channel,state,issue)
+        status["feedback"]=team_feedback(channel.cfg,[a for a in state["actions"].values() if a.get("issue")==issue])
+        return status
     if packet["operation"]!="dispatch-role" or packet.get("issue")!=issue:
         raise Refused("architect mailbox is limited to its own issue")
     context=dict(lead=lead["id"],nonce=packet["nonce"])
@@ -166,20 +176,43 @@ def team_status(channel,state,issue):
     elif task and (stage=="recover-development" or (not task.get("active") and correction_for_head(state,issue,task))):
         stage="development"
     elif not task and prior.get("pr"):
-        stage="development" if (rejection_for_assignment(state,dict(prior,issue=issue))
-                                or rejected_qa(state,issue,prior)) else "qa"
+        qa=next((row for row in rows if row.get("existingPr")==prior["pr"] and row.get("inputHead")==prior["head"]
+                 and row["stage"]=="qa" and row["status"]=="settled" and row.get("disposition")=="approved"),None)
+        if rejection_for_assignment(state,dict(prior,issue=issue)) or rejected_qa(state,issue,prior):
+            stage="development"
+        else:
+            stage="await-publication-verification" if qa else "qa"
     from .scope_intake import delivery_lane
     lane=delivery_lane(channel.cfg,task) if stage=="qa" and task else None
     local=bool(task and performs_in_lead(channel.cfg["targets"],stage,lane))
     target="refinement" if local else stage
     active=state["actions"].get(task.get("active"),{})
     own=stage_packet(active["id"]) if active.get("architectRequest",{}).get("selfStage") else None
+    from .context import stop_guidance
+    publication=task.get("publication") or prior
+    artifact=state["actions"].get(task.get("artifact"),{})
     return dict(issue=issue,stage=stage,role=channel.cfg["targets"].get(target,{}).get("role"),
+                nextAction=stop_guidance(state,issue),
                 selfStage=local,assignment=own,reviewVerdict=(state["actions"].get(
                     state.get("issueTeams",{}).get(str(issue)),{})).get("reviewVerdict"),
-                pr=prior.get("pr"),head=prior.get("head"),criteria=task.get("criteria",[]),
+                pr=publication.get("pr"),head=publication.get("head") or artifact.get("head"),
+                criteria=task.get("criteria",[]),
                 actions=[{k:a[k] for k in ("id","stage","status","disposition","terminal","inputHead","head","finding")
                           if k in a} for a in rows])
+
+
+def team_feedback(cfg,rows):
+    from .plans import read_plan
+    from .worker_receipts import load_review
+    failures=[row for row in rows if row.get("status")=="settled" and
+              row.get("disposition") in {"revision-required","exhausted"}]
+    if not failures:
+        return None
+    latest=max(failures,key=lambda row:(row.get("settledAt",0),row.get("reservedAt",0)))
+    if latest.get("finding"):
+        return load_review(cfg,latest)
+    if latest.get("existingPr") and latest.get("assessment"):
+        return json.loads(read_plan(Path(cfg["witness"]).with_suffix(".qa-evidence"),latest["assessment"]))
 
 
 def rejected_qa(state,issue,pull):
@@ -250,6 +283,7 @@ def service_lead(channel,state,lead):
 def service_request(channel,area,state,lead):
     from .director_channel import request_at
     from .worker_receipts import publish_grant_reply
+    from .context import stop_guidance
     try:
         packet=request_at(area/"outbox"/"request")
     except FileNotFoundError:
@@ -261,5 +295,7 @@ def service_request(channel,area,state,lead):
         result=member_request(channel,area,state,lead,packet)
         reply=dict(nonce=packet["nonce"],accepted=True,result=result)
     except Refused as error:
-        reply=dict(nonce=packet["nonce"],accepted=False,stop=dict(reason=str(error)))
+        _,live=channel.store.read()
+        reply=dict(nonce=packet["nonce"],accepted=False,
+                   stop=stop_guidance(live,lead["issue"]) or dict(reason=str(error)))
     publish_grant_reply(path,reply)
