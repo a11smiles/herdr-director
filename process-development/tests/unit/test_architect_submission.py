@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,28 @@ from kit.runtime.worker_receipts import action_area, issue_grant
 
 
 class ArchitectSubmissionTests(unittest.TestCase):
+    def test_signed_pr_body_preserves_the_exact_qa_report_once(self):
+        evidence = "Criterion 1 passed.\nCriterion 2 passed at the assigned head."
+        qa = json.dumps({"report": evidence}).encode()
+        for body in ("Closes #635", "Closes #635\n\n" + evidence):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as scratch:
+                cfg = dict(project="fixture/palette", checkoutRoot=scratch, workerImage="fixture")
+                action = dict(issue=635, epoch=1, id="b"*64, stage="completion")
+                area = action_area(cfg, action["id"])
+                area.mkdir()
+                issue_grant(cfg, action, ["docker", "run", "fixture", "worker"], qa=qa)
+                grant, out = area/"grant", area/"outbox"
+                packet = dict(issue=635, head="a"*40, qa=hashlib.sha256(qa).hexdigest(),
+                              branch="issue-635", title="[data] Supply teal", body=body)
+                path = Path(scratch)/"submission.json"
+                path.write_text(json.dumps(packet))
+                env = dict(os.environ, PROCESS_WORKER_GRANT=str(grant), PROCESS_WORKER_OUTBOX=str(out))
+                subprocess.run([grant/"process-worker", "settle", "approved", path], env=env, check=True,
+                               capture_output=True)
+                receipt = json.loads((out/"settle.json").read_bytes())["request"]
+                signed = json.loads((out/(receipt["assessment"]+".assessment")).read_bytes())
+                self.assertEqual(signed, dict(packet, body="Closes #635\n\n"+evidence))
+
     def assert_correctable(self, stage, invalid, valid):
         with tempfile.TemporaryDirectory() as scratch:
             cfg=dict(project="fixture/palette",checkoutRoot=scratch,workerImage="fixture")
