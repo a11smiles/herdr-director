@@ -337,8 +337,15 @@ def process_tick(a, since):
     if code:
         raise RuntimeError(error.strip() or "scheduled broker call failed")
     rows = json.loads(out)
-    if not isinstance(rows,list) or any(row.get("job") != job for row in rows):
+    if not isinstance(rows, list):
         raise ValueError("unexpected scheduled broker receipt")
+    prefix = f"{repo}/{job}/"
+    for row in rows:
+        if (not isinstance(row, dict) or row.get("job") != job
+                or not isinstance(row.get("slot"), str) or not row["slot"].startswith(prefix)
+                or not row["slot"][len(prefix):] or not isinstance(row.get("state"), str)
+                or (job == "progress" and not isinstance(row.get("report"), dict))):
+            raise ValueError("unexpected scheduled broker receipt")
     return rows
 
 
