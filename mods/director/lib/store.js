@@ -451,7 +451,7 @@ export async function inspectFolder(machine, path, repo) {
 if git -C "$p" rev-parse --show-toplevel >/dev/null 2>&1; then echo "git $(git -C "$p" remote get-url origin 2>/dev/null)"; exit 0; fi
 if [ -z "$(ls -A "$p" 2>/dev/null)" ]; then echo empty; else echo other; fi`;
   const r = await exec("sh", ["-c", script, "inspect", path], { on: machine ?? undefined, timeout: 15000 });
-  const out = r.stdout.trim();
+  const out = hcOk(r).trim();
   if (out.startsWith("git")) {
     const remote = out.slice(4).trim();
     const m = /github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?$/.exec(remote);
