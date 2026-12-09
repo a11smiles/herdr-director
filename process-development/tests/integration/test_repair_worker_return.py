@@ -81,6 +81,15 @@ class RepairWorkerReturnTests(unittest.TestCase):
                 from kit.runtime.director import retire
                 with self.assertRaisesRegex(Refused,"publication"):
                     retire(store.read()[1],"m","director","another-machine")
+                abandoned = Store(store.read()[1])
+                with patch("kit.runtime.migration.linked_pull_inventory",side_effect=TimeoutError("read interrupted")), self.assertRaises(TimeoutError):
+                    receive(cfg,abandoned,action["id"],enabled=lambda:True)
+                self.assertEqual(abandoned.state["actions"][action["id"]]["repairPublication"],"pending")
+                with patch("kit.runtime.migration.linked_pull_inventory",return_value=dict(pulls=[dict(pr=440,state="CLOSED")])):
+                    receive(cfg,abandoned,action["id"],enabled=lambda:True)
+                self.assertEqual(abandoned.state["actions"][action["id"]]["repairPublication"],"superseded")
+                self.assertEqual(git(remote,"rev-parse","task-413"),base)
+                retire(abandoned.read()[1],"m","director","another-machine")
                 receipt = receive(cfg,store,action["id"],enabled=lambda:True)
                 self.assertEqual(json.loads(git(remote,"notes","--ref=agent","show",head)), json.loads(note))
                 git(remote,"update-ref","-d","refs/notes/agent")
