@@ -64,10 +64,21 @@ def rejection_for_assignment(state, observation):
 
 def admit_repair(state, issue, rejection, epoch):
     from .dispatch import reserve
+    check_epoch(state, epoch)
     observed = state.get("migrationInventory", {}).get(str(issue), {})
+    current = rejection_for_assignment(state, dict(observed, issue=issue))
     if (not rejection or state.get("taskIntakePaused") or str(issue) in state.get("tasks", {})
-            or rejection_for_assignment(state, dict(observed, issue=issue)) != rejection):
+            or not current or str(issue) in state.get("landedTasks", {})):
         raise Refused("train repair requires the current issue and rejected PR revision")
+    history = state["stages"].get(f"{issue}/development", [])
+    if history:
+        previous = state["actions"][history[-1]]
+        if (previous["epoch"] == epoch and previous["status"] != "settled"
+                and previous.get("repairPr") == observed["pr"] and previous.get("inputHead") == observed["head"]
+                and rejection in (previous["trainRejection"], current)):
+            return previous
+    if current != rejection:
+        raise Refused("train repair requires the current rejection")
     cause = "train-repair/" + hashlib.sha256(canonical([issue, observed["pr"], observed["head"], rejection])).hexdigest()
     for receipt in state["stages"].get(f"{issue}/development", []):
         previous = state["actions"][receipt]
@@ -139,7 +150,7 @@ def deliver_repair(channel, issue, rejection):
                  "Repair only the recorded train conflict in the assigned PR checkout. "
                  "Run the affected tests and submit the corrected commit using process-worker settle approved.")
         command = launch_argv(spec["harness"], spec["role"], brief, spec.get("model"))
-        packet = dict(issue=issue, pr=assigned["repairPr"], head=assigned["inputHead"], rejection=rejection)
+        packet = dict(issue=issue, pr=assigned["repairPr"], head=assigned["inputHead"], rejection=assigned["trainRejection"])
         return send_reviewer(cfg, store, channel.enabled, source, assigned["inputHead"], spec, command,
                              {"packet.json":canonical(packet)}, assigned, writable=True)
     receipt = deliver(store, issue, "development", action["cause"], state["epoch"], send, admit=admit)

@@ -162,7 +162,7 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
             "--env=HC_TERMINAL_ID",*role,*argv[pos:]]
 
 
-def receive(cfg, store, action_id):
+def receive(cfg, store, action_id, *, enabled=None):
     area = action_area(cfg,action_id)
     _, state = store.read()
     action = state["actions"].get(action_id) if state else None
@@ -356,14 +356,14 @@ def receive(cfg, store, action_id):
             binding = project_binding(cfg["worktree"])
             def fence():
                 _, current = store.read()
-                if (current.get("owner") != state.get("owner") or current["epoch"]!=action["epoch"]
+                if (enabled is None or not enabled() or current.get("owner") != state.get("owner") or current["epoch"]!=action["epoch"]
                         or current.get("retirement") or binding["slug"]!=cfg["project"]):
                     raise Refused("repair publication lost its project owner")
             repo = area / ("verified-"+action["head"]+".git")
             def push(ref, before, after):
-                fence()
                 git(repo,"check-ref-format",ref)
                 git(repo,"merge-base","--is-ancestor",before,after)
+                fence()
                 git(repo,"push","--force-with-lease="+ref+":"+before,"--",cfg["remote"],after+":"+ref)
             publish_repair(binding, action, linked_pull_inventory, push)
             if git(repo,"ls-remote","--refs",repo,"refs/notes/agent"):
@@ -432,8 +432,9 @@ def verify_qa_report(state,action,report,cases=None):
 class ReceiptCollector:
     """Consume worker outboxes from the existing broker service, including after restart."""
 
-    def __init__(self, cfg, store, clock=time.monotonic):
+    def __init__(self, cfg, store, clock=time.monotonic, *, enabled=None):
         self.cfg = cfg
+        self.enabled = enabled
         self.store = store
         self.clock = clock
         self.next_scan = 0
@@ -455,7 +456,7 @@ class ReceiptCollector:
             ack_ready = (area/"outbox/ack.json").is_file() and not (area/"received-ack").exists()
             try:
                 if not settled.exists() and (ack_ready or (area/"outbox/settle.json").is_file()):
-                    action = receive(self.cfg, self.store, action_id)
+                    action = receive(self.cfg, self.store, action_id, enabled=self.enabled)
                     for status, marker in (("acknowledged", "ack"), ("settled", "settle")):
                         if action["status"] == status:
                             (area/("received-" + marker)).touch(mode=0o600)

@@ -443,11 +443,13 @@ def main(argv=None):
                         restore_handoff=lambda state,archive:restore_retirement(cfg,state,archive),
                         archive_measurement=lambda data:save_bytes(measurements,data),
                         load_measurement=lambda digest:json.loads(read_plan(measurements,digest)))
+        def dispatch_enabled():
+            return configuration(args.config).get("dispatchEnabled") is True and bool(automation_window(cfg,store.read()[1]))
         if args.operation == "serve":
             store.recover()
             broker = Broker(cfg["project"], store, trust,
                             {k:destination(cfg,store,k) for k in cfg["targets"]}, machine=cfg["machine"], capacity=capacity, archive_plan=archive_plan, load_finding=finding, review_deadline=cfg.get("acknowledgmentDeadlineSeconds") or 1800, **evidence)
-            collector = ReceiptCollector(cfg, store)
+            collector = ReceiptCollector(cfg, store, enabled=dispatch_enabled)
             def train_enabled():
                 return configuration(args.config).get("trainEnabled") is True and automation_window(cfg,store.read()[1])
             def workers_enabled():
@@ -457,8 +459,6 @@ def main(argv=None):
                 return launch_principal(cfg,store,capacity,workers_enabled,slot,job,storage,observe)
             promotions = PromotionService(cfg,store,train_enabled,principal=assess_principal)
             assemblies = AssemblyService(cfg,store,train_enabled)
-            def dispatch_enabled():
-                return configuration(args.config).get("dispatchEnabled") is True and bool(automation_window(cfg,store.read()[1]))
             from .registration import activate_start_defaults
             director_channel = DirectorChannel(cfg,store,broker,trust,enabled=dispatch_enabled,inventory_capacity=project_capacity,
                 on_start=lambda state:activate_start_defaults(args.config,cfg,state))
@@ -553,7 +553,7 @@ def main(argv=None):
                 raise Refused("owner direction too large")
             result=record_direction(cfg,store,json.loads(raw))
         elif args.operation == "receive-worker":
-            result = receive(cfg,store,args.action)
+            result = receive(cfg,store,args.action,enabled=dispatch_enabled)
         elif args.operation == "import-merge":
             result = import_landed_task(store,cfg["machine"],project_binding(cfg["worktree"]),args.issue,args.pr,args.head)
         elif args.operation=="native-governor":
