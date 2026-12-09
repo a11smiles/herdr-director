@@ -138,7 +138,10 @@ def prepare_open_train(binding, observation, *, record=read_record, metadata=rev
     value = record(binding,train)
     if value["train"] != observation["branch"] or value["head"] != train["head"] or value["base"] != train["base"]:
         return dict(next="refresh-train-assembly")
-    failed=member_checks(binding,value["included"])
+    try:
+        failed=member_checks(binding,value["included"])
+    except ReviewEvidenceChanged:
+        return dict(next="refresh-train-assembly")
     if failed:
         return dict(next="drop-failed-member-checks",failedMembers=failed)
     security = binding["project"].get("prMetadata",{}).get("security",{})

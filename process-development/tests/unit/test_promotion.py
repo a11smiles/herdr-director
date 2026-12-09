@@ -37,6 +37,11 @@ class PromotionTests(unittest.TestCase):
         self.assertIn("failed hosted checks: verify",drops["22"]["message"])
         with self.assertRaises(ReviewEvidenceChanged):
             member_failures({"root":"checkout"},members,check=check,refs=Mock(side_effect=[refs,refs.replace("b"*40,"e"*40)]))
+        with self.assertRaises(ReviewEvidenceChanged):
+            member_failures({"root":"checkout"},members,check=Mock(return_value=True),refs=Mock(side_effect=[refs,""]))
+        refresh=prepare_open_train({},dict(branch=record["train"],train=train),record=lambda *_:record,
+                                   member_checks=Mock(side_effect=ReviewEvidenceChanged("new head")))
+        self.assertEqual(refresh,dict(next="refresh-train-assembly"))
 
     def test_only_the_train_workflow_is_excluded_from_member_checks(self):
         from kit.runtime.promotion_record import member_check_rows

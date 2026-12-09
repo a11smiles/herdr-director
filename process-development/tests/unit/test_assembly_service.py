@@ -15,6 +15,30 @@ from test_effects import MemoryStore
 
 
 class AssemblyServiceTests(unittest.TestCase):
+    def test_failed_member_is_reported_before_another_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg=dict(machine="host",worktree=tmp,witness=str(Path(tmp)/"journal"))
+            storage=Path(tmp)/"journal.build-evidence"
+            slot="o/r/train-build/2026-12-09T01:17:00+00:00"
+            failed=dict(pr=7,head="a"*40,issue=17,message="failed hosted checks: verify")
+            record=dict(head="b"*40,included=[failed])
+            job=dict(job="train-build",state="reserved",next="report-member-failures",candidates=[failed],
+                     failedMembers={"7":failed},assembly=save_bytes(storage,json.dumps(dict(record=record)).encode()))
+            store=MemoryStore()
+            store.state.update(project="o/r",owner=dict(machine="host"),jobs={slot:job})
+            service=AssemblyService(cfg,store,lambda:True)
+            entry=dict(pr=7,head=failed["head"])
+            try:
+                with patch("kit.runtime.assembly_service.project_binding",return_value=dict(slug="o/r")), \
+                     patch("kit.runtime.promotion_rebuild.publish_drops",return_value=([entry],"confirmed")) as publish:
+                    service.advance()
+                    self.assertEqual(publish.call_args.args[3]["failedMembers"],{"7":failed})
+                    saved=store.state["jobs"][slot]
+                    self.assertEqual((saved["next"],saved["reportedMemberDrops"],saved["memberDropReceipts"]),
+                                     ("assemble-train",[entry],["confirmed"]))
+            finally:
+                service.close()
+
     def test_bisection_reports_the_observed_build_count_and_the_correct_failing_log(self):
         command = ["build", "app"]
         with tempfile.TemporaryDirectory() as tmp:

@@ -231,9 +231,8 @@ def member_failures(binding,members,*,check=current_train_checks,refs=git,requir
                 pending=True
         except TrainRejected as error:
             failed[str(row["pr"])]=dict(pr=row["pr"],issue=row["issue"],head=row["head"],message=str(error))
-    if failed:
-        confirm()
-    elif pending and require_passing:
+    confirm()
+    if not failed and pending and require_passing:
         return None
     return failed
 
