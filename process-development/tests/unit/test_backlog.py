@@ -3,6 +3,15 @@ from kit.runtime.backlog import Task, choose, merged_parent, requirement_fits, R
 
 
 class BacklogTests(unittest.TestCase):
+    def test_freeing_a_project_slot_admits_only_work_that_is_ready_for_intake(self):
+        args = dict(iteration="MVP1", active_requirements={12}, claimed=set(), all_pages_read=True)
+        tasks = [Task(41, 12, "MVP1", "Needs Review", (), 1),
+                 Task(42, 12, "MVP1", "Complete", (), 1),
+                 Task(43, 12, "MVP1", "Planned", (), 2)]
+        self.assertIsNone(choose(tasks, available=0, **args))
+        self.assertEqual(choose(tasks, available=1, **args), tasks[2])
+        self.assertIsNone(choose(tasks[:2], available=1, **args))
+
     def test_eligible_not_ready_work_precedes_planned_work_in_the_current_iteration(self):
         tasks = [Task(1,9,"current","Not Ready",(99,),1),Task(2,10,"current","Planned",(),2)]
         args = dict(iteration="current",active_requirements=set(),claimed=set(),available=1,all_pages_read=True)
