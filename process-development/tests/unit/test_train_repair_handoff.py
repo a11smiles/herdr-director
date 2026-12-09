@@ -1,0 +1,86 @@
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from kit.runtime.authority import canonical
+from kit.runtime.plans import save_bytes
+from kit.runtime.review_repair import collect
+from test_effects import MemoryStore
+
+
+class TrainRepairHandoffTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.witness = Path(scratch.name) / "head"
+        self.store = MemoryStore()
+        self.store.state["owner"] = {"machine": "m", "terminal": "t1"}
+        self.branch = "train/2026-12-09-0130"
+        self.head = "a" * 40
+        self.drop = dict(pr=440, head=self.head, reason="conflict", against_pr=459,
+                         files=["apps/mobile/App.tsx", "docs/data-model.md"])
+        self.item = dict(issue=413, status="Not Ready", item="item", comments=[],
+                         pulls=[dict(pr=440, head=self.head, comments=[], reviews=[])])
+
+    def publish(self):
+        record = dict(train=self.branch, head="b"*40, dropped=[self.drop], included=[])
+        digest = save_bytes(self.witness.with_suffix(".build-evidence"), canonical(record))
+        self.store.state.setdefault("jobs", {})["r/train-build/hour"] = dict(
+            job="train-build", state="complete", publication=dict(branch=self.branch, head=record["head"], record=digest))
+        return digest
+
+    def route(self):
+        result = collect(dict(machine="m", witness=str(self.witness)), self.store, 1,
+                         "r/review-repair/hour", dict(slug="r"), date(2026,12,8),
+                         read_inventory=lambda *_:dict(iteration="week", items=[self.item], needsReview=[]))
+        return result["routes"][0]
+
+    def test_repair_for_current_revision_carries_the_train_conflict_and_its_source(self):
+        digest = self.publish()
+        rejection = self.route().get("trainRejection")
+        self.assertIsNotNone(rejection, "repair assignment lost the published train rejection")
+        self.assertEqual(rejection, dict(record=digest, train=self.branch, drop=self.drop))
+
+    def test_changed_pr_head_does_not_inherit_the_old_conflict(self):
+        from kit.runtime.review_repair import conflict_for_pull
+        self.assertIsNone(conflict_for_pull([self.drop], dict(pr=440,head="c"*40)))
+
+    def test_other_pr_at_same_revision_does_not_inherit_the_conflict(self):
+        from kit.runtime.review_repair import conflict_for_pull
+        self.assertIsNone(conflict_for_pull([self.drop], dict(pr=441,head=self.head)))
+
+    def test_issue_comment_alone_does_not_authorize_train_repair(self):
+        self.item["comments"] = [dict(id=1, body=f"<!-- train-drop train={self.branch} pr=440 head={self.head} -->")]
+        self.assertNotIn("trainRejection", self.route())
+
+    def test_start_assigns_a_rejected_pull_to_its_issue_worker_once(self):
+        from kit.runtime.bootstrap import first_action
+        from kit.runtime.director_channel import DirectorChannel
+        self.publish()
+        self.route()
+        owner = self.store.state["owner"]
+        row = dict(issue=413, status="Not Ready")
+        observed = dict(issue=413, next="resume-existing-pr", pr=440, head=self.head,
+                        row=row, delivery=dict(missingQa=[], qaWithoutExactHead=[]))
+        self.store.state["migrationInventory"] = {"413": observed}
+        cfg = dict(project="r", machine="m", worktree=str(self.witness.parent),
+                   witness=str(self.witness), automaticSources=True,
+                   targets={"development": dict(role="developer", harness="codex")})
+        channel = DirectorChannel(cfg, self.store, SimpleNamespace(capacity=lambda:(3,set())), None,
+                                  enabled=lambda:True)
+        self.addCleanup(channel.close)
+        binding = dict(slug="r", project=dict(tracker=dict(number=1)))
+        with patch("kit.runtime.director_channel.project_binding", return_value=binding), \
+             patch("kit.runtime.director_channel.selected_iteration", return_value="MVP1"), \
+             patch("kit.runtime.director_channel.selection_queue", return_value=dict(issues=[row])), \
+             patch("kit.runtime.director_channel.register_selected", return_value=observed), \
+             patch("kit.runtime.reviewer_launch.send_reviewer", return_value="t2"):
+            for _ in range(2):
+                first_action(channel,self.witness.parent,owner,1)
+        assignments = [a for a in self.store.read()[1]["actions"].values() if a.get("issue")==413]
+        self.assertEqual(len(assignments),1,"start must deliver one repair assignment for the rejected issue")
+        self.assertEqual(assignments[0]["terminal"],"t2")
+        self.assertEqual(assignments[0]["inputHead"],self.head)
