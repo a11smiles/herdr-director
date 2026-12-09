@@ -245,7 +245,7 @@ class AssemblyService:
                 raise Conflict("train build receipt needs reconciliation")
 
     def poll(self):
-        if time.monotonic()<self.next_at:
+        if not self.enabled() or time.monotonic()<self.next_at:
             return
         if self.future:
             if not self.future.done():

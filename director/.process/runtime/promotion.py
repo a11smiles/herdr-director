@@ -529,7 +529,7 @@ class PromotionService:
                 stamp_promotion(self.store,self.cfg["machine"],state["epoch"],slot,observation,report,preparation)
 
     def poll(self):
-        if time.monotonic() < self.next_at:
+        if not self.enabled() or time.monotonic() < self.next_at:
             return
         if self.future:
             if not self.future.done():
