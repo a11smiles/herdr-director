@@ -182,14 +182,21 @@ def pending_repair(state):
     return False
 
 
+def needs_local_worker_recovery(state):
+    return pending_repair(state) or any(
+        action.get("epoch") == state["epoch"] and action["status"] in {"reserved", "launched", "acknowledged"}
+        for action in state["actions"].values()
+    )
+
+
 def retire(state, machine, terminal, successor, *, replace_local=False):
     if state.get("owner") != {"machine": machine, "terminal": terminal}:
         raise Refused("only the current Director can retire this ownership")
     if not isinstance(successor, str) or not 0 < len(successor) <= 200:
         raise Refused("invalid successor machine")
     if replace_local:
-        if successor!=machine or not pending_repair(state):
-            raise Refused("repair recovery requires the original machine")
+        if successor != machine or not needs_local_worker_recovery(state):
+            raise Refused("worker recovery requires the original machine")
         parents=state.setdefault("workerLaunchParents",{})
         for receipt,action in state["actions"].items():
             if action.get("epoch")==state["epoch"] and (action.get("terminal") or action.get("transport")=="send-claimed"):
