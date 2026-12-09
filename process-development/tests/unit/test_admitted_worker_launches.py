@@ -2,7 +2,7 @@ import threading
 import unittest
 from unittest.mock import Mock
 
-from kit.runtime.task_recovery import reconcile_task_actions
+from kit.runtime.task_recovery import assignment, launch_admitted
 from kit.runtime.workflow import begin_task
 from test_effects import MemoryStore
 
@@ -28,5 +28,7 @@ class AdmittedWorkerLaunchTests(unittest.TestCase):
             ready.wait()
             return {"terminal": f"t{packet['issue']}"}
         channel.dispatch.side_effect = launch
-        reconcile_task_actions(channel, clock=lambda: 10, locate=lambda *_: "director")
+        pending = {key: assignment(state, key, task) for key, task in state["tasks"].items()}
+        results = launch_admitted(channel, "/journal/requests", state, pending)
+        self.assertEqual(results, {"41": True, "42": True, "43": True})
         self.assertCountEqual([call.args[1]["issue"] for call in channel.dispatch.call_args_list], [41, 42, 43])
