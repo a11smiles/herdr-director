@@ -15,6 +15,63 @@ D=Path(__file__).resolve().parents[2]
 
 
 class JobEntryTests(unittest.TestCase):
+    def test_progress_queries_the_current_iteration_before_reading_review_and_open_issues(self):
+        from kit.runtime.job_cli import progress_inventory
+        binding = {"slug":"org/project"}
+        issues = [{"number":12,"title":"Item","author":{"login":"developer"},"createdAt":"2026-12-01"},
+                  {"number":13,"title":"Older item","author":None,"createdAt":"2026-12-01"}]
+        with patch("kit.runtime.iteration.selected_iteration",return_value="MVP1"), \
+             patch("kit.runtime.job_cli.selection_queue",autospec=True,
+                   return_value={"issues":[{"status":"Not Ready","issue":7},{"status":"Planned","issue":9}]}) as selected, \
+             patch("kit.runtime.job_cli.status_queue",return_value={"items":[{"issue":10}]}) as status, \
+             patch("kit.runtime.job_cli.query",return_value=issues) as recent:
+            report = progress_inventory(binding)
+        self.assertEqual(report["notReady"],[7])
+        self.assertEqual(report["needsReview"],[10])
+        self.assertEqual(report["recentOpen"],[dict(issue=12,title="Item",author="developer",createdAt="2026-12-01"),
+                                               dict(issue=13,title="Older item",author=None,createdAt="2026-12-01")])
+        selected.assert_called_once_with(binding,datetime.now().date(),selected="MVP1")
+        status.assert_called_once_with(binding,"Needs Review")
+        self.assertIn("org/project",recent.call_args.args[0])
+
+    def test_progress_retries_a_missing_read_and_reports_each_due_slot_independently_of_train(self):
+        from kit.runtime.dispatch import reserve, record_launch, acknowledge
+        store = MemoryStore()
+        store.state.update(project="r/p",owner=dict(machine="m",terminal="t"))
+        when = datetime.fromisoformat("2026-12-03T02:17:00-05:00")
+        stamp = int(when.timestamp())
+        row = reserve(store.state,8,"plan","one",1)
+        record_launch(store.state,row["id"],1,"t2")
+        acknowledge(store.state,row["id"],1,"t2")
+        row.update(reservedAt=stamp-120,acknowledgedAt=stamp-90,rateHolds={
+            "first":dict(observedAt=stamp-70,releasedAt=stamp-40),
+            "overlap":dict(observedAt=stamp-55,releasedAt=stamp-35),
+            "current":dict(observedAt=stamp-10,wakeAt=stamp+60)})
+        observation = dict(notReady=[8],needsReview=[],recentOpen=[])
+        read = Mock(side_effect=[OSError("tracker unavailable"),observation])
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git","init","-q",tmp],check=True)
+            folder=Path(tmp)/".process"
+            folder.mkdir()
+            (folder/"project.json").write_text(json.dumps(dict(repository=dict(slug="r/p",defaultBranch="main"))))
+            cfg=dict(project="r/p",machine="m",worktree=tmp,trainEnabled=False)
+            def tick():
+                return collect_due(cfg,store,when,job_name="progress",read_progress=read,
+                                   director_window=lambda *_:dict(terminal="t",sinceMs=(stamp-120)*1000))
+            self.assertEqual(tick(),[])
+            read.assert_not_called()
+            cfg["sessionTimersEnabled"]=True
+            with self.assertRaisesRegex(OSError,"tracker unavailable"):
+                tick()
+            record,=tick()
+            self.assertEqual(record["report"]["tracker"],observation)
+            work,=record["report"]["work"]
+            self.assertEqual((work["waitingForAcknowledgmentSeconds"],work["acknowledgedSeconds"]),(30,90))
+            self.assertEqual((work["trackerWaitSeconds"],work["acknowledgedOutsideTrackerHoldSeconds"]),(45,45))
+            self.assertEqual(tick(),[record])
+            self.assertEqual(read.call_count,2)
+            self.assertEqual(len(store.state["actions"]),1)
+
     def test_inventory_skips_stopped_window_then_executes_only_newly_due_jobs(self):
         store=MemoryStore()
         store.state["owner"]=dict(machine="m",terminal="t1")
