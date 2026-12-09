@@ -101,6 +101,8 @@ class DirectorTests(unittest.TestCase):
         slot="r/train-build/2026-12-07T19:17:00+00:00"
         job=dict(job="train-build",state="reserved",slot=slot)
         store.state.update(owner=old,directorLaunch=dict(old,state="launched",id="a"*64),jobs={slot:job})
+        repair=dict(issue=41,repairPr=50,epoch=1,status="settled",repairPublication="pending")
+        store.state["actions"]["repair"]=repair
         store.tip=1
         broker=Broker("r",store,Mock(),{},clock=lambda:100,machine="mac",premise_config=dict(machine="mac",worktree="/project"))
         event=dict(schema=1,operation="retire",project="r",revision=1,**old,successor="mac",expires=101)
@@ -115,6 +117,8 @@ class DirectorTests(unittest.TestCase):
         broker.apply(dict(schema=1,operation="start",project="r",revision=store.tip,**owner,expires=101),"signature")
         self.assertEqual(store.state["directorLaunch"]["startedAtMs"],100000)
         self.assertEqual(store.state["owner"],owner)
+        self.assertEqual(store.state["epoch"],repair["epoch"])
+        self.assertEqual(store.state["actions"],{"repair":repair})
     def test_lost_director_reply_requires_readback_and_never_launches_a_second(self):
         db = MemoryStore()
         calls = []
