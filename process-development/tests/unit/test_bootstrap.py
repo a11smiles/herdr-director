@@ -57,7 +57,8 @@ class DirectorBootstrapTests(unittest.TestCase):
     def test_start_launches_all_new_issue_architects_before_waiting_for_one_to_return(self):
         from threading import Barrier
         ready = Barrier(3, timeout=2)
-        def select(*args, origin):
+        def select(*args, origin, start_group=False):
+            self.assertTrue(start_group)
             for issue in (11, 12, 13):
                 begin_task(self.store.state, issue, ["Deliver the written result"])
                 self.store.state["tasks"][str(issue)].update(scope_evidence="verified", slotEpoch=1,

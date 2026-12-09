@@ -371,7 +371,7 @@ class DirectorChannel:
             return dict(admitted,sourceReview=packet["id"])
         return route_split(self.cfg,self.store,binding,owner,epoch,packet["id"],packet["targets"])
 
-    def select(self, streams, claimed, active,epoch,*,origin=None,eligible=None,required_status=None):
+    def select(self, streams, claimed, active,epoch,*,origin=None,eligible=None,required_status=None,start_group=False):
         if self.store.read()[1].get("taskIntakePaused"):
             return dict(next="no-eligible-task",reason="new task assignments are paused")
         binding = project_binding(self.cfg["worktree"])
@@ -404,7 +404,7 @@ class DirectorChannel:
                 require_capacity(live,self.broker.capacity,issue)
                 return True
             options={"origin":origin} if origin else {}
-            if origin and eligible is None and required_status is None and self.broker.capacity is not None:
+            if start_group and origin and eligible is None and required_status is None and self.broker.capacity is not None:
                 options["capacity"]=self.broker.capacity
             if required_status=="Not Ready" and eligible and len(eligible)==1:
                 options["repair_issue"]=next(iter(eligible))
