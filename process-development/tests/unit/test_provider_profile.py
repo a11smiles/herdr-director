@@ -25,7 +25,7 @@ class ProviderProfileTests(unittest.TestCase):
             worker[pos:pos]=["--mount",f"type=bind,source={kit},target=/run/process-kit,readonly"]
             with patch.dict(os.environ,CODEX_HOME=str(profile)):
                 launch=governed_command(dict(harness="codex",hostedWorker=True),worker,image,grant)
-            supervisor=launch.index(str(kit/"runtime/hosted_worker.py"))
+            supervisor=launch.index(str((kit/"runtime/hosted_worker.py").resolve()))
             command=[*launch[:supervisor-2],"/bin/sh","-c",'printf "%s" "$CODEX_HOME"']
             result=subprocess.run(command,env={"HOME":str(root)},text=True,capture_output=True,check=True)
             self.assertEqual(result.stdout,str(profile.resolve()))
