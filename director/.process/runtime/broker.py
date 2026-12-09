@@ -1,6 +1,7 @@
 """Apply authenticated, project-bound governance events against the conditional journal."""
 
 import hashlib
+import copy
 import json
 import re
 import time
@@ -40,6 +41,34 @@ def require_project_resources(state, issue, stage, measure, capacity):
         task["launchAdmission"] = measure(state,issue)
         task.pop("recheckClaims",None)
         require_capacity(state,capacity,issue)
+
+
+def group_admission_inputs(state, issue, grant):
+    """Exclude only disjoint sibling architect receipts from this request's input snapshot."""
+    task = state["tasks"][str(issue)]
+    group = task["startGroup"]
+    files = set(grant.get("writeFiles", [])) | set(grant.get("hotFiles", []))
+    tasks = dict(state["tasks"])
+    siblings = set()
+    for number, sibling in tasks.items():
+        if number == str(issue) or sibling.get("startGroup") != group or sibling.get("slotEpoch") != state["epoch"]:
+            continue
+        claim = sibling.get("launchAdmission", {})
+        if claim and ("writeFiles" not in claim or files.intersection(claim["writeFiles"])
+                      or files.intersection(claim.get("hotFiles", []))):
+            continue
+        siblings.add(int(number))
+        tasks[number] = {k:v for k,v in sibling.items() if k not in {"launchAdmission", "active"}}
+    receipts = {key for key,row in state["actions"].items()
+                if row.get("issue") in siblings and row.get("stage") == "refinement"}
+    architect_stages = {f"{n}/refinement" for n in siblings}
+    inputs = dict(state, tasks=tasks,
+                  actions={k:v for k,v in state["actions"].items() if k not in receipts},
+                  requests={k:v for k,v in state.get("requests", {}).items() if v not in receipts},
+                  stages={k:v for k,v in state["stages"].items() if k not in architect_stages})
+    # Recovery deadlines are updated independently of task scope, ownership and grants.
+    inputs.pop("taskRecovery", None)
+    return inputs
 
 
 def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_plan=False, project_admission=None, targets=None,
@@ -249,6 +278,25 @@ class Broker:
         if op == "dispatch":
             if request["target"] != request["stage"] or request["target"] not in self.executor:
                 raise Refused("unregistered execution target")
+            previous = None
+            def admit(live, issue, stage, cause, epoch):
+                nonlocal previous
+                task = live.get("tasks", {}).get(str(issue), {})
+                grouped = (stage == "refinement" and task.get("startGroup") and task.get("slotEpoch") == epoch
+                           and not task.get("launchAdmission") and self.project_admission is not None)
+                reuse = (grouped and previous and self.clock() < request["expires"]
+                         and group_admission_inputs(live, issue, previous[1]) == previous[0])
+                before = copy.deepcopy(live) if grouped and not reuse else None
+                action = admitted_stage(live, issue, stage, cause, epoch, capacity=self.capacity,
+                            require_plan=self.archive_plan is not None, targets=self.targets,
+                            project_admission=(lambda *_: previous[1]) if reuse else self.project_admission,
+                            check_iteration=None if reuse else self.check_iteration, check_interrupted=self.check_interrupted,
+                            premise_config=self.premise_config)
+                if before is not None and "launchAdmission" in task:
+                    grant = task["launchAdmission"]
+                    if "writeFiles" in grant:
+                        previous = group_admission_inputs(before, issue, grant), grant
+                return action
             return deliver(
                 self.store,
                 request["issue"],
@@ -257,10 +305,7 @@ class Broker:
                 request["epoch"],
                 self.executor[request["target"]],
                 before_admit=self._check_plan_change if self.read_plan_text and request["stage"]=="plan" else None,
-                admit=lambda *args: admitted_stage(*args, capacity=self.capacity, require_plan=self.archive_plan is not None,
-                                                   project_admission=self.project_admission,targets=self.targets,
-                                                   check_iteration=self.check_iteration,check_interrupted=self.check_interrupted,
-                                                   premise_config=self.premise_config),
+                admit=admit,
             )
         if op in {"settle", "ack"}:
             for _ in range(8):
