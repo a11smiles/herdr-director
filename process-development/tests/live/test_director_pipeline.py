@@ -66,6 +66,12 @@ def includes_criteria(plan,criteria):
     return all(" ".join(criterion.split()) in text for criterion in criteria)
 
 
+def require_unattended(questions, issues):
+    for key, question in questions.items():
+        if question["issue"] in issues and question["state"] in {"open", "answered"}:
+            raise AssertionError(f"Unattended run required owner input on #{question['issue']} (question {key})")
+
+
 def working_issues(state, visible_issues):
     active_stages = {"refinement", "plan", "development", "conformance", "qa", "completion"}
     return {issue for issue in visible_issues if state["tasks"][str(issue)]["stage"] in active_stages}
@@ -111,6 +117,8 @@ class DirectorPipeline(unittest.TestCase):
         observed_stages = (*stages, "conformance", "completion")
         while True:
             state = snapshot()
+            if fixture:
+                require_unattended(state.get("questions", {}), fixture.expected)
             owner = state.get("owner") or {}
             if owner.get("terminal")==origin:
                 if epoch is None:
