@@ -209,7 +209,7 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
                 in_progress={r["issue"] for r in state["actions"].values() if r["status"]!="settled" and r.get("issue")}
                 claimed=set(map(int,tasks))|landed|in_progress
                 active={int(n) for n,t in tasks.items() if int(n) not in landed and t["stage"] not in {"complete","done"}}
-                action=channel.select((),claimed,active|in_progress,epoch,origin=origin)
+                action=channel.select((),claimed,active|in_progress,epoch,origin=origin,start_group=True)
                 if action["next"]=="dispatch":
                     selected=action["issue"]
             if selected is not None:
