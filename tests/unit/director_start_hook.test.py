@@ -1,8 +1,13 @@
 import json
+import io
+import os
+import sys
+from contextlib import redirect_stdout
 from pathlib import Path
 import runpy
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 INSTALL = runpy.run_path(str(Path(__file__).resolve().parents[2] / "director/bin/director-automation"))["install_start_hook"]
@@ -10,6 +15,17 @@ COMMAND = '"${HERDR_APP_HOME:-$HOME/.config/herdr-app}/director/bin/director-sta
 
 
 class ProjectStartHookTests(unittest.TestCase):
+    def test_successful_start_reports_the_receipt_without_a_second_model_turn(self):
+        main = runpy.run_path(str(Path(__file__).resolve().parents[2]/"director/bin/director-start"))["main"]
+        reply = "Started org/glory in t42."
+        event = io.StringIO(json.dumps(dict(prompt="start", cwd="/glory")))
+        output = io.StringIO()
+        with patch.dict(os.environ, HC_TERMINAL_ID="t42"), patch.object(sys,"argv",["director-start","--claude-prompt"]), \
+                patch.object(sys,"stdin",event), patch.dict(main.__globals__,route=lambda cwd, terminal: reply), \
+                redirect_stdout(output):
+            self.assertEqual(main(), 0)
+        self.assertEqual(json.loads(output.getvalue()), {"continue":False,"stopReason":reply})
+
     def test_updating_an_existing_installation_keeps_one_start_command_and_preserves_other_hooks(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp).resolve()
