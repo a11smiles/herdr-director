@@ -1,0 +1,48 @@
+import json
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+from kit.runtime.dispatch import acknowledge, reserve
+from kit.runtime.implementation_choice import handle_choices
+from kit.runtime.worker_receipts import action_area
+from test_effects import MemoryStore
+
+
+class RepairChoiceTests(unittest.TestCase):
+    def test_standalone_repair_receives_a_governor_ruling_on_its_written_criterion(self):
+        store = MemoryStore()
+        state = store.state
+        state["owner"] = dict(machine="m",terminal="t1")
+        action = reserve(state,7,"development","repair-source",1)
+        criterion = "Preserve both records."
+        action.update(repairPr=11, inputHead="a"*40, criteria=[criterion])
+        receipt = action["id"]
+        acknowledge(state,receipt,1,"t2")
+        state["migrationInventory"] = {"7":{"registration":{}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = dict(project="r", machine="m", checkoutRoot=tmp, witness=tmp+"/head",
+                       governorEvidence=tmp+"/evidence",targets={"development":{"role":"developer"}})
+            area = action_area(cfg,receipt)
+            (area/"outbox").mkdir(parents=True)
+            (area/"grant").mkdir()
+            name = "choice-"+"b"*64+".json"
+            (area/"outbox"/name).touch()
+            request = dict(schema=1,operation="choice",project="r",epoch=1,issue=7,stage="development",
+                           cause=receipt,target="b"*64,expires=int(time.time())+30)
+            proposal = dict(criterion=criterion,options=["combine","drop"])
+            def decide(packet):
+                self.assertIn(action["inputHead"],packet["evidence"])
+                return dict(ruling=dict(packet,choice="combine",criterion=criterion,nextActor="developer",
+                    closure="Verify both records.",impact="low",impactEvidence=criterion,decidingEvidence=criterion,
+                    actor="codex-governor",model="gpt-6.2-astra",indeterminate=False),signature="fixture")
+            model = Mock(side_effect=decide)
+            with patch("kit.runtime.implementation_choice.signed_report", return_value=(request,"b"*64,json.dumps(proposal))):
+                handle_choices(cfg,store,Mock(),model)
+                handle_choices(cfg,store,Mock(),model)
+            reply = json.loads((area/"grant"/name).read_bytes())
+            self.assertEqual((reply["receipt"],reply["route"],reply["choice"]),(receipt,"implement","combine"))
+            self.assertNotIn("7",store.state.get("tasks",{}))
+            model.assert_called_once()
