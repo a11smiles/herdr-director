@@ -8,6 +8,7 @@ from .admission import LaunchHeld
 from .dispatch import BudgetExhausted,Refused
 from .journal import Conflict
 from .directions import effective
+from .director import next_bootstrap_cycle
 from .context import stop_guidance
 from .reviews import ReviewStopped
 from .herdr import find_launch,worker_launch_parent
@@ -119,10 +120,7 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
     def begin(prior):
         due=prior.get("wakeAt")
         if released_hold(prior,channel.enabled) or (wake and "action" in prior and (due is None or due<=now)):
-            following=dict(epoch=epoch,cycle=prior["cycle"]+1)
-            if "pendingIssue" in prior:
-                following.update(pendingIssue=prior["pendingIssue"],dispatchOrigin=prior["dispatchOrigin"])
-            return following
+            return next_bootstrap_cycle(prior)
         return prior
     cycle=record(store,owner,epoch,begin)
     if "action" in cycle:
