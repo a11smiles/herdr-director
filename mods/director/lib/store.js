@@ -819,14 +819,26 @@ function parseRemote(url) {
  *  a new session groups under its repo at once. "~" is resolved for this computer only. */
 export function repoForFolder(machine, folder) {
   if (!folder) return null;
-  const f = folder.replace(/\/$/, ""), h = machine ? null : home();
-  const abs = (p) => (p && p.startsWith("~") ? (h ? h + p.slice(1) : null) : p)?.replace(/\/$/, "");
+  const localHome = machine ? null : home();
+  const normalize = (path) => {
+    if (!path) return null;
+    const expanded = localHome && (path === "~" || path.startsWith("~/")) ? localHome + path.slice(1) : path;
+    return expanded.replace(/\/+$/, "") || "/";
+  };
+  const current = normalize(folder);
+  let selected = null;
+  let longest = 0;
   for (const r of repoEntries()) {
     const m = r.machines?.[mkey(machine)];
     if (!m) continue;
-    for (const base of [abs(m.worktrees), abs(m.clone)]) if (base && (f === base || f.startsWith(`${base}/`) || f === m.clone || f.startsWith(`${m.clone}/`))) return r.repo;
+    for (const base of [normalize(m.clone), normalize(m.worktrees)]) {
+      if (base && base.length > longest && (current === base || current.startsWith(base === "/" ? "/" : base + "/"))) {
+        selected = r.repo;
+        longest = base.length;
+      }
+    }
   }
-  return null;
+  return selected;
 }
 
 export async function resolveRepos() {
