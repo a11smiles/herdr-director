@@ -15,6 +15,7 @@ import json
 import hashlib
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import time
 import unittest
@@ -87,10 +88,10 @@ class DirectorPipeline(unittest.TestCase):
         observe_only = os.environ.get("DIRECTOR_E2E_OBSERVE")=="1"
         fixture = None
         if os.environ.get("DIRECTOR_E2E_BOARD"):
-            from palette_fixture import PaletteFixture
+            fixture_type = runpy.run_path(str(Path(__file__).with_name("palette_fixture.py")))["PaletteFixture"]
             board=json.loads(Path(os.environ["DIRECTOR_E2E_BOARD"]).read_text())
             self.assertFalse(observe_only,"Attaching to an operator's start must be read-only")
-            fixture=PaletteFixture(dict(board,project=project),self)
+            fixture=fixture_type(dict(board,project=project),self)
         if not observe_only:
             prior = snapshot()
             self.assertTrue(project.split("/")[-1].startswith("herdr-process-vetting-"),
