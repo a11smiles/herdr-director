@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Route a Herdr user's plain start prompt to the broker-owned project Director."""
 import json
+import fcntl
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -85,6 +87,25 @@ def route(cwd, source, *, mailbox_only=False):
     return f"Start delivered to {cfg['project']} Director ({terminal})."
 
 
+def submit_start(cwd,source):
+    """Keep journal I/O and team selection outside Claude's prompt deadline."""
+    project=Path(cwd).resolve()
+    key=hashlib.sha256(json.dumps([str(project),source]).encode()).hexdigest()
+    directory=Path.home()/".process"/"state"/"start-requests"
+    directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+    log=directory/(key+".log")
+    with (directory/(key+".lock")).open("a+b") as lock:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            return f"Director start already pending for {project.name} in {source}."
+        with log.open("w") as output:
+            subprocess.Popen([sys.executable,str(Path(__file__).resolve())],cwd=project,
+                             env=dict(os.environ,HC_TERMINAL_ID=source),stdin=subprocess.DEVNULL,
+                             stdout=output,stderr=subprocess.STDOUT,start_new_session=True,pass_fds=(lock.fileno(),))
+    return f"Director start submitted for {project.name} in {source}."
+
+
 def main():
     hook = sys.argv[1:] == ["--claude-prompt"]
     source = os.environ.get("HC_TERMINAL_ID")
@@ -101,11 +122,10 @@ def main():
         if sys.argv[1:] or not source:
             sys.exit("Run director-start in an ordinary Herdr project terminal")
         cwd = os.getcwd()
-    message = route(cwd,source)
     if hook:
-        print(json.dumps({"continue": False, "stopReason": message}))
+        print(json.dumps({"continue": False, "stopReason": submit_start(cwd,source)}))
     else:
-        print(message)
+        print(route(cwd,source))
     return 0
 
 
