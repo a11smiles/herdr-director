@@ -74,12 +74,15 @@ class DirectorPipeline(unittest.TestCase):
             if owner.get("terminal")==origin:
                 if epoch is None:
                     epoch = state["epoch"]
+                    print(f"Director {origin} owns {project}, epoch {epoch}",flush=True)
                 self.assertEqual(state["epoch"],epoch,"Director relaunched during the test")
                 self.assertEqual(state["project"],project)
                 for issue, task in state.get("tasks",{}).items():
                     if (task.get("registrationOrigin") and task.get("scope_evidence")
                             and (observe_only or issue not in prior.get("tasks",{}))):
-                        owned.add(int(issue))
+                        if int(issue) not in owned:
+                            print(f"Selected #{issue} with scope {task['scope_evidence']}",flush=True)
+                            owned.add(int(issue))
                 rows = read_json("hc","ls","--all","--json","--label","process.project="+project)
                 by_address = {r["address"]:r for r in rows["terminals"]}
                 desktop = {s["id"]:s for s in read_json("herdr-app","ls")["spaces"]}
@@ -109,10 +112,13 @@ class DirectorPipeline(unittest.TestCase):
                         if any(t["id"]==tabs[receipt][1] and t["name"]==f"{role}-{issue}"
                                and any(p["terminal"]==worker for p in t["terminals"]) for t in screen.get("tabs",[])):
                             visible.add(receipt)
+                            print(f"Visible #{issue} {stage}: {worker} in {spaces[issue]} / {tabs[receipt][1]}",flush=True)
                     if receipt not in visible or action["status"]!="settled" or action["disposition"]!="approved":
                         continue
                     self.assertTrue(action.get("acknowledgedAt"))
                     work = progress.setdefault(issue,{})
+                    if stage in work:
+                        continue
                     task = state["tasks"][str(issue)]
                     if stage=="refinement" and action.get("assessment"):
                         work[stage] = action["assessment"]

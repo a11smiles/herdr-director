@@ -97,6 +97,15 @@ def released_hold(cycle,enabled):
     return (cycle.get("action") or {}).get("next")=="observe-project-hold" and enabled()
 
 
+def initial_worker(state,issue,origin):
+    task=state.get("tasks",{}).get(str(issue),{})
+    if task.get("registrationOrigin")==origin:
+        for receipt in state["stages"].get(f"{issue}/refinement",[]):
+            action=state["actions"][receipt]
+            if action["epoch"]==state["epoch"] and action.get("terminal"):
+                return action
+
+
 def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
     store=channel.store
     clock=clock or time.time
@@ -170,7 +179,9 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
                     raise Refused("Director bootstrap lost its project authorization")
                 if [r["id"] for r in effective(channel.cfg,current,None,None)]!=directions:
                     raise Refused("applicable project instructions changed during Director bootstrap")
-                receipt=channel.dispatch(area,dict(issue=selected,nonce=origin),current)
+                receipt=initial_worker(current,selected,origin)
+                if receipt is None:
+                    receipt=channel.dispatch(area,dict(issue=selected,nonce=origin),current)
                 action=dict(next="dispatched",issue=selected,receipt=receipt["id"],stage=receipt["stage"])
             else:
                 wait=action["next"] in {"no-eligible-task","refresh-selection","await-requirement-review","await-existing-pr-ci"}
