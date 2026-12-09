@@ -1212,6 +1212,21 @@ def run(number, environ, ref=None):
         signal.pthread_sigmask(signal.SIG_SETMASK, original)
 
 
+def matrix_memory():
+    rules = runpy.run_path(os.path.join(HERE, "launch-rules.py"))
+    try:
+        return rules["free_memory"](), rules["settings"]()["memoryFloorGiB"]
+    except (rules["Failure"], rules["STATE"].Failure, ValueError, OSError, subprocess.SubprocessError) as error:
+        raise Failure("qa-matrix: full matrix free memory could not be measured") from error
+
+
+def check_matrix_memory(entries, selected):
+    if entries and len(selected) == len(entries):
+        free, floor = matrix_memory()
+        if free < floor:
+            raise Failure("qa-matrix: %.2f GiB free memory is below the %s GiB full matrix floor" % (free, floor))
+
+
 def run_matrix(number, environ, ref=None):
     """The exit code of running every row of PR `number`'s base matrix at its head; a Failure when nothing can run. With
     `ref`, (commit,
@@ -1258,7 +1273,9 @@ def run_matrix(number, environ, ref=None):
                 raise Failure("qa-matrix: fixture output already exists: " + os.path.join(path, "fixture"))
             exemptions = read_exemptions(clone, [entry["id"] for entry in entries])
             selection = (base,capture[3:]) if snapshot and len(capture)>3 else ref
-            entries = chosen_rows(entries, selection)
+            selected = chosen_rows(entries, selection)
+            check_matrix_memory(entries, selected)
+            entries = selected
             extra = {}
             captured = os.path.join(os.path.dirname(os.path.dirname(HERE)), "process-scanning.json")
             if snapshot and not ref and os.path.isfile(captured):

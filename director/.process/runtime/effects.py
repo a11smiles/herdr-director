@@ -4,7 +4,7 @@ import time
 import subprocess
 from .dispatch import Refused, check_epoch,record_launch, reserve
 from .journal import Conflict
-from .herdr import launched,worker_launch_parent
+from .herdr import launched,name_desktop_worker,worker_launch_parent
 
 
 class NotDelivered(Refused):
@@ -16,7 +16,9 @@ def send_herdr(argv):
         reply=subprocess.run(argv,text=True,capture_output=True,timeout=30,check=True)
     except (FileNotFoundError,PermissionError) as error:
         raise NotDelivered("host could not start the Herdr launch executable") from error
-    return launched(reply.stdout)
+    terminal = launched(reply.stdout)
+    name_desktop_worker(argv,terminal)
+    return terminal
 
 
 def deliver(store, issue, stage, cause, epoch, send, *, admit=reserve,before_admit=None):

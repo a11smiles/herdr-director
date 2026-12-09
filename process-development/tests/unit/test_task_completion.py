@@ -51,6 +51,14 @@ class TaskCompletionTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused,"overlaps"):
             amend_description("Owner's updated result\n","Original result\n","Corrected result\n")
 
+    def test_metadata_repair_preserves_an_independent_owner_note_on_the_pr(self):
+        original = "QA evidence pending\n\n## Details\n\nCloses #413\n"
+        current = original + "\nOwner verified the deployment.\n"
+        proposed = original.replace("QA evidence pending", "QA passed on the PR head")
+        corrected = amend_description(current, original, proposed)
+        self.assertEqual(corrected, proposed + "\nOwner verified the deployment.\n")
+        self.assertEqual(amend_description(corrected, current, corrected), corrected)
+
     def test_one_unavailable_pr_does_not_stop_other_tasks_or_duplicate_error_records(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = dict(project="o/r",epoch=1,owner=dict(machine="m"),

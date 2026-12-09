@@ -2,12 +2,14 @@
 import subprocess
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 from .broker import CapacityFull,require_capacity
 from .admission import LaunchHeld
 from .dispatch import BudgetExhausted,Refused
 from .journal import Conflict
 from .directions import effective
+from .director import next_bootstrap_cycle
 from .context import stop_guidance
 from .reviews import ReviewStopped
 from .herdr import find_launch,worker_launch_parent
@@ -97,6 +99,45 @@ def released_hold(cycle,enabled):
     return (cycle.get("action") or {}).get("next")=="observe-project-hold" and enabled()
 
 
+def initial_worker(state,issue,origin):
+    task=state.get("tasks",{}).get(str(issue),{})
+    if task.get("registrationOrigin")==origin:
+        for receipt in state["stages"].get(f"{issue}/refinement",[]):
+            action=state["actions"][receipt]
+            if action["epoch"]==state["epoch"] and action.get("terminal"):
+                return action
+
+
+def recovery_owns_stage(state,number,task):
+    from .task_recovery import assignment
+    entry=state.get("taskRecovery",{}).get(number)
+    return bool(entry and entry["source"]==assignment(state,number,task)["source"])
+
+
+def dispatch_start_group(channel,area,state,selected,origin):
+    members={int(key):task["registrationOrigin"] for key,task in state.get("tasks",{}).items()
+             if task.get("startGroup")==origin and task.get("slotEpoch")==state["epoch"]
+             and task["stage"]=="plan" and not task.get("active") and not task.get("candidatePlan")}
+    members[selected]=origin
+    def launch(issue,nonce):
+        _,live=channel.store.read()
+        if live["owner"]!=state["owner"] or live["epoch"]!=state["epoch"] or not channel.enabled():
+            raise Refused("Director lost its authorization before architect dispatch")
+        return initial_worker(live,issue,nonce) or channel.dispatch(area,dict(issue=issue,nonce=nonce),live)
+    if len(members)==1:
+        return launch(selected,origin)
+    with ThreadPoolExecutor(max_workers=len(members)) as pool:
+        jobs={issue:pool.submit(launch,issue,nonce) for issue,nonce in members.items()}
+        for issue,job in jobs.items():
+            if issue!=selected:
+                try:
+                    job.result()
+                except (CapacityFull,LaunchHeld,Conflict,Refused):
+                    # The signed reservation remains available to the existing recovery scheduler.
+                    continue
+        return jobs[selected].result()
+
+
 def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
     store=channel.store
     clock=clock or time.time
@@ -104,23 +145,30 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
     def begin(prior):
         due=prior.get("wakeAt")
         if released_hold(prior,channel.enabled) or (wake and "action" in prior and (due is None or due<=now)):
-            following=dict(epoch=epoch,cycle=prior["cycle"]+1)
-            if "pendingIssue" in prior:
-                following.update(pendingIssue=prior["pendingIssue"],dispatchOrigin=prior["dispatchOrigin"])
-            return following
+            return next_bootstrap_cycle(prior)
         return prior
     cycle=record(store,owner,epoch,begin)
     if "action" in cycle:
         return cycle
     origin=cycle.get("dispatchOrigin") or str(uuid.uuid5(uuid.NAMESPACE_URL,f"{channel.cfg['project']}/director-start/{epoch}/{cycle['cycle']}"))
     _,state=store.read()
+    queue=state.get("repairQueue")
+    from .review_repair import current_inventory
+    if queue and not current_inventory(state) and channel.enabled():
+        from .config import project_binding
+        from .review_repair import refresh_after_start
+        refresh_after_start(channel,project_binding(channel.cfg["worktree"]))
+        _,state=store.read()
+        if state["owner"]!=owner or state["epoch"]!=epoch or not current_inventory(state):
+            raise Refused("Director cannot select work before the current repair inventory is ready")
     directions=[r["id"] for r in effective(channel.cfg,state,None,None)]
     tasks=state.get("tasks",{})
     selected=cycle.get("pendingIssue") or next((int(number) for number,t in tasks.items() if t.get("registrationOrigin")==origin),None)
     ongoing=sorted((r for r in state["actions"].values() if r["status"]!="settled"),
                    key=lambda r:(r.get("transport")!="not-sent",r["id"]))
     waiting=sorted((int(n),t) for n,t in tasks.items() if t.get("scope_evidence") and not t["active"]
-                   and t["stage"] not in {"complete","done"} and n not in state.get("landedTasks",{}))
+                   and t["stage"] not in {"complete","done"} and n not in state.get("landedTasks",{})
+                   and not recovery_owns_stage(state,n,t))
     wait=False
     if channel.enabled() and selected is None and ongoing and all(r.get("terminal") for r in ongoing):
         cap,live=channel.broker.capacity()
@@ -161,7 +209,7 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
                 in_progress={r["issue"] for r in state["actions"].values() if r["status"]!="settled" and r.get("issue")}
                 claimed=set(map(int,tasks))|landed|in_progress
                 active={int(n) for n,t in tasks.items() if int(n) not in landed and t["stage"] not in {"complete","done"}}
-                action=channel.select((),claimed,active|in_progress,epoch,origin=origin)
+                action=channel.select((),claimed,active|in_progress,epoch,origin=origin,start_group=True)
                 if action["next"]=="dispatch":
                     selected=action["issue"]
             if selected is not None:
@@ -170,7 +218,9 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
                     raise Refused("Director bootstrap lost its project authorization")
                 if [r["id"] for r in effective(channel.cfg,current,None,None)]!=directions:
                     raise Refused("applicable project instructions changed during Director bootstrap")
-                receipt=channel.dispatch(area,dict(issue=selected,nonce=origin),current)
+                receipt=initial_worker(current,selected,origin)
+                if receipt is None:
+                    receipt=dispatch_start_group(channel,area,current,selected,origin)
                 action=dict(next="dispatched",issue=selected,receipt=receipt["id"],stage=receipt["stage"])
             else:
                 wait=action["next"] in {"no-eligible-task","refresh-selection","await-requirement-review","await-existing-pr-ci"}
@@ -190,7 +240,8 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
             return prior
         prior["action"]=action
         prior["directions"]=directions
-        prior["wakeAt"]=(int(clock())//60+1)*60
+        finished_at=int(clock())
+        prior["wakeAt"]=finished_at if action["next"]=="dispatched" else (finished_at//60+1)*60
         if wait and selected is not None:
             prior.update(pendingIssue=selected,dispatchOrigin=origin)
         else:

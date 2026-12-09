@@ -5,10 +5,21 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from kit.runtime.admission import LaunchHeld, Refused, check_files, project_admission, release_claims, resource_scope
+from kit.runtime.admission import LaunchHeld, Refused, check_files, declared_files, project_admission, release_claims, resource_scope
 
 
 class AdmissionTests(unittest.TestCase):
+    def test_only_explicit_scope_entries_reserve_files_for_the_task(self):
+        body = """## Context
+- `read-only.md`
+## Write scope
+- `src/current.py`
+- `src/current.py`
+## Acceptance criteria
+- `another-task.py`
+"""
+        self.assertEqual(declared_files(body), ["src/current.py"])
+
     def test_existing_claim_survives_removing_project_hot_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             binding = {"root": tmp, "project": {}}

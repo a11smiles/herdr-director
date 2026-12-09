@@ -213,6 +213,22 @@ def await_worker_tool(docker, ident, holder, deadline):
     raise RuntimeError("assigned workspace tool did not become ready")
 
 
+def wait_for_assignment(child, area):
+    """Release the interactive provider once the broker has retained its result and reports."""
+    while not ((area / "received-settle").is_file() and (area / "received-reports").is_file()):
+        try:
+            return child.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            continue
+    child.terminate()
+    try:
+        child.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait()
+    return 0
+
+
 def supervise(mode, harness, model, grant, image, options):
     docker = shutil.which("docker")
     if not docker or not re.fullmatch(r"sha256:[a-f0-9]{64}",image):
@@ -284,7 +300,8 @@ def supervise(mode, harness, model, grant, image, options):
                     observer=threading.Thread(target=interactive_metrics,args=(grant,Path(tmp),harness,cwd,env,stopped))
                     observer.start()
                     try:
-                        return subprocess.run(cmd,cwd=cwd,env=env).returncode
+                        with subprocess.Popen(cmd,cwd=cwd,env=env) as child:
+                            return wait_for_assignment(child, Path(grant).parent)
                     finally:
                         stopped.set()
                         observer.join()

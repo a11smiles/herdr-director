@@ -9,6 +9,27 @@ from kit.runtime import review_repair
 
 
 class ConflictReferenceTests(unittest.TestCase):
+    def test_repair_uses_the_issue_head_and_published_train_revision_with_the_actual_criteria(self):
+        with tempfile.TemporaryDirectory() as directory:
+            witness=Path(directory)/"journal"
+            train=dict(train="train/night",head="b"*40)
+            digest=save_bytes(witness.with_suffix(".build-evidence"),canonical(train))
+            cfg=dict(project="owner/r",worktree="/project",witness=str(witness))
+            action=dict(issue=413,repairPr=440,inputHead="a"*40,trainRejection=dict(train=train["train"],record=digest))
+            binding=dict(slug=cfg["project"],branch="main")
+            pull=dict(pr=440,head=action["inputHead"],state="OPEN",base="main",headRepository="owner/r")
+            criteria=["Preserve team IDs","Register the device"]
+            task=dict(criterionProblems=[],criteria=[dict(text=text) for text in criteria])
+            with patch("kit.runtime.config.project_binding",return_value=binding), \
+                 patch("kit.runtime.iteration.check_iteration"), \
+                 patch("kit.runtime.review_repair.linked_pull_inventory",return_value=dict(pulls=[pull])), \
+                 patch("kit.runtime.pull_review.task_evidence",return_value=task), \
+                 patch("kit.runtime.task_source.materialize_source",side_effect=[{"repository":"issue-tree"},{"repository":"train-tree"}]) as checkout:
+                result=review_repair.prepare_repair_checkout(cfg,action)
+            self.assertEqual(result,dict(root="issue-tree",repairReference={"repository":"train-tree"},criteria=criteria))
+            self.assertEqual([call.args[1] for call in checkout.call_args_list],[
+                dict(ref="refs/pull/440/head",revision="a"*40),dict(ref="refs/heads/train/night",revision="b"*40)])
+
     def test_missing_criteria_is_local_to_the_rejected_task_and_precedes_checkout(self):
         cfg = dict(project="owner/r", worktree="/work")
         action = dict(issue=413,repairPr=440,inputHead="a"*40)

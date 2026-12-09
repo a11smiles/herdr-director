@@ -4,10 +4,11 @@
 function field(text, lo, hi) {
   const out = new Set();
   for (let part of text.split(",")) {
+    if (!/^(?:\*|[0-9]+(?:-[0-9]+)?)(?:\/[0-9]+)?$/.test(part)) throw new Error(`Invalid cron field "${text}"`);
     let step = 1;
     if (part.includes("/")) { const [p, s] = part.split("/"); part = p; step = Number(s); }
     let a, b;
-    if (part === "*" || part === "") { a = lo; b = hi; }
+    if (part === "*") { a = lo; b = hi; }
     else if (part.includes("-")) { [a, b] = part.split("-").map(Number); }
     else { a = Number(part); b = step > 1 ? hi : a; }
     if (![a, b, step].every(Number.isInteger) || a < lo || b > hi || a > b || step < 1) throw new Error(`"${text}" isn't valid here (${lo}–${hi})`);

@@ -72,7 +72,7 @@ def load_review(cfg, action):
 
 
 def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correction=None,qa=None,prior_handoff=None,
-                review_history=None,proof_evidence=None,cases=None,qa_commands=()):
+                review_history=None,proof_evidence=None,cases=None,qa_commands=(),lane=None):
     area = action_area(cfg,action["id"])
     grant, out = area/"grant", area/"outbox"
     grant.mkdir(mode=0o755)
@@ -86,6 +86,11 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
     assignment = {"schema":1,"project":cfg["project"],"epoch":action["epoch"],"issue":action["issue"],
                   "stage":action["stage"],"cause":action["id"]}
     if action["stage"] == "development":
+        if lane is not None:
+            if lane not in {"Trivial","Standard","High"}:
+                raise Refused("invalid Task risk lane")
+            (grant/"commit-lane").write_text(lane)
+            (grant/"commit-lane").chmod(0o444)
         (grant/"base").write_text(base+"\n")
         (grant/"base").chmod(0o444)
         (grant/"attribution-required").touch(mode=0o444)
@@ -137,6 +142,18 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
         (grant/"prior-pr.json").write_bytes(prior_handoff)
         (grant/"prior-pr.json").chmod(0o444)
     shutil.copy2(Path(__file__).resolve().parents[1]/"bin/process-worker",grant/"process-worker")
+    if action["stage"] == "backlog-filing":
+        import runpy
+        rules = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/criteria.py"))
+        grammar = dict(heading=rules["HEADING"].pattern, nextHeading=rules["ANY_HEADING"].pattern,
+                       criterion=rules["CRITERION"].pattern, conjunction=rules["DEBT_CONJUNCTION"],
+                       outcomeStart=rules["OUTCOME_START"])
+        (grant/"filing-format.json").write_text(json.dumps(grammar))
+        (grant/"filing-format.json").chmod(0o444)
+    if action["stage"] == "refinement":
+        from .plans import SCOPE_ITEM
+        (grant/"scope-format.json").write_text(json.dumps(SCOPE_ITEM))
+        (grant/"scope-format.json").chmod(0o444)
     assigned_stage = action.get("reviewStage",action["stage"]) if action["stage"]=="native-review" else action["stage"]
     if assigned_stage=="coaching-qa":
         assigned_stage="qa"
@@ -160,6 +177,11 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
             "--mount",f"type=bind,source={grant},target=/run/process-grant,readonly",
             "--mount",f"type=bind,source={out},target=/run/process-outbox",
             "--env=HC_TERMINAL_ID",*role,*argv[pos:]]
+
+
+def release_worker_grant(area, project, action_id):
+    release(area, project, action_id)
+    (area/"grant/key").unlink(missing_ok=True)
 
 
 def receive(cfg, store, action_id, *, enabled=None):
@@ -403,8 +425,7 @@ def receive(cfg, store, action_id, *, enabled=None):
         if action.get("existingPr") and action["disposition"]=="approved":
             from .reviewer_launch import publish_existing_qa
             publish_existing_qa(cfg,action)
-        release(area,cfg["project"],action_id)
-        (area/"grant/key").unlink(missing_ok=True)
+        release_worker_grant(area, cfg["project"], action_id)
     return action
 
 

@@ -403,7 +403,7 @@ def check_queue(root, number, head):
 BILLING_REFUSAL = "The job was not started because recent account payments have failed or your spending limit needs to be increased"
 
 
-def billing_disabled(slug,head,names,read):
+def billing_disabled(slug,head,names,read,*,expected_runs=None):
     """Identify failed security checks that GitHub explicitly refused to start for billing."""
     prefix = "repos/%s/" % slug
     results = {name:[] for name in names}
@@ -434,13 +434,14 @@ def billing_disabled(slug,head,names,read):
                     job = read("api",prefix+"actions/jobs/%d" % run)
                     exempt = (job.get("id")==run and job.get("head_sha")==head and job.get("steps")==[]
                               and job.get("runner_id") in (0,None) and "runner_id" in job)
-            results[name].append(exempt)
+            results[name].append((run,exempt))
         if len(batch)<100:
             if len(seen)!=reply.get("total_count"):
                 raise BadInput("incomplete check run inventory for billing verification")
             break
         page+=1
-    return {name for name,values in results.items() if values and all(values)}
+    return {name for name,values in results.items() if values and all(ok for _,ok in values)
+            and (expected_runs is None or {run for run,_ in values}==expected_runs.get(name))}
 
 
 def check_scanning(number, slug,head=None,allow_billing=False):

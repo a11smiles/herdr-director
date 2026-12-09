@@ -28,6 +28,24 @@ def page(ids, *, count=2, next_cursor=None):
 
 
 class PullReviewTests(unittest.TestCase):
+    def test_passing_task_qa_cannot_clear_failed_hosted_checks_on_its_published_pr(self):
+        from kit.runtime.task_completion import completion_evidence
+        state = {"tasks": {"7": {"qaReceipt": "approved", "publication": {"pr": 8, "head": HEAD}}}}
+        inspect = Mock(return_value={"checkRollup": "FAILURE", "pendingChecks": [], "unresolved": []})
+        result = completion_evidence({}, state, 7, status=lambda *_: "Complete", inspect=inspect)
+        inspect.assert_called_once_with({}, 8, HEAD)
+        self.assertEqual(result["validation"], "failed")
+        self.assertFalse(result["checksVerified"])
+
+    def test_unavailable_tracker_status_does_not_infer_completion_from_a_live_pr(self):
+        from kit.runtime.task_completion import completion_evidence
+        state = {"migrationInventory": {"7": {"pr": 8, "head": HEAD}}}
+        inspect = Mock()
+        result = completion_evidence({}, state, 7, status=Mock(side_effect=OSError), inspect=inspect)
+        inspect.assert_not_called()
+        self.assertEqual(result["reason"], "tracker status unavailable")
+        self.assertFalse(result["checksVerified"])
+
     def test_complete_tracker_with_pending_rerun_passed_rerun_and_changed_head(self):
         from kit.runtime.pull_review import inspect_pull
         from kit.runtime.task_completion import completion_evidence
@@ -143,14 +161,16 @@ class PullReviewTests(unittest.TestCase):
             self.assertEqual(owner_review_dependencies(binding,8,read=read),[5])
     def test_reviewer_checks_exact_qa_head_and_preserves_findings(self):
         binding = dict(project=dict(gate=["G1"]),root="/private/sample")
-        run = Mock(return_value=subprocess.CompletedProcess([],1,"G1: wrong QA table head\n",""))
-        found = review_qa_gate(binding,8,HEAD,run=run)
-        self.assertEqual(found,dict(required=True,passed=False,report="G1: wrong QA table head\n"))
-        self.assertEqual(run.call_args.args[0][1:],["--expected-head",HEAD,"8","--no-delivery-check"])
-        self.assertEqual(run.call_args.kwargs["cwd"],binding["root"])
-        run.return_value = subprocess.CompletedProcess([],2,"","host unavailable")
-        with self.assertRaises(Refused):
-            review_qa_gate(binding,8,HEAD,run=run)
+        for code,passed in ((0,True),(1,False)):
+            with self.subTest(exit_code=code):
+                report="QA gate report"
+                run=Mock(return_value=subprocess.CompletedProcess([],code,report,""))
+                found=review_qa_gate(binding,8,HEAD,run=run)
+                self.assertEqual(found,dict(required=True,passed=passed,report=report))
+                self.assertEqual(run.call_args.args[0][0].name,"qa-gate-check")
+                self.assertEqual(run.call_args.args[0][1:],["--expected-head",HEAD,"8","--no-delivery-check"])
+                self.assertEqual(run.call_args.kwargs["cwd"],binding["root"])
+
     def test_complete_thread_inventory_keeps_pending_and_outdated_facts(self):
         read = Mock(side_effect=[page(["closed"],next_cursor="two"),page(["unresolved"])])
         result = inspect_pull(BINDING,8,HEAD,read=read)

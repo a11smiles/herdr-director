@@ -5,6 +5,7 @@ import hashlib
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from recovery_fixture import recovery_sources
 from unittest.mock import patch
@@ -89,7 +90,9 @@ class RequirementRefillTests(unittest.TestCase):
             (root/".process/project.json").write_text(json.dumps(project))
             binding=dict(root=tmp,slug=slug,project=project)
             parents={80:50,81:41,10:41,11:41,12:41,13:41,20:50,30:40}
-            runnable={10,13,20,30}
+            runnable={10,20,30}
+            if signal:
+                runnable.add(13)
             def inventory(args):
                 if args[0]=="project":
                     return {"id":"P"}
@@ -189,8 +192,7 @@ class RequirementRefillTests(unittest.TestCase):
                     (area/"checkout/.plans/director/status.md").write_text(signal+": fixture")
                     info=dict(address="t80",state="live")
                     from kit.runtime.refill import refresh_dependencies,dependency_delivery
-                    from time import time
-                    tick=[int(time())]
+                    tick=[int(time.time())]
                     notifications=[]
                     def deliver(args,**kwargs):
                         notifications.append(args)
@@ -275,9 +277,14 @@ class RequirementRefillTests(unittest.TestCase):
                 tip,interrupted=store.read()
                 interrupted["directorBootstrap"]=dict(epoch=1,cycle=1)
                 store.append(tip,interrupted)
-                self.assertEqual(run("start")["bootstrap"],start)
+                recovered=run("start")["bootstrap"]
+                # Recovery rebuilds the missing result. Its wake is immediately due
+                # at recovery time, even when delivery was in an earlier second.
+                self.assertLessEqual(start["wakeAt"],recovered["wakeAt"])
+                self.assertLessEqual(recovered["wakeAt"],int(time.time()))
+                self.assertEqual(recovered,dict(start,wakeAt=recovered["wakeAt"]))
                 self.assertEqual(launches,[10])
-                runnable.update({11,12})
+                runnable.update({11,12,13})
                 launch(13)
                 launch(20)
                 self.assertEqual(run("next")["reason"],"project issue cap reached")

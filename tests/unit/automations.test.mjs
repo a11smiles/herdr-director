@@ -1,7 +1,33 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { T } from "./stubs/stub-herdr.mjs";
-import { A, automationOfSpace, failures, lastFailed, loadAutomations, onceDone, runNow } from "../../mods/director/lib/automations.js";
+import { A, automationOfSpace, ensureScheduler, failures, lastFailed, loadAutomations, onceDone, runNow } from "../../mods/director/lib/automations.js";
+
+test("a missing scheduler is installed for active automations and reused on the next refresh", async () => {
+  A.sched = null;
+  A.items = [{ id: "train", active: true }];
+  const operations = [];
+  T.exec = async (_python, args) => {
+    const operation = args.at(-1);
+    operations.push(operation);
+    return { code: 0, stdout: JSON.stringify({ installed: operation === "install" }) };
+  };
+  assert.equal((await ensureScheduler(false)).installed, true);
+  assert.equal((await ensureScheduler(false)).installed, true);
+  assert.deepEqual(operations, ["status", "install"]);
+});
+
+test("checking an entirely inactive schedule does not install a job", async () => {
+  A.sched = null;
+  A.items = [{ id: "train", active: false }];
+  const operations = [];
+  T.exec = async (_python, args) => {
+    operations.push(args.at(-1));
+    return { code: 0, stdout: '{"installed":false}' };
+  };
+  assert.equal((await ensureScheduler(false)).installed, false);
+  assert.deepEqual(operations, ["status"]);
+});
 
 test("an automation failure reports the runner error and executes the scheduled action once", async () => {
   const attempts = [];

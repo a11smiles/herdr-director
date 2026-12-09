@@ -65,8 +65,12 @@ def automation_window(cfg, state, run=subprocess.run):
 
 def archive_stopped_jobs(state):
     """Keep unfinished receipts for audit without scheduling them in the successor window."""
+    slot_field = {"coaching": "cause", "coaching-qa": "cause", "coaching-metadata": "cause", "security": "slot"}
+    inherited = {action.get(slot_field[action["stage"]]) for action in state.get("actions", {}).values()
+                 if action.get("stage") in slot_field and action.get("epoch") == state.get("epoch")
+                 and action.get("status") in {"reserved", "launched", "acknowledged"}}
     for slot, job in list(state.get("jobs", {}).items()):
-        if job["state"] != "complete":
+        if job["state"] != "complete" and slot not in inherited:
             state.setdefault("stoppedJobs", {})[slot] = state["jobs"].pop(slot)
 
 
@@ -182,14 +186,21 @@ def pending_repair(state):
     return False
 
 
+def needs_local_worker_recovery(state):
+    return pending_repair(state) or any(
+        action.get("epoch") == state["epoch"] and action["status"] in {"reserved", "launched", "acknowledged"}
+        for action in state["actions"].values()
+    )
+
+
 def retire(state, machine, terminal, successor, *, replace_local=False):
     if state.get("owner") != {"machine": machine, "terminal": terminal}:
         raise Refused("only the current Director can retire this ownership")
     if not isinstance(successor, str) or not 0 < len(successor) <= 200:
         raise Refused("invalid successor machine")
     if replace_local:
-        if successor!=machine or not pending_repair(state):
-            raise Refused("repair recovery requires the original machine")
+        if successor != machine or not needs_local_worker_recovery(state):
+            raise Refused("worker recovery requires the original machine")
         parents=state.setdefault("workerLaunchParents",{})
         for receipt,action in state["actions"].items():
             if action.get("epoch")==state["epoch"] and (action.get("terminal") or action.get("transport")=="send-claimed"):
@@ -219,6 +230,13 @@ def retire(state, machine, terminal, successor, *, replace_local=False):
     state.pop("directorLaunch", None)
 
 
+def next_bootstrap_cycle(prior):
+    following = dict(epoch=prior["epoch"], cycle=prior["cycle"] + 1)
+    if "pendingIssue" in prior:
+        following.update(pendingIssue=prior["pendingIssue"], dispatchOrigin=prior["dispatchOrigin"])
+    return following
+
+
 def claim(state, machine, terminal):
     if not all(isinstance(v, str) and 0 < len(v) <= 200 for v in (machine, terminal)):
         raise Refused("invalid Director address")
@@ -236,6 +254,9 @@ def claim(state, machine, terminal):
     if retirement and retirement.get("localRepairRecovery"):
         if not pending or pending.get("state")!="launched" or pending.get("id")==retirement["launch"]["id"]:
             raise Refused("repair recovery requires a confirmed replacement Director")
+        bootstrap = state.get("directorBootstrap") or {}
+        if bootstrap.get("epoch") == state["epoch"] and "action" in bootstrap:
+            state["directorBootstrap"] = next_bootstrap_cycle(bootstrap)
     else:
         state["epoch"] += 1
     state["owner"] = candidate
@@ -245,23 +266,34 @@ def claim(state, machine, terminal):
 
 def occupied_issues(state, terminals):
     occupied=set(terminals)
-    for action in state.get("actions",{}).values():
+    for key,task in state.get("tasks",{}).items():
+        if ("slotEpoch" in task and task["slotEpoch"]==state.get("epoch") and
+                task.get("stage") not in {"complete","done","recover-development","await-split-delivery","owner-decision"}
+                and key not in state.get("landedTasks",{})):
+            occupied.add(int(key))
+    for receipt, action in state.get("actions",{}).items():
         terminal=action.get("terminal")
+        if (not terminal and action.get("transport") == "send-claimed" and action.get("status") == "reserved"
+                and action.get("epoch") == state.get("epoch") and type(action.get("issue")) is int):
+            terminal = getattr(terminals, "pending_by_receipt", {}).get(receipt)
         issue=action.get("issue")
         if terminal in terminals:
             occupied.discard(terminal)
         if type(issue) is not int:
             continue
         task=state.get("tasks",{}).get(str(issue),{})
-        continuing=(task.get("scope_evidence") and task.get("stage") not in
+        unfinished=(bool(task) and task.get("stage") not in
                     {"complete","done","recover-development","await-split-delivery","owner-decision"}
                     and str(issue) not in state.get("landedTasks",{}))
+        continuing=unfinished and task.get("scope_evidence")
+        if action.get("repairPr") and action.get("repairPublication")=="pending":
+            continuing=True
         adopted=state.get("migrationInventory",{}).get(str(issue),{})
         if (action.get("existingPr") and adopted.get("pr")==action["existingPr"] and
                 (adopted.get("completionCheck") or {}).get("next")!="complete" and
                 state.get("directorHandoffs",{}).get(str(action.get("epoch")),{}).get(action["id"])!="already-finished"):
             continuing=True
-        if (terminal in terminals or (action.get("epoch",state.get("epoch"))==state.get("epoch")
+        if ((terminal in terminals and (action["status"]!="settled" or unfinished)) or (action.get("epoch",state.get("epoch"))==state.get("epoch")
                 and (action["status"]!="settled" or continuing))):
             occupied.add(issue)
     for review in state.get("taskPRReviewAttempts",{}).values():

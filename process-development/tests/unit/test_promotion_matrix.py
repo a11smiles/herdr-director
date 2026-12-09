@@ -213,7 +213,8 @@ class PromotionEvidenceTests(unittest.TestCase):
                 '    out.mkdir(mode=0o700, exist_ok=True)\n'
                 '    with os.fdopen(os.open(out/"environment.json", os.O_CREAT|os.O_EXCL|os.O_WRONLY, 0o600), "w") as f:\n'
                 '        json.dump({"TEST_PRIVATE_ROW": "ready"}, f)\n')
-            policy = {"matrix": [{"id": "sql", "command": ["sh", "check.sh"]},
+            policy = {"director": {"settings": {"memoryFloorGiB": 0}},
+                      "matrix": [{"id": "sql", "command": ["sh", "check.sh"]},
                                  {"id": "version", "command": ["git", "rev-parse", "HEAD"]}],
                       "matrixFixture": {"rows": ["sql"], "projectScript": "project/fixture.py"}}
             (project.parent / "project.json").write_text(json.dumps(policy))

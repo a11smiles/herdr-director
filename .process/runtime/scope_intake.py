@@ -1,9 +1,11 @@
 """Register the tracker-selected written scope after governance cutover, preserving older task budgets."""
 from datetime import datetime,timezone
 import hashlib
+import json
 from pathlib import Path
 import runpy
 import time
+import uuid
 
 from .authority import canonical
 from .admission import check_files,declared_files,LaunchHeld
@@ -12,7 +14,7 @@ from .journal import Conflict
 from .manual_merge import import_landed_task
 from .migration_completion import eligible
 from .migration import history_baseline,inspect_existing_task
-from .plans import save_bytes
+from .plans import read_plan,save_bytes
 from .review_repair import RepairCriteriaMissing
 from .tracker import query,ready_in_checkout
 from .workflow import begin_task
@@ -26,6 +28,21 @@ SCOPE = """query($item:ID!,$status:String!,$iteration:String!){
     number id state createdAt body issueType{name} parent{number repository{nameWithOwner}}
     closedByPullRequestsReferences(first:1,includeClosedPrs:true){totalCount}
   }}}}}"""
+
+
+def delivery_lane(cfg, task):
+    evidence = task.get("scope_evidence")
+    if not evidence:
+        return None
+    try:
+        packet = json.loads(read_plan(Path(cfg["witness"]).with_suffix(".scope-evidence"), evidence))
+    except FileNotFoundError:
+        # Manually registered legacy scopes can cite external evidence.
+        return None
+    scope = packet.get("scope", {})
+    check = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/complete-check.py"))
+    lane, _ = check["lane"](scope.get("number"), scope.get("body", ""))
+    return lane
 
 
 def latest_issue(slug,read=query):
@@ -116,7 +133,7 @@ def observe_scope(binding,row,*,read=query):
 
 def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_scope,ready=ready_in_checkout,
                       inspect=inspect_existing_task,import_merge=import_landed_task,clock=time.time,origin=None,coverage=None,
-                      repair_issue=None):
+                      repair_issue=None,capacity=None):
     cutoff=intake_start(store,cfg["machine"],epoch,enabled)
     legacy=[]
     pending=[]
@@ -228,32 +245,83 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
                 continue
         if observe(binding,row)!=(task,criteria):
             return dict(next="refresh-selection",issue=issue)
-        observation=dict(project=binding["slug"],iteration=queue["iteration"],row=row,scope=task)
-        evidence=save_bytes(Path(cfg["witness"]).with_suffix(".scope-evidence"),canonical(observation))
+        candidates=[(row,task,criteria)]
+        if capacity and origin:
+            slots=free_slots(store.read()[1],capacity)
+            position=queue["issues"].index(row)
+            previously_waiting={review["issue"] for review in pending if review.get("next")=="await-requirement-review"}
+            earlier=[]
+            for previous in reversed(queue["issues"][:position]):
+                if previous.get("parent")!=row.get("parent") or previous["status"]!="Planned":
+                    break
+                if previous["issue"] in previously_waiting:
+                    earlier.append(previous)
+            candidates=[]
+            for sibling in [*reversed(earlier),*queue["issues"][position:]]:
+                if len(candidates)>=slots or sibling.get("parent")!=row.get("parent") or sibling["status"]!="Planned":
+                    break
+                if sibling==row:
+                    candidates.append((row,task,criteria))
+                    continue
+                number=sibling["issue"]
+                if number in claimed:
+                    continue
+                if number<=cutoff["issue"]:
+                    break
+                try:
+                    body,written=observe(binding,sibling)
+                except RepairCriteriaMissing:
+                    break
+                if (datetime.fromisoformat(body["createdAt"].replace("Z","+00:00"))<=datetime.fromisoformat(cutoff["since"])
+                        or body["closedByPullRequestsReferences"]["totalCount"]):
+                    break
+                if not (coverage(number)["ready"] if coverage else ready(binding["root"],number)):
+                    continue
+                try:
+                    confirmed=observe(binding,sibling)
+                except RepairCriteriaMissing:
+                    break
+                if confirmed!=(body,written):
+                    break
+                candidates.append((sibling,body,written))
+            if len(candidates)<slots and not any(selected==row for selected,_,_ in candidates):
+                candidates.append((row,task,criteria))
         tip,state=store.read()
         check_epoch(state,epoch)
         if (not enabled() or state.get("scopeIntake")!=cutoff or state["owner"]["machine"]!=cfg["machine"]
                 or binding["slug"]!=state["project"]):
             raise Refused("scope registration lost its cutover or project owner")
-        if str(issue) in state.get("tasks",{}) or str(issue) in state.get("landedTasks",{}):
-            return dict(next="refresh-selection",issue=issue)
         if origin and any(t.get("registrationOrigin")==origin for t in state.get("tasks",{}).values()):
             return dict(next="refresh-selection",issue=issue)
-        paths=declared_files(task.get("body",""))
-        if paths:
+        limit=free_slots(state,capacity) if capacity else 1
+        registered=[]
+        for selected,body,written in candidates[:limit]:
+            number=selected["issue"]
+            if str(number) in state.get("tasks",{}) or str(number) in state.get("landedTasks",{}):
+                return dict(next="refresh-selection",issue=number)
+            paths=declared_files(body.get("body",""))
             try:
-                check_files(binding,state,issue,paths)
+                if paths:
+                    check_files(binding,state,number,paths)
             except LaunchHeld:
                 continue
-        begin_task(state,issue,criteria)
-        if paths:
-            state["tasks"][str(issue)]["declaredFiles"]=paths
-        if origin:
-            state["tasks"][str(issue)]["registrationOrigin"]=origin
-        state["tasks"][str(issue)].update(scope_evidence=evidence,historyBaseline=history_baseline({"newTask":True}),
-                                        resourceAssessment="await-draft",resources=dict(files=paths,sql=False,heavy=False))
-        store.append(tip,state)
-        return dict(next="dispatch",issue=issue,iteration=queue["iteration"],scope=evidence)
+            observation=dict(project=binding["slug"],iteration=queue["iteration"],row=selected,scope=body)
+            evidence=save_bytes(Path(cfg["witness"]).with_suffix(".scope-evidence"),canonical(observation))
+            begin_task(state,number,written)
+            entry=state["tasks"][str(number)]
+            if paths:
+                entry["declaredFiles"]=paths
+            if origin:
+                entry["registrationOrigin"]=str(uuid.uuid5(uuid.NAMESPACE_URL,f"{origin}/{number}")) if registered else origin
+            if capacity:
+                entry["slotEpoch"]=epoch
+                entry["startGroup"]=origin
+            entry.update(scope_evidence=evidence,historyBaseline=history_baseline({"newTask":True}),
+                         resourceAssessment="await-draft",resources=dict(files=paths,sql=False,heavy=False))
+            registered.append(dict(next="dispatch",issue=number,iteration=queue["iteration"],scope=evidence))
+        if registered:
+            store.append(tip,state)
+            return registered[0]
     refreshable=[row for row in [*queue.get("existing",[]),*queue["issues"]]
                  if row["issue"] not in claimed and receipts.get(str(row["issue"]),{}).get("pr")]
     if refreshable:
@@ -265,3 +333,13 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
     if pending:
         return dict(next="await-requirement-review",iteration=queue["iteration"],count=len(pending),items=pending[:5])
     return dict(next="no-eligible-task",iteration=queue["iteration"])
+
+
+def free_slots(state,capacity):
+    from .broker import CapacityFull
+    from .director import occupied_issues
+    cap,live=capacity()
+    count=cap-len(occupied_issues(state,live))
+    if count<1:
+        raise CapacityFull("project issue cap reached")
+    return count

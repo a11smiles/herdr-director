@@ -52,9 +52,38 @@ class TrainRepairHandoffTests(unittest.TestCase):
         from kit.runtime.review_repair import conflict_for_pull
         self.assertIsNone(conflict_for_pull([self.drop], dict(pr=440,head="c"*40)))
 
+    def test_restarted_director_observes_later_train_drop_without_replaying_the_hourly_job(self):
+        from kit.runtime.review_repair import refresh_after_start
+        saved = self.route()
+        digest = self.publish()
+        self.store.state["epoch"] = 2
+        channel = SimpleNamespace(store=self.store, enabled=lambda:True,
+                                  cfg=dict(machine="m",project="r",witness=str(self.witness)))
+        packet = dict(iteration="week",items=[self.item],needsReview=[])
+        refresh_after_start(channel, dict(slug="r"), lambda *_:packet)
+        state = self.store.state
+        self.assertEqual(state["repairQueue"]["epoch"],2)
+        self.assertEqual(state["repairQueue"]["routes"][0]["trainRejection"]["record"],digest)
+        self.assertEqual(state["jobs"]["r/review-repair/hour"]["routes"],[saved])
+        refresh_after_start(channel, dict(slug="r"), lambda *_:self.fail("duplicate inventory"))
+
     def test_other_pr_at_same_revision_does_not_inherit_the_conflict(self):
         from kit.runtime.review_repair import conflict_for_pull
         self.assertIsNone(conflict_for_pull([self.drop], dict(pr=441,head=self.head)))
+
+    def test_successor_with_inherited_workers_refreshes_train_rejections_once_in_the_same_epoch(self):
+        from kit.runtime.review_repair import refresh_after_start
+        self.store.state["directorLaunch"] = dict(id="first")
+        self.route()
+        digest = self.publish()
+        self.store.state["directorLaunch"] = dict(id="second")
+        channel = SimpleNamespace(store=self.store, enabled=lambda:True,
+                                  cfg=dict(machine="m", project="r", witness=str(self.witness)))
+        packet = dict(iteration="week", items=[self.item], needsReview=[])
+        refresh_after_start(channel, dict(slug="r"), lambda *_:packet)
+        route = self.store.state["repairQueue"]["routes"][0]
+        self.assertEqual(route.get("trainRejection", {}).get("record"), digest)
+        refresh_after_start(channel, dict(slug="r"), lambda *_:self.fail("duplicate inventory"))
 
     def test_repair_and_normal_development_respect_each_others_write_claims(self):
         from kit.runtime.admission import check_files, LaunchHeld

@@ -16,6 +16,11 @@ from .dispatch import Refused
 from .tracker import query,status_queue
 
 
+def hosted_checks_failed(pull):
+    state = pull.get("checkRollup")
+    return state=="ERROR" or (state=="FAILURE" and not pull.get("verifiedBillingChecks"))
+
+
 def pull_facts(pull):
     """GitHub can advance updatedAt while all measured review facts stay identical."""
     return {key:value for key,value in pull.items() if key != "updatedAt"}
@@ -44,15 +49,55 @@ class ReviewChecksPending(Refused):
 
 
 CONTEXTS = """contexts(first:100,after:$checksAfter){totalCount pageInfo{hasNextPage endCursor}
-    nodes{__typename ... on CheckRun{id databaseId name status conclusion checkSuite{id workflowRun{id}}} ... on StatusContext{id context state createdAt}}}"""
+    nodes{__typename ... on CheckRun{id databaseId name status conclusion checkSuite{id workflowRun{id databaseId runAttempt}}} ... on StatusContext{id context state createdAt}}}"""
 
 
-def pending_checks(binding,head,rollup,read):
+def current_job_ids(slug, head, run, read):
+    ids = set()
+    total = None
+    page = 1
+    while True:
+        batch = read(["api", f"repos/{slug}/actions/runs/{run}/jobs?filter=latest&per_page=100&page={page}"])
+        jobs = batch.get("jobs")
+        if total is None:
+            total = batch.get("total_count")
+        if type(total) is not int or total < 1 or batch.get("total_count") != total or not isinstance(jobs, list) or not jobs:
+            raise Refused("current workflow job inventory is incomplete")
+        for job in jobs:
+            number = job.get("id")
+            if type(number) is not int or number in ids or job.get("head_sha") != head or job.get("run_id") != run:
+                raise Refused("current workflow jobs changed during verification")
+            ids.add(number)
+        if len(ids) == total:
+            return ids
+        if len(ids) > total:
+            raise Refused("current workflow job inventory changed")
+        page += 1
+
+
+def current_check_rows(groups, slug, head, read):
+    inventories = {}
+    for siblings in groups.values():
+        workflow = (siblings[0].get("checkSuite") or {}).get("workflowRun") or {}
+        run = workflow.get("databaseId")
+        if len(siblings) < 2 or type(run) is not int or (workflow.get("runAttempt") or 1) <= 1:
+            yield from siblings
+            continue
+        if run not in inventories:
+            inventories[run] = current_job_ids(slug, head, run, read)
+        matches = [row for row in siblings if row["databaseId"] in inventories[run]]
+        if not matches:
+            raise Refused("current workflow jobs do not match the check rollup")
+        yield from matches
+
+
+def pending_checks(binding,head,rollup,read,*,current=None):
     if not rollup:
         return []
     page = rollup["contexts"]
     count,seen,cursors = page["totalCount"],set(),set()
     latest={}
+    check_groups = {}
     while True:
         if type(count) is not int or count<0 or page["totalCount"]!=count:
             raise Refused("CI check inventory changed")
@@ -66,6 +111,8 @@ def pending_checks(binding,head,rollup,read):
                 order=row.get("databaseId")
                 key=("check",workflow,row["name"]) if workflow and isinstance(order,int) else ("id",row["id"])
                 observation=(order or 0,row["name"],row["status"]!="COMPLETED")
+                if current is not None:
+                    check_groups.setdefault(key, []).append(row)
             elif row["__typename"]=="StatusContext":
                 order=row.get("createdAt")
                 key=("status",row["context"]) if order else ("id",row["id"])
@@ -74,6 +121,8 @@ def pending_checks(binding,head,rollup,read):
                 raise Refused("unknown CI check type")
             if key not in latest or latest[key]<observation:
                 latest[key]=observation
+                if current is not None and row["__typename"] == "StatusContext":
+                    current[key]=row
         more = page["pageInfo"]
         if more["hasNextPage"] is False:
             break
@@ -94,7 +143,35 @@ def pending_checks(binding,head,rollup,read):
     names={name for _,name,pending in latest.values() if pending}
     if len(seen)!=count or (rollup["state"] in {"PENDING","EXPECTED"} and not names):
         raise Refused("pending CI inventory could not be confirmed")
+    if current is not None:
+        current.update((("id", row["id"]), row) for row in current_check_rows(check_groups, binding["slug"], head, read))
     return sorted(names)
+
+
+def verified_billing_checks(binding,head,rows,read):
+    """Return exact run IDs only if the billing policy explains every hosted failure."""
+    gate = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/qa-gate-check.py"))
+    runs = {}
+    for row in rows:
+        if row["__typename"]=="StatusContext":
+            if row["state"]!="SUCCESS":
+                return []
+        elif row["status"]!="COMPLETED":
+            return []
+        elif row.get("conclusion")!="SUCCESS":
+            if row.get("conclusion") in {"SKIPPED","NEUTRAL"} and not gate["SCANNING"].fullmatch(row["name"]):
+                continue
+            number = row.get("databaseId")
+            if row.get("conclusion")!="FAILURE" or not gate["SCANNING"].fullmatch(row["name"]) or type(number)!=int:
+                return []
+            runs.setdefault(row["name"],set()).add(number)
+    if not runs:
+        return []
+    try:
+        proven = gate["billing_disabled"](binding["slug"],head,runs,lambda *args:read(list(args)),expected_runs=runs)
+    except gate["BadInput"] as error:
+        raise Refused("could not verify hosted billing refusal") from error
+    return sorted(n for ids in runs.values() for n in ids) if proven==set(runs) else []
 
 
 DEPENDENCIES = """query($owner:String!,$repo:String!,$number:Int!,$cursor:String){
@@ -480,7 +557,14 @@ def inspect_pull(binding, number, head, *, read=query,include_body=False,promoti
         events = first["timelineItems"]["nodes"]
         details.update(mergeState=first["mergeStateStatus"], headBranch=first["headRefName"], lastEditedAt=first["lastEditedAt"],
                        readyAt=events[-1]["createdAt"] if events else first["createdAt"])
+    current = {}
+    check_billing = rollup and rollup["state"]=="FAILURE" and binding["project"].get("codeScanningBillingException") is True
+    pending = pending_checks(binding,head,rollup,read,current=current if check_billing else None)
+    if check_billing:
+        verified = verified_billing_checks(binding,head,current.values(),read)
+        if verified:
+            details["verifiedBillingChecks"]=verified
     return dict(**details,repository=binding["slug"],pr=number,head=head,state=first["state"],draft=first["isDraft"],
                 base=first["baseRefName"],mergeable=first["mergeable"],reviewer=reviewer,
                 reviewedHead=reviewed,updatedAt=first["updatedAt"],threadCount=count,unresolved=unresolved,
-                checkRollup=rollup["state"] if rollup else None,pendingChecks=pending_checks(binding,head,rollup,read))
+                checkRollup=rollup["state"] if rollup else None,pendingChecks=pending)

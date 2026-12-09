@@ -172,15 +172,22 @@ class DirectorChannel:
         self.boot_future=None
         self.boot_check_at=0
 
+    def collect_bootstrap(self):
+        future,self.boot_future=self.boot_future,None
+        completed=future.result()
+        if completed and completed.get("action",{}).get("next")=="dispatched":
+            self.boot_check_at=0
+
     def scheduled_bootstrap(self,now):
-        if not self.cfg.get("automaticSources") or now<self.boot_check_at:
+        if not self.cfg.get("automaticSources"):
             return
         if self.boot_future and not self.boot_future.done():
             return
-        self.boot_check_at=(int(now)//60+1)*60
         if self.boot_future:
-            future,self.boot_future=self.boot_future,None
-            future.result()
+            self.collect_bootstrap()
+        if now<self.boot_check_at:
+            return
+        self.boot_check_at=(int(now)//60+1)*60
         _,state=self.store.read()
         saved=(state or {}).get("directorBootstrap") or {}
         owner=(state or {}).get("owner") or {}
@@ -364,7 +371,7 @@ class DirectorChannel:
             return dict(admitted,sourceReview=packet["id"])
         return route_split(self.cfg,self.store,binding,owner,epoch,packet["id"],packet["targets"])
 
-    def select(self, streams, claimed, active,epoch,*,origin=None,eligible=None,required_status=None):
+    def select(self, streams, claimed, active,epoch,*,origin=None,eligible=None,required_status=None,start_group=False):
         if self.store.read()[1].get("taskIntakePaused"):
             return dict(next="no-eligible-task",reason="new task assignments are paused")
         binding = project_binding(self.cfg["worktree"])
@@ -397,6 +404,8 @@ class DirectorChannel:
                 require_capacity(live,self.broker.capacity,issue)
                 return True
             options={"origin":origin} if origin else {}
+            if start_group and origin and eligible is None and required_status is None and self.broker.capacity is not None:
+                options["capacity"]=self.broker.capacity
             if required_status=="Not Ready" and eligible and len(eligible)==1:
                 options["repair_issue"]=next(iter(eligible))
             if binding["project"]["tracker"].get("requirementCoverage"):
@@ -717,8 +726,7 @@ class DirectorChannel:
                     elif not self.boot_future.done():
                         return
                     else:
-                        future,self.boot_future=self.boot_future,None
-                        future.result()
+                        self.collect_bootstrap()
                         return
             reply = dict(nonce=packet["nonce"], accepted=True, result=result)
         except LaunchHeld as hold:

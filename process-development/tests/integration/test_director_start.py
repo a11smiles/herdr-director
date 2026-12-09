@@ -9,7 +9,7 @@ import time
 import unittest
 
 from kit.runtime.authority import Authority
-from kit.runtime.dispatch import new_state
+from kit.runtime.dispatch import new_state, reserve
 from kit.runtime.journal import Journal, SignedJournal
 from kit.runtime.receipts import ObservedHead
 
@@ -36,7 +36,7 @@ class DirectorStartTests(unittest.TestCase):
             key=home/"key"
             subprocess.run(["ssh-keygen","-q","-t","ed25519","-N","","-f",key],check=True)
             trust=home/"trust"
-            trust.write_text("process-owner,process-journal "+key.with_suffix(".pub").read_text())
+            trust.write_text("process-owner,process-journal,director-retirement "+key.with_suffix(".pub").read_text())
             cache,witness=home/"cache",home/"head"
             store=SignedJournal(Journal(cache,str(remote)),slug,Authority(trust),key,ObservedHead(witness))
             store.append(None,new_state(slug))
@@ -46,22 +46,28 @@ class DirectorStartTests(unittest.TestCase):
             sock=kit/"channels"/config.stem[:24]
             config.write_text(json.dumps(dict(project=slug,machine="host",worktree=str(project),remote=str(remote),
                 cache=str(cache),witness=str(witness),allowedSigners=str(trust),signingKey=str(key),
-                directorSigningKey=str(key),agentSocket=str(sock),targets={},dispatchEnabled=None)))
+                directorSigningKey=str(key),retirementSigningKey=str(key),agentSocket=str(sock),targets={},dispatchEnabled=None)))
             config.chmod(0o600)
             hc=home/"hc"
             hc.write_text("""#!/usr/bin/env python3
 import json,os,sys
 from pathlib import Path
 root=Path.home()
-label=root/"receipt"
+terminal=(root/"terminal").read_text()
+label=root/("receipt-"+terminal)
 op=sys.argv[1]
 with (root/"calls").open("a") as f: print(op,file=f)
 if op=="label": label.write_text(sys.argv[-1].split("=",1)[1])
-elif op=="ls": print(json.dumps(dict(terminals=[dict(address="t7")])))
+elif op=="ls":
+    matches="--label" not in sys.argv or (label.exists() and sys.argv[-1]=="process.director="+label.read_text())
+    print(json.dumps(dict(terminals=[dict(address=terminal)] if matches else [])))
 elif op=="get":
+    if terminal not in sys.argv:
+        print(json.dumps({"error":{"kind":"not_found","message":'no terminal "'+sys.argv[-1]+'"'}}),file=sys.stderr)
+        sys.exit(3)
     labels={"herdr.space":"s","herdr.tab":"t"}
     if label.exists(): labels["process.director"]=label.read_text()
-    print(json.dumps(dict(address="t7",cwd=(root/"terminal-cwd").read_text(),state="live",created_ms=10,
+    print(json.dumps(dict(address=terminal,cwd=(root/"terminal-cwd").read_text(),state="live",created_ms=10,
                           foreground=dict(pid=11),status=dict(app="claude-code"),keep=True,labels=labels)))
 else: sys.exit(42)
 """)
@@ -76,14 +82,41 @@ else: sys.exit(42)
                         time.sleep(.05)
                     nested = project / "source"
                     nested.mkdir()
+                    (home/"terminal").write_text("t7")
                     for cwd in (nested, project):
                         (home/"terminal-cwd").write_text(str(cwd))
                         result=subprocess.run([helper,"--claude-prompt"],env=env,cwd=cwd,timeout=35,
                             input=json.dumps(dict(prompt="start",cwd=str(cwd))),capture_output=True,text=True)
                         self.assertEqual(result.returncode,0,result.stderr)
-                        self.assertEqual(result.stdout,"")
+                        self.assertEqual(json.loads(result.stdout), {"continue":False,"stopReason":f"Started {slug} in t7."})
                     self.assertEqual(store.read()[1]["owner"],dict(machine="host",terminal="t7"))
                     self.assertTrue(json.loads(config.read_text())["dispatchEnabled"])
+                    previous_epoch = store.read()[1]["epoch"]
+                    (home/"terminal").write_text("t8")
+                    env["HC_TERMINAL_ID"] = "t8"
+                    restarted = subprocess.run([helper,"--claude-prompt"],env=env,cwd=project,timeout=35,
+                        input=json.dumps(dict(prompt="start",cwd=str(project))),capture_output=True,text=True)
+                    self.assertEqual(restarted.returncode,0,restarted.stderr)
+                    self.assertEqual(json.loads(restarted.stdout), {"continue":False,"stopReason":f"Started {slug} in t8."})
+                    state = store.read()[1]
+                    self.assertEqual(state["owner"],dict(machine="host",terminal="t8"))
+                    self.assertGreater(state["epoch"],previous_epoch)
+                    tip, state = store.read()
+                    epoch = state["epoch"]
+                    state["incidentalFindings"] = {"source": dict(issue=413, status="awaiting-architect")}
+                    filing = reserve(state, 413, "backlog-filing", "source", epoch)
+                    filing.update(status="launched", terminal="worker")
+                    store.append(tip, state)
+                    (home/"terminal").write_text("t9")
+                    env["HC_TERMINAL_ID"] = "t9"
+                    resumed = subprocess.run([helper,"--claude-prompt"],env=env,cwd=project,timeout=35,
+                        input=json.dumps(dict(prompt="start",cwd=str(project))),capture_output=True,text=True)
+                    self.assertEqual(resumed.returncode, 0, resumed.stderr)
+                    self.assertEqual(json.loads(resumed.stdout)["stopReason"], f"Started {slug} in t9.")
+                    state = store.read()[1]
+                    self.assertEqual(state["epoch"], epoch)
+                    self.assertEqual(state["owner"]["terminal"], "t9")
+                    self.assertEqual(state["actions"][filing["id"]], filing)
                     status=subprocess.run([kit/"bin/process-director","intake-status"],env=env,cwd=project,
                                           capture_output=True,text=True,timeout=35)
                     self.assertEqual(status.returncode,0,status.stderr)

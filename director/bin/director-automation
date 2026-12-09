@@ -114,11 +114,13 @@ class Lock:
 def cron_field(text, lo, hi):
     out = set()
     for part in text.split(","):
+        if not re.fullmatch(r"(?:\*|[0-9]+(?:-[0-9]+)?)(?:/[0-9]+)?", part):
+            raise ValueError(f"invalid cron field: {text}")
         step = 1
         if "/" in part:
             part, s = part.split("/", 1)
             step = int(s)
-        if part in ("*", ""):
+        if part == "*":
             a, b = lo, hi
         elif "-" in part:
             a, b = (int(x) for x in part.split("-", 1))
@@ -225,8 +227,22 @@ def install_start_hook(clone):
         config = {}
     groups = config.setdefault("hooks",{}).setdefault("UserPromptSubmit",[])
     hook = {"type":"command","command":'"${HERDR_APP_HOME:-$HOME/.config/herdr-app}/director/bin/director-start" --claude-prompt',"timeout":180}
-    if not any(h == hook for group in groups for h in group["hooks"]):
-        groups.append({"hooks":[hook]})
+    updated = []
+    installed = False
+    for group in groups:
+        kept = []
+        for existing in group["hooks"]:
+            if existing.get("type") != "command" or existing.get("command") != hook["command"]:
+                kept.append(existing)
+            elif not installed and not group.get("matcher"):
+                kept.append(hook)
+                installed = True
+        if kept or not group["hooks"]:
+            updated.append(dict(group, hooks=kept))
+    if not installed:
+        updated.append({"hooks":[hook]})
+    if updated != groups:
+        config["hooks"]["UserPromptSubmit"] = updated
         import tempfile
         os.makedirs(os.path.dirname(settings),exist_ok=True)
         with tempfile.NamedTemporaryFile(mode="w",dir=os.path.dirname(settings),delete=False) as out:
@@ -508,23 +524,32 @@ def archive_one(aid, runs, windows=None):
     for r in runs:
         if r.get("state") != "live" or not r.get("address"):
             continue
-        code, out, _ = hc("get", r["address"], "--json")
-        info = {}
-        if code == 0:
-            try:
-                info = json.loads(out)
-            except ValueError:
-                info = {}
-            if info.get("state") == "live":
-                # Old runs used --no-parent. Only stop the terminal identified by both run labels.
-                repo = r.get("repo")
-                if windows is not None and repo in windows and (
-                        not windows[repo] or r.get("started", 0) < windows[repo]["sinceMs"]):
-                    labels = info.get("labels") or {}
-                    if (info.get("address") == r["address"] and labels.get("director.automation") == aid
-                            and labels.get("director.run") == r["id"]):
-                        hc("kill", r["address"])
+        code, out, err = hc("get", r["address"], "--json")
+        try:
+            info = json.loads((err or out) if code else out)
+        except ValueError:
+            continue
+        if not isinstance(info, dict):
+            continue
+        if code:
+            error = info.get("error") or {}
+            if (code != 3 or not isinstance(error, dict) or error.get("kind") != "not_found"
+                    or error.get("message") != f'no terminal "{r["address"]}"'):
                 continue
+        elif info.get("address") != r["address"] or info.get("state") not in ("live", "finished"):
+            continue
+        labels = info.get("labels") or {}
+        if code or labels.get("director.automation") != aid or labels.get("director.run") != r["id"]:
+            r.update(state="failed", ended=now_ms(), exit=None, kept=bool(r.get("worktree")),
+                     error="The recorded automation terminal is no longer available.")
+            changed = True
+            continue
+        if info["state"] == "live":
+            repo = r.get("repo")
+            if windows is not None and repo in windows and (
+                    not windows[repo] or r.get("started", 0) < windows[repo]["sinceMs"]):
+                hc("kill", r["address"])
+            continue
         code, screen, _ = hc("read", r["address"], timeout=30)
         r["screen"] = "\n".join(screen.rstrip().split("\n")[-300:]) if code == 0 else r.get("screen")
         r["exit"] = info.get("exit_code")

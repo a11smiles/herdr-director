@@ -3,12 +3,14 @@ import hashlib
 import subprocess
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 from .authority import canonical
 from .broker import CapacityFull,require_capacity
 from .context import stop_guidance
 from .directions import dispatch_hold
 from .dispatch import Refused
+from .director import occupied_issues
 from .journal import Conflict
 from .reviews import current_assignment
 
@@ -51,6 +53,47 @@ def owned(channel,state):
                 (state.get("directorBootstrap") or {}).get("epoch")==state["epoch"])
 
 
+def launch_pending(channel,area,owner,epoch,key,row):
+    _,live=channel.store.read()
+    task=live["tasks"].get(key)
+    if (not owned(channel,live) or live["owner"]!=owner or live["epoch"]!=epoch or not task
+            or assignment(live,key,task)["source"]!=row["source"]):
+        return True
+    issue=row["issue"]
+    if any(review["issue"]==issue and current_assignment(live,receipt)
+           for receipt,review in live.get("reviewAssignments",{}).items()):
+        return True
+    try:
+        require_capacity(live,channel.broker.capacity,issue)
+        if row["next"]=="recover-development":
+            return bool(channel.recover_development(area,issue,live,owner["terminal"]))
+        nonce=str(uuid.uuid5(uuid.NAMESPACE_URL,row["source"]))
+        return bool(channel.dispatch(area,dict(issue=issue,nonce=nonce),live))
+    except CapacityFull:
+        # A first dispatch can wait for its slot. An interrupted developer
+        # already owns an outstanding recovery deadline.
+        return row["next"] != "recover-development"
+    except (Refused,Conflict,OSError,ValueError,subprocess.SubprocessError):
+        return False
+
+
+def launch_admitted(channel,area,state,pending):
+    candidates=[(key,row) for key,row in pending.items() if row["next"] in {"dispatch","recover-development"}]
+    if len(candidates)<2 or channel.broker.capacity is None:
+        return {}
+    try:
+        cap,terminals=channel.broker.capacity()
+    except (Refused, Conflict, OSError, ValueError, subprocess.SubprocessError):
+        return {}
+    admitted=occupied_issues(state,terminals)
+    ready=[(key,row) for key,row in candidates if row["issue"] in admitted]
+    if len(ready)<2 or cap<2:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(cap,len(ready))) as pool:
+        jobs={key:pool.submit(launch_pending,channel,area,state["owner"],state["epoch"],key,row) for key,row in ready}
+        return {key:job.result() for key,job in jobs.items()}
+
+
 def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
     from .director_channel import mailbox
     from .herdr import find_director
@@ -82,7 +125,10 @@ def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
         changes=True
     if changes:
         channel.store.append(tip,state)
+    launched=launch_admitted(channel,area,state,pending)
     for key,row in sorted(pending.items(),key=lambda item:(item[1]["due"],int(item[0]))):
+        if launched.get(key):
+            continue
         tip,live=channel.store.read()
         if not owned(channel,live) or live["epoch"]!=epoch or live["owner"]!=owner:
             return
@@ -93,21 +139,9 @@ def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
         if any(review["issue"]==issue and current_assignment(live,receipt)
                for receipt,review in live.get("reviewAssignments",{}).items()):
             continue
-        if row["next"] in {"dispatch","recover-development"}:
-            try:
-                require_capacity(live,channel.broker.capacity,issue)
-                if row["next"]=="dispatch":
-                    nonce=str(uuid.uuid5(uuid.NAMESPACE_URL,row["source"]))
-                    result=channel.dispatch(area,dict(issue=issue,nonce=nonce),live)
-                else:
-                    result=channel.recover_development(area,issue,live,owner["terminal"])
-                if result:
-                    return
-            except CapacityFull:
+        if key not in launched and row["next"] in {"dispatch","recover-development"}:
+            if launch_pending(channel,area,owner,epoch,key,row):
                 continue
-            except (Refused,Conflict,OSError,ValueError,subprocess.SubprocessError):
-                # Another eligible Task may still proceed while this prerequisite is unavailable.
-                pass
         if row["next"]=="observe-owner-release":
             continue
         if task.get("active"):

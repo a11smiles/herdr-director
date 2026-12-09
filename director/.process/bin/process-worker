@@ -5,6 +5,51 @@ const path = require("node:path");
 const {spawnSync} = require("node:child_process");
 const {createHash, randomUUID} = require("node:crypto");
 
+function validateDraftScope(text, grant) {
+  const pattern = JSON.parse(fs.readFileSync(path.join(grant,"scope-format.json")));
+  const item = new RegExp("^(?:" + pattern + ")$");
+  let scope = false, sawScope = false, paths = 0;
+  for (const line of text.split(/\r?\n/)) {
+    const heading = /^#{1,2}\s+(.*)$/.exec(line);
+    if (heading) {
+      scope = heading[1].trim() === "Scope";
+      if (scope && sawScope) throw Error("duplicate plan section");
+      sawScope ||= scope;
+    } else if (scope && line.trim()) {
+      const matched = item.exec(line.trimEnd());
+      if (!matched) throw Error("malformed plan scope: list one backticked path per bullet");
+      const name = matched[1];
+      if (name !== name.trim() || name.split("/").some(part => ["", ".", "..", ".git"].includes(part.toLowerCase()))) {
+        throw Error("scope must name repository-relative files");
+      }
+      paths++;
+    }
+  }
+  if (!paths) throw Error("missing plan scope");
+}
+
+function validateDebtOutcomes(report, grant) {
+  const format = JSON.parse(fs.readFileSync(path.join(grant,"filing-format.json")));
+  const heading = new RegExp(format.heading), nextHeading = new RegExp(format.nextHeading);
+  const criterion = new RegExp(format.criterion), conjunction = new RegExp(format.conjunction,"i");
+  const boundary = new RegExp(format.outcomeStart,"i");
+  for (const row of [report.requirement, ...report.tasks]) {
+    let inCriteria = false;
+    const matches = [];
+    for (const line of row.body.split(/\r?\n/)) {
+      if (heading.test(line)) inCriteria = true;
+      else if (nextHeading.test(line)) inCriteria = false;
+      else if (inCriteria && criterion.test(line)) matches.push(criterion.exec(line));
+    }
+    if (matches.length !== 1 || matches[0][1] !== " " || Number(matches[0][2]) !== 1) {
+      throw Error("each filed debt item must have one unchecked observable criterion");
+    }
+    const written = matches[0][3], then = boundary.exec(written);
+    const outcome = then ? written.slice(then.index + then[0].length) : written;
+    if (conjunction.test(row.title) || conjunction.test(outcome)) throw Error("split compounded debt outcomes before filing");
+  }
+}
+
 try {
   const [operation, outcome, findingPath, ...extra] = process.argv.slice(2);
   if (operation==="test") {
@@ -114,7 +159,9 @@ try {
     delete request.head;
   }
   const coaching = path.join(grant, "coaching-source.json");
-  if (["ack","settle"].includes(operation) && fs.existsSync(coaching) && process.env.PROCESS_COACHING_HOME) {
+  function collectCoaching(request) {
+    const operation = request.operation;
+    if (!["ack","settle"].includes(operation) || !fs.existsSync(coaching) || !process.env.PROCESS_COACHING_HOME) return;
     const {harness} = JSON.parse(fs.readFileSync(coaching));
     const previous = path.join(out, operation + ".json");
     if (fs.existsSync(previous)) {
@@ -143,11 +190,47 @@ try {
       catch (error) { if (error.code !== "EEXIST" || !fs.readFileSync(record).equals(raw)) throw error; }
     }
   }
+  let implicitAck;
+  if (operation === "settle" && assignment.stage === "backlog-filing" && !fs.existsSync(path.join(out, "ack.json"))) {
+    const terminal = process.env.HC_TERMINAL_ID;
+    if (!terminal) throw Error("terminal identity required to acknowledge backlog filing");
+    implicitAck = {...assignment, operation:"ack", target:terminal, expires:request.expires};
+    collectCoaching(implicitAck);
+  }
+  collectCoaching(request);
   if (operation === "settle" && assessing) {
     if (!findingPath || !["approved","revision-required"].includes(outcome)) throw Error("supply a delivery assessment");
     let data = fs.readFileSync(findingPath);
     if (data.length > 131072) throw Error("delivery assessment exceeds its size limit");
     const report = JSON.parse(data);
+    if (assignment.stage === "backlog-filing" && outcome === "approved") {
+      validateDebtOutcomes(report, grant);
+    }
+    if (assignment.stage === "refinement" && outcome === "approved") {
+      const fields = Object.keys(report || {}).sort().join();
+      if (!["issue,previous,text","issue,previous,resources,text"].includes(fields) || report.issue !== assignment.issue) {
+        throw Error("Submit the architect draft with issue, previous, text and the assigned resources if required. Reviewer resolutions belong to the plan reviewer.");
+      }
+      validateDraftScope(report.text, grant);
+    }
+    if (assignment.stage === "completion" && outcome === "approved" &&
+        (typeof report?.title !== "string" || !/^\[[^\[\]\r\n]+\] [^\r\n]+$/.test(report.title))) {
+      throw Error("Use a PR title in the form [area] imperative summary before settling.");
+    }
+    if (assignment.stage === "completion" && outcome === "approved") {
+      const qa = fs.readFileSync(path.join(grant, "qa.json"));
+      const narrative = JSON.parse(qa).report;
+      if (createHash("sha256").update(qa).digest("hex") !== report.qa ||
+          typeof narrative !== "string" || !narrative.trim() ||
+          typeof report.body !== "string" || !report.body.trim()) {
+        throw Error("Supply a PR body and the digest of the assigned QA assessment.");
+      }
+      if (!report.body.includes(narrative)) {
+        report.body += "\n\n" + narrative;
+        data = Buffer.from(JSON.stringify(report));
+        if (data.length > 131072) throw Error("PR body with its QA report exceeds the assessment size limit");
+      }
+    }
     if (assignment.stage === "prior-work-review") {
       const packet = JSON.parse(fs.readFileSync(path.join(grant,"packet.json"),"utf8"));
       const keys = Object.keys(report || {}).sort().join();
@@ -265,12 +348,29 @@ try {
     git("merge-base","--is-ancestor",base,request.head);
     const notes = {};
     const commits = git("rev-list",base+".."+request.head).split("\n").filter(Boolean);
+    const laneFile = path.join(grant,"commit-lane");
+    if (fs.existsSync(laneFile)) {
+      const expected = fs.readFileSync(laneFile,"utf8");
+      for (const commit of commits) {
+        const message = git("show","-s","--format=%B",commit);
+        const lanes = [...message.matchAll(/^[ \t]*(?:[-*][ \t]+)?Lane:[ \t]*([A-Za-z]*)/gm)];
+        if (lanes.length !== 1 || lanes[0][1] !== expected) {
+          throw Error("Commit " + commit + " must contain exactly one Lane: " + expected + " line before settlement.");
+        }
+      }
+    }
     const added = new Set(commits);
     for (const line of git("notes","--ref=agent","list").split("\n").filter(Boolean)) {
       const [blob,commit] = line.split(" ");
       if (!added.has(commit)) continue;
       const note = git("cat-file","blob",blob);
       if (Buffer.byteLength(note)>16384) throw Error("agent note exceeds its size limit");
+      let entry;
+      try { entry = JSON.parse(note); } catch { entry = null; }
+      const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
+      if (!record(entry) || entry.schemaVersion !== 1 || !["agent","session","lines"].every(key => record(entry[key]))) {
+        throw Error("Invalid commit attribution for "+commit+". Correct its refs/notes/agent note before settling: schemaVersion must be 1 and agent, session and lines must be objects.");
+      }
       notes[commit] = note;
     }
     const noteBytes = Buffer.from(JSON.stringify(notes));
@@ -293,8 +393,9 @@ try {
       catch (error) { if (error.code !== "EEXIST") throw error; }
     } finally { fs.rmSync(temp, {force:true}); }
   }
-  function publishSignedRequest() {
-    const bytes = JSON.stringify(request, Object.keys(request).sort());
+  function publishSignedRequest(requestToSign = request) {
+    const {operation, target} = requestToSign;
+    const bytes = JSON.stringify(requestToSign, Object.keys(requestToSign).sort());
     const scratch = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "worker-key-"));
     let proof;
     try {
@@ -308,24 +409,25 @@ try {
     if (proof.status !== 0) throw Error("worker signing failed");
     const temp = path.join(out, "." + randomUUID());
     const dest = path.join(out, operation + (reportOperation ? "-"+target : "") + ".json");
-    fs.writeFileSync(temp, JSON.stringify({request, signature: proof.stdout}), {flag:"wx", mode:0o644});
+    fs.writeFileSync(temp, JSON.stringify({request:requestToSign, signature: proof.stdout}), {flag:"wx", mode:0o644});
     try {
       fs.linkSync(temp, dest);
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
       const prior = JSON.parse(fs.readFileSync(dest, "utf8")).request;
-      if (prior.target !== target || prior.cause !== request.cause || prior.operation !== operation ||
-          prior.head !== request.head || prior.finding !== request.finding || prior.assessment !== request.assessment ||
-          prior.attribution !== request.attribution) {
+      if (prior.target !== target || prior.cause !== requestToSign.cause || prior.operation !== operation ||
+          prior.head !== requestToSign.head || prior.finding !== requestToSign.finding || prior.assessment !== requestToSign.assessment ||
+          prior.attribution !== requestToSign.attribution) {
         throw Error("conflicting worker response already exists");
       }
-      if (operation === "rate-limit" && prior.expires < request.expires - 300) {
+      if (operation === "rate-limit" && prior.expires < requestToSign.expires - 300) {
         fs.renameSync(temp, dest);
       }
     } finally {
       fs.rmSync(temp, {force:true});
     }
   }
+  if (implicitAck) publishSignedRequest(implicitAck);
   publishSignedRequest();
   if (operation === "rate-limit") {
     const response = path.join(grant,"wake-"+target+".json");

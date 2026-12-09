@@ -108,6 +108,38 @@ def iteration_gaps(context):
     return failures
 
 
+def criterion_delivery_gaps(number, index, row, tasks, retired, verify_existing):
+    """Check implementation and verification evidence for one written criterion."""
+    if set(row) != {"criterion", "expected", "implementation", "verification", "existing"}:
+        raise Refused(f"invalid coverage fields for #{number} criterion {index}")
+    gaps = []
+    if not description(row["expected"]):
+        gaps.append(dict(issue=number, criterion=index, reason="missing observable expected result"))
+    existing = row["existing"]
+    if not isinstance(existing, dict) or set(existing) != {"implementation", "verification"}:
+        raise Refused("invalid existing implementation evidence")
+    for role in ("implementation", "verification"):
+        refs = row[role]
+        if not isinstance(refs, list) or not isinstance(existing[role], list):
+            raise Refused("invalid child Task coverage")
+        for source in existing[role]:
+            verify_existing(source)
+        if not refs and not existing[role]:
+            gaps.append(dict(issue=number, criterion=index, reason=f"missing {role} coverage"))
+        seen = set()
+        for ref in refs:
+            if not isinstance(ref, dict) or set(ref) != {"task", "criterion"}:
+                raise Refused("coverage must name a direct Task criterion")
+            task, criterion = ref["task"], ref["criterion"]
+            if (type(task) is not int or task not in tasks or type(criterion) is not int
+                    or not 1 <= criterion <= len(tasks[task]["criteria"]) or (task, criterion) in seen):
+                raise Refused(f"invalid direct Task criterion for #{number} criterion {index}")
+            seen.add((task, criterion))
+            if task in retired:
+                gaps.append(dict(issue=task, reason=f"retired aggregate cannot supply {role} for Requirement criterion {index}"))
+    return gaps
+
+
 def evaluate(context,report,verify_existing,*,split_sources=()):
     root=context["requirement"]
     number=root["number"]
@@ -161,31 +193,7 @@ def evaluate(context,report,verify_existing,*,split_sources=()):
     if not criteria:
         failures.append(dict(issue=number,reason="missing written acceptance criteria"))
     for i,row in criteria.items():
-        if set(row)!={"criterion","expected","implementation","verification","existing"}:
-            raise Refused(f"invalid coverage fields for #{number} criterion {i}")
-        if not description(row["expected"]):
-            failures.append(dict(issue=number,criterion=i,reason="missing observable expected result"))
-        existing=row["existing"]
-        if not isinstance(existing,dict) or set(existing)!={"implementation","verification"}:
-            raise Refused("invalid existing implementation evidence")
-        for role in ("implementation","verification"):
-            refs=row[role]
-            if not isinstance(refs,list) or not isinstance(existing[role],list):
-                raise Refused("invalid child Task coverage")
-            for ref in existing[role]:
-                verify_existing(ref)
-            if not refs and not existing[role]:
-                failures.append(dict(issue=number,criterion=i,reason="missing "+role+" coverage"))
-            seen=set()
-            for ref in refs:
-                if not isinstance(ref,dict) or set(ref)!={"task","criterion"}:
-                    raise Refused("coverage must name a direct Task criterion")
-                n,j=ref["task"],ref["criterion"]
-                if type(n)!=int or n not in tasks or type(j)!=int or not 1<=j<=len(tasks[n]["criteria"]) or (n,j) in seen:
-                    raise Refused(f"invalid direct Task criterion for #{number} criterion {i}")
-                seen.add((n,j))
-                if n in retired:
-                    failures.append(dict(issue=n,reason=f"retired aggregate cannot supply {role} for Requirement criterion {i}"))
+        failures.extend(criterion_delivery_gaps(number, i, row, tasks, retired, verify_existing))
     routes,decision_gaps=question_routes(context["questions"],report["questions"],root["criteria"],context["feature"]["number"],context.get("decisionOwner"))
     failures.extend(decision_gaps)
     gaps=report["gaps"]

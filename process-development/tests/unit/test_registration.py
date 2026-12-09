@@ -11,6 +11,21 @@ from kit.runtime.dispatch import Refused
 
 
 class RegistrationTests(unittest.TestCase):
+    def test_a_stale_start_cannot_enable_another_projects_delivery_automations(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            path = root/"broker.json"
+            current = dict(project="org/glory", machine="local", worktree="/glory",
+                           cache=str(root/"cache"), trainEnabled=None)
+            path.write_text(json.dumps(current))
+            path.chmod(0o600)
+            for replacement in (dict(project="org/multipli"), dict(machine="remote"), dict(worktree="/old")):
+                with self.subTest(replacement=replacement), patch("kit.runtime.director.automation_window",
+                        return_value=dict(terminal="current", sinceMs=1)) as owner_window:
+                    activate_start_defaults(path, dict(current, **replacement), {})
+                    self.assertEqual(json.loads(path.read_text()), current)
+                    owner_window.assert_not_called()
+
     def test_shared_security_model_allows_project_and_profile_overrides(self):
         profile = {"harnesses": {"claude": {}, "codex": {}, "copilot": {}}}
         self.assertEqual(worker_targets(profile, {})["security"]["model"], "gpt-6.2-sol")

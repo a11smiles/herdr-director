@@ -53,7 +53,10 @@ class StartPromptTests(unittest.TestCase):
              patch.dict(main.__globals__,route=route), \
              contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(main(),0)
-            self.assertEqual(output.getvalue(),"")
+            if route.called:
+                self.assertEqual(json.loads(output.getvalue()), {"continue":False, "stopReason":route.return_value})
+            else:
+                self.assertEqual(output.getvalue(),"")
             return route
 
     def test_only_an_exact_start_routes_to_the_registered_terminal(self):
@@ -65,6 +68,54 @@ class StartPromptTests(unittest.TestCase):
         for mount in ("/run/process-requests", "/run/process-grant"):
             with self.subTest(mount=mount):
                 self.prompt("start", {"HC_TERMINAL_ID":"t2"}, [mount]).assert_not_called()
+
+
+class StartRoutingTests(unittest.TestCase):
+    def setUp(self):
+        source = Path(__file__).resolve().parents[2]
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.root = Path(self.folder.name).resolve()
+        (self.root/".process").symlink_to(source/".process",target_is_directory=True)
+        self.route = runpy.run_path(str(source/"director/bin/director-start"))["route"]
+        self.enter(patch.object(sys, "path", [str(source/".process"), *sys.path]))
+        self.enter(patch.object(Path, "home", return_value=self.root))
+        self.enter(patch("runtime.config.project_binding", return_value={"slug":"org/test","root":str(self.root)}))
+        self.enter(patch("runtime.config.broker_config", return_value=self.root/"broker.json"))
+        self.enter(patch("runtime.config.private_configuration", return_value={
+            "worktree":str(self.root),"machine":"local","project":"org/test"}))
+        self.caller = {"state":"live","address":"t2","cwd":str(self.root),"labels":{}}
+        self.replies = []
+        def command(argv, **kwargs):
+            result = self.replies.pop(0)
+            return json.dumps(result)
+        self.command = Mock(side_effect=command)
+        self.enter(patch.dict(self.route.__globals__,command=self.command))
+
+    def enter(self, context):
+        value = context.start()
+        self.addCleanup(context.stop)
+        return value
+
+    def test_start_from_an_assigned_issue_worker_never_opens_a_director(self):
+        self.caller["labels"]["process.action"] = "worker"
+        self.replies.append(self.caller)
+        with self.assertRaisesRegex(ValueError, "live project terminal"):
+            self.route(self.root,"t2")
+        self.command.assert_called_once_with(["hc","get","--json","t2"])
+
+    def test_an_ordinary_terminal_can_start_through_its_assigned_mailbox_without_another_prompt(self):
+        launch = {"caller": "identity","terminal":"t2","id":"receipt"}
+        self.replies = [self.caller, {"state":{"owner":None}}, {"machine":"local","state":"owned","terminal":"t2"},
+                        {"state":{"directorLaunch":launch}}, dict(self.caller,labels={"process.director":"receipt"})]
+        box = self.root/"box"
+        self.enter(patch("runtime.director_channel.mailbox", return_value=box))
+        invoke = self.enter(patch("subprocess.run"))
+        self.assertEqual(self.route(self.root,"t2"), "Started org/test in t2.")
+        invoke.assert_called_once()
+        self.assertEqual(invoke.call_args.args[0],[self.root/".process/bin/process-director","start"])
+        self.assertEqual(invoke.call_args.kwargs["env"]["PROCESS_DIRECTOR_REQUESTS"],str(box/"requests"))
+        self.assertFalse(any(call.args[0][:2]==["hc","send"] for call in self.command.call_args_list))
 
 
 if __name__=="__main__":

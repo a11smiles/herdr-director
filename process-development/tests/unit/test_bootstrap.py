@@ -54,6 +54,36 @@ class DirectorBootstrapTests(unittest.TestCase):
     def start(self,**kwargs):
         return first_action(self.channel,self.root,self.owner,1,**kwargs)
 
+    def test_start_launches_all_new_issue_architects_before_waiting_for_one_to_return(self):
+        from threading import Barrier
+        ready = Barrier(3, timeout=2)
+        def select(*args, origin, start_group=False):
+            self.assertTrue(start_group)
+            for issue in (11, 12, 13):
+                begin_task(self.store.state, issue, ["Deliver the written result"])
+                self.store.state["tasks"][str(issue)].update(scope_evidence="verified", slotEpoch=1,
+                    startGroup=origin, registrationOrigin=origin if issue==11 else str(issue))
+            return dict(next="dispatch",issue=11)
+        def dispatch(area,packet,state):
+            ready.wait()
+            return dict(id=str(packet["issue"]),stage="refinement")
+        self.channel.select.side_effect=select
+        self.channel.dispatch.side_effect=dispatch
+        self.assertEqual(self.start()["action"]["issue"],11)
+        self.assertCountEqual([call.args[1]["issue"] for call in self.channel.dispatch.call_args_list],[11,12,13])
+
+    def test_restart_refreshes_old_repair_queue_before_selecting_even_without_a_timer(self):
+        self.store.state["repairQueue"]=dict(epoch=1,directorLaunch="prior-launch",slot="old",routes=[])
+        def refresh(director,binding):
+            director.store.state["repairQueue"]["directorLaunch"]=director.store.state["directorLaunch"]["id"]
+        def select(*args,**kwargs):
+            self.assertEqual(self.store.state["repairQueue"]["directorLaunch"],self.store.state["directorLaunch"]["id"])
+            return dict(next="no-eligible-task")
+        self.channel.select.side_effect=select
+        with patch("kit.runtime.config.project_binding",return_value={"slug":"r"}),patch(
+                "kit.runtime.review_repair.refresh_after_start",side_effect=refresh):
+            self.start()
+
     def test_live_worker_leaves_remaining_project_slots_available_for_intake(self):
         self.store.state["actions"]["work"]=dict(id="work",issue=11,status="acknowledged",
                                                 terminal="t2",stage="qa")
@@ -62,6 +92,17 @@ class DirectorBootstrapTests(unittest.TestCase):
         self.assertEqual(self.start(clock=lambda:1)["action"]["issue"],12)
         self.assertIn(11,self.channel.select.call_args.args[1])
         self.channel.dispatch.assert_called_once()
+
+    def test_task_owned_by_stage_recovery_leaves_free_slot_for_next_architect(self):
+        from kit.runtime.task_recovery import assignment
+        state=self.store.state
+        begin_task(state,11,["Implement the first result"])
+        first=state["tasks"]["11"]
+        first.update(scope_evidence="scope",stage="development")
+        state["taskRecovery"]={"11":assignment(state,"11",first)}
+        self.channel.select.return_value=dict(next="dispatch",issue=12)
+        self.assertEqual(self.start()["action"]["issue"],12)
+        self.assertIn(11,self.channel.select.call_args.args[1])
 
     def test_registered_project_without_tracker_waits_for_work_after_start(self):
         subprocess.run(["git","init","-q",self.root],check=True)
@@ -95,6 +136,32 @@ class DirectorBootstrapTests(unittest.TestCase):
         self.assertEqual(self.channel.select.call_count,2)
         self.assertEqual(self.channel.dispatch.call_count,1)
         self.assertEqual(self.store.state["directorBootstrap"]["wakeAt"],240)
+
+    def test_dispatch_fills_remaining_project_slots_before_the_next_minute_then_sleeps_at_capacity(self):
+        self.store.state["directorBootstrap"]=dict(epoch=1,cycle=1,action=dict(next="no-eligible-task"),wakeAt=120)
+        live=set()
+        self.broker.capacity.side_effect=lambda: (3,set(live))
+        self.channel.select.side_effect=[dict(next="dispatch",issue=n) for n in (11,12,13)]
+        def dispatch(area,packet,current):
+            issue=packet["issue"]
+            terminal=f"t{issue}"
+            live.add(terminal)
+            action=dict(id=f"worker-{issue}",issue=issue,epoch=1,stage="refinement",
+                        status="acknowledged",terminal=terminal)
+            self.store.state["actions"][action["id"]]=action
+            return action
+        self.channel.dispatch.side_effect=dispatch
+        with patch("kit.runtime.director_channel.find_director",return_value="t1"), patch(
+                "kit.runtime.bootstrap.find_launch",return_value="t11"), patch("kit.runtime.bootstrap.time.time") as clock:
+            for now in (120,121,122,123):
+                clock.return_value=now
+                self.channel.scheduled_bootstrap(now)
+                if self.channel.boot_future:
+                    self.channel.boot_future.result(timeout=3)
+            self.assertEqual(live,{"t11","t12","t13"})
+            self.assertGreater(self.store.state["directorBootstrap"]["wakeAt"],123)
+            self.channel.scheduled_bootstrap(124)
+            self.assertEqual(self.channel.select.call_count,3)
 
     def test_settled_worker_wakes_director_once_even_at_capacity(self):
         from kit.runtime.bootstrap import continue_queue
@@ -157,7 +224,8 @@ class DirectorBootstrapTests(unittest.TestCase):
         self.channel.dispatch.assert_called_once()
 
     def test_interruption_after_intake_recovers_the_registered_task_without_selecting_a_second_one(self):
-        def interrupted(streams,claimed,active,epoch,*,origin):
+        def interrupted(streams,claimed,active,epoch,*,origin,start_group):
+            self.assertTrue(start_group)
             begin_task(self.store.state,8,["Original scope."])
             self.store.state["tasks"]["8"].update(registrationOrigin=origin,scope_evidence="original")
             raise ConnectionError("interrupted after registration")
@@ -169,3 +237,22 @@ class DirectorBootstrapTests(unittest.TestCase):
         self.assertEqual(self.start(),recovered)
         self.channel.select.assert_called_once()
         self.channel.dispatch.assert_called_once()
+
+    def test_start_records_the_original_architect_when_recovery_already_advanced_its_task(self):
+        from kit.runtime.dispatch import reserve,record_launch
+        from kit.runtime.migration import history_baseline
+        def registered(streams,claimed,active,epoch,*,origin,start_group):
+            self.assertTrue(start_group)
+            state = self.store.state
+            begin_task(state,8,["Deliver the file"])
+            state["tasks"]["8"].update(registrationOrigin=origin,scope_evidence="scope",
+                                       historyBaseline=history_baseline({"newTask":True}))
+            action = reserve(state,8,"refinement","initial",epoch)
+            record_launch(state,action["id"],epoch,"t7")
+            raise ConnectionError("lost selection reply")
+        self.channel.select.side_effect=registered
+        with self.assertRaises(ConnectionError):
+            self.start()
+        receipt=self.store.state["stages"]["8/refinement"][0]
+        self.assertEqual(self.start()["action"],dict(issue=8,next="dispatched",stage="refinement",receipt=receipt))
+        self.channel.dispatch.assert_not_called()

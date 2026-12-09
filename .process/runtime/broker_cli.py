@@ -88,7 +88,15 @@ def destination(config,store,stage):
             purpose=action["proofAssignment"]["purpose"]
             brief+=f" Read proof-assignment.json. Its purpose is {purpose}. Submit settle approved <proof.json> with the red and green observations described in worker.md."
         qa = None
+        lane = None
         prior_handoff = None
+        if stage == "development":
+            from .scope_intake import delivery_lane
+            lane = delivery_lane(config, task)
+            if lane:
+                brief += (f"\nInclude exactly one Lane: {lane} line in every task commit message, "
+                          f"including the failing-test commit. Cite Refs #{action['issue']} in each. "
+                          "Verify the entire assigned commit range before settlement.")
         if stage=="refinement":
             brief += ("\nDraft the scoped plan from the written criteria and repository. Quote each criterion in its "
                       "own ## Criterion N section. State its concrete deliverable, actual prerequisites and observable "
@@ -127,7 +135,11 @@ def destination(config,store,stage):
         if stage=="plan" and task.get("resourceAssessment")==action.get("plan"):
             brief += "\nThe draft requests these resources for the proposed work: "+json.dumps(task["resources"])+"."
         if stage=="qa":
-            brief += ("\nFor approval use settle approved <qa.json>. Include issue, head, plan, criteria and report. "
+            brief += ("\nThis is pre-publication task QA. Verify the written criteria and applicable local gates "
+                      "on the assigned commit. The architect publishes the PR after this QA receipt. "
+                      "Record hosted CI, PR metadata and mergeability as pending publication for the delivery reviewer. "
+                      "Their absence at this stage does not require an owner decision. "
+                      "For approval use settle approved <qa.json>. Include issue, head, plan, criteria and report. "
                       "The criteria array contains one {criterion,evidence} per written criterion in order. "
                       "The report is the project's QA table and supporting evidence in Markdown. "
                       f'The exact head is {action["inputHead"]} and the plan digest is {action["plan"]}.')
@@ -200,7 +212,7 @@ def destination(config,store,stage):
                 commands=[p["testCommand"] for p in task["probeContracts"] if "testCommand" in p]
             worker = issue_grant(config, action, worker, base=source["revision"], plan=plan, criteria=task["criteria"],
                                  correction=correction,qa=qa,prior_handoff=prior_handoff,review_history=review_history,
-                                 proof_evidence=proof_evidence,cases=cases,qa_commands=commands)
+                                 proof_evidence=proof_evidence,cases=cases,qa_commands=commands,lane=lane)
             if action.get("interruptedWork"):
                 try:
                     deliver_interrupted_work(config,target.parent/"grant",action,source["revision"])

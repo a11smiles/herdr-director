@@ -87,6 +87,14 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
         if stopped_native(state,stage_key):
             raise Refused("native review stopped and requires the exact corrected candidate authorization")
     identity_fields=[state["project"],issue,stage,cause]
+    if backlog:
+        prior = next((key for key in reversed(state["stages"].get(stage_key, []))
+                      if state["actions"][key]["cause"] == cause), None)
+        if prior:
+            previous = state["actions"][prior]
+            if previous.get("disposition") != "interrupted":
+                return previous
+            identity_fields.append(prior)
     if stage=="iteration-conflict-review":
         if not verified_delivery_head or not isinstance(iteration_key,str) or len(iteration_key)!=64 or any(c not in "0123456789abcdef" for c in iteration_key):
             raise Refused("iteration review needs its registered project and iteration identity")

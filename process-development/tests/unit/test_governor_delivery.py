@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from kit.runtime.governor import decide_case
 from kit.runtime.governor_delivery import deliver_branches
@@ -15,6 +15,12 @@ from test_effects import MemoryStore
 
 
 class GovernorDeliveryTests(unittest.TestCase):
+    def test_another_machine_cannot_deliver_the_owners_ruling(self):
+        state = dict(owner=dict(machine="owner"), governorCases={"dispute": "receipt"})
+        with patch("kit.runtime.governor_delivery.action_area") as grants:
+            deliver_branches(dict(machine="other"), state, Mock())
+        grants.assert_not_called()
+
     def test_worker_reads_only_its_measured_branch_without_another_development_turn(self):
         for status,already_active in ((0,True),(1,False)):
             with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:

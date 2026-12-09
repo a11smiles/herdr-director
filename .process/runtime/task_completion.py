@@ -11,7 +11,7 @@ from .authority import canonical
 from .dispatch import Refused
 from .plans import read_plan,save_bytes
 from .pull_review import (ReviewChecksPending,ReviewTargetChanged,inspect_pull,metadata_comment,refresh_attribution,review_checkout,
-                          pull_facts,review_metadata,review_packet,stale_domains,task_evidence)
+                          hosted_checks_failed,pull_facts,review_metadata,review_packet,stale_domains,task_evidence)
 from .tracker import query
 from .train_source import git
 from .task_security import prior_security_findings
@@ -54,11 +54,13 @@ def completion_evidence(binding,state,issue,*,inspect=inspect_pull,status=task_s
                     verification=f"Read PR #{pr} and its checks at {head}.")
     rollup=pull["checkRollup"]
     report.update(checkRollup=rollup,pendingChecks=pull["pendingChecks"],unresolvedThreads=len(pull["unresolved"]))
-    if rollup in {"ERROR","FAILURE"}:
+    if hosted_checks_failed(pull):
         return dict(report,validation="failed")
     if rollup in {"PENDING","EXPECTED"} or pull["pendingChecks"]:
         return dict(report,validation="pending")
-    if rollup!="SUCCESS":
+    if pull.get("verifiedBillingChecks"):
+        report["verifiedBillingChecks"]=pull["verifiedBillingChecks"]
+    elif rollup!="SUCCESS":
         return dict(report,reason="final-head checks unavailable",owner="director",
                     verification=f"Read the latest check results for PR #{pr} at {head}.")
     checked=task.get("completionCheck") or adopted.get("completionCheck") or {}
@@ -108,14 +110,17 @@ def write_status(binding,issue,status,pr,head,fence):
 
 def failed_completion_gates(packet):
     pull = packet["pull"]
+    provenance = packet["provenance"]
+    provenance_passed = (provenance["exit"] == 0 if "exit" in provenance
+                         else not provenance.get("required"))
     def satisfied(key):
         return not packet[key].get("required") or packet[key]["passed"]
-    gates = dict(criteria=not packet["task"]["criterionProblems"], threads=not pull["unresolved"],
+    gates = dict(checks=not hosted_checks_failed(pull), criteria=not packet["task"]["criterionProblems"], threads=not pull["unresolved"],
                  mergeable=pull["mergeable"]=="MERGEABLE", reviewed=pull["reviewedHead"],
                  metadata=packet["metadata"]["current"] and packet["metadata"]["valid"],
                  qa=satisfied("qaGate"), trunk=satisfied("trunk"),
                  exemptions=not packet["exemptions"]["required"] or packet["exemptions"]["eligible"],
-                 provenance=packet["provenance"].get("exit",0)==0)
+                 provenance=provenance_passed)
     return [name for name, passed in gates.items() if not passed]
 
 
