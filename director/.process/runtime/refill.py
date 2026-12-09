@@ -11,7 +11,7 @@ import uuid
 from .admission import LaunchHeld
 from .broker import CapacityFull,require_capacity
 from .dispatch import Refused,check_epoch
-from .herdr import launch_info
+from .herdr import launch_info,worker_launch_parent
 from .journal import Conflict
 from .worker_receipts import action_area
 from .interrupted_work import capture
@@ -62,7 +62,7 @@ def observe_release(cfg,store,receipt,enabled,*,read=None):
     area=action_area(cfg,receipt)
     if (area/"outbox/settle.json").exists():
         return
-    info=read(receipt,owner["terminal"],cfg["worktree"])
+    info=read(receipt,worker_launch_parent(state,receipt),cfg["worktree"])
     missing=info is None
     if not missing and (info.get("address")!=prior["terminal"] or info.get("state") not in {"live","finished"}):
         return

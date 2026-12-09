@@ -185,6 +185,10 @@ def retire(state, machine, terminal, successor, *, replace_local=False):
     if replace_local:
         if successor!=machine or not pending_repair(state):
             raise Refused("repair recovery requires the original machine")
+        parents=state.setdefault("workerLaunchParents",{})
+        for receipt,action in state["actions"].items():
+            if action.get("epoch")==state["epoch"] and (action.get("terminal") or action.get("transport")=="send-claimed"):
+                parents.setdefault(receipt,terminal)
         launch=state.pop("directorLaunch")
         state["retirement"]=dict(owner=state["owner"],epoch=state["epoch"],successor=machine,
                                  launch={key:launch[key] for key in ("id","terminal","machine")},localRepairRecovery=True)

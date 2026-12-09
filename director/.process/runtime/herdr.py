@@ -156,6 +156,10 @@ def find_launch(action, owner, cwd, run=subprocess.run):
     return info["address"] if info else None
 
 
+def worker_launch_parent(state,receipt):
+    return state.get("workerLaunchParents",{}).get(receipt,state["owner"]["terminal"])
+
+
 def owned_session(cfg,state,owner,receipt,run=subprocess.run):
     """Return a bounded observation of one worker owned by the live project Director."""
     action=state["actions"].get(receipt)
@@ -163,7 +167,7 @@ def owned_session(cfg,state,owner,receipt,run=subprocess.run):
             or owner["machine"]!=cfg["machine"] or state.get("retirement") or not action
             or action["epoch"]!=state["epoch"]):
         raise Refused("worker observation requires a current project receipt")
-    observed=launch_info(receipt,owner["terminal"],cfg["worktree"],run)
+    observed=launch_info(receipt,worker_launch_parent(state,receipt),cfg["worktree"],run)
     terminal=observed["address"] if observed else None
     if terminal and action.get("terminal") not in (None,terminal):
         raise Refused("worker terminal differs from its delivery receipt")

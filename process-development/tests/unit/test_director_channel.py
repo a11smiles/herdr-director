@@ -85,14 +85,14 @@ class DirectorChannelTests(unittest.TestCase):
             store=MemoryStore()
             action=dict(id=a,epoch=1,issue=31,stage="qa",terminal="t2",status="acknowledged")
             store.state.update(epoch=1,owner=owner,directorLaunch=dict(owner,id=d,state="launched"),actions={a:action},
-                               workerLaunchParents={a:"previous"})
+                               workerLaunchParents={a:"t9"})
             channel=DirectorChannel(cfg,store,Mock(),Mock())
             self.addCleanup(channel.close)
             seen=[]
             def hc(args,**kwargs):
                 seen.append(args[:2])
                 result=({"terminals":[{"address":"t2"}]} if args[1]=="ls" else
-                        dict(address="t2",parent="previous",state="live",cwd=tmp,labels={"process.action":a}))
+                        dict(address="t2",parent="t9",state="live",cwd=tmp,labels={"process.action":a}))
                 return subprocess.CompletedProcess(args,0,json.dumps(result))
             env=dict(os.environ,PROCESS_DIRECTOR_REQUESTS=str(area/"requests"),PROCESS_DIRECTOR_REPLIES=str(area/"replies"))
             stale=Path(tmp)/"stale.cjs"
