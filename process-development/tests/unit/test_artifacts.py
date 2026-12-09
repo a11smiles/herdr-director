@@ -1,6 +1,7 @@
 from pathlib import Path
 import hashlib
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -30,6 +31,30 @@ class DeveloperArtifactTests(unittest.TestCase):
         path = self.root/"outbox"/(head+".pack")
         path.write_bytes(packet)
         return head, path
+
+    def test_developer_can_correct_invalid_attribution_before_the_first_signed_settlement(self):
+        from kit.runtime.worker_receipts import action_area, issue_grant
+        cfg = dict(project="fixture/notes",checkoutRoot=str(self.root),workerImage="fixture")
+        action = dict(id="a"*64,stage="development",issue=637,epoch=1)
+        area = action_area(cfg,action["id"])
+        area.mkdir()
+        issue_grant(cfg,action,["docker","run","fixture","worker"],base=self.base)
+        grant, out = area/"grant",area/"outbox"
+        env = dict(os.environ,PROCESS_WORKER_GRANT=str(grant),PROCESS_WORKER_OUTBOX=str(out),HC_TERMINAL_ID="t1")
+        def settle():
+            return subprocess.run([grant/"process-worker","settle","approved"],cwd=self.repo,env=env,
+                                  capture_output=True,text=True)
+        self.git("commit","--allow-empty","-qm","work")
+        self.git("notes","--ref=agent","add","-m",'{"agent":"developer-637"}')
+        rejected = settle()
+        self.assertNotEqual(rejected.returncode,0)
+        self.assertIn("attribution",rejected.stderr)
+        self.assertFalse((out/"settle.json").exists())
+        note = json.dumps(dict(schemaVersion=1,agent={},session={},lines={}))
+        self.git("notes","--ref=agent","add","-f","-m",note)
+        corrected = settle()
+        self.assertEqual(corrected.returncode,0,corrected.stderr)
+        self.assertEqual(json.loads((out/"settle.json").read_bytes())["request"]["target"],"approved")
 
     def test_preserves_commits_and_rejects_corrupt_pack(self):
         self.git("commit","--allow-empty","-qm","red")
