@@ -1,11 +1,30 @@
+import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
-from kit.runtime.assembly_publish import append_build_drops, check_drop_heads
+from kit.runtime.assembly_publish import append_build_drops, check_drop_heads, drop_arguments
 from kit.runtime.dispatch import Refused
+from kit.runtime.plans import save_bytes
 
 
 class TrainDropPublicationTests(unittest.TestCase):
+    def test_rejection_comment_uses_verified_evidence_for_its_failing_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            storage = root / "logs"
+            digest = save_bytes(storage, b"check failed")
+            saved = {"buildDrops": {"19": {"pr": 19, "command": ["make", "verify train"], "log": digest}}}
+            file = root / "build-evidence-19.json"
+            self.assertEqual(drop_arguments(saved, storage, root), ["--build-evidence", f"19={file}"])
+            self.assertEqual(json.loads(file.read_text()), {"check":"make 'verify train'", "log":str(storage/digest)})
+            file.unlink()
+            (storage/digest).write_bytes(b"replaced")
+            with self.assertRaisesRegex(Refused, "differs"):
+                drop_arguments(saved, storage, root)
+            self.assertFalse(file.exists())
+
     def test_resuming_an_hourly_train_records_the_failed_member_once_per_head_and_run(self):
         previous = dict(pr=19, head="a"*40, run="previous", reason="conflict")
         failed = dict(pr=19, head="b"*40)
