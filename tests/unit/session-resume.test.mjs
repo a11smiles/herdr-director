@@ -17,8 +17,15 @@ test("saved sessions resume by their own identifier in all three harnesses", () 
   }
 });
 
-test("history without a session identifier uses the configured harness fallback", () => {
+test("history without a session identifier resumes its identified harness", (t) => {
+  const before = S.config;
+  t.after(() => { S.config = before; });
   S.config = { resume: { claude:["claude","--continue"], copilot:["copilot","--continue"] } };
   assert.deepEqual(resumeArgv({ app:"github-copilot", argv:["copilot","--model","claude-opus"] }),
     ["copilot","--continue"]);
+  S.config = { resume: { claude:["claude","--continue"], "github-copilot":["copilot","-i","resume"] } };
+  const history = { app:"github-copilot", argv:["copilot","--model","claude-opus"] };
+  assert.deepEqual(resumeArgv(history), ["copilot","-i","resume"]);
+  delete S.config.resume["github-copilot"];
+  assert.deepEqual(resumeArgv(history), ["copilot","--continue"]);
 });
