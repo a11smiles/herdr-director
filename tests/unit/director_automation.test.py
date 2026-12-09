@@ -14,6 +14,27 @@ PROGRAM = Path(__file__).resolve().parents[2] / "director/bin/director-automatio
 
 
 class ManagedRegistrationTests(unittest.TestCase):
+    def test_manual_train_request_uses_the_scheduled_job_after_director_start(self):
+        run_now = runpy.run_path(str(PROGRAM))["run_now"]
+        job = dict(id="process-train", repo="owner/project", processJob="train-promotion", active=True)
+        tick = Mock(return_value={"state":"complete"})
+        with patch.dict(run_now.__globals__, automations=lambda: [job],
+                        director_window=lambda repo: {"sinceMs":90000}, now_ms=lambda: 100000,
+                        process_tick=tick, start=Mock(side_effect=AssertionError("started a terminal"))), patch("builtins.print") as output:
+            run_now(job["id"])
+        tick.assert_called_once_with(job, 90000)
+        self.assertEqual(json.loads(output.call_args.args[0]), {"state":"complete"})
+
+    def test_manual_train_request_honors_a_paused_schedule(self):
+        run_now = runpy.run_path(str(PROGRAM))["run_now"]
+        job = dict(id="process-train", repo="owner/project", processJob="train-promotion", active=False)
+        tick = Mock()
+        with patch.dict(run_now.__globals__, automations=lambda: [job],
+                        director_window=lambda repo: {"sinceMs":90000}, process_tick=tick):
+            with self.assertRaisesRegex(SystemExit, "managed delivery is paused"):
+                run_now(job["id"])
+        tick.assert_not_called()
+
     def test_scheduler_accepts_the_verified_director_on_the_selected_machine(self):
         window = runpy.run_path(str(PROGRAM))["director_window"]
         for terminal in ("t8", "mac-mini-1/t8"):
