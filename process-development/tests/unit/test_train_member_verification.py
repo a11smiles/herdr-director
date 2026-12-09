@@ -5,10 +5,12 @@ import unittest
 from unittest.mock import Mock
 
 
+SCRIPT = Path(__file__).resolve().parents[2] / "kit/scripts/train-promote.py"
+
+
 class TrainMemberVerificationTests(unittest.TestCase):
     def setUp(self):
-        script = Path(__file__).resolve().parents[2] / "kit/scripts/train-promote.py"
-        self.native = runpy.run_path(str(script))
+        self.native = runpy.run_path(str(SCRIPT))
         self.head = "a"*40
         self.merge = "b"*40
         self.record = dict(included=[dict(pr=44, head=self.head)])
@@ -31,6 +33,7 @@ class TrainMemberVerificationTests(unittest.TestCase):
             self.native["verify"](self.run_data,self.record)
         self.run_data.finished.assert_not_called()
 
+
     def test_member_head_must_be_on_main_and_match_the_hosted_merge(self):
         self.hosted["p0"]["headRefOid"] = "c"*40
         reasons, _ = self.native["verify"](self.run_data,self.record)
@@ -44,3 +47,29 @@ class TrainMemberVerificationTests(unittest.TestCase):
         reasons, _ = self.native["verify"](self.run_data,self.record)
         self.assertEqual(reasons,{44:"branch"})
         self.run_data.finished.assert_not_called()
+
+
+class TrainIssueSettlementTests(unittest.TestCase):
+    def setUp(self):
+        self.settle = runpy.run_path(str(SCRIPT))["settle_issues"]
+        self.run_data = Mock(config=SimpleNamespace(ready="Ready", merged="Merged", done="Done"))
+        self.run_data.outcomes = {}
+        self.issue = dict(issue=14, kind="Bug", item="item-14", status="Ready", prs=[4,5])
+        self.facts = dict(project="board", field="status")
+
+    def test_verified_closing_prs_move_the_ready_issue_to_merged(self):
+        self.settle(self.run_data,self.facts,[self.issue],{4:None,5:None})
+        self.run_data.tools.status_write.write_status.assert_called_once_with(
+            self.run_data.gh, "board", "item-14", "status", "Merged")
+        self.assertEqual(self.run_data.outcomes,{14:"set"})
+
+    def test_an_unverified_closing_pr_leaves_a_shared_issue_ready(self):
+        self.settle(self.run_data,self.facts,[self.issue],{4:None,5:"branch"})
+        self.assertEqual(self.run_data.outcomes,{14:"not set"})
+        self.run_data.tools.status_write.write_status.assert_not_called()
+
+    def test_replaying_promotion_preserves_the_owners_done_state(self):
+        self.issue["status"] = "Done"
+        self.settle(self.run_data,self.facts,[self.issue],{4:None,5:None})
+        self.assertEqual(self.run_data.outcomes,{14:"left at Done"})
+        self.run_data.tools.status_write.write_status.assert_not_called()
