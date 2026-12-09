@@ -114,8 +114,12 @@ const labelOf = (t, k) => t?.labels?.[k] ?? null;
 export const automationOfTerminal = (t) => labelOf(t, "director.automation");
 /** The automation a herdr space is a run of (its terminals carry director.automation). */
 export function automationOfSpace(spaceId) {
-  const t = terminals().find((x) => labelOf(x, "herdr.space") === spaceId || (spaceId && String(spaceId).endsWith(`/${labelOf(x, "herdr.space")}`)));
-  return t ? automationOfTerminal(t) : null;
+  for (const terminal of terminals()) {
+    const space = labelOf(terminal, "herdr.space");
+    const id = automationOfTerminal(terminal);
+    if (id && space && (space === spaceId || String(spaceId).endsWith(`/${space}`))) return id;
+  }
+  return null;
 }
 
 /** Failed runs you haven't opened yet: they show in Alerts and badge the rail. */
