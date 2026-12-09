@@ -5,6 +5,11 @@ ordinary project Herdr terminal. Run this module with unittest. By default the
 test sends exactly one 'start'. DIRECTOR_E2E_OBSERVE=1 attaches to a start
 already issued by the operator. The test never names an issue to the Director,
 calls dispatch, settles an action, or changes tracker status.
+
+For a newly commissioned disposable board, DIRECTOR_E2E_BOARD points to JSON
+with board (number), iteration and status (each containing field and value
+IDs). The test provisions two independent files as native GitHub Tasks after
+the Director records intake. Their status value must be Planned.
 """
 import json
 import hashlib
@@ -26,7 +31,7 @@ def archived(settings, suffix, digest):
     return data
 
 
-def verify_development(settings,action):
+def verify_development(settings,action,expected=None):
     project = hashlib.sha256(settings["project"].encode()).hexdigest()
     area = Path(settings["checkoutRoot"])/(project+"-"+action["id"])
     head = action["head"]
@@ -35,6 +40,11 @@ def verify_development(settings,action):
                                       text=True,timeout=15).splitlines()
     if not changed:
         raise AssertionError("Developer's reported commit contains no changed files")
+    if expected:
+        path,content = expected
+        actual = subprocess.check_output([*git,"show",head+":"+path],timeout=15)
+        if actual!=content.encode():
+            raise AssertionError(f"Wrong file bytes at {head}:{path}")
     return head
 
 
@@ -53,6 +63,12 @@ class DirectorPipeline(unittest.TestCase):
         self.assertEqual(terminal["state"],"live")
         director_space = terminal["labels"]["herdr.space"]
         observe_only = os.environ.get("DIRECTOR_E2E_OBSERVE")=="1"
+        fixture = None
+        if os.environ.get("DIRECTOR_E2E_BOARD"):
+            from palette_fixture import PaletteFixture
+            board=json.loads(Path(os.environ["DIRECTOR_E2E_BOARD"]).read_text())
+            self.assertFalse(observe_only,"Attaching to an operator's start must be read-only")
+            fixture=PaletteFixture(dict(board,project=project),self)
         if not observe_only:
             prior = snapshot()
             self.assertTrue(project.split("/")[-1].startswith("herdr-process-vetting-"),
@@ -77,7 +93,11 @@ class DirectorPipeline(unittest.TestCase):
                     print(f"Director {origin} owns {project}, epoch {epoch}",flush=True)
                 self.assertEqual(state["epoch"],epoch,"Director relaunched during the test")
                 self.assertEqual(state["project"],project)
+                if fixture and state.get("scopeIntake") and not fixture.expected:
+                    fixture.seed()
                 for issue, task in state.get("tasks",{}).items():
+                    if fixture and int(issue) not in fixture.expected:
+                        continue
                     if (task.get("registrationOrigin") and task.get("scope_evidence")
                             and (observe_only or issue not in prior.get("tasks",{}))):
                         if int(issue) not in owned:
@@ -128,7 +148,7 @@ class DirectorPipeline(unittest.TestCase):
                             self.assertIn(criterion,plan)
                         work[stage] = action["plan"]
                     if stage=="development" and action.get("head") and action["head"]!=action.get("inputHead"):
-                        work[stage] = verify_development(settings,action)
+                        work[stage] = verify_development(settings,action,fixture.expected[issue] if fixture else None)
                     if stage=="qa" and action.get("assessment") and action.get("inputHead")==work.get("development") and work.get("development"):
                         qa = json.loads(archived(settings,".qa-evidence",action["assessment"]))
                         self.assertEqual((qa["issue"],qa["head"],qa["plan"]),(issue,work["development"],task["approvedPlan"]))
