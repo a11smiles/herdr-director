@@ -266,6 +266,11 @@ def claim(state, machine, terminal):
 
 def occupied_issues(state, terminals):
     occupied=set(terminals)
+    for key,task in state.get("tasks",{}).items():
+        if ("slotEpoch" in task and task["slotEpoch"]==state.get("epoch") and
+                task.get("stage") not in {"complete","done","recover-development","await-split-delivery","owner-decision"}
+                and key not in state.get("landedTasks",{})):
+            occupied.add(int(key))
     for action in state.get("actions",{}).values():
         terminal=action.get("terminal")
         issue=action.get("issue")

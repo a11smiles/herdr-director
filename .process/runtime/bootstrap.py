@@ -2,6 +2,7 @@
 import subprocess
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 from .broker import CapacityFull,require_capacity
 from .admission import LaunchHeld
@@ -113,6 +114,30 @@ def recovery_owns_stage(state,number,task):
     return bool(entry and entry["source"]==assignment(state,number,task)["source"])
 
 
+def dispatch_start_group(channel,area,state,selected,origin):
+    members={int(key):task["registrationOrigin"] for key,task in state.get("tasks",{}).items()
+             if task.get("startGroup")==origin and task.get("slotEpoch")==state["epoch"]
+             and task["stage"]=="plan" and not task.get("active") and not task.get("candidatePlan")}
+    members[selected]=origin
+    def launch(issue,nonce):
+        _,live=channel.store.read()
+        if live["owner"]!=state["owner"] or live["epoch"]!=state["epoch"] or not channel.enabled():
+            raise Refused("Director lost its authorization before architect dispatch")
+        return initial_worker(live,issue,nonce) or channel.dispatch(area,dict(issue=issue,nonce=nonce),live)
+    if len(members)==1:
+        return launch(selected,origin)
+    with ThreadPoolExecutor(max_workers=len(members)) as pool:
+        jobs={issue:pool.submit(launch,issue,nonce) for issue,nonce in members.items()}
+        for issue,job in jobs.items():
+            if issue!=selected:
+                try:
+                    job.result()
+                except (CapacityFull,LaunchHeld,Conflict,Refused):
+                    # The signed reservation remains available to the existing recovery scheduler.
+                    continue
+        return jobs[selected].result()
+
+
 def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
     store=channel.store
     clock=clock or time.time
@@ -195,7 +220,7 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
                     raise Refused("applicable project instructions changed during Director bootstrap")
                 receipt=initial_worker(current,selected,origin)
                 if receipt is None:
-                    receipt=channel.dispatch(area,dict(issue=selected,nonce=origin),current)
+                    receipt=dispatch_start_group(channel,area,current,selected,origin)
                 action=dict(next="dispatched",issue=selected,receipt=receipt["id"],stage=receipt["stage"])
             else:
                 wait=action["next"] in {"no-eligible-task","refresh-selection","await-requirement-review","await-existing-pr-ci"}

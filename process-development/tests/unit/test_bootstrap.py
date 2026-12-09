@@ -54,6 +54,23 @@ class DirectorBootstrapTests(unittest.TestCase):
     def start(self,**kwargs):
         return first_action(self.channel,self.root,self.owner,1,**kwargs)
 
+    def test_start_launches_all_new_issue_architects_before_waiting_for_one_to_return(self):
+        from threading import Barrier
+        ready = Barrier(3, timeout=2)
+        def select(*args, origin):
+            for issue in (11, 12, 13):
+                begin_task(self.store.state, issue, ["Deliver the written result"])
+                self.store.state["tasks"][str(issue)].update(scope_evidence="verified", slotEpoch=1,
+                    startGroup=origin, registrationOrigin=origin if issue==11 else str(issue))
+            return dict(next="dispatch",issue=11)
+        def dispatch(area,packet,state):
+            ready.wait()
+            return dict(id=str(packet["issue"]),stage="refinement")
+        self.channel.select.side_effect=select
+        self.channel.dispatch.side_effect=dispatch
+        self.assertEqual(self.start()["action"]["issue"],11)
+        self.assertCountEqual([call.args[1]["issue"] for call in self.channel.dispatch.call_args_list],[11,12,13])
+
     def test_restart_refreshes_old_repair_queue_before_selecting_even_without_a_timer(self):
         self.store.state["repairQueue"]=dict(epoch=1,directorLaunch="prior-launch",slot="old",routes=[])
         def refresh(director,binding):
