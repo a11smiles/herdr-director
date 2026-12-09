@@ -52,8 +52,10 @@ def run_snapshot():
 
 def verify_members(candidates,included):
     heads = {r["pr"]:r["head"] for r in candidates}
-    if any(heads.get(item["pr"])!=item["head"] for item in included):
-        raise Refused("assembled train contains an unselected PR")
+    for item in included:
+        number = item["pr"]
+        if number not in heads or heads.pop(number)!=item["head"]:
+            raise Refused("assembled train contains an unselected, changed or repeated PR")
 
 
 def assemble_snapshot(binding,packet,at,image,bundle_out):
