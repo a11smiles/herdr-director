@@ -49,7 +49,46 @@ class ReviewChecksPending(Refused):
 
 
 CONTEXTS = """contexts(first:100,after:$checksAfter){totalCount pageInfo{hasNextPage endCursor}
-    nodes{__typename ... on CheckRun{id databaseId name status conclusion checkSuite{id workflowRun{id}}} ... on StatusContext{id context state createdAt}}}"""
+    nodes{__typename ... on CheckRun{id databaseId name status conclusion checkSuite{id workflowRun{id databaseId runAttempt}}} ... on StatusContext{id context state createdAt}}}"""
+
+
+def current_job_ids(slug, head, run, read):
+    ids = set()
+    total = None
+    page = 1
+    while True:
+        batch = read(["api", f"repos/{slug}/actions/runs/{run}/jobs?filter=latest&per_page=100&page={page}"])
+        jobs = batch.get("jobs")
+        if total is None:
+            total = batch.get("total_count")
+        if type(total) is not int or total < 1 or batch.get("total_count") != total or not isinstance(jobs, list) or not jobs:
+            raise Refused("current workflow job inventory is incomplete")
+        for job in jobs:
+            number = job.get("id")
+            if type(number) is not int or number in ids or job.get("head_sha") != head or job.get("run_id") != run:
+                raise Refused("current workflow jobs changed during verification")
+            ids.add(number)
+        if len(ids) == total:
+            return ids
+        if len(ids) > total:
+            raise Refused("current workflow job inventory changed")
+        page += 1
+
+
+def current_check_rows(groups, slug, head, read):
+    inventories = {}
+    for siblings in groups.values():
+        workflow = (siblings[0].get("checkSuite") or {}).get("workflowRun") or {}
+        run = workflow.get("databaseId")
+        if len(siblings) < 2 or type(run) is not int or (workflow.get("runAttempt") or 1) <= 1:
+            yield from siblings
+            continue
+        if run not in inventories:
+            inventories[run] = current_job_ids(slug, head, run, read)
+        matches = [row for row in siblings if row["databaseId"] in inventories[run]]
+        if not matches:
+            raise Refused("current workflow jobs do not match the check rollup")
+        yield from matches
 
 
 def pending_checks(binding,head,rollup,read,*,current=None):
@@ -58,6 +97,7 @@ def pending_checks(binding,head,rollup,read,*,current=None):
     page = rollup["contexts"]
     count,seen,cursors = page["totalCount"],set(),set()
     latest={}
+    check_groups = {}
     while True:
         if type(count) is not int or count<0 or page["totalCount"]!=count:
             raise Refused("CI check inventory changed")
@@ -71,6 +111,8 @@ def pending_checks(binding,head,rollup,read,*,current=None):
                 order=row.get("databaseId")
                 key=("check",workflow,row["name"]) if workflow and isinstance(order,int) else ("id",row["id"])
                 observation=(order or 0,row["name"],row["status"]!="COMPLETED")
+                if current is not None:
+                    check_groups.setdefault(key, []).append(row)
             elif row["__typename"]=="StatusContext":
                 order=row.get("createdAt")
                 key=("status",row["context"]) if order else ("id",row["id"])
@@ -79,7 +121,7 @@ def pending_checks(binding,head,rollup,read,*,current=None):
                 raise Refused("unknown CI check type")
             if key not in latest or latest[key]<observation:
                 latest[key]=observation
-                if current is not None:
+                if current is not None and row["__typename"] == "StatusContext":
                     current[key]=row
         more = page["pageInfo"]
         if more["hasNextPage"] is False:
@@ -101,6 +143,8 @@ def pending_checks(binding,head,rollup,read,*,current=None):
     names={name for _,name,pending in latest.values() if pending}
     if len(seen)!=count or (rollup["state"] in {"PENDING","EXPECTED"} and not names):
         raise Refused("pending CI inventory could not be confirmed")
+    if current is not None:
+        current.update((("id", row["id"]), row) for row in current_check_rows(check_groups, binding["slug"], head, read))
     return sorted(names)
 
 
@@ -514,8 +558,9 @@ def inspect_pull(binding, number, head, *, read=query,include_body=False,promoti
         details.update(mergeState=first["mergeStateStatus"], headBranch=first["headRefName"], lastEditedAt=first["lastEditedAt"],
                        readyAt=events[-1]["createdAt"] if events else first["createdAt"])
     current = {}
-    pending = pending_checks(binding,head,rollup,read,current=current)
-    if rollup and rollup["state"]=="FAILURE" and binding["project"].get("codeScanningBillingException") is True:
+    check_billing = rollup and rollup["state"]=="FAILURE" and binding["project"].get("codeScanningBillingException") is True
+    pending = pending_checks(binding,head,rollup,read,current=current if check_billing else None)
+    if check_billing:
         verified = verified_billing_checks(binding,head,current.values(),read)
         if verified:
             details["verifiedBillingChecks"]=verified
