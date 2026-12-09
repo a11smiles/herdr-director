@@ -268,15 +268,24 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
                     continue
                 if number<=cutoff["issue"]:
                     break
-                body,written=observe(binding,sibling)
+                try:
+                    body,written=observe(binding,sibling)
+                except RepairCriteriaMissing:
+                    break
                 if (datetime.fromisoformat(body["createdAt"].replace("Z","+00:00"))<=datetime.fromisoformat(cutoff["since"])
                         or body["closedByPullRequestsReferences"]["totalCount"]):
                     break
                 if not (coverage(number)["ready"] if coverage else ready(binding["root"],number)):
                     continue
-                if observe(binding,sibling)!=(body,written):
+                try:
+                    confirmed=observe(binding,sibling)
+                except RepairCriteriaMissing:
+                    break
+                if confirmed!=(body,written):
                     break
                 candidates.append((sibling,body,written))
+            if len(candidates)<slots and not any(selected==row for selected,_,_ in candidates):
+                candidates.append((row,task,criteria))
         tip,state=store.read()
         check_epoch(state,epoch)
         if (not enabled() or state.get("scopeIntake")!=cutoff or state["owner"]["machine"]!=cfg["machine"]
