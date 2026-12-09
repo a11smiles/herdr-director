@@ -159,8 +159,10 @@ def attach_stage(lead_area,stage_area,receipt,brief):
     out.symlink_to(assigned,target_is_directory=True)
     packet=stage_packet(receipt)
     (shared/"brief.txt").write_text(brief.replace("/run/process-grant",packet["grant"])+
-        "\nFor each work command set PROCESS_WORKER_GRANT="+packet["grant"]+
-        " and PROCESS_WORKER_OUTBOX="+packet["outbox"]+". Work from "+packet["workspace"]+".")
+        "\nRun this shell setup before work in this assignment:\nexport PROCESS_WORKER_GRANT="+packet["grant"]+
+        " PROCESS_WORKER_OUTBOX="+packet["outbox"]+" GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_1=safe.directory"+
+        " GIT_CONFIG_VALUE_1="+packet["workspace"]+"\ncd "+packet["workspace"]+"\n")
+    (stage_area/"attached-in-lead").touch(mode=0o600)
     return packet
 
 
@@ -237,7 +239,7 @@ def record_team_verdict(state,issue,receipt,*,approved):
 
 
 def wake_architect(channel,area,state,lead):
-    from .herdr import find_launch
+    from .herdr import find_launch,worker_launch_parent
     from .worker_receipts import publish_grant_reply
     receipts=sorted((row["id"],row.get("repairPublication")) for row in state["actions"].values()
                     if row.get("architectRequest",{}).get("lead")==lead["id"] and row["status"]=="settled")
@@ -245,7 +247,7 @@ def wake_architect(channel,area,state,lead):
         return
     task=state.get("tasks",{}).get(str(lead["issue"]),{})
     started=(task.get("started") or {}).get("plan")
-    path=area/("wake-"+hashlib.sha256(canonical([receipts,lead.get("reviewVerdict"),started])).hexdigest())
+    path=area/("wake-"+hashlib.sha256(canonical([receipts,lead.get("reviewVerdict"),started,task.get("stage")])).hexdigest())
     if path.exists() or not channel.enabled():
         return
     _,live=channel.store.read()
@@ -253,7 +255,7 @@ def wake_architect(channel,area,state,lead):
             live.get("issueTeams",{}).get(str(lead["issue"]))!=lead["id"] or
             live["actions"][lead["id"]]["status"]!="acknowledged"):
         return
-    terminal=find_launch(lead["id"],state["owner"]["terminal"],channel.cfg["worktree"])
+    terminal=find_launch(lead["id"],worker_launch_parent(live,lead["id"]),channel.cfg["worktree"])
     if terminal==lead["terminal"]:
         subprocess.run(["hc","send",terminal,"resume"],check=True,capture_output=True,timeout=15)
         publish_grant_reply(path,receipts)
@@ -271,6 +273,8 @@ def service(channel):
         if lead.get("readyReceipt") and lead["status"]=="settled":
             area=action_area(channel.cfg,key)
             if area.is_dir() and not (area/"received-settle").exists():
+                from .worker_receipts import release_worker_grant
+                release_worker_grant(area,channel.cfg["project"],key)
                 (area/"received-settle").touch(mode=0o600)
             continue
         if lead["epoch"]==state["epoch"] and lead["status"]=="acknowledged" and key not in channel.mailbox_jobs:

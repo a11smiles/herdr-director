@@ -64,7 +64,10 @@ def reconcile_ack(cfg,store,action_id,enabled,send,*,find=find_launch,now=time.t
         return
     readable=True
     try:
-        terminal=find(*terminal_identity(state,action_id),cfg["worktree"])
+        from .worker_receipts import action_area
+        attached=(not row.get("architectRequest",{}).get("selfStage") or
+                  (action_area(cfg,action_id)/"attached-in-lead").is_file())
+        terminal=find(*terminal_identity(state,action_id),cfg["worktree"]) if attached else None
     except (ValueError,RuntimeError,OSError,subprocess.SubprocessError):
         terminal=None
         readable=False

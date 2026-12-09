@@ -92,6 +92,31 @@ class IssueTeamTests(unittest.TestCase):
             for _ in range(2):
                 wake_architect(self.channel,Path(tmp),self.state,lead)
             self.assertEqual(send.call_count,2)
+            self.state["workerLaunchParents"]={lead["id"]:"director"}
+            self.state["owner"]["terminal"]="replacement"
+            self.state["tasks"]["413"]["stage"]="completion"
+            with patch("kit.runtime.herdr.find_launch",return_value="t2") as locate:
+                wake_architect(self.channel,Path(tmp),self.state,lead)
+                locate.assert_called_once_with(lead["id"],"director","/project")
+
+    def test_published_ready_releases_grant_before_marking_the_team_settled(self):
+        import tempfile
+        from pathlib import Path
+        from kit.runtime.issue_team import service
+        lead=admit_team(self.channel,self.state,413,2)
+        lead.update(status="settled",readyReceipt="ready")
+        self.channel.store=Mock()
+        self.channel.store.read.return_value=(None,self.state)
+        self.channel.mailbox_jobs={}
+        self.channel.cfg["project"]="org/repo"
+        with tempfile.TemporaryDirectory() as tmp,patch("kit.runtime.issue_team.action_area",return_value=Path(tmp)),patch("kit.runtime.worker_receipts.release") as release:
+            (Path(tmp)/"grant").mkdir()
+            key=Path(tmp)/"grant/key"
+            key.touch()
+            for _ in range(2):
+                service(self.channel)
+            self.assertFalse(key.exists())
+            release.assert_called_once_with(Path(tmp),"org/repo",lead["id"])
 
     def test_team_releases_only_after_its_own_ready_verdict_is_published(self):
         from kit.runtime.issue_team import record_team_verdict
@@ -138,6 +163,8 @@ class ArchitectStageTests(unittest.TestCase):
             (stage/"grant"/"assignment.json").write_text("assigned")
             (stage/"private-host-file").touch()
             packet=attach_stage(lead,stage,"a"*64,"Read the assigned plan.")
+            self.assertTrue((stage/"attached-in-lead").is_file())
+            self.assertIn("GIT_CONFIG_VALUE_1="+packet["workspace"],(lead/"grant/team-stages"/("a"*64)/"brief.txt").read_text())
             visible=lead/"grant"/"team-stages"/("a"*64)
             self.assertEqual((visible/"grant"/"assignment.json").read_text(),"assigned")
             self.assertFalse((visible/"private-host-file").exists())
