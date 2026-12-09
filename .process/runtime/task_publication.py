@@ -46,10 +46,10 @@ def branch_pull(binding,branch,read=query):
 def confirm_issue_target(binding,issue,existing,read=query):
     owner,repo = binding["slug"].split("/")
     reply = read(["api","graphql","-f","query="+TASK,"-f","owner="+owner,"-f","repo="+repo,"-F","issue="+str(issue)])
-    remote = reply["data"]["repository"]
-    task = remote["issue"]
-    if (reply.get("errors") or remote["nameWithOwner"].casefold()!=binding["slug"].casefold()
-            or task["number"]!=issue or (task["issueType"] or {}).get("name")!="Task"):
+    remote = (reply.get("data") or {}).get("repository") or {}
+    task = remote.get("issue") or {}
+    if (reply.get("errors") or remote.get("nameWithOwner","").casefold()!=binding["slug"].casefold()
+            or task.get("number")!=issue or (task.get("issueType") or {}).get("name")!="Task"):
         raise Refused("PR publication cannot confirm the target Task")
     links = task["closedByPullRequestsReferences"]
     expected = [existing["pr"]] if existing else []
