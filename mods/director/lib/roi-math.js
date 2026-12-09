@@ -82,7 +82,8 @@ export function tokenPrice(tokens, price) {
 export function priceFor(table, model) {
   if (!table || !model) return null;
   if (table[model]) return table[model];
-  const m = String(model).toLowerCase();
+  const name = String(model).toLowerCase();
+  const m = name.startsWith("claude-") ? name.replace(/(\d)\.(?=\d)/g, "$1-") : name;
   let best = null;
   for (const [k, v] of Object.entries(table)) {
     const kl = k.toLowerCase();

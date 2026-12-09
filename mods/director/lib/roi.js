@@ -17,7 +17,7 @@ import * as fs from "fs/promises";
 
 // Published API prices, $ per million tokens (input, cached input, output), used for the API-equivalent
 // figures only. Claude: Anthropic's model pricing (cached 2026-11-03); OpenAI: its API pricing page, standard
-// tier (read 2026-11-20). A key matches any model name that starts with it; config.json "roi.apiEquivalent"
+// tier (https://developers.openai.com/api/docs/pricing, checked 2026-12-09). A key matches any model name that starts with it; config.json "roi.apiEquivalent"
 // overrides or adds entries.
 export const DEFAULT_PRICES = {
   "claude-fable-5-2": { input: 8, cachedInput: 0.2, output: 40 },
@@ -25,6 +25,10 @@ export const DEFAULT_PRICES = {
   "claude-sonnet-5-5": { input: 2, cachedInput: 0.1, output: 10 },
   "claude-haiku-5-5": { input: 0.1, cachedInput: 0.01, output: 0.5 },
   "gpt-6-astra": { input: 10, cachedInput: 1, output: 50 },
+  "gpt-6.2-astra": { input: 8, cachedInput: 0.4, output: 40 },
+  "gpt-6.2-sol": { input: 2, cachedInput: 0.1, output: 10 },
+  "gpt-6.1-terra": { input: 1, cachedInput: 0.05, output: 5 },
+  "gpt-5.6-luna": { input: 0.2, cachedInput: 0.02, output: 1.2 },
   "gpt-6.1-sol": { input: 2, cachedInput: 0.1, output: 10 },
   "gpt-6-sol": { input: 2, cachedInput: 0.2, output: 10 },
   "gpt-6-luna": { input: 0.1, cachedInput: 0.01, output: 0.5 },
