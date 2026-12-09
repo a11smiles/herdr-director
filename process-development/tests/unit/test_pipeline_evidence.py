@@ -1,14 +1,33 @@
 import importlib.util
+import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 import hashlib
+from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location("director_pipeline", Path(__file__).resolve().parents[1]/"live/test_director_pipeline.py")
 pipeline = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pipeline)
+
+
+class LivePipelineEntryTests(unittest.TestCase):
+    def test_module_entry_loads_its_sibling_fixture_before_refusing_an_observe_only_seed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "broker.json"
+            board = Path(tmp) / "board.json"
+            config.write_text(json.dumps(dict(project="example/test", worktree=tmp)))
+            board.write_text("{}")
+            env = dict(DIRECTOR_E2E_CONFIG=str(config), DIRECTOR_E2E_TERMINAL="t1",
+                       DIRECTOR_E2E_BOARD=str(board), DIRECTOR_E2E_OBSERVE="1")
+            terminal = dict(cwd=tmp, state="live", labels={"herdr.space": "s1"})
+            with patch.dict(os.environ, env), patch.object(pipeline, "read_json", return_value=terminal), \
+                    patch.object(subprocess, "run") as send, self.assertRaisesRegex(AssertionError, "read-only"):
+                pipeline.DirectorPipeline().test_one_start_fills_three_slots_and_produces_work_in_each_issue_session()
+            send.assert_not_called()
 
 
 class PipelineEvidenceTests(unittest.TestCase):
