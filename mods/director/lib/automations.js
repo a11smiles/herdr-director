@@ -76,8 +76,14 @@ export async function deleteAutomation(id) {
 async function callRunner(args, timeout = 60000) {
   let last = null;
   for (const py of ["python3", "python", "py"]) {
-    const r = await exec(py, [runner(), ...args], { timeout }).catch((e) => ({ code: 127, stderr: String(e?.message ?? e) }));
-    if (r.code === 127 || /not found|No such file|cannot find/i.test(r.stderr ?? "") && !r.stdout) { last = r; continue; }
+    let r;
+    try { r = await exec(py, [runner(), ...args], { timeout }); }
+    catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+      last = { stderr: String(error.message) };
+      continue;
+    }
+    if (r.code === 127 && (r.stderr ?? "").includes(py) && /not found|No such file|cannot find/i.test(r.stderr)) { last = r; continue; }
     if (r.code !== 0) throw new Error((r.stderr || r.stdout || `director-automation ${args[0]} failed`).trim().split("\n").pop());
     return r.stdout;
   }
