@@ -9,6 +9,26 @@ import unittest
 
 
 class MachineUpdateTests(unittest.TestCase):
+    def test_director_distributes_the_current_process_source_under_its_signed_manifest(self):
+        source = Path(__file__).resolve().parents[2] / ".process"
+        director = source.parent / "director"
+        payload = director / ".process"
+        raw = (payload / "release-manifest.json").read_bytes()
+        event = json.dumps(dict(digest=hashlib.sha256(raw).hexdigest(), namespace="process-release"),
+                           separators=(",", ":")).encode()
+        subprocess.run(["ssh-keygen", "-Y", "verify", "-f", director / "process-release.allowed-signers",
+                        "-I", "publisher", "-n", "herdr-process-event-v1", "-s", director / "process-release.sig"],
+                       input=event, capture_output=True, check=True)
+        manifest = json.loads(raw)["files"]
+        paths = subprocess.check_output(["git", "ls-files", "-z", "--", ".process"], cwd=source.parent)
+        tracked = {Path(os.fsdecode(path)).relative_to(".process").as_posix() for path in paths.split(b"\0") if path}
+        self.assertEqual(set(manifest), tracked)
+        for name, receipt in manifest.items():
+            with self.subTest(file=name):
+                self.assertEqual((source / name).read_bytes(), (payload / name).read_bytes())
+                self.assertEqual(hashlib.sha256((payload / name).read_bytes()).hexdigest(), receipt["sha256"])
+                self.assertEqual((source / name).stat().st_mode & 0o111, (payload / name).stat().st_mode & 0o111)
+
     def test_signed_install_migrates_managed_entry_and_repeats_in_place(self):
         source = Path(__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory() as temp:
