@@ -47,3 +47,9 @@ class IterationAdmissionTests(unittest.TestCase):
         self.binding["project"]["tracker"]["iterationField"]="Sprint"
         with self.assertRaisesRegex(LaunchHeld,"field is unavailable"):
             check_iteration(self.binding,10,read=Mock(return_value=self.page([row])))
+
+    def test_missing_project_membership_data_defers_the_task_until_the_tracker_can_confirm_it(self):
+        response = self.page([self.row("MVP1")])
+        response["data"]["repository"]["issue"]["projectItems"] = None
+        with self.assertRaisesRegex(LaunchHeld, "incomplete task iteration read"):
+            check_iteration(self.binding, 10, read=Mock(return_value=response))
