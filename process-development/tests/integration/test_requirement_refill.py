@@ -5,6 +5,7 @@ import hashlib
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from recovery_fixture import recovery_sources
 from unittest.mock import patch
@@ -189,8 +190,7 @@ class RequirementRefillTests(unittest.TestCase):
                     (area/"checkout/.plans/director/status.md").write_text(signal+": fixture")
                     info=dict(address="t80",state="live")
                     from kit.runtime.refill import refresh_dependencies,dependency_delivery
-                    from time import time
-                    tick=[int(time())]
+                    tick=[int(time.time())]
                     notifications=[]
                     def deliver(args,**kwargs):
                         notifications.append(args)
@@ -275,7 +275,12 @@ class RequirementRefillTests(unittest.TestCase):
                 tip,interrupted=store.read()
                 interrupted["directorBootstrap"]=dict(epoch=1,cycle=1)
                 store.append(tip,interrupted)
-                self.assertEqual(run("start")["bootstrap"],start)
+                recovered=run("start")["bootstrap"]
+                # Recovery rebuilds the missing result. Its wake is immediately due
+                # at recovery time, even when delivery was in an earlier second.
+                self.assertLessEqual(start["wakeAt"],recovered["wakeAt"])
+                self.assertLessEqual(recovered["wakeAt"],int(time.time()))
+                self.assertEqual(recovered,dict(start,wakeAt=recovered["wakeAt"]))
                 self.assertEqual(launches,[10])
                 runnable.update({11,12})
                 launch(13)
