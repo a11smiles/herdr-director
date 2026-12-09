@@ -3,9 +3,32 @@ import json
 import os
 from pathlib import Path
 import shutil
+import runpy
 import subprocess
 import tempfile
 import unittest
+
+
+class VerifiedInstallerModuleTests(unittest.TestCase):
+    def setUp(self):
+        self.load = runpy.run_path(str(Path(__file__).resolve().parents[2]/"director/bin/director-process-update"))["load_verified"]
+
+    def test_installer_module_runs_from_the_bytes_identified_by_the_release_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            module = Path(tmp)/"installer.py"
+            module.write_bytes(b"INSTALL_LAYOUT = 'flat'\n")
+            digest = hashlib.sha256(module.read_bytes()).hexdigest()
+            loaded = self.load("installer",module,digest)
+            self.assertEqual(loaded.INSTALL_LAYOUT,"flat")
+
+    def test_altered_installer_module_is_rejected_before_its_code_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp)/"executed"
+            module = Path(tmp)/"installer.py"
+            module.write_text(f"open({str(marker)!r},'w').close()")
+            with self.assertRaisesRegex(ValueError,"invalid installer module"):
+                self.load("installer",module,hashlib.sha256(b"published bytes").hexdigest())
+            self.assertFalse(marker.exists())
 
 
 class MachineUpdateTests(unittest.TestCase):
