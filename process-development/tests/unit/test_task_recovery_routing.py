@@ -31,3 +31,24 @@ class RecoveryRoutingTests(unittest.TestCase):
         reconcile_task_actions(self.channel, clock=lambda: 10, locate=lambda *_: "replacement")
         self.channel.dispatch.assert_not_called()
         self.assertEqual(self.store.tip, 0)
+
+    def test_one_pass_starts_every_ready_issue_up_to_the_project_cap(self):
+        state = self.store.state
+        for issue in (43, 44):
+            begin_task(state, issue, ["Verify the written criterion."])
+            state["tasks"][str(issue)].update(stage="development", scope_evidence="accepted")
+        live = set()
+        self.channel.broker.capacity.side_effect = lambda: (3, set(live))
+        def launch(area, packet, snapshot):
+            issue = packet["issue"]
+            terminal = f"t{issue}"
+            live.add(terminal)
+            receipt = dict(id=terminal, issue=issue, status="launched", stage="development",
+                           terminal=terminal, epoch=snapshot["epoch"])
+            self.store.state["actions"][terminal] = receipt
+            self.store.state["tasks"][str(issue)]["active"] = terminal
+            return receipt
+        self.channel.dispatch.side_effect = launch
+        reconcile_task_actions(self.channel, clock=lambda: 10, locate=lambda *_: "director")
+        self.assertEqual(live, {"t41", "t42", "t43"})
+        self.assertIsNone(self.store.state["tasks"]["44"]["active"])
