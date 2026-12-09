@@ -45,3 +45,22 @@ class RepairAdmissionTests(unittest.TestCase):
         with self.assertRaises(Refused):
             admit_repair(self.state, 413, dict(self.rejection, record="c"*64), 1)
         self.assertEqual(self.state["actions"], {})
+
+    def test_verified_repair_settles_without_restarting_the_legacy_task(self):
+        from unittest.mock import Mock
+        from kit.runtime.broker import Broker
+        from kit.runtime.dispatch import record_launch, acknowledge
+        from test_effects import MemoryStore
+        store = MemoryStore()
+        action = review_repair.admit_repair(self.state, 413, self.rejection, 1)
+        record_launch(self.state, action["id"], 1, "worker")
+        acknowledge(self.state, action["id"], 1, "worker")
+        store.append(0, self.state)
+        verified = Mock()
+        broker = Broker("r", store, Mock(), {}, clock=lambda:10, verify_head=verified)
+        result = broker.apply(dict(schema=1, operation="settle", project="r", epoch=1, expires=60,
+                                   issue=413, stage="development", cause=action["id"], target="approved",
+                                   head="d"*40), "sig")
+        verified.assert_called_once()
+        self.assertEqual((result["status"], result["head"]), ("settled", "d"*40))
+        self.assertNotIn("413", store.state.get("tasks", {}))
