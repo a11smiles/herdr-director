@@ -321,7 +321,8 @@ def director_window(repo):
         raise RuntimeError(err.strip() or "Director status unavailable")
     window = json.loads(out)
     if window is not None and (not isinstance(window, dict) or type(window.get("sinceMs")) is not int
-                               or not re.fullmatch(r"t[0-9a-z]+", window.get("terminal", ""))):
+                               or not isinstance(window.get("terminal"), str)
+                               or not re.fullmatch(r"(?:[A-Za-z0-9_.-]+/)?t[0-9a-z]+", window["terminal"])):
         raise ValueError("invalid Director status")
     return window
 
