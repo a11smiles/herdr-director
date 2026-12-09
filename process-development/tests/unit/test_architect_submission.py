@@ -38,12 +38,13 @@ class ArchitectSubmissionTests(unittest.TestCase):
             action=dict(issue=635,epoch=1,id="b"*64,stage=stage)
             area=action_area(cfg,action["id"])
             area.mkdir()
-            issue_grant(cfg,action,["docker","run","fixture","worker"])
+            qa = b'{"report":"Verified teal."}' if stage == "completion" else None
+            issue_grant(cfg,action,["docker","run","fixture","worker"],qa=qa)
             grant,out=area/"grant",area/"outbox"
             report=Path(scratch)/"submission.json"
             env=dict(os.environ,PROCESS_WORKER_GRANT=str(grant),PROCESS_WORKER_OUTBOX=str(out))
             def submit(data):
-                report.write_text(json.dumps(data))
+                report.write_text(json.dumps(dict(data,qa=hashlib.sha256(qa).hexdigest()) if qa else data))
                 return subprocess.run([grant/"process-worker","settle","approved",report],env=env,
                                       text=True,capture_output=True)
             rejected=submit(invalid)
