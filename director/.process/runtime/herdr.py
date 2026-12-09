@@ -59,7 +59,7 @@ def helper(parent, name, cwd, action_id, worker, *, project, issue, role):
         "--parent",
         address(parent),
         "--name",
-        label(name),
+        f"{agent}-{issue}" if issue else label(name),
         "--cwd",
         str(cwd),
         "--label",
