@@ -50,6 +50,12 @@ def run_snapshot():
     Path("/receipt.json").write_bytes(canonical(dict(record=record,moved=details["moved"],run=checkout.parent.name,exit=code)))
 
 
+def verify_members(candidates,included):
+    heads = {r["pr"]:r["head"] for r in candidates}
+    if any(heads.get(item["pr"])!=item["head"] for item in included):
+        raise Refused("assembled train contains an unselected PR")
+
+
 def assemble_snapshot(binding,packet,at,image,bundle_out):
     with tempfile.TemporaryDirectory(prefix="train-assembly-") as tmp:
         folder = Path(tmp)
@@ -81,9 +87,7 @@ def assemble_snapshot(binding,packet,at,image,bundle_out):
         if (record["base"]!=refs["refs/heads/"+binding["branch"]] or record["train"]!=packet["branch"]
                 or result["exit"] not in (0,2)):
             raise Refused("assembled train record differs from the captured branch or base")
-        heads = {r["pr"]:r["head"] for r in packet["prs"]}
-        if any(heads.get(item["pr"])!=item["head"] for item in record["included"]):
-            raise Refused("assembled train contains an unselected PR")
+        verify_members(packet["prs"],record["included"])
         repo = folder/"source.git"
         git(repo,"-c","fetch.fsckObjects=true","fetch","--no-tags",product,"refs/process/assembled:refs/process/assembled")
         tip = git(repo,"rev-parse","refs/process/assembled^{commit}")
