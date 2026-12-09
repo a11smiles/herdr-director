@@ -116,8 +116,9 @@ sys.exit(main(['q1', 'Title', 'The question', *sys.argv[3:]]))
         self.assertIn("ANSWER q1: Apply the ruling", out)
 
     def test_typed_text_answers_when_enter_is_pressed(self):
-        _, out = ask("use plan v5 instead\n")
-        self.assertIn("ANSWER q1: use plan v5 instead", out)
+        code, out = ask("Évaluer le plan v5\n")
+        self.assertEqual(code, 0, out)
+        self.assertIn("ANSWER q1: Évaluer le plan v5", out)
 
     def test_a_number_beyond_the_options_is_a_typed_answer(self):
         _, out = ask("7\n")
