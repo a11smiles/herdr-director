@@ -33,7 +33,8 @@ class RetainedCommandTests(unittest.TestCase):
         def selected(*flags):
             with patch.object(sys, "argv", [str(runner), "--suite", "retained", *flags]), patch("subprocess.run") as launch:
                 script["main"]()
-            return [Path(call.args[0][-1]).stem for call in launch.call_args_list]
+            return [Path(next(str(arg) for arg in call.args[0] if str(arg).endswith(".py"))).stem
+                    for call in launch.call_args_list]
         all_groups = selected()
         shards = [selected("--shard", f"{index}/4") for index in range(1, 5)]
         self.assertCountEqual(sum(shards, []), all_groups)
@@ -107,7 +108,8 @@ class RetainedCommandTests(unittest.TestCase):
         observed = []
 
         def record(argv, **kwargs):
-            path = Path(argv[-1])
+            path = Path(next(str(arg) for arg in argv if str(arg).endswith(".py")))
+            self.assertIn("-v",argv[argv.index(path)+1:])
             self.assertTrue(path.is_file(), path)
             if path.parent.parts[-4:] == ("adapters", "codex", "scripts", "tests"):
                 observed.append(path.name)
