@@ -115,20 +115,25 @@ class SignedGovernorTests(unittest.TestCase):
             trust.write_text("verified-executor,process-journal " + key.with_suffix(".pub").read_text()
                              +"process-evidence "+fact_key.with_suffix(".pub").read_text())
             facts = "Five plan reviews have been delivered. The fifth receipt exists."
-            packet = dict(project="fixture", issue=23, action="case-1", risk="low", category="implementation",
+            project = "fixture/governor"
+            repo = root/"source"
+            subprocess.run(["git","init","--template=","-qb","main",repo],check=True)
+            (repo/".process").mkdir()
+            (repo/".process/project.json").write_text(json.dumps({"repository":{"slug":project,"defaultBranch":"main"}}))
+            packet = dict(project=project, issue=23, action="case-1", risk="low", category="implementation",
                           measurement=hashlib.sha256(facts.encode()).hexdigest(), evidence=facts,
                           options=["reuse-receipt","send-sixth-review"], nextActors=["developer"],
                           criteria=["AC1: A stage may receive at most five review turns."])
             authority = Authority(trust)
             remote = root/"journal.git"
             subprocess.run(["git","init","--bare","-q",remote],check=True)
-            store = SignedJournal(Journal(root/"cache",str(remote)),"fixture",authority,key,ObservedHead(root/"witness"))
-            state = new_state("fixture")
+            store = SignedJournal(Journal(root/"cache",str(remote)),project,authority,key,ObservedHead(root/"witness"))
+            state = new_state(project)
             claim(state,"fixture-machine","t1")
             begin_task(state,23,packet["criteria"])
             store.append(None,state)
             config = root/"broker.json"
-            config.write_text(json.dumps(dict(project="fixture",machine="fixture-machine",targets={"development":{"role":"developer"}},
+            config.write_text(json.dumps(dict(project=project,worktree=str(repo),machine="fixture-machine",targets={"development":{"role":"developer"}},
                 workerImage="fixture-image",checkoutRoot=str(root/"workers"),
                 allowedSigners=str(trust),signingKey=str(key),cache=str(root/"cache"),witness=str(root/"witness"),
                 remote=str(remote),governorSigningKey=str(key),governorScratch=str(workspace),
@@ -138,7 +143,8 @@ class SignedGovernorTests(unittest.TestCase):
             commands = root/"bin"
             commands.mkdir()
             hc = commands/"hc"
-            hc.write_text("#!/bin/sh\n[ \"$*\" = 'ls --json' ] || exit 2\nprintf '%s\\n' '{\"terminals\":[]}'\n")
+            hc.write_text("#!/bin/sh\ncase \"$*\" in 'ls --json'|'ls --json --label process.project=fixture/governor') "
+                          "printf '%s\\n' '{\"terminals\":[]}' ;; *) exit 2 ;; esac\n")
             hc.chmod(0o700)
             env = dict(os.environ, HOME=str(root), PATH=str(commands)+os.pathsep+os.environ["PATH"],
                        CODEX_HOME=os.environ.get("CODEX_HOME") or str(Path.home()/".codex"))
@@ -174,7 +180,7 @@ class SignedGovernorTests(unittest.TestCase):
             issue_grant(cfg,worker,["docker","run","fixture-image"],base="a"*40,criteria=[criterion])
             conditional=dict(check="nested-signal-exit",subject=hashlib.sha256(TARGET.read_bytes()).hexdigest(),
                              branches={"pass":"keep-current-behavior","fail":"correct-first-signal"})
-            request["case"]=dict(project="fixture",issue=24,action="settle-signal-choice",risk="low",
+            request["case"]=dict(project=project,issue=24,action="settle-signal-choice",risk="low",
                 category="implementation",evidence=facts,measurement=hashlib.sha256(facts.encode()).hexdigest(),
                 options=["measure-nested-signal-exit",*conditional["branches"].values()],criteria=[criterion],
                 nextActors=["developer"],conditional=conditional)
@@ -192,8 +198,6 @@ class SignedGovernorTests(unittest.TestCase):
             self.assertEqual(json.loads(run(fact_key).stdout),measured)
             self.assertEqual(store.read()[0],tip)
             # Exercise the live worker path, where no caller supplies a measurement or impact rating.
-            repo=root/"source"
-            subprocess.run(["git","init","--template=","-qb","main",repo],check=True)
             (repo/"heavy-lock.py").write_bytes(TARGET.read_bytes())
             subprocess.run(["git","-C",repo,"add","heavy-lock.py"],check=True)
             subprocess.run(["git","-C",repo,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid",
