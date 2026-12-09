@@ -1,4 +1,8 @@
 export const T = { files: {}, writes: [] };
+export const shared = (key) => T.shared?.get(key);
+export const setShared = (key, value) => (T.shared ??= new Map()).set(key, value);
+export const run = (command, args) => (T.commands ??= []).push([command, args]);
+export const openOverlay = (options) => { T.overlay = options; };
 export const readTextFile = async (p, o) => (T.read ? T.read(p, o) : T.files[p] ?? null);
 export const writeTextFile = async (p, text) => { T.files[p] = text; T.writes.push(p); return null; };
 export const machines = () => [{ name: null, layout: "ready" }];
