@@ -71,7 +71,7 @@ def launch_pending(channel,area,owner,epoch,key,row):
         nonce=str(uuid.uuid5(uuid.NAMESPACE_URL,row["source"]))
         return bool(channel.dispatch(area,dict(issue=issue,nonce=nonce),live))
     except CapacityFull:
-        return True
+        return False
     except LaunchHeld as held:
         record_admission_hold(channel,owner,epoch,key,row,str(held))
         return False

@@ -31,6 +31,14 @@ class LivePipelineEntryTests(unittest.TestCase):
 
 
 class PipelineEvidenceTests(unittest.TestCase):
+    def test_unattended_qualification_refuses_owner_input_on_a_seeded_issue(self):
+        questions = {"earlier": {"issue": 68, "state": "answered"}}
+        pipeline.require_unattended(questions, {712, 713, 714})
+        for status in ("open", "answered"):
+            questions["current"] = {"issue": 712, "state": status}
+            with self.subTest(status=status), self.assertRaisesRegex(AssertionError, "#712"):
+                pipeline.require_unattended(questions, {712, 713, 714})
+
     def test_desktop_ids_follow_the_machine_of_the_actual_terminal(self):
         self.assertEqual(pipeline.desktop_id("mini/t2", "issue-42"), "mini/issue-42")
         self.assertEqual(pipeline.desktop_id("mini/t2", "agent-qa-42"), "mini/agent-qa-42")
