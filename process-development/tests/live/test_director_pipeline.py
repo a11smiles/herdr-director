@@ -29,7 +29,8 @@ def saw_start(previously_seen, project, terminal):
     if previously_seen:
         return True
     transcript = subprocess.check_output(["hc", "read", "--lines", "100", terminal], text=True, timeout=20)
-    return any(prefix in transcript for prefix in (f"Started {project} in {terminal}.",f"Director {project} in {terminal}."))
+    return (f" in {terminal}." in transcript and "Director start submitted for " in transcript
+            or any(prefix in transcript for prefix in (f"Started {project} in {terminal}.",f"Director {project} in {terminal}.")))
 
 
 def desktop_id(terminal, label):
