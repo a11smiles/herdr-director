@@ -1,0 +1,44 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from kit.runtime.director import occupied_issues
+from kit.runtime.dispatch import BudgetExhausted
+from kit.runtime.refill import observe_release
+from kit.runtime.review_repair import admit_repair
+from test_effects import MemoryStore
+
+
+class RepairExitTests(unittest.TestCase):
+    def setUp(self):
+        area = tempfile.TemporaryDirectory()
+        self.addCleanup(area.cleanup)
+        self.cfg = dict(machine="m", project="r", worktree=area.name, checkoutRoot=str(Path(area.name)/"workers"))
+        self.store = MemoryStore()
+        state = self.store.state
+        self.rejection = dict(record="f"*64,drop=dict(pr=440,head="a"*40,reason="conflict",files=["model.md"]))
+        state.update(owner=dict(machine="m",terminal="director"),migrationInventory={"413":dict(
+            next="resume-existing-pr",pr=440,head="a"*40)},repairQueue=dict(epoch=1,routes=[
+                dict(issue=413,next="verify-existing-pr",trainRejection=self.rejection)]))
+
+    def exit(self):
+        action = admit_repair(self.store.state,413,self.rejection,1)
+        action.update(status="acknowledged", terminal="worker")
+        observe_release(self.cfg,self.store,action["id"],lambda:True,
+                        read=lambda *_:dict(address="worker",state="finished"))
+        return action["id"]
+
+    def test_finished_worker_frees_capacity_without_granting_a_new_legacy_budget(self):
+        self.exit()
+        self.assertEqual(occupied_issues(self.store.state,set()),set())
+        with self.assertRaises(BudgetExhausted):
+            admit_repair(self.store.state,413,self.rejection,1)
+        self.assertNotIn("413",self.store.state.get("tasks",{}))
+
+    def test_remaining_original_budget_allows_one_successor_to_the_interrupted_worker(self):
+        self.store.state["migrationInventory"]["413"]["registration"] = dict(historyBaseline=dict(remaining=dict(development=2)))
+        previous = self.exit()
+        second = admit_repair(self.store.state,413,self.rejection,1)
+        self.assertNotEqual(second["id"],previous)
+        self.assertEqual(second["ordinal"],5)
+        self.assertEqual(admit_repair(self.store.state,413,self.rejection,1)["id"],second["id"])
