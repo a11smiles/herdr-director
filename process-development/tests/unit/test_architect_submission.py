@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -43,7 +44,11 @@ class ArchitectSubmissionTests(unittest.TestCase):
             issue_grant(cfg,action,["docker","run","fixture","worker"],qa=qa,criteria=criteria)
             grant,out=area/"grant",area/"outbox"
             report=Path(scratch)/"submission.json"
-            env=dict(os.environ,PROCESS_WORKER_GRANT=str(grant),PROCESS_WORKER_OUTBOX=str(out))
+            tools = Path(scratch)/"tools"
+            tools.mkdir()
+            for tool in ("node","ssh-keygen"):
+                (tools/tool).symlink_to(shutil.which(tool))
+            env=dict(os.environ,PATH=str(tools),PROCESS_WORKER_GRANT=str(grant),PROCESS_WORKER_OUTBOX=str(out))
             def submit(data):
                 report.write_text(json.dumps(dict(data,qa=hashlib.sha256(qa).hexdigest()) if qa else data))
                 return subprocess.run([grant/"process-worker","settle","approved",report],env=env,
