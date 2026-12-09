@@ -13,6 +13,7 @@ from .manual_merge import import_landed_task
 from .migration_completion import eligible
 from .migration import history_baseline,inspect_existing_task
 from .plans import save_bytes
+from .review_repair import RepairCriteriaMissing
 from .tracker import query,ready_in_checkout
 from .workflow import begin_task
 
@@ -109,7 +110,7 @@ def observe_scope(binding,row,*,read=query):
     parser=runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/criteria.py"))
     criteria=parser["parse"](task["body"])
     if not criteria or [item["number"] for item in criteria]!=list(range(1,len(criteria)+1)):
-        raise Refused("scope registration needs each written criterion in numbered order")
+        raise RepairCriteriaMissing("scope registration needs each written criterion in numbered order")
     return task,[item["text"] for item in criteria]
 
 
