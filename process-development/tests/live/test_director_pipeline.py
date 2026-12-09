@@ -25,6 +25,13 @@ def read_json(*argv):
     return json.loads(subprocess.check_output(argv, text=True, timeout=45))
 
 
+def saw_start(previously_seen, project, terminal):
+    if previously_seen:
+        return True
+    transcript = subprocess.check_output(["hc", "read", "--lines", "100", terminal], text=True, timeout=20)
+    return f"Started {project} in {terminal}." in transcript
+
+
 def desktop_id(terminal, label):
     machine, separator, _ = terminal.rpartition("/")
     return machine + separator + label
@@ -113,6 +120,7 @@ class DirectorPipeline(unittest.TestCase):
         progress = {}
         owned = set()
         peak = 0
+        start_confirmed = not fixture or Path(terminal["argv"][0]).name != "claude"
         stages = ("refinement","plan","development","qa")
         observed_stages = (*stages, "conformance", "completion")
         while True:
@@ -121,6 +129,7 @@ class DirectorPipeline(unittest.TestCase):
                 require_unattended(state.get("questions", {}), fixture.expected)
             owner = state.get("owner") or {}
             if owner.get("terminal")==origin:
+                start_confirmed = saw_start(start_confirmed, project, origin)
                 if epoch is None:
                     epoch = state["epoch"]
                     print(f"Director {origin} owns {project}, epoch {epoch}",flush=True)
@@ -203,10 +212,7 @@ class DirectorPipeline(unittest.TestCase):
                                 if state["actions"][receipt]["status"]=="settled"
                                 and by_address.get(worker,{}).get("state")=="live"]
                 if peak>=3 and not live_settled and sum(all(stage in work for stage in stages) for work in progress.values())>=3:
-                    if fixture and Path(terminal["argv"][0]).name == "claude":
-                        transcript = subprocess.check_output(["hc","read","--lines","100",origin],text=True,timeout=20)
-                        self.assertIn(f"Started {project} in {origin}.",transcript,
-                                      "The ordinary Claude session must show the successful broker start to its user")
+                    self.assertTrue(start_confirmed, "The ordinary Claude session must show the successful broker start to its user")
                     print(json.dumps(dict(epoch=epoch,peakConcurrentIssues=peak,issues=progress,sessions=spaces,tabs=tabs),sort_keys=True))
                     return
             if time.monotonic()>=deadline:

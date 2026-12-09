@@ -31,6 +31,13 @@ class LivePipelineEntryTests(unittest.TestCase):
 
 
 class PipelineEvidenceTests(unittest.TestCase):
+    def test_start_confirmation_survives_worker_exit_messages_scrolling_it_offscreen(self):
+        message = "Started fixture/example in t5."
+        with patch.object(subprocess, "check_output", side_effect=[message, "worker exited"]) as read:
+            seen = pipeline.saw_start(False, "fixture/example", "t5")
+            self.assertTrue(pipeline.saw_start(seen, "fixture/example", "t5"))
+            self.assertEqual(read.call_count, 1)
+
     def test_unattended_qualification_refuses_owner_input_on_a_seeded_issue(self):
         questions = {"earlier": {"issue": 68, "state": "answered"}}
         pipeline.require_unattended(questions, {712, 713, 714})
