@@ -89,7 +89,7 @@ def legacy_ready(pr,updated):
             raise ValueError("missing offset")
         return stamp
     try:
-        return instant(commits[0]["commit"]["committedDate"]) < instant(updated)
+        return instant(commits[0]["commit"].get("committedDate")) < instant(updated)
     except (TypeError,ValueError,AttributeError):
         return False
 
