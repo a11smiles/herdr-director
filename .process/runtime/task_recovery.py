@@ -6,6 +6,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from .authority import canonical
+from .admission import LaunchHeld
 from .broker import CapacityFull,require_capacity
 from .context import stop_guidance
 from .directions import dispatch_hold
@@ -71,8 +72,29 @@ def launch_pending(channel,area,owner,epoch,key,row):
         return bool(channel.dispatch(area,dict(issue=issue,nonce=nonce),live))
     except CapacityFull:
         return True
+    except LaunchHeld as held:
+        reason=str(held)
+        if reason.startswith("launch held by "):
+            record_resource_hold(channel,owner,epoch,key,row,reason)
+        return False
     except (Refused,Conflict,OSError,ValueError,subprocess.SubprocessError):
         return False
+
+
+def record_resource_hold(channel,owner,epoch,key,row,reason):
+    tip,live=channel.store.read()
+    record=live.get("taskRecovery",{}).get(key)
+    task=live.get("tasks",{}).get(key)
+    if (not owned(channel,live) or live["owner"]!=owner or live["epoch"]!=epoch or not record or not task
+            or record["source"]!=row["source"] or assignment(live,key,task)["source"]!=row["source"]
+            or record.get("admissionHold")==reason):
+        return
+    record["admissionHold"]=reason
+    try:
+        channel.store.append(tip,live)
+    except Conflict:
+        # The next observation measures the current assignment and its admission decision again.
+        return
 
 
 def launch_admitted(channel,area,state,pending):
