@@ -63,6 +63,17 @@ class DirectorBootstrapTests(unittest.TestCase):
         self.assertIn(11,self.channel.select.call_args.args[1])
         self.channel.dispatch.assert_called_once()
 
+    def test_task_owned_by_stage_recovery_leaves_free_slot_for_next_architect(self):
+        from kit.runtime.task_recovery import assignment
+        state=self.store.state
+        begin_task(state,11,["Implement the first result"])
+        first=state["tasks"]["11"]
+        first.update(scope_evidence="scope",stage="development")
+        state["taskRecovery"]={"11":assignment(state,"11",first)}
+        self.channel.select.return_value=dict(next="dispatch",issue=12)
+        self.assertEqual(self.start()["action"]["issue"],12)
+        self.assertIn(11,self.channel.select.call_args.args[1])
+
     def test_registered_project_without_tracker_waits_for_work_after_start(self):
         subprocess.run(["git","init","-q",self.root],check=True)
         (self.root/".process").mkdir()
