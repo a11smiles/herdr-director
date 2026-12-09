@@ -2,6 +2,7 @@
 
 import json
 import hashlib
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -124,6 +125,18 @@ def live_terminals(project, run=subprocess.run, *, state=None):
     return local
 
 
+def director_checkout(cwd, checkout):
+    folder, root = Path(cwd).resolve(), Path(checkout).resolve()
+    if folder == root:
+        return True
+    if root not in folder.parents:
+        return False
+    result = subprocess.run(["git", "-C", str(folder), "rev-parse", "--show-toplevel"],
+                            env={k:v for k,v in os.environ.items() if not k.startswith("GIT_")},
+                            capture_output=True, text=True, timeout=10)
+    return result.returncode == 0 and Path(result.stdout.rstrip("\n")).resolve() == root
+
+
 def verify_director_session(terminal, checkout, run=subprocess.run):
     terminal = address(terminal)
     reply = run(["hc","get","--json",terminal],capture_output=True,text=True,timeout=15,check=True)
@@ -131,7 +144,7 @@ def verify_director_session(terminal, checkout, run=subprocess.run):
     labels = info.get("labels") or {}
     if (info.get("address") != terminal or info.get("state") != "live"
             or not labels.get("herdr.space") or not labels.get("herdr.tab")
-            or Path(info["cwd"]).resolve() != Path(checkout).resolve()):
+            or not director_checkout(info["cwd"], checkout)):
         raise Refused("terminal is not a live Herdr project session for this checkout")
     return info
 

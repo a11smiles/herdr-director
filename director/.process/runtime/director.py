@@ -2,10 +2,9 @@
 
 from .dispatch import Refused
 from .journal import Conflict
-from .herdr import address
+from .herdr import address, director_checkout
 import secrets
 import json
-from pathlib import Path
 import subprocess
 
 
@@ -57,7 +56,7 @@ def automation_window(cfg, state, run=subprocess.run):
                 and (info.get("labels") or {}).get("process.director") == launch["id"]
                 and (caller_identity(info)==launch["caller"] if launch.get("caller")
                      else active_director_program(info,launch["id"]))
-                and Path(info["cwd"]).resolve() == Path(cfg["worktree"]).resolve()):
+                and director_checkout(info["cwd"], cfg["worktree"])):
             return {"terminal": terminal, "sinceMs": since}
     except (OSError, KeyError, ValueError, subprocess.SubprocessError):
         pass
@@ -108,7 +107,7 @@ def finished_local_launch(cfg, launch, run=subprocess.run):
             if launch.get("caller") and info.get("state")=="live":
                 return caller_identity(info)!=launch["caller"]
             return (info.get("state") == "finished"
-                    and Path(info["cwd"]).resolve() == Path(cfg["worktree"]).resolve())
+                    and director_checkout(info["cwd"], cfg["worktree"]))
         if "/" in terminal:
             return False
     # Herdr may recycle addresses across restarts. Confirm the launch itself
