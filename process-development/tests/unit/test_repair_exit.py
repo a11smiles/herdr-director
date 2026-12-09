@@ -42,3 +42,16 @@ class RepairExitTests(unittest.TestCase):
         self.assertNotEqual(second["id"],previous)
         self.assertEqual(second["ordinal"],5)
         self.assertEqual(admit_repair(self.store.state,413,self.rejection,1)["id"],second["id"])
+
+    def test_new_conflict_on_the_delivered_head_uses_the_remaining_original_turn(self):
+        state = self.store.state
+        observed = state["migrationInventory"]["413"]
+        observed["registration"] = dict(historyBaseline=dict(remaining=dict(development=2)))
+        first = admit_repair(state,413,self.rejection,1)
+        first.update(status="settled",disposition="approved",head="c"*40)
+        observed["head"] = first["head"]
+        rejection = dict(self.rejection, record="d"*64, drop=dict(self.rejection["drop"],head=first["head"]))
+        state["repairQueue"]["routes"][0]["trainRejection"] = rejection
+        second = admit_repair(state,413,rejection,1)
+        self.assertEqual((second["inputHead"],second["ordinal"]),(first["head"],5))
+        self.assertEqual(state["stages"]["413/development"],[first["id"],second["id"]])

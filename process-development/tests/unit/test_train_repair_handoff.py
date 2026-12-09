@@ -32,15 +32,19 @@ class TrainRepairHandoffTests(unittest.TestCase):
             job="train-build", state="complete", publication=dict(branch=record["train"], head=record["head"], record=digest))
         return digest
 
-    def route(self):
+    def route(self, slot="hour"):
         result = collect(dict(machine="m", witness=str(self.witness)), self.store, 1,
-                         "r/review-repair/hour", dict(slug="r"), date(2026,12,8),
+                         "r/review-repair/"+slot, dict(slug="r"), date(2026,12,8),
                          read_inventory=lambda *_:dict(iteration="week", items=[self.item], needsReview=[]))
         return result["routes"][0]
 
     def test_repair_for_current_revision_carries_the_train_conflict_and_its_source(self):
+        self.route()
+        self.store.state["repairQueue"]["routes"][0]["selection"] = dict(receipt="previous-qa")
         digest = self.publish()
-        rejection = self.route().get("trainRejection")
+        route = self.route("later")
+        self.assertNotIn("selection", route, "previous QA must not suppress a newly confirmed repair")
+        rejection = route.get("trainRejection")
         self.assertIsNotNone(rejection, "repair assignment lost the published train rejection")
         self.assertEqual(rejection, dict(record=digest, train=self.branch, drop=self.drop))
 
