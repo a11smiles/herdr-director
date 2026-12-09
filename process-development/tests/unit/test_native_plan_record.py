@@ -54,6 +54,41 @@ class ExistingPlanVerificationTests(unittest.TestCase):
 
 
 class NativePlanRecordTests(unittest.TestCase):
+    def prepare_approval(self, existing):
+        with tempfile.TemporaryDirectory() as folder:
+            tree = Path(folder) / "worker"
+            tree.mkdir()
+            text = "Implement the written result."
+            digest = hashlib.sha256(text.encode()).hexdigest()
+            approval = {"version": 1, "sha256": digest} if existing else None
+            record = {"versions": [{}] if existing else [], "approved": approval}
+            api = {"fetch_issue": Mock(return_value=("Task", "body")),
+                   "parse_criteria": Mock(return_value=[(1, "Return the result.")]),
+                   "issue_slug": Mock(return_value="issue-7"),
+                   "record_path": Mock(return_value=tree / "record.json"),
+                   "load_valid_record": Mock(return_value=record),
+                   "check_plan": Mock(), "new_version": Mock(return_value={"version": 1}),
+                   "record_review": Mock()}
+            request = {"root": folder, "tree": str(tree), "issue": 7, "program": "native",
+                       "criteria": ["Return the result."], "head": "a" * 40, "text": text,
+                       "digest": digest, "settledAt": 0, "receipt": "signed-receipt", "reviewer": "assigned"}
+            with patch.object(native_plan_record.runpy, "run_path", return_value=api), patch.object(subprocess, "run"):
+                self.assertEqual(native_plan_record.prepare(request), "issue-7")
+            api["check_plan"].assert_called_once_with(7, text, "body", record)
+            return api
+
+    def test_imported_approval_keeps_the_authenticated_reviewer_receipt_and_settlement_time(self):
+        api = self.prepare_approval(existing=False)
+        api["record_review"].assert_called_once()
+        review = api["record_review"].call_args.args[-1]
+        self.assertEqual((review["result"], review["reviewer"], review["receipt"], review["at"]),
+                         ("approved", "assigned", "signed-receipt", "1970-01-01T00:00:00+00:00"))
+
+    def test_resuming_the_same_approved_plan_does_not_create_a_version_or_another_review(self):
+        api = self.prepare_approval(existing=True)
+        api["new_version"].assert_not_called()
+        api["record_review"].assert_not_called()
+
     def test_child_uses_its_project_module_and_refuses_changed_scope_before_git(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
