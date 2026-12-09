@@ -3,8 +3,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from kit.runtime import admission
 
-SCRIPTS = Path(__file__).resolve().parents[3] / ".process" / "scripts"
+
+SCRIPTS = Path(admission.__file__).resolve().parents[1] / "scripts"
 
 
 class WorkerMemoryScopeTests(unittest.TestCase):

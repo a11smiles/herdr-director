@@ -912,7 +912,8 @@ print(json.dumps(value))
             (repo/".process").mkdir()
             matrix = [{"id":"alpha","command":["echo","observed"]},
                       {"id":"heavy","command":["echo","leased"],"heavy":True}]
-            policy = {"matrix":matrix,"heavyRuns":{"lockDir":str(root/"private-slots"),"slots":2}}
+            policy = {"matrix":matrix,"director":{"settings":{"memoryFloorGiB":0}},
+                      "heavyRuns":{"lockDir":str(root/"private-slots"),"slots":2}}
             (repo/".process/project.json").write_text(json.dumps(policy))
             subprocess.run(["git","-C",repo,"add","."],check=True)
             subprocess.run(["git","-C",repo,"-c","user.name=Test","-c","user.email=test@example.test",

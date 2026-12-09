@@ -240,9 +240,6 @@ def decide(observed, now, project=PROJECT, folder=None):
     limit = HEAVY_LOCK.ceiling(settings, now)
     if limit is not None and observed["load"] > limit:
         return ("wait", "load %s over the ceiling of %s" % (observed["load"], limit))
-    if observed["freeMemoryGiB"] < settings["memoryFloorGiB"]:
-        return ("wait", "free memory %s GiB under the floor of %s GiB"
-                % (observed["freeMemoryGiB"], settings["memoryFloorGiB"]))
     if observed["apiPoints"] < settings["apiFloorPoints"]:
         return ("wait", "API budget %d points under the floor of %d points"
                 % (observed["apiPoints"], settings["apiFloorPoints"]))

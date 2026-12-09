@@ -50,6 +50,7 @@ if status.exists():
             config=root/".process/project.json"
             config.parent.mkdir()
             config.write_text(json.dumps(dict(repository=dict(slug="example/repo",defaultBranch="main"),
+                              director=dict(settings=dict(memoryFloorGiB=0)),
                               matrix=[dict(id="codeql",command=["gh","pr","checks","<pr number>"])])))
             git("add",".")
             git("-c","user.name=fixture","-c","user.email=fixture@localhost","commit","-qm","Scanning policy")
@@ -109,6 +110,7 @@ grep -q 'File too large' /tmp/file-error
             config.parent.mkdir()
             binding = dict(branch="main",root=str(root),slug="example/repo")
             registration = dict(repository=dict(slug=binding["slug"],defaultBranch="main"),
+                                director=dict(settings=dict(memoryFloorGiB=0)),
                                 baselineCompare=dict(qaMatrix="qa-matrix.sh",bugLabel="bug"),labels=dict(type=["bug"]))
             config.write_text(json.dumps(dict(registration,matrix=[dict(id="check",command=["bash","check.sh"],
                                    failures=dict(parser="unittest",path="check.log"))])))
