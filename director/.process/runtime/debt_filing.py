@@ -50,24 +50,10 @@ def verify_filing(packet,action,spec,outcome):
             or spec["milestone"] not in context["milestones"] or not isinstance(spec["labels"],list)
             or "debt" not in spec["labels"] or not set(spec["labels"])<=set(context["labels"])):
         raise Refused("debt filing must identify its source, an open Feature, milestone and registered debt labels")
-    if not isinstance(spec["tasks"],list) or not 1<=len(spec["tasks"])<=10:
-        raise Refused("one debt outcome must fit one to ten direct Tasks")
     parser=runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/criteria.py"))
-    seen=set()
-    for row in [spec["requirement"],*spec["tasks"]]:
-        if (not isinstance(row,dict) or set(row)!={"title","body"} or
-                any(not isinstance(value,str) or not value.strip() for value in row.values()) or
-                row["title"] in seen or "\n" in row["title"] or len(row["title"])>256):
-            raise Refused("each debt item needs a distinct title and a project-formatted body")
-        criteria=parser["parse"](row["body"])
-        if len(criteria)!=1 or criteria[0]["number"]!=1 or criteria[0]["ticked"]:
-            raise Refused("each filed debt item must have one unchecked observable criterion")
-        outcome=re.split(r"\bthen\b",criteria[0]["text"],maxsplit=1,flags=re.IGNORECASE)[-1]
-        if any(re.search(r"\band\b",text,re.IGNORECASE) for text in (row["title"],outcome)):
-            raise Refused("split compounded debt outcomes before filing")
-        seen.add(row["title"])
-    if not re.search(r"(?<!\w)#"+str(action["issue"])+r"\b",spec["requirement"]["body"]):
-        raise Refused("debt Requirement must cite the source Task")
+    refusal=parser["debt_items_refusal"](spec,action["issue"])
+    if refusal:
+        raise Refused(refusal)
 
 
 def observe_filing_exit(cfg, store, observed, enabled, *, read=launch_info):

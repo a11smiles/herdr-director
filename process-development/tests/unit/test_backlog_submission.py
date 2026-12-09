@@ -1,0 +1,38 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from kit.runtime.worker_receipts import action_area, issue_grant
+
+
+class BacklogSubmissionTests(unittest.TestCase):
+    def test_architect_can_split_a_compounded_finding_before_signing_its_filing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cfg = dict(project="fixture/project",checkoutRoot=temp,workerImage="fixture")
+            action = dict(issue=9,epoch=1,id="a"*64,stage="backlog-filing")
+            area = action_area(cfg,action["id"])
+            area.mkdir()
+            issue_grant(cfg,action,["docker","run","fixture","worker"])
+            grant, out = area/"grant", area/"outbox"
+            def row(title, criterion):
+                return dict(title=title,body="Source #9\n### Acceptance criteria\n- [ ] 1. "+criterion+"\n")
+            report = dict(feature=3, finding="b"*64, milestone="Later", labels=["debt"],
+                          requirement=row("Document worker settlement","The guide names the disposition."),
+                          tasks=[row("Name the disposition","The guide names the disposition and documents QA.")])
+            path = Path(temp)/"proposal.json"
+            def submit():
+                path.write_text(json.dumps(report))
+                return subprocess.run([grant/"process-worker","settle","approved",path],
+                    env=dict(os.environ,HC_TERMINAL_ID="t93",PROCESS_WORKER_GRANT=str(grant),PROCESS_WORKER_OUTBOX=str(out)),
+                    text=True,capture_output=True)
+            rejected=submit()
+            self.assertNotEqual(rejected.returncode,0)
+            self.assertIn("compounded",rejected.stderr)
+            self.assertFalse((out/"settle.json").exists())
+            report["tasks"]=[row("Name the disposition","The guide names the disposition.")]
+            accepted=submit()
+            self.assertEqual(accepted.returncode,0,accepted.stderr)
+            self.assertTrue((out/"settle.json").is_file())
