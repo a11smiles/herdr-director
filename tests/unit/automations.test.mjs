@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { T } from "./stubs/stub-herdr.mjs";
-import { A, automationOfSpace, ensureScheduler, failures, lastFailed, loadAutomations, onceDone, runNow, saveAutomation } from "../../mods/director/lib/automations.js";
+import { A, automationOfSpace, deleteAutomation, ensureScheduler, failures, lastFailed, loadAutomations, markSeen, onceDone, runNow, saveAutomation } from "../../mods/director/lib/automations.js";
 
 test("saving a new schedule without activation persists it paused without invoking the scheduler", async () => {
   T.files = {};
@@ -114,4 +114,38 @@ test("the automation alerts show only unseen failures that still require attenti
   assert.equal(lastFailed("train"), true);
   assert.equal(onceDone({ ...A.items[0], schedule: { once: 90 } }), true);
   assert.equal(onceDone({ ...A.items[0], schedule: { once: 95 } }), false);
+});
+
+test("removing one schedule keeps the machine scheduler available until the last schedule is removed", async () => {
+  const path = "/home/test/.config/herdr-app/director/automations.json";
+  T.files = { [path]: JSON.stringify({ items: [{ id: "train" }, { id: "repair" }] }) };
+  const operations = [];
+  T.exec = async (_python, args) => {
+    operations.push(args.at(-1));
+    return { code: 0, stdout: "" };
+  };
+  await deleteAutomation("train");
+  assert.deepEqual(JSON.parse(T.files[path]).items, [{ id: "repair" }]);
+  assert.deepEqual(operations, []);
+  await deleteAutomation("repair");
+  assert.deepEqual(JSON.parse(T.files[path]).items, []);
+  assert.deepEqual(operations, ["uninstall"]);
+});
+
+test("acknowledging one automation alert survives refresh and leaves other unseen failures visible", async () => {
+  const root = "/home/test/.config/herdr-app/director";
+  T.files = {
+    [root + "/automations.json"]: JSON.stringify({ items: [{ id: "train" }] }),
+    [root + "/automations/runs/train.json"]: JSON.stringify({ runs: [
+      { id: "first", state: "failed" }, { id: "second", state: "failed" },
+    ] }),
+  };
+  await loadAutomations();
+  await markSeen(["first"]);
+  const saved = JSON.parse(T.files[root + "/automations/seen.json"]);
+  assert.deepEqual(Object.keys(saved), ["first"]);
+  A.seenText = null;
+  A.seen = {};
+  await loadAutomations();
+  assert.deepEqual(failures().map(({ r }) => r.id), ["second"]);
 });
