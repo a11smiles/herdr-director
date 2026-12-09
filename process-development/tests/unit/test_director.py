@@ -10,6 +10,27 @@ from kit.runtime.dispatch import new_state, reserve, acknowledge, settle, Refuse
 
 
 class DirectorTests(unittest.TestCase):
+    def test_a_second_project_terminal_reuses_the_existing_director_without_a_new_launch(self):
+        from kit.runtime.broker_cli import attach_director
+        store=MemoryStore()
+        owner=dict(machine="mac",terminal="t1")
+        store.state["owner"]=owner
+        with patch.dict("os.environ",HC_TERMINAL_ID="t5"), patch("kit.runtime.broker_cli.subprocess.run") as runner:
+            result=attach_director(dict(machine="mac",worktree="/project"),store,"t5")
+        self.assertEqual(result,dict(state="owned",**owner))
+        self.assertEqual(store.tip,0)
+        runner.assert_not_called()
+
+    def test_an_assigned_worker_cannot_take_director_ownership(self):
+        from kit.runtime.broker_cli import attach_director
+        store=MemoryStore()
+        info=dict(created_ms=1,status=dict(app="codex"),foreground=dict(pid=10),labels={"process.action":"a"*64})
+        with patch.dict("os.environ",HC_TERMINAL_ID="t5"), patch("kit.runtime.broker_cli.verify_director_session",return_value=info):
+            with self.assertRaisesRegex(Refused,"live project agent"):
+                attach_director(dict(machine="mac",worktree="/project"),store,"t5")
+        self.assertEqual(store.tip,0)
+        self.assertFalse(store.state.get("directorLaunch"))
+
     def test_attach_starts_in_calling_session_and_reuses_it_at_capacity(self):
         from kit.runtime.broker_cli import attach_director
         from kit.runtime.machine_capacity import MachineJournal
