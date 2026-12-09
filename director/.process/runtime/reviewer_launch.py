@@ -126,6 +126,7 @@ def publish_existing_qa(cfg,action):
 
 
 def delegate_existing_qa(channel,issue,*,expected=None):
+    from .director import occupied_issues
     from .dispatch import reserve
     from .iteration import check_iteration
     from .migration import linked_pull_inventory
@@ -133,7 +134,9 @@ def delegate_existing_qa(channel,issue,*,expected=None):
     binding=project_binding(cfg["worktree"])
     _,state=store.read()
     prior=state.get("migrationInventory",{}).get(str(issue),{})
-    if (prior.get("next")!="resume-existing-pr" or not channel.enabled() or state.get("taskIntakePaused")
+    def intake_held(current):
+        return current.get("taskIntakePaused") and issue not in occupied_issues(current,set())
+    if (prior.get("next")!="resume-existing-pr" or not channel.enabled() or intake_held(state)
             or binding["slug"]!=cfg["project"] or state["owner"]["machine"]!=cfg["machine"]):
         raise Refused("existing PR QA requires an active registered migration")
     check_iteration(binding,issue)
@@ -174,7 +177,7 @@ def delegate_existing_qa(channel,issue,*,expected=None):
            "with the JSON file only when all pass. Otherwise settle revision-required with that file. "
            "Use the process-worker executable under /run/process-grant. The broker records the result.")
     def admit(current,*args):
-        if (current["owner"]!=state["owner"] or not channel.enabled() or current.get("taskIntakePaused")
+        if (current["owner"]!=state["owner"] or not channel.enabled() or intake_held(current)
                 or current.get("migrationInventory",{}).get(str(issue),{}).get("pr")!=pr):
             raise Refused("existing PR QA admission changed")
         if not any(a["cause"]==cause for a in current["actions"].values()):
