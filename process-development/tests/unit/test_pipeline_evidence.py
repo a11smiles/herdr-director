@@ -12,6 +12,13 @@ spec.loader.exec_module(pipeline)
 
 
 class PipelineEvidenceTests(unittest.TestCase):
+    def test_concurrency_counts_distinct_issues_actively_owned_in_the_same_snapshot(self):
+        state={"tasks":{"10":{"stage":"development"},"11":{"stage":"plan"},"12":{"stage":"complete"}},
+               "actions":{"a":{"issue":10,"stage":"development","status":"acknowledged"},
+                          "b":{"issue":10,"stage":"backlog-filing","status":"launched"},
+                          "c":{"issue":11,"stage":"plan","status":"acknowledged"}}}
+        self.assertEqual(pipeline.working_issues(state,{10,11,12}),{10,11})
+
     def test_prior_commit_does_not_prove_work_by_the_launched_developer(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
