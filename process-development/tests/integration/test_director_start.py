@@ -78,9 +78,7 @@ else: sys.exit(42)
                         result=subprocess.run([helper,"--claude-prompt"],env=env,cwd=project,timeout=35,
                             input=json.dumps(dict(prompt="start",cwd=str(project))),capture_output=True,text=True)
                         self.assertEqual(result.returncode,0,result.stderr)
-                        output=json.loads(result.stdout)
-                        self.assertNotIn("decision",output)
-                        self.assertIn("started in t7",output["hookSpecificOutput"]["additionalContext"])
+                        self.assertEqual(result.stdout,"")
                     self.assertEqual(store.read()[1]["owner"],dict(machine="host",terminal="t7"))
                     self.assertTrue(json.loads(config.read_text())["dispatchEnabled"])
                     status=subprocess.run([kit/"bin/process-director","intake-status"],env=env,cwd=project,
