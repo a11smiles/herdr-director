@@ -142,6 +142,11 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
         (grant/"prior-pr.json").write_bytes(prior_handoff)
         (grant/"prior-pr.json").chmod(0o444)
     shutil.copy2(Path(__file__).resolve().parents[1]/"bin/process-worker",grant/"process-worker")
+    if action["stage"] == "refinement":
+        validators = grant/"plan_validation"
+        validators.mkdir()
+        for name in ("dispatch.py", "plans.py"):
+            shutil.copyfile(Path(__file__).with_name(name), validators/name)
     assigned_stage = action.get("reviewStage",action["stage"]) if action["stage"]=="native-review" else action["stage"]
     if assigned_stage=="coaching-qa":
         assigned_stage="qa"

@@ -153,6 +153,20 @@ try {
       if (!["issue,previous,text","issue,previous,resources,text"].includes(fields) || report.issue !== assignment.issue) {
         throw Error("Submit the architect draft with issue, previous, text and the assigned resources if required. Reviewer resolutions belong to the plan reviewer.");
       }
+      const criteriaPath = path.join(grant,"criteria.json");
+      const criteria = fs.existsSync(criteriaPath) ? JSON.parse(fs.readFileSync(criteriaPath)) : [];
+      const validate = [
+        "import json,sys",
+        "sys.path.insert(0,sys.argv[1])",
+        "from plan_validation.plans import extract_scope,Refused",
+        "text,criteria=json.load(sys.stdin)",
+        "try: extract_scope(text,criteria)",
+        "except Refused as error: sys.exit(str(error))"
+      ].join("\n");
+      const checked = spawnSync("python3", ["-I","-B","-c",validate,grant], {
+        input:JSON.stringify([report.text,criteria]),encoding:"utf8",timeout:5000
+      });
+      if (checked.status !== 0) throw Error(checked.stderr?.trim() || "Cannot validate the submitted plan scope.");
     }
     if (assignment.stage === "completion" && outcome === "approved" &&
         (typeof report?.title !== "string" || !/^\[[^\[\]\r\n]+\] [^\r\n]+$/.test(report.title))) {

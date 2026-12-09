@@ -108,6 +108,7 @@ class DirectorPipeline(unittest.TestCase):
         owned = set()
         peak = 0
         stages = ("refinement","plan","development","qa")
+        observed_stages = (*stages, "conformance", "completion")
         while True:
             state = snapshot()
             owner = state.get("owner") or {}
@@ -132,7 +133,7 @@ class DirectorPipeline(unittest.TestCase):
                 desktop = {s["id"]:s for s in read_json("herdr-app","ls")["spaces"]}
                 for action in state["actions"].values():
                     issue,stage = action["issue"],action["stage"]
-                    if action["epoch"]!=epoch or issue not in owned or stage not in stages:
+                    if action["epoch"]!=epoch or issue not in owned or stage not in observed_stages:
                         continue
                     receipt = action["id"]
                     worker = action.get("terminal")
@@ -183,7 +184,9 @@ class DirectorPipeline(unittest.TestCase):
                         work[stage] = action["assessment"]
                 current_issues = {
                     state["actions"][receipt]["issue"] for receipt in visible
-                    if any(tab["id"] == tabs[receipt][1] and
+                    if state["actions"][receipt]["status"] == "acknowledged"
+                    and by_address.get(tabs[receipt][0], {}).get("state") == "live"
+                    and any(tab["id"] == tabs[receipt][1] and
                            any(pane["terminal"] == tabs[receipt][0] for pane in tab["terminals"])
                            for tab in desktop.get(spaces[state["actions"][receipt]["issue"]], {}).get("tabs", []))
                 }
