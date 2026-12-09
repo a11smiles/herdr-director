@@ -188,6 +188,10 @@ class DirectorPipeline(unittest.TestCase):
                 }
                 peak=max(peak,len(working_issues(state,current_issues)))
                 if peak>=3 and sum(all(stage in work for stage in stages) for work in progress.values())>=3:
+                    if fixture and terminal.get("agent") == "claude":
+                        transcript = subprocess.check_output(["hc","read","--lines","100",origin],text=True,timeout=20)
+                        self.assertIn(f"Started {project} in {origin}.",transcript,
+                                      "The ordinary Claude session must show the successful broker start to its user")
                     print(json.dumps(dict(epoch=epoch,peakConcurrentIssues=peak,issues=progress,sessions=spaces,tabs=tabs),sort_keys=True))
                     return
             if time.monotonic()>=deadline:
