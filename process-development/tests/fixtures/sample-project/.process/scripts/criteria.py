@@ -37,6 +37,8 @@ NUMBER = re.compile(r"[0-9]+")  # an issue or criterion number: ASCII digits onl
 LEDGER = re.compile(r"^<!-- criteria-ledger (\{.*\}) -->$")
 LEDGER_LINE = "<!-- criteria-ledger %s -->"
 ONLY_QA = "only QA ticks or unticks a criterion box (definitions/definition-of-complete.md, \"Who edits the criteria boxes\")"
+DEBT_CONJUNCTION = r"\band\b"
+OUTCOME_START = r"\bthen\b"
 
 
 class Refusal(Exception):
@@ -106,8 +108,8 @@ def debt_items_refusal(spec, issue):
         criteria = parse(row["body"])
         if len(criteria) != 1 or criteria[0]["number"] != 1 or criteria[0]["ticked"]:
             return "each filed debt item must have one unchecked observable criterion"
-        outcome = re.split(r"\bthen\b", criteria[0]["text"], maxsplit=1, flags=re.IGNORECASE)[-1]
-        if any(re.search(r"\band\b", text, re.IGNORECASE) for text in (row["title"], outcome)):
+        outcome = re.split(OUTCOME_START, criteria[0]["text"], maxsplit=1, flags=re.IGNORECASE)[-1]
+        if any(re.search(DEBT_CONJUNCTION, text, re.IGNORECASE) for text in (row["title"], outcome)):
             return "split compounded debt outcomes before filing"
         titles.add(row["title"])
     if not re.search(r"(?<!\w)#" + str(issue) + r"\b", spec["requirement"]["body"]):

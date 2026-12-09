@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -17,6 +18,10 @@ class BacklogSubmissionTests(unittest.TestCase):
             area.mkdir()
             issue_grant(cfg,action,["docker","run","fixture","worker"])
             grant, out = area/"grant", area/"outbox"
+            tools = Path(temp)/"tools"
+            tools.mkdir()
+            for tool in ("node","ssh-keygen"):
+                (tools/tool).symlink_to(shutil.which(tool))
             def row(title, criterion):
                 return dict(title=title,body="Source #9\n### Acceptance criteria\n- [ ] 1. "+criterion+"\n")
             report = dict(feature=3, finding="b"*64, milestone="Later", labels=["debt"],
@@ -26,7 +31,7 @@ class BacklogSubmissionTests(unittest.TestCase):
             def submit():
                 path.write_text(json.dumps(report))
                 return subprocess.run([grant/"process-worker","settle","approved",path],
-                    env=dict(os.environ,HC_TERMINAL_ID="t93",PROCESS_WORKER_GRANT=str(grant),PROCESS_WORKER_OUTBOX=str(out)),
+                    env=dict(os.environ,PATH=str(tools),HC_TERMINAL_ID="t93",PROCESS_WORKER_GRANT=str(grant),PROCESS_WORKER_OUTBOX=str(out)),
                     text=True,capture_output=True)
             rejected=submit()
             self.assertNotEqual(rejected.returncode,0)

@@ -5,6 +5,51 @@ const path = require("node:path");
 const {spawnSync} = require("node:child_process");
 const {createHash, randomUUID} = require("node:crypto");
 
+function validateDraftScope(text, grant) {
+  const pattern = JSON.parse(fs.readFileSync(path.join(grant,"scope-format.json")));
+  const item = new RegExp("^(?:" + pattern + ")$");
+  let scope = false, sawScope = false, paths = 0;
+  for (const line of text.split(/\r?\n/)) {
+    const heading = /^#{1,2}\s+(.*)$/.exec(line);
+    if (heading) {
+      scope = heading[1].trim() === "Scope";
+      if (scope && sawScope) throw Error("duplicate plan section");
+      sawScope ||= scope;
+    } else if (scope && line.trim()) {
+      const matched = item.exec(line.trimEnd());
+      if (!matched) throw Error("malformed plan scope: list one backticked path per bullet");
+      const name = matched[1];
+      if (name !== name.trim() || name.split("/").some(part => ["", ".", "..", ".git"].includes(part.toLowerCase()))) {
+        throw Error("scope must name repository-relative files");
+      }
+      paths++;
+    }
+  }
+  if (!paths) throw Error("missing plan scope");
+}
+
+function validateDebtOutcomes(report, grant) {
+  const format = JSON.parse(fs.readFileSync(path.join(grant,"filing-format.json")));
+  const heading = new RegExp(format.heading), nextHeading = new RegExp(format.nextHeading);
+  const criterion = new RegExp(format.criterion), conjunction = new RegExp(format.conjunction,"i");
+  const boundary = new RegExp(format.outcomeStart,"i");
+  for (const row of [report.requirement, ...report.tasks]) {
+    let inCriteria = false;
+    const matches = [];
+    for (const line of row.body.split(/\r?\n/)) {
+      if (heading.test(line)) inCriteria = true;
+      else if (nextHeading.test(line)) inCriteria = false;
+      else if (inCriteria && criterion.test(line)) matches.push(criterion.exec(line));
+    }
+    if (matches.length !== 1 || matches[0][1] !== " " || Number(matches[0][2]) !== 1) {
+      throw Error("each filed debt item must have one unchecked observable criterion");
+    }
+    const written = matches[0][3], then = boundary.exec(written);
+    const outcome = then ? written.slice(then.index + then[0].length) : written;
+    if (conjunction.test(row.title) || conjunction.test(outcome)) throw Error("split compounded debt outcomes before filing");
+  }
+}
+
 try {
   const [operation, outcome, findingPath, ...extra] = process.argv.slice(2);
   if (operation==="test") {
@@ -149,31 +194,14 @@ try {
     if (data.length > 131072) throw Error("delivery assessment exceeds its size limit");
     const report = JSON.parse(data);
     if (assignment.stage === "backlog-filing" && outcome === "approved") {
-      const validate = "import json,runpy,sys; report,issue=json.load(sys.stdin); sys.exit(runpy.run_path(sys.argv[1])['debt_items_refusal'](report,issue))";
-      const checked = spawnSync("python3", ["-I","-B","-c",validate,path.join(grant,"criteria.py")], {
-        input:JSON.stringify([report,assignment.issue]),encoding:"utf8",timeout:5000
-      });
-      if (checked.status !== 0) throw Error(checked.stderr?.trim() || "Cannot validate the backlog filing.");
+      validateDebtOutcomes(report, grant);
     }
     if (assignment.stage === "refinement" && outcome === "approved") {
       const fields = Object.keys(report || {}).sort().join();
       if (!["issue,previous,text","issue,previous,resources,text"].includes(fields) || report.issue !== assignment.issue) {
         throw Error("Submit the architect draft with issue, previous, text and the assigned resources if required. Reviewer resolutions belong to the plan reviewer.");
       }
-      const criteriaPath = path.join(grant,"criteria.json");
-      const criteria = fs.existsSync(criteriaPath) ? JSON.parse(fs.readFileSync(criteriaPath)) : [];
-      const validate = [
-        "import json,sys",
-        "sys.path.insert(0,sys.argv[1])",
-        "from plan_validation.plans import extract_scope,Refused",
-        "text,criteria=json.load(sys.stdin)",
-        "try: extract_scope(text,criteria)",
-        "except Refused as error: sys.exit(str(error))"
-      ].join("\n");
-      const checked = spawnSync("python3", ["-I","-B","-c",validate,grant], {
-        input:JSON.stringify([report.text,criteria]),encoding:"utf8",timeout:5000
-      });
-      if (checked.status !== 0) throw Error(checked.stderr?.trim() || "Cannot validate the submitted plan scope.");
+      validateDraftScope(report.text, grant);
     }
     if (assignment.stage === "completion" && outcome === "approved" &&
         (typeof report?.title !== "string" || !/^\[[^\[\]\r\n]+\] [^\r\n]+$/.test(report.title))) {
