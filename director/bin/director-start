@@ -68,21 +68,11 @@ def route(cwd, source, *, mailbox_only=False):
     if launch.get("caller"):
         area = mailbox(cfg,launch["id"])
         env = dict(os.environ,PROCESS_DIRECTOR_REQUESTS=str(area/"requests"),PROCESS_DIRECTOR_REPLIES=str(area/"replies"))
-        reply = json.loads(subprocess.check_output([kit/"bin/process-director","start"],env=env,text=True,timeout=1805))
-        bootstrap = reply.get("bootstrap") or reply.get("brief",{}).get("director_bootstrap") or {}
-        action = bootstrap.get("action") or {}
-        handoff = (f"{cfg['project']} Director started in {terminal}. The broker accepted start. "
-                   "Continue as the project Director in this session. Follow ~/.process/guide/director.md. "
-                   "Carry out the recorded next action through the configured gates. "
-                   "Use ~/.process/bin/process-director resume if more context is needed. "
-                   "Broker action: " + json.dumps(action,separators=(",",":")))
-        if source == terminal:
-            return handoff
-        command(["hc","send",terminal,handoff])
-        return f"Start was delivered to the owning Director in {terminal}. Acknowledge delivery in this session."
+        subprocess.run([kit/"bin/process-director","start"],env=env,capture_output=True,check=True,timeout=1805)
+        return f"Started {cfg['project']} in {terminal}."
     if terminal == source:
         raise ValueError("Use process-director start inside the managed Director")
-    command(["hc","send",terminal,"Start. Run process-director start and continue this project's eligible work through its configured gates."])
+    command(["hc","send",terminal,"start"])
     return f"Start delivered to {cfg['project']} Director ({terminal})."
 
 
@@ -103,9 +93,7 @@ def main():
             sys.exit("Run director-start in an ordinary Herdr project terminal")
         cwd = os.getcwd()
     message = route(cwd,source)
-    if hook:
-        print(json.dumps({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":message}}))
-    else:
+    if not hook:
         print(message)
     return 0
 

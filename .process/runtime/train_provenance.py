@@ -32,6 +32,16 @@ def admit_provenance(state,number,stage,cause,epoch,*,slot,evidence,packet):
     return action
 
 
+SCRIPTED_PROVENANCE_STEPS = {"review-train-provenance", "verify-reported-train",
+    "assess-train-provenance", "report-train-provenance", "correct-train-description",
+    "reconcile-train-provenance-limit", "reconcile-promotion-provenance-limit"}
+
+
+def script_verdict(packet):
+    report = packet["report"]
+    return report["exit"] == 0 and report["manual"] == []
+
+
 def provenance_cause(packet):
     facts = {k:packet[k] for k in ("pr","head","body","report")}
     facts["candidates"] = packet.get("candidates",[])

@@ -15,7 +15,7 @@ def launch_argv(harness, role, brief, model=None):
             raise ValueError("governor requires Codex gpt-6.2-astra")
         model = "gpt-6.2-astra"
     model_args = ["--model", model] if model else []
-    prompt = f"Assigned role: {role}\n\n{brief}"
+    prompt = "start" if role == "director" else f"Assigned role: {role}\n\n{brief}"
     if harness == "claude":
         return ["claude", "--dangerously-skip-permissions", *model_args, "--", prompt]
     if harness == "codex":

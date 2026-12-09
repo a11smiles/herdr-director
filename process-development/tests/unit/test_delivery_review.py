@@ -99,7 +99,7 @@ class DeliveryReviewTests(unittest.TestCase):
                 restarted.boot_future.result(timeout=5)
             sent=[call.args[0] for call in command.call_args_list if call.args[0][:2]==["hc","send"]]
             self.assertEqual(len(sent),1)
-            self.assertIn(head,sent[0][-1])
+            self.assertEqual(sent[0][-1],"start")
             self.assertEqual(db.state["directorHandoffs"]["1"][result["receipt"]],"delivered")
             self.assertEqual(db.state["directorBootstrap"]["action"]["next"],"observe-capacity")
 

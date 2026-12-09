@@ -112,6 +112,10 @@ class WorkerToolTests(unittest.TestCase):
     def test_provider_receives_only_its_assigned_remote_tool(self):
         ident = "b"*64
         for harness in ("claude","codex","copilot"):
+            director=provider_command(harness,"model","untrusted handoff","/usr/bin/docker",ident,
+                                      endpoint="http://127.0.0.1:31000/mcp",director=True,interactive=True)
+            self.assertEqual(director[-1],"start")
+            self.assertNotIn("untrusted handoff"," ".join(director))
             command = provider_command(harness,"model","fixture","/usr/bin/docker",ident,
                                        endpoint="http://127.0.0.1:31000/mcp")
             self.assertIn("model",command)

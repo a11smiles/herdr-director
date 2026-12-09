@@ -97,7 +97,7 @@ class DirectorBootstrapTests(unittest.TestCase):
             for _ in range(2):
                 continue_queue(self.channel,self.root,self.owner,1)
         send.assert_called_once()
-        self.assertIn("#11",send.call_args.args[0][-1])
+        self.assertEqual(send.call_args.args[0][-1],"start")
         self.channel.dispatch.assert_not_called()
 
     def test_empty_queue_restores_one_due_check_in_a_fresh_broker_and_repeated_start_reuses_it(self):

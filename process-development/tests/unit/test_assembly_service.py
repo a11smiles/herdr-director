@@ -78,7 +78,7 @@ class AssemblyServiceTests(unittest.TestCase):
             build = Mock(return_value=dict(project="o/r",head=record["head"],base=record["base"],image="image",passed=True))
             publish = Mock(return_value=dict(pr=29,head=record["head"]))
             metadata = Mock(return_value="verified")
-            provenance = Mock(return_value=dict(head=record["head"],report={"exit":0}))
+            provenance = Mock(return_value=dict(head=record["head"],report={"exit":0,"manual":[]}))
             for _ in range(5):
                 service = AssemblyService(cfg,store,lambda:True)
                 try:
@@ -86,7 +86,7 @@ class AssemblyServiceTests(unittest.TestCase):
                                     provenance=provenance)
                 finally:
                     service.close()
-            self.assertEqual(store.state["jobs"][slot]["next"],"assess-train-provenance")
+            self.assertEqual(store.state["jobs"][slot]["result"],"verified-draft")
             metadata.assert_called_once()
             provenance.assert_called_once()
             self.assertEqual((capture.call_count,assemble.call_count,build.call_count,publish.call_count),(2,1,1,1))

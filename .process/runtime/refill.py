@@ -243,10 +243,8 @@ def dependency_delivery(channel,receipt,owner,epoch,*,clock=time.time,run=subpro
         return
     dep["delivery"]=dict(state="claimed",at=now)
     channel.store.append(tip,state)
-    message=(f"Reconcile the recorded dependency wait for #{refill['issue']}. "
-             f"Run process-director blockers {refill['issue']} to acknowledge the current graph.")
     try:
-        sent=run(["hc","send",terminal,message],capture_output=True,timeout=10)
+        sent=run(["hc","send",terminal,"start"],capture_output=True,timeout=10)
         outcome="sent" if sent.returncode==0 else "delivery-failed"
     except (OSError,subprocess.TimeoutExpired):
         outcome="delivery-unconfirmed"

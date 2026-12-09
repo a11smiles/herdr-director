@@ -66,12 +66,12 @@ def codex_endpoint(docker, container):
             thread.join()
 
 
-def provider_command(harness, model, brief, docker, container, *, endpoint=None, interactive=False):
+def provider_command(harness, model, brief, docker, container, *, endpoint=None, interactive=False, director=False):
     if not Path(docker).is_absolute() or not re.fullmatch(r"[a-f0-9]{64}",container):
         raise ValueError("an absolute Docker executable and immutable container ID are required")
     args = ["exec","-i",container,"node","/run/process-kit/runtime/worker-tool.cjs"]
     server = {"command":str(docker),"args":args}
-    prompt = (brief+"\nUse the workspace tool for every project action. It starts each command "
+    prompt = "start" if director else (brief+"\nUse the workspace tool for every project action. It starts each command "
               "in the assigned checkout. The action grant and project guidance are inside that worker.")
     selection = ["--model",model] if model else []
     if harness == "claude":
@@ -104,13 +104,15 @@ def provider_command(harness, model, brief, docker, container, *, endpoint=None,
     raise ValueError("unknown hosted worker harness")
 
 
-def restrict_interactive_codex(command,cwd,env,run=subprocess.run):
+def restrict_interactive_codex(command,cwd,env,run=subprocess.run,*,director=False):
     # The native TUI lacks exec's ignore-user-config flag. Disable every other registered MCP.
     # Inspect only names and enabled states; server configuration can contain private settings.
     end = command.index("--")
     project_trust="projects={"+json.dumps(str(cwd))+'={trust_level="trusted"}}'
     flags=[*command[:end],"-c",project_trust,
            "-c","project_doc_max_bytes=0","-c","notify=[]"]
+    if director:
+        flags.extend(["-c","developer_instructions="+json.dumps((Path(cwd)/"AGENTS.md").read_text())])
     def active(args):
         reply=run([*args,"mcp","list","--json"],cwd=cwd,env=env,capture_output=True,text=True,check=True,timeout=20)
         return {row["name"] for row in json.loads(reply.stdout) if row["enabled"]}
@@ -257,16 +259,19 @@ def supervise(mode, harness, model, grant, image, options):
                     env["CLAUDE_CONFIG_DIR"]=str(home)
                     (home/".claude.json").write_text(json.dumps({"hasCompletedOnboarding":True,
                         "projects":{str(cwd.resolve()):{"hasTrustDialogAccepted":True}}}))
-                prompt=("Read /run/process-guidance/hosted-brief.txt inside your worker. Follow the Director startup "
-                        "instructions and wait for the owner's direction." if director else
-                        "Read /run/process-grant/hosted-brief.txt inside your worker and carry out that assignment.")
-                cmd = provider_command(harness,model,prompt,docker,ident,endpoint=url,interactive=interactive)
+                if director:
+                    instructions={"codex":"AGENTS.md","claude":"CLAUDE.md","copilot":".github/copilot-instructions.md"}
+                    target=cwd/instructions[harness]
+                    target.parent.mkdir(exist_ok=True)
+                    shutil.copyfile(Path(grant)/"director.md",target)
+                prompt="Read /run/process-grant/hosted-brief.txt inside your worker and carry out that assignment."
+                cmd = provider_command(harness,model,prompt,docker,ident,endpoint=url,interactive=interactive,director=director)
                 if interactive:
                     if harness=="codex":
                         state=Path(tmp)/"state"
                         state.mkdir(mode=0o700)
                         cmd[2:2]=["-c","sqlite_home="+json.dumps(str(state))]
-                        cmd=restrict_interactive_codex(cmd,cwd,env)
+                        cmd=restrict_interactive_codex(cmd,cwd,env,director=director)
                     if director:
                         return subprocess.run(cmd,cwd=cwd,env=env).returncode
                     (Path(grant)/"hosted-interactive").touch()
