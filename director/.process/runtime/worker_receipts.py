@@ -72,7 +72,7 @@ def load_review(cfg, action):
 
 
 def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correction=None,qa=None,prior_handoff=None,
-                review_history=None,proof_evidence=None,cases=None,qa_commands=()):
+                review_history=None,proof_evidence=None,cases=None,qa_commands=(),lane=None):
     area = action_area(cfg,action["id"])
     grant, out = area/"grant", area/"outbox"
     grant.mkdir(mode=0o755)
@@ -86,6 +86,11 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
     assignment = {"schema":1,"project":cfg["project"],"epoch":action["epoch"],"issue":action["issue"],
                   "stage":action["stage"],"cause":action["id"]}
     if action["stage"] == "development":
+        if lane is not None:
+            if lane not in {"Trivial","Standard","High"}:
+                raise Refused("invalid Task risk lane")
+            (grant/"commit-lane").write_text(lane)
+            (grant/"commit-lane").chmod(0o444)
         (grant/"base").write_text(base+"\n")
         (grant/"base").chmod(0o444)
         (grant/"attribution-required").touch(mode=0o444)

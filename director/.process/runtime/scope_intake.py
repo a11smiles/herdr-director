@@ -1,6 +1,7 @@
 """Register the tracker-selected written scope after governance cutover, preserving older task budgets."""
 from datetime import datetime,timezone
 import hashlib
+import json
 from pathlib import Path
 import runpy
 import time
@@ -12,7 +13,7 @@ from .journal import Conflict
 from .manual_merge import import_landed_task
 from .migration_completion import eligible
 from .migration import history_baseline,inspect_existing_task
-from .plans import save_bytes
+from .plans import read_plan,save_bytes
 from .review_repair import RepairCriteriaMissing
 from .tracker import query,ready_in_checkout
 from .workflow import begin_task
@@ -26,6 +27,21 @@ SCOPE = """query($item:ID!,$status:String!,$iteration:String!){
     number id state createdAt body issueType{name} parent{number repository{nameWithOwner}}
     closedByPullRequestsReferences(first:1,includeClosedPrs:true){totalCount}
   }}}}}"""
+
+
+def delivery_lane(cfg, task):
+    evidence = task.get("scope_evidence")
+    if not evidence:
+        return None
+    try:
+        packet = json.loads(read_plan(Path(cfg["witness"]).with_suffix(".scope-evidence"), evidence))
+    except FileNotFoundError:
+        # Manually registered legacy scopes can cite external evidence.
+        return None
+    scope = packet.get("scope", {})
+    check = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/complete-check.py"))
+    lane, _ = check["lane"](scope.get("number"), scope.get("body", ""))
+    return lane
 
 
 def latest_issue(slug,read=query):

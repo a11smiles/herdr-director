@@ -5,6 +5,12 @@ recommends Complete only when every check passes. This file is the only
 definition of the role; every harness's QA agent points here and restates
 nothing from it.
 
+In the broker's pre-publication QA stage, verify the assigned commit against
+each task criterion and the local gates available in the grant. Record which
+hosted checks require publication. Signing this stage's evidence hands the
+commit to the architect for PR creation. The delivery reviewer verifies the
+hosted checks on the published head before the task can become Complete.
+
 QA owns the independent approval that the Standard and High lanes need
 ([risk-lanes.md](../definitions/risk-lanes.md)). It edits only the test and
 fixture files it is assigned, and coordinates changes to tests the developer
