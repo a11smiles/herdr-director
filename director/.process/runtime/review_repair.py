@@ -50,6 +50,18 @@ def conflict_for_pull(drops, pull):
     return latest if latest and latest["reason"] == "conflict" else None
 
 
+def rejection_for_assignment(state, observation):
+    queue = state.get("repairQueue", {})
+    if queue.get("epoch") != state["epoch"] or observation.get("next") != "resume-existing-pr":
+        return None
+    for route in queue["routes"]:
+        rejection = route.get("trainRejection")
+        if route["issue"] == observation["issue"] and route["next"] == "verify-existing-pr" and rejection:
+            if conflict_for_pull([rejection["drop"]], observation):
+                return rejection
+    return None
+
+
 def repair_record(storage, job):
     publication = job.get("publication")
     if publication:

@@ -183,6 +183,10 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
         if "registration" in previous:
             receipt["registration"]=previous["registration"]
         if inventory["next"]=="resume-existing-pr":
+            from .review_repair import rejection_for_assignment
+            rejection = rejection_for_assignment(state, dict(receipt, issue=issue))
+            if rejection:
+                receipt["trainRejection"] = rejection
             from .plan_history import include_native
             include_native(state,issue,pull.get("planRecords",[]))
         elif inventory.get("planRecords"):
