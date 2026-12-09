@@ -55,11 +55,11 @@ class DirectorBootstrapTests(unittest.TestCase):
         return first_action(self.channel,self.root,self.owner,1,**kwargs)
 
     def test_restart_refreshes_old_repair_queue_before_selecting_even_without_a_timer(self):
-        self.store.state["repairQueue"]=dict(epoch=0,slot="old",routes=[])
+        self.store.state["repairQueue"]=dict(epoch=1,directorLaunch="prior-launch",slot="old",routes=[])
         def refresh(director,binding):
-            director.store.state["repairQueue"]["epoch"]=1
+            director.store.state["repairQueue"]["directorLaunch"]=director.store.state["directorLaunch"]["id"]
         def select(*args,**kwargs):
-            self.assertEqual(self.store.state["repairQueue"]["epoch"],1)
+            self.assertEqual(self.store.state["repairQueue"]["directorLaunch"],self.store.state["directorLaunch"]["id"])
             return dict(next="no-eligible-task")
         self.channel.select.side_effect=select
         with patch("kit.runtime.config.project_binding",return_value={"slug":"r"}),patch(
