@@ -68,8 +68,17 @@ def route(cwd, source, *, mailbox_only=False):
     if launch.get("caller"):
         area = mailbox(cfg,launch["id"])
         env = dict(os.environ,PROCESS_DIRECTOR_REQUESTS=str(area/"requests"),PROCESS_DIRECTOR_REPLIES=str(area/"replies"))
-        subprocess.run([kit/"bin/process-director","start"],env=env,capture_output=True,check=True,timeout=1805)
-        return f"Started {cfg['project']} in {terminal}."
+        response=subprocess.run([kit/"bin/process-director","start"],env=env,capture_output=True,check=True,timeout=1805)
+        action=json.loads(response.stdout).get("bootstrap",{}).get("action",{})
+        route_name=action.get("next")
+        issue=action.get("issue")
+        if route_name=="dispatched" or (route_name=="existing-pr-qa" and action.get("terminal")
+                                        and action.get("status") in {"launched","acknowledged"}):
+            return f"Started {cfg['project']} in {terminal}. Task #{issue} dispatched to {action.get('stage','qa')}."
+        prefix=f"Director {cfg['project']} in {terminal}."
+        if route_name=="route-owner-decision":
+            return f"{prefix} Task #{issue} requires an owner decision ({action.get('reason','see the signed decision request')})."
+        return f"{prefix} Queue status: {route_name or 'awaiting first dispatch'}. {action.get('reason','')}".rstrip()
     if terminal == source:
         raise ValueError("Use process-director start inside the managed Director")
     command(["hc","send",terminal,"start"])

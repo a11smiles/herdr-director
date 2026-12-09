@@ -179,7 +179,7 @@ def delegate_existing_qa(channel,issue,*,expected=None):
             raise Refused("existing PR QA admission changed")
         if not any(a["cause"]==cause for a in current["actions"].values()):
             require_capacity(current,channel.broker.capacity,issue)
-        action=reserve(current,*args,existing_qa=True)
+        action=reserve(current,*args,existing_qa=head)
         action.update(existingPr=pr,inputHead=head,criteria=criteria)
         return action
     with review_checkout(binding) as source:

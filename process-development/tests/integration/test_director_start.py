@@ -88,7 +88,7 @@ else: sys.exit(42)
                         result=subprocess.run([helper,"--claude-prompt"],env=env,cwd=cwd,timeout=35,
                             input=json.dumps(dict(prompt="start",cwd=str(cwd))),capture_output=True,text=True)
                         self.assertEqual(result.returncode,0,result.stderr)
-                        self.assertEqual(json.loads(result.stdout), {"continue":False,"stopReason":f"Started {slug} in t7."})
+                        self.assertEqual(json.loads(result.stdout), {"continue":False,"stopReason":f"Director {slug} in t7. Queue status: awaiting first dispatch."})
                     self.assertEqual(store.read()[1]["owner"],dict(machine="host",terminal="t7"))
                     self.assertTrue(json.loads(config.read_text())["dispatchEnabled"])
                     previous_epoch = store.read()[1]["epoch"]
@@ -97,7 +97,7 @@ else: sys.exit(42)
                     restarted = subprocess.run([helper,"--claude-prompt"],env=env,cwd=project,timeout=35,
                         input=json.dumps(dict(prompt="start",cwd=str(project))),capture_output=True,text=True)
                     self.assertEqual(restarted.returncode,0,restarted.stderr)
-                    self.assertEqual(json.loads(restarted.stdout), {"continue":False,"stopReason":f"Started {slug} in t8."})
+                    self.assertEqual(json.loads(restarted.stdout), {"continue":False,"stopReason":f"Director {slug} in t8. Queue status: awaiting first dispatch."})
                     state = store.read()[1]
                     self.assertEqual(state["owner"],dict(machine="host",terminal="t8"))
                     self.assertGreater(state["epoch"],previous_epoch)
@@ -112,7 +112,7 @@ else: sys.exit(42)
                     resumed = subprocess.run([helper,"--claude-prompt"],env=env,cwd=project,timeout=35,
                         input=json.dumps(dict(prompt="start",cwd=str(project))),capture_output=True,text=True)
                     self.assertEqual(resumed.returncode, 0, resumed.stderr)
-                    self.assertEqual(json.loads(resumed.stdout)["stopReason"], f"Started {slug} in t9.")
+                    self.assertEqual(json.loads(resumed.stdout)["stopReason"], f"Director {slug} in t9. Queue status: awaiting first dispatch.")
                     state = store.read()[1]
                     self.assertEqual(state["epoch"], epoch)
                     self.assertEqual(state["owner"]["terminal"], "t9")

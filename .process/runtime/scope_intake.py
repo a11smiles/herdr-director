@@ -231,6 +231,9 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
         created=datetime.fromisoformat(task["createdAt"].replace("Z","+00:00"))
         if (issue<=cutoff["issue"] or created<=datetime.fromisoformat(cutoff["since"]) or row["status"]!="Planned"
                 or task["closedByPullRequestsReferences"]["totalCount"]!=0):
+            previous=receipts.get(str(issue),{})
+            if origin and row["status"]=="Not Ready" and needs_qa_dispatch(initial,issue,previous):
+                return reconcile(row,task,criteria)
             if task["closedByPullRequestsReferences"]["totalCount"] and (
                     receipts.get(str(issue),{}).get("row")!=row or (issue==repair_issue and row["status"]=="Not Ready")):
                 return reconcile(row,task,criteria)
@@ -333,6 +336,22 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
     if pending:
         return dict(next="await-requirement-review",iteration=queue["iteration"],count=len(pending),items=pending[:5])
     return dict(next="no-eligible-task",iteration=queue["iteration"])
+
+
+def needs_qa_dispatch(state,issue,inventory):
+    delivery=inventory.get("delivery",{})
+    if (not inventory.get("pr") or delivery.get("checks")!="SUCCESS" or delivery.get("draft")
+            or not (delivery.get("missingQa") or delivery.get("qaWithoutExactHead"))):
+        return False
+    history=state["stages"].get(f"{issue}/qa",[])
+    available=inventory.get("registration",{}).get("historyBaseline",{}).get("remaining",{}).get("qa",5)
+    if len(history)>=available:
+        return False
+    if not history:
+        return True
+    previous=state["actions"][history[-1]]
+    return (previous.get("existingPr")==inventory["pr"] and previous.get("disposition")=="approved"
+            and previous.get("inputHead")!=inventory.get("head"))
 
 
 def free_slots(state,capacity):

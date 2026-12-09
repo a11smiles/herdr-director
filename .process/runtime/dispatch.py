@@ -128,7 +128,9 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
         if backlog and previous["disposition"]=="approved":
             reopen=True
         if existing_qa and stage=="qa" and previous.get("existingPr") and previous["disposition"]=="approved":
-            reopen=True
+            observed=state.get("migrationInventory",{}).get(str(issue),{})
+            reopen=(observed.get("pr")==previous["existingPr"] and isinstance(existing_qa,str)
+                    and previous.get("inputHead")!=existing_qa)
         if train_repair and stage=="development" and previous.get("repairPr") and previous["disposition"]=="approved":
             observed = state.get("migrationInventory", {}).get(str(issue), {})
             reopen = (previous["repairPr"] == observed.get("pr") and previous.get("head") == observed.get("head")
@@ -155,9 +157,7 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
     if task.get("scope_evidence") and "historyBaseline" not in task:
         raise BudgetExhausted("historical stage evidence required")
     available = task["historyBaseline"]["remaining"].get(stage,0) if "historyBaseline" in task else 5
-    if (existing_qa or train_repair or repair_worker) and "historyBaseline" not in task:
-        # A pre-cutover PR without a frozen budget gets a single verification,
-        # never a fresh five-turn QA cycle.
+    if (train_repair or repair_worker) and "historyBaseline" not in task:
         available = 1
     if type(available)==int:
         available-=state.get("nativeReviewCharges",{}).get(stage_key,0)
