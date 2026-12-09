@@ -1,6 +1,6 @@
 import unittest
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from kit.runtime.dispatch import reserve
 from kit.runtime import debt_filing
@@ -22,6 +22,9 @@ class InterruptedBacklogFilingTests(unittest.TestCase):
         self.cfg = dict(machine="m", project=self.state["project"], worktree="/project", checkoutRoot=folders.name)
         self.out = action_area(self.cfg, self.worker["id"]) / "outbox"
         self.out.mkdir(parents=True)
+        self.key = self.out.parent / "grant" / "key"
+        self.key.parent.mkdir()
+        self.key.write_bytes(b"fixture")
 
     def observe(self, terminal_state):
         lookup = Mock(return_value=dict(address="worker", state=terminal_state))
@@ -29,7 +32,15 @@ class InterruptedBacklogFilingTests(unittest.TestCase):
         lookup.assert_called_once_with(self.worker["id"], "original", "/project")
 
     def test_finished_unacknowledged_filing_can_resume_under_its_original_turn_budget(self):
-        self.observe("finished")
+        with patch("kit.runtime.worker_receipts.release", side_effect=OSError("temporarily unavailable")):
+            with self.assertRaises(OSError):
+                self.observe("finished")
+        pending = self.store.state["actions"][self.worker["id"]]
+        self.assertEqual(pending["status"], "launched")
+        self.assertTrue(pending["filingExitConfirmed"])
+        lookup = Mock(side_effect=AssertionError("the finished terminal was already confirmed"))
+        debt_filing.observe_filing_exit(self.cfg, self.store, pending, lambda: True, read=lookup)
+        self.assertFalse(self.key.exists())
         state = self.store.state
         self.assertEqual(state["actions"][self.worker["id"]]["disposition"], "interrupted")
         self.assertEqual(state["incidentalFindings"]["finding"]["status"], "awaiting-architect")
