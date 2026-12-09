@@ -22,6 +22,7 @@ from .plans import read_plan,save_bytes
 from .pull_review import review_checkout,ReviewEvidenceChanged
 from .train_source import git
 from .train_provenance import draft_provenance, SCRIPTED_PROVENANCE_STEPS, script_verdict
+from .promotion_record import member_failures
 from .train_report import publish_report,report_confirmed
 from .train_bisect import train_prefixes,next_probe
 
@@ -112,7 +113,7 @@ class AssemblyService:
 
     def advance(self,*,capture=assembly_inputs,assemble=assemble_snapshot,build=build_bundle,screen=screen_train,
                 publish=publish_build,metadata=train_metadata,provenance=draft_provenance,report=publish_report,
-                isolate=isolate_build_failure,empty=publish_empty):
+                isolate=isolate_build_failure,empty=publish_empty,member_checks=member_failures):
         if not self.enabled():
             return
         storage = Path(self.cfg["witness"]).with_suffix(".build-evidence")
@@ -170,6 +171,13 @@ class AssemblyService:
                         record = result["record"]
                         update = dict(assembly=evidence,bundle=digest,head=record["head"],base=record["base"],
                                       next="verify-build" if record["included"] else "report-empty-assembly")
+                        failed=member_checks(binding,record["included"])
+                        if failed:
+                            rejected=dict(drops)
+                            for key,row in failed.items():
+                                rejected[key]=dict(row,command=["gh","pr","checks",key],
+                                                   log=save_bytes(storage,row["message"].encode()))
+                            update.update(next="assemble-train",buildDrops=rejected)
                 elif step=="verify-build":
                     result = build(binding,storage,job,self.cfg["workerImage"])
                     if (result["project"],result["base"],result["head"],result["image"])!=(

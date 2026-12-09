@@ -83,7 +83,7 @@ class AssemblyServiceTests(unittest.TestCase):
                 service = AssemblyService(cfg,store,lambda:True)
                 try:
                     service.advance(capture=capture,assemble=assemble,build=build,publish=publish,metadata=metadata,
-                                    provenance=provenance)
+                                    provenance=provenance,member_checks=lambda *_:{})
                 finally:
                     service.close()
             self.assertEqual(store.state["jobs"][slot]["result"],"verified-draft")

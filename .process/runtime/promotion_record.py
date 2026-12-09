@@ -194,6 +194,30 @@ def current_train_checks(binding, train, run=subprocess.run):
                                                   else gate["PASSING_CHECKS"]) for row in checks)
 
 
+def member_failures(binding,members,*,check=current_train_checks,refs=git,require_passing=False):
+    if not members:
+        return {}
+    expected={f'refs/pull/{row["pr"]}/head':row["head"] for row in members}
+    def confirm():
+        lines=refs(binding["root"],"ls-remote","--refs","origin",*expected).splitlines()
+        if {ref:sha for sha,ref in (line.split("\t") for line in lines)}!=expected:
+            raise ReviewEvidenceChanged("member head changed while reading its checks")
+    confirm()
+    failed={}
+    pending=False
+    for row in members:
+        try:
+            if not check(binding,row):
+                pending=True
+        except TrainRejected as error:
+            failed[str(row["pr"])]=dict(pr=row["pr"],issue=row["issue"],head=row["head"],message=str(error))
+    if failed:
+        confirm()
+    elif pending and require_passing:
+        return None
+    return failed
+
+
 def promote_verified(binding,observation,prepared,storage,lock,*,run=subprocess.run):
     train = observation["train"]
     packet = json.loads(read_plan(storage,prepared["verifiedProvenance"]))

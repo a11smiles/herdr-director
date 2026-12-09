@@ -206,7 +206,7 @@ class PromotionFinishTests(unittest.TestCase):
             assess = Mock()
             prep = dict(next="verify-promotion-provenance")
             for _ in range(4):
-                obs,prep,receipt = finish(binding,copy.deepcopy(hosted),"slot",prep,state,storage,3,Mock(),seen,
+                obs,prep,receipt = finish(binding,copy.deepcopy(hosted),"slot",prep,state,storage,3,Mock(return_value=dict(included=[])),seen,
                      fence,assess,describe=Mock(return_value=intent),write=send,merge=merge,
                      measure=Mock(return_value=packet))
             self.assertIsNone(prep)

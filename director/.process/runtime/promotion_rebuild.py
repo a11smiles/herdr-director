@@ -18,13 +18,19 @@ from .train_source import git
 
 STEPS = {"refresh-train-assembly","assemble-promotion","check-promotion-build","isolate-promotion-build",
          "publish-promotion-build","read-promotion-metadata","report-empty-promotion",
-         "drop-principal-findings","drop-matrix-failure"}
+         "drop-principal-findings","drop-matrix-failure","drop-failed-member-checks"}
 
 
 def drop_messages(record,train,candidate,storage):
     included = {row["pr"]:row for row in record["included"]}
     messages = {}
-    if candidate["next"]=="drop-matrix-failure":
+    if candidate["next"]=="drop-failed-member-checks":
+        for row in candidate["failedMembers"].values():
+            pr=row["pr"]
+            if (included[pr]["head"],included[pr]["issue"])!=(row["head"],row["issue"]):
+                raise Refused("failed hosted check belongs to another member")
+            messages[pr]=("not-ready",f'Train {record["train"]} dropped PR #{pr} at {row["head"]}: {row["message"]}')
+    elif candidate["next"]=="drop-matrix-failure":
         drop = candidate["matrixDrop"]
         change = included[drop["pr"]]
         if (change["head"],change["issue"])!=(drop["head"],drop["issue"]):
@@ -97,7 +103,7 @@ def rebuild(binding,slot,observation,candidate,storage,image,lock,screen,observe
     step = candidate["next"]
     at = slot.rsplit("/",1)[-1]
     train = observation["train"]
-    if step in {"drop-principal-findings","drop-matrix-failure"}:
+    if step in {"drop-principal-findings","drop-matrix-failure","drop-failed-member-checks"}:
         original = record(binding,train)
         fence()
         entries,log = drop(binding,original,train,candidate,storage,at,lock)

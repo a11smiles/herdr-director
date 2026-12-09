@@ -12,6 +12,31 @@ from test_effects import MemoryStore
 
 
 class PromotionTests(unittest.TestCase):
+    def test_failed_member_is_returned_to_its_own_task_at_its_checked_head(self):
+        from kit.runtime.promotion_record import member_failures,TrainRejected
+        from kit.runtime.promotion_rebuild import drop_messages
+        from kit.runtime.pull_review import ReviewEvidenceChanged
+        good=dict(pr=11,issue=101,head="a"*40)
+        bad=dict(pr=22,issue=202,head="b"*40)
+        members=[good,bad]
+        refs="\n".join(row["head"]+"\trefs/pull/"+str(row["pr"])+"/head" for row in members)
+        def check(binding,row):
+            if row==bad:
+                raise TrainRejected("failed hosted checks: verify")
+            return True
+        failures=member_failures({"root":"checkout"},members,check=check,refs=Mock(return_value=refs))
+        train=dict(pr=33,base="c"*40,head="d"*40)
+        record=dict(train="train/fixture",base=train["base"],head=train["head"],included=members)
+        route=prepare_open_train({},dict(branch=record["train"],train=train),record=lambda *_:record,
+                                 member_checks=lambda *_:failures)
+        self.assertEqual(route["next"],"drop-failed-member-checks")
+        drops=drop_messages(record,train,route,None)
+        self.assertEqual(set(drops),{"22"})
+        self.assertEqual((drops["22"]["issue"],drops["22"]["head"]),(202,bad["head"]))
+        self.assertIn("failed hosted checks: verify",drops["22"]["message"])
+        with self.assertRaises(ReviewEvidenceChanged):
+            member_failures({"root":"checkout"},members,check=check,refs=Mock(side_effect=[refs,refs.replace("b"*40,"e"*40)]))
+
     slot = "example/repo/train-promotion/2026-12-03T06:30:00+00:00"
     branch = "train/2026-12-03-0130"
     head = "a"*40
@@ -80,11 +105,11 @@ class PromotionTests(unittest.TestCase):
                       included=[dict(pr=i,head=str(i)*40) for i in [1,2]],matrix=[dict(id="lint",result="PASS")])
         def meta(binding,pr,head):
             return dict(pr=pr,head=head,current=True,valid=True,evidence=dict(risk=dict(floor={1:"R2",2:"R3"}[pr])))
-        checks = prepare_open_train(self.binding,found,record=lambda *args:record,metadata=meta,aggregate=lambda *_:None)
+        checks = prepare_open_train(self.binding,found,record=lambda *args:record,metadata=meta,aggregate=lambda *_:None,member_checks=lambda *_:{})
         self.assertEqual(checks["next"],"screen-promotion-inventory")
         self.assertEqual(checks["rows"],["lint","sql"])
         self.assertEqual(checks["principal"],[dict(pr=2,head="2"*40,risk="R3")])
-        checks = prepare_open_train(self.binding,found,record=lambda *args:record,
+        checks = prepare_open_train(self.binding,found,record=lambda *args:record,member_checks=lambda *_:{},
                                     metadata=lambda *args:dict(meta(*args),current=False))
         self.assertEqual((checks["next"],checks["invalidMetadata"]),("repair-included-metadata",[1,2]))
         metadata = Mock(side_effect=AssertionError("stale base must stop before reading PR metadata"))

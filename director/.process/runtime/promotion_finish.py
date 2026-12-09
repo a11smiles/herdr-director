@@ -4,7 +4,7 @@ import json
 from .authority import canonical
 from .dispatch import BudgetExhausted,Refused
 from .plans import read_plan,save_bytes
-from .promotion_record import final_description,publish_final_description,promote_verified,TrainRejected
+from .promotion_record import final_description,publish_final_description,promote_verified,TrainRejected,member_failures
 from .pull_review import ReviewEvidenceChanged
 from .train_provenance import draft_provenance, SCRIPTED_PROVENANCE_STEPS, script_verdict
 from .train_report import publish_report,report_confirmed
@@ -22,7 +22,7 @@ def matching_source(first,second):
 
 def finish(binding,observation,slot,candidate,state,storage,lock,read_record,observe,fence,assess,*,
            describe=final_description,write=publish_final_description,measure=draft_provenance,report=publish_report,
-           merge=promote_verified):
+           merge=promote_verified, member_checks=member_failures):
     step = candidate["next"]
     new_observation = observation
     def confirm_body(digest):
@@ -53,6 +53,11 @@ def finish(binding,observation,slot,candidate,state,storage,lock,read_record,obs
         else:
             changes = dict(next="reject-train",rejection=digest)
     elif step=="merge-verified-train":
+        failed=member_checks(binding,read_record(binding,observation["train"])["included"],require_passing=True)
+        if failed is None:
+            return observation,candidate,None
+        if failed:
+            return observation,dict(candidate,next="drop-failed-member-checks",failedMembers=failed),None
         fence()
         try:
             result = merge(binding,observation,candidate,storage,lock)
