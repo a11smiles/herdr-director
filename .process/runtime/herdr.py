@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 
 from .dispatch import Refused
 
@@ -59,7 +60,7 @@ def helper(parent, name, cwd, action_id, worker, *, project, issue, role):
         "--parent",
         address(parent),
         "--name",
-        f"{agent}-{issue}" if issue else label(name),
+        label(name),
         "--cwd",
         str(cwd),
         "--label",
@@ -73,6 +74,36 @@ def helper(parent, name, cwd, action_id, worker, *, project, issue, role):
         "--",
         *worker,
     ]
+
+
+def name_desktop_worker(argv, terminal, *,run=subprocess.run):
+    """Name a worker pane only after the desktop attaches its actual terminal."""
+    options = argv[:argv.index("--")]
+    labels = dict(options[i+1].split("=",1) for i,option in enumerate(options) if option=="--label")
+    space = labels.get("herdr.space","")
+    if not space.startswith("issue-"):
+        return
+    tab = labels["herdr.tab"]
+    name = tab.removeprefix("agent-").rsplit("-",1)[0]
+    space_name = labels["process.project"].split("/")[-1]+" #"+space.rsplit("-",1)[1]
+    try:
+        for attempt in range(4):
+            reply = run(["herdr-app","ls"],capture_output=True,text=True,check=True,timeout=2)
+            spaces = json.loads(reply.stdout)["spaces"]
+            group = next((s for s in spaces if s["id"]==space),{})
+            pane = next((t for t in group.get("tabs",[]) if t["id"]==tab
+                         and any(p["terminal"]==terminal for p in t["terminals"])),None)
+            if pane:
+                for command, item, title in (("space.rename",group,space_name),("tab.rename",pane,name)):
+                    if item["name"]!=title:
+                        run(["herdr-app","do",command,"--id",item["id"],"--name",title],
+                            capture_output=True,text=True,check=True,timeout=2)
+                return
+            if attempt<3:
+                time.sleep(.2)
+    except (OSError,subprocess.SubprocessError,KeyError,ValueError):
+        # Headless launches retain their IDs. Desktop automation reconciles names on attachment.
+        return
 
 
 def ask(installed_home, parent, qid, title, question, options, *, receipt=None, cwd=None, log=None):

@@ -13,7 +13,7 @@ from .delivery_review import admit_review
 from .dispatch import BudgetExhausted, Refused, check_epoch
 from .effects import deliver
 from .harness import launch_argv
-from .herdr import helper, launched
+from .herdr import helper,name_desktop_worker,launched
 from .inference import provision, release
 from .plans import read_plan,save_bytes
 from .pull_review import refresh_attribution,review_checkout,review_inputs,stale_domains,task_evidence,inspect_pull,ReviewTargetChanged,ReviewEvidenceChanged
@@ -232,7 +232,9 @@ def send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,*,writ
         release(target.parent,cfg["project"],action["id"])
         (target.parent/"grant/key").unlink(missing_ok=True)
         raise
-    return launched(subprocess.check_output(call,text=True,timeout=30))
+    terminal = launched(subprocess.check_output(call,text=True,timeout=30))
+    name_desktop_worker(call,terminal)
+    return terminal
 
 
 def launch_train_provenance(cfg,store,capacity,enabled,slot,job,storage,*,read=query):
