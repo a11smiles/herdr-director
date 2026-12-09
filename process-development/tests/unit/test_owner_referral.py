@@ -11,6 +11,33 @@ from test_effects import MemoryStore
 
 
 class OwnerReferralTests(unittest.TestCase):
+    def answer_metadata_referral(self, published_head):
+        self.cfg["worktree"]="/project"
+        answer="remeasure-published-metadata"
+        packet=dict(self.packet,action="delivery-gate/measurement",options=[answer,"retain-delivery-hold"])
+        key=queue_question(self.cfg,self.store,1,packet,dict(route="owner"))
+        self.store.state["questions"][key].update(state="open",parent="director",machine="machine",terminal="alert")
+        self.store.state["tasks"]={"7":dict(stage="owner-decision",publication=dict(head=published_head),
+            gateDecision=dict(gate="metadata",digest="measurement",head="a"*40,exhausted=False))}
+        self.witness.with_suffix(".alerts").joinpath(key+".answer").write_text(
+            f"12:34:56 EVENT ANSWER {key[:20]}: {answer}\n")
+        reader=Mock(return_value=Mock(stdout=json.dumps(dict(state="finished",exit_code=0))))
+        with patch("kit.runtime.alerts.find_launch",return_value="alert"):
+            row=advance_question(self.cfg,self.store,key,reader)
+        return row,self.store.state["tasks"]["7"]
+
+    def test_current_metadata_referral_resumes_verification_on_the_recorded_head(self):
+        row,task=self.answer_metadata_referral("a"*40)
+        self.assertTrue(row["applied"])
+        self.assertEqual((task["stage"],task["metadataRemeasured"]),("verify-task-completion","measurement"))
+        self.assertNotIn("gateDecision",task)
+
+    def test_answer_for_a_superseded_pr_head_cannot_release_a_delivery_hold(self):
+        row,task=self.answer_metadata_referral("b"*40)
+        self.assertEqual(row["state"],"answered")
+        self.assertNotIn("applied",row)
+        self.assertEqual((task["stage"],task["gateDecision"]["head"]),("owner-decision","a"*40))
+
     def test_cleanup_of_an_answered_alert_cannot_remove_another_terminal(self):
         self.cfg["worktree"] = "/project"
         row = dict(state="answered", machine="machine", parent="director", terminal="ask-original")
