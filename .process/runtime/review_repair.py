@@ -74,6 +74,19 @@ def admit_repair(state, issue, rejection, epoch):
     return action
 
 
+def prepare_repair_checkout(cfg, action):
+    from .config import project_binding
+    from .task_source import materialize_source
+    binding = project_binding(cfg["worktree"])
+    pulls = [p for p in linked_pull_inventory(binding, action["issue"])["pulls"] if p["state"]=="OPEN"]
+    if (binding["slug"] != cfg["project"] or len(pulls)!=1 or pulls[0]["pr"]!=action["repairPr"]
+            or pulls[0]["head"]!=action["inputHead"] or pulls[0]["base"]!=binding["branch"]
+            or (pulls[0]["headRepository"] or "").casefold()!=cfg["project"].casefold()):
+        raise Refused("repair checkout requires the registered task's current PR head")
+    pinned = materialize_source(cfg, dict(ref=f"refs/pull/{action['repairPr']}/head", revision=action["inputHead"]))
+    return dict(root=pinned["repository"])
+
+
 def delegate_repair(channel, issue, rejection):
     from .broker import require_capacity
     from .effects import deliver
@@ -87,7 +100,14 @@ def delegate_repair(channel, issue, rejection):
             raise Refused("train repair ownership changed")
         require_capacity(current, channel.broker.capacity, number)
         return admit_repair(current, number, rejection, epoch)
-    action = admit_repair(state, issue, rejection, state["epoch"])
+    prior = set(state["actions"])
+    action = admit(state, issue, "development", None, state["epoch"])
+    def handoff(receipt):
+        return dict(next="existing-pr-repair", issue=issue, stage="development", receipt=receipt["id"],
+                    status=receipt["status"], terminal=receipt.get("terminal"))
+    if action["id"] in prior and action.get("transport")!="not-sent":
+        return handoff(action)
+    source = prepare_repair_checkout(cfg, action)
     spec = cfg["targets"]["development"]
     def send(assigned):
         brief = ("Read packet.json in /run/process-grant. Acknowledge with process-worker ack. "
@@ -95,11 +115,10 @@ def delegate_repair(channel, issue, rejection):
                  "Run the affected tests and submit the corrected commit using process-worker settle approved.")
         command = launch_argv(spec["harness"], spec["role"], brief, spec.get("model"))
         packet = dict(issue=issue, pr=assigned["repairPr"], head=assigned["inputHead"], rejection=rejection)
-        return send_reviewer(cfg, store, channel.enabled, None, assigned["inputHead"], spec, command,
+        return send_reviewer(cfg, store, channel.enabled, source, assigned["inputHead"], spec, command,
                              {"packet.json":canonical(packet)}, assigned, writable=True)
     receipt = deliver(store, issue, "development", action["cause"], state["epoch"], send, admit=admit)
-    return dict(next="existing-pr-repair", issue=issue, stage="development", receipt=receipt["id"],
-                status=receipt["status"], terminal=receipt.get("terminal"))
+    return handoff(receipt)
 
 
 def publish_repair(binding, action, observe, push):

@@ -204,17 +204,6 @@ def send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,*,writ
     if (not enabled() or live["owner"]["machine"] != cfg["machine"]
             or live["actions"][action["id"]]["status"] != "reserved"):
         raise Refused("delivery reservation no longer owns the review")
-    if action.get("repairPr"):
-        from .migration import linked_pull_inventory
-        from .task_source import materialize_source
-        binding = project_binding(cfg["worktree"])
-        pulls = [p for p in linked_pull_inventory(binding, action["issue"])["pulls"] if p["state"]=="OPEN"]
-        if (binding["slug"] != cfg["project"] or len(pulls)!=1 or pulls[0]["pr"]!=action["repairPr"]
-                or pulls[0]["head"]!=head or pulls[0]["base"]!=binding["branch"]
-                or (pulls[0]["headRepository"] or "").casefold()!=cfg["project"].casefold()):
-            raise Refused("repair checkout requires the registered task's current PR head")
-        pinned = materialize_source(cfg, dict(ref=f"refs/pull/{action['repairPr']}/head", revision=head))
-        source = dict(root=pinned["repository"])
     target = checkout(cfg["checkoutRoot"],source["root"],cfg["project"],action["id"],head,writable=writable)
     if action["stage"]=="prior-work-review":
         from .train_source import git
