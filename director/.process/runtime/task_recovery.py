@@ -102,7 +102,7 @@ def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
                 else:
                     result=channel.recover_development(area,issue,live,owner["terminal"])
                 if result:
-                    return
+                    continue
             except CapacityFull:
                 continue
             except (Refused,Conflict,OSError,ValueError,subprocess.SubprocessError):
