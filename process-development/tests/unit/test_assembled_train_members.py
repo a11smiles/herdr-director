@@ -15,6 +15,7 @@ class AssembledTrainMemberTests(unittest.TestCase):
             with self.subTest(member=member), self.assertRaises(Refused):
                 assembly_worker.verify_members(self.candidates, [member])
 
-    def test_the_same_pr_cannot_be_reported_as_two_train_members(self):
-        with self.assertRaises(Refused):
-            assembly_worker.verify_members(self.candidates, [self.candidates[0], self.candidates[0]])
+    def test_the_receipt_preserves_selected_order_and_includes_each_pr_once(self):
+        for sequence in ([self.candidates[0], self.candidates[0]], list(reversed(self.candidates))):
+            with self.subTest(sequence=sequence), self.assertRaises(Refused):
+                assembly_worker.verify_members(self.candidates, sequence)
