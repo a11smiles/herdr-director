@@ -261,7 +261,7 @@ def occupied_issues(state, terminals):
                 (adopted.get("completionCheck") or {}).get("next")!="complete" and
                 state.get("directorHandoffs",{}).get(str(action.get("epoch")),{}).get(action["id"])!="already-finished"):
             continuing=True
-        if (terminal in terminals or (action.get("epoch",state.get("epoch"))==state.get("epoch")
+        if ((terminal in terminals and action["status"]!="settled") or (action.get("epoch",state.get("epoch"))==state.get("epoch")
                 and (action["status"]!="settled" or continuing))):
             occupied.add(issue)
     for review in state.get("taskPRReviewAttempts",{}).values():
