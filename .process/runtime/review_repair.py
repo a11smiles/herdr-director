@@ -98,6 +98,21 @@ def conflict_reference(storage, rejection):
     return validate_source(dict(ref="refs/heads/"+record["train"], revision=record["head"]))
 
 
+def reserve_repair_files(binding, state, issue, rejection, epoch):
+    from .admission import check_files, resource_scope
+    history = state["stages"].get(f"{issue}/development", [])
+    pending = state["actions"][history[-1]] if history else {}
+    source = rejection
+    if (pending.get("status") == "reserved" and pending.get("repairPr") == rejection["drop"]["pr"]
+            and pending.get("inputHead") == rejection["drop"]["head"]):
+        source = pending["trainRejection"]
+    paths = resource_scope(dict(files=source["drop"]["files"], sql=False, heavy=False))["files"]
+    files, _ = check_files(binding, state, issue, paths)
+    action = admit_repair(state, issue, rejection, epoch)
+    action.setdefault("repairFiles", files)
+    return action
+
+
 def prepare_repair_checkout(cfg, action):
     from .config import project_binding
     from .iteration import check_iteration
@@ -134,7 +149,7 @@ def deliver_repair(channel, issue, rejection):
         if not channel.enabled() or current["owner"] != owner or owner["machine"] != cfg["machine"]:
             raise Refused("train repair ownership changed")
         require_capacity(current, channel.broker.capacity, number)
-        return admit_repair(current, number, rejection, epoch)
+        return reserve_repair_files(dict(root=cfg["worktree"]), current, number, rejection, epoch)
     prior = set(state["actions"])
     action = admit(state, issue, "development", None, state["epoch"])
     def handoff(receipt):

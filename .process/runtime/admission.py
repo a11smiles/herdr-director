@@ -52,7 +52,15 @@ def check_files(binding,state,issue,names):
             raise Refused("launch file escapes the project checkout") from error
     files=resolved(names)
     wanted=files & set(binding.get("project",{}).get("hotFiles",[]))
-    for number, task in state["tasks"].items():
+    for action in state.get("actions", {}).values():
+        if (action.get("repairPr") and action["status"] != "settled" and action["issue"] != issue
+                and str(action["issue"]) not in state.get("landedTasks", {})):
+            claimed = action.get("repairFiles")
+            if claimed is None:
+                claimed = resolved(action["trainRejection"]["drop"]["files"])
+            if files.intersection(claimed):
+                raise LaunchHeld(f"write scope overlaps repair for task #{action['issue']}")
+    for number, task in state.get("tasks", {}).items():
         prior = task.get("launchAdmission") or {}
         if str(issue)==number or number in state.get("landedTasks",{}):
             continue

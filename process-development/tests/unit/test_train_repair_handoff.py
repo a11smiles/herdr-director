@@ -59,14 +59,13 @@ class TrainRepairHandoffTests(unittest.TestCase):
     def test_repair_and_normal_development_respect_each_others_write_claims(self):
         from kit.runtime.admission import check_files, LaunchHeld
         from kit.runtime.review_repair import reserve_repair_files
-        state = self.store.state
         binding = dict(root=self.witness.parent)
         self.publish()
         rejection = self.route()["trainRejection"]
         state = self.store.state
         state["migrationInventory"] = {"413":dict(next="resume-existing-pr",pr=440,head=self.head)}
         path = rejection["drop"]["files"][0]
-        state["tasks"]["15"] = dict(launchAdmission=dict(writeFiles=[path]))
+        state.setdefault("tasks", {})["15"] = dict(launchAdmission=dict(writeFiles=[path]))
         with self.assertRaises(LaunchHeld):
             reserve_repair_files(binding,state,413,rejection,1)
         self.assertFalse(state["actions"])
