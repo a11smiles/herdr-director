@@ -248,9 +248,21 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
         candidates=[(row,task,criteria)]
         if capacity and origin:
             slots=free_slots(store.read()[1],capacity)
-            for sibling in queue["issues"][queue["issues"].index(row)+1:]:
+            position=queue["issues"].index(row)
+            previously_waiting={review["issue"] for review in pending if review.get("next")=="await-requirement-review"}
+            earlier=[]
+            for previous in reversed(queue["issues"][:position]):
+                if previous.get("parent")!=row.get("parent") or previous["status"]!="Planned":
+                    break
+                if previous["issue"] in previously_waiting:
+                    earlier.append(previous)
+            candidates=[]
+            for sibling in [*reversed(earlier),*queue["issues"][position:]]:
                 if len(candidates)>=slots or sibling.get("parent")!=row.get("parent") or sibling["status"]!="Planned":
                     break
+                if sibling==row:
+                    candidates.append((row,task,criteria))
+                    continue
                 number=sibling["issue"]
                 if number in claimed:
                     continue
