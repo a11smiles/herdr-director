@@ -108,6 +108,9 @@ def write_status(binding,issue,status,pr,head,fence):
 
 def failed_completion_gates(packet):
     pull = packet["pull"]
+    provenance = packet["provenance"]
+    provenance_passed = (provenance["exit"] == 0 if "exit" in provenance
+                         else not provenance.get("required"))
     def satisfied(key):
         return not packet[key].get("required") or packet[key]["passed"]
     gates = dict(criteria=not packet["task"]["criterionProblems"], threads=not pull["unresolved"],
@@ -115,7 +118,7 @@ def failed_completion_gates(packet):
                  metadata=packet["metadata"]["current"] and packet["metadata"]["valid"],
                  qa=satisfied("qaGate"), trunk=satisfied("trunk"),
                  exemptions=not packet["exemptions"]["required"] or packet["exemptions"]["eligible"],
-                 provenance=packet["provenance"].get("exit",0)==0)
+                 provenance=provenance_passed)
     return [name for name, passed in gates.items() if not passed]
 
 
