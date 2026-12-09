@@ -30,7 +30,7 @@ class LaunchMemoryMeasurementTests(unittest.TestCase):
             with patch.object(sys, "platform", "linux"), patch.dict(measure.__globals__, MEMINFO=str(info)):
                 self.assertEqual(measure(), 4)
 
-    def test_an_ambiguous_free_page_sample_cannot_admit_a_worker(self):
+    def test_an_ambiguous_free_page_sample_is_unusable_for_the_full_matrix(self):
         with patch.object(sys, "platform", "darwin"), patch("subprocess.run") as measure:
             measure.return_value.stdout = "page size of 16384 bytes\nPages free: 1.\nPages free: 524288.\n"
             with self.assertRaisesRegex(self.gate["Failure"], "invalid vm_stat measurement"):
