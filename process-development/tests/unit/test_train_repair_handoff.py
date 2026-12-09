@@ -71,6 +71,20 @@ class TrainRepairHandoffTests(unittest.TestCase):
         from kit.runtime.review_repair import conflict_for_pull
         self.assertIsNone(conflict_for_pull([self.drop], dict(pr=441,head=self.head)))
 
+    def test_successor_with_inherited_workers_refreshes_train_rejections_once_in_the_same_epoch(self):
+        from kit.runtime.review_repair import refresh_after_start
+        self.store.state["directorLaunch"] = dict(id="first")
+        self.route()
+        digest = self.publish()
+        self.store.state["directorLaunch"] = dict(id="second")
+        channel = SimpleNamespace(store=self.store, enabled=lambda:True,
+                                  cfg=dict(machine="m", project="r", witness=str(self.witness)))
+        packet = dict(iteration="week", items=[self.item], needsReview=[])
+        refresh_after_start(channel, dict(slug="r"), lambda *_:packet)
+        route = self.store.state["repairQueue"]["routes"][0]
+        self.assertEqual(route.get("trainRejection", {}).get("record"), digest)
+        refresh_after_start(channel, dict(slug="r"), lambda *_:self.fail("duplicate inventory"))
+
     def test_repair_and_normal_development_respect_each_others_write_claims(self):
         from kit.runtime.admission import check_files, LaunchHeld
         from kit.runtime.review_repair import reserve_repair_files

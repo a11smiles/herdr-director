@@ -314,16 +314,24 @@ def collect(cfg,store,epoch,slot,binding,today,*,read_inventory=inventory):
     return save_inventory(cfg,store,epoch,slot,packet)
 
 
+def current_inventory(state):
+    queue = state.get("repairQueue") or {}
+    return (queue.get("epoch") == state["epoch"]
+            and queue.get("directorLaunch") == (state.get("directorLaunch") or {}).get("id"))
+
+
 def refresh_after_start(director,binding,read_inventory=inventory):
     from datetime import date
     _,state = director.store.read()
     epoch = state["epoch"]
     queue = state.get("repairQueue") or {}
     owner = state.get("owner") or {}
+    launch = (state.get("directorLaunch") or {}).get("id")
     def authorized(live):
         return (director.enabled() and live.get("owner")==owner and owner.get("machine")==director.cfg["machine"]
+                and (live.get("directorLaunch") or {}).get("id")==launch
                 and binding["slug"]==director.cfg["project"]==live["project"] and not live.get("retirement"))
-    if not authorized(state) or queue.get("epoch")==epoch or not queue:
+    if not authorized(state) or current_inventory(state) or not queue:
         return
     packet = read_inventory(binding,date.today())
     return save_inventory(director.cfg,director.store,epoch,queue["slot"],packet,on_restart=authorized)
@@ -337,7 +345,7 @@ def save_inventory(cfg,store,epoch,slot,packet,*,on_restart=None):
         if (state.get("owner") or {}).get("machine") != cfg["machine"]:
             raise Refused("repair inventory lost ownership")
         if on_restart:
-            if not on_restart(state) or state.get("repairQueue",{}).get("epoch")==epoch:
+            if not on_restart(state) or current_inventory(state):
                 return
             record = {}
         else:
@@ -378,6 +386,8 @@ def save_inventory(cfg,store,epoch,slot,packet,*,on_restart=None):
         record.update(state="complete",receipt=evidence,iteration=packet["iteration"],routes=routes,
                       needsReview=packet["needsReview"])
         state["repairQueue"] = dict(slot=slot,epoch=epoch,routes=routes,evidence=evidence)
+        if (state.get("directorLaunch") or {}).get("id"):
+            state["repairQueue"]["directorLaunch"] = state["directorLaunch"]["id"]
         try:
             store.append(tip,state)
             return record
@@ -393,12 +403,12 @@ def route_existing(director):
     _,state = director.store.read()
     queue = state.get("repairQueue",{})
     epoch = state["epoch"]
-    if queue and queue.get("epoch")!=epoch:
+    if queue and not current_inventory(state):
         from .config import project_binding
         refresh_after_start(director,project_binding(director.cfg["worktree"]))
         _,state = director.store.read()
         queue = state.get("repairQueue",{})
-    if (queue.get("epoch") != epoch or (state.get("owner") or {}).get("machine") != director.cfg["machine"]
+    if (state["epoch"] != epoch or not current_inventory(state) or (state.get("owner") or {}).get("machine") != director.cfg["machine"]
             or state.get("retirement")):
         return
     for route in queue["routes"]:

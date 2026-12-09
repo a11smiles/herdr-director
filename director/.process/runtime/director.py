@@ -65,8 +65,12 @@ def automation_window(cfg, state, run=subprocess.run):
 
 def archive_stopped_jobs(state):
     """Keep unfinished receipts for audit without scheduling them in the successor window."""
+    inherited = {action.get("cause") for action in state.get("actions", {}).values()
+                 if action.get("epoch") == state.get("epoch")
+                 and action.get("status") in {"reserved", "launched", "acknowledged"}
+                 and action.get("stage") in {"coaching", "coaching-qa", "coaching-metadata"}}
     for slot, job in list(state.get("jobs", {}).items()):
-        if job["state"] != "complete":
+        if job["state"] != "complete" and slot not in inherited:
             state.setdefault("stoppedJobs", {})[slot] = state["jobs"].pop(slot)
 
 
