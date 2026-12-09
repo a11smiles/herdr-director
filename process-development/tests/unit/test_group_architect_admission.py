@@ -19,6 +19,29 @@ class ConcurrentStore(MemoryStore):
 
 
 class GroupArchitectAdmissionTests(unittest.TestCase):
+    def test_conflicting_sibling_claim_is_remeasured_before_any_worker_launch(self):
+        from kit.runtime.admission import LaunchHeld
+        store = MemoryStore()
+        store.tip = 1
+        for issue in (1, 2):
+            begin_task(store.state, issue, ["Deliver the update"])
+            store.state["tasks"][str(issue)].update(startGroup="group", slotEpoch=1)
+        def measure(state, issue):
+            claim = dict(policy="launch-rules", writeFiles=["/repo/shared"], hotFiles=[])
+            if state["tasks"]["2"].get("launchAdmission"):
+                raise LaunchHeld("overlapping write scope")
+            tip, sibling = store.read()
+            sibling["tasks"]["2"]["launchAdmission"] = claim
+            store.append(tip, sibling)
+            return claim
+        send = Mock()
+        broker = Broker("r", store, Mock(), {"refinement": send}, clock=lambda: 100,
+                        project_admission=measure)
+        with self.assertRaisesRegex(LaunchHeld, "overlapping write scope"):
+            broker.apply(dict(schema=1, operation="dispatch", project="r", issue=1, epoch=1,
+                              stage="refinement", target="refinement", expires=160, cause="director/1"), "signed")
+        send.assert_not_called()
+
     def test_three_architects_share_one_admission_round_before_delivery(self):
         store = ConcurrentStore()
         store.tip = 1
