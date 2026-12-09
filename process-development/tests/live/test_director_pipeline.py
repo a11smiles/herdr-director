@@ -24,6 +24,11 @@ def read_json(*argv):
     return json.loads(subprocess.check_output(argv, text=True, timeout=45))
 
 
+def desktop_id(terminal, label):
+    machine, separator, _ = terminal.rpartition("/")
+    return machine + separator + label
+
+
 def archived(settings, suffix, digest):
     data = (Path(settings["witness"]).with_suffix(suffix)/digest).read_bytes()
     if hashlib.sha256(data).hexdigest()!=digest:
@@ -79,7 +84,7 @@ class DirectorPipeline(unittest.TestCase):
         terminal = read_json("hc","get","--json",origin)
         self.assertEqual(Path(terminal["cwd"]).resolve(),Path(settings["worktree"]).resolve())
         self.assertEqual(terminal["state"],"live")
-        director_space = terminal["labels"]["herdr.space"]
+        director_space = desktop_id(origin, terminal["labels"]["herdr.space"])
         observe_only = os.environ.get("DIRECTOR_E2E_OBSERVE")=="1"
         fixture = None
         if os.environ.get("DIRECTOR_E2E_BOARD"):
@@ -137,13 +142,14 @@ class DirectorPipeline(unittest.TestCase):
                         labels = row["labels"]
                         self.assertEqual(labels["process.action"],receipt)
                         self.assertEqual(labels["process.project"],project)
-                        group = labels["herdr.space"]
+                        group = desktop_id(worker, labels["herdr.space"])
+                        tab = desktop_id(worker, labels["herdr.tab"])
                         self.assertNotEqual(group,director_space)
                         self.assertEqual(spaces.setdefault(issue,group),group)
                         self.assertEqual(len(set(spaces.values())),len(spaces))
-                        self.assertNotIn(labels["herdr.tab"],[item[1] for item in tabs.values()])
+                        self.assertNotIn(tab,[item[1] for item in tabs.values()])
                         self.assertNotIn(worker,[item[0] for item in tabs.values()])
-                        tabs[receipt] = (worker,labels["herdr.tab"])
+                        tabs[receipt] = (worker,tab)
                     if receipt in tabs and receipt not in visible:
                         screen = desktop.get(spaces[issue],{})
                         role = settings["targets"][stage]["role"]
