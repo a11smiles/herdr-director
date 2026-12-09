@@ -88,6 +88,10 @@ class IssueTeamTests(unittest.TestCase):
                 wake_architect(self.channel,Path(tmp),self.state,lead)
             send.assert_called_once()
             self.assertEqual(send.call_args.args[0],["hc","send","t2","resume"])
+            self.state["tasks"]={"413":{"stage":"development","approvedPlan":"abc","started":{"plan":"abc"}}}
+            for _ in range(2):
+                wake_architect(self.channel,Path(tmp),self.state,lead)
+            self.assertEqual(send.call_count,2)
 
     def test_team_releases_only_after_its_own_ready_verdict_is_published(self):
         from kit.runtime.issue_team import record_team_verdict

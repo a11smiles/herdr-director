@@ -243,7 +243,9 @@ def wake_architect(channel,area,state,lead):
                     if row.get("architectRequest",{}).get("lead")==lead["id"] and row["status"]=="settled")
     if not receipts:
         return
-    path=area/("wake-"+hashlib.sha256(canonical([receipts,lead.get("reviewVerdict")])).hexdigest())
+    task=state.get("tasks",{}).get(str(lead["issue"]),{})
+    started=(task.get("started") or {}).get("plan")
+    path=area/("wake-"+hashlib.sha256(canonical([receipts,lead.get("reviewVerdict"),started])).hexdigest())
     if path.exists() or not channel.enabled():
         return
     _,live=channel.store.read()
