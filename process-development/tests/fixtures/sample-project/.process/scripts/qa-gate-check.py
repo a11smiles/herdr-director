@@ -453,6 +453,10 @@ def check_scanning(number, slug,head=None,allow_billing=False):
         raise BadInput("gh pr checks exited %d: %s" % (code, first_line(err)))
     else:
         checks = need(parse(out, "gh pr checks"), list, "gh pr checks")
+    return scanning_problems(number,slug,head,checks,allow_billing)
+
+
+def scanning_problems(number,slug,head,checks,allow_billing=False):
     problems = check_problems(checks)
     failed = {c["name"] for c in checks if SCANNING.fullmatch(str(c.get("name"))) and c.get("bucket")=="fail"}
     if allow_billing and failed:
