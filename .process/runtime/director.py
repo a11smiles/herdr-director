@@ -253,15 +253,16 @@ def occupied_issues(state, terminals):
         if type(issue) is not int:
             continue
         task=state.get("tasks",{}).get(str(issue),{})
-        continuing=(task.get("scope_evidence") and task.get("stage") not in
+        unfinished=(bool(task) and task.get("stage") not in
                     {"complete","done","recover-development","await-split-delivery","owner-decision"}
                     and str(issue) not in state.get("landedTasks",{}))
+        continuing=unfinished and task.get("scope_evidence")
         adopted=state.get("migrationInventory",{}).get(str(issue),{})
         if (action.get("existingPr") and adopted.get("pr")==action["existingPr"] and
                 (adopted.get("completionCheck") or {}).get("next")!="complete" and
                 state.get("directorHandoffs",{}).get(str(action.get("epoch")),{}).get(action["id"])!="already-finished"):
             continuing=True
-        if ((terminal in terminals and action["status"]!="settled") or (action.get("epoch",state.get("epoch"))==state.get("epoch")
+        if ((terminal in terminals and (action["status"]!="settled" or unfinished)) or (action.get("epoch",state.get("epoch"))==state.get("epoch")
                 and (action["status"]!="settled" or continuing))):
             occupied.add(issue)
     for review in state.get("taskPRReviewAttempts",{}).values():
