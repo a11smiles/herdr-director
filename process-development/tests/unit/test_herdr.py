@@ -4,6 +4,22 @@ from kit.runtime.herdr import start_director, helper, ask, launched, live_termin
 
 
 class HerdrTests(unittest.TestCase):
+    def test_worker_launch_names_the_actual_desktop_tab_in_its_own_issue_space(self):
+        from unittest.mock import Mock
+        import json
+        from kit.runtime.herdr import name_desktop_worker
+        run=Mock()
+        argv=helper("t1","task-one","/repo","a"*64,["worker"],project="org/glory",issue=413,role="developer")
+        labels=dict(v.split("=",1) for v in argv if v.startswith("herdr."))
+        tab=dict(id=labels["herdr.tab"],name="1",terminals=[dict(terminal="t2")])
+        run.return_value.stdout=json.dumps(dict(spaces=[dict(id=labels["herdr.space"],name="repo",tabs=[tab])]))
+        name_desktop_worker(argv,"t2",run=run)
+        calls=[c.args[0] for c in run.call_args_list[1:]]
+        self.assertEqual([c[2] for c in calls],["space.rename","tab.rename"])
+        self.assertEqual([c[-1] for c in calls],["glory #413","developer-413"])
+        self.assertIn("herdr.space="+calls[0][4],argv)
+        self.assertIn("herdr.tab="+calls[1][4],argv)
+
     def test_capacity_queries_only_this_projects_workers_and_excludes_remote_terminals(self):
         listing = '{"terminals":[{"address":"t1"},{"address":"t2","status":"idle"},{"address":"other/t1"}]}'
         def observe(argv, **kwargs):
@@ -33,7 +49,8 @@ class HerdrTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--parent") + 1], "mini/t1")
         for receipt in ("1" * 64, "2" * 64):
             argv = helper("mini/t1", "task-1", "/repo", receipt, ["worker"], **params)
-            self.assertEqual(argv[argv.index("--name")+1], "qa-analyst-413")
+            self.assertEqual(argv[argv.index("--name")+1], "task-1",
+                             "hc aliases must remain unique per launch even while a prior worker is open")
             labels = {argv[i + 1] for i in range(argv.index("--")) if argv[i] == "--label"}
             self.assertEqual(labels, {"process.action=" + receipt, "process.project=org/glory",
                                       next(l for l in cmd if l.startswith("herdr.space=issue-") and l.endswith("-413")),

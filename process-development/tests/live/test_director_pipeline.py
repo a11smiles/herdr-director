@@ -7,6 +7,7 @@ already issued by the operator. The test never names an issue to the Director,
 calls dispatch, settles an action, or changes tracker status.
 """
 import json
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -18,12 +19,31 @@ def read_json(*argv):
     return json.loads(subprocess.check_output(argv, text=True, timeout=45))
 
 
+def archived(settings, suffix, digest):
+    data = (Path(settings["witness"]).with_suffix(suffix)/digest).read_bytes()
+    if hashlib.sha256(data).hexdigest()!=digest:
+        raise AssertionError("Evidence digest mismatch: "+digest)
+    return data
+
+
+def verify_development(settings,action):
+    project = hashlib.sha256(settings["project"].encode()).hexdigest()
+    area = Path(settings["checkoutRoot"])/(project+"-"+action["id"])
+    head = action["head"]
+    git = ["git","--git-dir",str(area/("verified-"+head+".git"))]
+    changed = subprocess.check_output([*git,"diff-tree","--root","--no-commit-id","--name-only","-r",head],
+                                      text=True,timeout=15).splitlines()
+    if not changed:
+        raise AssertionError("Developer's reported commit contains no changed files")
+    return head
+
+
 class DirectorPipeline(unittest.TestCase):
     def test_one_start_produces_work_in_two_independent_issue_sessions(self):
         config = Path(os.environ["DIRECTOR_E2E_CONFIG"])
         origin = os.environ["DIRECTOR_E2E_TERMINAL"]
         settings = json.loads(config.read_text())
-        broker = Path.home()/".process/bin/process-broker"
+        broker = config.resolve().parents[1]/"bin/process-broker"
         def snapshot():
             return read_json(broker, "state", "--config", config)["state"]
 
@@ -35,12 +55,15 @@ class DirectorPipeline(unittest.TestCase):
         observe_only = os.environ.get("DIRECTOR_E2E_OBSERVE")=="1"
         if not observe_only:
             prior = snapshot()
+            self.assertTrue(project.split("/")[-1].startswith("herdr-process-vetting-"),
+                            "Only the disposable qualification project accepts a test-issued start")
             self.assertFalse(prior.get("owner"), "The test needs an unclaimed project for a new start")
             subprocess.run(["hc","send",origin,"start"],check=True,timeout=20)
         seconds = int(os.environ.get("DIRECTOR_E2E_SECONDS","1800"))
         deadline = time.monotonic()+seconds
         spaces = {}
         tabs = {}
+        visible = set()
         epoch = None
         progress = {}
         owned = set()
@@ -59,6 +82,7 @@ class DirectorPipeline(unittest.TestCase):
                         owned.add(int(issue))
                 rows = read_json("hc","ls","--all","--json","--label","process.project="+project)
                 by_address = {r["address"]:r for r in rows["terminals"]}
+                desktop = {s["id"]:s for s in read_json("herdr-app","ls")["spaces"]}
                 for action in state["actions"].values():
                     issue,stage = action["issue"],action["stage"]
                     if action["epoch"]!=epoch or issue not in owned or stage not in stages:
@@ -74,14 +98,18 @@ class DirectorPipeline(unittest.TestCase):
                         self.assertNotEqual(group,director_space)
                         self.assertEqual(spaces.setdefault(issue,group),group)
                         self.assertEqual(len(set(spaces.values())),len(spaces))
-                        role = settings["targets"][stage]["role"]
-                        for prefix in ("codex-","claude-","copilot-"):
-                            role = role.removeprefix(prefix)
-                        self.assertEqual(row["name"],f"{role}-{issue}")
                         self.assertNotIn(labels["herdr.tab"],[item[1] for item in tabs.values()])
                         self.assertNotIn(worker,[item[0] for item in tabs.values()])
                         tabs[receipt] = (worker,labels["herdr.tab"])
-                    if receipt not in tabs or action["status"]!="settled" or action["disposition"]!="approved":
+                    if receipt in tabs and receipt not in visible:
+                        screen = desktop.get(spaces[issue],{})
+                        role = settings["targets"][stage]["role"]
+                        for prefix in ("codex-","claude-","copilot-"):
+                            role = role.removeprefix(prefix)
+                        if any(t["id"]==tabs[receipt][1] and t["name"]==f"{role}-{issue}"
+                               and any(p["terminal"]==worker for p in t["terminals"]) for t in screen.get("tabs",[])):
+                            visible.add(receipt)
+                    if receipt not in visible or action["status"]!="settled" or action["disposition"]!="approved":
                         continue
                     self.assertTrue(action.get("acknowledgedAt"))
                     work = progress.setdefault(issue,{})
@@ -89,10 +117,17 @@ class DirectorPipeline(unittest.TestCase):
                     if stage=="refinement" and action.get("assessment"):
                         work[stage] = action["assessment"]
                     if stage=="plan" and action.get("plan")==task.get("approvedPlan") and action.get("plan"):
+                        plan = archived(settings,".plans",action["plan"]).decode()
+                        for criterion in task["criteria"]:
+                            self.assertIn(criterion,plan)
                         work[stage] = action["plan"]
                     if stage=="development" and action.get("head") and action["head"]!=action.get("inputHead"):
-                        work[stage] = action["head"]
+                        work[stage] = verify_development(settings,action)
                     if stage=="qa" and action.get("assessment") and action.get("inputHead")==work.get("development") and work.get("development"):
+                        qa = json.loads(archived(settings,".qa-evidence",action["assessment"]))
+                        self.assertEqual((qa["issue"],qa["head"],qa["plan"]),(issue,work["development"],task["approvedPlan"]))
+                        self.assertEqual(len(qa["criteria"]),len(task["criteria"]))
+                        self.assertTrue(all(row["evidence"] for row in qa["criteria"]))
                         work[stage] = action["assessment"]
                 if sum(all(stage in work for stage in stages) for work in progress.values())>=2:
                     print(json.dumps(dict(epoch=epoch,issues=progress,sessions=spaces,tabs=tabs),sort_keys=True))
