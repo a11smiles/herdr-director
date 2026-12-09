@@ -93,7 +93,9 @@ def main():
             sys.exit("Run director-start in an ordinary Herdr project terminal")
         cwd = os.getcwd()
     message = route(cwd,source)
-    if not hook:
+    if hook:
+        print(json.dumps({"continue": False, "stopReason": message}))
+    else:
         print(message)
     return 0
 
