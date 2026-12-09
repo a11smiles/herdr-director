@@ -275,6 +275,17 @@ try {
     git("merge-base","--is-ancestor",base,request.head);
     const notes = {};
     const commits = git("rev-list",base+".."+request.head).split("\n").filter(Boolean);
+    const laneFile = path.join(grant,"commit-lane");
+    if (fs.existsSync(laneFile)) {
+      const expected = fs.readFileSync(laneFile,"utf8");
+      for (const commit of commits) {
+        const message = git("show","-s","--format=%B",commit);
+        const lanes = [...message.matchAll(/^[ \t]*(?:[-*][ \t]+)?Lane:[ \t]*([A-Za-z]*)/gm)];
+        if (lanes.length !== 1 || lanes[0][1] !== expected) {
+          throw Error("Commit " + commit + " must contain exactly one Lane: " + expected + " line before settlement.");
+        }
+      }
+    }
     const added = new Set(commits);
     for (const line of git("notes","--ref=agent","list").split("\n").filter(Boolean)) {
       const [blob,commit] = line.split(" ");
