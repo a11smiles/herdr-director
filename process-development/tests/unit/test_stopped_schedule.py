@@ -6,10 +6,12 @@ from kit.runtime.director import archive_stopped_jobs
 
 class StoppedScheduleTests(unittest.TestCase):
     def test_replacement_keeps_the_job_required_to_settle_each_inherited_coach(self):
-        for stage in ("coaching", "coaching-qa"):
+        for stage in ("coaching", "coaching-qa", "coaching-metadata", "security"):
             with self.subTest(stage=stage):
+                assignment = ({"cause": "security/signed-evidence", "slot": "active-slot"}
+                              if stage == "security" else {"cause": "active-slot"})
                 state = {"epoch": 2, "actions": {"worker": {
-                    "epoch": 2, "stage": stage, "status": "acknowledged", "cause": "active-slot"}},
+                    "epoch": 2, "stage": stage, "status": "acknowledged", **assignment}},
                     "jobs": {"active-slot": {"state": "reserved"}, "old-slot": {"state": "reserved"}}}
                 archive_stopped_jobs(state)
                 archive_stopped_jobs(state)
