@@ -114,11 +114,13 @@ class Lock:
 def cron_field(text, lo, hi):
     out = set()
     for part in text.split(","):
+        if not re.fullmatch(r"(?:\*|[0-9]+(?:-[0-9]+)?)(?:/[0-9]+)?", part):
+            raise ValueError(f"invalid cron field: {text}")
         step = 1
         if "/" in part:
             part, s = part.split("/", 1)
             step = int(s)
-        if part in ("*", ""):
+        if part == "*":
             a, b = lo, hi
         elif "-" in part:
             a, b = (int(x) for x in part.split("-", 1))
