@@ -159,7 +159,9 @@ try {
     delete request.head;
   }
   const coaching = path.join(grant, "coaching-source.json");
-  if (["ack","settle"].includes(operation) && fs.existsSync(coaching) && process.env.PROCESS_COACHING_HOME) {
+  function collectCoaching(request) {
+    const operation = request.operation;
+    if (!["ack","settle"].includes(operation) || !fs.existsSync(coaching) || !process.env.PROCESS_COACHING_HOME) return;
     const {harness} = JSON.parse(fs.readFileSync(coaching));
     const previous = path.join(out, operation + ".json");
     if (fs.existsSync(previous)) {
@@ -188,6 +190,14 @@ try {
       catch (error) { if (error.code !== "EEXIST" || !fs.readFileSync(record).equals(raw)) throw error; }
     }
   }
+  let implicitAck;
+  if (operation === "settle" && assignment.stage === "backlog-filing" && !fs.existsSync(path.join(out, "ack.json"))) {
+    const terminal = process.env.HC_TERMINAL_ID;
+    if (!terminal) throw Error("terminal identity required to acknowledge backlog filing");
+    implicitAck = {...assignment, operation:"ack", target:terminal, expires:request.expires};
+    collectCoaching(implicitAck);
+  }
+  collectCoaching(request);
   if (operation === "settle" && assessing) {
     if (!findingPath || !["approved","revision-required"].includes(outcome)) throw Error("supply a delivery assessment");
     let data = fs.readFileSync(findingPath);
@@ -417,11 +427,7 @@ try {
       fs.rmSync(temp, {force:true});
     }
   }
-  if (operation === "settle" && assignment.stage === "backlog-filing" && !fs.existsSync(path.join(out, "ack.json"))) {
-    const terminal = process.env.HC_TERMINAL_ID;
-    if (!terminal) throw Error("terminal identity required to acknowledge backlog filing");
-    publishSignedRequest({...assignment, operation:"ack", target:terminal, expires:request.expires});
-  }
+  if (implicitAck) publishSignedRequest(implicitAck);
   publishSignedRequest();
   if (operation === "rate-limit") {
     const response = path.join(grant,"wake-"+target+".json");
