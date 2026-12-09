@@ -70,7 +70,9 @@ def launch_pending(channel,area,owner,epoch,key,row):
         nonce=str(uuid.uuid5(uuid.NAMESPACE_URL,row["source"]))
         return bool(channel.dispatch(area,dict(issue=issue,nonce=nonce),live))
     except CapacityFull:
-        return False
+        # A first dispatch can wait for its slot. An interrupted developer
+        # already owns an outstanding recovery deadline.
+        return row["next"] != "recover-development"
     except (Refused,Conflict,OSError,ValueError,subprocess.SubprocessError):
         return False
 
