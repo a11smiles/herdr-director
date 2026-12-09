@@ -44,7 +44,7 @@ class RepairChoiceTests(unittest.TestCase):
         action.update(repairPr=11, inputHead="a"*40, criteria=[criterion])
         receipt = action["id"]
         acknowledge(state,receipt,1,"t2")
-        state["migrationInventory"] = {"7":{"registration":{}}}
+        state["migrationInventory"] = {"7":{"registration":{"historyBaseline":{"remaining":{"development":2,"governor":1}}}}}
         with tempfile.TemporaryDirectory() as tmp:
             cfg = dict(project="r", machine="m", checkoutRoot=tmp, witness=tmp+"/head",
                        governorEvidence=tmp+"/evidence",targets={"development":{"role":"developer"}})
@@ -68,4 +68,17 @@ class RepairChoiceTests(unittest.TestCase):
             reply = json.loads((area/"grant"/name).read_bytes())
             self.assertEqual((reply["receipt"],reply["route"],reply["choice"]),(receipt,"implement","combine"))
             self.assertNotIn("7",store.state.get("tasks",{}))
+            settle(store.state,receipt,1,"revision-required")
+            successor=reserve(store.state,7,"development","replacement",1,train_repair=True)
+            successor.update(repairPr=11,inputHead="a"*40,criteria=[criterion])
+            replacement=successor["id"]
+            acknowledge(store.state,replacement,1,"t3")
+            new_area=action_area(cfg,replacement)
+            (new_area/"outbox").mkdir(parents=True)
+            (new_area/"grant").mkdir()
+            (new_area/"outbox"/name).touch()
+            with patch("kit.runtime.implementation_choice.signed_report",return_value=(dict(request,cause=replacement),"b"*64,json.dumps(proposal))):
+                handle_choices(cfg,store,Mock(),model)
+            replay=json.loads((new_area/"grant"/name).read_bytes())
+            self.assertEqual((replay["receipt"],replay["route"],replay.get("choice")),(replacement,"implement","combine"))
             model.assert_called_once()
