@@ -36,7 +36,9 @@ def deliver_handoff(channel,owner,epoch,key):
 def finish_handoff(store, owner, epoch, key, claim, delivered):
     for _ in range(8):
         tip,state=store.read()
-        entries=state["directorHandoffs"][str(epoch)]
+        entries = state.get("directorHandoffs", {}).get(str(epoch), {})
+        if state["epoch"] != epoch or state["owner"] != owner or entries.get(key) != claim:
+            return
         if not delivered:
             entries.pop(key,None)
         else:
