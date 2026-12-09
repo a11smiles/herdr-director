@@ -16,6 +16,74 @@ from test_effects import MemoryStore
 
 
 class ProjectLinkTests(unittest.TestCase):
+    def test_native_debt_filing_keeps_first_placement_when_a_retry_crosses_capacity(self):
+        root=Path(__file__).resolve().parents[2]
+        status=SimpleNamespace(OWNER_FIELD="organization",PROJECT_FILE=str(root/".process/project.json"),QUESTION_LABEL="question",REPOSITORY="o/r",Failure=ValueError,
+                               status_ids=lambda _:["board"],PROJECT=2,RateLimited=TimeoutError)
+        with patch.dict(sys.modules,dict(set_status=status,state=SimpleNamespace(),edit_issue=SimpleNamespace())), \
+                patch.object(sys,"path",sys.path.copy()):
+            native=runpy.run_path(str(root/"kit/scripts/new_issue.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            body=Path(tmp)/"body"
+            body.write_text("### Acceptance criteria\n- [ ] 1. The improvement is observable.\n")
+            spec=native["Spec"]("Improvement",str(body),"Todo","Requirement","Later",["debt"],4,[],body.read_text(),2,10)
+            parent=native["Parent"](4,"Feature","Later")
+            settle=Mock(return_value=0)
+            field=dict(id="I")
+            stubs=dict(validate_remote=Mock(),read_parent=lambda _:parent,read_blockers=lambda *_:([],[]),
+                       plan_iteration=lambda *_:("Future B","debt",("I","B"),[],None),removal_lines=lambda *_:[],
+                       make_links=Mock(),iteration_moves=lambda *_:[],settle=settle,naming=lambda links,fn:fn(),furthest_feature=Mock(return_value=0),
+                       iteration_field=lambda:field,iterations=lambda _:[],is_current=lambda *_:False,
+                       iteration_ids=lambda _,name:("I","A"),create_issue=Mock(side_effect=AssertionError))
+            received=Mock(return_value=SimpleNamespace(returncode=0,stdout=json.dumps(dict(number=14,token="b"*48,
+                          reuse=False,iteration="Future A"))))
+            file=native["new_issue"]
+            with patch.dict(file.__globals__,stubs),patch.dict("os.environ",PROCESS_DEBT_FINDING="a"*64), \
+                    patch("subprocess.run",received),contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(file(spec),0)
+            self.assertEqual(received.call_args.args[0][1:],["create-debt","--project",root])
+            self.assertEqual(json.loads(received.call_args.kwargs["input"])["proposal"]["iteration"],"Future B")
+            expected=settle.call_args.args[3]
+            self.assertEqual((expected["Iteration"],expected["Status"],expected["Blocked-by"]),("Future A","Todo",[]))
+            self.assertTrue(expected["Body"].startswith("<!-- process-debt:"))
+            normal=spec._replace(labels=["tooling"])
+            with patch.dict(file.__globals__,dict(stubs,read_back=lambda _:dict(Status=None))), \
+                    patch.dict("os.environ",PROCESS_PLANNED_REQUIREMENT="a"*64),patch("subprocess.run",received), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(file(normal),0)
+            self.assertEqual(received.call_args.args[0][1:],["create-requirement","--project",root])
+            self.assertTrue(settle.call_args.args[3]["Body"].startswith("<!-- process-planning:"))
+            main=native["main"]
+            with patch.dict(main.__globals__,dict(local_spec=lambda args:(spec,0,""),reported=Mock(side_effect=AssertionError))):
+                self.assertEqual(main(["--check-only","fixture"]),0)
+
+    def test_normal_edit_routes_only_requirement_task_links_through_the_broker(self):
+        root=Path(__file__).resolve().parents[2]
+        def reported(_name,call,_errors):
+            return call()
+        status=SimpleNamespace(OWNER_FIELD="organization",PROJECT_FILE=str(root/".process/project.json"),REPOSITORY="o/r",QUESTION_LABEL="question",gh=Mock(),Failure=ValueError,reported=reported,
+                               api_listing=lambda *_:[dict(number=8)],type_name=lambda row,_:row["type"]["name"])
+        with patch.dict(sys.modules,dict(set_status=status,edit_issue=SimpleNamespace(),state=SimpleNamespace())), \
+                patch.object(sys,"path",sys.path.copy()):
+            sys.modules["new_issue"]=SimpleNamespace(**runpy.run_path(str(root/"kit/scripts/new_issue.py")))
+            main=runpy.run_path(str(root/"kit/scripts/edit_issue.py"))["main"]
+        reply=SimpleNamespace(returncode=0,stdout=json.dumps(dict(requirement=7,task=8,linked=True)))
+        parent=dict(id=71,type=dict(name="Requirement"))
+        child=dict(id=81,type=dict(name="Task"))
+        with patch("subprocess.run",return_value=reply) as broker,contextlib.redirect_stdout(io.StringIO()):
+            status.gh.side_effect=[parent,child]
+            self.assertEqual(main(["sub-issue","7","8"]),0)
+            self.assertEqual(broker.call_args.args[0][1:],["link-task","--project",root,"--requirement","7","--task","8"])
+            status.gh.side_effect=[parent,dict(child,type=dict(name="Question")),{}]
+            self.assertEqual(main(["sub-issue","7","8"]),0)
+            broker.assert_called_once()
+            self.assertIn("POST",status.gh.call_args.args)
+            status.gh.side_effect=[dict(parent,type=dict(name="Task")),child]
+            with contextlib.redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(main(["sub-issue","7","8"]),2)
+            self.assertIn("#7 is Task",error.getvalue())
+            self.assertEqual(status.gh.call_args.args,("api","repos/o/r/issues/8"))
+
     def test_native_task_filing_uses_the_original_parent_iteration_and_resumes_missing_blockers(self):
         root = Path(__file__).resolve().parents[2]
         status = SimpleNamespace(QUESTION_LABEL="question", REPOSITORY="o/r", Failure=ValueError,
