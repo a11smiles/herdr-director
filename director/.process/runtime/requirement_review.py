@@ -47,7 +47,7 @@ def scope_conflicts(items,rows,tasks):
     failures=[]
     for row in rows:
         if (not isinstance(row,dict) or set(row)!={"kind","reason","citations"} or
-                row["kind"] not in {"contradiction","duplicate-owner","dependency-conflict"} or not description(row["reason"])
+                row["kind"] not in ("contradiction","duplicate-owner","dependency-conflict") or not description(row["reason"])
                 or not isinstance(row["citations"],list) or len(row["citations"])<2):
             raise Refused("scope conflict needs its type, reason and both affected criteria")
         affected=set()
