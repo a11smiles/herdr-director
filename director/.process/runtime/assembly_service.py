@@ -22,6 +22,7 @@ from .plans import read_plan,save_bytes
 from .pull_review import review_checkout,ReviewEvidenceChanged
 from .train_source import git
 from .train_provenance import draft_provenance, SCRIPTED_PROVENANCE_STEPS, script_verdict
+from .promotion_record import member_failures
 from .train_report import publish_report,report_confirmed
 from .train_bisect import train_prefixes,next_probe
 
@@ -112,7 +113,7 @@ class AssemblyService:
 
     def advance(self,*,capture=assembly_inputs,assemble=assemble_snapshot,build=build_bundle,screen=screen_train,
                 publish=publish_build,metadata=train_metadata,provenance=draft_provenance,report=publish_report,
-                isolate=isolate_build_failure,empty=publish_empty):
+                isolate=isolate_build_failure,empty=publish_empty,member_checks=member_failures):
         if not self.enabled():
             return
         storage = Path(self.cfg["witness"]).with_suffix(".build-evidence")
@@ -136,7 +137,8 @@ class AssemblyService:
                 step = job.get("next","screen-train")
                 if step in {"screen-train","assemble-train"}:
                     drops = job.get("buildDrops",{})
-                    included = [r for r in job["candidates"] if str(r["pr"]) not in drops]
+                    reported = {r["pr"] for r in job.get("reportedMemberDrops",[])}
+                    included = [r for r in job["candidates"] if str(r["pr"]) not in drops and r["pr"] not in reported]
                     packet = capture(binding,slot,included)
                     if "screened" in job:
                         screening = json.loads(read_plan(storage,job["screened"]))
@@ -148,7 +150,7 @@ class AssemblyService:
                     if packet["prior"] and not packet["prior"]["draft"]:
                         update = dict(state="complete",result="train-under-test",receipt=save_bytes(storage,canonical(packet["prior"])))
                     elif not packet["prs"]:
-                        update = (dict(next="report-empty-assembly") if drops else
+                        update = (dict(next="report-empty-assembly") if drops or reported else
                                   dict(state="complete",result="empty-train",receipt=save_bytes(storage,canonical(packet))))
                     elif step=="screen-train" and ({"exemptionCheck","exemptionVerifier"} & binding["project"].get("train",{}).keys()):
                         with review_checkout(binding) as trusted:
@@ -166,10 +168,27 @@ class AssemblyService:
                             result = assemble(binding,packet,at,self.cfg["workerImage"],bundle)
                             digest = file_digest(bundle)
                             os.replace(bundle,storage/digest)
-                        evidence = save_bytes(storage,canonical(result))
                         record = result["record"]
+                        if reported:
+                            record["dropped"].extend(job["reportedMemberDrops"])
+                        evidence = save_bytes(storage,canonical(result))
                         update = dict(assembly=evidence,bundle=digest,head=record["head"],base=record["base"],
                                       next="verify-build" if record["included"] else "report-empty-assembly")
+                        failed=member_checks(binding,record["included"])
+                        if failed:
+                            update.update(next="report-member-failures",failedMembers=failed)
+                elif step=="report-member-failures":
+                    from .promotion_rebuild import publish_drops
+                    _,live = self.store.read()
+                    check_epoch(live,state["epoch"])
+                    if not self.enabled() or live["owner"]["machine"]!=self.cfg["machine"] or live["jobs"][slot]!=job:
+                        return
+                    record=json.loads(read_plan(storage,job["assembly"]))["record"]
+                    entries,receipt=publish_drops(binding,record,dict(head=record["head"]),
+                        dict(next="drop-failed-member-checks",failedMembers=job["failedMembers"]),
+                        storage,slot.rsplit("/",1)[-1],lock.fileno())
+                    update=dict(next="assemble-train",reportedMemberDrops=[*job.get("reportedMemberDrops",[]),*entries],
+                                memberDropReceipts=[*job.get("memberDropReceipts",[]),receipt])
                 elif step=="verify-build":
                     result = build(binding,storage,job,self.cfg["workerImage"])
                     if (result["project"],result["base"],result["head"],result["image"])!=(

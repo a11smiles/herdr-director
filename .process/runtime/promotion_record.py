@@ -169,14 +169,17 @@ class TrainRejected(Refused):
     """A measured final failure ends this promotion slot."""
 
 
-def current_train_checks(binding, train, run=subprocess.run):
+def current_train_checks(binding, train, run=subprocess.run, *, member=False):
     """Use the train PR's current job results. The commit rollup also counts superseded runs."""
     gate = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/qa-gate-check.py"))
-    result = run(["gh","pr","checks",str(train["pr"]),"--repo",binding["slug"],"--json","name,bucket"],
+    fields = "name,bucket,workflow,link" if member else "name,bucket"
+    result = run(["gh","pr","checks",str(train["pr"]),"--repo",binding["slug"],"--json",fields],
                  text=True,capture_output=True,timeout=90)
     if result.returncode not in (0,1,8) or not result.stdout.strip():
         return False
     checks = json.loads(result.stdout)
+    if member:
+        checks = member_check_rows(binding["slug"],checks)
     scanning = any(row["id"]=="codeql" for row in binding["project"].get("matrix",[]))
     if scanning and binding["project"].get("codeScanningBillingException") is True:
         names = {row["name"] for row in checks if row["bucket"]=="fail" and gate["SCANNING"].fullmatch(row["name"])}
@@ -187,11 +190,51 @@ def current_train_checks(binding, train, run=subprocess.run):
     if failed:
         raise TrainRejected("failed hosted checks: "+", ".join(failed))
     if scanning:
-        if gate["check_scanning"](str(train["pr"]),binding["slug"],train["head"],
-                                  binding["project"].get("codeScanningBillingException") is True):
+        if gate["scanning_problems"](str(train["pr"]),binding["slug"],train["head"],checks):
             return False
     return bool(checks) and all(row["bucket"] in (("pass",) if gate["SCANNING"].fullmatch(row["name"])
                                                   else gate["PASSING_CHECKS"]) for row in checks)
+
+
+def member_check_rows(slug,checks,*,read=query):
+    """The hosted train validator is applicable only to the assembled train."""
+    import re
+    result=[]
+    paths={}
+    pattern=r"https://github\.com/"+re.escape(slug)+r"/actions/runs/([0-9]+)/job/[0-9]+"
+    for row in checks:
+        match=re.fullmatch(pattern,row.get("link",""),re.IGNORECASE) if row.get("workflow")=="trusted-train" else None
+        if match:
+            run_id=match[1]
+            if run_id not in paths:
+                paths[run_id]=read(["api",f"repos/{slug}/actions/runs/{run_id}"])["path"]
+            if paths[run_id]==".github/workflows/trusted-train.yml":
+                continue
+        result.append(row)
+    return result
+
+
+def member_failures(binding,members,*,check=current_train_checks,refs=git,require_passing=False):
+    if not members:
+        return {}
+    expected={f'refs/pull/{row["pr"]}/head':row["head"] for row in members}
+    def confirm():
+        lines=refs(binding["root"],"ls-remote","--refs","origin",*expected).splitlines()
+        if {ref:sha for sha,ref in (line.split("\t") for line in lines)}!=expected:
+            raise ReviewEvidenceChanged("member head changed while reading its checks")
+    confirm()
+    failed={}
+    pending=False
+    for row in members:
+        try:
+            if not check(binding,row,member=True):
+                pending=True
+        except TrainRejected as error:
+            failed[str(row["pr"])]=dict(pr=row["pr"],issue=row["issue"],head=row["head"],message=str(error))
+    confirm()
+    if not failed and pending and require_passing:
+        return None
+    return failed
 
 
 def promote_verified(binding,observation,prepared,storage,lock,*,run=subprocess.run):

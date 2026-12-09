@@ -25,6 +25,7 @@ from .exemptions import screen_train
 from .principal_review import PrincipalUnavailable,principal_packet,verify_principal
 from .assembly_publish import train_metadata
 from . import promotion_finish,promotion_rebuild
+from .promotion_record import member_failures
 from .pull_review import ReviewEvidenceChanged
 from .authority import canonical
 from .plans import read_plan,save_bytes
@@ -132,11 +133,17 @@ def assembly_principal(binding,train,members):
         return dict(pr=train["pr"],head=train["head"],risk=floor,members=members,blockAtLevel=settings["security"]["blockAtLevel"])
 
 
-def prepare_open_train(binding, observation, *, record=read_record, metadata=review_metadata, aggregate=assembly_principal):
+def prepare_open_train(binding, observation, *, record=read_record, metadata=review_metadata, aggregate=assembly_principal, member_checks=member_failures):
     train = observation["train"]
     value = record(binding,train)
     if value["train"] != observation["branch"] or value["head"] != train["head"] or value["base"] != train["base"]:
         return dict(next="refresh-train-assembly")
+    try:
+        failed=member_checks(binding,value["included"])
+    except ReviewEvidenceChanged:
+        return dict(next="refresh-train-assembly")
+    if failed:
+        return dict(next="drop-failed-member-checks",failedMembers=failed)
     security = binding["project"].get("prMetadata",{}).get("security",{})
     threshold = security.get("principalMinLevel","R2")
     levels = ("R0","R1","R2","R3")
