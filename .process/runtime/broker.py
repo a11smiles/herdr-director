@@ -275,6 +275,8 @@ class Broker:
         if self.machine is not None and (state.get("owner") or {}).get("machine") != self.machine:
             raise Refused("only the active project broker can admit this operation")
         check_epoch(state, request["epoch"])
+        if op=="settle" and request.get("stage")=="issue-team":
+            raise Refused("the team remains assigned until the reviewer's Ready verdict is published")
         if op == "dispatch":
             if request["target"] != request["stage"] or request["target"] not in self.executor:
                 raise Refused("unregistered execution target")

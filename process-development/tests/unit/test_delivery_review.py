@@ -16,9 +16,9 @@ from test_effects import MemoryStore
 
 
 class DeliveryReviewTests(unittest.TestCase):
-    def test_director_delegates_existing_pr_to_qa_for_the_live_fetched_revision(self):
+    def test_architect_delegates_existing_pr_to_qa_for_the_live_fetched_revision(self):
         from types import SimpleNamespace
-        from kit.runtime.bootstrap import first_action
+        from kit.runtime.issue_team import admit_team,member_request
         from kit.runtime.director_channel import DirectorChannel
         from kit.runtime.reviewer_launch import verify_existing_qa
         with tempfile.TemporaryDirectory() as tmp:
@@ -49,20 +49,22 @@ class DeliveryReviewTests(unittest.TestCase):
             broker=SimpleNamespace(capacity=lambda:(3,["t2"]))
             channel=DirectorChannel(cfg,db,broker,None,enabled=lambda:True)
             self.addCleanup(channel.close)
+            lead=admit_team(channel,db.state,9,1)
+            lead.update(status="acknowledged",terminal="t4")
             pull=dict(state="OPEN",pr=19,head=head,base="main",headRepository="o/r",draft=False)
             task=dict(criteria=[dict(number=1,text="Render label",ticked=False)],qaRecords={},criterionProblems=[])
             checks=dict(checkRollup="PENDING",pendingChecks=["verify"])
             def dispatch():
-                return DirectorChannel.dispatch(channel,root,dict(issue=9),db.read()[1])
+                return member_request(channel,root,db.read()[1],lead,
+                                      dict(operation="dispatch-role",role="qa-analyst",issue=9,nonce="qa-request"))
             with patch("kit.runtime.iteration.check_iteration"),patch("kit.runtime.migration.linked_pull_inventory",return_value=dict(pulls=[pull])),patch("kit.runtime.reviewer_launch.task_evidence",return_value=task),patch("kit.runtime.reviewer_launch.inspect_pull",return_value=checks),patch("kit.runtime.reviewer_launch.helper",return_value=["echo",'{"address":"t3"}']) as helper:
                 self.assertEqual(dispatch()["next"],"await-existing-pr-ci")
                 helper.assert_not_called()
                 checks.update(checkRollup="SUCCESS",pendingChecks=[])
-                with patch("kit.runtime.director_channel.selection_queue",return_value={}),patch("kit.runtime.director_channel.register_selected",return_value=dict(next="resume-existing-pr",issue=9,delivery=dict(missingQa=[1]))):
-                    result=first_action(channel,root,self.state["owner"],1,clock=lambda:1)["action"]
+                result=dispatch()
                 self.assertEqual(dispatch(),result)
                 helper.assert_called_once()
-                self.assertEqual(helper.call_args.args[0],"t2")
+                self.assertEqual(helper.call_args.args[0],"t4")
             action=db.state["actions"][result["receipt"]]
             from kit.runtime.monitor import observe_missing_verdict
             observe_missing_verdict(cfg,db,action["id"],channel.enabled,
@@ -86,22 +88,10 @@ class DeliveryReviewTests(unittest.TestCase):
             self.assertNotIn("tasks",db.state)
             restarted=DirectorChannel(cfg,db,broker,None,enabled=lambda:True)
             self.addCleanup(restarted.close)
-            broker.capacity=lambda:(3,["t1","t2","t3"])
-            original_run=subprocess.run
-            with patch("kit.runtime.director_channel.find_director",return_value="t2"),patch("kit.runtime.herdr.find_director",return_value="t2"),patch("kit.runtime.task_completion.task_status",return_value="Not Ready"),patch("kit.runtime.bootstrap.subprocess.run") as command,patch("kit.runtime.bootstrap.time.time",return_value=60):
-                # Preserve the real Git checkout lookup; intercept only the terminal transport.
-                def transport(argv,*args,**kwargs):
-                    if argv[:2]==["hc","send"]:
-                        return subprocess.CompletedProcess(argv,0)
-                    return original_run(argv,*args,**kwargs)
-                command.side_effect=transport
-                restarted.scheduled_bootstrap(60)
-                restarted.boot_future.result(timeout=5)
-            sent=[call.args[0] for call in command.call_args_list if call.args[0][:2]==["hc","send"]]
-            self.assertEqual(len(sent),1)
-            self.assertEqual(sent[0][-1],"start")
-            self.assertEqual(db.state["directorHandoffs"]["1"][result["receipt"]],"delivered")
-            self.assertEqual(db.state["directorBootstrap"]["action"]["next"],"observe-capacity")
+            from kit.runtime.issue_team import wake_architect
+            with patch("kit.runtime.herdr.find_launch",return_value="t4"),patch("kit.runtime.issue_team.subprocess.run") as send:
+                wake_architect(restarted,root,db.state,lead)
+                send.assert_called_once_with(["hc","send","t4","resume"],check=True,capture_output=True,timeout=15)
 
     def setUp(self):
         self.state = new_state("o/r")

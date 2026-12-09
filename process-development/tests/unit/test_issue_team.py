@@ -1,0 +1,79 @@
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock,patch
+
+from kit.runtime.dispatch import Refused,new_state
+from kit.runtime.issue_team import admit_team,member_request
+
+
+class IssueTeamTests(unittest.TestCase):
+    def setUp(self):
+        self.state=new_state("org/repo")
+        self.state.update(epoch=2,owner=dict(machine="local",terminal="director"),
+                          migrationInventory={"413":dict(next="resume-existing-pr",pr=440,head="a"*40)})
+        self.channel=SimpleNamespace(cfg=dict(machine="local"),enabled=lambda:True,broker=SimpleNamespace(capacity=None))
+
+    def test_returning_pr_gets_one_architect_and_no_specialist_at_assignment(self):
+        action=admit_team(self.channel,self.state,413,2)
+        self.assertEqual(action["stage"],"issue-team")
+        self.assertEqual(admit_team(self.channel,self.state,413,2),action)
+        self.assertEqual(list(self.state["actions"]),[action["id"]])
+
+    def test_only_the_assigned_architect_can_request_a_specialist_for_its_own_issue(self):
+        lead=admit_team(self.channel,self.state,413,2)
+        lead.update(status="acknowledged",terminal="lead")
+        packet=dict(operation="dispatch-role",issue=413,role="qa-analyst",nonce="nonce")
+        self.channel.dispatch_member=Mock(return_value={"terminal":"qa"})
+        self.assertEqual(member_request(self.channel,None,self.state,lead,packet),{"terminal":"qa"})
+        for altered in (dict(packet,issue=414),dict(packet,operation="next")):
+            with self.assertRaises(Refused):
+                member_request(self.channel,None,self.state,lead,altered)
+        self.channel.dispatch_member.assert_called_once()
+
+    def test_director_dispatch_assigns_architect_and_refuses_a_named_specialist(self):
+        from kit.runtime.director_channel import DirectorChannel
+        self.channel.assign_team=Mock(return_value={"stage":"issue-team"})
+        packet=dict(issue=413,nonce="nonce")
+        self.assertEqual(DirectorChannel.dispatch(self.channel,None,packet,self.state)["stage"],"issue-team")
+        with self.assertRaises(Refused):
+            DirectorChannel.dispatch(self.channel,None,dict(packet,role="qa-analyst"),self.state)
+        self.channel.assign_team.assert_called_once_with(413,self.state)
+
+    def test_architect_receives_development_as_next_role_after_qa_rejects_the_delivered_head(self):
+        from kit.runtime.issue_team import team_status
+        head="a"*40
+        self.state["tasks"]={"413":dict(stage="qa",artifact="artifact",criteria=["works"])}
+        self.state["stages"]["413/qa"]=["verdict"]
+        self.state["actions"].update(artifact=dict(issue=413,stage="development",head=head),
+                                    verdict=dict(issue=413,stage="qa",inputHead=head,disposition="revision-required"))
+        self.channel.cfg["targets"]={"qa":{"role":"qa-analyst"},"development":{"role":"developer"}}
+        self.assertEqual(team_status(self.channel,self.state,413)["role"],"developer")
+
+    def test_signed_settlement_wakes_only_its_current_architect_once(self):
+        from kit.runtime.issue_team import wake_architect
+        from test_effects import MemoryStore
+        import tempfile
+        from pathlib import Path
+        lead=admit_team(self.channel,self.state,413,2)
+        lead.update(status="acknowledged",terminal="t2")
+        self.state["actions"]["qa"]=dict(issue=413,epoch=2,id="qa",stage="qa",status="settled",
+                                         disposition="revision-required",architectRequest={"lead":lead["id"]})
+        self.channel.store=MemoryStore()
+        self.channel.store.state=self.state
+        self.channel.cfg["worktree"]="/project"
+        with tempfile.TemporaryDirectory() as tmp,patch("kit.runtime.herdr.find_launch",return_value="t2"),patch("kit.runtime.issue_team.subprocess.run") as send:
+            for _ in range(2):
+                wake_architect(self.channel,Path(tmp),self.state,lead)
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[0],["hc","send","t2","resume"])
+
+    def test_team_releases_only_after_its_own_ready_verdict_is_published(self):
+        from kit.runtime.issue_team import record_team_verdict
+        lead=admit_team(self.channel,self.state,413,2)
+        lead.update(status="acknowledged",terminal="t2")
+        receipt=dict(action="delivery",head="a"*40,status="Not Ready")
+        record_team_verdict(self.state,413,receipt,approved=False)
+        record_team_verdict(self.state,414,dict(receipt,status="Ready"),approved=True)
+        self.assertEqual(lead["status"],"acknowledged")
+        record_team_verdict(self.state,413,dict(receipt,status="Ready"),approved=True)
+        self.assertEqual((lead["status"],lead["readyReceipt"]),("settled","delivery"))

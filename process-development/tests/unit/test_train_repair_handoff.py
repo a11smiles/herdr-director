@@ -129,9 +129,10 @@ class TrainRepairHandoffTests(unittest.TestCase):
         self.assertEqual(published_conflicts(dict(witness=str(self.witness)), self.store.state,
                                              self.item["pulls"]), {})
 
-    def test_start_assigns_a_rejected_pull_to_its_issue_worker_once(self):
+    def test_start_assigns_rejected_pull_to_architect_who_dispatches_one_repair(self):
         from kit.runtime.bootstrap import first_action
         from kit.runtime.director_channel import DirectorChannel
+        from kit.runtime.issue_team import admit_team,member_request
         self.publish()
         self.route()
         owner = self.store.state["owner"]
@@ -146,7 +147,12 @@ class TrainRepairHandoffTests(unittest.TestCase):
                                   enabled=lambda:True)
         self.addCleanup(channel.close)
         binding = dict(slug="r", project=dict(tracker=dict(number=1)))
+        def assigned(issue,state):
+            lead=admit_team(channel,self.store.state,issue,1)
+            lead.update(status="acknowledged",terminal="t4")
+            return lead
         with patch("kit.runtime.director_channel.project_binding", return_value=binding), \
+             patch.object(channel,"assign_team",side_effect=assigned), \
              patch("kit.runtime.director_channel.selected_iteration", return_value="MVP1"), \
              patch("kit.runtime.director_channel.selection_queue", return_value=dict(issues=[row])), \
              patch("kit.runtime.director_channel.register_selected", return_value=observed), \
@@ -154,7 +160,12 @@ class TrainRepairHandoffTests(unittest.TestCase):
              patch("kit.runtime.reviewer_launch.send_reviewer", return_value="t2"):
             for _ in range(2):
                 first_action(channel,self.witness.parent,owner,1)
-        assignments = [a for a in self.store.read()[1]["actions"].values() if a.get("issue")==413]
+            lead=self.store.state["actions"][self.store.state["issueTeams"]["413"]]
+            self.assertEqual(list(self.store.state["actions"]),[lead["id"]])
+            for _ in range(2):
+                member_request(channel,self.witness.parent,self.store.read()[1],lead,
+                               dict(operation="dispatch-role",issue=413,role="developer",nonce="repair"))
+        assignments = [a for a in self.store.read()[1]["actions"].values() if a.get("stage")=="development"]
         self.assertEqual(len(assignments),1,"start must deliver one repair assignment for the rejected issue")
         self.assertEqual(assignments[0]["terminal"],"t2")
         self.assertEqual(assignments[0]["inputHead"],self.head)

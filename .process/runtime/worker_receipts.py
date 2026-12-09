@@ -159,6 +159,8 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
         assigned_stage="qa"
     if assigned_stage=="coaching-metadata":
         assigned_stage="completion"
+    if assigned_stage=="issue-team":
+        assigned_stage="refinement"
     herdr_guidance(grant/"guidance","worker",assigned_stage)
     from .instruction_sources import write_grant
     write_grant(cfg,grant/"guidance",assigned_stage)
@@ -494,6 +496,11 @@ class ReceiptCollector:
             if not re.fullmatch("[a-f0-9]{64}", action_id) or now < self.retry_after.get(action_id, 0):
                 continue
             settled=area/"received-settle"
+            if not settled.exists() and (area/"grant/team-replies").is_dir():
+                _,live=self.store.read()
+                team=(live or {}).get("actions",{}).get(action_id,{})
+                if team.get("status")=="settled" and team.get("readyReceipt"):
+                    settled.touch(mode=0o600)
             if settled.exists() and (area/"received-reports").exists():
                 continue
             ack_ready = (area/"outbox/ack.json").is_file() and not (area/"received-ack").exists()
