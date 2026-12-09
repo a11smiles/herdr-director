@@ -50,20 +50,41 @@ def conflict_for_pull(drops, pull):
     return latest if latest and latest["reason"] == "conflict" else None
 
 
+def repair_record(storage, job):
+    publication = job.get("publication")
+    if publication:
+        digest = publication["record"]
+        record = json.loads(read_plan(storage, digest))
+        if (record["train"], record["head"]) != (publication["branch"], publication["head"]):
+            raise Refused("train repair record differs from its publication")
+        return digest, record
+    if job.get("result") == "empty-train" and job.get("assembly"):
+        digest = job["receipt"]
+        packet = json.loads(read_plan(storage, digest))
+        if "result" in packet and "record" in packet:
+            from .assembly_publish import verify_drop_receipts
+            result, record = packet["result"], packet["record"]
+            if result["exit"] or result["pr"] or result["pushed"] or result["problems"] or record["included"]:
+                raise Refused("unexpected empty train publication")
+            run = json.loads(read_plan(storage, job["assembly"]))["run"]
+            verify_drop_receipts(record, run, result, job)
+            return digest, dict(record, dropped=[r for r in record["dropped"]
+                                                 if r["run"] == run and r["reason"] in {"conflict","build"}])
+
+
 def published_conflicts(cfg, state, pulls):
     storage = Path(cfg["witness"]).with_suffix(".build-evidence")
     candidates = {(pull["pr"], pull["head"]): pull for pull in pulls}
     found = {}
     for _, job in sorted(state.get("jobs", {}).items(), reverse=True):
-        publication = job.get("publication")
         if not candidates:
             break
-        if job["job"] != "train-build" or not publication or job["state"] != "complete":
+        if job["job"] != "train-build" or job["state"] != "complete":
             continue
-        digest = publication["record"]
-        record = json.loads(read_plan(storage, digest))
-        if (record["train"], record["head"]) != (publication["branch"], publication["head"]):
-            raise Refused("train repair record differs from its publication")
+        observed = repair_record(storage, job)
+        if not observed:
+            continue
+        digest, record = observed
         for member in record["included"]:
             candidates.pop((member["pr"], member["head"]), None)
         rejected = {(row["pr"], row["head"]) for row in record["dropped"]}
