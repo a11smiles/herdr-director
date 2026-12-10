@@ -10,7 +10,7 @@ from .dispatch import Refused, check_epoch
 from .journal import Conflict
 from .plans import read_plan, save_bytes
 from .pull_review import inspect_pull, review_checkout, review_packet, task_evidence
-from .task_completion import failed_completion_gates, task_status, write_status
+from .task_completion import DeliveryCheckFailed, failed_completion_gates, task_status, write_status
 
 
 def eligible(pull):
@@ -69,7 +69,11 @@ def complete_existing(binding, issue, pull, storage, fence, *, measure=review_pa
                 or status(trusted,issue)!=starting):
             raise Refused("existing handoff changed before completion")
         if starting not in completion["finished"]:
-            write(trusted,issue,completion["status"],number,head,fence)
+            try:
+                write(trusted,issue,completion["status"],number,head,fence)
+            except DeliveryCheckFailed as refusal:
+                return dict(next="resolve-existing-pr-gates",pr=number,head=head,failed=["delivery-check"],
+                            problems=refusal.gaps,evidence=receipt)
             starting=completion["status"]
     if status(binding,issue)!=starting or inspect(binding,number,head)["head"]!=head:
         raise Refused("existing completion requires tracker and PR readback")

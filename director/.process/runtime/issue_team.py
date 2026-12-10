@@ -264,6 +264,8 @@ def team_status(channel,state,issue):
     artifact=state["actions"].get(task.get("artifact"),{})
     role=channel.cfg["targets"].get(target,{}).get("role")
     next_action=stop_guidance(state,issue)
+    if not next_action and stage=="await-publication-verification" and prior.get("completionCheck",{}).get("next")=="resolve-existing-pr-gates":
+        next_action=prior["completionCheck"]
     if not next_action and stage=="development" and not task.get("active") and (task.get("launchAdmission") or {}).get("requiresStart"):
         next_action=development_handoff(task,issue,role)
     return dict(issue=issue,stage=stage,role=role,

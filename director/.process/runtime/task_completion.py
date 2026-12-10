@@ -87,6 +87,12 @@ def write_qa(binding,issue,raw):
             raise Refused(f"QA ledger update needs readback (exit {result.returncode})")
 
 
+class DeliveryCheckFailed(Refused):
+    def __init__(self,gaps):
+        self.gaps=gaps
+        super().__init__("project delivery check refused this PR head")
+
+
 def write_status(binding,issue,status,pr,head,fence):
     from .config import registered_program
     root = Path(binding["root"]).resolve(strict=True)
@@ -104,6 +110,12 @@ def write_status(binding,issue,status,pr,head,fence):
                                    env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),timeout=900)
         finally:
             git(root,"worktree","remove","--force",worktree)
+    lines=reply.stderr.decode(errors="replace").splitlines()
+    prefix=f"- PR #{pr}: "
+    if (reply.returncode==2 and len(lines)>1 and
+            lines[0]==f"Refused: #{issue} can't be {status} until delivery-check passes on its PR at the pushed head:"
+            and all(line.startswith(prefix) for line in lines[1:])):
+        raise DeliveryCheckFailed([line[len(prefix):] for line in lines[1:]])
     if reply.returncode or f"#{issue} Status: {status}" not in reply.stdout.decode().splitlines():
         raise Refused(f"project Complete writer needs readback (exit {reply.returncode})")
 
