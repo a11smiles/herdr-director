@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from kit.runtime.dispatch import BudgetExhausted,acknowledge,new_state,reserve
+from kit.runtime.dispatch import BudgetExhausted,Refused,acknowledge,new_state,reserve
 from kit.runtime.migration import history_baseline
 from kit.runtime.plan_history import progress
 from kit.runtime.plan_limit import FEEDBACK_LIMIT,publish_limit,stopped
@@ -118,7 +118,7 @@ class PlanLimitTests(unittest.TestCase):
         self.assertIn("20 consumed turns",self.notes[0]["body"])
         self.assertEqual(self.store.state["actions"],{})
 
-    def test_tracker_feedback_is_bounded_inert_and_contains_no_local_paths(self):
+    def check_feedback_is_bounded_inert_and_contains_no_local_paths(self):
         latest=self.store.state["planHistory"]["5"]["latest"]
         latest["feedback"]=("Criterion 4 fails. See https://example.org/path, ask @example/team, "
                             "view '/Users/test/Private Folder/file.txt' or C:\\Mocks\\fixture.txt.\n"
@@ -134,14 +134,14 @@ class PlanLimitTests(unittest.TestCase):
             self.assertNotIn(item,body)
         self.assertIn("Criterion 4 fails.",text)
 
-    def test_pre_cutover_marker_is_updated_in_place_with_the_current_feedback(self):
+    def check_pre_cutover_marker_is_updated_in_place_with_the_current_feedback(self):
         self.notes.append(dict(id=17,user=dict(login="broker"),body="<!-- plan-review-escalation: #5 -->\n"
                           "plan-review stopped automatic review of #5: earlier feedback"))
         self.assertEqual(self.run_handoff()["comment"],17)
         self.assertEqual(len(self.notes),1)
         self.assertIn("documented directory",self.notes[0]["body"])
 
-    def test_registered_second_author_recovers_original_comment_after_lost_write(self):
+    def check_registered_second_author_recovers_original_comment_after_lost_write(self):
         self.binding["project"]["review"]["queue"]["escalationAuthors"]=["broker","second"]
         foreign=dict(id=8,user=dict(login="reader"),body="<!-- plan-review-escalation: #5 -->\nUntrusted marker")
         self.notes.append(foreign.copy())
@@ -153,3 +153,36 @@ class PlanLimitTests(unittest.TestCase):
         self.assertEqual(self.run_handoff()["comment"],42)
         self.assertEqual([n["id"] for n in self.notes],[8,42])
         self.assertEqual(self.notes[0],foreign)
+
+    def test_published_note_is_bounded_updated_in_place_and_recovered_by_registered_author(self):
+        for check in (self.check_feedback_is_bounded_inert_and_contains_no_local_paths,
+                      self.check_pre_cutover_marker_is_updated_in_place_with_the_current_feedback,
+                      self.check_registered_second_author_recovers_original_comment_after_lost_write):
+            with self.subTest(check=check.__name__):
+                self.setUp()
+                check()
+
+    def test_refusals_and_early_returns_leave_the_tracker_untouched_or_unfinished(self):
+        self.run_handoff()
+        done=self.store.state["planLimitHandoffs"]["5"]
+        self.assertEqual(self.run_handoff(),done)
+        self.setUp()
+        self.assertIsNone(publish_limit(self.cfg,self.store,self.binding,6,lambda:True,read=self.read))
+        self.binding["project"]["review"]["queue"]["needsReviewStatus"]=""
+        with self.assertRaisesRegex(Refused,"owner-review status"):
+            self.run_handoff()
+        self.setUp()
+        self.binding["project"]["tracker"]=dict(completion=dict(finished=["Done"]))
+        self.board="Done"
+        self.assertIsNone(self.run_handoff())
+        self.assertEqual(self.notes,[])
+        read=self.read
+        self.read=lambda args:dict(read(args),state="closed") if args[-1]=="repos/o/r/issues/5" else read(args)
+        self.binding["project"]["tracker"]=dict()
+        self.assertIsNone(self.run_handoff())
+        self.assertEqual(self.notes,[])
+        self.read=read
+        self.write=lambda b,n,target,fence:None
+        with self.assertRaisesRegex(Refused,"status awaits native readback"):
+            self.run_handoff()
+        self.assertEqual(self.store.state["planLimitHandoffs"]["5"]["status"],"comment-confirmed")

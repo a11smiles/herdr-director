@@ -69,102 +69,137 @@ def native_status(binding,issue,target,fence):
             raise Refused("plan handoff needs native status readback")
 
 
+def handoff_body(issue,info,detail):
+    qualifier="" if info["completeHistory"] else "at least "
+    return (f"{marker_for(issue)}\nAutomatic plan review ended after {info['turnsUsed']} consumed turns. "
+            f"The review history contains {qualifier}{info['changedRevisions']} distinct changed revisions.\n\n"
+            f"Plan `{info['latest']['candidate']}` awaits a decision on the latest unresolved feedback.\n\n"+
+            "\n".join("    "+line for line in detail.splitlines()))
+
+
+def marker_for(issue):
+    return f"<!-- plan-review-escalation: #{issue} -->"
+
+
+def review_target(binding):
+    target=binding["project"].get("review",{}).get("queue",{}).get("needsReviewStatus")
+    if not target:
+        raise Refused("plan limit requires the project's configured owner-review status")
+    return target
+
+
+def authorized_authors(binding,author):
+    authors=binding["project"]["review"]["queue"].get("escalationAuthors",[author])
+    if not isinstance(authors,list) or not all(isinstance(name,str) and name.strip() for name in authors):
+        raise Refused("invalid registered escalation authors")
+    authorized={name.casefold() for name in authors}
+    if author.casefold() not in authorized:
+        raise Refused("authenticated account is not a registered escalation author")
+    return authorized
+
+
+class Handoff:
+    """Journaled state and native tracker access for one plan-limit handoff."""
+
+    def __init__(self,cfg,store,binding,issue,enabled,read,info,prior,body):
+        self.cfg,self.store,self.binding,self.issue,self.enabled,self.read=cfg,store,binding,issue,enabled,read
+        self.key=str(issue)
+        self.info,self.prior,self.body=info,prior,body
+        self.digest=hashlib.sha256(body.encode()).hexdigest()
+        self.path=f"repos/{binding['slug']}/issues/{issue}"
+        self.marker=marker_for(issue)
+        self.epoch=owned_state(cfg,store,binding,enabled)[1]["epoch"]
+
+    def current(self):
+        tip,state=owned_state(self.cfg,self.store,self.binding,self.enabled)
+        if state["epoch"]!=self.epoch or state.get("retirement") or stopped(state,self.issue)!=self.info:
+            raise Refused("plan limit ownership or evidence changed")
+        return tip,state
+
+    def save(self,status_name,comment=None):
+        for _ in range(8):
+            tip,live=self.current()
+            old=live.setdefault("planLimitHandoffs",{}).get(self.key,{})
+            if old and old["digest"]!=self.digest:
+                raise Refused("plan limit handoff evidence changed")
+            row=dict(status=status_name,digest=self.digest,comment=comment)
+            if old==row:
+                return False
+            live["planLimitHandoffs"][self.key]=row
+            try:
+                self.store.append(tip,live)
+                return True
+            except Conflict:
+                continue
+        raise Conflict("plan limit handoff needs journal reconciliation")
+
+    def open_issue(self):
+        native=self.read(["api",self.path])
+        if native.get("number")!=self.issue or native.get("url","").casefold()!=("https://api.github.com/"+self.path).casefold():
+            raise Refused("plan handoff read a different native issue")
+        return native["state"]=="open"
+
+    def find(self,authorized):
+        pages=self.read(["api","--paginate","--slurp",self.path+"/comments?per_page=100"])
+        notes=[r for page in pages for r in page
+               if r["user"]["login"].casefold() in authorized and r["body"].splitlines()[:1]==[self.marker]]
+        if len(notes)>1:
+            raise Refused("native plan handoff differs from its journaled evidence")
+        if not notes:
+            return None
+        note=notes[0]
+        if self.prior.get("comment") and self.prior["comment"]!=note["id"]:
+            raise Refused("plan limit handoff no longer has its original native identity")
+        if note["body"]!=self.body:
+            self.revise(note)
+        return note["id"]
+
+    def revise(self,note):
+        if not note["body"].startswith(self.marker+f"\nplan-review stopped automatic review of #{self.issue}"):
+            raise Refused("existing plan handoff changed outside the recorded review")
+        self.current()
+        endpoint=f"repos/{self.binding['slug']}/issues/comments/{note['id']}"
+        self.read(["api","--method","PATCH",endpoint,"-f","body="+self.body])
+        revised=self.read(["api",endpoint])
+        if revised["id"]!=note["id"] or revised["body"]!=self.body or revised["user"]["login"]!=note["user"]["login"]:
+            raise Refused("updated plan handoff needs native readback")
+
+    def ensure_comment(self,authorized):
+        comment=self.find(authorized)
+        if comment is None and not self.prior:
+            if self.save("comment-intent"):
+                self.current()
+                self.read(["api","--method","POST",self.path+"/comments","-f","body="+self.body])
+            comment=self.find(authorized)
+        if comment is None:
+            raise Refused("plan limit comment awaits native readback")
+        return comment
+
+
 def publish_limit(cfg,store,binding,issue,enabled,*,read=query,status=task_status,write=native_status,load=feedback):
     key=str(issue)
     with requirement_lock(cfg,f"plan-limit-{issue}"):
         _,state=owned_state(cfg,store,binding,enabled)
-        epoch=state["epoch"]
         info=stopped(state,issue)
         if not info:
             return
         prior=state.get("planLimitHandoffs",{}).get(key,{})
         if prior.get("status")=="complete":
             return prior
-        latest=info["latest"]
-        scope=latest["candidate"]
-        target=binding["project"].get("review",{}).get("queue",{}).get("needsReviewStatus")
-        if not target:
-            raise Refused("plan limit requires the project's configured owner-review status")
-        path=f"repos/{binding['slug']}/issues/{issue}"
-        marker=f"<!-- plan-review-escalation: #{issue} -->"
-        qualifier="" if info["completeHistory"] else "at least "
-        detail=public_feedback(load(cfg,latest))
-        body=(f"{marker}\nAutomatic plan review ended after {info['turnsUsed']} consumed turns. "
-              f"The review history contains {qualifier}{info['changedRevisions']} distinct changed revisions.\n\n"
-              f"Plan `{scope}` awaits a decision on the latest unresolved feedback.\n\n"+
-              "\n".join("    "+line for line in detail.splitlines()))
-        digest=hashlib.sha256(body.encode()).hexdigest()
-        def current():
-            tip,state=owned_state(cfg,store,binding,enabled)
-            if state["epoch"]!=epoch or state.get("retirement") or stopped(state,issue)!=info:
-                raise Refused("plan limit ownership or evidence changed")
-            return tip,state
-        def save(status_name,comment=None):
-            for _ in range(8):
-                tip,live=current()
-                old=live.setdefault("planLimitHandoffs",{}).get(key,{})
-                if old and old["digest"]!=digest:
-                    raise Refused("plan limit handoff evidence changed")
-                row=dict(status=status_name,digest=digest,comment=comment)
-                if old==row:
-                    return False
-                live["planLimitHandoffs"][key]=row
-                try:
-                    store.append(tip,live)
-                    return True
-                except Conflict:
-                    continue
-            raise Conflict("plan limit handoff needs journal reconciliation")
-        def open_issue():
-            native=read(["api",path])
-            if native.get("number")!=issue or native.get("url","").casefold()!=("https://api.github.com/"+path).casefold():
-                raise Refused("plan handoff read a different native issue")
-            return native["state"]=="open"
+        target=review_target(binding)
+        job=Handoff(cfg,store,binding,issue,enabled,read,info,prior,handoff_body(issue,info,public_feedback(load(cfg,info["latest"]))))
         finished=binding["project"].get("tracker",{}).get("completion",{}).get("finished",[])
-        if not open_issue() or status(binding,issue) in finished:
+        if not job.open_issue() or status(binding,issue) in finished:
             return
-        author=read(["api","user"])["login"]
-        authors=binding["project"]["review"]["queue"].get("escalationAuthors",[author])
-        if not isinstance(authors,list) or not all(isinstance(name,str) and name.strip() for name in authors):
-            raise Refused("invalid registered escalation authors")
-        authorized={name.casefold() for name in authors}
-        if author.casefold() not in authorized:
-            raise Refused("authenticated account is not a registered escalation author")
-        def find():
-            pages=read(["api","--paginate","--slurp",path+"/comments?per_page=100"])
-            notes=[r for page in pages for r in page if r["user"]["login"].casefold() in authorized and r["body"].splitlines()[:1]==[marker]]
-            if len(notes)>1:
-                raise Refused("native plan handoff differs from its journaled evidence")
-            if not notes:
-                return None
-            note=notes[0]
-            if prior.get("comment") and prior["comment"]!=note["id"]:
-                raise Refused("plan limit handoff no longer has its original native identity")
-            if note["body"]!=body:
-                if not note["body"].startswith(marker+f"\nplan-review stopped automatic review of #{issue}"):
-                    raise Refused("existing plan handoff changed outside the recorded review")
-                current()
-                endpoint=f"repos/{binding['slug']}/issues/comments/{note['id']}"
-                read(["api","--method","PATCH",endpoint,"-f","body="+body])
-                revised=read(["api",endpoint])
-                if revised["id"]!=note["id"] or revised["body"]!=body or revised["user"]["login"]!=note["user"]["login"]:
-                    raise Refused("updated plan handoff needs native readback")
-            return note["id"]
-        comment=find()
-        if comment is None and not prior:
-            if save("comment-intent"):
-                current()
-                read(["api","--method","POST",path+"/comments","-f","body="+body])
-            comment=find()
-        if comment is None:
-            raise Refused("plan limit comment awaits native readback")
-        save("comment-confirmed",comment)
+        authorized=authorized_authors(binding,read(["api","user"])["login"])
+        comment=job.ensure_comment(authorized)
+        job.save("comment-confirmed",comment)
         if status(binding,issue)!=target:
-            current()
-            if not open_issue() or status(binding,issue) in finished:
+            job.current()
+            if not job.open_issue() or status(binding,issue) in finished:
                 return
-            write(binding,issue,target,current)
+            write(binding,issue,target,job.current)
         if status(binding,issue)!=target:
             raise Refused("plan limit status awaits native readback")
-        save("complete",comment)
-        return dict(status="complete",digest=digest,comment=comment)
+        job.save("complete",comment)
+        return dict(status="complete",digest=job.digest,comment=comment)
