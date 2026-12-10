@@ -324,6 +324,8 @@ def adopted_qa_recheck(state,issue,pull):
     if (lead.get("qaRecheck") and lead["qaRecheck"]==verdict.get("action") and
             (verdict.get("pr"),verdict.get("head"))==(pull.get("pr"),pull.get("head"))):
         return lead["qaRecheck"]
+    if history and (latest.get("existingPr"),latest.get("inputHead"))==(pull.get("pr"),pull.get("head")):
+        return latest.get("recheckVerdict")
 
 
 def rejected_qa(state,issue,pull):

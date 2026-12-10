@@ -450,6 +450,10 @@ class ArchitectStageTests(unittest.TestCase):
         from kit.runtime.issue_team import adopted_qa_recheck
         self.assertIsNone(rejected_qa(state,7,dict(pr=5,head="a"*40)))
         self.assertEqual(adopted_qa_recheck(state,7,dict(pr=5,head="a"*40)),"qa")
+        state["stages"]["7/qa"].append("replacement")
+        state["actions"]["replacement"]=dict(status="reserved",existingPr=5,inputHead="a"*40,recheckVerdict="qa")
+        self.assertEqual(adopted_qa_recheck(state,7,dict(pr=5,head="a"*40)),"qa")
+        self.assertIsNone(adopted_qa_recheck(state,7,dict(pr=5,head="c"*40)))
     def test_refinement_belongs_to_the_lead_and_only_trivial_qa_can_be_a_self_check(self):
         from kit.runtime.issue_team import performs_in_lead
         targets={"refinement":{"role":"application-architect"},"completion":{"role":"project-manager"},
