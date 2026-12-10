@@ -1,0 +1,167 @@
+from contextlib import chdir, redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+import json
+import os
+import stat
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from test_pr_metadata_pipeline import META, PROJECT, Fixture, FakeGitHub, pull
+
+HIGH = json.loads(json.dumps(PROJECT))
+HIGH["prMetadata"]["riskRules"][0]["minLevel"] = "R3"
+
+
+class PrMetadataTrainTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = tempfile.TemporaryDirectory()
+        root = Path(cls.folder.name)
+        cls.fixture = Fixture(root)
+        for name, data in (("project.json", PROJECT), ("high.json", HIGH)):
+            (root / name).write_text(json.dumps(data))
+        (root / "state").mkdir()
+        cls.root = root
+        findings = {"9": {"assessor": "codex:m", "verdict": "pass", "findings": [
+            {"level": "R3", "summary": "bad thing"}, {"level": "R1", "summary": "minor"}]}}
+        (root / "findings.json").write_text(json.dumps(findings))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.folder.cleanup()
+
+    def train_pr(self):
+        record = {"train": "train/t", "head": self.fixture.head, "base": self.fixture.base,
+                  "included": [{"pr": 9, "head": self.fixture.head, "issue": 7}]}
+        return pull(self.fixture, number=20, headRefName="train/t",
+                    body="Train\n\n<!-- train-record v1\n%s\n-->" % json.dumps(record))
+
+    def invoke(self, records, *argv, project="project.json"):
+        out, err = StringIO(), StringIO()
+        github = FakeGitHub(records)
+        replacements = {"gh": github, "project_config_path": lambda: str(self.root / project),
+                        "effective_project": lambda value: value}
+        with (chdir(self.fixture.work), redirect_stdout(out), redirect_stderr(err),
+              patch.dict(os.environ, {"PROCESS_STATE_DIR": str(self.root / "state")}),
+              patch.dict(META["main"].__globals__, replacements)):
+            code = META["main"](list(argv))
+        return code, out.getvalue(), err.getvalue(), github
+
+    def test_a_train_sums_its_members_and_drops_one_with_a_blocking_principal_finding(self):
+        records = {9: pull(self.fixture), 20: self.train_pr()}
+        code, out, err, _ = self.invoke(records, "--train", "20", "--json")
+        meta = json.loads(out)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((meta["train"], meta["prs"]), ("train/t", [{"pr": 9, "issue": 7, "head": self.fixture.head}]))
+        self.assertEqual(meta["retained"], {"agentLines": 6, "humanLines": 6, "unattributedLines": 0, "totalLines": 12})
+        self.assertEqual([agent["id"] for agent in meta["agents"]], ["developer-claude-code-opus", "reviewer-claude-code-sonnet",
+                                                                      "unknown-agent-bot-unknown"])
+        self.assertEqual(meta["totals"]["lines"], {"added": 11, "removed": 0})
+        code, out, err, github = self.invoke(records, "--train", "20", "--write")
+        self.assertEqual((code, out.strip(), err), (0, "pr-metadata: wrote #20's train-metadata block", ""))
+        self.assertIn("<!-- train-metadata:\n", github.edits[0])
+        code, out, err, _ = self.invoke(records, "--train", "20", "--json", "--security-findings", str(self.root / "findings.json"),
+                                        project="high.json")
+        member = json.loads(out)["prs"][0]
+        self.assertEqual((code, err), (4, "pr-metadata: drop #9: bad thing\n"))
+        self.assertEqual(member["security"], {"assessor": "codex:m", "verdict": "pass", "dropped": True,
+                                               "findings": [{"level": "R3", "summary": "bad thing"}]})
+        code, out, err, _ = self.invoke(records, "--train", "20", "--json", "--security-findings", str(self.root / "findings.json"))
+        self.assertEqual((code, json.loads(out)["prs"][0]["security"]), (0, {"verdict": "not required"}))
+        empty = self.train_pr()
+        empty["body"] = "no listing"
+        self.assertEqual(self.invoke({9: pull(self.fixture), 20: empty}, "--train", "20")[::2],
+                         (2, "pr-metadata: #20's description lists no train PRs\n"))
+
+    def test_a_notes_only_train_reuses_member_blocks_that_match_the_notes_at_the_train_head(self):
+        code, out, _, _ = self.invoke({9: pull(self.fixture)}, "9", "--notes-only", "--json")
+        meta = json.loads(out)
+        block = lambda value: "Lane: Standard\n<!-- pr-metadata:\n%s\n-->" % json.dumps(value)  # noqa: E731
+        records = {9: pull(self.fixture, body=block(meta)), 20: self.train_pr()}
+        code, out, err, _ = self.invoke(records, "--train", "20", "--notes-only", "--json")
+        train = json.loads(out)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(train["retained"], meta["attribution"]["retained"])
+        self.assertEqual([agent["id"] for agent in train["agents"]], [agent["id"] for agent in meta["agents"]])
+        changed = json.loads(json.dumps(meta))
+        changed["attribution"]["retained"]["agentLines"] = 99
+        code, _, err, _ = self.invoke({9: pull(self.fixture, body=block(changed)), 20: self.train_pr()},
+                                      "--train", "20", "--notes-only")
+        self.assertEqual(code, 1)
+        self.assertIn("#9's retained lines at the train head %s are" % self.fixture.head, err)
+        code, _, err, _ = self.invoke({9: pull(self.fixture, body="none"), 20: self.train_pr()}, "--train", "20", "--notes-only")
+        self.assertEqual((code, err), (1, "pr-metadata: #9 has no pr-metadata block\n"))
+        code, _, err, _ = self.invoke({9: pull(self.fixture, body="<!-- pr-metadata:\nx\n-->"), 20: self.train_pr()},
+                                      "--train", "20", "--notes-only")
+        self.assertEqual((code, err), (1, "pr-metadata: #9: the pr-metadata block isn't JSON\n"))
+        meta["attribution"]["retained"] = dict.fromkeys(meta["attribution"]["retained"], 0)
+        merged = dict(pull(self.fixture, body=block(meta)))
+        merged["body"] = merged["body"].replace('"agents": [', '"agents": ["skip", {"noid": 1}, ', 1)
+        agents, retained = META["recorded_contribution"](merged, {self.fixture.head: "x"}, {}, META["settings_of"](PROJECT),
+                                                         self.fixture.head, {})
+        self.assertEqual((retained["totalLines"], len(agents)), (0, 3))
+        self.assertEqual(sorted(next(iter(agents.values()))), sorted(["id", "role", "harness", "model", "sessions", "commits",
+                                                                      "wallSeconds", "activeSeconds", "tokens", "lines"]))
+
+
+class PrMetadataLaneAndReviewTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = tempfile.TemporaryDirectory()
+        cls.fixture = Fixture(cls.folder.name)
+        cls.settings = META["settings_of"](dict(PROJECT, prMetadata=dict(PROJECT["prMetadata"], agentAuthors=["agent-bot*"])))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.folder.cleanup()
+
+    def call(self, name, *args, github=None):
+        with chdir(self.fixture.work), patch.dict(META[name].__globals__, {"gh": github or FakeGitHub({})}):
+            return META[name](*args)
+
+    def test_the_lane_comes_from_the_body_then_the_task_then_the_lowest_commit_lane(self):
+        pr = pull(self.fixture)
+        self.assertEqual(self.call("lane_of", pr, self.fixture.head, "main"), ("Standard", "pr-body"))
+        no_body = pull(self.fixture, body="nothing")
+        self.assertEqual(self.call("lane_of", no_body, self.fixture.head, "main"), ("Standard", "task-issue"))
+        bare = pull(self.fixture, body="nothing", closingIssuesReferences={"nodes": [{"number": 7, "body": "no lane"}]})
+        self.assertEqual(self.call("lane_of", bare, self.fixture.head, "main"), ("Standard", "commits"))
+        rank = META["lane_rank"]
+        self.assertEqual((rank("Trivial"), rank("High"), rank("nope")), (0, 2, -1))
+        merged = pull(self.fixture, body="nothing", state="MERGED", mergeCommit={"oid": self.fixture.head},
+                      closingIssuesReferences={"nodes": []})
+        self.assertEqual(self.call("lane_of", merged, self.fixture.head, "main")[0], None)
+
+    def test_an_intermediate_review_needs_a_head_marker_and_a_human_approval_needs_the_label(self):
+        head = self.fixture.head
+        marker = '<!-- security-review: {"level": "intermediate", "assessor": "codex:m", "verdict": "pass"} -->'
+        bad = ["<!-- security-review: nope -->", '<!-- security-review: {"level": "final", "verdict": "pass"} -->',
+               '<!-- security-review: {"level": "intermediate", "verdict": "maybe"} -->']
+        reviews = [{"state": "COMMENTED", "commit": {"oid": head}, "body": "\n".join(bad + [marker]), "databaseId": None},
+                   {"state": "COMMENTED", "commit": {"oid": "f" * 40}, "body": marker}, {"state": "APPROVED", "commit": {"oid": head}}]
+        pr = pull(self.fixture, reviews={"nodes": reviews})
+        found, ignored = self.call("intermediate_review", pr, head, self.settings)
+        self.assertEqual((found, ignored), ({"verdict": "not run", "assessor": None},
+                                             [{"assessor": "codex:m", "verdict": "pass", "head": head}]))
+        self.assertEqual(self.call("intermediate_review", pull(self.fixture), head, self.settings)[1], [])
+        approved = lambda **changes: pull(self.fixture, labels={"nodes": [{"name": "security-reviewed"}]},  # noqa: E731
+                                          reviews={"nodes": [dict({"state": "APPROVED", "commit": {"oid": head},
+                                                                   "author": {"login": "Owner", "__typename": "User"},
+                                                                   "submittedAt": "2026-12-01T10:00:00Z", "databaseId": 1},
+                                                                  **changes)]})
+        self.assertTrue(self.call("human_approval", approved(), self.settings))
+        for change in (dict(state="CHANGES_REQUESTED"), dict(commit={"oid": "f" * 40}), dict(author={"login": "other", "__typename": "User"}),
+                       dict(author={"login": "Owner", "__typename": "Bot"}), dict(author={"login": "agent-bot", "__typename": "User"})):
+            with self.subTest(change=change):
+                self.assertFalse(self.call("human_approval", approved(**change), self.settings))
+        self.assertFalse(self.call("human_approval", pull(self.fixture), self.settings))
+        later = approved()
+        later["reviews"]["nodes"].append(dict(later["reviews"]["nodes"][0], state="DISMISSED", submittedAt="2026-12-02T10:00:00Z"))
+        self.assertFalse(self.call("human_approval", later, self.settings))
+        high = pull(self.fixture, body="Lane: High", labels={"nodes": [{"name": "security-reviewed"}]},
+                    reviews=approved()["reviews"])
+        evaluated = self.call("evaluate", "example/project", high, "main", {}, self.settings)
+        self.assertEqual((evaluated["lane"], evaluated["confidence"]["securityReview"],
+                          evaluated["confidence"]["intermediate"]["verdict"]), ("High", "completed", "not run"))
