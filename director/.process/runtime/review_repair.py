@@ -138,9 +138,9 @@ def prepare_repair_checkout(cfg, action):
         raise RepairCriteriaMissing("repair requires the linked Task's written acceptance criteria")
     pinned = materialize_source(cfg, dict(ref=f"refs/pull/{action['repairPr']}/head", revision=action["inputHead"]))
     if action.get("qaRejection"):
-        return dict(root=pinned["repository"],criteria=[row["text"] for row in task["criteria"]])
+        return dict(root=pinned["repository"],branch=pulls[0]["branch"],criteria=[row["text"] for row in task["criteria"]])
     reference = conflict_reference(Path(cfg["witness"]).with_suffix(".build-evidence"), action["trainRejection"])
-    return dict(root=pinned["repository"], repairReference=materialize_source(cfg,reference),
+    return dict(root=pinned["repository"],branch=pulls[0]["branch"], repairReference=materialize_source(cfg,reference),
                 criteria=[row["text"] for row in task["criteria"]])
 
 

@@ -17,7 +17,7 @@ class ConflictReferenceTests(unittest.TestCase):
             cfg=dict(project="owner/r",worktree="/project",witness=str(witness))
             action=dict(issue=413,repairPr=440,inputHead="a"*40,trainRejection=dict(train=train["train"],record=digest))
             binding=dict(slug=cfg["project"],branch="main")
-            pull=dict(pr=440,head=action["inputHead"],state="OPEN",base="main",headRepository="owner/r")
+            pull=dict(pr=440,head=action["inputHead"],state="OPEN",base="main",branch="issue-413-team-ids",headRepository="owner/r")
             criteria=["Preserve team IDs","Register the device"]
             task=dict(criterionProblems=[],criteria=[dict(text=text) for text in criteria])
             with patch("kit.runtime.config.project_binding",return_value=binding), \
@@ -26,7 +26,7 @@ class ConflictReferenceTests(unittest.TestCase):
                  patch("kit.runtime.pull_review.task_evidence",return_value=task), \
                  patch("kit.runtime.task_source.materialize_source",side_effect=[{"repository":"issue-tree"},{"repository":"train-tree"}]) as checkout:
                 result=review_repair.prepare_repair_checkout(cfg,action)
-            self.assertEqual(result,dict(root="issue-tree",repairReference={"repository":"train-tree"},criteria=criteria))
+            self.assertEqual(result,dict(root="issue-tree",branch=pull["branch"],repairReference={"repository":"train-tree"},criteria=criteria))
             self.assertEqual([call.args[1] for call in checkout.call_args_list],[
                 dict(ref="refs/pull/440/head",revision="a"*40),dict(ref="refs/heads/train/night",revision="b"*40)])
 

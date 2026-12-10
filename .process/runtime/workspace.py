@@ -9,7 +9,7 @@ import subprocess
 from .dispatch import Refused
 
 
-def checkout(root, repository, project, action, revision, *, writable, verified_history=False):
+def checkout(root, repository, project, action, revision, *, writable, verified_history=False, branch=None):
     if not re.fullmatch(r"[a-f0-9]{64}", action) or not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", revision):
         raise Refused("worker provisioning requires exact action and commit identities")
     root = Path(root)
@@ -85,6 +85,11 @@ def checkout(root, repository, project, action, revision, *, writable, verified_
     run("fetch","--quiet","--no-tags","--no-write-fetch-head","--no-auto-maintenance",
         "--update-shallow" if verified_history else "--depth=1",Path(repository).resolve(strict=True).as_uri(),revision)
     run("update-ref","--no-deref","HEAD",revision)
+    if branch:
+        run("check-ref-format","--branch",branch)
+        reference="refs/heads/"+branch
+        run("update-ref",reference,revision)
+        run("symbolic-ref","HEAD",reference)
     run("read-tree",revision)
     if writable:
         # Project hooks execute only in the worker. Broker Git operations always disable hooks.

@@ -190,7 +190,7 @@ def destination(config,store,stage):
         writable = stage == "development"
         target = checkout(config["checkoutRoot"], source["repository"], config["project"],
                           action["id"], source["revision"], writable=writable,
-                          verified_history=bool(task.get("artifact")))
+                          verified_history=bool(task.get("artifact")),branch=(task.get("started") or {}).get("branch"))
         if writable:
             (target.parent/"initial-status.json").write_text(json.dumps(legacy_signal(target.parent)))
         self_stage=action.get("architectRequest",{}).get("selfStage")==stage

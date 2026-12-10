@@ -220,7 +220,8 @@ def send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,*,writ
     if (not enabled() or live["owner"]["machine"] != cfg["machine"]
             or live["actions"][action["id"]]["status"] != "reserved"):
         raise Refused("delivery reservation no longer owns the review")
-    target = checkout(cfg["checkoutRoot"],source["root"],cfg["project"],action["id"],head,writable=writable)
+    target = checkout(cfg["checkoutRoot"],source["root"],cfg["project"],action["id"],head,writable=writable,
+                      branch=source.get("branch") if writable else None)
     if action.get("trainRejection"):
         from .train_source import git
         reference = source["repairReference"]
