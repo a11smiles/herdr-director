@@ -14,9 +14,9 @@ export const readTextFile = async (...a) => (globalThis.__read ? globalThis.__re
 export const machines = () => globalThis.__machines ?? [{ name: null, layout: "ready" }]; export const home = () => "/Users/x"; export const appHome = () => "/Users/x/.config/herdr-app";
 export const checking = () => true;
 export const sessionData = { spaces: [], agents: [], terminals: [], commands: [] };
-export const panes = () => [];
+export const panes = () => globalThis.__panes ?? [];
 export const spaces = () => sessionData.spaces;
 export const agents = () => sessionData.agents;
 export const terminals = () => sessionData.terminals;
 export const knownAgents = async () => []; export const settings = () => ({}); export const pickFolder = async () => null;
-export const window = () => ({}); export const focused = () => null;
+export const window = () => ({}); export const focused = () => globalThis.__focused ?? null;

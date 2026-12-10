@@ -34,7 +34,7 @@ const mkcx = (what, dead = () => false) => ({ notify() { if (dead()) problems.pu
 
 function fixture(mode = "full") {
   fixtureFull();
-  if (mode === "bare") bare(); else if (mode === "alt") alt();
+  if (mode === "bare") bare(); else if (mode === "alt") alt(); else if (mode === "plain") plain();
 }
 
 function fixtureFull() {
@@ -82,6 +82,10 @@ function fixtureFull() {
   store.S.deps = { "o/app": [["o/app#1", "o/app#2"], ["o/app#2", "o/app#3"], ["x/y#5", "o/app#4"], ["o/app#6", "o/app#5"]] };
   store.S.mergedPRs = { "o/app": [{ repo: "o/app", number: 20, title: "Merged", mergedAt: now - 2 * D, createdAt: now - 4 * D, additions: 10, deletions: 5, author: "me" }] };
   H.setShared("director.rev", 1);
+  globalThis.__panes = [{ pane: "p1", terminal: "t1", tab: "tab1", program: { name: "claude" }, zoomed: false }, { pane: "p2", terminal: "t4", tab: "tab1", program: { shell: true }, cwd: "/c/app" }];
+  globalThis.__focused = { terminal: "t1" };
+  store.S.history.push({ id: "h2", address: "t11", name: "codex", program: "codex", key: "codex", started: now - 9000, ended: now - 3000, exit: 1, cwd: "/c/app", space: "s1", repo: "o/app", issue: 3, branch: "feat-3", machine: "remote" },
+    { id: "h3", address: "t12", app: "copilot", argv: ["copilot"], ended: now - 3 * D }, { id: "h4", address: "t13", argv: ["weird"], ended: now - 9 * D, exit: 0, msg: "m", title: "Titled" });
   const base = { repo: "o/app", kind: "agent", agent: "claude", bypass: true, schedule: { cron: "0 * * * *" }, prompt: "Run the train.", active: true, created: now - D, machine: null };
   A.items = [{ ...base, id: "a1", name: "Hourly train", model: "claude-sonnet-5-5", reasoning: "high" },
     { ...base, id: "a2", name: "Failing", agent: "codex", schedule: { cron: "30 6 * * 1-5" } },
@@ -166,7 +170,7 @@ const SCENARIOS = [
   ["pm graphs drill", "pm", {}, { "pm.tab": "graphs", "pm.drill": { title: "T", total: 2, keys: ["o/app#2", "o/app#3", "o/app#999"] } }],
   ["pm deps", "pm", {}, { "pm.tab": "deps" }], ["pm deps linked", "pm", {}, { "pm.tab": "deps", "dep.linked": true, "dep.sel": "o/app#2" }],
   ["pm roadmap", "pm", {}, { "pm.tab": "roadmap" }], ["pm roadmap tasks", "pm", {}, { "pm.tab": "roadmap", "rm.zoom": "week", "rm.tasks": true, "rm.done": true }],
-  ["history", "history"], ["history selected", "history", {}, { history: "h1" }], ["alerts", "alerts"], ["alerts selected", "alerts", {}, { alert: "t1" }], ["machines", "machinesView"], ["machines remote", "machinesView", {}, { machine: "remote" }],
+  ["history", "history"], ["history selected", "history", {}, { history: "h1" }], ...["h2", "h3", "h4", `t9-${now - 5000}`, `t10-${now - 99999}`].map((id) => [`history ${id}`, "history", {}, { history: id }]), ["alerts", "alerts"], ["alerts selected", "alerts", {}, { alert: "t1" }], ["alerts remote", "alerts", {}, { alert: "remote:t5" }], ["machines", "machinesView"], ["machines remote", "machinesView", {}, { machine: "remote" }],
   ["newSession", "newSession"], ["settings", "settingsView"], ["repos", "reposView"], ["repos start", "reposView", { start: { step: "folder", repo: "o/app", machine: null } }],
   ["menu", "menuView", MENU], ["automations", "automationsView"], ["automations new", "automationsView", {}, { "auto.sel": "new" }],
   ...["a1", "a2", "a3", "a4", "a5", "a6", "a7"].map((id) => [`automation ${id}`, "automationsView", {}, { "auto.sel": id }]), ["automation run", "automationsView", {}, { "auto.sel": "a2", "auto.run": "r2" }],
@@ -174,7 +178,7 @@ const SCENARIOS = [
   ["nav automations list", "nav", {}, { view: "automations", "auto.sel": "a2" }], ["alerts failed run", "alerts", {}, { alert: "auto:r2" }], ["nav alerts auto", "nav", {}, { view: "alerts", alert: "auto:r2" }], ["compliance", "complianceView"],
 ];
 const VIEW_OF = { rail: "rail", topbar: "topbar", status: "status", nav: "nav", dashboard: "dashboard", control: "control", controlMachines: "controlMachines", controlUsage: "controlUsage" };
-const MODES = ["full", "bare", "alt"];
+const MODES = ["full", "bare", "alt", "plain"];
 for (const mode of MODES) for (const [label, name, P = {}, sh = {}, text] of SCENARIOS) {
   test(`${label} draws cleanly and its click handlers run (${mode})`, async () => {
     fixture(mode);
@@ -236,4 +240,14 @@ function alt() {
   A.state = { directors: { "o/app": null }, once: {} }; A.sched = { installed: false, error: "no python" };
   A.items.push({ repo: "o/app", id: "a7", name: "Wide", kind: "agent", agent: "codex", schedule: { cron: "0 0 1 1 *" }, active: true, prompt: "p" });
   store.S.last = { github: null, machines: now - 99999999, usage: null };
+}
+
+/** The active session is a plain one: no repository, no issue, no pull request, a zoomed agent pane and no shell. */
+function plain() {
+  for (const sp of H.sessionData.spaces) sp.active = sp.id === "s3";
+  globalThis.__panes = [{ pane: "p3", terminal: "t3", tab: "tab3", program: { name: "codex" }, zoomed: true }];
+  globalThis.__focused = { terminal: "t3" };
+  store.S.reqScreen = {}; store.S.prs = {};
+  H.sessionData.terminals[0].report = { kind: "auth", msg: "", app: "claude" };
+  store.S.history[1].screen = "kept screen";
 }
