@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from kit.runtime import broker as broker_module
-from kit.runtime.broker import Broker, Refused
+from kit.runtime.broker import Broker, Refused, SettlementShape
 from kit.runtime.dispatch import new_state
 from kit.runtime.journal import Conflict
 from test_effects import MemoryStore
@@ -42,25 +42,36 @@ class SettleCase(unittest.TestCase):
         request.update(extra)
         return request
 
+    def shape(self, request, state):
+        return SettlementShape(request, state, self.broker.verify_coaching)
+
     def apply(self, **kwargs):
-        return self.broker.apply(self.request(**kwargs), "sig")
+        """Settles or acknowledges the action as the broker does once the request is admitted."""
+        request = self.request(**kwargs)
+        tip, state = self.store.read()
+        return self.broker._settle(request, tip, state, self.shape(request, state))
+
+    def admissible(self, **kwargs):
+        request = self.request(**kwargs)
+        tip, state = self.store.read()
+        return self.broker._check_admissible(request, tip, state, self.shape(request, state))
 
 
 class SettleRefusalTests(SettleCase):
     def test_settlement_refuses_a_foreign_project_stale_state_or_mismatched_target_action(self):
         self.action()
         with patch.object(self.store, "read", return_value=(0, self.state)), self.assertRaisesRegex(Refused, "no verified project state"):
-            self.apply(target="revision-required")
+            self.admissible(target="revision-required")
         self.state["owner"] = dict(machine="other", terminal="t")
         with self.assertRaisesRegex(Refused, "only the active project broker"):
-            self.apply(target="revision-required")
+            self.admissible(target="revision-required")
         self.state["owner"] = dict(machine="m", terminal="t")
         for name, edit in (("issue", dict(issue=2)), ("stage", dict(stage="conformance", target="revision-required"))):
             with self.subTest(name), self.assertRaisesRegex(Refused, "target action mismatch"):
-                self.broker.apply(self.request(**edit), "sig")
+                self.apply(**edit)
         # an acknowledgement must name the launch receipt's terminal
         with self.assertRaisesRegex(Refused, "lacks matching launch receipt"):
-            self.broker.apply(self.request(operation="ack", target="other"), "sig")
+            self.apply(operation="ack", target="other")
 
     def test_each_settlement_kind_requires_its_authenticated_evidence_and_replays_only_identically(self):
         action = self.action()
@@ -135,6 +146,15 @@ class SettleRefusalTests(SettleCase):
 class SettleStageTests(SettleCase):
     def task(self):
         return self.state["tasks"]["1"]
+
+    def apply(self, **kwargs):
+        """Settles the acknowledged action in place, as the broker does before it appends the new state."""
+        request = self.request(**kwargs)
+        state = self.state
+        action = state["actions"]["a1"]
+        shape = self.shape(request, state)
+        shape.bind(action)
+        return self.broker._settle_action(state, action, request, shape)
 
     def settle(self, stage, **kwargs):
         self.broker.verify_assessment = Mock(return_value=kwargs.pop("verified", {}))

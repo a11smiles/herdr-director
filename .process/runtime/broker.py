@@ -233,6 +233,10 @@ class Broker:
         from .contracts import event_principal
         principal = event_principal(request)
         self.trust.verify(request, signature, principal)
+        return self.admit(request)
+
+    def admit(self, request):
+        """Route a verified request to its operation, or admit it as a dispatch, acknowledgment or settlement."""
         handler = self.OPERATIONS.get(request.get("operation"))
         if handler:
             return getattr(self, handler)(request)

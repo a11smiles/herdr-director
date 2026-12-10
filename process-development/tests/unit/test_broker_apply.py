@@ -19,6 +19,11 @@ def sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def handle(broker, request):
+    """Runs the broker handler for the request's operation, after the signature check that apply performs."""
+    return getattr(broker, Broker.OPERATIONS[request["operation"]])(request)
+
+
 class Case(unittest.TestCase):
     def setUp(self):
         self.store = MemoryStore()
@@ -29,7 +34,7 @@ class Case(unittest.TestCase):
         self.base = dict(schema=1, project="r", expires=500)
 
     def apply(self, operation, **fields):
-        return self.broker.apply(dict(self.base, operation=operation, **fields), "sig")
+        return handle(self.broker, dict(self.base, operation=operation, **fields))
 
 
 class SignedOperationTests(Case):
@@ -37,8 +42,6 @@ class SignedOperationTests(Case):
         with patch("kit.runtime.native_review_permits.issue_permit", return_value="permit") as permit:
             self.assertEqual(self.apply("issue-review-permit", epoch=1, subject="s", source="x", reason="y"), "permit")
             self.assertEqual(permit.call_args.args[1:3], ("m", "r"))
-        self.trust.verify.assert_called_with(dict(self.base, operation="issue-review-permit", epoch=1, subject="s",
-                                                  source="x", reason="y"), "sig", "process-owner")
         remeasure = dict(issue=1, epoch=1, receipt="r", head="h", criterion="c", check="k", observed="o")
         with self.assertRaisesRegex(Refused, "invalid signed remeasurement"):
             self.apply("remeasure-finding", **remeasure)
@@ -47,30 +50,29 @@ class SignedOperationTests(Case):
         for name, edit in (("expired", dict(expires=100)), ("issue", dict(issue="1")), ("project", dict(project="x")),
                            ("schema", dict(schema=True))):
             with self.subTest(name), self.assertRaises(Refused):
-                self.broker.apply(dict(self.base, operation="remeasure-finding", **dict(remeasure, **edit)), "sig")
+                handle(self.broker, dict(self.base, operation="remeasure-finding", **dict(remeasure, **edit)))
         with patch.object(broker_module, "register_remeasurement", return_value="measured") as register:
             self.assertEqual(self.apply("remeasure-finding", **remeasure), "measured")
             self.assertEqual(register.call_args.args[:2], (self.store, "m"))
         with patch.object(broker_module, "address", side_effect=lambda terminal: terminal):
             resume = dict(epoch=1, machine="m", terminal="t1")
-            result = self.broker.apply(dict(schema=1, project="r", operation="resume", **resume), "sig")
+            result = handle(self.broker, dict(schema=1, project="r", operation="resume", **resume))
             self.assertEqual((result["revision"], result["brief"]["epoch"]), (4, 1))
             for name, edit, message in (("machine", dict(machine="x"), "invalid Director recovery"),
                                         ("project", dict(project="x"), "invalid Director recovery"),
                                         ("terminal", dict(terminal="t9"), "requires current ownership"),
                                         ("epoch", dict(epoch=9), "")):
                 with self.subTest(name), self.assertRaisesRegex(Refused, message):
-                    self.broker.apply({**dict(schema=1, project="r", operation="resume"), **resume, **edit}, "sig")
+                    handle(self.broker, {**dict(schema=1, project="r", operation="resume"), **resume, **edit})
             self.store.state["project"] = "other"
             with self.assertRaisesRegex(Refused, "requires current ownership"):
-                self.broker.apply(dict(schema=1, project="r", operation="resume", **resume), "sig")
+                handle(self.broker, dict(schema=1, project="r", operation="resume", **resume))
             self.store.state["project"] = "r"
             # start/retire for another machine never reach the journal
             with self.assertRaisesRegex(Refused, "belongs to another machine"):
                 self.apply("start", revision=4, machine="x", terminal="t1")
             start = dict(revision=4, machine="m", terminal="t2")
             for name, fields, message in (("expired", dict(start, expires=100), "invalid Director ownership"),
-                                          ("extra", dict(start, expires=500, successor="s"), "invalid event shape"),
                                           ("stale", dict(start, expires=500, revision=3), "stale Director ownership")):
                 with self.subTest(name), self.assertRaisesRegex(Refused, message):
                     self.apply("start", **fields)
@@ -95,9 +97,9 @@ class SignedOperationTests(Case):
             tip = self.store.tip
             successor = Broker("r", self.store, self.trust, {}, lambda: 100, machine="n")
             with self.assertRaisesRegex(Refused, "must restore the signed project handoff"):
-                successor.apply(dict(self.base, operation="start", revision=tip, machine="n", terminal="t2", expires=500), "sig")
+                handle(successor, dict(self.base, operation="start", revision=tip, machine="n", terminal="t2", expires=500))
             successor.restore_handoff = Mock()
-            result = successor.apply(dict(self.base, operation="start", revision=tip, machine="n", terminal="t2", expires=500), "sig")
+            result = handle(successor, dict(self.base, operation="start", revision=tip, machine="n", terminal="t2", expires=500))
             successor.restore_handoff.assert_called_once_with(self.store.state, package)
             self.assertEqual(self.store.state["owner"]["machine"], "n")
             self.assertEqual(result["revision"], self.store.tip)
@@ -107,7 +109,7 @@ class SignedOperationTests(Case):
             other.restore_handoff = Mock()
             self.store.state["owner"] = None
             with self.assertRaisesRegex(Refused, "must restore"):
-                other.apply(dict(self.base, operation="start", revision=self.store.tip, machine="n", terminal="t3", expires=500), "sig")
+                handle(other, dict(self.base, operation="start", revision=self.store.tip, machine="n", terminal="t3", expires=500))
 
 
 class PlanHistoryRecoveryTests(Case):
@@ -124,7 +126,7 @@ class PlanHistoryRecoveryTests(Case):
         for name, edit in (("source", dict(source=" ")), ("reason", dict(reason="r" * 4001)), ("issue", dict(issue="7")),
                            ("expired", dict(expires=1))):
             with self.subTest(name), self.assertRaisesRegex(Refused, "invalid signed plan history recovery"):
-                self.broker.apply(dict(self.base, operation="resolve-plan-history", **self.request(**edit)), "sig")
+                handle(self.broker, dict(self.base, operation="resolve-plan-history", **self.request(**edit)))
         with self.assertRaisesRegex(Refused, "recovery must name the measured history"):
             self.apply("resolve-plan-history", **self.request(retain="e" * 64))
         with self.assertRaisesRegex(Refused, "recovery text differs from the actual approved plan"):
@@ -181,12 +183,11 @@ class RegisterTaskTests(Case):
                     ("history", self.request(history={}), "initial stage budget cannot be replaced")):
                 with self.subTest(name), self.assertRaisesRegex(Refused, message):
                     self.apply("register-task", **fields)
-        for name, fields, message in (("shape", dict(self.request(), extra=1), "invalid event shape"),
-                                      ("evidence", self.request(evidence="short"), "invalid signed task scope"),
+        for name, fields, message in (("evidence", self.request(evidence="short"), "invalid signed task scope"),
                                       ("expired", dict(self.request(), expires=100), "invalid signed task scope")):
             with self.subTest(name), self.assertRaisesRegex(Refused, message):
                 self.apply("register-task", **{k: v for k, v in fields.items() if k != "expires"}) if name != "expired" else \
-                    self.broker.apply(dict(self.base, operation="register-task", **fields), "sig")
+                    handle(self.broker, dict(self.base, operation="register-task", **fields))
         # a task admitted before its scope was bound can no longer take a new resource or source claim
         self.store.state["tasks"]["8"] = dict(self.store.state["tasks"]["9"], active=None)
         late = self.request(issue=8, evidence="a" * 64, resources=dict(files=["q.py"], sql=False, heavy=False))

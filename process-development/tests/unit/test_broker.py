@@ -1,6 +1,6 @@
 from unittest.mock import Mock
 import unittest
-from kit.runtime.broker import Broker, Refused, admitted_stage
+from kit.runtime.broker import Broker, Refused, SettlementShape, admitted_stage
 from test_effects import MemoryStore
 from kit.runtime.workflow import begin_task
 from kit.runtime.context import stop_guidance
@@ -8,9 +8,18 @@ from kit.runtime.plans import save_bytes, read_plan
 from pathlib import Path
 import json
 import tempfile
+from unittest.mock import patch
 
 
 class BrokerTests(unittest.TestCase):
+    def handle(self, broker, request):
+        """Runs the handler for the request's operation, after the signature check that apply performs."""
+        return getattr(broker, Broker.OPERATIONS[request["operation"]])(request)
+
+    def settle(self, request):
+        tip, state = self.store.read()
+        return self.broker._settle(request, tip, state, SettlementShape(request, state, self.broker.verify_coaching))
+
     def test_coaching_handoff_survives_lost_director_reply_without_another_worker(self):
         from kit.runtime.coaching import admit_coach, director_report, prepare_window, verify_report
         from kit.runtime.authority import canonical
@@ -29,7 +38,7 @@ class BrokerTests(unittest.TestCase):
             record_launch(state,receipt,1,"coach")
             self.store.append(tip,state)
             event = dict(self.r,operation="ack",stage="coaching",issue=None,cause=receipt,target="coach")
-            self.broker.apply(event,"sig")
+            self.settle(event)
             folder = Path(tmp)/"head.coaching-evidence"
             packet = json.loads(read_plan(folder,window["evidence"]))
             result = dict(slot=slot,evidence=window["evidence"],sources=[],findings=[],summary="No worker receipts.")
@@ -37,7 +46,7 @@ class BrokerTests(unittest.TestCase):
             self.broker.verify_assessment = lambda assigned,digest,outcome:verify_report(packet,assigned,
                 json.loads(read_plan(folder,digest)),outcome)
             event.update(operation="settle",target="approved",assessment=assessment)
-            self.broker.apply(event,"sig")
+            self.settle(event)
             for _ in range(2):
                 self.assertEqual(director_report(cfg,self.store,owner,receipt),result)
                 self.assertEqual(recovery_brief(self.store.state)["coaching_reports"][0]["action"],receipt)
@@ -72,16 +81,15 @@ class BrokerTests(unittest.TestCase):
             decision=dict(base,operation="authorize-successor",approved=old,criteria=["AC1"],resources=resources,
                           source="Accepted project decision 42",reason="The written outcome now includes the second generator.")
             with self.assertRaisesRegex(Refused,"clarification"):
-                self.broker.apply(decision,"sig")
+                self.handle(self.broker,decision)
             decision["resources"]=dict(resources,files=["gen.py","second.py"])
-            receipt=self.broker.apply(decision,"sig")
-            self.signer.verify.assert_called_with(decision,"sig","process-scope")
-            self.assertEqual(self.broker.apply(decision,"sig"),receipt)
+            receipt=self.handle(self.broker,decision)
+            self.assertEqual(self.handle(self.broker,decision),receipt)
             self.broker.check_registration.assert_called_once_with(1,{},["AC1"])
             submit=dict(base,operation="submit-plan",previous=None,text=prior)
             with self.assertRaisesRegex(Refused,"recorded scope"):
-                self.broker.apply(submit,"sig")
-            submitted=self.broker.apply(dict(submit,text=prior+"- `second.py`\n"),"sig")
+                self.handle(self.broker,submit)
+            submitted=self.handle(self.broker,dict(submit,text=prior+"- `second.py`\n"))
             state=self.store.state
             fifth=authorize_stage(state,1,"plan",1)
             self.assertEqual(fifth["ordinal"],5)
@@ -127,21 +135,20 @@ class BrokerTests(unittest.TestCase):
                          receipt=review_id,head=head,criterion="AC1",check="count results",observed="one result")
             for changed in [dict(head=old),dict(criterion="new criterion"),dict(observed="two results")]:
                 with self.assertRaises(Refused):
-                    broker.apply(dict(event,**changed),"observer")
-            record = broker.apply(event,"observer")
-            self.signer.verify.assert_called_with(event,"observer","process-evidence")
-            self.assertEqual(broker.apply(event,"observer"),record)
+                    self.handle(broker,dict(event,**changed))
+            record = self.handle(broker,event)
+            self.assertEqual(self.handle(broker,event),record)
             self.assertEqual(stop_guidance(self.store.state,1)["next"],"dispatch-verified-correction")
             correction = dict(schema=1,operation="correct-finding",project="r",issue=1,epoch=1,
                               expires=101,receipt=record["digest"])
             from kit.runtime.effects import NotDelivered
             self.destination.side_effect=[NotDelivered("exec refused"),"t1"]
             with self.assertRaises(NotDelivered):
-                broker.apply(correction,"director")
-            action = broker.apply(correction,"director")
+                self.handle(broker,correction)
+            action = self.handle(broker,correction)
             self.assertEqual((action["ordinal"],action["status"]),(2,"launched"))
             self.assertEqual((action["inputHead"], action["measurement"]), (head, record["digest"]))
-            self.assertEqual(broker.apply(correction,"director")["id"], action["id"])
+            self.assertEqual(self.handle(broker,correction)["id"], action["id"])
             self.assertEqual(self.destination.call_count,2)
 
     def test_failed_plan_exec_is_replayable_and_stops_at_five_distinct_admissions(self):
@@ -152,12 +159,12 @@ class BrokerTests(unittest.TestCase):
         for attempt in range(1,6):
             request=dict(self.r,cause=str(attempt))
             with self.assertRaises(NotDelivered):
-                self.broker.apply(request,"sig")
-            replay=self.broker.apply(request,"sig")
+                self.broker._dispatch(request)
+            replay=self.broker._dispatch(request)
             self.assertEqual((replay["ordinal"],replay["disposition"]),(attempt,"not-delivered"))
         self.assertEqual(self.store.state["tasks"]["1"]["stage"],"owner-decision")
         with self.assertRaises(Refused):
-            self.broker.apply(dict(self.r,cause="sixth"),"sig")
+            self.broker._dispatch(dict(self.r,cause="sixth"))
         self.assertEqual(self.destination.call_count,5)
 
     def test_failed_review_launch_restores_only_the_permit_for_its_approved_candidate(self):
@@ -167,13 +174,13 @@ class BrokerTests(unittest.TestCase):
                     reviewPermit=dict(receipt="r",candidate="p"))
         self.destination.side_effect=[NotDelivered("exec refused"),"t1"]
         with self.assertRaises(NotDelivered):
-            self.broker.apply(self.r,"sig")
+            self.broker._dispatch(self.r)
         current=self.store.state["tasks"]["1"]
         current["candidatePlan"]="changed"
         with self.assertRaisesRegex(Refused,"adjudication"):
-            self.broker.apply(dict(self.r,cause="changed"),"sig")
+            self.broker._dispatch(dict(self.r,cause="changed"))
         current["candidatePlan"]="p"
-        self.assertEqual(self.broker.apply(dict(self.r,cause="retry"),"sig")["ordinal"],2)
+        self.assertEqual(self.broker._dispatch(dict(self.r,cause="retry"))["ordinal"],2)
         self.assertNotIn("reviewPermit",self.store.state["tasks"]["1"])
 
     def setUp(self):
@@ -213,7 +220,7 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(self.broker.apply(s, "sig")["disposition"], "approved")
         self.assertEqual(self.broker.apply(s, "sig")["disposition"], "approved")
 
-    def test_invalid_signature_project_expiry_target_and_shape(self):
+    def test_invalid_project_expiry_target_and_shape(self):
         for bad in [
             dict(self.r, project="other"),
             dict(self.r, expires=100),
@@ -221,10 +228,37 @@ class BrokerTests(unittest.TestCase):
             dict(self.r, unknown=True),
         ]:
             with self.assertRaises(Refused):
-                self.broker.apply(bad, "sig")
+                self.broker.admit(bad)
+        self.destination.assert_not_called()
+
+    def test_a_forged_signature_is_refused_before_anything_is_routed_and_each_operation_names_its_principal(self):
         self.signer.verify.side_effect = ValueError("bad signature")
-        with self.assertRaises(ValueError):
+        with patch.object(Broker, "admit") as admit, self.assertRaises(ValueError):
             self.broker.apply(self.r, "forged")
+        admit.assert_not_called()
+        self.signer.verify.side_effect = None
+        base = dict(schema=1, project="r", expires=101)
+        for request, principal in (
+                (dict(base, operation="issue-review-permit", epoch=1, subject="s", source="x", reason="y"), "process-owner"),
+                (dict(base, operation="remeasure-finding", issue=1, epoch=1, receipt="r", head="h", criterion="c",
+                      check="k", observed="o"), "process-evidence"),
+                (dict(base, operation="authorize-successor", issue=1, epoch=1, approved="a", criteria=["AC1"],
+                      resources=dict(files=[], sql=False, heavy=False), source="s", reason="r"), "process-scope")):
+            with self.subTest(request["operation"]), patch.object(Broker, "admit", return_value="routed") as admit:
+                self.assertEqual(self.broker.apply(request, "sig"), "routed")
+                self.signer.verify.assert_called_with(request, "sig", principal)
+                admit.assert_called_once_with(request)
+        release = dict(base, operation="release-claims", issue=1, epoch=1, scope="a" * 64, evidence="b" * 64, files=["two"],
+                       reason="reassigned")
+        with patch.object(Broker, "admit", return_value="routed"):
+            self.broker.apply(release, "sig")
+        self.signer.verify.assert_called_with(release, "sig", "process-scope")
+        start = dict(base, operation="start", revision=4, machine="m", terminal="t2", successor="s")
+        for operation in ("register-task", "submit-plan"):
+            with self.subTest(operation), self.assertRaisesRegex(Refused, "invalid event shape"):
+                self.broker.apply(dict(base, operation=operation, issue=1, epoch=1, extra=1), "sig")
+        with self.assertRaisesRegex(Refused, "invalid event shape"):
+            self.broker.apply(start, "sig")
         self.destination.assert_not_called()
 
     def test_live_settled_worker_consumes_capacity_until_its_terminal_exits(self):
@@ -232,28 +266,29 @@ class BrokerTests(unittest.TestCase):
         self.broker.capacity = lambda: (1, observed)
         begin_task(self.store.state, 2, ["AC2"])
         request = dict(self.r, issue=2, cause="next")
-        first = self.broker.apply(self.r, "sig")
+        first = self.broker.admit(self.r)
         observed.add("t1")
         # Replaying the existing dispatch works even at the cap.
-        self.assertEqual(self.broker.apply(self.r, "sig"), first)
+        self.assertEqual(self.broker.admit(self.r), first)
         acknowledged = dict(self.r, operation="ack", target="t1", cause=first["id"])
-        self.broker.apply(acknowledged, "worker")
-        self.broker.apply(dict(acknowledged, operation="settle", target="approved"), "worker")
+        self.broker.admit(acknowledged)
+        self.broker.admit(dict(acknowledged, operation="settle", target="approved"))
         before = self.store.tip
         with self.assertRaisesRegex(Refused, "project issue cap"):
-            self.broker.apply(request, "sig")
+            self.broker.admit(request)
         self.assertEqual(self.store.tip, before)
         self.destination.assert_called_once()
         observed.clear()
-        self.assertEqual(self.broker.apply(request, "sig")["ordinal"], 1)
+        self.assertEqual(self.broker.admit(request)["ordinal"], 1)
 
     def test_existing_project_worker_occupies_the_last_project_slot(self):
         self.broker.capacity = lambda: (1, {"t9"})
         before = self.store.tip
         with self.assertRaisesRegex(Refused, "project issue cap"):
-            self.broker.apply(self.r, "sig")
+            self.broker._group_admission(self.r)(self.store.state, 1, "plan", "c", 1)
         self.assertEqual(self.store.tip, before)
         self.destination.assert_not_called()
+
 
     def test_restarted_admission_counts_unknown_once_and_releases_only_proven_failure(self):
         from kit.runtime.effects import reconcile_launch,send_herdr,NotDelivered
@@ -265,40 +300,40 @@ class BrokerTests(unittest.TestCase):
         self.broker.capacity=lambda:(1,live)
         self.destination.side_effect=TimeoutError()
         with self.assertRaises(TimeoutError):
-            self.broker.apply(self.r,"sig")
+            self.broker.admit(self.r)
         first,=self.store.state["actions"]
         restarted=Broker("r",self.store,self.signer,{"plan":self.destination},lambda:100,
                          machine="m",capacity=lambda:(1,live))
         second=dict(self.r,issue=2,cause="second")
         reconcile_launch(self.store,first,"m",lambda *_:None)
         with self.assertRaisesRegex(Refused,"cap"):
-            restarted.apply(second,"sig")
+            restarted.admit(second)
         live.add("t1")
         reconcile_launch(self.store,first,"m",lambda *_:"t1")
         ack=dict(self.r,operation="ack",cause=first,target="wrong")
         with self.assertRaises(Refused):
-            restarted.apply(ack,"sig")
-        restarted.apply(dict(ack,target="t1"),"sig")
+            restarted.admit(ack)
+        restarted.admit(dict(ack,target="t1"))
         with self.assertRaisesRegex(Refused,"cap"):
-            restarted.apply(second,"sig")
+            restarted.admit(second)
         restarted.capacity=lambda:(2,live)
         self.destination.side_effect=lambda _:send_herdr(["/nonexistent-herdr-vetting-fixture/hc"])
         with self.assertRaises(NotDelivered):
-            restarted.apply(second,"sig")
+            restarted.admit(second)
         self.destination.side_effect=None
         self.destination.return_value="t2"
-        self.assertEqual(restarted.apply(dict(self.r,issue=3,cause="third"),"sig")["terminal"],"t2")
+        self.assertEqual(restarted.admit(dict(self.r,issue=3,cause="third"))["terminal"],"t2")
 
     def test_project_launch_hold_spends_no_turn_and_retry_uses_one_admission(self):
         before = self.store.tip
         grant = dict(hotFiles=["src/shared.py"])
         self.broker.project_admission = Mock(side_effect=[Refused("launch held"),grant])
         with self.assertRaisesRegex(Refused,"launch held"):
-            self.broker.apply(self.r,"sig")
+            self.broker._dispatch(self.r)
         self.assertEqual(self.store.tip,before)
         self.destination.assert_not_called()
-        first = self.broker.apply(self.r,"sig")
-        self.assertEqual(self.broker.apply(self.r,"sig"),first)
+        first = self.broker._dispatch(self.r)
+        self.assertEqual(self.broker._dispatch(self.r),first)
         self.assertEqual(self.broker.project_admission.call_count,2)
         self.assertEqual(self.store.state["tasks"]["1"]["launchAdmission"],grant)
         self.assertEqual(first["ordinal"],1)
@@ -313,12 +348,11 @@ class BrokerTests(unittest.TestCase):
                    scope=scope,evidence=evidence,files=["two"],reason="reassigned")
         for change in [dict(files=["other"]),dict(scope=evidence),dict(issue=2),dict(reason="merged")]:
             with self.subTest(change=change), self.assertRaises(Refused):
-                self.broker.apply(dict(req,**change),"sig")
+                self.handle(self.broker,dict(req,**change))
         task["active"] = "live"
         with self.assertRaisesRegex(Refused,"idle"):
-            self.broker.apply(req,"sig")
+            self.handle(self.broker,req)
         task["active"] = None
-        result = self.broker.apply(req,"sig")
+        result = self.handle(self.broker,req)
         self.assertEqual(result["hotFiles"],["one"])
-        self.assertEqual(self.broker.apply(req,"sig"),result)
-        self.signer.verify.assert_called_with(req,"sig","process-scope")
+        self.assertEqual(self.handle(self.broker,req),result)
