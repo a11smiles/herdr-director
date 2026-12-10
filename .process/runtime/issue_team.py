@@ -269,6 +269,12 @@ def team_status(channel,state,issue):
     artifact=state["actions"].get(task.get("artifact"),{})
     role=channel.cfg["targets"].get(target,{}).get("role")
     next_action=stop_guidance(state,issue)
+    if not task and stage=="development" and rejected_criterion(state,issue,prior):
+        from .dispatch import exhausted_stages
+        if exhausted_stages(state,prior.get("registration",{}),issue,["development"]):
+            stage,role="owner-decision",None
+            next_action=dict(next="route-owner-decision",issue=issue,head=prior["head"],
+                             stage="development",reason="development turn budget exhausted")
     if not next_action and stage=="await-publication-verification" and prior.get("completionCheck",{}).get("next")=="resolve-existing-pr-gates":
         next_action=prior["completionCheck"]
     if not next_action and stage=="development" and not task.get("active") and (task.get("launchAdmission") or {}).get("requiresStart"):

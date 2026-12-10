@@ -267,6 +267,10 @@ class DirectorChannel:
             from .issue_team import rejected_criterion
             verdict=rejected_criterion(state,issue,observation)
             if verdict:
+                from .issue_team import team_status
+                route=team_status(self,state,issue)["nextAction"]
+                if route and route["next"]=="route-owner-decision":
+                    return route
                 if packet.get("role")!=self.cfg["targets"]["development"]["role"]:
                     raise Refused("the signed criterion finding requires the issue developer")
                 from .review_repair import delegate_criterion_repair

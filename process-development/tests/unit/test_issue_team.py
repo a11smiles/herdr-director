@@ -356,6 +356,10 @@ class ArchitectStageTests(unittest.TestCase):
         self.assertEqual(reserve(s,7,"qa",retry["cause"],1,existing_qa=head)["id"],retry["id"])
         route_rejected_delivery(s,receipt,dict(criteria=[dict(number=1,result="failed",evidence="wrong bytes")]),None)
         self.assertEqual(team_status(channel,s,7)["role"],"developer")
+        s["migrationInventory"]["7"]["registration"]=dict(historyBaseline=dict(remaining={"development":0}))
+        stopped=team_status(channel,s,7)
+        self.assertIsNone(stopped["role"])
+        self.assertEqual(stopped["nextAction"]["next"],"route-owner-decision")
         s["migrationInventory"]["7"]["head"]="b"*40
         self.assertEqual(team_status(channel,s,7)["stage"],"qa")
 
