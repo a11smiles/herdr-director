@@ -257,7 +257,6 @@ class ReviewScopeRunTests(ReviewScopeBase):
         state = self.root / "tmp/process/review-scope/9-base/state.json"
         self.assertEqual(json.loads(state.read_text()), {"step": "head"})
         self.assertIn(str(state), out)
-        sys.modules.pop("gh_process")
         with patch.dict(sys.modules, {"gh_process": None}):
             code, _, err = self.main("9")
         self.assertEqual(code, 3)
