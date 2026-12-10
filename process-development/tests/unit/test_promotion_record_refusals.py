@@ -96,6 +96,17 @@ class FinalDescriptionRefusalTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "missing its verified principal findings"):
             self.describe(prepared=dict(principal=True, principalReport=dict(metadata=wrong)))
 
+    def test_a_train_metadata_block_that_pushes_the_description_past_the_hosted_limit_is_refused(self):
+        # train-record fit() bounds the rendered record at 60000 characters, but the verified metadata block is
+        # appended afterwards, so the hosted size limit can still be exceeded only by the block itself.
+        big = json.dumps(dict(prs=[dict(pr=3, head=HEAD, note="x" * 70000)]))
+        body = "Owner preamble\n## Included PRs\n\nold\n<!-- train-metadata:\n" + big + "\n-->\n"
+        with self.assertRaisesRegex(Refused, "exceeds the hosted size limit"):
+            self.describe(body=body)
+        small = json.dumps(dict(prs=[dict(pr=3, head=HEAD, note="x" * 5000)]))
+        body = "Owner preamble\n## Included PRs\n\nold\n<!-- train-metadata:\n" + small + "\n-->\n"
+        self.assertLess(len(self.describe(body=body)["title"]), 100)
+
     def test_publication_refuses_unreviewed_predecessors_failed_edits_and_unconfirmed_readback(self):
         old, new = "old body", "new body"
         intent = dict(publication=dict(pr=17, branch="train/test", head=HEAD), title="new",
@@ -218,20 +229,11 @@ class PromoteVerifiedTests(unittest.TestCase):
         self.assertEqual(self.run.call_args.args[0][1:], ["4", "--json", "--verified-body=" + self.train["body"]])
         self.assertEqual(self.hosted.call_args.args[3], "2026-12-04T17:07:05Z")
         refused = (
-            ("other head", dict(packet=dict(self.packet, head="c" * 40)), Refused, "differs from the train at merge time"),
-            ("failed provenance", dict(packet=dict(self.packet, report=dict(exit=1))), Refused, "differs from the train at merge time"),
-            ("other body", dict(report=dict(body="0" * 64)), Refused, "differs from the train at merge time"),
             ("base moved", dict(base="d" * 40), ReviewEvidenceChanged, "default branch advanced"),
-            ("closed", dict(pull=dict(state="CLOSED")), ReviewEvidenceChanged, "hosted train changed"),
-            ("other branch", dict(pull=dict(headBranch="train/other")), ReviewEvidenceChanged, "hosted train changed"),
-            ("edited body", dict(pull=dict(body="edited")), ReviewEvidenceChanged, "hosted train changed"),
             ("conflicting", dict(pull=dict(mergeable="CONFLICTING")), pr.TrainRejected, "conflicts with the default branch"),
-            ("dirty", dict(pull=dict(mergeState="DIRTY")), pr.TrainRejected, "conflicts with the default branch"),
+            ("closed", dict(pull=dict(state="CLOSED")), ReviewEvidenceChanged, "hosted train changed"),
             ("writer failed", dict(reply=Mock(returncode=3, stdout="o", stderr="e")), Refused, r"hosted reconciliation \(exit 3, log"),
-            ("wrong pr", dict(reply=Mock(returncode=0, stdout=json.dumps(dict(self.merged, pr=5)))), Refused, "did not confirm"),
-            ("wrong train", dict(reply=Mock(returncode=0, stdout=json.dumps(dict(self.merged, train="x")))), Refused, "did not confirm"),
-            ("nonzero", dict(reply=Mock(returncode=0, stdout=json.dumps(dict(self.merged, exit=1)))), Refused, "did not confirm"),
-            ("unverified", dict(reply=Mock(returncode=0, stdout=json.dumps(dict(self.merged, verified_merge="")))), Refused, "did not confirm"))
+            ("wrong pr", dict(reply=Mock(returncode=0, stdout=json.dumps(dict(self.merged, pr=5)))), Refused, "did not confirm"))
         for name, options, error, text in refused:
             with self.subTest(name), self.assertRaisesRegex(error, text):
                 self.promote(**options)
@@ -239,3 +241,43 @@ class PromoteVerifiedTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertIsNone(self.promote(pull=pull))
         self.assertIsNone(self.promote(pull=dict(mergeState="UNSTABLE", readyAt=None)))
+
+    def test_the_final_provenance_must_be_the_clean_report_of_this_exact_train(self):
+        evidence = lambda packet, report: dict(verifiedProvenance=save_bytes(self.storage, canonical(packet)),
+                                               provenanceReport=report)
+        pr.require_verified_provenance(self.train, evidence(self.packet, dict(body=self.train["body"])), self.storage)
+        for name, packet, report in (("other head", dict(self.packet, head="c" * 40), dict(body=self.train["body"])),
+                                     ("other pr", dict(self.packet, pr=5), dict(body=self.train["body"])),
+                                     ("other body", dict(self.packet, body="0" * 64), dict(body=self.train["body"])),
+                                     ("failed provenance", dict(self.packet, report=dict(exit=1)), dict(body=self.train["body"])),
+                                     ("other report body", self.packet, dict(body="0" * 64))):
+            with self.subTest(name), self.assertRaisesRegex(Refused, "differs from the train at merge time"):
+                pr.require_verified_provenance(self.train, evidence(packet, report), self.storage)
+
+    def test_the_hosted_train_must_be_the_open_unedited_unconflicted_pull_the_review_saw(self):
+        def inspect(**change):
+            with patch.object(pr, "inspect_pull", return_value=dict(self.pull, **change)):
+                return pr.inspect_open_train(self.binding, "train/test", self.train)
+        self.assertEqual(inspect()["mergeState"], "CLEAN")
+        for name, change, error, text in (
+                ("closed", dict(state="CLOSED"), ReviewEvidenceChanged, "hosted train changed"),
+                ("other base", dict(base="trunk"), ReviewEvidenceChanged, "hosted train changed"),
+                ("other branch", dict(headBranch="train/other"), ReviewEvidenceChanged, "hosted train changed"),
+                ("edited body", dict(body="edited"), ReviewEvidenceChanged, "hosted train changed"),
+                ("threads", dict(unresolved=[dict(thread="open")]), pr.TrainRejected, "unresolved review threads"),
+                ("conflicting", dict(mergeable="CONFLICTING"), pr.TrainRejected, "conflicts with the default branch"),
+                ("dirty", dict(mergeState="DIRTY"), pr.TrainRejected, "conflicts with the default branch")):
+            with self.subTest(name), self.assertRaisesRegex(error, text):
+                inspect(**change)
+
+    def test_the_merge_writer_reply_must_name_this_train_and_a_verified_merge(self):
+        observation = dict(branch="train/test", train=self.train)
+        reply = lambda **change: Mock(returncode=0, stdout=json.dumps(dict(self.merged, **change)), stderr="")
+        self.assertEqual(pr.confirm_merge(reply(), self.storage, self.train, observation), self.merged)
+        for name, change in (("pr", dict(pr=5)), ("train", dict(train="x")), ("exit", dict(exit=1)),
+                             ("unverified", dict(verified_merge=""))):
+            with self.subTest(name), self.assertRaisesRegex(Refused, "did not confirm"):
+                pr.confirm_merge(reply(**change), self.storage, self.train, observation)
+        failed = Mock(returncode=3, stdout="out", stderr="err")
+        with self.assertRaisesRegex(Refused, r"hosted reconciliation \(exit 3, log"):
+            pr.confirm_merge(failed, self.storage, self.train, observation)
