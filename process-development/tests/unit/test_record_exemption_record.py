@@ -195,6 +195,7 @@ class RecordExemptionRecordTests(unittest.TestCase):
         env = self.scenario()
         answer = env.question.comments[0]
         scratch = env.work / "scratch.txt"
+        asked = SimpleNamespace(title=env.question.title, body=env.question.body)
         cases = [
             ("run in a clean checkout of PR #9's branch feat/pr9", lambda: scratch.write_text("x"), {}),
             ("not exemptable: bad line", lambda: setattr(env, "lines", ["bad line"]), {}),
@@ -207,12 +208,22 @@ class RecordExemptionRecordTests(unittest.TestCase):
             ("the source is not the product owner's answer on the exemption question for PR #9: not a question comment",
              None, dict(source="https://github.com/other/repo/issues/1#issuecomment-2")),
             ("run in a clean checkout of PR #9's branch feat/pr9", lambda: env.pr.update(headRefOid="0" * 40), {}),
+            ("wrong question", lambda: setattr(env.question, "title", "Q-8-exemption: other"), {}),
+            ("not an approval: reply with exactly approved", lambda: answer.update(body="hello"), {}),
+            ("quote not in the answer", None, dict(quote="approved:")),
+            ("the Question was edited after the answer", lambda: setattr(env.question, "last_edited", "2026-12-09T16:00:00Z"), {}),
+            ("answer approves an unasked line: other line", lambda: answer.update(body="approved:\nother line"), dict(quote="approved:")),
+            ("line not approved: " + LINE, lambda: answer.update(body="approved:\n" + OLD_LINE), dict(quote="approved:")),
+            ("line not asked", lambda: setattr(env.question, "body", "```\n%s\n```" % OLD_LINE), {}),
+            ("no answer", lambda: setattr(env.question, "comments", []), {}),
         ]
         for reason, change, options in cases:
             with self.subTest(reason=reason):
                 scratch.unlink(missing_ok=True)
                 env.lines, env.output, env.posted = [LINE], [(0, [LINE])], []
-                answer.update(author={"login": "owner"}, updatedAt=ANSWERED)
+                answer.update(author={"login": "owner"}, updatedAt=ANSWERED, body="approved")
+                env.question.title, env.question.last_edited, env.question.body, env.question.comments = (
+                    asked.title, None, asked.body, [answer])
                 env.pr["headRefOid"] = env.head
                 if change:
                     change()
