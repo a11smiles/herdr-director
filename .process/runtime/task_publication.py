@@ -28,6 +28,12 @@ from .train_source import git
 from .worker_receipts import verify_pr_handoff,source_for
 
 
+class _Turn:
+    """One task's publication step: the checkout, the observed journal state and its fenced collaborators."""
+    def __init__(self,**fields):
+        self.__dict__.update(fields)
+
+
 def branch_pull(binding,branch,read=query):
     owner = binding["slug"].split("/")[0]
     found = read(["api","--method","GET","repos/"+binding["slug"]+"/pulls","-f","state=all","-f","head="+owner+":"+branch,
@@ -80,8 +86,8 @@ def update_description(binding,pr,text):
         raise Refused(f"task PR description needs readback (exit {reply.returncode})")
 
 
-def publish_task(binding,state,issue,source,storage,qa_storage,fence,*,lookup=branch_pull,verify=task_evidence,
-                 confirm_issue=confirm_issue_target,update=update_description):
+def verified_handoff(state,issue,source,storage,qa_storage):
+    """The settled architect handoff and its QA report, refused unless both match the Task, branch and head."""
     task = state["tasks"][str(issue)]
     action = state["actions"][task["prReceipt"]]
     if (task["stage"]!="publish-task-pr" or task["active"] or action["stage"]!="completion" or
@@ -95,39 +101,113 @@ def publish_task(binding,state,issue,source,storage,qa_storage,fence,*,lookup=br
     qa = json.loads(read_plan(qa_storage,handoff["qa"]))
     if qa["issue"]!=issue or qa["head"]!=head or head!=source["revision"] or qa["report"] not in handoff["body"]:
         raise Refused("PR body does not preserve the approved QA report")
-    existing = lookup(binding,branch)
+    return task,action,handoff,qa
+
+
+def landed_publication(existing,head):
+    """The receipt for a task branch already merged at the approved head; refuses a different head or a closed PR."""
     if existing and existing["merged"]:
         if existing["head"]!=head:
             raise Refused("task branch has already landed at another head")
         return dict(pr=existing["pr"],head=head,merged=True)
     if existing and existing["state"]!="open":
         raise Refused("task branch belongs to a closed PR")
+    return None
+
+
+def republish_metadata(binding,issue,context,fence,*,lookup,verify,update):
+    """Amend only the original open PR's description with a verified metadata correction."""
+    action,handoff,existing,prior,storage = (context[k] for k in ("action","handoff","existing","prior","storage"))
+    head,branch = handoff["head"],handoff["branch"]
+    if not context["correction"] or not existing or existing["head"]!=head or existing["pr"]!=prior["pr"]:
+        raise Refused("metadata correction must target the original open PR and head")
+    old=json.loads(read_plan(storage,prior["handoff"]))
+    details=verify_correction(storage,action,old,handoff)
+    if existing["pr"]!=details["pr"]:
+        raise Refused("metadata correction targets a different PR")
+    amended=merge_correction(existing["body"],details["body"],handoff["body"])
+    fence()
+    if lookup(binding,branch)!=existing:
+        raise Refused("PR changed before publishing the metadata repair")
+    if existing["body"]!=amended:
+        update(binding,existing["pr"],amended)
+    if lookup(binding,branch)!=dict(existing,body=amended):
+        raise Refused("metadata correction needs hosted readback")
+    verify(binding,issue,existing["pr"],head)
+    return dict(pr=existing["pr"],head=head,merged=False,handoff=action["assessment"])
+
+
+def corrected_description(existing,prior,handoff,issue,storage):
+    """The open PR's description with the corrected handoff applied, once the handoff keeps task, branch and PR."""
+    old=json.loads(read_plan(storage,prior["handoff"]))
+    head,branch = handoff["head"],handoff["branch"]
+    if (not existing or existing["pr"]!=prior["pr"] or old["issue"]!=issue or old["branch"]!=branch
+            or old["head"]!=prior["head"] or existing["head"] not in {old["head"],head}):
+        raise Refused("corrected handoff must retain the original task, branch and PR")
+    return amend_description(existing["body"],old["body"],handoff["body"])
+
+
+def push_task_branch(checkout,task,existing,correction,head,ref,fence):
+    """Push the approved head to the task branch unless it is already there; never over another writer's commits."""
+    seen = git(checkout,"ls-remote","--refs","origin",ref)
+    if seen and seen!=head+"\t"+ref:
+        previous = (task.get("launchAdmission") or {}).get("source",{})
+        if (not existing or (not correction and previous.get("ref")!=f'refs/pull/{existing["pr"]}/head')
+                or seen!=existing["head"]+"\t"+ref):
+            raise Refused("task branch was changed by another writer")
+        git(checkout,"fetch","--no-tags","origin",ref)
+        git(checkout,"merge-base","--is-ancestor",existing["head"],head)
+    if seen!=head+"\t"+ref:
+        fence()
+        git(checkout,"push","origin",head+":"+ref)
+    if git(checkout,"ls-remote","--refs","origin",ref)!=head+"\t"+ref:
+        raise Refused("task branch readback differs from the approved head")
+
+
+def share_task_notes(checkout,source,storage,fence):
+    """Publish the worker's attribution notes; returns the stored warning digest when the push is not clean."""
+    if not (source.get("verifiedHistory") and git(checkout,"ls-remote","--refs",source["repository"],"refs/notes/agent")):
+        return None
+    git(checkout,"fetch","--no-tags",source["repository"],"refs/notes/agent:refs/notes/agent")
+    git(checkout,"config","user.name","Process")
+    git(checkout,"config","user.email","process@localhost")
+    share = Path(__file__).resolve().parents[1]/"scripts/agent-note"
+    fence()
+    shared = subprocess.run([share,"push-notes","origin"],cwd=checkout,capture_output=True,
+                            stdin=subprocess.DEVNULL,timeout=110)
+    if shared.returncode or shared.stderr:
+        return save_bytes(storage,shared.stdout+b"\n"+shared.stderr)
+    return None
+
+
+def open_pull_request(binding,issue,handoff,opener,checkout,body_path,root,storage,fence,confirm_issue):
+    body_path.write_text(handoff["body"])
+    fence()
+    confirm_issue(binding,issue,None)
+    result = subprocess.run([opener,str(issue),handoff["title"],body_path],cwd=checkout,capture_output=True,
+                            stdin=subprocess.DEVNULL,env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),timeout=300)
+    if result.returncode:
+        log = save_bytes(storage,result.stdout+b"\n"+result.stderr)
+        raise Refused(f"project PR opener needs readback (exit {result.returncode}, log {log})")
+
+
+def publish_task(binding,state,issue,source,storage,qa_storage,fence,*,lookup=branch_pull,verify=task_evidence,
+                 confirm_issue=confirm_issue_target,update=update_description):
+    task,action,handoff,qa = verified_handoff(state,issue,source,storage,qa_storage)
+    head,branch = handoff["head"],handoff["branch"]
+    existing = lookup(binding,branch)
+    landed = landed_publication(existing,head)
+    if landed:
+        return landed
     confirm_issue(binding,issue,existing)
     prior=task.get("publication") or {}
     correction=prior.get("handoff") and prior["handoff"]!=action["assessment"]
     if action.get("metadataEvidence"):
-        if not correction or not existing or existing["head"]!=head or existing["pr"]!=prior["pr"]:
-            raise Refused("metadata correction must target the original open PR and head")
-        old=json.loads(read_plan(storage,prior["handoff"]))
-        details=verify_correction(storage,action,old,handoff)
-        if existing["pr"]!=details["pr"]:
-            raise Refused("metadata correction targets a different PR")
-        amended=merge_correction(existing["body"],details["body"],handoff["body"])
-        fence()
-        if lookup(binding,branch)!=existing:
-            raise Refused("PR changed before publishing the metadata repair")
-        if existing["body"]!=amended:
-            update(binding,existing["pr"],amended)
-        if lookup(binding,branch)!=dict(existing,body=amended):
-            raise Refused("metadata correction needs hosted readback")
-        verify(binding,issue,existing["pr"],head)
-        return dict(pr=existing["pr"],head=head,merged=False,handoff=action["assessment"])
+        return republish_metadata(binding,issue,dict(action=action,handoff=handoff,existing=existing,prior=prior,
+                                                     storage=storage,correction=correction),
+                                  fence,lookup=lookup,verify=verify,update=update)
     if correction:
-        old=json.loads(read_plan(storage,prior["handoff"]))
-        if (not existing or existing["pr"]!=prior["pr"] or old["issue"]!=issue or old["branch"]!=branch
-                or old["head"]!=prior["head"] or existing["head"] not in {old["head"],head}):
-            raise Refused("corrected handoff must retain the original task, branch and PR")
-        amended=amend_description(existing["body"],old["body"],handoff["body"])
+        amended=corrected_description(existing,prior,handoff,issue,storage)
     ref = "refs/heads/"+branch
     with review_checkout(binding) as trusted,tempfile.TemporaryDirectory() as tmp:
         if branch==trusted["branch"] or branch.startswith(trusted["project"].get("train",{}).get("branchPrefix","refs/")):
@@ -142,30 +222,8 @@ def publish_task(binding,state,issue,source,storage,qa_storage,fence,*,lookup=br
         git(checkout,"config","core.hooksPath","/dev/null")
         git(checkout,"-c","fetch.fsckObjects=true","fetch","--no-tags","--",source["repository"],head)
         git(checkout,"checkout","-qb",branch,head)
-        seen = git(checkout,"ls-remote","--refs","origin",ref)
-        if seen and seen!=head+"\t"+ref:
-            previous = (task.get("launchAdmission") or {}).get("source",{})
-            if (not existing or (not correction and previous.get("ref")!=f'refs/pull/{existing["pr"]}/head')
-                    or seen!=existing["head"]+"\t"+ref):
-                raise Refused("task branch was changed by another writer")
-            git(checkout,"fetch","--no-tags","origin",ref)
-            git(checkout,"merge-base","--is-ancestor",existing["head"],head)
-        if seen!=head+"\t"+ref:
-            fence()
-            git(checkout,"push","origin",head+":"+ref)
-        if git(checkout,"ls-remote","--refs","origin",ref)!=head+"\t"+ref:
-            raise Refused("task branch readback differs from the approved head")
-        notes_warning = None
-        if source.get("verifiedHistory") and git(checkout,"ls-remote","--refs",source["repository"],"refs/notes/agent"):
-            git(checkout,"fetch","--no-tags",source["repository"],"refs/notes/agent:refs/notes/agent")
-            git(checkout,"config","user.name","Process")
-            git(checkout,"config","user.email","process@localhost")
-            share = Path(__file__).resolve().parents[1]/"scripts/agent-note"
-            fence()
-            shared = subprocess.run([share,"push-notes","origin"],cwd=checkout,capture_output=True,
-                                    stdin=subprocess.DEVNULL,timeout=110)
-            if shared.returncode or shared.stderr:
-                notes_warning = save_bytes(storage,shared.stdout+b"\n"+shared.stderr)
+        push_task_branch(checkout,task,existing,correction,head,ref,fence)
+        notes_warning = share_task_notes(checkout,source,storage,fence)
         if correction and existing["body"]!=amended:
             fence()
             observed=lookup(binding,branch)
@@ -173,15 +231,7 @@ def publish_task(binding,state,issue,source,storage,qa_storage,fence,*,lookup=br
                 raise Refused("PR changed before publishing the corrected description")
             update(binding,existing["pr"],amended)
         if not existing:
-            body = Path(tmp)/"pr.md"
-            body.write_text(handoff["body"])
-            fence()
-            confirm_issue(binding,issue,None)
-            result = subprocess.run([opener,str(issue),handoff["title"],body],cwd=checkout,capture_output=True,
-                                    stdin=subprocess.DEVNULL,env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),timeout=300)
-            if result.returncode:
-                log = save_bytes(storage,result.stdout+b"\n"+result.stderr)
-                raise Refused(f"project PR opener needs readback (exit {result.returncode}, log {log})")
+            open_pull_request(binding,issue,handoff,opener,checkout,Path(tmp)/"pr.md",root,storage,fence,confirm_issue)
         current = lookup(binding,branch)
         if (not current or current["state"]!="open" or current["head"]!=head or qa["report"] not in current["body"] or
                 (not existing and current["body"]!=handoff["body"]) or (correction and current["body"]!=amended)):
@@ -217,107 +267,139 @@ class TaskPublication:
             binding = project_binding(self.cfg["worktree"])
             if binding["slug"]!=state["project"]:
                 raise Refused("publication belongs to another registered checkout")
+            funcs = dict(publish=publish,materialize=materialize,complete=complete,start=start)
             for key,task in state.get("tasks",{}).items():
                 starting = (task["stage"]=="development" and not task.get("active")
                             and (task.get("launchAdmission") or {}).get("requiresStart")
                             and (task.get("started") or {}).get("plan")!=task.get("approvedPlan"))
                 if (not starting and task["stage"] not in {"publish-task-pr","verify-task-completion"}) or key in state.get("landedTasks",{}):
                     continue
-                def fence():
-                    tip,live = self.store.read()
-                    check_epoch(live,state["epoch"])
-                    if (not self.enabled() or live["owner"]!=state["owner"] or live["tasks"].get(key)!=task
-                            or key in live.get("landedTasks",{})):
-                        raise Refused("PR publication lost its current task or owner")
-                    return tip,live
-                issue = int(key)
-                measured_tip = None
+                turn = _Turn(binding=binding,state=state,key=key,task=task,issue=int(key),witness=witness,starting=starting,
+                             funcs=funcs,fence=self._fence(state,key,task),measured_tip=None)
                 try:
-                    if starting:
-                        if self.check_start:
-                            self.check_start(int(key))
-                        else:
-                            check_iteration(binding,int(key))
-                    if starting and task.get("recheckClaims"):
-                        if self.admission is None:
-                            raise Refused("development resource check unavailable")
-                        measured_tip,measured_state=fence()
-                        changes=dict(launchAdmission=self.admission(measured_state,issue),recheckClaims=False)
-                    elif starting:
-                        receipt = start(binding,state,issue,materialize(self.cfg,state,issue),witness.with_suffix(".plans"),
-                                        witness.with_suffix(".pr-evidence"),fence)
-                        changes = dict(started=receipt)
-                    elif task["stage"]=="verify-task-completion":
-                        result = complete(binding,state,issue,witness.with_suffix(".pr-evidence"),
-                                          witness.with_suffix(".qa-evidence"),fence)
-                        changes = dict(completionCheck=result)
-                        if result["next"]=="correct-task-metadata":
-                            digest=result["digest"]
-                            history=state["stages"].get(f"{issue}/completion",[])
-                            limit=task.get("historyBaseline",{}).get("remaining",{}).get("completion",5)
-                            repeated=any(state["actions"][entry].get("metadataFinding")==result["finding"] for entry in history)
-                            actor=architect_identity(self.cfg["targets"]["completion"])
-                            details=json.loads(read_plan(witness.with_suffix(".pr-evidence"),digest))
-                            editable=editable_finding(details,actor)
-                            if len(history)>=limit or repeated or not editable:
-                                changes.update(stage="adjudicate-delivery-gate",gateDecision=dict(
-                                    gate="metadata",head=result["head"],digest=digest,receipt=task["prReceipt"],
-                                    exhausted=["completion"] if len(history)>=limit else [],
-                                    reason="stage limit" if len(history)>=limit else "unchanged metadata finding"))
-                                if task.get("metadataRemeasured")==digest:
-                                    changes["gateDecision"]["reason"]="unchanged after remeasurement"
-                                elif len(history)<limit and not editable:
-                                    changes["gateDecision"]["reason"]="requires correction outside architect assessment fields"
-                            else:
-                                changes.update(stage="completion",metadataCorrection=dict(result,actor=actor),
-                                               rechecks=dict(task.get("rechecks",{}),completion=digest))
-                        if result.get("failed")==["security"]:
-                            changes.update(security_correction(state,issue,witness.with_suffix(".pr-evidence"),witness.with_suffix(".plans")))
-                        if result.get("next")=="review-task-security" and result==task.get("completionCheck") and self.security:
-                            changes.update(self.security(binding,state,issue,witness.with_suffix(".pr-evidence"),fence))
-                        if result["next"]=="complete":
-                            changes["stage"]="complete"
-                    else:
-                        source = materialize(self.cfg,state,issue)
-                        receipt = publish(binding,state,issue,source,witness.with_suffix(".pr-evidence"),
-                                          witness.with_suffix(".qa-evidence"),fence)
-                        if receipt["merged"]:
-                            fence()
-                            import_landed_task(self.store,self.cfg["machine"],binding,issue,receipt["pr"],receipt["head"])
-                            continue
-                        changes = dict(publication=receipt,stage="verify-task-completion")
+                    changes = self._changes(turn)
+                    if changes is None:
+                        continue
                     if task.get("publicationError"):
                         changes["publicationError"]=None
                 except Exception as error:
                     # Native project commands can supply their own refusal types. One task cannot starve its peers.
                     detail = save_bytes(witness.with_suffix(".pr-evidence"),str(error).encode())
                     changes = dict(publicationError=dict(stage=task["stage"],error=type(error).__name__,detail=detail))
-                if all(task.get(name)==value for name,value in changes.items()):
-                    continue
-                for _ in range(8):
-                    try:
-                        tip,live = fence()
-                    except Refused:
-                        break
-                    if measured_tip is not None and tip!=measured_tip:
-                        break
-                    live["tasks"][key].update(changes)
-                    try:
-                        self.store.append(tip,live)
-                        break
-                    except Conflict:
-                        continue
-                else:
-                    raise Conflict("PR publication readback needs journal reconciliation")
-            advance_migrations(self.cfg,self.store,binding,state,self.enabled)
-            for parent,child in state.get("pendingTaskLinks",{}).items():
-                link_task(self.cfg,self.store,binding,int(parent),child,self.enabled)
-            for parent in state.get("pendingTaskCreates",{}):
-                try:
-                    with requirement_lock(self.cfg,int(parent)):
-                        complete_create(self.cfg,self.store,binding,int(parent),self.enabled)
-                except Refused as error:
-                    print(f"Requirement #{parent} Task creation: {error}",file=sys.stderr,flush=True)
+                self._record(turn,changes)
+            self._follow_up(binding,state)
+
+    def _fence(self,state,key,task):
+        def fence():
+            tip,live = self.store.read()
+            check_epoch(live,state["epoch"])
+            if (not self.enabled() or live["owner"]!=state["owner"] or live["tasks"].get(key)!=task
+                    or key in live.get("landedTasks",{})):
+                raise Refused("PR publication lost its current task or owner")
+            return tip,live
+        return fence
+
+    def _changes(self,turn):
+        """The journal changes one task's next step produces, or None when it landed by itself."""
+        if turn.starting:
+            return self._start_changes(turn)
+        if turn.task["stage"]=="verify-task-completion":
+            return self._completion_changes(turn)
+        return self._publish_changes(turn)
+
+    def _start_changes(self,turn):
+        issue,task,witness = turn.issue,turn.task,turn.witness
+        if self.check_start:
+            self.check_start(issue)
+        else:
+            check_iteration(turn.binding,issue)
+        if task.get("recheckClaims"):
+            if self.admission is None:
+                raise Refused("development resource check unavailable")
+            turn.measured_tip,measured_state=turn.fence()
+            return dict(launchAdmission=self.admission(measured_state,issue),recheckClaims=False)
+        receipt = turn.funcs["start"](turn.binding,turn.state,issue,turn.funcs["materialize"](self.cfg,turn.state,issue),
+                                      witness.with_suffix(".plans"),witness.with_suffix(".pr-evidence"),turn.fence)
+        return dict(started=receipt)
+
+    def _completion_changes(self,turn):
+        binding,state,issue,task,witness = turn.binding,turn.state,turn.issue,turn.task,turn.witness
+        result = turn.funcs["complete"](binding,state,issue,witness.with_suffix(".pr-evidence"),
+                                        witness.with_suffix(".qa-evidence"),turn.fence)
+        changes = dict(completionCheck=result)
+        if result["next"]=="correct-task-metadata":
+            changes.update(self._metadata_changes(turn,result))
+        if result.get("failed")==["security"]:
+            changes.update(security_correction(state,issue,witness.with_suffix(".pr-evidence"),witness.with_suffix(".plans")))
+        if result.get("next")=="review-task-security" and result==task.get("completionCheck") and self.security:
+            changes.update(self.security(binding,state,issue,witness.with_suffix(".pr-evidence"),turn.fence))
+        if result["next"]=="complete":
+            changes["stage"]="complete"
+        return changes
+
+    def _metadata_changes(self,turn,result):
+        """Send the PR description back for correction, or to the delivery gate once corrections are exhausted."""
+        state,issue,task,witness = turn.state,turn.issue,turn.task,turn.witness
+        digest=result["digest"]
+        history=state["stages"].get(f"{issue}/completion",[])
+        limit=task.get("historyBaseline",{}).get("remaining",{}).get("completion",5)
+        repeated=any(state["actions"][entry].get("metadataFinding")==result["finding"] for entry in history)
+        actor=architect_identity(self.cfg["targets"]["completion"])
+        details=json.loads(read_plan(witness.with_suffix(".pr-evidence"),digest))
+        editable=editable_finding(details,actor)
+        if not (len(history)>=limit or repeated or not editable):
+            return dict(stage="completion",metadataCorrection=dict(result,actor=actor),
+                        rechecks=dict(task.get("rechecks",{}),completion=digest))
+        reason="stage limit" if len(history)>=limit else "unchanged metadata finding"
+        if task.get("metadataRemeasured")==digest:
+            reason="unchanged after remeasurement"
+        elif len(history)<limit and not editable:
+            reason="requires correction outside architect assessment fields"
+        return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
+            gate="metadata",head=result["head"],digest=digest,receipt=task["prReceipt"],
+            exhausted=["completion"] if len(history)>=limit else [],reason=reason))
+
+    def _publish_changes(self,turn):
+        witness = turn.witness
+        source = turn.funcs["materialize"](self.cfg,turn.state,turn.issue)
+        receipt = turn.funcs["publish"](turn.binding,turn.state,turn.issue,source,witness.with_suffix(".pr-evidence"),
+                                        witness.with_suffix(".qa-evidence"),turn.fence)
+        if receipt["merged"]:
+            turn.fence()
+            import_landed_task(self.store,self.cfg["machine"],turn.binding,turn.issue,receipt["pr"],receipt["head"])
+            return None
+        return dict(publication=receipt,stage="verify-task-completion")
+
+    def _record(self,turn,changes):
+        """Append the changes to the journal unless they are already recorded; ownership loss drops them silently."""
+        key,task = turn.key,turn.task
+        if all(task.get(name)==value for name,value in changes.items()):
+            return
+        for _ in range(8):
+            try:
+                tip,live = turn.fence()
+            except Refused:
+                return
+            if turn.measured_tip is not None and tip!=turn.measured_tip:
+                return
+            live["tasks"][key].update(changes)
+            try:
+                self.store.append(tip,live)
+                return
+            except Conflict:
+                continue
+        raise Conflict("PR publication readback needs journal reconciliation")
+
+    def _follow_up(self,binding,state):
+        advance_migrations(self.cfg,self.store,binding,state,self.enabled)
+        for parent,child in state.get("pendingTaskLinks",{}).items():
+            link_task(self.cfg,self.store,binding,int(parent),child,self.enabled)
+        for parent in state.get("pendingTaskCreates",{}):
+            try:
+                with requirement_lock(self.cfg,int(parent)):
+                    complete_create(self.cfg,self.store,binding,int(parent),self.enabled)
+            except Refused as error:
+                print(f"Requirement #{parent} Task creation: {error}",file=sys.stderr,flush=True)
 
     def poll(self):
         if time.monotonic()<self.next_at or (self.future and not self.future.done()):

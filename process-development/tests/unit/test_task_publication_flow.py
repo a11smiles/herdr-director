@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from kit.runtime.dispatch import Refused
-from kit.runtime.plans import save_bytes
+from kit.runtime.plans import read_plan, save_bytes
 from kit.runtime import task_publication as tp
 
 real_run = subprocess.run
@@ -167,39 +167,91 @@ class DescriptionAndRepairTests(PublishFlow):
         self.assertEqual(seen[0][0][:5], ["gh", "api", "--method", "PATCH", "repos/o/r/pulls/44"])
         self.assertEqual(json.loads(seen[0][1]), dict(body="new body"))
 
-    def test_metadata_repair_and_agent_notes_publish_only_against_the_original_pr(self):
+    def test_metadata_repair_publishes_only_against_the_original_pr(self):
         old_state, old_pr = self.state()
         state, new_pr = self.state(body="Closes #7\n\nQA passed\nrepaired", evidence="e" * 64)
+        handoff = json.loads(read_plan(self.pr_dir, new_pr))
         existing = self.pull()
         update, verify = Mock(), Mock()
         details = dict(pr=44, body="Closes #7\n\nQA passed")
-        task = state["tasks"]["7"]
-        # no prior publication handoff: the repair has nothing to correct
-        error, _ = self.publish(state, [existing])
-        self.assertRegex(str(error), "original open PR")
-        task["publication"] = dict(handoff=old_pr, pr=44, head=HEAD)
-        with patch.object(tp, "verify_correction", return_value=dict(details, pr=45)):
-            error, _ = self.publish(state, [existing])
-        self.assertRegex(str(error), "different PR")
+        prior = dict(handoff=old_pr, pr=44, head=HEAD)
+        def repair(lookups, existing=existing, prior=prior, correction=True, **kw):
+            context = dict(action=state["actions"]["arch"], handoff=handoff, existing=existing, prior=prior,
+                           storage=self.pr_dir, correction=correction)
+            return tp.republish_metadata(dict(slug="o/r", branch="main"), 7, context, self.fence,
+                                         lookup=Mock(side_effect=lookups), verify=kw.get("verify", verify),
+                                         update=kw.get("update", update))
+        # no prior publication handoff, a moved head or another PR: the repair has nothing to correct
+        for name, args in (("no handoff", dict(prior={}, correction=None)), ("no pr", dict(existing=None)),
+                           ("moved head", dict(existing=dict(existing, head="b" * 40))),
+                           ("other pr", dict(prior=dict(prior, pr=45)))):
+            with self.subTest(name), self.assertRaisesRegex(Refused, "original open PR"):
+                repair([], **args)
+        with patch.object(tp, "verify_correction", return_value=dict(details, pr=45)), \
+                self.assertRaisesRegex(Refused, "different PR"):
+            repair([])
+        merged = "Closes #7\n\nQA passed\nmerged"
         with patch.object(tp, "verify_correction", return_value=details), \
-                patch.object(tp, "merge_correction", return_value="Closes #7\n\nQA passed\nmerged"):
-            result, _ = self.publish(state, [existing, existing, dict(existing, body="Closes #7\n\nQA passed\nmerged")],
-                                     update=update, verify=verify)
-            self.assertEqual(result["handoff"], new_pr)
-            update.assert_called_once()
-            error, _ = self.publish(state, [existing, dict(existing, head="b" * 40)])
-            self.assertRegex(str(error), "changed before publishing")
-            error, _ = self.publish(state, [existing, existing, existing], update=update)
-            self.assertRegex(str(error), "hosted readback")
-        # shared agent notes are pushed once the branch is verified; a noisy push becomes a saved warning
-        plain, _ = self.state()
-        self.notes, self.remote[REF] = True, HEAD
+                patch.object(tp, "merge_correction", return_value=merged):
+            result = repair([existing, dict(existing, body=merged)])
+            self.assertEqual(result, dict(pr=44, head=HEAD, merged=False, handoff=new_pr))
+            update.assert_called_once_with(dict(slug="o/r", branch="main"), 44, merged)
+            verify.assert_called_once()
+            with self.assertRaisesRegex(Refused, "changed before publishing"):
+                repair([dict(existing, head="b" * 40)])
+            with self.assertRaisesRegex(Refused, "hosted readback"):
+                repair([existing, existing], update=Mock())
+        with patch.object(tp, "verify_correction", return_value=details), \
+                patch.object(tp, "merge_correction", return_value=existing["body"]):
+            update.reset_mock()
+            repair([existing, existing])
+            update.assert_not_called()
+
+    def test_shared_agent_notes_are_pushed_once_and_a_noisy_push_becomes_a_saved_warning(self):
         source = dict(revision=HEAD, repository="/src", verifiedHistory=True)
-        for stderr, warns in ((b"", False), (b"warn", True)):
-            with self.subTest(stderr=stderr):
-                self.stderr = stderr
-                result, _ = self.publish(plain, [existing, existing], source=source)
-            self.assertEqual("notesWarning" in result, warns)
+        def share(source=source, stderr=b"", code=0):
+            self.stderr = stderr
+            def runner(cmd, **k):
+                return subprocess.CompletedProcess(cmd, code, b"o", stderr)
+            with patch.object(tp, "git", self.git), patch.object(tp.subprocess, "run", runner):
+                return tp.share_task_notes(self.dir, source, self.pr_dir, self.fence)
+        self.notes = False
+        self.assertIsNone(share())
+        self.assertIsNone(share(dict(source, verifiedHistory=False)))
+        self.notes = True
+        self.assertIsNone(share())
+        warning = share(stderr=b"warn")
+        self.assertIn(b"warn", read_plan(self.pr_dir, warning))
+        self.assertTrue(read_plan(self.pr_dir, share(code=1)))
+        self.assertEqual(self.fence.call_count, 3)
+        self.assertIn(("config", "user.name", "Process"), self.calls)
+
+    def test_a_task_branch_is_pushed_only_when_absent_or_an_ancestor_of_the_approved_head(self):
+        def push(task=None, existing=None, correction=False, remote=None, after=None):
+            self.remote.clear()
+            self.remote.update(remote or {})
+            self.calls.clear()
+            def git(root, *args):
+                result = self.git(root, *args)
+                if args[:1] == ("push",) and after is not None:
+                    self.remote[REF] = after
+                return result
+            with patch.object(tp, "git", git):
+                tp.push_task_branch(self.dir, task or {}, existing, correction, HEAD, REF, self.fence)
+            return [c[0] for c in self.calls]
+        self.assertIn("push", push())
+        self.assertNotIn("push", push(remote={REF: HEAD}))
+        previous = dict(launchAdmission=dict(source=dict(ref="refs/pull/44/head")))
+        existing = self.pull(head="c" * 40)
+        self.assertEqual(push(previous, existing, remote={REF: "c" * 40}).count("fetch"), 1)
+        self.assertIn("merge-base", push(previous, existing, remote={REF: "c" * 40}))
+        self.assertIn("push", push({}, existing, True, {REF: "c" * 40}))
+        for name, args, text in (("foreign", dict(remote={REF: "d" * 40}), "another writer"),
+                                 ("not the existing head", dict(task=previous, existing=existing, remote={REF: "d" * 40}), "another writer"),
+                                 ("not this PR", dict(task={}, existing=existing, remote={REF: "c" * 40}), "another writer"),
+                                 ("readback", dict(after="e" * 40), "readback differs")):
+            with self.subTest(name), self.assertRaisesRegex(Refused, text):
+                push(**args)
 
 
 class AdvanceTests(unittest.TestCase):
@@ -251,37 +303,53 @@ class AdvanceTests(unittest.TestCase):
         job.advance(publish=Mock(return_value=dict(pr=44, head=HEAD, merged=False)), materialize=source)
         self.assertIsNone(self.store.state["tasks"]["7"]["publicationError"])
 
+    def turn(self, job, key="7", funcs=None):
+        state = self.store.read()[1]
+        task = state["tasks"][key]
+        return tp._Turn(binding=dict(slug="o/r"), state=state, key=key, task=task, issue=int(key),
+                        witness=Path(self.dir) / "head", starting=False, funcs=funcs or {}, measured_tip=None,
+                        fence=job._fence(state, key, task))
+
     def test_a_project_start_is_checked_and_receipted_or_its_resource_recheck_is_measured(self):
         self.task(stage="development", launchAdmission=dict(requiresStart=True), approvedPlan="p")
         start, check = Mock(return_value=dict(plan="p", branch="issue-7")), Mock()
         job = self.job(check_start=check)
-        job.advance(start=start, materialize=Mock())
+        changes = job._start_changes(self.turn(job, funcs=dict(start=start, materialize=Mock())))
         check.assert_called_once_with(7)
-        self.assertEqual(self.store.state["tasks"]["7"]["started"]["branch"], "issue-7")
+        self.assertEqual(changes["started"]["branch"], "issue-7")
         # the iteration check is the fallback and the recheck needs an admission callback
         self.task(stage="development", launchAdmission=dict(requiresStart=True), approvedPlan="p", recheckClaims=True)
-        self.job().advance(start=start, materialize=Mock())
+        job = self.job()
+        with self.assertRaisesRegex(Refused, "development resource check unavailable"):
+            job._start_changes(self.turn(job, funcs=dict(start=start, materialize=Mock())))
         self.mocks["check_iteration"].assert_called_once()
-        self.assertEqual(self.store.state["tasks"]["7"]["publicationError"]["error"], "Refused")
         admission = Mock(return_value=dict(requiresStart=True, remeasured=True))
-        self.job(admission=admission).advance(start=start, materialize=Mock())
-        task = self.store.state["tasks"]["7"]
-        self.assertEqual((task["launchAdmission"]["remeasured"], task["recheckClaims"]), (True, False))
+        job = self.job(admission=admission)
+        turn = self.turn(job, funcs=dict(start=start, materialize=Mock()))
+        changes = job._start_changes(turn)
+        self.assertEqual((changes["launchAdmission"]["remeasured"], changes["recheckClaims"]), (True, False))
+        self.assertEqual(turn.measured_tip, self.store.tip)
 
-    def test_completion_checks_advance_complete_security_and_skip_foreign_state(self):
+    def test_completion_checks_advance_complete_and_security(self):
         self.task(stage="verify-task-completion", prReceipt="r")
         security = Mock(return_value=dict(securityReview=True))
         result = dict(next="review-task-security", head=HEAD)
         self.store.state["tasks"]["7"]["completionCheck"] = result
-        self.job(security=security).advance(complete=Mock(return_value=result))
-        self.assertTrue(self.store.state["tasks"]["7"]["securityReview"])
-        self.job().advance(complete=Mock(return_value=dict(next="complete", head=HEAD)))
-        self.assertEqual(self.store.state["tasks"]["7"]["stage"], "complete")
+        job = self.job(security=security)
+        changes = job._completion_changes(self.turn(job, funcs=dict(complete=Mock(return_value=result))))
+        self.assertTrue(changes["securityReview"])
+        job = self.job()
+        changes = job._completion_changes(self.turn(job, funcs=dict(complete=Mock(return_value=dict(next="complete", head=HEAD)))))
+        self.assertEqual(changes["stage"], "complete")
         with patch.object(tp, "security_correction", return_value=dict(securityFix=1)):
             self.task(stage="verify-task-completion", prReceipt="r")
-            self.job().advance(complete=Mock(return_value=dict(next="x", failed=["security"], head=HEAD)))
-        self.assertEqual(self.store.state["tasks"]["7"]["securityFix"], 1)
-        # disabled, foreign-owner and foreign-checkout states do nothing or refuse
+            changes = job._completion_changes(self.turn(
+                job, funcs=dict(complete=Mock(return_value=dict(next="x", failed=["security"], head=HEAD)))))
+        self.assertEqual(changes["securityFix"], 1)
+        self.assertEqual(changes["completionCheck"]["failed"], ["security"])
+
+    def test_a_disabled_foreign_or_misregistered_publication_does_nothing_or_refuses(self):
+        self.task(stage="verify-task-completion", prReceipt="r")
         tip = self.store.tip
         self.job(enabled=False).advance(complete=Mock(side_effect=AssertionError))
         self.store.state["owner"] = dict(machine="other")
@@ -305,7 +373,7 @@ class AdvanceTests(unittest.TestCase):
                 patch.object(tp.sys, "stderr") as err:
             lock.return_value.__enter__ = Mock()
             lock.return_value.__exit__ = Mock(return_value=False)
-            job.advance()
+            job._follow_up(dict(slug="o/r"), self.store.state)
         self.mocks["link_task"].assert_called_once_with(self.cfg, self.store, dict(slug="o/r"), 3, 8, job.enabled)
         self.assertEqual(creates, [3, 4])
         self.assertIn("Requirement #4 Task creation: nope", "".join(c.args[0] for c in err.write.call_args_list))
