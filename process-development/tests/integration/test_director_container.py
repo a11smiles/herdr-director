@@ -65,7 +65,8 @@ class DirectorContainerTests(unittest.TestCase):
                 "ENV PATH=/probe:$PATH\nCOPY --chmod=755 codex /probe/codex\n")
             (build/"codex").write_text("#!/bin/sh\nset -eu\ntest -t 0\n"
                 "case \"$*\" in *'Assigned role: application-architect'*) "
-                "/run/process-grant/process-worker ack; /run/process-kit/bin/process-director dispatch-role 11 reviewer; read line;; "
+                "/run/process-grant/process-worker ack; /run/process-kit/bin/process-director dispatch-role 11 reviewer; "
+                "while IFS= read -r line; do :; done; exit 0;; "
                 "*'Assigned role: reviewer'*) "
                 "node -e 'const r=require(\"/run/process-grant/guidance/instructions.json\").rules;"
                 "if(r.sessionCap.value!==1 || r.planReviewer.value.harness!==\"codex\" || "
