@@ -129,6 +129,10 @@ class TaskCompletionTests(unittest.TestCase):
             state["tasks"]["7"]["securityReview"]=dict(head=head,base="c"*40,verdict="fail",review=4)
             self.assertEqual(advance()["next"],"review-task-security")
             state["tasks"]["7"]["securityReview"]=dict(head=head,base=pull["baseOid"],verdict="pass")
+            pull["checkRollup"]="FAILURE"
+            self.assertEqual(advance()["failed"],["checks"])
+            write.assert_not_called()
+            pull["checkRollup"]="SUCCESS"
             packet["provenance"]=dict(exit=2,claims=[dict(verdict="FAILED",text=qa["report"],start=0,
                                                           end=len(qa["report"]),reason="not a commit")])
             finding=advance()

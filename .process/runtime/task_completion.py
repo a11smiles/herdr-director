@@ -216,7 +216,7 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
             resolve_verified(trusted,action,packet,report,pull["unresolved"],fence)
         if initial.get("valid") is False:
             return correction()
-        if self_checked and pull.get("checkRollup")!="SUCCESS":
+        if self_checked and pull.get("checkRollup") not in {"SUCCESS","FAILURE","ERROR"}:
             return dict(next="await-task-checks",checks=pull["pendingChecks"],head=head,rollup=pull.get("checkRollup"))
         try:
             packet = measure(trusted,issue,pr,head)
@@ -224,6 +224,8 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
             return dict(next="await-task-checks",checks=pending.names,head=head)
         pull = packet["pull"]
         failed = failed_completion_gates(packet)
+        if self_checked and pull.get("checkRollup")!="SUCCESS" and "checks" not in failed:
+            failed.append("checks")
         if "provenance" in failed:
             claims=[row for row in packet["provenance"]["claims"] if row["verdict"]=="FAILED"]
             start=pull["body"].find(qa["report"])

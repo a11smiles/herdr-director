@@ -145,6 +145,7 @@ def refresh_adopted_qa(cfg,store,binding,action,enabled):
 
 
 def delegate_existing_qa(channel,issue,*,expected=None):
+    from .issue_team import intake_blocks_member
     from .dispatch import reserve
     from .iteration import check_iteration
     from .migration import linked_pull_inventory
@@ -152,7 +153,7 @@ def delegate_existing_qa(channel,issue,*,expected=None):
     binding=project_binding(cfg["worktree"])
     _,state=store.read()
     prior=state.get("migrationInventory",{}).get(str(issue),{})
-    if (prior.get("next")!="resume-existing-pr" or not channel.enabled() or state.get("taskIntakePaused")
+    if (prior.get("next")!="resume-existing-pr" or not channel.enabled() or intake_blocks_member(state,issue)
             or binding["slug"]!=cfg["project"] or state["owner"]["machine"]!=cfg["machine"]):
         raise Refused("existing PR QA requires an active registered migration")
     check_iteration(binding,issue)
@@ -197,7 +198,7 @@ def delegate_existing_qa(channel,issue,*,expected=None):
            "with the JSON file only when all pass. Otherwise settle revision-required with that file. "
            "Use the process-worker executable under /run/process-grant. The broker records the result.")
     def admit(current,*args):
-        if (current["owner"]!=state["owner"] or not channel.enabled() or current.get("taskIntakePaused")
+        if (current["owner"]!=state["owner"] or not channel.enabled() or intake_blocks_member(current,issue)
                 or current.get("migrationInventory",{}).get(str(issue),{}).get("pr")!=pr
                 or adopted_qa_recheck(current,issue,identity)!=recheck):
             raise Refused("existing PR QA admission changed")

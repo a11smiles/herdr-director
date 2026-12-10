@@ -11,11 +11,20 @@ from .broker import CapacityFull
 from .dispatch import Refused,check_epoch
 from .effects import deliver,send_herdr,team_request
 from .harness import launch_argv
-from .herdr import helper
+from .herdr import helper,launch_info,worker_launch_parent
 from .hosted_worker import governed_command
 from .inference import provision
 from .worker import worker_argv
 from .worker_receipts import action_area,issue_grant
+
+
+def intake_blocks_member(state,issue):
+    if not state.get("taskIntakePaused"):
+        return False
+    key=state.get("issueTeams",{}).get(str(issue))
+    lead=state["actions"].get(key,{})
+    return not (key and (team_request.get() or {}).get("lead")==key and
+                lead.get("epoch")==state["epoch"] and lead.get("status")=="acknowledged")
 
 
 def admit_team(channel,state,issue,epoch):
@@ -26,16 +35,21 @@ def admit_team(channel,state,issue,epoch):
     prior=state.get("migrationInventory",{}).get(str(issue),{})
     if not task.get("scope_evidence") and prior.get("next")!="resume-existing-pr":
         raise Refused("team assignment requires a selected issue")
-    if str(issue) in state.get("landedTasks",{}) or task.get("stage") in {"done","complete"}:
+    previous=state["actions"].get(state.get("issueTeams",{}).get(str(issue)),{})
+    if (str(issue) in state.get("landedTasks",{}) or task.get("stage")=="done" or
+            (task.get("stage")=="complete" and (previous.get("epoch")!=epoch or previous.get("readyReceipt")))):
         raise Refused("issue delivery already finished")
     key=hashlib.sha256(canonical([state["project"],epoch,issue,"issue-team"])).hexdigest()
-    previous=state["actions"].get(state.get("issueTeams",{}).get(str(issue)),{})
+    if state.get("taskIntakePaused") and (previous.get("epoch")!=epoch or previous.get("readyReceipt")):
+        raise Refused("new team assignment is paused")
     returned=None
     if previous.get("epoch")==epoch:
         key=previous["id"]
         if previous.get("status")=="settled" and previous.get("disposition")=="not-delivered":
             returned=previous.get("trainDrop")
             key=hashlib.sha256(canonical([key,"transport-retry"])).hexdigest()
+        if previous.get("status")=="settled" and previous.get("disposition")=="interrupted":
+            key=hashlib.sha256(canonical([key,"replace-exited-lead"])).hexdigest()
         if previous.get("readyReceipt"):
             from .review_repair import rejection_for_assignment
             rejection=rejection_for_assignment(state,dict(prior,issue=issue))
@@ -61,6 +75,10 @@ def admit_team(channel,state,issue,epoch):
                                    cause="issue-assignment",ordinal=1,status="reserved")
         if returned:
             state["actions"][key]["trainDrop"]=returned
+        if previous.get("disposition")=="interrupted":
+            for field in ("reviewVerdict","criterionRejection","qaRecheck","trainDrop"):
+                if field in previous:
+                    state["actions"][key][field]=previous[field]
         state.setdefault("issueTeams",{})[str(issue)]=key
     return state["actions"][key]
 
@@ -379,14 +397,40 @@ def service(channel):
                 release_worker_grant(area,channel.cfg["project"],key)
                 (area/"received-settle").touch(mode=0o600)
             continue
-        if lead["epoch"]==state["epoch"] and lead["status"]=="acknowledged" and key not in channel.mailbox_jobs:
+        watching=(lead["status"] in {"launched","acknowledged"} or lead.get("disposition")=="interrupted")
+        if lead["epoch"]==state["epoch"] and watching and key not in channel.mailbox_jobs:
             channel.mailbox_jobs[key]=channel.mailboxes.submit(service_lead,channel,state,lead)
 
 
 def service_lead(channel,state,lead):
+    if reconcile_lead_exit(channel,state,lead) or lead["status"]!="acknowledged":
+        return
     area=action_area(channel.cfg,lead["id"])
     service_request(channel,area,state,lead)
     wake_architect(channel,area,state,lead)
+
+
+def reconcile_lead_exit(channel,state,lead,*,observe=launch_info):
+    issue=lead["issue"]
+    if not channel.enabled():
+        return True
+    if lead.get("disposition")=="interrupted":
+        channel.assign_team(issue,state)
+        return True
+    if state.get("tasks",{}).get(str(issue),{}).get("active"):
+        return False
+    terminal=observe(lead["id"],worker_launch_parent(state,lead["id"]),channel.cfg["worktree"])
+    if terminal is not None and (terminal.get("address")!=lead["terminal"] or terminal.get("state")!="finished"):
+        return False
+    tip,live=channel.store.read()
+    if (live.get("owner")!=state["owner"] or live["epoch"]!=lead["epoch"] or not channel.enabled()
+            or live.get("issueTeams",{}).get(str(issue))!=lead["id"] or live["actions"][lead["id"]]!=lead
+            or live.get("tasks",{}).get(str(issue),{}).get("active")):
+        return True
+    live["actions"][lead["id"]].update(status="settled",disposition="interrupted")
+    channel.store.append(tip,live)
+    channel.assign_team(issue,live)
+    return True
 
 
 def service_request(channel,area,state,lead):

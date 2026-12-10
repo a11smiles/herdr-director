@@ -64,6 +64,20 @@ class IssueTeamTests(unittest.TestCase):
     def test_returning_pr_gets_one_architect_and_no_specialist_at_assignment(self):
         action=admit_team(self.channel,self.state,413,2)
         self.assertEqual(action["stage"],"issue-team")
+        from kit.runtime.issue_team import intake_blocks_member
+        from kit.runtime.effects import team_request
+        self.state["taskIntakePaused"]=True
+        self.assertTrue(intake_blocks_member(self.state,413))
+        action["status"]="acknowledged"
+        token=team_request.set(dict(lead=action["id"]))
+        try:
+            self.assertFalse(intake_blocks_member(self.state,413))
+            self.assertTrue(intake_blocks_member(self.state,414))
+        finally:
+            team_request.reset(token)
+        self.state["migrationInventory"]["414"]=dict(self.state["migrationInventory"]["413"])
+        with self.assertRaises(Refused):
+            admit_team(self.channel,self.state,414,2)
         self.assertEqual(admit_team(self.channel,self.state,413,2),action)
         self.assertEqual(list(self.state["actions"]),[action["id"]])
         action.update(status="settled",disposition="not-delivered")
@@ -219,6 +233,30 @@ class IssueTeamTests(unittest.TestCase):
 
 
 class ArchitectStageTests(unittest.TestCase):
+    def test_confirmed_lead_exit_preserves_the_existing_issue_and_published_verdict(self):
+        from kit.runtime.issue_team import reconcile_lead_exit
+        from test_effects import MemoryStore
+        store=MemoryStore()
+        state=store.state
+        state.update(owner=dict(machine="local",terminal="director"),migrationInventory={"7":dict(next="resume-existing-pr",pr=8,head="a"*40)})
+        channel=SimpleNamespace(cfg=dict(machine="local",worktree="/project"),store=store,
+                                enabled=lambda:True,broker=SimpleNamespace(capacity=None))
+        lead=admit_team(channel,state,7,state["epoch"])
+        lead.update(status="acknowledged",terminal="lead",reviewVerdict=dict(action="last",status="Not Ready"))
+        def replace(issue,live):
+            return admit_team(channel,live,issue,live["epoch"])
+        channel.assign_team=Mock(side_effect=replace)
+        live=Mock(return_value=dict(address="lead",state="live"))
+        self.assertFalse(reconcile_lead_exit(channel,state,lead,observe=live))
+        channel.assign_team.assert_not_called()
+        live.return_value=dict(address="lead",state="finished")
+        self.assertTrue(reconcile_lead_exit(channel,state,lead,observe=live))
+        replacement=channel.assign_team.call_args.args[1]
+        new=replacement["actions"][replacement["issueTeams"]["7"]]
+        self.assertNotEqual(new["id"],lead["id"])
+        self.assertEqual(new["reviewVerdict"],lead["reviewVerdict"])
+        self.assertEqual(replacement["actions"][lead["id"]]["disposition"],"interrupted")
+
     def test_adopted_pr_with_a_published_failed_criterion_returns_to_development(self):
         from kit.runtime.issue_team import team_status,record_team_verdict
         from kit.runtime.delivery_publish import route_rejected_delivery

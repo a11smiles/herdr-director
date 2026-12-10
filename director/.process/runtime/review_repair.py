@@ -71,11 +71,12 @@ def rejection_for_assignment(state, observation):
 
 
 def admit_repair(state, issue, rejection, epoch):
+    from .issue_team import intake_blocks_member
     from .dispatch import reserve
     check_epoch(state, epoch)
     observed = state.get("migrationInventory", {}).get(str(issue), {})
     current = rejection_for_assignment(state, dict(observed, issue=issue))
-    if (not rejection or state.get("taskIntakePaused") or str(issue) in state.get("tasks", {})
+    if (not rejection or intake_blocks_member(state,issue) or str(issue) in state.get("tasks", {})
             or not current or str(issue) in state.get("landedTasks", {})):
         raise Refused("train repair requires the current issue and rejected PR revision")
     history = state["stages"].get(f"{issue}/development", [])
