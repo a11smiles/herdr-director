@@ -36,7 +36,8 @@ class Harness:
         """Keeps the configuration boundary patched while callbacks created by main are exercised."""
         return patch.object(broker_cli, "configuration", side_effect=lambda path: self.cfg)
 
-    def run(self, argv, stdin=b"", extra=()):
+    @contextlib.contextmanager
+    def patched(self, stdin=b"", extra=()):
         out, err = io.StringIO(), io.StringIO()
         stack = contextlib.ExitStack()
         with stack:
@@ -51,11 +52,30 @@ class Harness:
             stack.enter_context(patch.object(sys, "stdin", Stdin(stdin)))
             stack.enter_context(contextlib.redirect_stdout(out))
             stack.enter_context(contextlib.redirect_stderr(err))
+            yield out, err
+
+    def run(self, argv, stdin=b"", extra=()):
+        with self.patched(stdin, extra) as (out, err):
             try:
                 code = broker_cli.main(argv + ["--config", "broker.json"])
             except SystemExit as exit_:
                 code = exit_.code
         return code, out.getvalue(), err.getvalue()
+
+    def runtime(self, argv, extra=()):
+        """The BrokerRuntime main would build for the operation, with the boundaries still replaced."""
+        with self.patched(b"", extra):
+            args = broker_cli._parse(argv + ["--config", "broker.json"])[1]
+            return broker_cli.BrokerRuntime(args), args
+
+    def operate(self, argv, stdin=b"", extra=()):
+        """Runs only the operation's handler; its printed output stays in self.printed."""
+        with self.patched(stdin, extra) as (out, err):
+            args = broker_cli._parse(argv + ["--config", "broker.json"])[1]
+            try:
+                return broker_cli.HANDLERS[args.operation](broker_cli.BrokerRuntime(args), args)
+            finally:
+                self.printed = out.getvalue()
 
 
 class MainArgumentTests(unittest.TestCase):
@@ -81,9 +101,11 @@ class MainArgumentTests(unittest.TestCase):
         ]
         for argv, message in cases:
             with self.subTest(argv=argv):
-                code, out, err = Harness().run(argv)
-                self.assertEqual((code, out), (2, ""))
-                self.assertIn(message, err)
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as raised:
+                    broker_cli._parse(argv + ["--config", "broker.json"])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn(message, err.getvalue())
 
     def test_operational_failures_map_to_distinct_exit_codes(self):
         for error, expected, text in ((BudgetExhausted("budget gone"), 5, "budget gone"),
@@ -102,14 +124,13 @@ class MainArgumentTests(unittest.TestCase):
 
 
 class MainOperationTests(unittest.TestCase):
-    def test_read_and_creation_operations_forward_their_inputs_and_print_the_result(self):
+    def test_read_and_creation_operations_forward_their_inputs_and_return_the_result(self):
         binding = dict(slug="p", project={})
         def stdin(**value):
             return json.dumps(value).encode()
         with patch.object(broker_cli, "project_binding", return_value=binding):
             h = Harness()
-            code, out, _ = h.run(["state"])
-            self.assertEqual((code, json.loads(out)), (None, dict(revision=3, state={"epoch": 1})))
+            self.assertEqual(h.operate(["state"]), dict(revision=3, state={"epoch": 1}))
 
             for name, argv, target, data, args_check in (
                     ("prepare-iteration", ["prepare-iteration", "--iteration", "it", "--issue", "7"],
@@ -162,8 +183,8 @@ class MainOperationTests(unittest.TestCase):
                 with self.subTest(name):
                     with patch(target, return_value={"result": name}) as mocked:
                         h = Harness()
-                        code, out, err = h.run(argv, data)
-                    self.assertEqual((code, err, json.loads(out)), (None, "", {"result": name}))
+                        result = h.operate(argv, data)
+                    self.assertEqual((result, h.printed), ({"result": name}, ""))
                     args_check(mocked)
 
     def test_task_readiness_for_start_reports_a_placement_refusal_instead_of_failing(self):
@@ -171,16 +192,17 @@ class MainOperationTests(unittest.TestCase):
         with patch.object(broker_cli, "project_binding", return_value=binding), \
                 patch.object(broker_cli, "check_iteration", side_effect=Refused("wrong iteration")), \
                 patch("kit.runtime.analyst.task_review") as review:
-            code, out, _ = Harness().run(["task-ready", "--issue", "4", "--for-start"])
+            h = Harness()
+            self.assertIs(h.operate(["task-ready", "--issue", "4", "--for-start"]), broker_cli._PRINTED)
         review.assert_not_called()
-        self.assertEqual(json.loads(out), dict(issue=4, ready=False, next="correct-task-placement",
+        self.assertEqual(json.loads(h.printed), dict(issue=4, ready=False, next="correct-task-placement",
                                                gaps=[dict(issue=4, reason="wrong iteration")]))
         with patch.object(broker_cli, "project_binding", return_value=binding), \
                 patch.object(broker_cli, "check_iteration") as check, \
                 patch("kit.runtime.analyst.task_review", return_value={"ready": True}):
-            code, out, _ = Harness().run(["task-ready", "--issue", "4", "--for-start"])
+            result = Harness().operate(["task-ready", "--issue", "4", "--for-start"])
         check.assert_called_once_with(binding, 4)
-        self.assertEqual(json.loads(out), {"ready": True})
+        self.assertEqual(result, {"ready": True})
 
     def test_stdin_operations_refuse_oversized_or_unrecognised_requests(self):
         big = lambda n: b" " * n
@@ -202,26 +224,24 @@ class MainOperationTests(unittest.TestCase):
         ]
         for argv, data, message in cases:
             with self.subTest(argv=argv, message=message), patch.object(broker_cli, "project_binding", return_value=binding):
-                code, out, err = Harness().run(argv, data)
-                self.assertEqual((code, out), (3, ""))
-                self.assertIn(message, err)
+                h = Harness()
+                with self.assertRaisesRegex(Refused, message):
+                    h.operate(argv, data)
+                self.assertEqual(h.printed, "")
 
     def test_native_review_dispatches_a_plan_packet_or_a_receipt_readback(self):
         packets = (dict(root="r", subject="s", receipt="x"), dict(root="r", subject="s", plan="y"))
         with patch("kit.runtime.native_review_worker.review", return_value={"kind": "plan"}) as review, \
                 patch("kit.runtime.native_review_worker.result", return_value={"kind": "receipt"}) as read:
-            code, out, _ = Harness().run(["native-review"], json.dumps(packets[0]).encode())
-            self.assertEqual(json.loads(out), {"kind": "receipt"})
+            self.assertEqual(Harness().operate(["native-review"], json.dumps(packets[0]).encode()), {"kind": "receipt"})
             self.assertEqual(read.call_args.args[2:], ("x", "s"))
-            code, out, _ = Harness().run(["native-review"], json.dumps(packets[1]).encode())
-            self.assertEqual(json.loads(out), {"kind": "plan"})
+            self.assertEqual(Harness().operate(["native-review"], json.dumps(packets[1]).encode()), {"kind": "plan"})
             self.assertEqual(review.call_args.args[2], packets[1])
 
     def test_native_governor_decision_receives_the_packet_and_dispatch_gate(self):
         h = Harness()
         with patch("kit.runtime.native_governor.decide_native", return_value={"ok": 1}) as decide:
-            code, out, _ = h.run(["native-governor"], b'{"case": 1}')
-        self.assertEqual(json.loads(out), {"ok": 1})
+            self.assertEqual(h.operate(["native-governor"], b'{"case": 1}'), {"ok": 1})
         self.assertEqual(decide.call_args.args[3], {"case": 1})
         self.assertIs(decide.call_args.args[2], h.trust)
         with h.live():
@@ -239,8 +259,8 @@ class MainPacketTests(unittest.TestCase):
         with patch.object(broker_cli, "Broker") as broker, \
                 patch.object(broker_cli, "destination", side_effect=lambda cfg, store, key: "dest-" + key):
             broker.return_value.apply.return_value = {"applied": True}
-            code, out, _ = h.run(["apply"], self.signed(operation="start", machine="m"))
-        self.assertEqual(json.loads(out), {"applied": True})
+            result = h.operate(["apply"], self.signed(operation="start", machine="m"))
+        self.assertEqual(result, {"applied": True})
         broker.return_value.apply.assert_called_once_with(dict(operation="start", machine="m"), "sig")
         args, kwargs = broker.call_args
         self.assertEqual(args[3], {"development": "dest-development", "qa": "dest-qa"})
@@ -260,10 +280,11 @@ class MainPacketTests(unittest.TestCase):
         def grab(*args, **kwargs):
             captured.update(kwargs, capacity=kwargs["capacity"])
             return MagicMock(apply=Mock(return_value={}))
+        rt, _ = h.runtime(["apply"])
         with patch.object(broker_cli, "Broker", side_effect=grab), \
                 patch.object(broker_cli, "project_binding", return_value=binding), \
                 patch.object(broker_cli, "destination"):
-            h.run(["apply"], self.signed(operation="x"))
+            rt.broker()
         self.assertEqual(captured["review_deadline"], 60)
         with patch.object(broker_cli, "project_binding", return_value=binding), \
                 patch.object(broker_cli, "project_admission", return_value={"ok": 1}) as admission, \
@@ -327,9 +348,7 @@ class MainPacketTests(unittest.TestCase):
         def capture(store, home, project, machine, fn):
             grabbed.append(fn)
             return store
-        with patch.object(broker_cli, "collect_due", return_value={}):
-            h.run(["inventory-due"], extra=[
-                patch.object(broker_cli, "MachineJournal", side_effect=capture)])
+        h.runtime(["inventory-due"], extra=[patch.object(broker_cli, "MachineJournal", side_effect=capture)])
         project_capacity = grabbed[0]
         h.store.read.return_value = (3, {"s": 1})
         shared = {"director": {"settings": {"sessionCap": 4}}}
@@ -364,16 +383,15 @@ class MainDirectorTests(unittest.TestCase):
                     patch.object(broker_cli, "open_director", return_value=direct) as opened, \
                     patch.object(broker_cli, "prepare_start") as prepare:
                 h = Harness()
-                code, out, _ = h.run(argv)
-                self.assertEqual(json.loads(out), attach or direct)
+                self.assertEqual(h.operate(argv), attach or direct)
                 self.assertEqual(attached.called, attach is not None)
                 self.assertEqual(opened.called, direct is not None)
                 self.assertEqual(prepare.called, expect_grant)
                 if expect_grant:
                     self.assertEqual(prepare.call_args.args[3:], (h.trust, (attach or direct)["terminal"]))
         with patch.object(broker_cli, "prepare_start", return_value={"terminal": "t9"}) as prepare:
-            code, out, _ = Harness().run(["prepare-start", "--terminal", "t9"])
-        self.assertEqual(json.loads(out), {"terminal": "t9"})
+            result = Harness().operate(["prepare-start", "--terminal", "t9"])
+        self.assertEqual(result, {"terminal": "t9"})
         self.assertEqual(prepare.call_args.args[4], "t9")
 
 
@@ -388,9 +406,8 @@ class MainGovernTests(unittest.TestCase):
         for name, over in (("operation", dict(operation="apply")), ("expired", dict(expires=1)),
                            ("float", dict(expires=2.5e12)), ("extra", dict(extra=1))):
             with self.subTest(name), patch.object(broker_cli, "decide_case") as decide:
-                code, out, err = Harness().run(["govern"], self.request(**over))
-                self.assertEqual((code, out), (3, ""))
-                self.assertIn("invalid governor evidence authorization", err)
+                with self.assertRaisesRegex(Refused, "invalid governor evidence authorization"):
+                    Harness().operate(["govern"], self.request(**over))
                 decide.assert_not_called()
 
     def test_a_governed_review_is_decided_ruled_delivered_and_queued_with_owner_directions(self):
@@ -407,8 +424,8 @@ class MainGovernTests(unittest.TestCase):
                     patch.object(broker_cli, "invoke", return_value="invoked") as invoke, \
                     patch.object(broker_cli.tempfile, "TemporaryDirectory") as scratch:
                 scratch.return_value.__enter__.return_value = "/scratch"
-                code, out, _ = h.run(["govern"], self.request())
-                self.assertEqual(json.loads(out), dict(outcome=outcome, v=1))
+                result = h.operate(["govern"], self.request())
+                self.assertEqual(result, dict(outcome=outcome, v=1))
                 h.trust.verify.assert_called_with(json.loads(self.request())["request"], "sig", "process-evidence")
                 validate.assert_called_once()
                 case = decide.call_args.args[3]
@@ -437,7 +454,7 @@ class MainGovernTests(unittest.TestCase):
                 patch.object(broker_cli, "decide_case", return_value={}) as decide, \
                 patch.object(broker_cli, "apply_review_ruling") as ruling, \
                 patch.object(broker_cli, "queue_question"):
-            code, out, _ = h.run(["govern"], request)
+            h.operate(["govern"], request)
         self.assertEqual(json.loads(decide.call_args.args[3]["evidence"]),
                          dict(measurement="not json", ownerDirections=[dict(id="d")]))
         ruling.assert_not_called()
@@ -446,9 +463,9 @@ class MainGovernTests(unittest.TestCase):
         h = Harness()
         packet = dict(challenge=dict(project="p", machine="m"), attestation="att", signature="sg")
         with patch.object(broker_cli, "enroll") as enroll, patch.object(broker_cli, "SignedJournal") as uncommissioned:
-            code, out, _ = h.run(["commission-enroll"], json.dumps(packet).encode(),
-                                 extra=[patch.object(broker_cli, "SignedJournal", return_value=h.store)])
-        self.assertEqual(json.loads(out), {"revision": 3})
+            result = h.operate(["commission-enroll"], json.dumps(packet).encode(),
+                               extra=[patch.object(broker_cli, "SignedJournal", return_value=h.store)])
+        self.assertEqual(result, {"revision": 3})
         self.assertEqual(enroll.call_args.args[1:4], (packet["challenge"], "att", "sg"))
         self.assertTrue(str(enroll.call_args.args[0]).endswith("head.challenges"))
 
@@ -472,8 +489,8 @@ class MainServeTests(unittest.TestCase):
             channel_cls = stack.enter_context(patch.object(broker_cli, "AgentChannel"))
             channel = channel_cls.return_value.__enter__.return_value
             channel.serve_forever.side_effect = lambda: serve(channel_cls.call_args.kwargs["poll"])
-            code, out, _ = h.run(["serve"])
-            self.assertEqual((code, out), (None, ""))
+            result = h.operate(["serve"])
+            self.assertEqual((result, h.printed), (broker_cli._PRINTED, ""))
         h.store.recover.assert_called_once_with()
         self.assertEqual(channel_cls.call_args.args[0], "/s")
         self.assertEqual(active["Broker"].call_args.kwargs["review_deadline"], 1800)
@@ -502,7 +519,7 @@ class MainServeTests(unittest.TestCase):
             stack.enter_context(patch.object(broker_cli, "automation_window", return_value=True))
             stack.enter_context(patch.object(broker_cli, "AgentChannel"))
             defaults = stack.enter_context(patch("kit.runtime.registration.activate_start_defaults"))
-            h.run(["serve"])
+            h.operate(["serve"])
             stack.enter_context(h.live())
             enabled = built["ReceiptCollector"][1]["enabled"]
             self.assertTrue(enabled())
@@ -534,6 +551,43 @@ class MainServeTests(unittest.TestCase):
             with patch.object(broker_cli, "automation_window", return_value=False):
                 cfg["dispatchEnabled"] = True
                 self.assertFalse(enabled())
+
+
+class ServeServicesTests(unittest.TestCase):
+    def test_pollers_run_and_close_in_the_fixed_order_and_the_collector_is_never_closed(self):
+        h = Harness(cfg=make_cfg(targets={}, agentSocket="/s", trainEnabled=True, sessionTimersEnabled=True))
+        rt, _ = h.runtime(["serve"])
+        names = ("ReceiptCollector", "PromotionService", "AssemblyService", "DirectorChannel", "DeliveryWatch",
+                 "TaskPublication", "DebtService", "ScheduledReview", "ReviewService")
+        calls = []
+        def service(name):
+            instance = MagicMock()
+            instance.poll.side_effect = lambda: calls.append(("poll", name))
+            instance.close.side_effect = lambda: calls.append(("close", name))
+            return Mock(return_value=instance)
+        with contextlib.ExitStack() as stack:
+            for name in names:
+                stack.enter_context(patch.object(broker_cli, name, service(name)))
+            stack.enter_context(patch("kit.runtime.registration.activate_start_defaults"))
+            services = broker_cli.ServeServices(rt, Mock())
+            services.poll()
+            services.close()
+        self.assertEqual(calls, [("poll", name) for name in (
+            "ReceiptCollector", "DeliveryWatch", "DirectorChannel", "TaskPublication", "DebtService", "ReviewService",
+            "PromotionService", "AssemblyService", "ScheduledReview")] + [("close", name) for name in (
+            "DeliveryWatch", "TaskPublication", "DebtService", "AssemblyService", "DirectorChannel", "ReviewService",
+            "PromotionService", "ScheduledReview")])
+
+
+class MainPrintTests(unittest.TestCase):
+    def test_a_result_is_printed_with_sorted_keys_and_a_handler_that_printed_itself_adds_nothing(self):
+        code, out, err = Harness().run(["state"])
+        self.assertEqual((code, err, out), (None, "", '{"revision": 3, "state": {"epoch": 1}}\n'))
+        with patch.dict(broker_cli.HANDLERS, {"state": lambda rt, args: broker_cli._PRINTED}):
+            code, out, err = Harness().run(["state"])
+        self.assertEqual((code, out, err), (None, "", ""))
+        with patch.dict(broker_cli.HANDLERS, {"state": lambda rt, args: None}):
+            self.assertEqual(Harness().run(["state"])[1], "null\n")
 
 
 if __name__ == "__main__":

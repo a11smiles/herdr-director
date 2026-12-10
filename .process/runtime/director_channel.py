@@ -155,6 +155,18 @@ def bind_dispatch(area, packet, state):
     return None, saved["stage"]
 
 
+NO_REPLY = object()
+
+
+class DirectorCall:
+    """One unanswered Director request with the state it was read against."""
+
+    def __init__(self, packet, operation, response, ticket, previous, tip, state, terminal):
+        self.packet, self.operation, self.response, self.ticket, self.previous = packet, operation, response, ticket, previous
+        self.tip, self.state, self.terminal = tip, state, terminal
+        self.snapshot = None
+
+
 class DirectorChannel:
     def __init__(self, cfg, store, broker, authority,*,enabled=None,on_start=None,inventory_capacity=None):
         self.cfg, self.store = cfg, store
@@ -475,24 +487,53 @@ class DirectorChannel:
                 print("Director request pending", type(error).__name__, file=sys.stderr, flush=True)
 
     def process(self, area):
+        call = self.receive(area)
+        if call is None:
+            return
+        packet, operation = call.packet, call.operation
+        try:
+            if not self.reconcile_before(call):
+                return
+            result = getattr(self, self.OPERATIONS.get(operation, "operate_signed"))(area, call)
+            if result is NO_REPLY:
+                return
+            reply = dict(nonce=packet["nonce"], accepted=True, result=result)
+        except LaunchHeld as hold:
+            reply = dict(nonce=packet["nonce"], accepted=False,
+                         stop=dict(issue=packet.get("issue"),next="await-project-admission",reason=str(hold)))
+        except (BudgetExhausted, ReviewStopped):
+            _, current = self.store.read()
+            detail = stop_guidance(current, packet["issue"]) or {
+                "issue": packet["issue"], "stage": current["tasks"][str(packet["issue"])]["stage"],
+                "next": "route-owner-decision"}
+            reply = dict(nonce=packet["nonce"], accepted=False, stop=detail)
+        except Refused as error:
+            reply = dict(nonce=packet["nonce"], accepted=False)
+            if operation=="split-review" and call.state.get("owner")==self.owner(call):
+                reply["stop"]=dict(issue=call.state["actions"].get(packet["id"],{}).get("issue"),
+                                   next="correct-split",sourceReview=packet["id"],reason=str(error))
+        self.publish_reply(call, reply)
+
+    def receive(self, area):
+        """The unanswered request from the registered Director terminal, or None when there is nothing to answer."""
         try:
             packet = request_at(area / "requests/request")
         except FileNotFoundError:
-            return
+            return None
         response = area / "replies/response"
         ticket = response.parent / packet["nonce"]
         previous_nonce = json.loads(response.read_bytes())["nonce"] if response.exists() else None
         if previous_nonce == packet["nonce"]:
-            return
+            return None
         if ticket.is_file():
             self.publish_current(ticket, response, previous_nonce)
-            return
+            return None
         tip, state = self.store.read()
         launch = (state or {}).get("directorLaunch", {})
         receipt = area.name[len(self.prefix):]
         if (launch.get("id") != receipt or launch.get("machine") != self.cfg["machine"]
                 or launch.get("state") != "launched"):
-            return
+            return None
         terminal = find_director(receipt, self.cfg["worktree"])
         if not terminal or launch["terminal"] != terminal:
             raise Refused("Director mailbox requires the registered live terminal")
@@ -506,243 +547,281 @@ class DirectorChannel:
             operation="dispatch"
         if operation == "start" and launch.get("startedAtMs") and state["owner"] == {"machine": self.cfg["machine"], "terminal": terminal}:
             operation = "resume"
+        return DirectorCall(packet, operation, response, ticket, previous_nonce, tip, state, terminal)
+
+    def owner(self, call):
+        return dict(machine=self.cfg["machine"],terminal=call.terminal)
+
+    def require_owner(self, call, message):
+        if call.state["owner"] != self.owner(call):
+            raise Refused(message)
+
+    def reconcile_before(self, call):
+        """Measure project sources before an operation that depends on them; False while that measurement is pending."""
+        operation, packet, state = call.operation, call.packet, call.state
+        if not (self.cfg.get("automaticSources") and not (operation=="next" and state.get("taskIntakePaused")) and operation in
+                {"resume","dispatch","recover-development","next","accept-review","split-review","permit-review"}):
+            return True
+        if state.get("owner")!=self.owner(call):
+            raise Refused("Director reconciliation requires current ownership")
+        call.snapshot=self.reconcile_context(packet["nonce"],state)
+        if call.snapshot is None:
+            return False
+        previous=state
+        call.tip,call.state=self.store.read()
+        if call.state["owner"]!=previous["owner"] or call.state["epoch"]!=previous["epoch"]:
+            raise Refused("Director ownership changed during recovery")
+        if operation in {"dispatch","recover-development"}:
+            measured=call.snapshot[0].get(str(packet["issue"]))
+            if measured and measured["next"] not in {"recover-dispatch","observe-worker","resume-verified-task"}:
+                raise LaunchHeld(f"Task #{packet['issue']} requires {measured['next']} before dispatch.")
+        return True
+
+    OPERATIONS = {"pause-intake":"operate_intake","resume-intake":"operate_intake","intake-status":"operate_intake",
+                  "session":"operate_session","coaching-report":"operate_coaching","ack-coaching":"operate_coaching",
+                  "sessions":"operate_sessions","reap-session":"operate_reap","cleanup-candidates":"operate_cleanup",
+                  "archive-session":"operate_archive","next":"operate_next","split-review":"operate_tracker",
+                  "blockers":"operate_tracker","completion-evidence":"operate_tracker","accept-review":"operate_accept_review",
+                  "permit-review":"operate_permit_review","review-evidence":"operate_review_evidence",
+                  "direction":"operate_direction","directions":"operate_direction","ruling":"operate_ruling",
+                  "answer":"operate_answer","dispatch":"operate_dispatch","recover-development":"operate_dispatch"}
+
+    def operate_intake(self, area, call):
+        from .dispatch import check_epoch
+        from .journal import Conflict
+        operation=call.operation
+        owner=self.owner(call)
+        epoch=call.state["epoch"]
+        for attempt in range(8):
+            check_epoch(call.state,epoch)
+            if call.state["owner"]!=owner:
+                raise Refused("task intake belongs to the owning Director")
+            paused=call.state.get("taskIntakePaused",False)
+            if operation=="intake-status" or paused==(operation=="pause-intake"):
+                break
+            paused=operation=="pause-intake"
+            call.state["taskIntakePaused"]=paused
+            try:
+                self.store.append(call.tip,call.state)
+                break
+            except Conflict:
+                if attempt==7:
+                    raise
+                call.tip,call.state=self.store.read()
+        return dict(project=self.cfg["project"],taskIntakePaused=paused)
+
+    def operate_session(self, area, call):
+        from .herdr import owned_session
+        return owned_session(self.cfg,call.state,self.owner(call),call.packet["id"])
+
+    def operate_coaching(self, area, call):
+        from .coaching import director_report
+        return director_report(self.cfg,self.store,self.owner(call),
+                               call.packet["id"],acknowledge=call.operation=="ack-coaching")
+
+    def operate_sessions(self, area, call):
+        state=call.state
+        if state["owner"]!=self.owner(call) or state.get("retirement"):
+            raise Refused("session inventory requires current ownership")
+        cap,live=(self.inventory_capacity or self.broker.capacity)()
+        from .director import occupied_issues
+        return dict(live=len(occupied_issues(state,live)),cap=cap,workers=len(live))
+
+    def operate_reap(self, area, call):
+        from .guard_sessions import reap_worker
+        if not self.enabled():
+            raise Refused("project dispatch is paused")
+        return reap_worker(self.cfg,self.store,self.owner(call),call.packet["id"],enabled=self.enabled)
+
+    def operate_cleanup(self, area, call):
+        from .guard_sessions import cleanup_candidates
+        return cleanup_candidates(self.cfg,call.state,self.owner(call))
+
+    def operate_archive(self, area, call):
+        from .herdr import archive_session
+        if not self.enabled():
+            raise Refused("project dispatch is paused")
+        return archive_session(self.cfg,self.store,self.owner(call),call.packet["id"])
+
+    def operate_next(self, area, call):
+        self.require_owner(call,"selection requires current ownership")
+        result = self.next_task(call.packet,call.state)
+        return NO_REPLY if result is None else result
+
+    def operate_tracker(self, area, call):
+        operation, packet, state = call.operation, call.packet, call.state
+        owner=self.owner(call)
+        self.require_owner(call,"tracker operation belongs to the active Director")
+        if self.tracker_request is None:
+            self.tracker_request=(packet["nonce"],self.submit_tracker(call,owner))
+        nonce,future=self.tracker_request
+        if not future.done():
+            return NO_REPLY
+        self.tracker_request=None
+        if nonce!=packet["nonce"]:
+            return NO_REPLY
+        result=future.result()
+        if operation=="blockers":
+            from .refill import acknowledge_dependencies
+            acknowledge_dependencies(self.store,owner,state["epoch"],result)
+        return result
+
+    def submit_tracker(self, call, owner):
+        operation, packet, state = call.operation, call.packet, call.state
+        if operation=="split-review":
+            return self.pool.submit(self.split_task,packet,owner,state["epoch"])
+        from .blockers import dependency_graph
+        binding=project_binding(self.cfg["worktree"])
+        if binding["slug"]!=self.cfg["project"]:
+            raise Refused("tracker report belongs to another project")
+        if operation=="completion-evidence":
+            from .task_completion import completion_evidence
+            return self.pool.submit(completion_evidence,binding,state,packet["issue"],cfg=self.cfg)
+        return self.pool.submit(dependency_graph,binding,packet["issue"])
+
+    def operate_accept_review(self, area, call):
+        from .reviews import accept_scope_review
+        return accept_scope_review(self.store,self.owner(call),call.state["epoch"],call.packet["id"])
+
+    def operate_permit_review(self, area, call):
+        state, packet = call.state, call.packet
+        if state["owner"]!=self.owner(call) or not self.enabled():
+            raise Refused("a native review exception requires the active project Director")
+        fd=os.open(area/"requests"/("review-"+packet["id"]),os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
+        with os.fdopen(fd,"rb") as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise Refused("expected a regular review decision file")
+            raw=stream.read(16385)
+        if len(raw)>16384 or hashlib.sha256(raw).hexdigest()!=packet["id"]:
+            raise Refused("Director review decision differs from the submitted bytes")
+        decision=json.loads(raw)
+        if not isinstance(decision,dict) or set(decision)!={"subject","source","reason","expires"}:
+            raise Refused("specify the measured review subject, source, reason and expiry")
+        event=dict(decision,schema=1,project=self.cfg["project"],operation="issue-review-permit",epoch=state["epoch"])
+        return self.broker.apply(event,self.authority.sign(event,self.cfg["directorSigningKey"]))
+
+    def operate_review_evidence(self, area, call):
+        from .plan_history import progress
+        from .reviews import stopped_review_case
+        from .worker_receipts import action_area,source_for
+        state=call.state
+        self.require_owner(call,"review evidence requires current project ownership")
+        issue=call.packet["issue"]
+        adopted=state.get("migrationInventory",{}).get(str(issue),{})
+        if not adopted and str(issue) not in state.get("tasks",{}) and str(issue) not in state.get("planHistory",{}):
+            raise Refused("unknown task")
+        def finding(action):
+            return action_area(self.cfg,action["id"])/("finding-"+action["finding"])
+        result=(stopped_review_case(self.cfg,state,issue,finding,source_for,inspect=True)
+                if str(issue) in state.get("tasks",{}) else None)
+        history=progress(state,issue)
+        result=self.assigned_review(state,issue) or result
+        if result is None and adopted.get("pr"):
+            result=self.adopted_review(state,issue,adopted,history)
+        if result is None and not history["turnsUsed"]:
+            raise Refused("task has no current stopped review")
+        stop=state.get("tasks",{}).get(str(issue),{}).get("reviewStop",{})
+        if result is None or stop.get("stage")=="plan":
+            result=dict(result or {"issue":issue},planReview=history)
+        return result
+
+    def assigned_review(self, state, issue):
+        """The current review assignment awaiting a verdict for the task, or None."""
+        from .reviews import current_assignment,last_authoritative_review
+        from .worker_receipts import load_review
+        for receipt,row in state.get("reviewAssignments",{}).items():
+            if row["issue"]==issue and not row["finding"] and current_assignment(state,receipt):
+                action=state["actions"][receipt]
+                return dict(issue=issue,assignment=row,disposition=action["disposition"],
+                            observation=action.get("missingVerdict"),ordinal=action["ordinal"],
+                            previousVerdict=last_authoritative_review(state,action,lambda prior:load_review(self.cfg,prior)))
+        return None
+
+    def adopted_review(self, state, issue, adopted, history):
+        """The measured review evidence of an adopted pull request."""
+        from .directions import effective
+        rows=[{k:a[k] for k in ("id","stage","reviewStage","status","disposition","assessment","inputHead","subject")
+               if k in a} for a in state["actions"].values() if a["issue"]==issue and
+              a["stage"] in {"qa","conformance","native-review","delivery-review"}]
+        for review in rows:
+            action=state["actions"][review["id"]]
+            if action.get("existingPr")==adopted["pr"] and review["stage"]=="qa" and review.get("assessment"):
+                review["report"]=json.loads(read_plan(Path(self.cfg["witness"]).with_suffix(".qa-evidence"),
+                                                      review["assessment"]))
+        return dict(issue=issue,pr=adopted["pr"],observedHead=adopted["head"],reviews=rows,
+                    directions=effective(self.cfg,state,issue,"conformance"),planReview=history)
+
+    def operate_direction(self, area, call):
+        from .directions import direction_page,direction_text
+        state, packet = call.state, call.packet
+        self.require_owner(call,"direction readback requires current project ownership")
+        if call.operation=="directions":
+            return direction_page(state,packet["after"])
+        row=state.get("directions",{}).get(packet["id"])
+        if row is not None:
+            return direction_text(self.cfg,row)
+        if packet["id"] not in state.get("instructionConflicts",{}):
+            raise Refused("unknown owner direction")
+        return json.loads(read_plan(Path(self.cfg["witness"]).with_suffix(".directions"),packet["id"]))
+
+    def operate_ruling(self, area, call):
+        self.require_owner(call,"Governor readback requires current project ownership")
+        return read_case(call.state,call.packet["id"],self.cfg["governorEvidence"],self.authority)
+
+    def operate_answer(self, area, call):
+        packet=call.packet
+        self.require_owner(call,"answer requires current project ownership")
+        question = call.state.get("questions",{}).get(packet["id"],{})
+        if question.get("state") != "answered":
+            raise Refused("no correlated owner reply")
+        archive = Path(self.cfg["witness"]).with_suffix(".alerts")
+        return dict(id=packet["id"],issue=question["issue"],answer=read_plan(archive,question["answer"]).decode(),
+                    applied=question.get("applied",False))
+
+    def operate_dispatch(self, area, call):
+        self.require_owner(call,"dispatch requires current ownership")
+        if call.operation=="recover-development":
+            return self.recover_development(area,call.packet["issue"],call.state,call.terminal)
+        return self.dispatch(area,call.packet,call.state)
+
+    def operate_signed(self, area, call):
+        """Apply the Director's own signed event to the broker (start, resume and the remaining state changes)."""
+        operation, packet, state = call.operation, call.packet, call.state
         event = dict(schema=1, operation=operation, project=self.cfg["project"],
-                     machine=self.cfg["machine"], terminal=terminal)
-        try:
-            snapshot=None
-            if (self.cfg.get("automaticSources") and not (operation=="next" and state.get("taskIntakePaused")) and operation in
-                    {"resume","dispatch","recover-development","next","accept-review","split-review","permit-review"}):
-                if state.get("owner")!={"machine":self.cfg["machine"],"terminal":terminal}:
-                    raise Refused("Director reconciliation requires current ownership")
-                snapshot=self.reconcile_context(packet["nonce"],state)
-                if snapshot is None:
-                    return
-                previous=state
-                tip,state=self.store.read()
-                if state["owner"]!=previous["owner"] or state["epoch"]!=previous["epoch"]:
-                    raise Refused("Director ownership changed during recovery")
-                if operation in {"dispatch","recover-development"}:
-                    measured=snapshot[0].get(str(packet["issue"]))
-                    if measured and measured["next"] not in {"recover-dispatch","observe-worker","resume-verified-task"}:
-                        raise LaunchHeld(f"Task #{packet['issue']} requires {measured['next']} before dispatch.")
-            if operation in {"pause-intake","resume-intake","intake-status"}:
-                from .dispatch import check_epoch
-                from .journal import Conflict
-                owner=dict(machine=self.cfg["machine"],terminal=terminal)
-                epoch=state["epoch"]
-                for attempt in range(8):
-                    check_epoch(state,epoch)
-                    if state["owner"]!=owner:
-                        raise Refused("task intake belongs to the owning Director")
-                    paused=state.get("taskIntakePaused",False)
-                    if operation=="intake-status" or paused==(operation=="pause-intake"):
-                        break
-                    paused=operation=="pause-intake"
-                    state["taskIntakePaused"]=paused
-                    try:
-                        self.store.append(tip,state)
-                        break
-                    except Conflict:
-                        if attempt==7:
-                            raise
-                        tip,state=self.store.read()
-                result=dict(project=self.cfg["project"],taskIntakePaused=paused)
-            elif operation == "session":
-                from .herdr import owned_session
-                result=owned_session(self.cfg,state,dict(machine=self.cfg["machine"],terminal=terminal),packet["id"])
-            elif operation in {"coaching-report","ack-coaching"}:
-                from .coaching import director_report
-                result=director_report(self.cfg,self.store,dict(machine=self.cfg["machine"],terminal=terminal),
-                                       packet["id"],acknowledge=operation=="ack-coaching")
-            elif operation=="sessions":
-                if state["owner"]!=dict(machine=self.cfg["machine"],terminal=terminal) or state.get("retirement"):
-                    raise Refused("session inventory requires current ownership")
-                cap,live=(self.inventory_capacity or self.broker.capacity)()
-                from .director import occupied_issues
-                result=dict(live=len(occupied_issues(state,live)),cap=cap,workers=len(live))
-            elif operation=="reap-session":
-                from .guard_sessions import reap_worker
-                if not self.enabled():
-                    raise Refused("project dispatch is paused")
-                result=reap_worker(self.cfg,self.store,dict(machine=self.cfg["machine"],terminal=terminal),packet["id"],enabled=self.enabled)
-            elif operation=="cleanup-candidates":
-                from .guard_sessions import cleanup_candidates
-                result=cleanup_candidates(self.cfg,state,dict(machine=self.cfg["machine"],terminal=terminal))
-            elif operation == "archive-session":
-                from .herdr import archive_session
-                if not self.enabled():
-                    raise Refused("project dispatch is paused")
-                result=archive_session(self.cfg,self.store,dict(machine=self.cfg["machine"],terminal=terminal),packet["id"])
-            elif operation == "next":
-                if state["owner"] != {"machine":self.cfg["machine"], "terminal":terminal}:
-                    raise Refused("selection requires current ownership")
-                result = self.next_task(packet,state)
-                if result is None:
-                    return
-            elif operation in {"split-review","blockers","completion-evidence"}:
-                owner=dict(machine=self.cfg["machine"],terminal=terminal)
-                if state["owner"]!=owner:
-                    raise Refused("tracker operation belongs to the active Director")
-                if self.tracker_request is None:
-                    if operation=="split-review":
-                        future=self.pool.submit(self.split_task,packet,owner,state["epoch"])
-                    else:
-                        from .blockers import dependency_graph
-                        binding=project_binding(self.cfg["worktree"])
-                        if binding["slug"]!=self.cfg["project"]:
-                            raise Refused("tracker report belongs to another project")
-                        if operation=="completion-evidence":
-                            from .task_completion import completion_evidence
-                            future=self.pool.submit(completion_evidence,binding,state,packet["issue"],cfg=self.cfg)
-                        else:
-                            future=self.pool.submit(dependency_graph,binding,packet["issue"])
-                    self.tracker_request=(packet["nonce"],future)
-                nonce,future=self.tracker_request
-                if not future.done():
-                    return
-                self.tracker_request=None
-                if nonce!=packet["nonce"]:
-                    return
-                result=future.result()
-                if operation=="blockers":
-                    from .refill import acknowledge_dependencies
-                    acknowledge_dependencies(self.store,owner,state["epoch"],result)
-            elif operation=="accept-review":
-                from .reviews import accept_scope_review
-                result=accept_scope_review(self.store,dict(machine=self.cfg["machine"],terminal=terminal),state["epoch"],packet["id"])
-            elif operation=="permit-review":
-                if state["owner"]!={"machine":self.cfg["machine"],"terminal":terminal} or not self.enabled():
-                    raise Refused("a native review exception requires the active project Director")
-                fd=os.open(area/"requests"/("review-"+packet["id"]),os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
-                with os.fdopen(fd,"rb") as stream:
-                    if not stat.S_ISREG(os.fstat(fd).st_mode):
-                        raise Refused("expected a regular review decision file")
-                    raw=stream.read(16385)
-                if len(raw)>16384 or hashlib.sha256(raw).hexdigest()!=packet["id"]:
-                    raise Refused("Director review decision differs from the submitted bytes")
-                decision=json.loads(raw)
-                if not isinstance(decision,dict) or set(decision)!={"subject","source","reason","expires"}:
-                    raise Refused("specify the measured review subject, source, reason and expiry")
-                event=dict(decision,schema=1,project=self.cfg["project"],operation="issue-review-permit",epoch=state["epoch"])
-                result=self.broker.apply(event,self.authority.sign(event,self.cfg["directorSigningKey"]))
-            elif operation=="review-evidence":
-                from .plan_history import progress
-                from .reviews import stopped_review_case
-                from .worker_receipts import action_area,source_for
-                if state["owner"]!={"machine":self.cfg["machine"],"terminal":terminal}:
-                    raise Refused("review evidence requires current project ownership")
-                issue=packet["issue"]
-                adopted=state.get("migrationInventory",{}).get(str(issue),{})
-                if not adopted and str(issue) not in state.get("tasks",{}) and str(issue) not in state.get("planHistory",{}):
-                    raise Refused("unknown task")
-                def finding(action):
-                    return action_area(self.cfg,action["id"])/("finding-"+action["finding"])
-                result=(stopped_review_case(self.cfg,state,issue,finding,source_for,inspect=True)
-                        if str(issue) in state.get("tasks",{}) else None)
-                history=progress(state,issue)
-                from .reviews import current_assignment,last_authoritative_review
-                from .worker_receipts import load_review
-                for receipt,row in state.get("reviewAssignments",{}).items():
-                    if row["issue"]==issue and not row["finding"] and current_assignment(state,receipt):
-                        action=state["actions"][receipt]
-                        result=dict(issue=issue,assignment=row,disposition=action["disposition"],
-                                    observation=action.get("missingVerdict"),ordinal=action["ordinal"],
-                                    previousVerdict=last_authoritative_review(state,action,lambda prior:load_review(self.cfg,prior)))
-                        break
-                if result is None and adopted.get("pr"):
-                    from .directions import effective
-                    rows=[{k:a[k] for k in ("id","stage","reviewStage","status","disposition","assessment","inputHead","subject")
-                           if k in a} for a in state["actions"].values() if a["issue"]==issue and
-                          a["stage"] in {"qa","conformance","native-review","delivery-review"}]
-                    for review in rows:
-                        action=state["actions"][review["id"]]
-                        if action.get("existingPr")==adopted["pr"] and review["stage"]=="qa" and review.get("assessment"):
-                            review["report"]=json.loads(read_plan(Path(self.cfg["witness"]).with_suffix(".qa-evidence"),
-                                                                  review["assessment"]))
-                    result=dict(issue=issue,pr=adopted["pr"],observedHead=adopted["head"],reviews=rows,
-                                directions=effective(self.cfg,state,issue,"conformance"),planReview=history)
-                if result is None and not history["turnsUsed"]:
-                    raise Refused("task has no current stopped review")
-                stop=state.get("tasks",{}).get(str(issue),{}).get("reviewStop",{})
-                if result is None or stop.get("stage")=="plan":
-                    result=dict(result or {"issue":issue},planReview=history)
-            elif operation in {"direction","directions"}:
-                from .directions import direction_page,direction_text
-                if state["owner"]!={"machine":self.cfg["machine"],"terminal":terminal}:
-                    raise Refused("direction readback requires current project ownership")
-                if operation=="directions":
-                    result=direction_page(state,packet["after"])
-                else:
-                    row=state.get("directions",{}).get(packet["id"])
-                    if row is None:
-                        if packet["id"] not in state.get("instructionConflicts",{}):
-                            raise Refused("unknown owner direction")
-                        result=json.loads(read_plan(Path(self.cfg["witness"]).with_suffix(".directions"),packet["id"]))
-                    else:
-                        result=direction_text(self.cfg,row)
-            elif operation == "ruling":
-                if state["owner"] != {"machine":self.cfg["machine"],"terminal":terminal}:
-                    raise Refused("Governor readback requires current project ownership")
-                result=read_case(state,packet["id"],self.cfg["governorEvidence"],self.authority)
-            elif operation == "answer":
-                if state["owner"] != {"machine":self.cfg["machine"],"terminal":terminal}:
-                    raise Refused("answer requires current project ownership")
-                question = state.get("questions",{}).get(packet["id"],{})
-                if question.get("state") != "answered":
-                    raise Refused("no correlated owner reply")
-                archive = Path(self.cfg["witness"]).with_suffix(".alerts")
-                result = dict(id=packet["id"],issue=question["issue"],answer=read_plan(archive,question["answer"]).decode(),
-                              applied=question.get("applied",False))
-            elif operation in {"dispatch","recover-development"}:
-                if state["owner"] != {"machine":self.cfg["machine"],"terminal":terminal}:
-                    raise Refused("dispatch requires current ownership")
-                if operation=="recover-development":
-                    result=self.recover_development(area,packet["issue"],state,terminal)
-                else:
-                    result=self.dispatch(area,packet,state)
-            else:
-                if operation == "start":
-                    event.update(revision=tip, expires=int(time.time()) + 60)
-                else:
-                    event.update(epoch=state["epoch"])
-                signature=self.authority.sign(event,self.cfg["directorSigningKey"])
-                result=self.broker.apply(event,signature)
-                if packet["operation"]=="start" and self.on_start:
-                    self.on_start(self.store.read()[1])
-                if operation=="resume" and snapshot is not None:
-                    sources,creations=snapshot
-                    if sources:
-                        result["brief"]["sourceReadback"]={key:sources[key] for key in list(sources)[:5]}
-                        result["brief"]["sourceReadbackCount"]=len(sources)
-                    if creations:
-                        result["brief"]["creationReadback"]={key:creations[key] for key in list(creations)[:5]}
-                if packet["operation"]=="start" and self.cfg.get("automaticSources"):
-                    saved=result["brief"].pop("director_bootstrap",{})
-                    if saved.get("epoch")==result["brief"]["epoch"] and "action" in saved and not released_hold(saved,self.enabled):
-                        result["bootstrap"]=saved
-                    elif self.boot_future is None:
-                        self.boot_future=self.pool.submit(first_action,self,area,result["brief"]["owner"],result["brief"]["epoch"])
-                        return
-                    elif not self.boot_future.done():
-                        return
-                    else:
-                        self.collect_bootstrap()
-                        return
-            reply = dict(nonce=packet["nonce"], accepted=True, result=result)
-        except LaunchHeld as hold:
-            reply = dict(nonce=packet["nonce"], accepted=False,
-                         stop=dict(issue=packet.get("issue"),next="await-project-admission",reason=str(hold)))
-        except (BudgetExhausted, ReviewStopped):
-            _, current = self.store.read()
-            detail = stop_guidance(current, packet["issue"]) or {
-                "issue": packet["issue"], "stage": current["tasks"][str(packet["issue"])]["stage"],
-                "next": "route-owner-decision"}
-            reply = dict(nonce=packet["nonce"], accepted=False, stop=detail)
-        except Refused as error:
-            reply = dict(nonce=packet["nonce"], accepted=False)
-            if operation=="split-review" and state.get("owner")==dict(machine=self.cfg["machine"],terminal=terminal):
-                reply["stop"]=dict(issue=state["actions"].get(packet["id"],{}).get("issue"),
-                                   next="correct-split",sourceReview=packet["id"],reason=str(error))
+                     machine=self.cfg["machine"], terminal=call.terminal)
+        if operation == "start":
+            event.update(revision=call.tip, expires=int(time.time()) + 60)
+        else:
+            event.update(epoch=state["epoch"])
+        signature=self.authority.sign(event,self.cfg["directorSigningKey"])
+        result=self.broker.apply(event,signature)
+        if packet["operation"]=="start" and self.on_start:
+            self.on_start(self.store.read()[1])
+        if operation=="resume" and call.snapshot is not None:
+            sources,creations=call.snapshot
+            if sources:
+                result["brief"]["sourceReadback"]={key:sources[key] for key in list(sources)[:5]}
+                result["brief"]["sourceReadbackCount"]=len(sources)
+            if creations:
+                result["brief"]["creationReadback"]={key:creations[key] for key in list(creations)[:5]}
+        if packet["operation"]=="start" and self.cfg.get("automaticSources"):
+            return self.attach_bootstrap(area,result)
+        return result
+
+    def attach_bootstrap(self, area, result):
+        """Attach the saved bootstrap action to a start reply, or begin or collect its computation."""
+        saved=result["brief"].pop("director_bootstrap",{})
+        if saved.get("epoch")==result["brief"]["epoch"] and "action" in saved and not released_hold(saved,self.enabled):
+            result["bootstrap"]=saved
+            return result
+        if self.boot_future is None:
+            self.boot_future=self.pool.submit(first_action,self,area,result["brief"]["owner"],result["brief"]["epoch"])
+        elif self.boot_future.done():
+            self.collect_bootstrap()
+        return NO_REPLY
+
+    def publish_reply(self, call, reply):
+        response, ticket = call.response, call.ticket
         with tempfile.NamedTemporaryFile(dir=response.parent, delete=False) as out:
             temp = Path(out.name)
             try:
@@ -751,7 +830,7 @@ class DirectorChannel:
                 os.fchmod(out.fileno(), 0o444)
                 os.fsync(out.fileno())
                 os.replace(temp, ticket)
-                self.publish_current(ticket, response, previous_nonce)
+                self.publish_current(ticket, response, call.previous)
             finally:
                 temp.unlink(missing_ok=True)
 

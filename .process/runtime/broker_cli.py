@@ -349,9 +349,13 @@ def open_director(cfg, store):
                         finished=lambda record: finished_local_launch(cfg,record))
 
 
-def main(argv=None):
+_PRINTED = object()
+OPERATIONS = ["apply","state","serve","reconcile","import-merge","link-task","create-task","create-debt","create-requirement","create-question","assess-requirement","task-ready","prepare-iteration","record-direction","consume-review-permit","native-review","review-onboarding","review-task-pr","receive-worker","prepare-start","open-director","govern","native-governor","inventory-due","commission-challenge","commission-enroll"]
+
+
+def _parse(argv):
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation",choices=["apply","state","serve","reconcile","import-merge","link-task","create-task","create-debt","create-requirement","create-question","assess-requirement","task-ready","prepare-iteration","record-direction","consume-review-permit","native-review","review-onboarding","review-task-pr","receive-worker","prepare-start","open-director","govern","native-governor","inventory-due","commission-challenge","commission-enroll"])
+    parser.add_argument("operation",choices=OPERATIONS)
     parser.add_argument("--iteration")
     parser.add_argument("--issue",type=int)
     parser.add_argument("--for-start",action="store_true")
@@ -366,6 +370,11 @@ def main(argv=None):
     parser.add_argument("--terminal")
     parser.add_argument("--config",type=Path,required=True)
     args=parser.parse_args(argv)
+    _check_arguments(parser,args)
+    return parser,args
+
+
+def _check_arguments(parser,args):
     if args.base is not None and args.operation!="review-task-pr":
         parser.error("--base belongs to review-task-pr")
     if bool(args.iteration)!=(args.operation=="prepare-iteration"):
@@ -398,276 +407,359 @@ def main(argv=None):
         parser.error("create-task requires a parent Requirement")
     if (args.job is not None or args.since_ms is not None) and args.operation != "inventory-due":
         parser.error("job selection belongs to inventory-due")
-    try:
-        cfg=configuration(args.config)
-        trust=Authority(cfg["allowedSigners"])
-        journal = Journal(cfg["cache"], cfg["remote"])
-        witness = ObservedHead(Path(cfg["witness"]))
-        store = SignedJournal(journal, cfg["project"], trust, cfg.get("signingKey"), witness)
-        machine_home = Path.home() / ".process" / "state" / "admission"
-        def project_capacity():
-            binding = project_binding(cfg["worktree"])
-            if binding["slug"] != cfg["project"]:
-                raise Refused("project capacity registration changed")
-            from .settings import shared_settings
-            cap = binding["project"].get("director",{}).get("settings",{}).get("sessionCap")
-            if cap is None:
-                cap=shared_settings()["director"]["settings"]["sessionCap"]
-            if type(cap) is not int or cap < 1:
-                raise Refused("invalid project issue cap")
-            _,snapshot=store.read()
-            return cap, live_terminals(cfg["project"],state=snapshot)
+
+
+def _stdin_json(limit,message):
+    raw=sys.stdin.buffer.read(limit+1)
+    if len(raw)>limit:
+        raise Refused(message)
+    return json.loads(raw)
+
+
+class BrokerRuntime:
+    """The configured journal, authority and project callbacks shared by every operation."""
+
+    def __init__(self, args):
+        self.config=args.config
+        self.cfg=cfg=configuration(args.config)
+        self.trust=Authority(cfg["allowedSigners"])
+        self.journal = Journal(cfg["cache"], cfg["remote"])
+        self.witness = ObservedHead(Path(cfg["witness"]))
+        self.store = SignedJournal(self.journal, cfg["project"], self.trust, cfg.get("signingKey"), self.witness)
+        self.machine_home = Path.home() / ".process" / "state" / "admission"
         if args.operation != "state":
-            store = MachineJournal(store, machine_home, cfg["project"], cfg["machine"], project_capacity)
-        challenges = Path(cfg["witness"]).with_suffix(".challenges")
-        def capacity():
-            current = configuration(args.config)
-            if current.get("project") != cfg["project"] or current.get("machine") != cfg["machine"]:
-                raise Refused("broker registration changed")
-            if current.get("dispatchEnabled") is not True:
-                raise Refused("project dispatch is paused")
-            return project_capacity()
-        def archive_plan(text, criteria):
-            return save_plan(Path(cfg["witness"]).with_suffix(".plans"), text, criteria)
-        def finding(action):
-            return load_review(cfg,action)
-        measurements = Path(cfg["witness"]).with_suffix(".measurements")
-        def admission(state,issue):
-            result = project_admission(cfg,state,issue)
-            if board_action_enabled(project_binding(cfg["worktree"])["project"], "startTask"):
-                result["requiresStart"]=True
-            if cfg.get("automaticSources") and str(issue) not in cfg.get("taskSources",{}):
-                result["source"] = prepare_source(cfg,state,issue,project_binding(cfg["worktree"]))
-            return result
-        def ensure_current(issue):
-            from .analyst import require_task_review
-            binding=project_binding(cfg["worktree"])
-            check_iteration(binding,issue)
-            require_task_review(cfg,store,binding,issue,lambda:configuration(args.config).get("dispatchEnabled") is True,capacity)
-        evidence = dict(project_admission=admission,targets=cfg.get("targets",{}),premise_config=cfg,
+            self.store = MachineJournal(self.store, self.machine_home, cfg["project"], cfg["machine"], self.project_capacity)
+        self.challenges = Path(cfg["witness"]).with_suffix(".challenges")
+        self.measurements = Path(cfg["witness"]).with_suffix(".measurements")
+        self.evidence = dict(project_admission=self.admission,targets=cfg.get("targets",{}),premise_config=cfg,
                         read_plan_text=lambda digest:read_plan(Path(cfg["witness"]).with_suffix(".plans"),digest).decode(),
                         check_interrupted=lambda state,issue,source,plan:verify_interrupted_work(
                             cfg,source,plan,source_for(cfg,state,issue)["revision"]),
-                        check_iteration=ensure_current,
+                        check_iteration=self.ensure_current,
                         check_registration=(lambda issue,observed,criteria:check_registration_target(
                             project_binding(cfg["worktree"]),issue,observed,criteria)) if cfg.get("automaticSources") else None,
                         archive_handoff=lambda state,tip,successor:package(cfg,state,tip,successor),
                         restore_handoff=lambda state,archive:restore_retirement(cfg,state,archive),
-                        archive_measurement=lambda data:save_bytes(measurements,data),
-                        load_measurement=lambda digest:json.loads(read_plan(measurements,digest)))
-        def dispatch_enabled():
-            return configuration(args.config).get("dispatchEnabled") is True and bool(automation_window(cfg,store.read()[1]))
-        if args.operation == "serve":
-            store.recover()
-            broker = Broker(cfg["project"], store, trust,
-                            {k:destination(cfg,store,k) for k in cfg["targets"]}, machine=cfg["machine"], capacity=capacity, archive_plan=archive_plan, load_finding=finding, review_deadline=cfg.get("acknowledgmentDeadlineSeconds") or 1800, **evidence)
-            collector = ReceiptCollector(cfg, store, enabled=dispatch_enabled)
-            def train_enabled():
-                return configuration(args.config).get("trainEnabled") is True and automation_window(cfg,store.read()[1])
-            def workers_enabled():
-                current = configuration(args.config)
-                return current.get("dispatchEnabled") is True and train_enabled()
-            def assess_principal(slot,job,storage,observe):
-                return launch_principal(cfg,store,capacity,workers_enabled,slot,job,storage,observe)
-            promotions = PromotionService(cfg,store,train_enabled,principal=assess_principal)
-            assemblies = AssemblyService(cfg,store,train_enabled)
-            from .registration import activate_start_defaults
-            director_channel = DirectorChannel(cfg,store,broker,trust,enabled=dispatch_enabled,inventory_capacity=project_capacity,
-                on_start=lambda state:activate_start_defaults(args.config,cfg,state))
-            def session_timers():
-                return configuration(args.config).get("sessionTimersEnabled") is True and bool(automation_window(cfg,store.read()[1]))
-            delivery_watch=DeliveryWatch(cfg,store,dispatch_enabled,broker.executor,director=director_channel,
-                session_timers=session_timers)
-            def assess_task(binding,state,issue,storage,fence):
-                return run_task_security(cfg,store,capacity,dispatch_enabled,binding,state,issue,storage,fence)
-            publications = TaskPublication(cfg,store,dispatch_enabled,security=assess_task,admission=admission,check_start=ensure_current)
-            def session_enabled():
-                current=configuration(args.config)
-                return current.get("dispatchEnabled") is True and session_timers()
-            debts=DebtService(cfg,store,dispatch_enabled,capacity,session_enabled)
-            def launch_hourly(slot,row,prepared,cause):
-                return launch_reviewer(cfg,store,capacity,workers_enabled,slot,row,prepared,cause)
-            def publish_hourly(slot,row,action_id):
-                return publish(cfg,store,train_enabled,slot,row,action_id)
-            scheduled_reviews = ScheduledReview(cfg,store,train_enabled,launch=launch_hourly,publish=publish_hourly)
-            adjudicator = ReviewService(cfg,store,trust,lambda: configuration(args.config).get("dispatchEnabled") is True)
-            def poll():
-                collector.poll()
-                delivery_watch.poll()
-                director_channel.poll()
-                publications.poll()
-                debts.poll()
-                adjudicator.poll()
-                promotions.poll()
-                assemblies.poll()
-                scheduled_reviews.poll()
-            with AgentChannel(cfg["agentSocket"], broker.apply, poll=poll) as channel:
-                try:
-                    channel.serve_forever()
-                finally:
-                    delivery_watch.close()
-                    publications.close()
-                    debts.close()
-                    assemblies.close()
-                    director_channel.close()
-                    adjudicator.close()
-                    promotions.close()
-                    scheduled_reviews.close()
-            return
-        if args.operation=="prepare-iteration":
-            from .preparation import preparation_reviews
-            enabled=lambda:configuration(args.config).get("dispatchEnabled") is True
-            result=preparation_reviews(cfg,store,project_binding(cfg["worktree"]),args.iteration,enabled,capacity,task=args.issue)
+                        archive_measurement=lambda data:save_bytes(self.measurements,data),
+                        load_measurement=lambda digest:json.loads(read_plan(self.measurements,digest)))
+
+    def project_capacity(self):
+        cfg=self.cfg
+        binding = project_binding(cfg["worktree"])
+        if binding["slug"] != cfg["project"]:
+            raise Refused("project capacity registration changed")
+        from .settings import shared_settings
+        cap = binding["project"].get("director",{}).get("settings",{}).get("sessionCap")
+        if cap is None:
+            cap=shared_settings()["director"]["settings"]["sessionCap"]
+        if type(cap) is not int or cap < 1:
+            raise Refused("invalid project issue cap")
+        _,snapshot=self.store.read()
+        return cap, live_terminals(cfg["project"],state=snapshot)
+
+    def dispatch_on(self):
+        return configuration(self.config).get("dispatchEnabled") is True
+
+    def capacity(self):
+        current = configuration(self.config)
+        if current.get("project") != self.cfg["project"] or current.get("machine") != self.cfg["machine"]:
+            raise Refused("broker registration changed")
+        if current.get("dispatchEnabled") is not True:
+            raise Refused("project dispatch is paused")
+        return self.project_capacity()
+
+    def archive_plan(self, text, criteria):
+        return save_plan(Path(self.cfg["witness"]).with_suffix(".plans"), text, criteria)
+
+    def finding(self, action):
+        return load_review(self.cfg,action)
+
+    def admission(self, state, issue):
+        cfg=self.cfg
+        result = project_admission(cfg,state,issue)
+        if board_action_enabled(project_binding(cfg["worktree"])["project"], "startTask"):
+            result["requiresStart"]=True
+        if cfg.get("automaticSources") and str(issue) not in cfg.get("taskSources",{}):
+            result["source"] = prepare_source(cfg,state,issue,project_binding(cfg["worktree"]))
+        return result
+
+    def ensure_current(self, issue):
+        from .analyst import require_task_review
+        binding=project_binding(self.cfg["worktree"])
+        check_iteration(binding,issue)
+        require_task_review(self.cfg,self.store,binding,issue,self.dispatch_on,self.capacity)
+
+    def dispatch_enabled(self):
+        return configuration(self.config).get("dispatchEnabled") is True and bool(automation_window(self.cfg,self.store.read()[1]))
+
+    def broker(self):
+        cfg=self.cfg
+        return Broker(cfg["project"], self.store, self.trust,
+                      {k:destination(cfg,self.store,k) for k in cfg["targets"]}, machine=cfg["machine"], capacity=self.capacity, archive_plan=self.archive_plan, load_finding=self.finding, review_deadline=cfg.get("acknowledgmentDeadlineSeconds") or 1800, **self.evidence)
+
+
+class ServeServices:
+    """Every poller the serving broker runs, polled and closed in a fixed order."""
+
+    def __init__(self, rt, broker):
+        cfg,store,config=rt.cfg,rt.store,rt.config
+        self.collector = ReceiptCollector(cfg, store, enabled=rt.dispatch_enabled)
+        def train_enabled():
+            return configuration(config).get("trainEnabled") is True and automation_window(cfg,store.read()[1])
+        def workers_enabled():
+            current = configuration(config)
+            return current.get("dispatchEnabled") is True and train_enabled()
+        def assess_principal(slot,job,storage,observe):
+            return launch_principal(cfg,store,rt.capacity,workers_enabled,slot,job,storage,observe)
+        self.promotions = PromotionService(cfg,store,train_enabled,principal=assess_principal)
+        self.assemblies = AssemblyService(cfg,store,train_enabled)
+        from .registration import activate_start_defaults
+        self.director_channel = DirectorChannel(cfg,store,broker,rt.trust,enabled=rt.dispatch_enabled,inventory_capacity=rt.project_capacity,
+            on_start=lambda state:activate_start_defaults(config,cfg,state))
+        def session_timers():
+            return configuration(config).get("sessionTimersEnabled") is True and bool(automation_window(cfg,store.read()[1]))
+        self.delivery_watch=DeliveryWatch(cfg,store,rt.dispatch_enabled,broker.executor,director=self.director_channel,
+            session_timers=session_timers)
+        def assess_task(binding,state,issue,storage,fence):
+            return run_task_security(cfg,store,rt.capacity,rt.dispatch_enabled,binding,state,issue,storage,fence)
+        self.publications = TaskPublication(cfg,store,rt.dispatch_enabled,security=assess_task,admission=rt.admission,check_start=rt.ensure_current)
+        def session_enabled():
+            current=configuration(config)
+            return current.get("dispatchEnabled") is True and session_timers()
+        self.debts=DebtService(cfg,store,rt.dispatch_enabled,rt.capacity,session_enabled)
+        def launch_hourly(slot,row,prepared,cause):
+            return launch_reviewer(cfg,store,rt.capacity,workers_enabled,slot,row,prepared,cause)
+        def publish_hourly(slot,row,action_id):
+            return publish(cfg,store,train_enabled,slot,row,action_id)
+        self.scheduled_reviews = ScheduledReview(cfg,store,train_enabled,launch=launch_hourly,publish=publish_hourly)
+        self.adjudicator = ReviewService(cfg,store,rt.trust,rt.dispatch_on)
+
+    def poll(self):
+        self.collector.poll()
+        self.delivery_watch.poll()
+        self.director_channel.poll()
+        self.publications.poll()
+        self.debts.poll()
+        self.adjudicator.poll()
+        self.promotions.poll()
+        self.assemblies.poll()
+        self.scheduled_reviews.poll()
+
+    def close(self):
+        self.delivery_watch.close()
+        self.publications.close()
+        self.debts.close()
+        self.assemblies.close()
+        self.director_channel.close()
+        self.adjudicator.close()
+        self.promotions.close()
+        self.scheduled_reviews.close()
+
+
+def _serve(rt, args):
+    rt.store.recover()
+    broker = rt.broker()
+    services = ServeServices(rt, broker)
+    with AgentChannel(rt.cfg["agentSocket"], broker.apply, poll=services.poll) as channel:
+        try:
+            channel.serve_forever()
+        finally:
+            services.close()
+    return _PRINTED
+
+
+def _prepare_iteration(rt, args):
+    from .preparation import preparation_reviews
+    return preparation_reviews(rt.cfg,rt.store,project_binding(rt.cfg["worktree"]),args.iteration,rt.dispatch_on,rt.capacity,task=args.issue)
+
+
+def _assess_task(rt, args):
+    from .analyst import assess,task_review
+    operation=assess if args.operation=="assess-requirement" else task_review
+    binding=project_binding(rt.cfg["worktree"])
+    if args.for_start:
+        try:
+            check_iteration(binding,args.issue)
+        except Refused as error:
+            print(json.dumps(dict(issue=args.issue,ready=False,next="correct-task-placement",
+                                  gaps=[dict(issue=args.issue,reason=str(error))])))
+            return _PRINTED
+    return operation(rt.cfg,rt.store,binding,args.issue,rt.dispatch_on,rt.capacity)
+
+
+def _review_pull_request(rt, args):
+    from .onboarding_security import review
+    return review(rt.cfg,rt.store,args.pr,args.head,issue=args.issue,expected_base=args.base)
+
+
+def _native_review(rt, args):
+    from .native_review_worker import review,result as read_result
+    packet=_stdin_json(1048576,"native review input too large")
+    if set(packet)=={"root","subject","receipt"}:
+        return read_result(rt.cfg,rt.store,packet["receipt"],packet["subject"])
+    if set(packet)=={"root","subject","plan"}:
+        return review(rt.cfg,rt.store,packet,rt.dispatch_on,rt.capacity)
+    raise Refused("invalid native review operation")
+
+
+def _consume_review_permit(rt, args):
+    from .native_review_permits import consume
+    packet=_stdin_json(4096,"review exception request too large")
+    return consume(rt.store,rt.cfg["machine"],rt.cfg["project"],packet["subject"],packet["phase"],time.time,
+                   rt.dispatch_on,packet["used"])
+
+
+def _record_direction(rt, args):
+    from .directions import record_direction
+    return record_direction(rt.cfg,rt.store,_stdin_json(32768,"owner direction too large"))
+
+
+def _receive_worker(rt, args):
+    return receive(rt.cfg,rt.store,args.action,enabled=rt.dispatch_enabled)
+
+
+def _import_merge(rt, args):
+    return import_landed_task(rt.store,rt.cfg["machine"],project_binding(rt.cfg["worktree"]),args.issue,args.pr,args.head)
+
+
+def _native_governor(rt, args):
+    from .native_governor import decide_native
+    return decide_native(rt.cfg,rt.store,rt.trust,_stdin_json(1048576,"native Governor request too large"),rt.dispatch_on)
+
+
+def _link_task(rt, args):
+    return link_task(rt.cfg,rt.store,project_binding(rt.cfg["worktree"]),args.parent,args.issue,rt.dispatch_on)
+
+
+def _create_filing(rt, args):
+    payload=_stdin_json(524288,"Task creation input too large")
+    cfg,store,enabled=rt.cfg,rt.store,rt.dispatch_on
+    binding=project_binding(cfg["worktree"])
+    if args.operation=="create-requirement":
+        from .feature_filing import open_planned_requirement
+        return open_planned_requirement(cfg,store,binding,payload["finding"],payload["proposal"],enabled)
+    if args.operation=="create-debt":
+        return open_debt_requirement(cfg,store,binding,payload["finding"],payload["proposal"],enabled)
+    if args.operation=="create-question":
+        return open_question(cfg,store,binding,payload["question"],payload["proposal"],enabled)
+    return create_task(cfg,store,binding,args.parent,payload,enabled)
+
+
+def _inventory_due(rt, args):
+    since = datetime.fromtimestamp(args.since_ms/1000,timezone.utc) if args.since_ms is not None else None
+    return collect_due(rt.cfg,rt.store,datetime.now(timezone.utc),job_name=args.job,since=since)
+
+
+def _open_director(rt, args):
+    cfg=rt.cfg
+    result = attach_director(cfg,rt.store,args.terminal) if args.terminal else open_director(cfg, rt.store)
+    if result.get("terminal") and result["machine"] == cfg["machine"] and result["state"] == "launched":
+        prepare_start(args.config, cfg, rt.store, rt.trust, result["terminal"])
+    return result
+
+
+def _prepare_start(rt, args):
+    return prepare_start(args.config, rt.cfg, rt.store, rt.trust, args.terminal)
+
+
+def _reconcile(rt, args):
+    if not args.action:
+        raise Refused("reconciliation requires an action ID")
+    return reconcile_launch(rt.store, args.action, rt.cfg["machine"],
+                            lambda action, owner: find_launch(action, owner, rt.cfg["worktree"]))
+
+
+def _commission_challenge(rt, args):
+    return challenge(rt.challenges, rt.cfg["project"], rt.cfg["machine"])
+
+
+def _state(rt, args):
+    revision,state=rt.store.read()
+    return {"revision":revision,"state":state}
+
+
+def _governed_case(rt, request):
+    """The signed case, carrying any owner directions as measured evidence."""
+    case=request["case"]
+    validate_packet(case)
+    _,state=rt.store.read()
+    directions=effective(rt.cfg,state,case["issue"],case["action"])
+    if directions:
+        try:
+            measured=json.loads(case["evidence"])
+        except ValueError:
+            measured=None
+        if not isinstance(measured,dict):
+            measured=dict(measurement=case["evidence"])
+        evidence=json.dumps(dict(measured,ownerDirections=directions),sort_keys=True)
+        case=dict(case,evidence=evidence,measurement=hashlib.sha256(evidence.encode()).hexdigest())
+    return case,directions
+
+
+def _govern(rt, args):
+    cfg,store,trust=rt.cfg,rt.store,rt.trust
+    packet=_stdin_json(131072,"request too large")
+    request = packet["request"]
+    trust.verify(request, packet["signature"], "process-evidence")
+    if (set(request) != {"operation","case","epoch","expires"}
+            or request["operation"] != "govern"
+            or type(request["expires"]) is not int or request["expires"] <= time.time()):
+        raise Refused("invalid governor evidence authorization")
+    case,directions=_governed_case(rt,request)
+    with tempfile.TemporaryDirectory(dir=cfg["governorScratch"]) as workspace:
+        target=governor_target(cfg)
+        result = decide_case(store, cfg["machine"], request["epoch"], case, trust,
+            cfg["governorEvidence"], lambda case: invoke(case,workspace,trust,cfg["governorSigningKey"],target=target),
+            target=target)
+    if case["action"].startswith("review/"):
+        apply_review_ruling(store,cfg["machine"],request["epoch"],case,result,
+                           direction_ids=[r["id"] for r in directions])
+    if result.get("outcome"):
+        _,current=store.read()
+        deliver_branches(cfg,current,trust)
+    queue_question(cfg,store,request["epoch"],case,result)
+    return result
+
+
+def _commission_enroll(rt, args):
+    cfg=rt.cfg
+    packet=_stdin_json(131072,"request too large")
+    request = packet["challenge"]
+    if request["project"] != cfg["project"] or request["machine"] != cfg["machine"]:
+        raise Refused("commissioning challenge belongs to another broker")
+    uncommissioned = SignedJournal(rt.journal, cfg["project"], rt.trust)
+    enroll(rt.challenges, request, packet["attestation"], packet["signature"],
+          rt.trust, uncommissioned, rt.witness)
+    return {"revision": rt.store.read()[0]}
+
+
+def _apply(rt, args):
+    packet=_stdin_json(131072,"request too large")
+    request = packet["request"]
+    if not isinstance(request, dict):
+        raise Refused("invalid broker request")
+    if request.get("operation") in {"start", "retire"} and request.get("machine") != rt.cfg["machine"]:
+        raise Refused("Director ownership operation belongs to another machine")
+    return rt.broker().apply(request,packet["signature"])
+
+
+HANDLERS = {"serve":_serve,"prepare-iteration":_prepare_iteration,"assess-requirement":_assess_task,"task-ready":_assess_task,
+            "review-onboarding":_review_pull_request,"review-task-pr":_review_pull_request,"native-review":_native_review,
+            "consume-review-permit":_consume_review_permit,"record-direction":_record_direction,"receive-worker":_receive_worker,
+            "import-merge":_import_merge,"native-governor":_native_governor,"link-task":_link_task,
+            "create-task":_create_filing,"create-debt":_create_filing,"create-question":_create_filing,"create-requirement":_create_filing,
+            "inventory-due":_inventory_due,"open-director":_open_director,"prepare-start":_prepare_start,"reconcile":_reconcile,
+            "commission-challenge":_commission_challenge,"state":_state,"govern":_govern,"commission-enroll":_commission_enroll,
+            "apply":_apply}
+
+
+def main(argv=None):
+    parser,args=_parse(argv)
+    try:
+        rt=BrokerRuntime(args)
+        result=HANDLERS[args.operation](rt,args)
+        if result is not _PRINTED:
             print(json.dumps(result,sort_keys=True))
-            return
-        if args.operation in {"assess-requirement","task-ready"}:
-            from .analyst import assess,task_review
-            enabled=lambda:configuration(args.config).get("dispatchEnabled") is True
-            operation=assess if args.operation=="assess-requirement" else task_review
-            binding=project_binding(cfg["worktree"])
-            if args.for_start:
-                try:
-                    check_iteration(binding,args.issue)
-                except Refused as error:
-                    print(json.dumps(dict(issue=args.issue,ready=False,next="correct-task-placement",
-                                          gaps=[dict(issue=args.issue,reason=str(error))])))
-                    return
-            result=operation(cfg,store,binding,args.issue,enabled,capacity)
-            print(json.dumps(result,sort_keys=True))
-            return
-        if args.operation in {"review-onboarding","review-task-pr"}:
-            from .onboarding_security import review
-            result=review(cfg,store,args.pr,args.head,issue=args.issue,expected_base=args.base)
-        elif args.operation=="native-review":
-            from .native_review_worker import review,result as read_result
-            raw=sys.stdin.buffer.read(1048577)
-            if len(raw)>1048576:
-                raise Refused("native review input too large")
-            packet=json.loads(raw)
-            if set(packet)=={"root","subject","receipt"}:
-                result=read_result(cfg,store,packet["receipt"],packet["subject"])
-            elif set(packet)=={"root","subject","plan"}:
-                result=review(cfg,store,packet,lambda:configuration(args.config).get("dispatchEnabled") is True,capacity)
-            else:
-                raise Refused("invalid native review operation")
-        elif args.operation=="consume-review-permit":
-            from .native_review_permits import consume
-            raw=sys.stdin.buffer.read(4097)
-            if len(raw)>4096:
-                raise Refused("review exception request too large")
-            packet=json.loads(raw)
-            result=consume(store,cfg["machine"],cfg["project"],packet["subject"],packet["phase"],time.time,
-                           lambda:configuration(args.config).get("dispatchEnabled") is True,packet["used"])
-        elif args.operation=="record-direction":
-            from .directions import record_direction
-            raw=sys.stdin.buffer.read(32769)
-            if len(raw)>32768:
-                raise Refused("owner direction too large")
-            result=record_direction(cfg,store,json.loads(raw))
-        elif args.operation == "receive-worker":
-            result = receive(cfg,store,args.action,enabled=dispatch_enabled)
-        elif args.operation == "import-merge":
-            result = import_landed_task(store,cfg["machine"],project_binding(cfg["worktree"]),args.issue,args.pr,args.head)
-        elif args.operation=="native-governor":
-            from .native_governor import decide_native
-            raw=sys.stdin.buffer.read(1048577)
-            if len(raw)>1048576:
-                raise Refused("native Governor request too large")
-            result=decide_native(cfg,store,trust,json.loads(raw),lambda:configuration(args.config).get("dispatchEnabled") is True)
-        elif args.operation=="link-task":
-            result=link_task(cfg,store,project_binding(cfg["worktree"]),args.parent,args.issue,
-                             lambda:configuration(args.config).get("dispatchEnabled") is True)
-        elif args.operation in {"create-task","create-debt","create-question","create-requirement"}:
-            raw = sys.stdin.buffer.read(524289)
-            if len(raw) > 524288:
-                raise Refused("Task creation input too large")
-            payload=json.loads(raw)
-            enabled=lambda:configuration(args.config).get("dispatchEnabled") is True
-            binding=project_binding(cfg["worktree"])
-            if args.operation=="create-requirement":
-                from .feature_filing import open_planned_requirement
-                result=open_planned_requirement(cfg,store,binding,payload["finding"],payload["proposal"],enabled)
-            elif args.operation=="create-debt":
-                result=open_debt_requirement(cfg,store,binding,payload["finding"],payload["proposal"],enabled)
-            elif args.operation=="create-question":
-                result=open_question(cfg,store,binding,payload["question"],payload["proposal"],enabled)
-            else:
-                result=create_task(cfg,store,binding,args.parent,payload,enabled)
-        elif args.operation == "inventory-due":
-            since = datetime.fromtimestamp(args.since_ms/1000,timezone.utc) if args.since_ms is not None else None
-            result = collect_due(cfg,store,datetime.now(timezone.utc),job_name=args.job,since=since)
-        elif args.operation == "open-director":
-            result = attach_director(cfg,store,args.terminal) if args.terminal else open_director(cfg, store)
-            if result.get("terminal") and result["machine"] == cfg["machine"] and result["state"] == "launched":
-                prepare_start(args.config, cfg, store, trust, result["terminal"])
-        elif args.operation == "prepare-start":
-            result = prepare_start(args.config, cfg, store, trust, args.terminal)
-        elif args.operation == "reconcile":
-            if not args.action:
-                raise Refused("reconciliation requires an action ID")
-            result = reconcile_launch(store, args.action, cfg["machine"],
-                                      lambda action, owner: find_launch(action, owner, cfg["worktree"]))
-        elif args.operation == "commission-challenge":
-            result = challenge(challenges, cfg["project"], cfg["machine"])
-        elif args.operation=="state":
-            revision,state=store.read()
-            result={"revision":revision,"state":state}
-        else:
-            data=sys.stdin.buffer.read(131073)
-            if len(data)>131072:raise Refused("request too large")
-            packet=json.loads(data)
-            if args.operation == "govern":
-                request = packet["request"]
-                trust.verify(request, packet["signature"], "process-evidence")
-                if (set(request) != {"operation","case","epoch","expires"}
-                        or request["operation"] != "govern"
-                        or type(request["expires"]) is not int or request["expires"] <= time.time()):
-                    raise Refused("invalid governor evidence authorization")
-                case=request["case"]
-                validate_packet(case)
-                _,state=store.read()
-                directions=effective(cfg,state,case["issue"],case["action"])
-                if directions:
-                    try:
-                        measured=json.loads(case["evidence"])
-                    except ValueError:
-                        measured=None
-                    if not isinstance(measured,dict):
-                        measured=dict(measurement=case["evidence"])
-                    evidence=json.dumps(dict(measured,ownerDirections=directions),sort_keys=True)
-                    case=dict(case,evidence=evidence,measurement=hashlib.sha256(evidence.encode()).hexdigest())
-                with tempfile.TemporaryDirectory(dir=cfg["governorScratch"]) as workspace:
-                    target=governor_target(cfg)
-                    result = decide_case(store, cfg["machine"], request["epoch"], case, trust,
-                        cfg["governorEvidence"], lambda case: invoke(case,workspace,trust,cfg["governorSigningKey"],target=target),
-                        target=target)
-                if case["action"].startswith("review/"):
-                    apply_review_ruling(store,cfg["machine"],request["epoch"],case,result,
-                                       direction_ids=[r["id"] for r in directions])
-                if result.get("outcome"):
-                    _,current=store.read()
-                    deliver_branches(cfg,current,trust)
-                queue_question(cfg,store,request["epoch"],case,result)
-                print(json.dumps(result,sort_keys=True))
-                return
-            if args.operation == "commission-enroll":
-                request = packet["challenge"]
-                if request["project"] != cfg["project"] or request["machine"] != cfg["machine"]:
-                    raise Refused("commissioning challenge belongs to another broker")
-                uncommissioned = SignedJournal(journal, cfg["project"], trust)
-                enroll(challenges, request, packet["attestation"], packet["signature"],
-                      trust, uncommissioned, witness)
-                print(json.dumps({"revision": store.read()[0]}, sort_keys=True))
-                return
-            request = packet["request"]
-            if not isinstance(request, dict):
-                raise Refused("invalid broker request")
-            if request.get("operation") in {"start", "retire"} and request.get("machine") != cfg["machine"]:
-                raise Refused("Director ownership operation belongs to another machine")
-            broker=Broker(cfg["project"],store,trust,{k:destination(cfg,store,k) for k in cfg["targets"]},
-                          machine=cfg["machine"], capacity=capacity, archive_plan=archive_plan, load_finding=finding, review_deadline=cfg.get("acknowledgmentDeadlineSeconds") or 1800, **evidence)
-            result=broker.apply(request,packet["signature"])
-        print(json.dumps(result,sort_keys=True))
     except (BudgetExhausted,ReviewStopped) as error:
         parser.exit(5,str(error)+"\n")
     except (RuntimeError,ValueError,KeyError,OSError,subprocess.SubprocessError) as error:
