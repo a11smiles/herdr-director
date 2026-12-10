@@ -122,7 +122,7 @@ def verify_correction(storage,action,original,proposed):
                 path="assessments."+name+"."+field
                 if not any(line.startswith(("- "+path+" ","- the key "+path+" is missing"))
                            for line in details["validator"].splitlines()):
-                    raise Refused("assessment change must address the measured validator finding")
+                    raise Refused("Preserve "+path+" from the measured PR body. The validator did not request changing it.")
             old_section.pop(field,None)
             new_section.pop(field,None)
     if revised!=previous:
@@ -140,3 +140,16 @@ def merge_correction(current,original,proposed):
         raise Refused("another writer changed the measured PR metadata")
     match=BLOCK.search(current)
     return current[:match.start(1)]+revised+current[match.end(1):]
+
+
+def return_invalid_submission(state,action,digest,reason):
+    from .workflow import finish_stage
+    task=state["tasks"][str(action["issue"])]
+    finish_stage(state,action["issue"],action["id"],action["epoch"],"revision-required")
+    action.update(rejectedAssessment=digest,refusal=reason)
+    if action["disposition"]=="exhausted":
+        task.update(stage="adjudicate-delivery-gate",gateDecision=dict(gate="metadata",head=task["publication"]["head"],
+                    digest=action["metadataEvidence"],receipt=action["id"],exhausted=["completion"],reason="stage limit"))
+        return
+    task["metadataCorrection"]=dict(task["completionCheck"],actor=action["metadataArchitect"],refusal=reason)
+    task.setdefault("rechecks",{})["completion"]=action["metadataEvidence"]

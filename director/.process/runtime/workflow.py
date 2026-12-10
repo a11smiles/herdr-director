@@ -96,6 +96,8 @@ def authorize_stage(state,issue,stage,epoch):
     recheck = task.get("rechecks", {}).get(stage)
     if recheck:
         cause = "recheck/" + recheck
+        if history and state["actions"][history[-1]].get("rejectedAssessment"):
+            cause="resubmit/"+history[-1]
     gate=task.get("gateCorrection") if stage=="development" else None
     if gate:
         if gate["head"]!=state["actions"][task["artifact"]]["head"] or gate["digest"]!=task["correction"]:
@@ -136,6 +138,8 @@ def authorize_stage(state,issue,stage,epoch):
         action["metadataEvidence"]=repair["digest"]
         action["metadataFinding"]=repair["finding"]
         action["metadataArchitect"]=repair["actor"]
+        if repair.get("refusal"):
+            action["metadataRefusal"]=repair["refusal"]
         del task["metadataCorrection"]
     if recheck:
         del task["rechecks"][stage]

@@ -328,7 +328,11 @@ def receive(cfg, store, action_id, *, enabled=None):
                 from .metadata_correction import verify_correction
                 storage=Path(cfg["witness"]).with_suffix(".pr-evidence")
                 original=json.loads(read_plan(storage,state["tasks"][str(action["issue"])]["publication"]["handoff"]))
-                verify_correction(storage,action,original,report)
+                try:
+                    verify_correction(storage,action,original,report)
+                except Refused as error:
+                    save_bytes(storage,raw)
+                    return {"invalidMetadataSubmission":str(error)}
             qa = json.loads(read_plan(Path(cfg["witness"]).with_suffix(".qa-evidence"),report["qa"]))
             if qa["report"] not in report["body"]:
                 raise Refused("PR handoff must retain the signed QA report")

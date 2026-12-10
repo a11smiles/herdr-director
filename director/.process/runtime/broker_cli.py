@@ -166,7 +166,10 @@ def destination(config,store,stage):
             brief += ("\nUse the hosted body in /run/process-grant/correction.json. Correct only architect-owned "
                       "assessment fields named by the native validator. Keep the branch, title, QA, attribution, "
                       "risk domains, other assessors and all text outside the metadata block exactly as supplied. "
+                      "Preserve each field the validator accepts, including an existing unknown confidence or rationale. "
                       "If your assessor entry is missing, use only this registered identity: "+json.dumps(action["metadataArchitect"]))
+            if action.get("metadataRefusal"):
+                brief+="\nThe prior submission was refused: "+action["metadataRefusal"]
         if "gateEvidence" in action:
             correction=json.loads(read_plan(Path(config["witness"]).with_suffix(".pr-evidence"),action["gateEvidence"]))
             brief += "\nAddress only the measured delivery gate in /run/process-grant/correction.json within the approved scope."

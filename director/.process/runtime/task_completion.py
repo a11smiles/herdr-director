@@ -198,6 +198,15 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
         if (needs_review and review["verdict"]!="passed") or ((needs_review or followup) and
                 (not current_review or recorded.get("verdict")!="pass")):
             return dict(next="review-task-security",head=head,pr=pr)
+        if (current_review and recorded.get("verdict")=="pass" and review["verdict"]=="passed"
+                and initial["evidence"]["risk"].get("securityReview")=="completed"
+                and "needs a completed security review" in initial.get("validationReport","")):
+            fence()
+            refresh(trusted,pr,head,derived_security=True)
+            pull=inspect(trusted,pr,head,include_body=True)
+            if pull["state"]!="OPEN" or pull["base"]!=binding["branch"] or qa["report"] not in pull["body"]:
+                raise Refused("PR changed during security metadata refresh")
+            initial=metadata(trusted,pr,head)
         if followup and pull["unresolved"]:
             action=state["actions"][recorded["action"]]
             packet=json.loads(read_plan(storage,action["evidence"]))

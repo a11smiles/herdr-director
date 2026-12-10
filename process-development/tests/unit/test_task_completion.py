@@ -149,6 +149,14 @@ class TaskCompletionTests(unittest.TestCase):
                     current_status=Mock(side_effect=["In Progress","In Progress","Complete"]),write=Mock())
             self.assertEqual(result["next"],"complete")
             refresh.assert_called_once_with(binding,77,head,derived_domains=True)
+            stale=dict(measured,evidence=dict(risk=dict(intermediate=security,securityReview="completed")),
+                       validationReport="- the High lane needs a completed security review; securityReview is not-performed")
+            result=complete_task(binding,state,7,storage,storage,Mock(),inspect=Mock(return_value=pull),
+                    evidence=Mock(return_value=source),measure=Mock(return_value=packet),ledger=ledger,
+                    metadata=Mock(side_effect=[stale,fixed]),refresh=refresh,checkout=nullcontext,
+                    current_status=Mock(side_effect=["In Progress","In Progress","Complete"]),write=Mock(),comment=Mock())
+            self.assertEqual(result["next"],"complete")
+            refresh.assert_called_with(binding,77,head,derived_security=True)
             write.side_effect=lambda *_:setattr(status,"return_value","Complete")
             pull["updatedAt"]="later observation"
             for changed in (dict(body="changed"),dict(head="b"*40)):

@@ -341,6 +341,9 @@ class Broker:
                         raise Refused("acknowledgment lacks matching launch receipt")
                     acknowledge(state, action["id"], request["epoch"], request["target"])
                     action.setdefault("acknowledgedAt", int(self.clock()))
+                elif (action["status"]=="settled" and action.get("rejectedAssessment") and handoff
+                      and request.get("assessment")==action["rejectedAssessment"] and request["target"]=="approved"):
+                    return action
                 elif (
                     action["status"] == "settled"
                     and action["disposition"] == request["target"]
@@ -381,7 +384,12 @@ class Broker:
                             raise Refused("authenticated delivery assessment required")
                         verified=self.verify_assessment(action,request["assessment"],request["target"])
                         action["assessment"] = request["assessment"]
-                    if assessing:
+                    if (handoff and action.get("metadataEvidence") and isinstance(verified,dict)
+                            and "invalidMetadataSubmission" in verified):
+                        from .metadata_correction import return_invalid_submission
+                        action.pop("assessment")
+                        return_invalid_submission(state,action,request["assessment"],verified["invalidMetadataSubmission"])
+                    elif assessing:
                         settle(state,action["id"],request["epoch"],request["target"])
                         if action["stage"] == "coaching":
                             job = state["jobs"][action["cause"]]
