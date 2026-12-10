@@ -52,6 +52,29 @@ class TrainComparisonTests(unittest.TestCase):
         self.assertEqual((result["verdict"], result["trainFailures"], result["rows"][0]["verdict"]), ("verify-bugs", False, "BASELINE"))
         self.assertTrue((self.storage / result["defaultEvidence"]).is_file())
 
+    def test_unmeasured_misconfigured_or_inconsistent_evidence_cannot_be_compared(self):
+        fail = self.matrix(self.train["head"], "FAIL")
+        ok = self.matrix(self.train["base"], "PASS")
+        def refused(text, train_matrix=fail, measure=None, **binding):
+            self.binding, original = dict(self.binding, **binding), self.binding
+            try:
+                with self.assertRaisesRegex(Refused, text):
+                    self.compare(train_matrix, measure or Mock(return_value=ok))
+            finally:
+                self.binding = original
+        refused("measured train at this base and head", dict(fail, image="other-image"))
+        refused("belongs to another project", slug="another/project")
+        refused("train evidence and recorded matrix rows disagree", dict(fail, rows={"unit": "PASS"}))
+        refused("different rows or source", measure=Mock(return_value=dict(ok, image="other-image")))
+        refused("different rows or source", measure=Mock(return_value=dict(ok, rows={"other": "PASS"})))
+        refused("default branch evidence and recorded matrix rows disagree",
+                measure=Mock(return_value=dict(ok, rows={"unit": "FAIL"})))
+        project = dict(repository=dict(slug="example/project", defaultBranch="main"))
+        with patch("kit.runtime.promotion_baseline.subprocess.check_output", return_value=json.dumps(project).encode()):
+            off = self.compare(fail, Mock())
+        self.assertEqual((off["verdict"], off["rows"]), ("blocked", []))
+        self.assertIn("baselineCompare", off["reason"])
+
 
 class PromotionBaselineTests(unittest.TestCase):
     def test_every_distinct_failing_test_requires_an_open_matching_bug(self):
@@ -69,3 +92,7 @@ class PromotionBaselineTests(unittest.TestCase):
         read.return_value["errors"] = [{"message":"partial"}]
         with self.assertRaises(Refused):
             resolve()
+        read.return_value.pop("errors")
+        for unnamed in (dict(report,rows=[dict(verdict="NEW",tests=names)]),dict(report,verdict="passed")):
+            with self.subTest(report=unnamed["verdict"]),self.assertRaisesRegex(Refused,"expected named default-branch failures"):
+                baseline_bugs({"slug":"example/project"},unnamed,read)
