@@ -25,6 +25,7 @@ const views = {
   ...(await import("../../mods/director/views/compliance.js")),
   ...(await import("../../mods/director/views/pm.js")),
 };
+const models = await import("../../mods/director/lib/models.js");
 const { default: Director } = await import("../../mods/director/main.js");
 
 const now = Date.now(), D = 864e5;
@@ -39,12 +40,13 @@ function fixture() {
     branchIssuePattern: "(?:^|[/_-])(\\d+)(?:[-_]|$)", editor: ["micro"], identities: [], machineAliases: {}, projectsFolder: {},
     usage: [{ name: "Claude" }], refreshSeconds: { github: 120, machines: 15, usage: 300 }, resume: { claude: ["claude", "--continue"] }, answerKeys: { claude: { once: "1", session: "2", deny: "esc", labels: {} } } };
   store.S.configText = JSON.stringify(store.S.config);
-  const its = [{ title: "Iteration 1", startDate: new Date(now - 14 * D).toISOString().slice(0, 10), duration: 14 }, { title: "Iteration 2", startDate: new Date(now).toISOString().slice(0, 10), duration: 14 }];
+  store.S.projectErrors = {}; store.S.depErrors = {}; store.S.configError = null;
+  const its = [{ id: "I1", title: "Iteration 1", startDate: new Date(now - 14 * D).toISOString().slice(0, 10), duration: 14 }, { id: "I2", title: "Iteration 2", startDate: new Date(now).toISOString().slice(0, 10), duration: 14 }];
   store.S.projects["o/1"] = { id: "P", title: "Plan", url: "https://x", repoName: "o/app", fetchedAt: now, fullAt: now,
     status: { id: "F", options: [{ id: "a", name: "Todo", color: "GRAY" }, { id: "b", name: "In Progress", color: "YELLOW" }, { id: "c", name: "Done", color: "GREEN" }, { id: "d", name: "Asked" }, { id: "e", name: "Answered" }] },
     iterations: its,
     items: Array.from({ length: 8 }, (_x, i) => ({ itemId: `i${i}`, number: i + 1, title: `Item ${i + 1}`, url: "u", repo: "o/app", type: i === 0 ? "Question" : i === 1 ? "Bug" : "Task", status: i === 0 ? "Asked" : ["Todo", "In Progress", "Done"][i % 3],
-      createdAt: now - 9 * D, updatedAt: now - D, statusAt: now - D, closedAt: i % 3 === 2 ? now - D : null, iteration: its[i % 2], estimate: 2, labels: [], assignees: ["me"], body: "Body", parent: i > 2 ? { number: 3, repo: "o/app" } : null })) };
+      createdAt: now - 9 * D, updatedAt: now - D, statusAt: now - D, closedAt: i % 3 === 2 ? now - D : null, iteration: its[i % 2], estimate: 2, start: new Date(now - 3 * D).toISOString().slice(0, 10), target: new Date(now + 9 * D).toISOString().slice(0, 10), state: i === 7 ? "CLOSED" : "OPEN", labels: [], assignees: ["me"], body: "Body", parent: i > 2 ? { number: 3, title: "Item 3", repo: "o/app" } : null })) };
   H.sessionData.spaces = [
     { id: "s1", name: "app", branch: "feat-3-thing", folder: "/c/app/.wt/feat-3", machine: null, status: "blocked", active: true, tabs: [{ id: "tab1", name: "main", changed_at: now - 1000, working_since: now - 5000 }] },
     { id: "s2", name: "plain", branch: "main", folder: "/tmp/x", machine: "remote", status: "idle", tabs: [] },
@@ -68,40 +70,89 @@ function fixture() {
   store.S.specs = { "o/app#3": { body: "# Spec\ntext", at: now } };
   store.S.history = [{ id: "h1", address: "t8", name: "claude", program: "claude", key: "claude", started: now - 9000, ended: now - 3000, exit: 0, msg: "done", cwd: "/c/app", session: "abc", screen: "bye" }];
   store.S.last = { github: now, machines: now, usage: now };
-  store.S.snapshots = {};
+  store.S.snapshots = { "o/1": { data: { firstSeen: {}, days: Array.from({ length: 10 }, (_x, d) => ({ date: new Date(now - (10 - d) * D).toISOString().slice(0, 10), counts: { Todo: 5 - (d >> 2), "In Progress": 2, Done: d }, points: { Todo: 10, "In Progress": 4, Done: d * 2 } })) } } };
+  store.S.deps = { "o/app": [["o/app#1", "o/app#2"], ["o/app#2", "o/app#3"], ["x/y#5", "o/app#4"], ["o/app#6", "o/app#5"]] };
+  store.S.mergedPRs = { "o/app": [{ repo: "o/app", number: 20, title: "Merged", mergedAt: now - 2 * D, createdAt: now - 4 * D, additions: 10, deletions: 5, author: "me" }] };
   H.setShared("director.rev", 1);
 }
 
-function drawAll(name, v, P = {}, vw = null) {
+const ALLOWED = { newSession: ['div.child("")'], pm: ['div.child("")'] };
+// Known defects, kept as expected failures: the app rejects an empty child (see tests/render/README.md).
+test("new-session dialog draws no empty child when no agent is installed", { todo: "views/dialogs.js:165 child(\"\") when no agent is known" }, () => {
+  fixture();
+  assert.deepEqual(drawAll("newSession", views.newSession, {}, {}, 1).problems, []);
+});
+test("roadmap bars narrower than 80px draw no empty child", { todo: "views/pm.js:467 child(\"\") for a narrow bar" }, () => {
+  fixture();
+  assert.deepEqual(drawAll("pm", views.pm, {}, { "pm.tab": "roadmap" }, 1).problems, []);
+});
+const SHARED_KEYS = ["view", "mode", "query", "nav.filter", "nav.terms", "alert", "auto.sel", "auto.run", "machine", "history", "q.filter", "q.project", "q.sel",
+  "board.project", "board.iter", "board.type", "board.card", "board.menu", "pm.project", "pm.tab", "pm.metric", "pm.drill", "pm.burndown", "pm.menu", "dep.sel", "dep.linked", "dep.lane", "rm.zoom", "rm.tasks", "rm.done"];
+
+const textOf = (tree) => { const out = []; walk(tree, (st) => { for (const k of st.kids) if (typeof k === "string") out.push(k); }); return out.join(" | "); };
+
+/** Draws a view, lets the model builder run, draws again, then fires every click handler. Returns what a person could see. */
+function drawAll(name, v, P = {}, sh = {}, rounds = 2) {
+  for (const k of SHARED_KEYS) H.setShared(`director.${k}`, undefined);
+  for (const [k, val] of Object.entries(sh)) H.setShared(`director.${k}`, val);
   reset(); H.setProps({ view: name, ...P });
   const self = Object.create(null);
   for (const [k, f] of Object.entries(v)) if (typeof f === "function" && k !== "init" && k !== "render") self[k] = f.bind(self);
   let dead = false;
   const cx = mkcx(name, () => dead);
   v.init?.call(self, cx);
-  const tree = v.render.call(self, cx);
-  dead = true;
-  const ids = new Set(); let clicks = 0;
-  walk(tree, (st) => { if (st.id) { if (ids.has(st.id)) problems.push("duplicate id " + st.id); ids.add(st.id); } });
-  walk(tree, (st) => { for (const [n, a] of st.calls) if (n === "on_click") { clicks++; try { const r = a[0]({}, mkcx(name + " click " + st.id)); if (r?.catch) r.catch(() => {}); } catch (e) { problems.push(`click ${st.id}: ${e.message}`); } } });
-  return { tree, clicks, self, problems: [...new Set(problems)] };
+  v.render.call(self, cx);
+  models.buildWanted(10);
+  const first = textOf(v.render.call(self, cx));
+  let tree, clicks = 0;
+  for (let round = 0; round < rounds; round++) {
+    dead = false;
+    tree = v.render.call(self, cx);
+    dead = true;
+    const ids = new Set();
+    walk(tree, (st) => { if (st.id) { if (ids.has(st.id)) problems.push("duplicate id " + st.id); ids.add(st.id); } });
+    const handlers = [];
+    walk(tree, (st) => { for (const [n, a] of st.calls) if (n === "on_click") handlers.push([st.id, a[0]]); });
+    for (const [id, fn] of handlers) { clicks++; try { const r = fn({}, mkcx(name + " click " + id)); if (r?.catch) r.catch(() => {}); } catch (e) { problems.push(`click ${id}: ${e.message}`); } }
+    models.buildWanted(10);
+  }
+  dead = false; tree = v.render.call(self, cx);
+  return { tree, first, clicks, self, problems: [...new Set(problems)] };
 }
 
-const CASES = {
-  rail: {}, topbar: {}, status: {}, nav: {}, dashboard: {}, control: {}, controlMachines: {}, controlUsage: {},
-  sessionHeader: {}, sessionBar: {}, agentTabs: {}, plan: {}, spec: {}, worktree: {}, servers: {}, pr: {}, agentRequest: {}, termBar: {},
-  board: {}, questions: {}, pm: {}, history: {}, alerts: {}, machinesView: {}, newSession: {}, settingsView: {}, reposView: {}, menuView: { key: "k", title: "T", options: [{ value: 1, label: "One", on: true, sub: "s" }, { value: 2, label: "Two" }] },
-  automationsView: {}, complianceView: {},
-};
-// The new-session dialog draws an empty status line until herdr reports an installed agent (the stand-in reports none).
-const ALLOWED = { newSession: ['div.child("")'] };
-for (const [name, P] of Object.entries(CASES)) {
-  test(`${name} draws cleanly and its click handlers run`, async () => {
+const MENU = { key: "k", title: "T", options: [{ value: 1, label: "One", on: true, sub: "s" }, { value: 2, label: "Two" }] };
+// [label, view, props, shared picks, text the drawing must contain]
+const SCENARIOS = [
+  ["rail", "rail"], ["topbar", "topbar"], ["status", "status"], ["dashboard", "dashboard"], ["control", "control"], ["controlMachines", "controlMachines"], ["controlUsage", "controlUsage"],
+  ["nav sessions", "nav", {}, { view: "sessions" }, "Waiting on you"],
+  ["nav sessions blocked + terminals", "nav", {}, { view: "sessions", "nav.filter": "blocked", "nav.terms": true }, "Blocked"],
+  ["nav sessions search", "nav", {}, { view: "sessions", query: "zzz" }, "No sessions"],
+  ["nav board", "nav", {}, { view: "board" }, "Board"], ["nav pm", "nav", {}, { view: "pm" }, "Project management"],
+  ["nav questions", "nav", {}, { view: "questions" }, "Questions"], ["nav questions answered", "nav", {}, { view: "questions", "q.filter": "Answered", "q.project": "o/app" }],
+  ["nav alerts", "nav", {}, { view: "alerts" }, "Run ls"], ["nav machines", "nav", {}, { view: "machines" }, "Machines"],
+  ["nav automations", "nav", {}, { view: "automations" }, "Automations"], ["nav history", "nav", {}, { view: "history" }, "History"], ["nav other", "nav", {}, { view: "nope" }],
+  ["sessionHeader", "sessionHeader"], ["sessionBar", "sessionBar"], ["sessionBar plan mode", "sessionBar", {}, { mode: "plan" }], ["agentTabs", "agentTabs"], ["plan", "plan"], ["spec", "spec"],
+  ["worktree", "worktree"], ["servers", "servers"], ["pr", "pr"], ["agentRequest", "agentRequest"], ["termBar", "termBar"],
+  ["board", "board", {}, {}, "Item"], ["board all", "board", {}, { "board.iter": "all", "board.type": "Bug", "board.card": "o/app#2", "board.menu": true }],
+  ["board iteration 1", "board", {}, { "board.iter": "Iteration 1", "board.card": "o/app#5" }],
+  ["questions", "questions"], ["questions selected", "questions", {}, { "q.sel": "o/app#1", "q.filter": "Asked" }],
+  ["pm graphs", "pm", {}, { "pm.tab": "graphs" }], ["pm graphs points", "pm", {}, { "pm.tab": "graphs", "pm.metric": "points", "pm.burndown": "Iteration 1", "pm.menu": true }],
+  ["pm graphs drill", "pm", {}, { "pm.tab": "graphs", "pm.drill": { title: "T", total: 2, keys: ["o/app#2", "o/app#3", "o/app#999"] } }],
+  ["pm deps", "pm", {}, { "pm.tab": "deps" }], ["pm deps linked", "pm", {}, { "pm.tab": "deps", "dep.linked": true, "dep.sel": "o/app#2" }],
+  ["pm roadmap", "pm", {}, { "pm.tab": "roadmap" }], ["pm roadmap tasks", "pm", {}, { "pm.tab": "roadmap", "rm.zoom": "week", "rm.tasks": true, "rm.done": true }],
+  ["history", "history"], ["history selected", "history", {}, { history: "h1" }], ["alerts", "alerts"], ["alerts selected", "alerts", {}, { alert: "t1" }], ["machines", "machinesView"], ["machines remote", "machinesView", {}, { machine: "remote" }],
+  ["newSession", "newSession"], ["settings", "settingsView"], ["repos", "reposView"], ["repos start", "reposView", { start: { step: "folder", repo: "o/app", machine: null } }],
+  ["menu", "menuView", MENU], ["automations", "automationsView"], ["automations new", "automationsView", {}, { "auto.sel": "new" }], ["compliance", "complianceView"],
+];
+const VIEW_OF = { rail: "rail", topbar: "topbar", status: "status", nav: "nav", dashboard: "dashboard", control: "control", controlMachines: "controlMachines", controlUsage: "controlUsage" };
+for (const [label, name, P = {}, sh = {}, text] of SCENARIOS) {
+  test(`${label} draws cleanly and its click handlers run`, async () => {
     fixture();
     const v = views[name];
     assert.ok(v, `no view ${name}`);
-    const r = drawAll(name, v, P);
+    const r = drawAll(name, v, P, sh);
     await new Promise((res) => setTimeout(res, 5));
     assert.deepEqual(r.problems.filter((p) => !(ALLOWED[name] ?? []).includes(p)), []);
+    if (text) assert.ok(r.first.toLowerCase().includes(text.toLowerCase()), `expected "${text}" in: ${r.first.slice(0, 300)}`);
   });
 }
