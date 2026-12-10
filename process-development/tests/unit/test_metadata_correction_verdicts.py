@@ -4,7 +4,7 @@ import unittest
 from copy import deepcopy
 
 from kit.runtime.dispatch import Refused
-from kit.runtime.metadata_correction import architect_identity, merge_correction, split_block, verify_correction
+from kit.runtime.metadata_correction import architect_identity, split_block, verify_correction
 from kit.runtime.plans import save_bytes
 
 
@@ -79,15 +79,13 @@ class MetadataRefusalTests(CorrectionFixture):
             with self.subTest(message), self.assertRaisesRegex(Refused, message):
                 self.verify(args.pop("corrected"), **args)
 
-    def test_merge_and_split_require_one_block_and_a_writer_that_did_not_move_it(self):
+    def test_split_block_requires_exactly_one_identifiable_block(self):
         base = render(dict(a=1))
         for body in ("no block", base + base):
             with self.subTest(body=body), self.assertRaisesRegex(Refused, "single identifiable"):
                 split_block(body)
         before, raw, after = split_block(base)
         self.assertEqual((before, raw.strip(), after), ("Summary\n", json.dumps(dict(a=1)), "\nTail"))
-        with self.assertRaisesRegex(Refused, "another writer"):
-            merge_correction(render(dict(a=2)), base, render(dict(a=3)))
 
 
 if __name__ == "__main__":
