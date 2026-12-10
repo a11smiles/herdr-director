@@ -53,6 +53,12 @@ class TrainReviewTests(unittest.TestCase):
         for invalid in (0,True,"2"):
             with self.assertRaisesRegex(Refused,"measured check"):
                 verify_provenance_assessment(self.packet,action,dict(assessment,exit=invalid),"revision-required")
+        self.packet["report"]["exit"]=0
+        for change,text in ((dict(findings=[" "],corrections=assessment["corrections"]),"invalid train findings"),
+                            (dict(corrections=[dict(original="same",replacement="same")]),"exact text edit pairs"),
+                            (dict(findings=[]),"contradicts the findings")):
+            with self.subTest(change=change),self.assertRaisesRegex(Refused,text):
+                verify_provenance_assessment(self.packet,action,dict(assessment,**change),"revision-required")
 
     def test_correction_uses_disjoint_original_spans_and_preserves_the_record(self):
         record = '<!-- train-record v1\n{"base":"correct"}\n-->'
