@@ -1,10 +1,12 @@
 import copy
 import json
+import os
 from pathlib import Path
 import runpy
-import shutil
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from kit.runtime import settings
 
@@ -22,16 +24,16 @@ PROJECT = {"repository": {"slug": "org/demo"}, "labels": {"question": "question"
 
 class TrackerProjectTests(unittest.TestCase):
     def setUp(self):
-        # a scripts folder with no config.json beside it, so read_project reads the file as written
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        scripts = self.root / "scripts"
-        scripts.mkdir()
-        for name in ("tracker_project.py", "train_project.py"):
-            shutil.copy2(SCRIPTS / name, scripts / name)
-        self.module = runpy.run_path(str(scripts / "tracker_project.py"))
+        self.module = runpy.run_path(str(SCRIPTS / "tracker_project.py"))
         self.error = self.module["ProjectError"]
+        # The kit has a config.json, so read_project would apply the shared release settings; read the file as written.
+        unchanged = SimpleNamespace(run_path=lambda path: {"effective_project": lambda data: data})
+        patcher = patch.dict(self.module["read_project"].__globals__, runpy=unchanged)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def write(self, value):
         path = self.root / "project.json"
@@ -82,13 +84,14 @@ class TrackerProjectTests(unittest.TestCase):
         self.assertIn("missing.json", str(raised.exception))
 
     def test_read_project_applies_the_shared_release_settings_when_the_kit_has_a_config(self):
-        scripts = self.root / "scripts"
-        (self.root / "config.json").write_text("{}")
-        (self.root / "runtime").mkdir()
-        (self.root / "runtime/settings.py").write_text(
-            "def project_settings(value):\n    return dict(value, repository={'slug': 'shared/release'})\n")
-        module = runpy.run_path(str(scripts / "tracker_project.py"))
-        self.assertEqual(module["read_project"](self.write({}))["repository"], "shared/release")
+        asked = []
+
+        def run_path(path):
+            asked.append(os.path.basename(path))
+            return {"effective_project": lambda data: dict(data, repository={"slug": "shared/release"})}
+        with patch.dict(self.module["read_project"].__globals__, runpy=SimpleNamespace(run_path=run_path)):
+            self.assertEqual(self.module["read_project"](self.write({}))["repository"], "shared/release")
+        self.assertEqual(asked, ["train_project.py"])
 
     def test_read_tracker_refuses_each_malformed_member_naming_its_key(self):
         read = self.module["read_tracker"]

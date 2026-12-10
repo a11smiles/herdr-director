@@ -32,10 +32,12 @@ class CommitCheckTests(unittest.TestCase):
         self.root = Path(self.tmp.name).resolve()
         scripts = self.root / "kit/scripts"
         scripts.mkdir(parents=True)
-        for name in ("commit-check.py", "train_project.py"):
-            shutil.copy2(SCRIPTS / name, scripts / name)
         self.scripts = scripts
-        self.module = runpy.run_path(str(scripts / "commit-check.py"))
+        self.module = runpy.run_path(str(SCRIPTS / "commit-check.py"))
+        # as if the script sat in this folder, so a shared config.json is beside it only when a test writes one
+        here = patch.dict(self.module["main"].__globals__, __file__=str(scripts / "commit-check.py"))
+        here.start()
+        self.addCleanup(here.stop)
         self.Failure = self.module["Failure"]
         patcher = patch.dict(os.environ, IDENTITY)
         patcher.start()
@@ -165,6 +167,7 @@ class CommitCheckTests(unittest.TestCase):
         with self.assertRaises(self.Failure) as raised:
             load(str(self.root))
         self.assertIn("no .process/project.json", str(raised.exception))
+        shutil.copy2(SCRIPTS / "train_project.py", self.scripts / "train_project.py")
         (self.root / "kit/config.json").write_text("{}")
         (self.root / "kit/runtime").mkdir()
         (self.root / "kit/runtime/settings.py").write_text(

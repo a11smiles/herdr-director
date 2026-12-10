@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import runpy
-import shutil
 import stat
 import sys
 import tempfile
@@ -25,10 +24,8 @@ class RowTimingTests(unittest.TestCase):
         self.root = Path(self.tmp.name).resolve()
         self.scripts = self.root / "kit/scripts"
         self.scripts.mkdir(parents=True)
-        for name in ("row-timing.py", "train_project.py"):
-            shutil.copy2(SCRIPTS / name, self.scripts / name)
         with patch.object(sys, "path", sys.path.copy()), patch.dict(sys.modules):
-            self.module = runpy.run_path(str(self.scripts / "row-timing.py"))
+            self.module = runpy.run_path(str(SCRIPTS / "row-timing.py"))
         self.main = self.module["main"]
         self.record = str(self.root / "record.jsonl")
         self.clock = self.module["main"].__globals__
@@ -155,6 +152,9 @@ class RowTimingTests(unittest.TestCase):
             "class Failure(Exception):\n    pass\n\ndef inherited_slots():\n    raise Failure('no')\n")
         with patch.dict(os.environ, {k: v for k, v in environment.items() if k != "HEAVY_LOCK_HOLDER"}):
             self.assertEqual(slots(), ())
+        patched = patch.dict(slots.__globals__, __file__=str(self.scripts / "row-timing.py"))  # as if the kit were here
+        patched.start()
+        self.addCleanup(patched.stop)
         with patch.dict(os.environ, environment):
             for text, expected in (("{}", ()), ('{"heavyRuns": {}}', ()),
                                    ('{"heavyRuns": {"admissionModule": "lane.py"}}', (7, 7)),

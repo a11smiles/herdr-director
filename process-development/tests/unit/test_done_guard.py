@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import runpy
-import shutil
 import signal
 import subprocess
 import sys
@@ -37,10 +36,12 @@ class DoneGuardTests(unittest.TestCase):
         self.root = Path(self.tmp.name).resolve()
         self.scripts = self.root / "kit/scripts"
         self.scripts.mkdir(parents=True)
-        for name in ("done-guard.py", "train_project.py"):
-            shutil.copy2(SCRIPTS / name, self.scripts / name)
-        self.module = runpy.run_path(str(self.scripts / "done-guard.py"))
+        self.module = runpy.run_path(str(SCRIPTS / "done-guard.py"))
         self.main = self.module["main"]
+        # as if the script sat in a folder with no config.json beside it, so project.json is read as written
+        self.here = patch.dict(self.main.__globals__, __file__=str(self.scripts / "done-guard.py"))
+        self.here.start()
+        self.addCleanup(self.here.stop)
         self.addCleanup(os.chdir, os.getcwd())
         for number in self.module["SIGNALS"]:
             self.addCleanup(signal.signal, number, signal.getsignal(number))
@@ -100,6 +101,15 @@ class DoneGuardTests(unittest.TestCase):
         with self.fake_gh():
             self.assertEqual(self.call(), (0, "", ""))
 
+    def shared_release_settings(self):
+        self.here.stop()
+        self.addCleanup(self.here.start)
+        self.project({"tracker": self.TRACKER, "repository": {"slug": "org/demo"}})
+        self.pages = [page(item("Done", issue(2)))]
+        with self.fake_gh():
+            self.assertEqual(self.call(), (1, "org/demo#2: no PR\n", ""))
+        self.assertIn('filter=repo:org/demo "Status":"Done"', self.gh[-1])
+
     def test_main_exits_zero_without_a_tracker_and_two_for_every_refused_input(self):
         self.project({"repository": {"slug": "org/demo"}})
         with self.fake_gh():
@@ -129,8 +139,11 @@ class DoneGuardTests(unittest.TestCase):
             code, _, err = self.call()
             self.assertEqual(code, 2)
             self.assertIn("not in a git worktree", err)
+        os.chdir(self.checkout)
+        self.gh_failures()
+        self.shared_release_settings()
 
-    def test_main_reports_a_failed_or_malformed_gh_call_as_one_line_and_exit_two(self):
+    def gh_failures(self):
         self.project({"tracker": self.TRACKER})
         for kwargs, message in (({"code": 1, "err": b"boom\n"}, "gh api graphql failed: boom"),
                                 ({"out": b"\xff"}, "returned unexpected output"),

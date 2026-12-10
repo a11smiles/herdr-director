@@ -2,7 +2,6 @@ import json
 import os
 from pathlib import Path
 import runpy
-import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -19,9 +18,11 @@ class DirectorSettingsTests(unittest.TestCase):
         self.root = Path(self.tmp.name).resolve()
         self.scripts = self.root / "kit/scripts"
         self.scripts.mkdir(parents=True)
-        for name in ("director_settings.py", "heavy-lock.py"):
-            shutil.copy2(SCRIPTS / name, self.scripts / name)
-        self.module = runpy.run_path(str(self.scripts / "director_settings.py"))
+        self.module = runpy.run_path(str(SCRIPTS / "director_settings.py"))
+        # as if the script sat in this folder, whose parent holds the shared config.json (when a test writes one)
+        patcher = patch.dict(self.module["read_settings"].__globals__, HERE=str(self.scripts))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.Failure = self.module["Failure"]
         self.folder = self.root / "settings"
         self.folder.mkdir()
