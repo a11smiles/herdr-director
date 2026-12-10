@@ -14,6 +14,10 @@ class HarnessHookRequests(unittest.TestCase):
                                      dict(harness=harness, event="SessionStart", operation="recover", reason=source))
         with self.assertRaises(Refused):
             hook_request("codex", "SessionStart", {"source": "dispatch"})
+        self.assertEqual(hook_request("claude", "SessionStart", {})["reason"], "startup")
+        for harness, event, payload in (("gemini", "SessionStart", {}), ("claude", "Unknown", {}), ("claude", "Stop", [])):
+            with self.subTest(harness=harness, event=event), self.assertRaises(Refused):
+                hook_request(harness, event, payload)
 
     def test_tool_admission_requests_the_broker_without_disclosing_arguments(self):
         accepted = hook_request("claude", "PreToolUse", {"tool_name":"Bash", "tool_input":"private"})
