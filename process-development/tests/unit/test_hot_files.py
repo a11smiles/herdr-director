@@ -178,6 +178,7 @@ class HotFilesTests(unittest.TestCase):
         with patch.dict(run.__globals__, run_git=odd_branch), self.assertRaises(self.module["Refused"]) as raised:
             run(["claim", "shared.txt", "--task", "1", "--session", "s"])
         self.assertIn("control character", str(raised.exception))
+        (self.repo / ".git/hot-files.lock").unlink()
         (self.repo / ".git/hot-files.lock").symlink_to(self.root / "elsewhere")
         with self.assertRaises(self.module["Refused"]) as raised:
             run(["list"])
