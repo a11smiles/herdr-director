@@ -1,6 +1,6 @@
 import unittest
 
-from kit.runtime.dispatch import (BudgetExhausted,Refused,acknowledge,check_epoch,new_state,record_launch,reserve,
+from kit.runtime.dispatch import (BudgetExhausted,Refused,acknowledge,backlog_prior,check_epoch,check_native_review,check_request,iteration_scope,new_state,record_launch,reserve,
                                   settle,worker_task)
 
 
@@ -64,29 +64,52 @@ class DispatchReceiptTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused,"missing acknowledgment"):
             settle(self.state,action["id"],3,"exhausted")
 
-    def test_reservation_special_stages_enforce_their_identity_and_closed_history(self):
-        key = "ab"*32
-        for label,call in (
-                ("landed",lambda:(self.state.update(landedTasks={"12":True}),reserve(self.state,12,"plan","c",3))),
-                ("project stage",lambda:reserve(self.state,12,"coaching","c",3)),
-                ("bad issue",lambda:reserve(self.state,0,"plan","c",3)),
-                ("bad stage",lambda:reserve(self.state,12,"nothing","c",3)),
-                ("empty cause",lambda:reserve(self.state,12,"plan","",3)),
-                ("long cause",lambda:reserve(self.state,12,"plan","x"*257,3)),
-                ("iteration identity on other stage",lambda:reserve(self.state,12,"plan","c",3,iteration_key=key)),
-                ("iteration without proven head",lambda:reserve(self.state,12,"iteration-conflict-review","c",3,iteration_key=key)),
-                ("iteration with short key",lambda:reserve(self.state,12,"iteration-conflict-review","c",3,
-                                                           verified_delivery_head=True,iteration_key="ab")),
-                ("iteration with non hex key",lambda:reserve(self.state,12,"iteration-conflict-review","c",3,
-                                                             verified_delivery_head=True,iteration_key="z"*64))):
+    def test_check_request_refuses_landed_project_scope_and_invalid_identities(self):
+        for label,landed,stage,issue,cause,backlog in (
+                ("landed",True,"plan",12,"c",False),
+                ("project stage",False,"coaching",12,"c",False),
+                ("bad issue",False,"plan",0,"c",False),
+                ("bad stage",False,"nothing",12,"c",False),
+                ("empty cause",False,"plan",12,"",False),
+                ("long cause",False,"plan",12,"x"*257,False)):
             with self.subTest(label), self.assertRaises(Refused):
-                call()
-        self.state.pop("landedTasks")
-        landed = reserve(self.state,12,"iteration-conflict-review","c",3,verified_delivery_head=True,iteration_key=key)
-        self.assertIn("iteration/"+key+"/iteration-conflict-review",self.state["stages"])
-        self.assertIs(reserve(self.state,12,"iteration-conflict-review","c",3,verified_delivery_head=True,iteration_key=key),landed)
+                self.state["landedTasks"] = {"12":True} if landed else {}
+                check_request(self.state,issue,stage,cause,backlog)
+        self.state["landedTasks"] = {"12":True}
+        check_request(self.state,12,"plan","c",True)
+        check_request(self.state,12,"iteration-conflict-review","c",False)
 
-    def test_prior_native_review_and_backlog_filing_history_gate_new_reservations(self):
+    def test_iteration_scope_requires_a_proven_head_and_a_hex_key_only_for_iteration_review(self):
+        key = "ab"*32
+        for label,stage,verified,iteration_key in (
+                ("iteration identity on other stage","plan",False,key),
+                ("iteration without proven head","iteration-conflict-review",False,key),
+                ("iteration with short key","iteration-conflict-review",True,"ab"),
+                ("iteration with non hex key","iteration-conflict-review",True,"z"*64)):
+            with self.subTest(label), self.assertRaises(Refused):
+                iteration_scope(stage,"12/"+stage,iteration_key,verified)
+        self.assertEqual(iteration_scope("plan","12/plan",None,False),("12/plan",[]))
+        self.assertEqual(iteration_scope("iteration-conflict-review","12/x",key,True),
+                         ("iteration/"+key+"/iteration-conflict-review",[key]))
+
+    def test_prior_native_review_gates_new_reservations(self):
+        self.state["actions"]["n"] = dict(id="n",status="reserved",stage="native-review",cause="x",epoch=3,issue=12)
+        self.state["nativeReviewWorkers"] = {"12/plan":"n"}
+        with self.assertRaisesRegex(Refused,"needs reconciliation"):
+            check_native_review(self.state,"12/plan")
+        check_native_review(self.state,"13/plan")
+        self.state["actions"]["n"].update(status="settled",disposition="revision-required",ordinal=1)
+        check_native_review(self.state,"12/plan")
+
+    def test_backlog_prior_reuses_a_finished_action_and_renews_an_interrupted_one(self):
+        self.state["incidentalFindings"] = {"f1":dict(issue=12,status="awaiting-architect")}
+        self.assertEqual(backlog_prior(self.state,"12/backlog-filing","f1"),(None,[]))
+        first = reserve(self.state,12,"backlog-filing","f1",3)
+        self.assertEqual(backlog_prior(self.state,"12/backlog-filing","f1"),(first,[]))
+        first.update(status="settled",disposition="interrupted")
+        self.assertEqual(backlog_prior(self.state,"12/backlog-filing","f1"),(None,[first["id"]]))
+
+    def test_reservation_follows_native_backlog_and_iteration_history(self):
         self.state["actions"]["n"] = dict(id="n",status="reserved",stage="native-review",cause="x",epoch=3,issue=12)
         self.state["nativeReviewWorkers"] = {"12/plan":"n"}
         with self.assertRaisesRegex(Refused,"needs reconciliation"):
@@ -115,6 +138,10 @@ class DispatchReceiptTests(unittest.TestCase):
             for n in range(6):
                 reserve(third_state,12,"plan",f"p{n}",3)["status"]
                 third_state["actions"][third_state["stages"]["12/plan"][-1]].update(status="settled",disposition="revision-required")
+        key = "ab"*32
+        landed = reserve(self.state,12,"iteration-conflict-review","c",3,verified_delivery_head=True,iteration_key=key)
+        self.assertIn("iteration/"+key+"/iteration-conflict-review",self.state["stages"])
+        self.assertIs(reserve(self.state,12,"iteration-conflict-review","c",3,verified_delivery_head=True,iteration_key=key),landed)
 
 
 if __name__ == "__main__":

@@ -26,32 +26,31 @@ def task_status(binding,issue):
     return (result or {}).get("status")
 
 
-def completion_evidence(binding,state,issue,*,inspect=inspect_pull,status=task_status,cfg=None):
-    """Read live final-head evidence for the published task without changing its tracker status."""
-    task=state.get("tasks",{}).get(str(issue),{})
-    adopted=state.get("migrationInventory",{}).get(str(issue),{})
-    publication=task.get("publication") or adopted
-    try:
-        board=status(binding,issue)
-    except (OSError,ValueError,Refused,subprocess.SubprocessError):
-        board=None
-    report=dict(issue=issue,trackerStatus=board,validation="unknown",checksVerified=False)
+def tracker_gap(report,issue,board,publication):
+    """The blocked report when the board status or the journaled pull request is missing."""
     if not board:
         return dict(report,reason="tracker status unavailable",owner="director",
                     verification=f"Read Task #{issue} from the registered project board.")
     if not publication.get("pr") or not publication.get("head"):
         return dict(report,reason="no journaled task pull request",owner="director",
                     verification=f"Verify the linked pull request and its head for Task #{issue}.")
-    pr,head=publication["pr"],publication["head"]
-    report.update(pr=pr,head=head)
+    return None
+
+
+def read_pull(binding,report,issue,pr,head,inspect):
+    """The inspected pull request, else the blocked report when it moved or could not be read."""
     try:
-        pull=inspect(binding,pr,head)
+        return inspect(binding,pr,head),None
     except ReviewTargetChanged:
-        return dict(report,reason="published head changed",owner="director",
-                    verification=f"Reconcile the current head of PR #{pr} with Task #{issue}.")
+        return None,dict(report,reason="published head changed",owner="director",
+                         verification=f"Reconcile the current head of PR #{pr} with Task #{issue}.")
     except (OSError,ValueError,Refused,subprocess.SubprocessError):
-        return dict(report,reason="pull request evidence unavailable",owner="director",
-                    verification=f"Read PR #{pr} and its checks at {head}.")
+        return None,dict(report,reason="pull request evidence unavailable",owner="director",
+                         verification=f"Read PR #{pr} and its checks at {head}.")
+
+
+def check_validation(report,pull,pr,head):
+    """The failed, pending or unavailable verdict of the hosted checks; None when they passed."""
     rollup=pull["checkRollup"]
     report.update(checkRollup=rollup,pendingChecks=pull["pendingChecks"],unresolvedThreads=len(pull["unresolved"]))
     if hosted_checks_failed(pull):
@@ -63,15 +62,47 @@ def completion_evidence(binding,state,issue,*,inspect=inspect_pull,status=task_s
     elif rollup!="SUCCESS":
         return dict(report,reason="final-head checks unavailable",owner="director",
                     verification=f"Read the latest check results for PR #{pr} at {head}.")
+    return None
+
+
+def premise_gap(report,premises,head):
+    """The blocked report for the first completion premise that lacks verified evidence at the head."""
+    report["premises"]=premises
+    for row in premises.values():
+        if row["status"]!="verified" or row.get("head")!=head:
+            return dict(report,owner=row["owner"],reason="completion premise lacks evidence at the published head",
+                        verification=row["verification"])
+    return None
+
+
+def completion_evidence(binding,state,issue,*,inspect=inspect_pull,status=task_status,cfg=None):
+    """Read live final-head evidence for the published task without changing its tracker status."""
+    task=state.get("tasks",{}).get(str(issue),{})
+    adopted=state.get("migrationInventory",{}).get(str(issue),{})
+    publication=task.get("publication") or adopted
+    try:
+        board=status(binding,issue)
+    except (OSError,ValueError,Refused,subprocess.SubprocessError):
+        board=None
+    report=dict(issue=issue,trackerStatus=board,validation="unknown",checksVerified=False)
+    gap=tracker_gap(report,issue,board,publication)
+    if gap:
+        return gap
+    pr,head=publication["pr"],publication["head"]
+    report.update(pr=pr,head=head)
+    pull,gap=read_pull(binding,report,issue,pr,head,inspect)
+    if gap:
+        return gap
+    gap=check_validation(report,pull,pr,head)
+    if gap:
+        return gap
     checked=task.get("completionCheck") or adopted.get("completionCheck") or {}
     from .case_evidence import decision_cases
     premises=decision_cases(cfg,state,issue,"completion")
     if premises:
-        report["premises"]=premises
-        for row in premises.values():
-            if row["status"]!="verified" or row.get("head")!=head:
-                return dict(report,owner=row["owner"],reason="completion premise lacks evidence at the published head",
-                            verification=row["verification"])
+        gap=premise_gap(report,premises,head)
+        if gap:
+            return gap
     return dict(report,validation="passed",checksVerified=True,
                 completionRecorded=checked.get("head")==head and checked.get("next")=="complete")
 
@@ -87,25 +118,37 @@ def write_qa(binding,issue,raw):
             raise Refused(f"QA ledger update needs readback (exit {result.returncode})")
 
 
-def write_status(binding,issue,status,pr,head,fence):
-    from .config import registered_program
-    root = Path(binding["root"]).resolve(strict=True)
-    command = registered_program(binding, "setStatus")
+def fetch_verified_head(root,pr,head):
     git(root,"fetch","--no-tags","origin",f"refs/pull/{pr}/head")
     if git(root,"rev-parse","FETCH_HEAD^{commit}")!=head:
         raise Refused("task head changed before running the status writer")
+
+
+def run_status_writer(root,command,issue,status,head,fence):
+    """Run the writer in a disposable worktree at the verified head, after the ownership fence."""
     # The writer is selected from the default branch. Its delivery check measures HEAD in its working directory.
     with tempfile.TemporaryDirectory() as scratch:
         worktree = Path(scratch)/"task"
         git(root,"worktree","add","--detach",worktree,head)
         try:
             fence()
-            reply = subprocess.run([command,str(issue),status],cwd=worktree,capture_output=True,stdin=subprocess.DEVNULL,
-                                   env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),timeout=900)
+            return subprocess.run([command,str(issue),status],cwd=worktree,capture_output=True,stdin=subprocess.DEVNULL,
+                                  env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),timeout=900)
         finally:
             git(root,"worktree","remove","--force",worktree)
+
+
+def confirm_status_reply(reply,issue,status):
     if reply.returncode or f"#{issue} Status: {status}" not in reply.stdout.decode().splitlines():
         raise Refused(f"project Complete writer needs readback (exit {reply.returncode})")
+
+
+def write_status(binding,issue,status,pr,head,fence):
+    from .config import registered_program
+    root = Path(binding["root"]).resolve(strict=True)
+    command = registered_program(binding, "setStatus")
+    fetch_verified_head(root,pr,head)
+    confirm_status_reply(run_status_writer(root,command,issue,status,head,fence),issue,status)
 
 
 def failed_completion_gates(packet):
@@ -131,21 +174,38 @@ def metadata_finding(issue,pr,head,body,measurement,sticky,storage):
     return dict(next="correct-task-metadata",head=head,pr=pr,finding=finding,digest=save_bytes(storage,canonical(details)))
 
 
-def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect_pull,evidence=task_evidence,
-                  ledger=write_qa,measure=review_packet,metadata=review_metadata,refresh=refresh_attribution,
-                  write=write_status,current_status=task_status,checkout=review_checkout,comment=metadata_comment):
-    task = state["tasks"][str(issue)]
-    pr,head = (task["publication"][k] for k in ("pr","head"))
+def signed_qa_report(state,issue,task,qa_storage,head):
+    """The approved QA action, its raw report and the parsed report, when they belong to this Task's head and plan."""
     signed = state["actions"][task["qaReceipt"]]
     raw = read_plan(qa_storage,signed["assessment"])
     qa = json.loads(raw)
     if (signed["stage"]!="qa" or signed["disposition"]!="approved" or qa["head"]!=head or qa["issue"]!=issue
             or qa["plan"]!=task["approvedPlan"]):
         raise Refused("completion requires the QA report for this Task's published head and plan")
+    return signed,raw,qa
+
+
+def handoff_unchanged(pull,binding,qa):
+    return qa["report"] in pull["body"] and pull["state"]=="OPEN" and pull["base"]==binding["branch"]
+
+
+def qa_ledger_stale(task_source,qa,head):
+    """The Task's QA ledger has criterion problems or lacks the signed evidence for the published head."""
+    return bool(task_source["criterionProblems"]) or any(
+        task_source["qaRecords"].get(str(r["number"]),{}).get("evidence")!=head+" "+signed_row["evidence"].strip()
+        for r,signed_row in zip(task_source["criteria"],qa["criteria"]))
+
+
+def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect_pull,evidence=task_evidence,
+                  ledger=write_qa,measure=review_packet,metadata=review_metadata,refresh=refresh_attribution,
+                  write=write_status,current_status=task_status,checkout=review_checkout,comment=metadata_comment):
+    task = state["tasks"][str(issue)]
+    pr,head = (task["publication"][k] for k in ("pr","head"))
+    signed,raw,qa = signed_qa_report(state,issue,task,qa_storage,head)
     status = binding["project"]["tracker"]["completion"]["status"]
     starting = current_status(binding,issue)
     pull = inspect(binding,pr,head,include_body=True)
-    if qa["report"] not in pull["body"] or pull["state"]!="OPEN" or pull["base"]!=binding["branch"]:
+    if not handoff_unchanged(pull,binding,qa):
         raise Refused("PR changed after the architect handoff")
     already_written = starting in binding["project"]["tracker"]["completion"]["finished"]
     if not already_written and starting not in binding["project"]["tracker"].get("openStatuses",[]):
@@ -154,9 +214,7 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
     if [r["text"] for r in task_source["criteria"]]!=[r["criterion"] for r in qa["criteria"]]:
         return dict(next="reconcile-task-criteria",head=head)
     with checkout(binding) as trusted:
-        if task_source["criterionProblems"] or any(
-                task_source["qaRecords"].get(str(r["number"]),{}).get("evidence")!=head+" "+signed_row["evidence"].strip()
-                for r,signed_row in zip(task_source["criteria"],qa["criteria"])):
+        if qa_ledger_stale(task_source,qa,head):
             fence()
             ledger(trusted,issue,raw)
         if pull["pendingChecks"]:
@@ -166,7 +224,7 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
             fence()
             refresh(trusted,pr,head,derived_domains=stale_domains(initial))
             pull=inspect(trusted,pr,head,include_body=True)
-            if pull["state"]!="OPEN" or pull["base"]!=binding["branch"] or qa["report"] not in pull["body"]:
+            if not handoff_unchanged(pull,binding,qa):
                 raise Refused("PR changed during metadata refresh")
             initial = metadata(trusted,pr,head)
             if not initial["current"]:
