@@ -164,12 +164,13 @@ class LoopUsageTests(unittest.TestCase):
         self.addCleanup(unreadable.chmod, 0o644)
         self.assertEqual(self.main()[0], 0)
 
-    @unittest.expectedFailure  # defect: a project.json holding a JSON array crashes with AttributeError (settings.expand_qa) instead of exit 2
     def test_a_project_file_that_is_not_an_object_is_a_usage_error(self):
-        self.project("[]")
-        code, _, error = self.main()
-        self.assertEqual(code, 2)
-        self.assertIn("can't read project.json", error)
+        for text in ("[]", "3"):
+            with self.subTest(text=text):
+                self.project(text)
+                code, _, error = self.main()
+                self.assertEqual(code, 2)
+                self.assertIn("can't read project.json", error)
 
     def test_value_helpers_parse_dates_commands_paths_and_cumulative_usage(self):
         s = self.script
