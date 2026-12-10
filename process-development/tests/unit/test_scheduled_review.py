@@ -179,7 +179,7 @@ class ScheduledReviewTests(unittest.TestCase):
         def transfer(*args):
             self.db.state.update(owner=dict(machine="next"),epoch=2)
             return {}
-        for label,observe,change,pattern in (("handoff during measurement",transfer,lambda:None,"ownership changed"),
+        for label,observe,change,pattern in (("handoff during measurement",transfer,lambda:None,"invalid owner epoch"),
                                              ("foreign project",Mock(),lambda:self.db.state.update(project="other/project"),"another project")):
             with self.subTest(label):
                 self.db.state = copy.deepcopy(base)
