@@ -1,5 +1,6 @@
 import contextlib
 import copy
+import time
 import hashlib
 import json
 from pathlib import Path
@@ -15,6 +16,7 @@ from kit.runtime.dispatch import BudgetExhausted, Refused
 from kit.runtime.journal import Conflict
 from kit.runtime.reviews import ReviewStopped
 
+MODULE = "kit.runtime.director_channel."
 RECEIPT = "a" * 64
 OWNER = dict(machine="m", terminal="t1")
 
@@ -304,6 +306,97 @@ class ProcessOperationTests(Fixture):
         box.channel.boot_check_at = 99
         self.assertIsNone(box.process("start"))
         self.assertEqual((box.channel.boot_future, box.channel.boot_check_at), (None, 0))
+
+class ProcessTrackerTests(Fixture):
+    def drain(self, operation, **fields):
+        """Re-presents the same request until the background tracker read completes."""
+        box = self.box
+        packet = box.request(operation, **fields)
+        for _ in range(200):
+            with patch("kit.runtime.director_channel.find_director", return_value="t1"):
+                box.channel.process(box.area)
+            reply = box.reply(packet)
+            if reply is not None:
+                return reply
+            time.sleep(.01)
+        self.fail("tracker read never completed")
+
+    def test_tracker_reports_run_off_the_mailbox_thread_and_only_the_requesting_nonce_receives_them(self):
+        box = self.box
+        binding = dict(slug="o/r", root="/r", branch="main", project={})
+        with patch(MODULE + "project_binding", return_value=binding), \
+                patch("kit.runtime.blockers.dependency_graph", return_value={"graph": 1}) as graph, \
+                patch("kit.runtime.refill.acknowledge_dependencies") as acknowledged, \
+                patch("kit.runtime.task_completion.completion_evidence", return_value={"done": 1}) as completion:
+            self.assertEqual(self.drain("blockers", issue=5)["result"], {"graph": 1})
+            graph.assert_called_once_with(binding, 5)
+            self.assertEqual(acknowledged.call_args.args[1:], (OWNER, 3, {"graph": 1}))
+            self.assertEqual(self.drain("completion-evidence", issue=5)["result"], {"done": 1})
+            self.assertEqual(completion.call_args.args[2], 5)
+            self.assertEqual(completion.call_args.kwargs, dict(cfg=box.cfg))
+        with patch(MODULE + "project_binding", return_value=dict(binding, slug="other")):
+            self.assertEqual(box.process("blockers", issue=5)["accepted"], False)
+        box.channel.tracker_request = None
+        split = Mock(return_value={"split": 1})
+        with patch.object(box.channel, "split_task", split):
+            self.assertEqual(self.drain("split-review", id="c" * 64, targets=[1, 2])["result"], {"split": 1})
+        self.assertEqual(split.call_args.args[1:], (OWNER, 3))
+        # a pending read for one nonce is discarded when another request arrives, so a stale answer is never delivered
+        pending = Mock()
+        pending.done.return_value = True
+        box.channel.tracker_request = ("old-nonce", pending)
+        with patch(MODULE + "project_binding", return_value=binding):
+            self.assertIsNone(box.process("completion-evidence", issue=5))
+        self.assertIsNone(box.channel.tracker_request)
+        box.channel.tracker_request = ("old-nonce", Mock(done=Mock(return_value=False)))
+        self.assertIsNone(box.process("blockers", issue=5))
+        self.assertEqual(box.channel.tracker_request[0], "old-nonce")
+
+
+class ProcessReviewEvidenceTests(Fixture):
+    def test_review_evidence_reads_the_stopped_review_adopted_pull_request_or_plan_history_without_dispatching(self):
+        box = self.box
+        for state, message in ((dict(), "unknown task"),):
+            with self.subTest(message):
+                self.assertEqual(box.process("review-evidence", issue=8)["accepted"], False)
+        box.state["tasks"] = {"8": dict(stage="plan")}
+        history = dict(turnsUsed=0)
+        with patch("kit.runtime.plan_history.progress", return_value=history), \
+                patch("kit.runtime.reviews.stopped_review_case", return_value=None) as case:
+            self.assertEqual(box.process("review-evidence", issue=8)["accepted"], False)  # no current stopped review
+            self.assertTrue(case.call_args.kwargs["inspect"])
+        history = dict(turnsUsed=2)
+        with patch("kit.runtime.plan_history.progress", return_value=history), \
+                patch("kit.runtime.reviews.stopped_review_case", return_value=dict(issue=8, stage="qa")):
+            self.assertEqual(box.process("review-evidence", issue=8)["result"], dict(issue=8, stage="qa"))
+            box.state["tasks"]["8"]["reviewStop"] = dict(stage="plan")
+            self.assertEqual(box.process("review-evidence", issue=8)["result"], dict(issue=8, stage="qa", planReview=history))
+        box.state["tasks"] = {}
+        box.state["migrationInventory"] = {"9": dict(pr=44, head="h" * 40)}
+        box.state["actions"] = {"q1": dict(issue=9, stage="qa", status="settled", disposition="approved", assessment="dg",
+                                           inputHead="h" * 40, existingPr=44, id="q1"),
+                                "x1": dict(issue=9, stage="plan", id="x1"),
+                                "q2": dict(issue=9, stage="native-review", reviewStage="plan", status="settled", id="q2",
+                                           existingPr=45)}
+        with patch("kit.runtime.plan_history.progress", return_value=dict(turnsUsed=1)), \
+                patch("kit.runtime.director_channel.read_plan", return_value=b'{"qa": "report"}'), \
+                patch("kit.runtime.directions.effective", return_value=["d"]):
+            result = box.process("review-evidence", issue=9)["result"]
+        self.assertEqual((result["pr"], result["observedHead"], result["directions"]), (44, "h" * 40, ["d"]))
+        self.assertEqual([row["id"] for row in result["reviews"]], ["q1", "q2"])
+        self.assertEqual(result["reviews"][0]["report"], {"qa": "report"})
+        self.assertNotIn("report", result["reviews"][1])
+        # a current review assignment is reported with the verdict that preceded it
+        box.state.update(migrationInventory={}, tasks={"8": dict(stage="plan")}, reviewAssignments={
+            "a1": dict(issue=8, finding=None), "a2": dict(issue=3, finding=None), "a3": dict(issue=8, finding="f")})
+        box.state["actions"] = {"a1": dict(disposition="exhausted", missingVerdict="none", ordinal=2)}
+        with patch("kit.runtime.plan_history.progress", return_value=dict(turnsUsed=1)), \
+                patch("kit.runtime.reviews.stopped_review_case", return_value=None), \
+                patch("kit.runtime.reviews.current_assignment", return_value=True), \
+                patch("kit.runtime.reviews.last_authoritative_review", return_value="verdict"):
+            result = box.process("review-evidence", issue=8)["result"]
+        self.assertEqual((result["assignment"], result["disposition"], result["previousVerdict"], result["ordinal"]),
+                         (dict(issue=8, finding=None), "exhausted", "verdict", 2))
 
 
 if __name__ == "__main__":
