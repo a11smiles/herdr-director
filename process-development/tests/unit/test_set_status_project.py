@@ -116,12 +116,17 @@ class SetStatusProjectTests(unittest.TestCase):
             with self.subTest(reason=reason):
                 script = load(data)
                 self.assertIn(reason, script["SKIPPED"])
-                err = io.StringIO()
-                with contextlib.redirect_stderr(err):
-                    self.assertEqual(script["main"](["1", "Planned"]), 0)
-                self.assertIn("skipped: " + script["SKIPPED"], err.getvalue())
+                self.assertEqual(script["skipped_reason"](dict(script["PROJECT_VALUES"])), script["SKIPPED"])
 
     def test_main_validates_arguments_before_any_board_call(self):
+        other = project()
+        other["tracker"]["kind"] = "other"
+        for data, reason in ((project(tracker=None), "no tracker"), (other, "tracker kind other isn't supported")):
+            skipped, err = load(data), io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(skipped["main"](["1", "Planned"]), 0)
+            self.assertIn("set-status: skipped: " + skipped["SKIPPED"], err.getvalue())
+            self.assertIn(reason, err.getvalue())
         script = load(project())
         calls = []
         with patch.dict(script["main"].__globals__, set_status=lambda *a, **k: calls.append(a) or 0):

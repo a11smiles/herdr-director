@@ -144,7 +144,14 @@ class NewIssueFlowCase(unittest.TestCase):
 
 
 class NewIssueFlowTests(NewIssueFlowCase):
-    def test_a_bug_and_a_feature_are_created_placed_by_their_rules_and_read_back_in_full(self):
+    def test_each_kind_is_filed_in_the_iteration_its_rule_gives_and_every_field_is_read_back(self):
+        for scenario in (self.bug_and_feature, self.requirement_under_a_feature, self.task_of_a_requirement):
+            with self.subTest(scenario.__name__):
+                self.tracker = Tracker(self)
+                self.tracker.add(5, "Feature", None)
+                scenario()
+
+    def bug_and_feature(self):
         for kind, labels, expected in (("Bug", ["area", "bug"], "MVP3"), ("Feature", ["area"], None)):
             with self.subTest(kind=kind):
                 filed = []
@@ -159,7 +166,7 @@ class NewIssueFlowTests(NewIssueFlowCase):
                 self.assertIn("#%d Body: matches the body file" % number, lines)
                 self.assertIn("#%d Labels: %s" % (number, ", ".join(sorted(labels))), lines)
 
-    def test_a_requirement_under_a_feature_moves_the_feature_to_its_furthest_requirement_and_its_questions_follow(self):
+    def requirement_under_a_feature(self):
         feature = self.tracker.add(6, "Feature", "MVP2")
         self.tracker.add(60, "Requirement", "MVP2", feature)
         self.tracker.add(61, "Question", "MVP2", feature, labels=["question"], status="Asked")
@@ -173,7 +180,7 @@ class NewIssueFlowTests(NewIssueFlowCase):
         self.assertEqual((self.tracker.issues[6]["iteration"], self.tracker.issues[61]["iteration"]), ("MVP4", "MVP4"))
         self.assertNotIn("Needed move", out)
 
-    def test_a_task_of_a_requirement_is_made_by_the_broker_in_the_requirements_iteration(self):
+    def task_of_a_requirement(self):
         requirement = self.tracker.add(70, "Requirement", "MVP3", 5)
         spec = self.spec("Task", labels=["area"], parent=requirement)
         def broker(argv, **kwargs):

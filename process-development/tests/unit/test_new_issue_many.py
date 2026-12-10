@@ -30,6 +30,12 @@ class NewIssueManyTests(NewIssueFlowCase):
             code = self.n["main"](args)
         return code, out.getvalue(), err.getvalue()
 
+    def run_many(self, path):
+        out, err = io.StringIO(), io.StringIO()
+        with self.tracker.patches(), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.n["many"](path)
+        return code, out.getvalue(), err.getvalue()
+
     def write_many(self, content):
         path = self.tmp.name + "/many.json"
         with open(path, "w") as f:
@@ -40,7 +46,7 @@ class NewIssueManyTests(NewIssueFlowCase):
         feature = ["Feature one", REQUIREMENT_BODY, "Todo", "--kind", "Feature", "--milestone", "M1", "--label", "area"]
         requirement = ["Req one", REQUIREMENT_BODY, "Todo", "--kind", "Requirement", "--milestone", "M1", "--label", "area", "--parent", "@1"]
         entries = [self.entry(feature[0], *feature[1:]), self.entry(requirement[0], *requirement[1:])]
-        code, out, err = self.run_main(["--many", self.write_many(entries)])
+        code, out, err = self.run_many(self.write_many(entries))
         self.assertEqual((code, err), (0, ""))
         self.assertEqual([n for n in self.tracker.issues if n > 40], [41, 42])
         self.assertEqual(self.tracker.issues[42]["parent"], 41)
@@ -50,12 +56,12 @@ class NewIssueManyTests(NewIssueFlowCase):
                    "iterationField": self.tracker.field}
         self.tracker = Tracker(self)
         self.tracker.add(5, "Feature", None)
-        code, out, err = self.run_main(["--many", self.write_many({"lookups": lookups, "entries": entries[:1]})])
+        code, out, err = self.run_many(self.write_many({"lookups": lookups, "entries": entries[:1]}))
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(self.n["set_status"].PROJECT_IDS, [lookups["project"]])
         mismatch = json.loads(json.dumps(lookups))
         mismatch["iterationField"]["configuration"]["iterations"][0]["duration"] = 7
-        code, _, err = self.run_main(["--many", self.write_many({"lookups": mismatch, "entries": entries[:1]})])
+        code, _, err = self.run_many(self.write_many({"lookups": mismatch, "entries": entries[:1]}))
         self.assertEqual(code, 2)
         self.assertIn("--many lookups.iterationField does not match the project's Iteration field (MVP1)", err)
 
@@ -81,11 +87,11 @@ class NewIssueManyTests(NewIssueFlowCase):
                 path = self.tmp.name + "/c.json"
                 with open(path, "w") as f:
                     f.write(content if isinstance(content, str) else json.dumps(content))
-                code, out, err = self.run_main(["--many", path])
+                code, out, err = self.run_many(path)
                 self.assertEqual(code, expected)
                 self.assertIn(text, err)
                 self.assertEqual([n for n in self.tracker.issues if n > 40], [])
-        code, _, err = self.run_main(["--many", self.tmp.name + "/absent.json"])
+        code, _, err = self.run_many(self.tmp.name + "/absent.json")
         self.assertEqual(code, 1)
 
     def test_a_product_question_is_filed_through_the_broker_and_placement_is_checked_without_filing(self):
