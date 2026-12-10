@@ -13,6 +13,13 @@ from test_effects import MemoryStore
 
 class TrainRepairHandoffTests(unittest.TestCase):
     def test_qa_repair_retry_follows_only_proven_interrupted_attempts(self):
+        from kit.runtime.effects import NotDelivered
+        from kit.runtime.review_repair import verified_repair_source
+        from unittest.mock import Mock
+        action=dict(criteria=["current criterion"])
+        for load in (Mock(side_effect=OSError("checkout missing")),Mock(return_value={"criteria":["changed"]})):
+            with self.assertRaises(NotDelivered):
+                verified_repair_source({},action,load=load)
         from kit.runtime.review_repair import repair_cause
         cause="qa-correction/qa"
         state=dict(stages={"8/development":["first","second"]},actions={

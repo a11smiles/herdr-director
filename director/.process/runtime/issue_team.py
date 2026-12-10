@@ -40,7 +40,7 @@ def admit_team(channel,state,issue,epoch):
             (task.get("stage")=="complete" and (previous.get("epoch")!=epoch or previous.get("readyReceipt")))):
         raise Refused("issue delivery already finished")
     key=hashlib.sha256(canonical([state["project"],epoch,issue,"issue-team"])).hexdigest()
-    if state.get("taskIntakePaused") and (previous.get("epoch")!=epoch or previous.get("readyReceipt")):
+    if state.get("taskIntakePaused") and (not previous or previous.get("readyReceipt")):
         raise Refused("new team assignment is paused")
     returned=None
     if previous.get("epoch")==epoch:

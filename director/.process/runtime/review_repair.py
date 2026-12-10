@@ -164,6 +164,18 @@ def delegate_repair(channel, issue, rejection):
         return dict(issue=issue, next="route-owner-decision", stage="development", reason=str(error))
 
 
+def verified_repair_source(cfg,action,*,load=prepare_repair_checkout):
+    import subprocess
+    from .effects import NotDelivered
+    try:
+        source=load(cfg,action)
+    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+        raise NotDelivered("repair checkout preparation failed before developer launch") from error
+    if source["criteria"]!=action["criteria"]:
+        raise NotDelivered("the rejected criteria changed before developer assignment")
+    return source
+
+
 def delegate_criterion_repair(channel,issue,verdict):
     from .admission import check_files,resource_scope
     from .broker import require_capacity
@@ -215,9 +227,7 @@ def delegate_criterion_repair(channel,issue,verdict):
                       criteria=criteria,approvedRepairFiles=paths,repairFiles=claims)
         return action
     def send(action):
-        source=prepare_repair_checkout(cfg,action)
-        if source["criteria"]!=action["criteria"]:
-            raise Refused("the rejected criteria changed before developer assignment")
+        source=verified_repair_source(cfg,action)
         spec=cfg["targets"]["development"]
         brief=("Acknowledge your assignment with process-worker ack. Read packet.json in the grant. "
                "Correct the failed criteria on the assigned PR branch within the approved file scope. "

@@ -223,7 +223,7 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
             return dict(next="await-task-checks",checks=pending.names,head=head)
         pull = packet["pull"]
         failed = failed_completion_gates(packet)
-        if self_checked and pull.get("checkRollup")!="SUCCESS" and "checks" not in failed:
+        if self_checked and pull.get("checkRollup") not in {"SUCCESS","FAILURE"} and "checks" not in failed:
             failed.append("checks")
         if "provenance" in failed:
             claims=[row for row in packet["provenance"]["claims"] if row["verdict"]=="FAILED"]

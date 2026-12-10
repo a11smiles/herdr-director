@@ -84,6 +84,12 @@ class IssueTeamTests(unittest.TestCase):
         retry=admit_team(self.channel,self.state,413,2)
         self.assertNotEqual(retry["id"],action["id"])
         self.assertEqual(admit_team(self.channel,self.state,413,2),retry)
+        self.state["epoch"]=3
+        successor=admit_team(self.channel,self.state,413,3)
+        self.assertEqual(successor["epoch"],3)
+        self.assertNotEqual(successor["id"],retry["id"])
+        with self.assertRaises(Refused):
+            admit_team(self.channel,self.state,414,3)
 
     def test_only_the_assigned_architect_can_request_a_specialist_for_its_own_issue(self):
         lead=admit_team(self.channel,self.state,413,2)

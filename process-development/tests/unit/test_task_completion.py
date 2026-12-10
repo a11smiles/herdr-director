@@ -132,6 +132,10 @@ class TaskCompletionTests(unittest.TestCase):
             pull["checkRollup"]="FAILURE"
             self.assertEqual(advance()["failed"],["checks"])
             write.assert_not_called()
+            pull.update(verifiedBillingChecks=["verified"],unresolved=["thread"])
+            self.assertEqual(advance()["failed"],["threads"])
+            pull.pop("verifiedBillingChecks")
+            pull["unresolved"]=[]
             pull["checkRollup"]="SUCCESS"
             packet["provenance"]=dict(exit=2,claims=[dict(verdict="FAILED",text=qa["report"],start=0,
                                                           end=len(qa["report"]),reason="not a commit")])
