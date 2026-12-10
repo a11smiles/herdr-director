@@ -55,6 +55,18 @@ class SkillTests(unittest.TestCase):
             self.assertTrue(specialist.is_file())
             self.assertEqual(specialist.stat().st_mode & 0o222,0)
             self.assertFalse((folder/"skill-database-migrations.md").exists())
+            for role,stage in (("reviewer","plan"),("worker","unknown-stage")):
+                with self.assertRaisesRegex(Refused,"invalid Herdr guidance role"):
+                    herdr_guidance(Path(temp)/"refused",role,stage)
+            self.assertFalse((Path(temp)/"refused").exists())
+            from unittest.mock import patch
+            import subprocess
+            for name,reply in (("failed",subprocess.CompletedProcess([],1,b"# x",b"")),
+                               ("not markdown",subprocess.CompletedProcess([],0,b"plain",b"")),
+                               ("oversized",subprocess.CompletedProcess([],0,b"# "+b"x"*262144,b""))):
+                with self.subTest(name),patch("kit.runtime.skills.subprocess.run",return_value=reply), \
+                        self.assertRaisesRegex(Refused,"unable to read the installed hc capabilities"):
+                    herdr_guidance(Path(temp)/("guidance-"+name),"worker","plan")
 
     def test_selected_guides_only_and_project_binding(self):
         with tempfile.TemporaryDirectory() as temp:
