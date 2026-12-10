@@ -114,40 +114,40 @@ def collect_due(cfg, store, now, read_queue=train_inventory, read_reviews=None, 
     for job,slot in work:
         if director_window(cfg,store.read()[1]) != window:
             break
-        if job == "coaching":
-            from .coaching import prepare_window
-            results.append(prepare_window(cfg,store,state["epoch"],slot))
-            continue
-        if job == "review-repair":
-            from .review_repair import collect
-            results.append(collect(cfg,store,state["epoch"],slot,binding,now.date()))
-            continue
-        if job == "stall-watchdog":
-            from .stall_watch import policy, tick
-            results.append(tick(cfg,store,state["epoch"],int(now.timestamp()),*policy(binding),watchdog_slot=slot))
-            continue
-        if job == "progress":
-            results.append(collect_progress(store,cfg["machine"],state["epoch"],slot,int(now.timestamp()),
-                                            lambda:read_progress(binding)))
-            continue
-        if job == "train-promotion":
-            _, record = start_slot(store,state["epoch"],job,slot,{"train-promotion"})
-            if record["state"] != "complete":
-                observation = observe(binding,slot)
-                record = stamp_promotion(store,cfg["machine"],state["epoch"],slot,observation,None)
-            results.append(record)
-            continue
-        def load():
-            if job=="question-sweep":
-                return read_questions(binding) if read_questions else status_queue(binding,"Answered")
-            if job == "completed-work-review":
-                if read_reviews is not None:
-                    return read_reviews(binding)
-                return review_inventory(binding,Path(cfg["witness"]).with_suffix(".review-evidence"))
-            return read_queue(binding, binding["project"]["train"]["readyStatus"])
-        results.append(collect_delivery_queue(store,cfg["machine"],state["epoch"],job,slot,
-                                              load))
+        results.append(collect_job(cfg,store,state,binding,job,slot,now,read_queue=read_queue,read_reviews=read_reviews,
+                                   read_questions=read_questions,read_progress=read_progress,observe=observe))
     return results
+
+
+def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,read_questions,read_progress,observe):
+    """Record one due slot of one managed job and return its journal record."""
+    if job == "coaching":
+        from .coaching import prepare_window
+        return prepare_window(cfg,store,state["epoch"],slot)
+    if job == "review-repair":
+        from .review_repair import collect
+        return collect(cfg,store,state["epoch"],slot,binding,now.date())
+    if job == "stall-watchdog":
+        from .stall_watch import policy, tick
+        return tick(cfg,store,state["epoch"],int(now.timestamp()),*policy(binding),watchdog_slot=slot)
+    if job == "progress":
+        return collect_progress(store,cfg["machine"],state["epoch"],slot,int(now.timestamp()),
+                                lambda:read_progress(binding))
+    if job == "train-promotion":
+        _, record = start_slot(store,state["epoch"],job,slot,{"train-promotion"})
+        if record["state"] != "complete":
+            observation = observe(binding,slot)
+            record = stamp_promotion(store,cfg["machine"],state["epoch"],slot,observation,None)
+        return record
+    def load():
+        if job=="question-sweep":
+            return read_questions(binding) if read_questions else status_queue(binding,"Answered")
+        if job == "completed-work-review":
+            if read_reviews is not None:
+                return read_reviews(binding)
+            return review_inventory(binding,Path(cfg["witness"]).with_suffix(".review-evidence"))
+        return read_queue(binding, binding["project"]["train"]["readyStatus"])
+    return collect_delivery_queue(store,cfg["machine"],state["epoch"],job,slot,load)
 
 
 def schedules(project):
