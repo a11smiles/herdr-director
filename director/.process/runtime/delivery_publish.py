@@ -33,12 +33,29 @@ def route_rejected_delivery(state,receipt,assessment,storage):
             state["actions"].get(task.get("artifact"),{}).get("head")!=receipt["head"]):
         return
     failed=[row for row in assessment["criteria"] if row["result"]=="failed"]
+    unverified=any(row["result"]=="unverified" for row in assessment["criteria"])
+    if failed or unverified:
+        stages=["development","conformance","qa","completion"] if failed else ["qa","completion"]
+        if failed and task.get("securityReview"):
+            stages.append("security")
+        stages.append("delivery-review")
+        remaining=task.get("historyBaseline",{}).get("remaining",{})
+        def exhausted(stage):
+            key=f'{receipt["issue"]}/{stage}'
+            return (len(state.get("stages",{}).get(key,[]))+state.get("nativeReviewCharges",{}).get(key,0)
+                    >=remaining.get(stage,5))
+        closed=[stage for stage in stages if exhausted(stage)]
+        if closed:
+            digest=save_bytes(storage,canonical(dict(gate="delivery-review",receipt=receipt,assessment=assessment)))
+            task.update(stage="adjudicate-delivery-gate",gateDecision=dict(gate="delivery-review",head=receipt["head"],
+                        receipt=receipt["action"],digest=digest,reason="stage limit",exhausted=closed))
+            return
     if failed:
         packet=dict(gate="delivery-review",issue=receipt["issue"],pr=receipt["pr"],head=receipt["head"],
                     receipt=receipt["action"],assessment=receipt["assessment"],criteria=failed)
         digest=save_bytes(storage,canonical(packet))
         task.update(stage="development",correction=digest,gateCorrection=dict(head=receipt["head"],digest=digest))
-    elif any(row["result"]=="unverified" for row in assessment["criteria"]):
+    elif unverified:
         task.update(stage="qa",rechecks=dict(task.get("rechecks",{}),qa=receipt["action"],completion=receipt["action"]))
     else:
         task["stage"]="verify-task-completion"

@@ -384,6 +384,12 @@ class ArchitectStageTests(unittest.TestCase):
             self.assertEqual(task["gateCorrection"]["head"],head)
             packet=json.loads(read_plan(Path(folder),task["correction"]))
             self.assertEqual((packet["pr"],packet["head"],packet["criteria"]),(8,head,answer["criteria"]))
+            for kind in ("failed","unverified"):
+                task.update(stage="complete",historyBaseline=dict(remaining=dict(completion=1)))
+                state["stages"]={"7/completion":["last"]}
+                route_rejected_delivery(state,receipt,dict(criteria=[dict(number=1,result=kind)]),Path(folder))
+                self.assertEqual(task["stage"],"adjudicate-delivery-gate")
+                self.assertEqual(task["gateDecision"]["exhausted"],["completion"])
 
     def test_returned_ready_pr_gets_one_new_team_for_the_verified_train_drop(self):
         from kit.runtime.issue_team import record_team_verdict

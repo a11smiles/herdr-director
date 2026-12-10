@@ -187,6 +187,15 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
                 receipt["delivery"] = dict(missingQa=delivery["missingQa"], qaWithoutExactHead=delivery["qaWithoutExactHead"],
                                            openThreads=len(delivery["unresolved"]), checks=delivery["checkRollup"],
                                            reviewedHead=delivery["reviewedHead"], draft=delivery["draft"])
+        for _ in range(8):
+            try:
+                return publish_inventory(issue,inventory,dict(receipt))
+            except Conflict:
+                continue
+        raise Conflict("scope observation lost its journal revision")
+
+    def publish_inventory(issue,inventory,receipt):
+        pull=next((p for p in inventory["pulls"] if p["state"]=="OPEN"),{})
         tip,state=store.read()
         check_epoch(state,epoch)
         if not enabled() or state["owner"]["machine"]!=cfg["machine"] or binding["slug"]!=state["project"]:
