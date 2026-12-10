@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 import sys
@@ -577,6 +578,39 @@ class ServeServicesTests(unittest.TestCase):
             "PromotionService", "AssemblyService", "ScheduledReview")] + [("close", name) for name in (
             "DeliveryWatch", "TaskPublication", "DebtService", "AssemblyService", "DirectorChannel", "ReviewService",
             "PromotionService", "ScheduledReview")])
+
+
+class HelperTests(unittest.TestCase):
+    def test_stdin_json_reads_at_most_the_limit_and_refuses_anything_longer(self):
+        for data, limit, expected in ((b'{"a": 1}', 8, {"a": 1}), (b'{"a": 1} ', 8, "too big"), (b"", 4, "bad json")):
+            with self.subTest(data=data), patch.object(sys, "stdin", Stdin(data)):
+                if expected == "too big":
+                    with self.assertRaisesRegex(Refused, "too big"):
+                        broker_cli._stdin_json(limit, "too big")
+                elif expected == "bad json":
+                    with self.assertRaises(ValueError):
+                        broker_cli._stdin_json(limit, "too big")
+                else:
+                    self.assertEqual(broker_cli._stdin_json(limit, "too big"), expected)
+
+    def test_a_governed_case_carries_owner_directions_as_measured_evidence_only_when_there_are_any(self):
+        rt = Mock(cfg={}, store=Mock(read=Mock(return_value=(1, {}))))
+        directions = [dict(id="d")]
+        for evidence, given, expected in (('{"m": 1}', directions, dict(m=1, ownerDirections=directions)),
+                                          ("not json", directions, dict(measurement="not json", ownerDirections=directions)),
+                                          ("[1]", directions, dict(measurement="[1]", ownerDirections=directions)),
+                                          ('{"m": 1}', [], None)):
+            with self.subTest(evidence=evidence, directions=bool(given)), patch.object(broker_cli, "validate_packet") as validate, \
+                    patch.object(broker_cli, "effective", return_value=given):
+                case = dict(issue=1, action="plan/a", evidence=evidence)
+                result, found = broker_cli._governed_case(rt, dict(case=case))
+                validate.assert_called_once_with(case)
+                self.assertEqual(found, given)
+                if expected is None:
+                    self.assertIs(result, case)
+                else:
+                    self.assertEqual(json.loads(result["evidence"]), expected)
+                    self.assertEqual(result["measurement"], hashlib.sha256(result["evidence"].encode()).hexdigest())
 
 
 class MainPrintTests(unittest.TestCase):

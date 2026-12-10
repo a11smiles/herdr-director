@@ -245,5 +245,53 @@ class SettleStageTests(SettleCase):
         self.assertNotIn("repairPublication", self.state["actions"]["a1"])
 
 
+class SettlementShapeTests(unittest.TestCase):
+    BASE = {"schema", "operation", "project", "issue", "stage", "cause", "epoch", "expires", "target"}
+
+    def request(self, **over):
+        request = dict(schema=1, operation="settle", project="r", issue=1, stage="plan", cause="a1", epoch=1, expires=500,
+                       target="approved")
+        request.update(over)
+        return request
+
+    def test_the_fields_a_request_may_carry_follow_from_its_operation_stage_and_target(self):
+        state = dict(actions={"a1": dict(existingPr=4), "a2": {}})
+        for name, request, verify, extra, flags in (
+                ("dispatch", self.request(operation="dispatch"), None, set(), ()),
+                ("developer result", self.request(stage="development", head="h", attribution="a", assessment="x"), None,
+                 {"head", "assessment", "attribution"}, ("dev_result",)),
+                ("developer bare", self.request(stage="development", head="h"), None, {"head"}, ("dev_result",)),
+                ("assessed stage", self.request(stage="security"), None, {"assessment"}, ("assessing",)),
+                ("handoff", self.request(stage="refinement"), None, {"assessment"}, ("handoff",)),
+                ("plan approval", self.request(), None, set(), ("plan_approval",)),
+                ("plan approval with resolution", self.request(assessment="x"), None, {"assessment"}, ("plan_approval",)),
+                ("review", self.request(target="revision-required", finding="f"), None, {"finding"}, ("reviewing",)),
+                ("unverifiable review", self.request(target="revision-required"), None, set(), ("reviewing",)),
+                ("coaching evidence", self.request(operation="ack", coaching={"s": 1}), lambda *_: None, {"coaching"}, ()),
+                ("coaching unverified", self.request(operation="ack", coaching={"s": 1}), None, set(), ())):
+            with self.subTest(name):
+                shape = broker_module.SettlementShape(request, state, verify)
+                self.assertEqual(shape.fields, self.BASE | extra)
+                for flag in ("dev_result", "assessing", "handoff", "plan_approval", "reviewing"):
+                    self.assertEqual(bool(getattr(shape, flag)), flag in flags, flag)
+        shape = broker_module.SettlementShape(self.request(stage="qa", cause="a1"), state, None)
+        self.assertEqual((bool(shape.existing_qa), bool(shape.assessing), shape.fields - self.BASE), (True, True, {"assessment"}))
+        shape = broker_module.SettlementShape(self.request(stage="qa", cause="a2"), state, None)
+        self.assertEqual((bool(shape.existing_qa), bool(shape.assessing)), (False, False))
+
+    def test_binding_an_action_decides_whether_a_resolution_or_assigned_proof_must_be_assessed(self):
+        for request, action, revised, proof, required in (
+                (self.request(), {"priorPlanReviews": ["r"]}, True, False, True),
+                (self.request(), {}, False, False, False),
+                (self.request(stage="development", head="h"), {"proofAssignment": {"p": 1}}, False, True, True),
+                (self.request(stage="development", head="h"), {"proofAssignment": {}}, False, False, False),
+                (self.request(stage="security"), {}, False, False, True)):
+            with self.subTest(request["stage"], action=action):
+                shape = broker_module.SettlementShape(request, {}, None)
+                shape.bind(action)
+                self.assertEqual((shape.revised_approval, shape.assigned_proof, shape.assessment_required),
+                                 (revised, proof, required))
+
+
 if __name__ == "__main__":
     unittest.main()
