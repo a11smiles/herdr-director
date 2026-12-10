@@ -25,6 +25,7 @@ const views = {
   ...(await import("../../mods/director/views/compliance.js")),
   ...(await import("../../mods/director/views/pm.js")),
 };
+const { A } = await import("../../mods/director/lib/automations.js");
 const models = await import("../../mods/director/lib/models.js");
 const { default: Director } = await import("../../mods/director/main.js");
 
@@ -81,13 +82,31 @@ function fixtureFull() {
   store.S.deps = { "o/app": [["o/app#1", "o/app#2"], ["o/app#2", "o/app#3"], ["x/y#5", "o/app#4"], ["o/app#6", "o/app#5"]] };
   store.S.mergedPRs = { "o/app": [{ repo: "o/app", number: 20, title: "Merged", mergedAt: now - 2 * D, createdAt: now - 4 * D, additions: 10, deletions: 5, author: "me" }] };
   H.setShared("director.rev", 1);
+  const base = { repo: "o/app", kind: "agent", agent: "claude", bypass: true, schedule: { cron: "0 * * * *" }, prompt: "Run the train.", active: true, created: now - D, machine: null };
+  A.items = [{ ...base, id: "a1", name: "Hourly train", model: "claude-sonnet-5-5", reasoning: "high" },
+    { ...base, id: "a2", name: "Failing", agent: "codex", schedule: { cron: "30 6 * * 1-5" } },
+    { ...base, id: "a3", name: "Script", kind: "script", script: "echo hi", schedule: { cron: "*/15 * * * *" } },
+    { ...base, id: "a4", name: "Once later", schedule: { once: now + 3600e3 }, agent: "copilot" },
+    { ...base, id: "a5", name: "Once done", schedule: { once: now - 3600e3 } },
+    { ...base, id: "a6", name: "Paused", active: false, repo: "o/other" }];
+  A.state = { once: { a5: now - 3600e3 }, directors: {} };
+  A.seen = {}; A.sched = { installed: true };
+  A.runs = {
+    a1: [{ id: "r1", state: "live", started: now - 60000, address: "t1", space: "s1", session: "abc", agent: "claude", repo: "o/app", branch: "b", worktree: "/w" }],
+    a2: [{ id: "r2", state: "failed", started: now - 7200e3, ended: now - 7000e3, exit: 2, error: "boom", agent: "codex", kind: "agent", screen: "oops" }, { id: "r3", state: "done", started: now - 9000e3, ended: now - 8900e3, exit: 0, manual: true, kept: true, clone: "/c" }],
+    a3: [{ id: "r4", state: "skipped", started: now - 1000 }, { id: "r5", state: "failed", schedulerRecovered: true, started: now - 5000, ended: now - 4000 }],
+  };
 }
 
-const ALLOWED = { newSession: ['div.child("")'], pm: ['div.child("")'] };
+const ALLOWED = { newSession: ['div.child("")'], pm: ['div.child("")'], automationsView: ['div.child("")'] };
 // Known defects, kept as expected failures: the app rejects an empty child (see tests/render/README.md).
 test("new-session dialog draws no empty child when no agent is installed", { todo: "views/dialogs.js:165 child(\"\") when no agent is known" }, () => {
   fixture();
   assert.deepEqual(drawAll("newSession", views.newSession, {}, {}, 1).problems, []);
+});
+test("an automation's run list draws no empty child for a run that has not ended", { todo: "views/automations.js:294 child(\"\") when a run has no ended time" }, () => {
+  fixture();
+  assert.deepEqual(drawAll("automationsView", views.automationsView, {}, { "auto.sel": "a1" }, 1).problems, []);
 });
 test("roadmap bars narrower than 80px draw no empty child", { todo: "views/pm.js:467 child(\"\") for a narrow bar" }, () => {
   fixture();
@@ -149,7 +168,10 @@ const SCENARIOS = [
   ["pm roadmap", "pm", {}, { "pm.tab": "roadmap" }], ["pm roadmap tasks", "pm", {}, { "pm.tab": "roadmap", "rm.zoom": "week", "rm.tasks": true, "rm.done": true }],
   ["history", "history"], ["history selected", "history", {}, { history: "h1" }], ["alerts", "alerts"], ["alerts selected", "alerts", {}, { alert: "t1" }], ["machines", "machinesView"], ["machines remote", "machinesView", {}, { machine: "remote" }],
   ["newSession", "newSession"], ["settings", "settingsView"], ["repos", "reposView"], ["repos start", "reposView", { start: { step: "folder", repo: "o/app", machine: null } }],
-  ["menu", "menuView", MENU], ["automations", "automationsView"], ["automations new", "automationsView", {}, { "auto.sel": "new" }], ["compliance", "complianceView"],
+  ["menu", "menuView", MENU], ["automations", "automationsView"], ["automations new", "automationsView", {}, { "auto.sel": "new" }],
+  ...["a1", "a2", "a3", "a4", "a5", "a6", "a7"].map((id) => [`automation ${id}`, "automationsView", {}, { "auto.sel": id }]), ["automation run", "automationsView", {}, { "auto.sel": "a2", "auto.run": "r2" }],
+  ["automation live run", "automationsView", {}, { "auto.sel": "a1", "auto.run": "r1" }],
+  ["nav automations list", "nav", {}, { view: "automations", "auto.sel": "a2" }], ["alerts failed run", "alerts", {}, { alert: "auto:r2" }], ["nav alerts auto", "nav", {}, { view: "alerts", alert: "auto:r2" }], ["compliance", "complianceView"],
 ];
 const VIEW_OF = { rail: "rail", topbar: "topbar", status: "status", nav: "nav", dashboard: "dashboard", control: "control", controlMachines: "controlMachines", controlUsage: "controlUsage" };
 const MODES = ["full", "bare", "alt"];
@@ -211,5 +233,7 @@ function alt() {
   for (const it of proj.items) { it.iteration = null; it.estimate = null; it.status = it.status === "Done" ? "Todo" : "Done"; it.closedAt = null; it.assignees = []; it.labels = [{ name: "x", color: "ff0000" }]; it.start = null; it.target = null; }
   proj.items[0].type = "Question"; proj.items[0].status = "Answered";
   store.S.deps = { "o/app": [] };
+  A.state = { directors: { "o/app": null }, once: {} }; A.sched = { installed: false, error: "no python" };
+  A.items.push({ repo: "o/app", id: "a7", name: "Wide", kind: "agent", agent: "codex", schedule: { cron: "0 0 1 1 *" }, active: true, prompt: "p" });
   store.S.last = { github: null, machines: now - 99999999, usage: null };
 }
