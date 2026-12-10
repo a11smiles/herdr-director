@@ -1,3 +1,4 @@
+from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock
@@ -22,3 +23,11 @@ class CommissionTests(unittest.TestCase):
             submit(att);w.observe.assert_called_once()
             trust.verify.assert_called_with(att,"sig","process-handoff")
             with self.assertRaises(Refused):submit(att)
+
+    def test_only_a_challenge_nonce_issued_in_the_directory_can_be_presented(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            req=challenge(tmp,"project","machine",clock=lambda:1)
+            for nonce in (None,"abc","g"*64,req["nonce"].upper(),7):
+                with self.subTest(nonce=nonce),self.assertRaisesRegex(Refused,"invalid commissioning nonce"):
+                    enroll(tmp,dict(req,nonce=nonce),{},"sig",Mock(),Mock(),Mock(),clock=lambda:2)
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()),[req["nonce"]])
