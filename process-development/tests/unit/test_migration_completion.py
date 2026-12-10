@@ -65,6 +65,12 @@ class MigrationCompletionTests(unittest.TestCase):
         self.packet["qaGate"]=dict(required=False)
         self.assertIn("original-qa",self.advance()["failed"])
         self.writer.assert_not_called()
+        self.pull["signedQa"]=dict(issue=7,pr=8,head=self.head,criteria=["one"],receipt="r",assessment="a")
+        self.packet["metadata"]["current"]=False
+        from unittest.mock import patch
+        with patch("kit.runtime.pull_review.refresh_attribution",side_effect=lambda *_:self.packet["metadata"].update(current=True)) as repair:
+            self.assertEqual(self.advance()["next"],"complete")
+        repair.assert_called_once_with(self.config,8,self.head)
 
     def test_broker_keeps_completion_receipt_without_new_actors_or_repeat_verification(self):
         store=MemoryStore()

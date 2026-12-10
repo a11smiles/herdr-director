@@ -33,6 +33,13 @@ def complete_existing(binding, issue, pull, storage, fence, *, measure=review_pa
     if starting not in set(tracker["openStatuses"]) | set(completion["finished"]):
         raise Refused("existing task no longer has an eligible tracker status")
     packet = measure(binding,issue,number,head)
+    proof=pull.get("signedQa") or {}
+    if (proof.get("head")==head and proof.get("pr")==number and proof.get("issue")==issue
+            and packet["metadata"].get("valid") and not packet["metadata"]["current"]):
+        from .pull_review import refresh_attribution
+        fence()
+        refresh_attribution(binding,number,head)
+        packet=measure(binding,issue,number,head)
     task, pr = packet["task"], packet["pull"]
     if (pr["state"]!="OPEN" or pr["head"]!=head or pr["pr"]!=number or pr["base"]!=binding["branch"]
             or task["issue"]!=issue or task["base"]!=pull["delivery"]["base"] or pr["pendingChecks"]
@@ -41,7 +48,10 @@ def complete_existing(binding, issue, pull, storage, fence, *, measure=review_pa
     failed = failed_completion_gates(packet)
     # The old workflow's checked criteria and required independent QA matrix are the original handoff.
     # Never synthesize a signed worker receipt from a historical assertion.
-    if (not packet["qaGate"].get("required") or not packet["qaGate"].get("passed") or not task["criteria"]
+    signed=(proof.get("issue")==issue and proof.get("pr")==number and proof.get("head")==head and
+            proof.get("receipt") and proof.get("assessment") and proof.get("criteria")==[r["text"] for r in task["criteria"]])
+    verified=packet["qaGate"].get("passed") if packet["qaGate"].get("required") else signed
+    if (not verified or not task["criteria"]
             or len(task["criteria"])!=pull["delivery"]["criteria"]
             or any(not row["ticked"] or not (task["qaRecords"].get(str(row["number"])) or {}).get("evidence","").startswith(head+" ")
                    for row in task["criteria"])):
@@ -50,7 +60,7 @@ def complete_existing(binding, issue, pull, storage, fence, *, measure=review_pa
         failed.append("security")
     if packet.get("ownerReviewDependencies"):
         failed.append("dependencies")
-    receipt = save_bytes(storage,canonical(dict(planGate=pull["planGate"],packet=packet)))
+    receipt = save_bytes(storage,canonical(dict(planGate=pull["planGate"],signedQa=proof,packet=packet)))
     if failed:
         return dict(next="resolve-existing-pr-gates",pr=number,head=head,failed=failed,evidence=receipt)
     with checkout(binding) as trusted:
@@ -88,6 +98,17 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
                 continue
             if (saved["inventory"]["issue"],pull["pr"],pull["head"])!=(int(key),entry["pr"],entry["head"]):
                 raise Refused("migration archive differs from registered task")
+            from .issue_team import adopted_qa_recheck
+            recheck=adopted_qa_recheck(snapshot,int(key),entry)
+            for receipt in reversed(snapshot.get("stages",{}).get(f"{key}/qa",[])):
+                qa=snapshot["actions"][receipt]
+                if (qa.get("existingPr"),qa.get("inputHead"))!=(pull["pr"],pull["head"]):
+                    continue
+                if (qa.get("status")=="settled" and qa.get("disposition")=="approved" and qa.get("assessment")
+                        and (not recheck or qa.get("recheckVerdict")==recheck)):
+                    pull["signedQa"]=dict(issue=int(key),pr=pull["pr"],head=pull["head"],criteria=qa["criteria"],
+                                          receipt=receipt,assessment=qa["assessment"])
+                break
             outcome=complete(binding,int(key),pull,archive,fence)
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
             # Recovery must retry an interrupted status write even if the issue and PR timestamps did not change.
