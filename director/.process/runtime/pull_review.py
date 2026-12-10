@@ -344,7 +344,7 @@ TASK = """query($owner:String!,$repo:String!,$issue:Int!) {
 }"""
 
 
-def task_evidence(binding,issue,pr,head,read=query):
+def task_evidence(binding,issue,pr,head,read=query,*,require_ticked=True):
     if type(issue) is not int or issue < 1:
         raise Refused("positive Task number required")
     slug = binding["slug"]
@@ -373,7 +373,7 @@ def task_evidence(binding,issue,pr,head,read=query):
     parser = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/criteria.py"))
     body = task["body"]
     return dict(issue=issue,node=task["id"],base=target,pullBase=link["baseRefOid"],criteria=parser["parse"](body),
-                qaRecords=parser["ledger"](body),criterionProblems=parser["problems"](body))
+                qaRecords=parser["ledger"](body),criterionProblems=parser["problems"](body,require_ticked=require_ticked))
 
 
 def review_patch(root,pr,head,base,since,archive):

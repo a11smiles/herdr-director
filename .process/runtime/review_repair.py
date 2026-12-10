@@ -137,11 +137,12 @@ def prepare_repair_checkout(cfg, action):
             or pulls[0]["head"]!=action["inputHead"] or pulls[0]["base"]!=binding["branch"]
             or (pulls[0]["headRepository"] or "").casefold()!=cfg["project"].casefold()):
         raise Refused("repair checkout requires the registered task's current PR head")
-    task = task_evidence(binding, action["issue"], action["repairPr"], action["inputHead"])
+    criterion_repair = bool(action.get("qaRejection") or action.get("deliveryRejection"))
+    task = task_evidence(binding, action["issue"], action["repairPr"], action["inputHead"], require_ticked=not criterion_repair)
     if task["criterionProblems"] or not task["criteria"]:
         raise RepairCriteriaMissing("repair requires the linked Task's written acceptance criteria")
     pinned = materialize_source(cfg, dict(ref=f"refs/pull/{action['repairPr']}/head", revision=action["inputHead"]))
-    if action.get("qaRejection") or action.get("deliveryRejection"):
+    if criterion_repair:
         return dict(root=pinned["repository"],branch=pulls[0]["branch"],criteria=[row["text"] for row in task["criteria"]])
     reference = conflict_reference(Path(cfg["witness"]).with_suffix(".build-evidence"), action["trainRejection"])
     return dict(root=pinned["repository"],branch=pulls[0]["branch"], repairReference=materialize_source(cfg,reference),
