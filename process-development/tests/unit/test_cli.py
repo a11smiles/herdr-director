@@ -29,7 +29,9 @@ class CliTests(unittest.TestCase):
             result = subprocess.run([PROGRAM.parents[1] / "scripts/open-pr.sh", "--review",
                                      "[performance review] fixture", "body"], cwd=root, text=True,
                                     env=dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
-                                             PROCESS_PROJECT_ROOT=str(root)), capture_output=True, timeout=15)
+                                             PROCESS_PROJECT_ROOT=str(root)), capture_output=True, timeout=15,
+                                    # A job started with & ignores SIGINT and the child inherits that; the test needs the default.
+                                    preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
             self.assertTrue((root / "requests").exists(), result.stderr)
             self.assertEqual((root / "requests").read_text().splitlines(), ["pr status --json number,url,state"])
             self.assertNotEqual(result.returncode, 0)
