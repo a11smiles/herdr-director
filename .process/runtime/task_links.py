@@ -54,6 +54,35 @@ def require_parent_room(cfg,store,state,size):
     raise Refused(f"{reason}. Placement requires the product owner's decision ({key}).")
 
 
+def pending_changed(current,state,key,target):
+    return current["epoch"]!=state["epoch"] or current.get("pendingTaskLinks",{}).get(key)!=target
+
+
+def settle_pending(owned,store,binding,parent,child,state,target,exists,refused,measure,write):
+    """Attach and clear the journaled pending link; None asks the caller to re-read and retry."""
+    key=str(parent)
+    if not exists and not refused:
+        if pending_changed(owned()[1],state,key,target):
+            return None
+        write(binding,parent,target)
+        if target not in measure(binding,parent,adding=target)["tasks"]:
+            raise Refused("pending Task link requires hosted readback")
+        exists=True
+    tip,current=owned()
+    if pending_changed(current,state,key,target):
+        return None
+    del current["pendingTaskLinks"][key]
+    try:
+        store.append(tip,current)
+    except Conflict:
+        return None
+    if target!=child:
+        return None
+    if not exists:
+        raise Refused(f"Requirement #{parent} no longer has room in its iteration for Task #{child}")
+    return dict(requirement=parent,task=child,linked=True)
+
+
 def link_task(cfg,store,binding,parent,child,enabled,*,measure=requirement_size,write=attach):
     if type(parent)!=int or type(child)!=int or min(parent,child)<1 or parent==child:
         raise Refused("link requires distinct positive Requirement and Task numbers")
@@ -83,24 +112,7 @@ def link_task(cfg,store,binding,parent,child,enabled,*,measure=requirement_size,
                 except Conflict:
                     pass
                 continue
-            if not exists and not refused:
-                _,current=owned()
-                if current["epoch"]!=state["epoch"] or current.get("pendingTaskLinks",{}).get(key)!=target:
-                    continue
-                write(binding,parent,target)
-                if target not in measure(binding,parent,adding=target)["tasks"]:
-                    raise Refused("pending Task link requires hosted readback")
-                exists=True
-            tip,current=owned()
-            if current["epoch"]!=state["epoch"] or current.get("pendingTaskLinks",{}).get(key)!=target:
-                continue
-            del current["pendingTaskLinks"][key]
-            try:
-                store.append(tip,current)
-            except Conflict:
-                continue
-            if target==child:
-                if not exists:
-                    raise Refused(f"Requirement #{parent} no longer has room in its iteration for Task #{child}")
-                return dict(requirement=parent,task=child,linked=True)
+            result=settle_pending(owned,store,binding,parent,child,state,target,exists,refused,measure,write)
+            if result:
+                return result
         raise Conflict("Task linking needs journal reconciliation")
