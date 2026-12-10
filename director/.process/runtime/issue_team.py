@@ -223,7 +223,9 @@ def team_status(channel,state,issue):
     elif task and (stage=="recover-development" or (not task.get("active") and correction_for_head(state,issue,task))):
         stage="development"
     elif not task and prior.get("pr"):
+        recheck=adopted_qa_recheck(state,issue,prior)
         qa=next((row for row in rows if row.get("existingPr")==prior["pr"] and row.get("inputHead")==prior["head"]
+                 and (not recheck or row.get("recheckVerdict")==recheck)
                  and row["stage"]=="qa" and row["status"]=="settled" and row.get("disposition")=="approved"),None)
         if rejection_for_assignment(state,dict(prior,issue=issue)) or rejected_criterion(state,issue,prior):
             stage="development"
@@ -260,6 +262,14 @@ def team_feedback(cfg,rows):
         return load_review(cfg,latest)
     if latest.get("existingPr") and latest.get("assessment"):
         return json.loads(read_plan(Path(cfg["witness"]).with_suffix(".qa-evidence"),latest["assessment"]))
+
+
+def adopted_qa_recheck(state,issue,pull):
+    lead=state["actions"].get(state.get("issueTeams",{}).get(str(issue)),{})
+    verdict=lead.get("reviewVerdict") or {}
+    if (lead.get("qaRecheck") and lead["qaRecheck"]==verdict.get("action") and
+            (verdict.get("pr"),verdict.get("head"))==(pull.get("pr"),pull.get("head"))):
+        return lead["qaRecheck"]
 
 
 def rejected_qa(state,issue,pull):
@@ -319,7 +329,7 @@ def wake_architect(channel,area,state,lead):
                     (row["status"]=="settled" or (row["status"]=="launched" and
                      row["architectRequest"].get("selfStage") and row.get("terminal")==lead["terminal"])))
     ci=ci_wakeup(channel,area) if channel.enabled() else None
-    if not receipts and not ci:
+    if not receipts and not ci and not lead.get("reviewVerdict"):
         return
     task=state.get("tasks",{}).get(str(lead["issue"]),{})
     started=(task.get("started") or {}).get("plan")

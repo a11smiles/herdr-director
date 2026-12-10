@@ -188,10 +188,6 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
             retry=recheck_corrected_metadata(trusted,pr,head,fence)
             if retry:
                 return dict(next="await-task-checks",checks=["pr-metadata"],head=head,metadataRun=retry)
-        if self_checked and pull.get("checkRollup")!="SUCCESS":
-            if initial.get("valid") is False:
-                return correction()
-            return dict(next="await-task-checks",checks=pull["pendingChecks"],head=head,rollup=pull.get("checkRollup"))
         review = initial["evidence"]["risk"]["intermediate"]
         recorded = task.get("securityReview") or {}
         current_review = recorded.get("head")==head and bool(recorded.get("base")) and recorded["base"]==pull.get("baseOid")
@@ -211,6 +207,8 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
             resolve_verified(trusted,action,packet,report,pull["unresolved"],fence)
         if initial.get("valid") is False:
             return correction()
+        if self_checked and pull.get("checkRollup")!="SUCCESS":
+            return dict(next="await-task-checks",checks=pull["pendingChecks"],head=head,rollup=pull.get("checkRollup"))
         try:
             packet = measure(trusted,issue,pr,head)
         except ReviewChecksPending as pending:

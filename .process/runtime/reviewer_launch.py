@@ -168,7 +168,11 @@ def delegate_existing_qa(channel,issue,*,expected=None):
     if not criteria:
         raise Refused("existing QA needs written acceptance criteria")
     identity=dict(issue=issue,pr=pr,head=head)
+    from .issue_team import adopted_qa_recheck
+    recheck=adopted_qa_recheck(state,issue,identity)
     cause="existing-pr-qa/"+hashlib.sha256(canonical(dict(**identity,criteria=criteria))).hexdigest()
+    if recheck:
+        cause+="/recheck/"+recheck
     if expected is not None and expected["cause"]!=cause:
         raise Refused("reserved QA candidate changed before recovery")
     def handoff(action):
@@ -177,7 +181,7 @@ def delegate_existing_qa(channel,issue,*,expected=None):
     existing=next((a for a in state["actions"].values() if a["cause"]==cause),None)
     if existing and existing.get("transport")!="not-sent":
         return handoff(existing)
-    if all(row["ticked"] and task["qaRecords"].get(str(row["number"]),{}).get("evidence","").startswith(head+" ")
+    if not recheck and all(row["ticked"] and task["qaRecords"].get(str(row["number"]),{}).get("evidence","").startswith(head+" ")
            for row in task["criteria"]) and not task["criterionProblems"]:
         return dict(next="resume-existing-pr",**identity,qa="verified")
     checks=inspect_pull(binding,pr,head)
@@ -194,12 +198,15 @@ def delegate_existing_qa(channel,issue,*,expected=None):
            "Use the process-worker executable under /run/process-grant. The broker records the result.")
     def admit(current,*args):
         if (current["owner"]!=state["owner"] or not channel.enabled() or current.get("taskIntakePaused")
-                or current.get("migrationInventory",{}).get(str(issue),{}).get("pr")!=pr):
+                or current.get("migrationInventory",{}).get(str(issue),{}).get("pr")!=pr
+                or adopted_qa_recheck(current,issue,identity)!=recheck):
             raise Refused("existing PR QA admission changed")
         if not any(a["cause"]==cause for a in current["actions"].values()):
             require_capacity(current,channel.broker.capacity,issue)
         action=reserve(current,*args,existing_qa=head)
         action.update(existingPr=pr,inputHead=head,criteria=criteria)
+        if recheck:
+            action["recheckVerdict"]=recheck
         return action
     with review_checkout(binding) as source:
         git=["git","-c","core.hooksPath=/dev/null","-C",source["root"]]

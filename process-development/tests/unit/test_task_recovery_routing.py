@@ -16,7 +16,10 @@ class RecoveryRoutingTests(unittest.TestCase):
         state["issueTeams"]={"41":"lead"}
         self.channel.dispatch.return_value=lead
         pending=assignment(state,"41",state["tasks"]["41"])
-        self.assertFalse(launch_pending(self.channel,None,state["owner"],1,"41",pending))
+        for status in ("acknowledged","launched"):
+            lead["status"]=status
+            self.assertFalse(launch_pending(self.channel,None,state["owner"],1,"41",pending),status)
+        self.channel.dispatch.assert_not_called()
 
     def setUp(self):
         self.store = MemoryStore()

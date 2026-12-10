@@ -20,8 +20,12 @@ def route_rejected_delivery(state,receipt,assessment,storage):
     task=state.get("tasks",{}).get(str(receipt["issue"]),{})
     if not task:
         lead=state.get("actions",{}).get(state.get("issueTeams",{}).get(str(receipt["issue"])))
-        if lead and lead.get("reviewVerdict")==receipt and any(r["result"]=="failed" for r in assessment["criteria"]):
-            lead["criterionRejection"]=receipt["action"]
+        if lead and lead.get("reviewVerdict")==receipt:
+            results={row["result"] for row in assessment["criteria"]}
+            if "failed" in results:
+                lead["criterionRejection"]=receipt["action"]
+            elif "unverified" in results:
+                lead["qaRecheck"]=receipt["action"]
         return
     published=task.get("publication") or {}
     if (task.get("stage")!="complete" or task.get("active") or

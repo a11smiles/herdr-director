@@ -108,10 +108,13 @@ class TaskCompletionTests(unittest.TestCase):
                 source["qaRecords"]={"1":dict(evidence=head+" 2 tests passed")}
             ledger.side_effect=tick
             state["actions"]["approval"]["verificationKind"]="architect-self-check"
-            for rollup in (None,"PENDING","FAILURE"):
+            for rollup in (None,"PENDING"):
                 pull["checkRollup"]=rollup
                 self.assertEqual(advance()["next"],"await-task-checks")
                 write.assert_not_called()
+            pull["checkRollup"]="FAILURE"
+            self.assertEqual(advance()["next"],"review-task-security")
+            write.assert_not_called()
             # The hosted metadata check cannot turn green until the architect can fix its report.
             invalid=dict(current=False,valid=False,malformed=True,evidence={"head":head},validationReport="invalid metadata block")
             result=complete_task(binding,state,7,storage,storage,Mock(),inspect=Mock(return_value=pull),

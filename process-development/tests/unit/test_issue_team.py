@@ -195,6 +195,10 @@ class IssueTeamTests(unittest.TestCase):
             for _ in range(2):
                 wake_architect(self.channel,area,self.state,lead)
             send.assert_called_once()
+            lead["reviewVerdict"]=dict(action="review",status="Not Ready")
+            for _ in range(2):
+                wake_architect(self.channel,area,self.state,lead)
+            self.assertEqual(send.call_count,2)
 
     def test_team_releases_only_after_its_own_ready_verdict_is_published(self):
         from kit.runtime.issue_team import record_team_verdict
@@ -224,6 +228,14 @@ class ArchitectStageTests(unittest.TestCase):
                                     disposition="revision-required",assessment="signed")
         receipt=dict(issue=7,pr=8,head=head,action="review",assessment="signed",status="Not Ready")
         record_team_verdict(s,7,receipt,approved=False)
+        route_rejected_delivery(s,receipt,dict(criteria=[dict(number=1,result="unverified")]),None)
+        self.assertEqual(team_status(channel,s,7)["stage"],"qa")
+        from kit.runtime.dispatch import reserve
+        s["stages"]["7/qa"]=["qa"]
+        retry=reserve(s,7,"qa","existing-pr-qa/recheck/review",1,existing_qa=head)
+        retry.update(existingPr=8,inputHead=head,recheckVerdict="review",status="settled",disposition="approved")
+        self.assertEqual(team_status(channel,s,7)["stage"],"await-publication-verification")
+        self.assertEqual(reserve(s,7,"qa",retry["cause"],1,existing_qa=head)["id"],retry["id"])
         route_rejected_delivery(s,receipt,dict(criteria=[dict(number=1,result="failed",evidence="wrong bytes")]),None)
         self.assertEqual(team_status(channel,s,7)["role"],"developer")
         s["migrationInventory"]["7"]["head"]="b"*40
