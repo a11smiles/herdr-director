@@ -171,6 +171,13 @@ def publish_task(binding,state,issue,source,storage,qa_storage,fence,*,lookup=br
                 raise Refused("PR changed before publishing the corrected description")
             update(binding,existing["pr"],amended)
         if not existing:
+            # The project opener runs gh against this checkout. A single-branch
+            # clone initially tracks only the base, even after pushing the task.
+            git(checkout,"remote","set-branches","--add","origin",branch)
+            git(checkout,"fetch","--no-tags","origin",ref+":refs/remotes/origin/"+branch)
+            if git(checkout,"rev-parse","refs/remotes/origin/"+branch)!=head:
+                raise Refused("task branch changed before PR creation")
+            git(checkout,"branch","--set-upstream-to=origin/"+branch,branch)
             body = Path(tmp)/"pr.md"
             body.write_text(handoff["body"])
             fence()

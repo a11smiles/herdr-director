@@ -35,7 +35,9 @@ class TaskPublicationTests(unittest.TestCase):
             writer.chmod(0o755)
             opener = checkout/"opener.sh"
             hosted = root/"hosted"
-            opener.write_text(f'#!/bin/sh\nset -eu\ntest "$1" = 7\ntest ! -e "{hosted}"\ncp "$3" "{hosted}"\n')
+            opener.write_text(f'#!/bin/sh\nset -eu\ntest "$1" = 7\ntest ! -e "{hosted}"\n'
+                              'test "$(git rev-parse @{upstream})" = "$(git rev-parse HEAD)"\n'
+                              f'cp "$3" "{hosted}"\n')
             opener.chmod(0o755)
             git(checkout,"add",".")
             git(checkout,"commit","-qm","Base")
