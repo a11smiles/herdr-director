@@ -7,6 +7,21 @@ from kit.runtime.issue_team import admit_team,member_request
 
 
 class IssueTeamTests(unittest.TestCase):
+    def test_self_qa_records_the_identity_of_the_architect_who_actually_runs_it(self):
+        from kit.runtime.effects import bind_architect,team_request
+        architect=dict(role="application-architect",harness="claude",model="architect-model")
+        qa=dict(harness="codex",model="qa-model")
+        self.channel.cfg["targets"]=dict(refinement=architect,qa=qa)
+        lead=admit_team(self.channel,self.state,413,2)
+        lead.update(status="acknowledged",terminal="lead")
+        action=dict(id="self-qa",epoch=2,issue=413,stage="qa",assignedAgent=qa)
+        token=team_request.set(dict(lead=lead["id"],selfStage="qa"))
+        try:
+            bind_architect(self.state,action)
+        finally:
+            team_request.reset(token)
+        self.assertEqual(action["assignedAgent"],dict(harness="claude",model="architect-model"))
+
     def test_only_the_architect_can_release_a_team_security_assignment(self):
         from kit.runtime.issue_team import team_status
         from kit.runtime.reviewer_launch import security_launch_allowed

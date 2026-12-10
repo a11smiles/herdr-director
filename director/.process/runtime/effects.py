@@ -32,6 +32,11 @@ def bind_architect(state,action):
                 or state.get("issueTeams",{}).get(str(action["issue"]))!=lead["id"]):
             raise Refused("issue architect assignment changed before dispatch")
         action["architectRequest"]=request
+        if request.get("selfStage"):
+            if "assignedAgent" in lead:
+                action["assignedAgent"]=dict(lead["assignedAgent"])
+            else:
+                action.pop("assignedAgent",None)
         if request.get("selfStage")=="qa":
             action["verificationKind"]="architect-self-check"
         state.setdefault("workerLaunchParents",{})[action["id"]]=lead["terminal"]

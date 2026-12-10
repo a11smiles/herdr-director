@@ -73,6 +73,9 @@ def admit_team(channel,state,issue,epoch):
     if existing is None:
         state["actions"][key]=dict(id=key,epoch=epoch,issue=issue,stage="issue-team",
                                    cause="issue-assignment",ordinal=1,status="reserved")
+        target=channel.cfg.get("targets",{}).get("refinement",{})
+        if target:
+            state["actions"][key]["assignedAgent"]={field:target[field] for field in ("harness","model") if field in target}
         if returned:
             state["actions"][key]["trainDrop"]=returned
         if previous.get("disposition")=="interrupted":
@@ -110,6 +113,8 @@ def assign(channel,issue,state):
         target=checkout(cfg["checkoutRoot"],source["repository"],cfg["project"],action["id"],source["revision"],writable=False)
         area=target.parent
         spec=cfg["targets"]["refinement"]
+        if "assignedAgent" in action:
+            spec=dict(spec,**action["assignedAgent"])
         brief=(f"You own the delivery team for issue #{issue} until the PR is ready. "
                "Use the workspace tool. Acknowledge with /run/process-grant/process-worker ack. "
                "Run /run/process-kit/bin/process-director resume to read your issue status and available role. "
