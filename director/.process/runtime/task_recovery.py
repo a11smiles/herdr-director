@@ -63,6 +63,9 @@ def launch_pending(channel,area,owner,epoch,key,row):
     if any(review["issue"]==issue and current_assignment(live,receipt)
            for receipt,review in live.get("reviewAssignments",{}).items()):
         return True
+    lead=live["actions"].get(live.get("issueTeams",{}).get(key),{})
+    if lead.get("epoch")==epoch and lead["status"]=="acknowledged":
+        return False
     try:
         require_capacity(live,channel.broker.capacity,issue)
         if row["next"]=="recover-development":

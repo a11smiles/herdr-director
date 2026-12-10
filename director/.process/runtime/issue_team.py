@@ -28,6 +28,17 @@ def admit_team(channel,state,issue,epoch):
     if str(issue) in state.get("landedTasks",{}) or task.get("stage") in {"done","complete"}:
         raise Refused("issue delivery already finished")
     key=hashlib.sha256(canonical([state["project"],epoch,issue,"issue-team"])).hexdigest()
+    previous=state["actions"].get(state.get("issueTeams",{}).get(str(issue)),{})
+    returned=None
+    if previous.get("epoch")==epoch:
+        key=previous["id"]
+        if previous.get("readyReceipt"):
+            from .review_repair import rejection_for_assignment
+            rejection=rejection_for_assignment(state,dict(prior,issue=issue))
+            if rejection:
+                returned=hashlib.sha256(canonical(rejection)).hexdigest()
+                if returned!=previous.get("trainDrop"):
+                    key=hashlib.sha256(canonical([key,returned])).hexdigest()
     existing=state["actions"].get(key)
     if existing is None or (existing["status"]=="reserved" and existing.get("transport")=="not-sent"):
         if channel.broker.capacity:
@@ -44,6 +55,8 @@ def admit_team(channel,state,issue,epoch):
     if existing is None:
         state["actions"][key]=dict(id=key,epoch=epoch,issue=issue,stage="issue-team",
                                    cause="issue-assignment",ordinal=1,status="reserved")
+        if returned:
+            state["actions"][key]["trainDrop"]=returned
         state.setdefault("issueTeams",{})[str(issue)]=key
     return state["actions"][key]
 

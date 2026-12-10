@@ -150,6 +150,43 @@ class IssueTeamTests(unittest.TestCase):
 
 
 class ArchitectStageTests(unittest.TestCase):
+    def test_failed_delivery_criterion_returns_same_pr_to_development_and_rechecks_qa(self):
+        import tempfile
+        from pathlib import Path
+        from kit.runtime.delivery_publish import route_rejected_delivery
+        from kit.runtime.plans import read_plan
+        import json
+        head="b"*40
+        task=dict(stage="complete",artifact="dev",publication=dict(pr=8,head=head),criteria=["Original criterion"])
+        state=dict(tasks={"7":task},actions={"dev":{"head":head}})
+        receipt=dict(issue=7,head=head,pr=8,action="review",assessment="report")
+        answer=dict(criteria=[dict(number=1,result="failed",evidence="Expected file is missing")])
+        with tempfile.TemporaryDirectory() as folder:
+            route_rejected_delivery(state,dict(receipt,head="c"*40),answer,Path(folder))
+            self.assertEqual(task["stage"],"complete")
+            route_rejected_delivery(state,receipt,answer,Path(folder))
+            self.assertEqual(task["stage"],"development")
+            self.assertEqual(task["gateCorrection"]["head"],head)
+            packet=json.loads(read_plan(Path(folder),task["correction"]))
+            self.assertEqual((packet["pr"],packet["head"],packet["criteria"]),(8,head,answer["criteria"]))
+
+    def test_returned_ready_pr_gets_one_new_team_for_the_verified_train_drop(self):
+        from kit.runtime.issue_team import record_team_verdict
+        state=new_state("org/repo")
+        head="b"*40
+        state.update(epoch=1,owner=dict(machine="host"),migrationInventory={"7":dict(next="resume-existing-pr",pr=8,head=head)})
+        channel=SimpleNamespace(cfg=dict(machine="host"),enabled=lambda:True,broker=SimpleNamespace(capacity=None))
+        old=admit_team(channel,state,7,1)
+        verdict=dict(action="review",pr=8,head=head,status="Ready")
+        record_team_verdict(state,7,verdict,approved=True)
+        drop=dict(drop=dict(pr=8,head=head,reason="conflict"),slot="new-train")
+        state["repairQueue"]=dict(epoch=1,routes=[dict(issue=7,next="verify-existing-pr",trainRejection=drop)])
+        fresh=admit_team(channel,state,7,1)
+        self.assertNotEqual(fresh["id"],old["id"])
+        self.assertEqual(admit_team(channel,state,7,1)["id"],fresh["id"])
+        record_team_verdict(state,7,verdict,approved=True)
+        self.assertEqual(admit_team(channel,state,7,1)["id"],fresh["id"])
+
     def test_returning_pr_routes_only_its_latest_failed_qa_head_to_development(self):
         from kit.runtime.issue_team import rejected_qa
         state=new_state("r")

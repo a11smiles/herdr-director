@@ -8,6 +8,16 @@ from test_effects import MemoryStore
 
 
 class RecoveryRoutingTests(unittest.TestCase):
+    def test_observing_the_same_lead_does_not_reset_the_specialist_handoff_deadline(self):
+        from kit.runtime.task_recovery import assignment,launch_pending
+        state=self.store.state
+        lead=dict(id="lead",issue=41,stage="issue-team",epoch=1,status="acknowledged",terminal="t2")
+        state["actions"]["lead"]=lead
+        state["issueTeams"]={"41":"lead"}
+        self.channel.dispatch.return_value=lead
+        pending=assignment(state,"41",state["tasks"]["41"])
+        self.assertFalse(launch_pending(self.channel,None,state["owner"],1,"41",pending))
+
     def setUp(self):
         self.store = MemoryStore()
         state = self.store.state

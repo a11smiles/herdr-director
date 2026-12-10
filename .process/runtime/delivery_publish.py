@@ -11,8 +11,28 @@ from .dispatch import Refused,check_epoch
 from .delivery_review import verify_assessment
 from .journal import Conflict
 from .jobs import finish_review_inventory
-from .plans import read_plan
+from .plans import read_plan,save_bytes
+from .authority import canonical
 from .pull_review import ReviewEvidenceChanged,review_checkout,review_inputs,review_packet
+
+
+def route_rejected_delivery(state,receipt,assessment,storage):
+    task=state.get("tasks",{}).get(str(receipt["issue"]),{})
+    published=task.get("publication") or {}
+    if (task.get("stage")!="complete" or task.get("active") or
+            (published.get("pr"),published.get("head"))!=(receipt["pr"],receipt["head"]) or
+            state["actions"].get(task.get("artifact"),{}).get("head")!=receipt["head"]):
+        return
+    failed=[row for row in assessment["criteria"] if row["result"]=="failed"]
+    if failed:
+        packet=dict(gate="delivery-review",issue=receipt["issue"],pr=receipt["pr"],head=receipt["head"],
+                    receipt=receipt["action"],assessment=receipt["assessment"],criteria=failed)
+        digest=save_bytes(storage,canonical(packet))
+        task.update(stage="development",correction=digest,gateCorrection=dict(head=receipt["head"],digest=digest))
+    elif any(row["result"]=="unverified" for row in assessment["criteria"]):
+        task.update(stage="qa",rechecks=dict(task.get("rechecks",{}),qa=receipt["action"],completion=receipt["action"]))
+    else:
+        task["stage"]="verify-task-completion"
 
 
 def verdict_name(binding,approved):
@@ -111,6 +131,8 @@ def publish_locked(cfg,store,enabled,slot,row,action_id,measure,write):
         verdicts[key] = receipt
         from .issue_team import record_team_verdict
         record_team_verdict(state,action["issue"],receipt,approved=approved)
+        if not approved:
+            route_rejected_delivery(state,receipt,answer,Path(cfg["witness"]).with_suffix(".pr-evidence"))
         state.get("deliveryReviewStops",{}).pop(key,None)
         finish_review_inventory(job)
         try:
