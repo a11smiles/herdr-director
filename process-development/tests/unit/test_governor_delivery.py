@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+from kit.runtime.dispatch import Refused
 from kit.runtime.governor import decide_case
 from kit.runtime.governor_delivery import deliver_branches
 from kit.runtime.worker_receipts import action_area
@@ -66,3 +67,56 @@ class GovernorDeliveryTests(unittest.TestCase):
                 result,=read()
                 self.assertEqual((result["outcome"],result["choice"],result["receipt"]),(outcome,spec["branches"][outcome],action["id"]))
                 self.assertEqual(len(store.state["stages"]["1/development"]),1)
+
+
+W1 = "a" * 64
+
+
+class GovernorDeliveryEligibilityTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.cfg = dict(machine="m", project="r", governorEvidence="evidence", checkoutRoot=directory.name,
+                        targets=dict(development=dict(role="developer")))
+        self.anchor = dict(stage="development", plan="p", artifact="art", active=W1, turns=0)
+        self.state = dict(owner=dict(machine="m"), epoch=2, governorCases={"dispute": "decision"},
+                          actions={"decision": dict(issue=1, conditionalTask=self.anchor,
+                                                    conditionalActor="developer"),
+                                   W1: dict(epoch=2, stage="development")},
+                          tasks={"1": dict(active=W1, stage="development", approvedPlan="p", artifact="art",
+                                           criteria=["Keep it."])},
+                          stages={"1/development": [W1]})
+        self.grant = action_area(self.cfg, W1) / "grant"
+        self.grant.mkdir(parents=True)
+        (self.grant / "assignment.json").write_text("{}")
+
+    def run_delivery(self, ruling=None):
+        with patch("kit.runtime.governor_delivery.read_case", return_value=ruling or {}) as read:
+            deliver_branches(self.cfg, self.state, Mock())
+        return read
+
+    def test_only_the_worker_that_owns_the_anchored_scope_receives_a_verified_implementation_ruling(self):
+        decision = self.state["actions"]["decision"]
+        worker = self.state["actions"][W1]
+        skipped = (
+            ("no anchor", lambda: decision.pop("conditionalTask")),
+            ("no actor", lambda: decision.update(conditionalTask=self.anchor, conditionalActor=None)),
+            ("other epoch", lambda: (decision.update(conditionalActor="developer"), worker.update(epoch=1))),
+            ("other role", lambda: (worker.update(epoch=2), decision.update(conditionalActor="reviewer"))),
+            ("no assignment", lambda: (decision.update(conditionalActor="developer"),
+                                       (self.grant / "assignment.json").unlink())),
+        )
+        for label, change in skipped:
+            change()
+            with self.subTest(label):
+                self.assertFalse(self.run_delivery().called)
+        (self.grant / "assignment.json").write_text("{}")
+        with self.assertRaisesRegex(Refused, "verified criterion"):
+            self.run_delivery(dict(route="retain", criterion="Keep it."))
+        with self.assertRaisesRegex(Refused, "verified criterion"):
+            self.run_delivery(dict(route="implement", criterion="Other."))
+        self.assertEqual(os.listdir(self.grant), ["assignment.json"])
+        self.run_delivery(dict(route="implement", criterion="Keep it."))
+        written = json.loads((self.grant / "governor-dispute.json").read_text())
+        self.assertEqual((written["case"], written["receipt"]), ("dispute", W1))
+        self.assertEqual(oct((self.grant / "governor-dispute.json").stat().st_mode & 0o777), "0o444")
