@@ -1,6 +1,7 @@
 """What a worker's private grant contains for its stage, and the guard rails on receipts read back from it."""
 import json
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -151,6 +152,29 @@ class ReceiptGuardTests(GrantFixture):
         for cases in (None, dict(case=dict(head="x")), dict(other=dict(head="h" * 40))):
             with self.subTest(cases), self.assertRaisesRegex(Refused, "broker observations at the assigned head"):
                 verify_qa_report(state, action, good, cases)
+
+
+class QaCaseEvidenceTests(unittest.TestCase):
+    def test_measured_cases_must_be_cited_exactly_and_probes_checked_before_a_qa_report_is_accepted(self):
+        head = "h" * 40
+        state = dict(tasks={"7": dict(artifact="art", approvedPlan="p" * 64, criteria=CRITERIA,
+                                      probeContracts=[dict(id="case", caseCheck=dict(decisions=[]))])},
+                     actions=dict(art=dict(head=head)))
+        action = dict(issue=7, inputHead=head, plan="p" * 64)
+        measured = dict(case=dict(head=head, status="verified", owner="o", criterion=CRITERIA[0], verification="v",
+                                  predicate="p", observed="seen"))
+        report = dict(issue=7, head=head, plan="p" * 64, report="Verified.", probes={"case": []},
+                      criteria=[dict(criterion=CRITERIA[0], evidence="Observed.")], caseEvidence=dict(measured))
+        with patch("kit.runtime.worker_receipts.verify_probes") as probes:
+            verify_qa_report(state, action, report, measured)
+            probes.assert_called_once_with(state["tasks"]["7"]["probeContracts"], {"case": []}, head)
+            for evidence, message in ((dict(), "must cite every measured case"), (dict(case=dict(measured["case"],
+                                       observed="other")), "unknown"), ("none", "must cite every measured case")):
+                with self.subTest(message), self.assertRaisesRegex(Refused, message):
+                    verify_qa_report(state, action, dict(report, caseEvidence=evidence), measured)
+            unverified = dict(case=dict(measured["case"], status="unknown"))
+            with self.assertRaisesRegex(Refused, "unknown"):
+                verify_qa_report(state, action, dict(report, caseEvidence=unverified), unverified)
 
 
 class Racing(MemoryStore):
@@ -393,3 +417,51 @@ class CollectorTests(GrantFixture):
 def collector_prefix(cfg):
     import hashlib
     return hashlib.sha256(cfg["project"].encode()).hexdigest() + "-"
+
+
+class RefinementAssessmentTests(unittest.TestCase):
+    def draft(self, task_changes=None, **draft_changes):
+        """Run one signed architect draft through the real receipt path and return its outcome."""
+        store = MemoryStore()
+        state = store.state
+        task = dict(stage="plan", active=None, criteria=["one"])
+        task.update(task_changes or {})
+        state.update(owner=dict(machine="host", terminal="t1"), tasks={"7": task})
+        from kit.runtime.broker import admitted_stage
+        from kit.runtime.dispatch import record_launch
+        action = admitted_stage(state, 7, "refinement", "director/draft", 1, require_plan=True)
+        record_launch(state, action["id"], 1, "t2")
+        store.append(0, state)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = dict(project="r", machine="host", checkoutRoot=tmp, workerImage="image", witness=tmp + "/witness")
+            area = action_area(cfg, action["id"])
+            area.mkdir()
+            issue_grant(cfg, action, ["docker", "run", "image", "harness"], criteria=["one"])
+            env = dict(os.environ, PROCESS_WORKER_GRANT=str(area / "grant"), PROCESS_WORKER_OUTBOX=str(area / "outbox"),
+                       HC_TERMINAL_ID="t2")
+            text = "## Criterion 1\n> one\nVerify the result.\n## Scope\n- `a.py`\n"
+            body = dict(issue=7, previous=None, text=text)
+            body.update(draft_changes)
+            (area / "draft").write_text(json.dumps(body))
+            for args in (["ack"], ["settle", "approved", area / "draft"]):
+                subprocess.run([area / "grant/process-worker", *args], env=env, capture_output=True, check=True)
+            try:
+                receive(cfg, store, action["id"])
+            except Refused as error:
+                return str(error), store.state["tasks"]["7"]
+            return None, store.state["tasks"]["7"]
+
+    def test_a_draft_without_an_assessed_resource_claim_must_stay_inside_a_recorded_scope_decision(self):
+        message, task = self.draft()
+        self.assertIsNone(message)
+        self.assertNotIn("resources", task)
+        decision = dict(resources=dict(files=["a.py"], sql=False, heavy=False))
+        message, task = self.draft(dict(scopeDecision="d", scopeDecisions=dict(d=decision)))
+        self.assertIsNone(message)
+        decision["resources"]["files"] = ["other.py"]
+        message, _ = self.draft(dict(scopeDecision="d", scopeDecisions=dict(d=decision)))
+        self.assertIn("successor resources differ from the recorded scope decision", message)
+        decision["resources"]["files"] = ["a.py"]
+        message, _ = self.draft(dict(scopeDecision="d", resourceAssessment="await-draft", scopeDecisions=dict(d=decision)),
+                                resources=dict(sql=True, heavy=False))
+        self.assertIn("successor resources differ", message)
