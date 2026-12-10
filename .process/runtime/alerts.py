@@ -83,6 +83,149 @@ def refresh_placement(cfg,store,key,*,measure=None,binding=None):
     raise Conflict("placement readback changed during recovery")
 
 
+def supersede_question(store,tip,state,rec,**extra):
+    """Retire a question whose reason no longer holds; False means the journal moved and the caller must re-read."""
+    rec.update(state="superseded",released=True,**extra)
+    try:
+        store.append(tip,state)
+        return True
+    except Conflict:
+        return False
+
+
+def release_answered(cfg,store,tip,state,rec,key,run):
+    """Remove the answered question's terminal and journal its release; None means re-read."""
+    existing = find_launch(key,rec["parent"],cfg["worktree"],run)
+    if existing:
+        if existing != rec["terminal"]:
+            raise Refused("answered question terminal changed")
+        run(["hc","rm",existing],text=True,capture_output=True,timeout=15,check=True)
+    rec["released"] = True
+    try:
+        store.append(tip,state)
+        return rec
+    except Conflict:
+        return None
+
+
+def recovery_question_stale(state,rec,details):
+    from .task_recovery import assignment
+    number=str(rec["issue"])
+    task=state.get("tasks",{}).get(number)
+    return bool(not task or number in state.get("landedTasks",{}) or task["stage"] in {"complete","done"}
+                or details["action"]!="task-recovery/"+assignment(state,number,task)["source"])
+
+
+def question_is_stale(state,rec,details):
+    action=details["action"]
+    if action.startswith("task-recovery/") and recovery_question_stale(state,rec,details):
+        return True
+    return action.startswith("overdue-review/") and not current_assignment(state,action.split("/",1)[1])
+
+
+def question_text(rec,details,root):
+    title = (f"Implementation decision for #{rec['issue']}" if rec["issue"] is not None
+             else "Project coaching review requires a decision")
+    question = f"{details['reason']}. Which route satisfies the written criteria? " + " ".join(details["criteria"])
+    if len(details["evidence"]) <= 1200:
+        question += "\n\nEvidence\n" + details["evidence"]
+    else:
+        question += "\n\nFull evidence and options are in " + str(root/rec["details"])
+    return title,question
+
+
+def apply_coaching_stop(state,rec,key,details):
+    if details["action"].startswith("coaching-stop/") and rec["issue"] is None:
+        for job in state.get("jobs",{}).values():
+            if (job.get("question")==key and job["state"]=="owner-decision"
+                    and details["action"]=="coaching-stop/"+job["stopEvidence"]):
+                job.update(ownerAnswer=rec["answer"],responsible="product-owner")
+                rec["applied"]=True
+
+
+def apply_task_recovery(state,rec,details,task,answer,key):
+    if details["action"].startswith("task-recovery/") and task:
+        from .task_recovery import assignment
+        number=str(rec["issue"])
+        row=state.get("taskRecovery",{}).get(number)
+        if (row and row["source"]==assignment(state,number,task)["source"]
+                and details["action"]=="task-recovery/"+row["source"]
+                and answer in details["options"] and task["stage"] not in {"complete","done"}
+                and number not in state.get("landedTasks",{})):
+            row.update(answer=rec["answer"],fallback=key)
+            if answer==details["options"][0]:
+                row.pop("escalation",None)
+            else:
+                row["owner"]="product-owner"
+            rec["applied"]=True
+
+
+def apply_overdue_review(state,rec,details,task,answer):
+    if not details["action"].startswith("overdue-review/"):
+        return
+    receipt=details["action"].removeprefix("overdue-review/")
+    if not current_assignment(state,receipt):
+        return
+    stop=task.get("reviewStop")
+    assigned=state["reviewAssignments"][receipt]
+    assigned.update(answer=rec["answer"],owner="director")
+    if stop and stop["receipt"]==receipt and answer in details["options"]:
+        action=state["actions"][receipt]
+        if (answer==details["options"][1] or action["ordinal"]>=5
+                or task["stage"]=="adjudicate-review-scope"):
+            task.setdefault("scopeReview",dict(issue=rec["issue"],stage=stop["stage"],receipt=receipt,
+                            predecessor=receipt,candidate=assigned["candidate"],owner="director"))
+            task["stage"]="adjudicate-review-scope"
+        else:
+            task.update(stage=stop["stage"],reviewRoute="return-for-correction",
+                        adjudicatedCandidate=candidate(state,rec["issue"],stop["stage"]))
+    rec["applied"]=True
+
+
+def apply_delivery_gate(rec,details,task,answer):
+    decision=task.get("gateDecision")
+    if not (decision and task.get("stage") in {"owner-decision","adjudicate-delivery-gate"}
+            and details["action"]=="delivery-gate/"+decision["digest"]
+            and task["publication"]["head"]==decision["head"] and answer in details["options"]):
+        return
+    if decision.get("gate")=="metadata" and answer=="remeasure-published-metadata" and not decision["exhausted"]:
+        task.update(stage="verify-task-completion",metadataRemeasured=decision["digest"])
+        task.pop("gateDecision")
+        rec["applied"]=True
+    elif decision.get("gate")!="metadata" and answer=="correct-within-approved-scope" and not decision["exhausted"] and decision["reason"]!="stage limit":
+        task.update(stage="development",gateCorrection=dict(head=decision["head"],digest=decision["digest"]),
+                    correction=decision["digest"])
+        task.pop("gateDecision")
+        rec["applied"]=True
+    elif answer=="retain-delivery-hold":
+        task.update(stage="owner-decision",gateDecision=dict(decision,ownerAnswer=rec["answer"]))
+        rec["applied"]=True
+
+
+def apply_review_route(state,rec,details,task,answer):
+    stop=task.get("reviewStop")
+    if stop and answer in details["options"] and task.get("stage") == stop["stage"]:
+        current = candidate(state,rec["issue"],stop["stage"])
+        expected = f"review/{stop['stage']}/{stop['receipt']}/{current}"
+        if current and details["action"] == expected and task.get("reviewRoute") == "owner":
+            if answer in {"review-corrected-candidate","return-for-correction"}:
+                task.update(adjudicatedCandidate=current,reviewRoute=answer)
+                task.pop("reviewRouteReason",None)
+                if answer == "review-corrected-candidate":
+                    task["reviewPermit"] = {"candidate":current,"receipt":stop["receipt"]}
+                rec["applied"] = True
+
+
+def apply_answer(state,rec,key,details,answer):
+    """Route a correlated owner answer to the workflow state that asked for it."""
+    task = state.get("tasks",{}).get(str(rec["issue"]),{})
+    apply_coaching_stop(state,rec,key,details)
+    apply_task_recovery(state,rec,details,task,answer,key)
+    apply_overdue_review(state,rec,details,task,answer)
+    apply_delivery_gate(rec,details,task,answer)
+    apply_review_route(state,rec,details,task,answer)
+
+
 def advance_question(cfg,store,key,run=subprocess.run):
     """One reservation precedes launch. An ambiguous send is recovered only from its Herdr label."""
     root = Path(cfg["witness"]).with_suffix(".alerts")
@@ -99,49 +242,21 @@ def advance_question(cfg,store,key,run=subprocess.run):
         if rec["state"] == "answered":
             if rec.get("released") or rec["machine"] != cfg["machine"]:
                 return rec
-            existing = find_launch(key,rec["parent"],cfg["worktree"],run)
-            if existing:
-                if existing != rec["terminal"]:
-                    raise Refused("answered question terminal changed")
-                run(["hc","rm",existing],text=True,capture_output=True,timeout=15,check=True)
-            rec["released"] = True
-            try:
-                store.append(tip,state)
-                return rec
-            except Conflict:
-                continue
+            released=release_answered(cfg,store,tip,state,rec,key,run)
+            if released:
+                return released
+            continue
         if rec["state"] == "pending":
             details = json.loads(read_plan(root,rec["details"]))
             if details["action"]=="parent-capacity":
                 updated=refresh_placement(cfg,store,key)
                 if updated["state"]!="pending":
                     return updated
-            if details["action"].startswith("task-recovery/"):
-                from .task_recovery import assignment
-                number=str(rec["issue"])
-                task=state.get("tasks",{}).get(number)
-                if (not task or number in state.get("landedTasks",{}) or task["stage"] in {"complete","done"}
-                        or details["action"]!="task-recovery/"+assignment(state,number,task)["source"]):
-                    rec.update(state="superseded",released=True)
-                    try:
-                        store.append(tip,state)
-                        return rec
-                    except Conflict:
-                        continue
-            if details["action"].startswith("overdue-review/") and not current_assignment(state,details["action"].split("/",1)[1]):
-                rec.update(state="superseded",released=True)
-                try:
-                    store.append(tip,state)
+            if question_is_stale(state,rec,details):
+                if supersede_question(store,tip,state,rec):
                     return rec
-                except Conflict:
-                    continue
-            title = (f"Implementation decision for #{rec['issue']}" if rec["issue"] is not None
-                     else "Project coaching review requires a decision")
-            question = f"{details['reason']}. Which route satisfies the written criteria? " + " ".join(details["criteria"])
-            if len(details["evidence"]) <= 1200:
-                question += "\n\nEvidence\n" + details["evidence"]
-            else:
-                question += "\n\nFull evidence and options are in " + str(root/rec["details"])
+                continue
+            title,question = question_text(rec,details,root)
             cmd = ask(cfg["installedHerdr"],owner["terminal"],key[:20],title,question,details["options"],
                       receipt=key,cwd=cfg["worktree"],log=root/(key+".answer"))
             check = run([str(Path(cfg["installedHerdr"])/"director/bin/director-ask"),"--check-disposition",
@@ -179,71 +294,7 @@ def advance_question(cfg,store,key,run=subprocess.run):
                 raise Refused("question has no correlated reply")
             answer = match[1]
             rec.update(state="answered",terminal=terminal,answer=save_bytes(root,answer.encode()))
-            details = json.loads(read_plan(root,rec["details"]))
-            task = state.get("tasks",{}).get(str(rec["issue"]),{})
-            if details["action"].startswith("coaching-stop/") and rec["issue"] is None:
-                for job in state.get("jobs",{}).values():
-                    if (job.get("question")==key and job["state"]=="owner-decision"
-                            and details["action"]=="coaching-stop/"+job["stopEvidence"]):
-                        job.update(ownerAnswer=rec["answer"],responsible="product-owner")
-                        rec["applied"]=True
-            if details["action"].startswith("task-recovery/") and task:
-                from .task_recovery import assignment
-                number=str(rec["issue"])
-                row=state.get("taskRecovery",{}).get(number)
-                if (row and row["source"]==assignment(state,number,task)["source"]
-                        and details["action"]=="task-recovery/"+row["source"]
-                        and answer in details["options"] and task["stage"] not in {"complete","done"}
-                        and number not in state.get("landedTasks",{})):
-                    row.update(answer=rec["answer"],fallback=key)
-                    if answer==details["options"][0]:
-                        row.pop("escalation",None)
-                    else:
-                        row["owner"]="product-owner"
-                    rec["applied"]=True
-            stop = task.get("reviewStop")
-            if details["action"].startswith("overdue-review/"):
-                receipt=details["action"].removeprefix("overdue-review/")
-                if current_assignment(state,receipt):
-                    assignment=state["reviewAssignments"][receipt]
-                    assignment.update(answer=rec["answer"],owner="director")
-                    if stop and stop["receipt"]==receipt and answer in details["options"]:
-                        action=state["actions"][receipt]
-                        if (answer==details["options"][1] or action["ordinal"]>=5
-                                or task["stage"]=="adjudicate-review-scope"):
-                            task.setdefault("scopeReview",dict(issue=rec["issue"],stage=stop["stage"],receipt=receipt,
-                                            predecessor=receipt,candidate=assignment["candidate"],owner="director"))
-                            task["stage"]="adjudicate-review-scope"
-                        else:
-                            task.update(stage=stop["stage"],reviewRoute="return-for-correction",
-                                        adjudicatedCandidate=candidate(state,rec["issue"],stop["stage"]))
-                    rec["applied"]=True
-            decision=task.get("gateDecision")
-            if (decision and task.get("stage") in {"owner-decision","adjudicate-delivery-gate"}
-                    and details["action"]=="delivery-gate/"+decision["digest"]
-                    and task["publication"]["head"]==decision["head"] and answer in details["options"]):
-                if decision.get("gate")=="metadata" and answer=="remeasure-published-metadata" and not decision["exhausted"]:
-                    task.update(stage="verify-task-completion",metadataRemeasured=decision["digest"])
-                    task.pop("gateDecision")
-                    rec["applied"]=True
-                elif decision.get("gate")!="metadata" and answer=="correct-within-approved-scope" and not decision["exhausted"] and decision["reason"]!="stage limit":
-                    task.update(stage="development",gateCorrection=dict(head=decision["head"],digest=decision["digest"]),
-                                correction=decision["digest"])
-                    task.pop("gateDecision")
-                    rec["applied"]=True
-                elif answer=="retain-delivery-hold":
-                    task.update(stage="owner-decision",gateDecision=dict(decision,ownerAnswer=rec["answer"]))
-                    rec["applied"]=True
-            if stop and answer in details["options"] and task.get("stage") == stop["stage"]:
-                current = candidate(state,rec["issue"],stop["stage"])
-                expected = f"review/{stop['stage']}/{stop['receipt']}/{current}"
-                if current and details["action"] == expected and task.get("reviewRoute") == "owner":
-                    if answer in {"review-corrected-candidate","return-for-correction"}:
-                        task.update(adjudicatedCandidate=current,reviewRoute=answer)
-                        task.pop("reviewRouteReason",None)
-                        if answer == "review-corrected-candidate":
-                            task["reviewPermit"] = {"candidate":current,"receipt":stop["receipt"]}
-                        rec["applied"] = True
+            apply_answer(state,rec,key,json.loads(read_plan(root,rec["details"])),answer)
         try:
             store.append(tip,state)
             return rec
