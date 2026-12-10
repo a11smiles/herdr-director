@@ -54,8 +54,15 @@ class HeavyLockKernelCase(unittest.TestCase):
                 pass
             child.wait()
 
+    @staticmethod
+    def foreground():
+        """A child as a foreground run starts it: default SIGINT and no inherited signal mask."""
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_SETMASK, [])
+
     def spawn(self, script="sleep 60", *extra):
-        child = subprocess.Popen(["/bin/sh", "-c", script, *extra], start_new_session=True)
+        child = subprocess.Popen(["/bin/sh", "-c", script, *extra], start_new_session=True,
+                                 preexec_fn=self.foreground)
         self.children.append(child)
         return child
 
