@@ -184,6 +184,9 @@ def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
                 or assignment(current,key,current["tasks"][key])["source"]!=row["source"]):
             continue
         record["escalation"]=dict(state="claimed",at=now)
+        lead=current["actions"].get(current.get("issueTeams",{}).get(key),{})
+        record["escalationOwner"]=(lead["terminal"] if lead.get("epoch")==epoch and
+                                   lead.get("status")=="acknowledged" else owner["terminal"])
         channel.store.append(tip,current)
         try:
             target=record["escalationOwner"]

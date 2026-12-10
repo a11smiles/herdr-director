@@ -74,17 +74,26 @@ class DirectorLaunchRecoveryTests(unittest.TestCase):
             rows=store.read()[1]["taskRecovery"]
             self.assertEqual(rows["40"]["next"],"observe-owner-release")
             self.assertEqual((rows["41"]["due"],rows["42"]["escalationOwner"]),(20,"t1"))
+            tip,live=store.read()
+            live["issueTeams"]={"42":"lead"}
+            live["actions"]["lead"]=dict(id="lead",issue=42,stage="issue-team",status="acknowledged",
+                                         epoch=1,terminal="t2")
+            store.append(tip,live)
             clock[0]=21
             tick()
             tick()
             self.assertEqual(len(messages),1)
-            self.assertEqual(messages[0][-1],"start")
+            self.assertEqual(messages[0][-2:],["t2","resume"])
             clock[0]=32
             tick()
             state=store.read()[1]
             fallback=state["taskRecovery"]["42"]["fallback"]
             self.assertEqual(state["questions"][fallback]["state"],"pending")
             self.assertEqual(state["taskRecovery"]["42"]["due"],20)
+            tip,live=store.read()
+            live["tasks"]["42"]["stage"]="complete"
+            live["actions"]["lead"].update(status="settled",disposition="approved")
+            store.append(tip,live)
             occupied.remove("t2")
             tick()
             self.assertEqual(workers,[41])

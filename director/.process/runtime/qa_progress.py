@@ -27,14 +27,16 @@ def reported_tests(area,receipt):
             continue
 
 
-def command_state(cfg,receipt,prior=None,*,run=subprocess.run):
+def command_state(cfg,receipt,prior=None,*,lead=None,run=subprocess.run):
     area=action_area(cfg,receipt)
     reports=list(reported_tests(area,receipt))
     if not reports and prior is None:
         return dict(state="unknown")
     def docker(*arguments):
         return run(["docker",*arguments],timeout=12,capture_output=True,text=True,check=True).stdout
-    selection=("ps","-aq","--no-trunc","--filter","label=process.worker="+receipt,"--filter",
+    owner_area=action_area(cfg,lead) if lead else area
+    commands="/run/process-grant/"+("team-stages/"+receipt+"/grant/" if lead else "")+"qa-commands.json"
+    selection=("ps","-aq","--no-trunc","--filter","label=process.worker="+(lead or receipt),"--filter",
                "label=process.worker.project="+cfg["project"])
     containers=docker(*selection).splitlines()
     if len(containers)!=1 or not re.fullmatch("[0-9a-f]{64}",containers[0]):
@@ -50,13 +52,13 @@ def command_state(cfg,receipt,prior=None,*,run=subprocess.run):
             return dict(state="exited",**prior)
         return dict(state="unknown")
     if (info["Id"]!=container or info["Image"]!=cfg["workerImage"] or not any(
-            m["Destination"]=="/run/process-grant" and Path(m["Source"]).resolve()==(area/"grant").resolve() and not m["RW"]
+            m["Destination"]=="/run/process-grant" and Path(m["Source"]).resolve()==(owner_area/"grant").resolve() and not m["RW"]
             for m in info["Mounts"])):
         return dict(state="unknown")
-    inspector=("const fs=require('fs'),path=require('path'); const [pid,run,receipt]=process.argv.slice(1);"
+    inspector=("const fs=require('fs'),path=require('path'); const [commands,pid,run,receipt]=process.argv.slice(1);"
                "try { const e=fs.readFileSync('/proc/'+pid+'/environ','utf8').split('\\0');"
                "const a=fs.readFileSync('/proc/'+pid+'/cmdline','utf8').split('\\0').slice(0,-1);"
-               "const approved=JSON.parse(fs.readFileSync('/run/process-grant/qa-commands.json','utf8'));"
+               "const approved=JSON.parse(fs.readFileSync(commands,'utf8'));"
                "const match=approved.some(c=>(c[0]===a[0]||c[0]===path.basename(a[0]||''))&&"
                "JSON.stringify(c.slice(1))===JSON.stringify(a.slice(1)));"
                "console.log(e.includes('PROCESS_TEST_RUN='+run)&&e.includes('PROCESS_TEST_RECEIPT='+receipt)&&match?'live':'gone');"
@@ -68,7 +70,7 @@ def command_state(cfg,receipt,prior=None,*,run=subprocess.run):
         seen[prior["run"]]=prior["pid"]
     exited=False
     for ident,pid in seen.items():
-        result=docker("exec",container,"node","-e",inspector,str(pid),ident,receipt).strip() if info["State"]["Running"] else "gone"
+        result=docker("exec",container,"node","-e",inspector,commands,str(pid),ident,receipt).strip() if info["State"]["Running"] else "gone"
         if result=="live":
             return dict(state="running",run=ident,pid=pid,container=container)
         if prior and ident==prior["run"] and result=="gone":
@@ -79,6 +81,8 @@ def command_state(cfg,receipt,prior=None,*,run=subprocess.run):
 def release_stalled_qa(cfg,store,receipt,enabled):
     _,state=store.read()
     row=state["actions"][receipt]
+    if row.get("architectRequest",{}).get("selfStage")=="qa":
+        return
     subject=(row.get("missingVerdict") or {}).get("exitedTest")
     def still_owned(live):
         action=live["actions"].get(receipt) or {}

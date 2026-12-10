@@ -47,7 +47,10 @@ class QALedgerWriterTests(unittest.TestCase):
             self.assertEqual(refresh.call_args.kwargs["refresh_pr"],(7,9,head))
             action["inputHead"]="c"*40
             refresh_adopted_qa({},store,{},action,lambda:True)
-            self.assertEqual(refresh.call_count,1)
+            self.assertEqual(refresh.call_args.kwargs["refresh_pr"],(7,9,"c"*40))
+            action["existingPr"]=10
+            refresh_adopted_qa({},store,{},action,lambda:True)
+            self.assertEqual(refresh.call_count,2)
 
     def test_ledger_receives_the_exact_signed_report_in_the_registered_project(self):
         from kit.runtime.task_completion import write_qa

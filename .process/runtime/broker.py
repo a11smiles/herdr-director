@@ -95,7 +95,8 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
         if any(state["actions"][prior].get("plan") == plan and state["actions"][prior].get("disposition")!="not-delivered"
                for prior in state["stages"].get(str(issue)+"/plan", [])):
             raise Refused("this plan already has a review receipt")
-    if require_plan and stage in {"conformance","qa"} and task.get("artifact"):
+    if (require_plan and stage in {"conformance","qa"} and task.get("artifact")
+            and not (stage=="qa" and task.get("rechecks",{}).get("qa"))):
         artifact=state["actions"][task["artifact"]]
         head=artifact["head"]
         proof=artifact.get("assessment") if artifact.get("proofAssignment") else None

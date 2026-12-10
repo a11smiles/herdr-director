@@ -40,6 +40,10 @@ class IssueTeamTests(unittest.TestCase):
         self.assertEqual(action["stage"],"issue-team")
         self.assertEqual(admit_team(self.channel,self.state,413,2),action)
         self.assertEqual(list(self.state["actions"]),[action["id"]])
+        action.update(status="settled",disposition="not-delivered")
+        retry=admit_team(self.channel,self.state,413,2)
+        self.assertNotEqual(retry["id"],action["id"])
+        self.assertEqual(admit_team(self.channel,self.state,413,2),retry)
 
     def test_only_the_assigned_architect_can_request_a_specialist_for_its_own_issue(self):
         lead=admit_team(self.channel,self.state,413,2)
@@ -150,6 +154,22 @@ class IssueTeamTests(unittest.TestCase):
 
 
 class ArchitectStageTests(unittest.TestCase):
+    def test_unverified_delivery_authorizes_one_qa_recheck_at_the_same_head(self):
+        from kit.runtime.broker import admitted_stage
+        from kit.runtime.delivery_publish import route_rejected_delivery
+        head="a"*40
+        s=new_state("test/project")
+        s.update(epoch=1,tasks={"7":dict(stage="complete",active=None,artifact="dev",approvedPlan="plan",
+                                       publication=dict(pr=8,head=head),criteria=["correct bytes"])})
+        s["actions"].update(dev=dict(head=head),previous=dict(status="settled",disposition="approved",
+                            inputHead=head,plan="plan",id="previous"))
+        s["stages"]["7/qa"]=["previous"]
+        route_rejected_delivery(s,dict(issue=7,head=head,pr=8,action="review"),
+                                dict(criteria=[dict(result="unverified")]),None)
+        row=admitted_stage(s,7,"qa","architect",1,require_plan=True)
+        self.assertEqual((row["cause"],row["inputHead"]),("recheck/review",head))
+        self.assertNotIn("qa",s["tasks"]["7"]["rechecks"])
+
     def test_failed_delivery_criterion_returns_same_pr_to_development_and_rechecks_qa(self):
         import tempfile
         from pathlib import Path

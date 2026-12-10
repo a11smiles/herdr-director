@@ -204,7 +204,10 @@ def observe_missing_verdict(cfg,store,receipt,enabled,*,read=None,clock=None,pro
         now=int(clock())
         if now<progress.get("checkAt",row.get("reservedAt",0)+interval):
             return
-        observation=(probe or command_state)(cfg,receipt,progress.get("test"))
+        request=row.get("architectRequest",{})
+        lead=request.get("lead") if request.get("selfStage")=="qa" else None
+        observation=(probe(cfg,receipt,progress.get("test")) if probe else
+                     command_state(cfg,receipt,progress.get("test"),lead=lead))
         if observation["state"]=="unknown":
             return
         subject={k:observation[k] for k in ("run","pid","container")}

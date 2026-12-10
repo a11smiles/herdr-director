@@ -32,6 +32,9 @@ def admit_team(channel,state,issue,epoch):
     returned=None
     if previous.get("epoch")==epoch:
         key=previous["id"]
+        if previous.get("status")=="settled" and previous.get("disposition")=="not-delivered":
+            returned=previous.get("trainDrop")
+            key=hashlib.sha256(canonical([key,"transport-retry"])).hexdigest()
         if previous.get("readyReceipt"):
             from .review_repair import rejection_for_assignment
             rejection=rejection_for_assignment(state,dict(prior,issue=issue))

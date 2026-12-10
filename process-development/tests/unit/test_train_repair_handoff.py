@@ -12,6 +12,16 @@ from test_effects import MemoryStore
 
 
 class TrainRepairHandoffTests(unittest.TestCase):
+    def test_qa_repair_retry_follows_only_proven_interrupted_attempts(self):
+        from kit.runtime.review_repair import repair_cause
+        cause="qa-correction/qa"
+        state=dict(stages={"8/development":["first","second"]},actions={
+            "first":dict(cause=cause,disposition="interrupted"),
+            "second":dict(cause="repair-recovery/first",status="acknowledged")})
+        self.assertEqual(repair_cause(state,8,cause),"repair-recovery/first")
+        state["actions"]["second"].update(status="settled",disposition="revision-required")
+        self.assertEqual(repair_cause(state,8,cause),"repair-recovery/second")
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)

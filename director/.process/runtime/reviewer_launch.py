@@ -133,7 +133,7 @@ def refresh_adopted_qa(cfg,store,binding,action,enabled):
     expected=(issue,action["existingPr"],action["inputHead"])
     _,state=store.read()
     prior=state.get("migrationInventory",{}).get(str(issue),{})
-    if (state["epoch"]!=action["epoch"] or (issue,prior.get("pr"),prior.get("head"))!=expected):
+    if state["epoch"]!=action["epoch"] or prior.get("pr")!=action["existingPr"]:
         return
     row=dict(prior["row"],status=task_status(binding,issue))
     result=register_selected(cfg,store,binding,{"issues":[row]},set(),action["epoch"],enabled,refresh_pr=expected)

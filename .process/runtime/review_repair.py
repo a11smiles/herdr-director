@@ -88,13 +88,17 @@ def admit_repair(state, issue, rejection, epoch):
     if current != rejection:
         raise Refused("train repair requires the current rejection")
     cause = "train-repair/" + hashlib.sha256(canonical([issue, observed["pr"], observed["head"], rejection])).hexdigest()
+    action = reserve(state, issue, "development", repair_cause(state,issue,cause), epoch, train_repair=True)
+    action.update(trainRejection=rejection, repairPr=observed["pr"], inputHead=observed["head"])
+    return action
+
+
+def repair_cause(state,issue,cause):
     for receipt in state["stages"].get(f"{issue}/development", []):
         previous = state["actions"][receipt]
         if previous["cause"] == cause and previous.get("disposition") in {"interrupted", "revision-required"}:
             cause = "repair-recovery/" + receipt
-    action = reserve(state, issue, "development", cause, epoch, train_repair=True)
-    action.update(trainRejection=rejection, repairPr=observed["pr"], inputHead=observed["head"])
-    return action
+    return cause
 
 
 def conflict_reference(storage, rejection):
@@ -187,7 +191,7 @@ def delegate_qa_repair(channel,issue,verdict):
     if not gate.get("approved") or not gate.get("files"):
         raise Refused("QA correction requires the approved plan's file scope")
     paths=resource_scope(dict(files=gate["files"],sql=False,heavy=False))["files"]
-    cause="qa-correction/"+verdict["id"]
+    cause=repair_cause(state,issue,"qa-correction/"+verdict["id"])
     def admit(live,number,stage,reason,epoch):
         prior=live["migrationInventory"][str(number)]
         if (not channel.enabled() or live["owner"]!=state["owner"] or rejected_qa(live,number,prior)!=verdict):
