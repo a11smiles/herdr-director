@@ -1,0 +1,214 @@
+import json
+import tempfile
+import unittest
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from kit.runtime import hosted_worker
+
+IMAGE = "sha256:" + "b" * 64
+IDENT = "c" * 64
+
+
+class FakeHolder:
+    def __init__(self, args, plan):
+        self.stdin = Mock()
+        self.plan = plan
+        self.args = args
+        if plan.get("cid", True):
+            Path(args[args.index("--cidfile") + 1]).write_text(IDENT + "\n")
+
+    def poll(self):
+        return self.plan.get("exited")
+
+    def wait(self, timeout=None):
+        return 0
+
+    def terminate(self):
+        pass
+
+
+class FakeProcess:
+    def __init__(self, args, plan, **kw):
+        self.args, self.kw, self.stdin, self.plan = args, kw, Mock(), plan
+        plan["spawned"].append(self)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def wait(self, timeout=None):
+        return self.plan.get("metrics_status", 0)
+
+
+class Harness(unittest.TestCase):
+    def supervise(self, mode, harness, *, tty=False, plan=None, grant_files=("director.md",), run_status=0):
+        plan = dict(plan or {}, spawned=[], runs=[])
+        seen = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            grant = Path(tmp) / "grant"
+            grant.mkdir()
+            for name in grant_files:
+                (grant / name).write_text("director instructions")
+
+            def popen(args, **kw):
+                if args[1:2] == ["run"]:
+                    plan["holder"] = FakeHolder(args, plan)
+                    return plan["holder"]
+                return FakeProcess(args, plan, **kw)
+
+            def run(args, **kw):
+                snapshot = dict(args=args, **kw)
+                cwd = Path(kw["cwd"])
+                snapshot["files"] = {str(p.relative_to(cwd)): p.read_text() for p in cwd.rglob("*") if p.is_file()}
+                home = kw["env"].get("COPILOT_HOME") or kw["env"].get("CLAUDE_CONFIG_DIR")
+                if home and Path(home).is_dir():
+                    snapshot["home"] = {str(p.relative_to(home)): p.read_text() for p in Path(home).rglob("*") if p.is_file()}
+                plan["runs"].append(snapshot)
+                return Mock(returncode=run_status)
+
+            @contextmanager
+            def endpoint(docker, ident):
+                seen["endpoint"] = (docker, ident)
+                yield ("http://127.0.0.1:9/mcp", "token")
+            patches = [patch.object(hosted_worker.shutil, "which", return_value="/usr/bin/docker"),
+                       patch.object(hosted_worker.subprocess, "Popen", popen),
+                       patch.object(hosted_worker.subprocess, "run", run),
+                       patch.object(hosted_worker, "await_worker_tool"),
+                       patch.object(hosted_worker, "codex_endpoint", endpoint),
+                       patch("sys.stdin", Mock(isatty=lambda: tty))]
+            for p in patches:
+                p.start()
+            try:
+                status = hosted_worker.supervise(mode, harness, "model-x", str(grant), IMAGE, ["--network=none"])
+            finally:
+                for p in reversed(patches):
+                    p.stop()
+            plan["grant_touched"] = (grant / "hosted-interactive").exists()
+        return status, plan, seen
+
+
+class SuperviseTests(Harness):
+    def test_headless_workers_stream_provider_events_to_the_metrics_collector(self):
+        for harness in ("claude", "codex", "copilot"):
+            with self.subTest(harness):
+                status, plan, seen = self.supervise("worker", harness, run_status=0)
+                self.assertEqual(status, 0)
+                run = plan["runs"][0]
+                self.assertEqual(run["args"][0], harness)
+                self.assertIn("--model", run["args"])
+                metrics = plan["spawned"][0]
+                self.assertEqual(metrics.args[0], "node")
+                self.assertEqual(metrics.args[-1], harness)
+                self.assertIs(run["stdout"], metrics.stdin)
+                metrics.stdin.close.assert_called_once()
+                plan["holder"].stdin.close.assert_called_once()
+                self.assertEqual(plan["holder"].args[:3], ["/usr/bin/docker", "run", "--cidfile"])
+                self.assertEqual(plan["holder"].args[-2:], [IMAGE, "/bin/cat"])
+                if harness == "codex":
+                    self.assertEqual(run["env"]["PROCESS_WORKER_MCP_TOKEN"], "token")
+                    self.assertEqual(run["env"]["CODEX_EXEC_SERVER_URL"], "none")
+                    self.assertEqual(seen["endpoint"], ("/usr/bin/docker", IDENT))
+                    self.assertTrue(any("worker.url" in a for a in run["args"]))
+                if harness == "claude":
+                    self.assertEqual(run["env"]["DISABLE_AUTOUPDATER"], "1")
+                    self.assertEqual(json.loads((run["home"][".claude.json"]))["hasCompletedOnboarding"], True)
+        status, plan, _ = self.supervise("worker", "claude", run_status=3, plan=dict(metrics_status=9))
+        self.assertEqual(status, 3)
+        status, plan, _ = self.supervise("worker", "claude", run_status=0, plan=dict(metrics_status=9))
+        self.assertEqual(status, 9)
+
+    def test_director_and_interactive_controllers_get_private_trusted_homes_and_instructions(self):
+        for harness, instruction in (("claude", "CLAUDE.md"), ("copilot", ".github/copilot-instructions.md"),
+                                     ("codex", "AGENTS.md")):
+            with self.subTest(harness):
+                restricted = Mock(side_effect=lambda cmd, cwd, env, director=False: cmd)
+                with patch.object(hosted_worker, "restrict_interactive_codex", restricted):
+                    status, plan, _ = self.supervise("director", harness, run_status=7)
+                self.assertEqual(status, 7)
+                run = plan["runs"][0]
+                self.assertEqual(run["files"][instruction], "director instructions")
+                self.assertEqual(plan["spawned"], [])
+                self.assertEqual(run["args"][-1], "start")
+                if harness == "copilot":
+                    self.assertIn("trusted_folders", run["home"]["config.json"])
+                if harness == "codex":
+                    self.assertEqual(run["args"][2:4], ["-c", run["args"][3]])
+                    self.assertTrue(run["args"][3].startswith("sqlite_home="))
+                    self.assertTrue(restricted.call_args.kwargs["director"])
+                if harness == "claude":
+                    self.assertTrue(json.loads(run["home"][".claude.json"])["projects"])
+
+    def test_a_terminal_worker_starts_its_provider_and_stops_with_the_assignment(self):
+        wait = Mock(return_value=4)
+        observer = Mock()
+        with patch.object(hosted_worker, "wait_for_assignment", wait), patch.object(hosted_worker, "interactive_metrics",
+                                                                                   observer):
+            status, plan, _ = self.supervise("worker", "copilot", tty=True)
+        self.assertEqual(status, 4)
+        self.assertTrue(plan["grant_touched"])
+        self.assertEqual(plan["runs"], [])
+        self.assertIn("--interactive", plan["spawned"][0].args)
+        self.assertEqual(wait.call_args.args[0], plan["spawned"][0])
+        self.assertEqual(observer.call_args.args[2], "copilot")
+        self.assertTrue(observer.call_args.args[5].is_set())
+
+    def test_startup_problems_surface_before_any_provider_is_launched(self):
+        with patch.object(hosted_worker.shutil, "which", return_value=None), self.assertRaisesRegex(ValueError, "Docker"):
+            hosted_worker.supervise("worker", "claude", "", "/g", IMAGE, [])
+        with patch.object(hosted_worker.shutil, "which", return_value="/usr/bin/docker"), \
+                self.assertRaisesRegex(ValueError, "worker image"):
+            hosted_worker.supervise("worker", "claude", "", "/g", "latest", [])
+        with self.assertRaisesRegex(RuntimeError, "exited during startup"):
+            self.supervise("worker", "claude", plan=dict(cid=False, exited=1))
+        clock = iter([0, 0, 100, 100, 100])
+        fake_time = Mock(monotonic=lambda: next(clock), sleep=Mock())
+        with patch.object(hosted_worker, "time", fake_time), self.assertRaisesRegex(RuntimeError, "did not start"):
+            self.supervise("worker", "claude", plan=dict(cid=False))
+
+
+class EndpointRequestTests(unittest.TestCase):
+    def post(self, url, token, body, path="/mcp", length=None):
+        from urllib.error import HTTPError
+        from urllib.request import Request, urlopen
+        request = Request(url.replace("/mcp", path), data=body, headers={"Authorization": "Bearer " + token})
+        if length is not None:
+            request.add_unredirected_header("Content-Length", str(length))
+        try:
+            with urlopen(request, timeout=5) as reply:
+                return reply.status, reply.read()
+        except HTTPError as error:
+            error.close()
+            return error.code, b""
+
+    def test_only_authorised_bounded_json_rpc_reaches_the_worker_and_empty_replies_are_accepted(self):
+        from urllib.error import HTTPError
+        from urllib.request import Request, urlopen
+        good = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode()
+        replies = [Mock(stdout=b'{"result":1}'), Mock(stdout=b""), hosted_worker.subprocess.TimeoutExpired("d", 1)]
+        with patch.object(hosted_worker.subprocess, "run", side_effect=replies) as docker, \
+                hosted_worker.codex_endpoint("/usr/bin/docker", IDENT) as (url, token):
+            self.assertEqual(self.post(url, token, good), (200, b'{"result":1}'))
+            self.assertEqual(self.post(url, token, good), (202, b""))
+            self.assertEqual(self.post(url, token, good)[0], 503)
+            self.assertEqual(docker.call_args.args[0][:4], ["/usr/bin/docker", "exec", "-i", IDENT])
+            self.assertEqual(self.post(url, token, good, path="/other")[0], 403)
+            self.assertEqual(self.post(url, token, b"not json")[0], 400)
+            self.assertEqual(self.post(url, token, b"[1]")[0], 400)
+            self.assertEqual(self.post(url, token, json.dumps({"jsonrpc": "1.0"}).encode())[0], 400)
+            self.assertEqual(self.post(url, token, b"")[0], 400)
+            self.assertEqual(docker.call_count, 3)
+            with self.assertRaises(HTTPError) as refused:
+                urlopen(Request(url), timeout=5)
+            self.assertEqual(refused.exception.code, 405)
+            refused.exception.close()
+        for docker_path, container in (("docker", IDENT), ("/usr/bin/docker", "short")):
+            with self.assertRaises(ValueError), hosted_worker.codex_endpoint(docker_path, container):
+                pass
+
+
+if __name__ == "__main__":
+    unittest.main()
