@@ -445,6 +445,12 @@ def receive(cfg, store, action_id, *, enabled=None):
                     continue
             else:
                 raise Conflict("repair publication awaits journal confirmation")
+        if enabled and action.get("adoptedConformance") and action.get("disposition")=="approved":
+            from .config import project_binding
+            from .reviewer_launch import refresh_adopted_qa
+            subject=action["adoptedConformance"]
+            refresh_adopted_qa(cfg,store,project_binding(cfg["worktree"]),
+                               dict(action,existingPr=subject["pr"],inputHead=subject["head"]),enabled)
         if action.get("existingPr") and action["disposition"] in {"approved","revision-required"}:
             from .reviewer_launch import publish_existing_qa,refresh_adopted_qa
             binding=publish_existing_qa(cfg,action)

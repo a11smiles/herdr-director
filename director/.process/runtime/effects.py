@@ -24,6 +24,19 @@ def send_herdr(argv):
     return terminal
 
 
+def bind_architect(state,action):
+    request=team_request.get()
+    if request:
+        lead=state["actions"].get(request["lead"],{})
+        if (lead.get("issue")!=action["issue"] or lead.get("epoch")!=action["epoch"] or lead.get("status")!="acknowledged"
+                or state.get("issueTeams",{}).get(str(action["issue"]))!=lead["id"]):
+            raise Refused("issue architect assignment changed before dispatch")
+        action["architectRequest"]=request
+        if request.get("selfStage")=="qa":
+            action["verificationKind"]="architect-self-check"
+        state.setdefault("workerLaunchParents",{})[action["id"]]=lead["terminal"]
+
+
 def deliver(store, issue, stage, cause, epoch, send, *, admit=reserve,before_admit=None):
     # send is a privileged destination that must enforce epoch fencing at its boundary.
     for _ in range(8):
@@ -42,16 +55,7 @@ def deliver(store, issue, stage, cause, epoch, send, *, admit=reserve,before_adm
         action = admit(state, issue, stage, cause, epoch)
         if action["id"] in existing_ids:
             break
-        request=team_request.get()
-        if request:
-            lead=state["actions"].get(request["lead"],{})
-            if (lead.get("issue")!=issue or lead.get("epoch")!=epoch or lead.get("status")!="acknowledged"
-                    or state.get("issueTeams",{}).get(str(issue))!=lead["id"]):
-                raise Refused("issue architect assignment changed before dispatch")
-            action["architectRequest"]=request
-            if request.get("selfStage")=="qa":
-                action["verificationKind"]="architect-self-check"
-            state.setdefault("workerLaunchParents",{})[action["id"]]=lead["terminal"]
+        bind_architect(state,action)
         action.update(transport="not-sent",reservedAt=int(time.time()))
         try:
             store.append(revision, state)

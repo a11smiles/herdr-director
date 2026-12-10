@@ -36,7 +36,7 @@ def existing_delivery(binding, issue, pr, *, read=query):
                 pendingChecks=pull["pendingChecks"],unresolved=pull["unresolved"])
 
 
-def existing_plan_gate(binding, issue, pr):
+def existing_plan_gate(binding, issue, pr, *, review=False):
     records = pr["planRecords"]
     if len(records) != 1:
         return dict(approved=False, scope=False, conforms=False, reason="no-unique-record")
@@ -56,7 +56,7 @@ def existing_plan_gate(binding, issue, pr):
         tree = Path(scratch)/"task"
         source_git(root,"worktree","add","-b",pr["branch"],tree,pr["head"])
         request = dict(operation="verify-existing",root=str(root),tree=str(tree),program=str(program),issue=issue,
-                       record=record["path"],sha256=record["sha256"])
+                       record=record["path"],sha256=record["sha256"],review=review)
         result = subprocess.run([sys.executable,"-I","-B",Path(__file__).with_name("native_plan_record.py")],
                                 input=json.dumps(request),text=True,capture_output=True,timeout=300)
         if result.returncode:

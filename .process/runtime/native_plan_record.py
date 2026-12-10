@@ -85,6 +85,13 @@ def verify_existing(request):
         if not diff.empty():
             native["require_scope"](record,diff)
             result["scope"] = True
+            if request.get("review"):
+                plan=record["versions"][version-1]["text"]
+                criteria=native["parse_criteria"](number,body)
+                result["prompt"]=native["CONFORM_PROMPT"] % dict(version=version,plan=plan,
+                    criteria="\n".join("%d. %s" % pair for pair in criteria),diff=diff.text())
+                result["turns"]=native["review_count"](record,"conform")
+                result["stopped"]=native["conformance_stopped"](record,version)
             native["require_conformance"](number,record,diff)
         result.update(scope=True,conforms=True)
     except native["Refused"] as error:

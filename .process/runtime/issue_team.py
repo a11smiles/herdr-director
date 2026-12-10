@@ -249,6 +249,8 @@ def team_status(channel,state,issue):
                  and row["stage"]=="qa" and row["status"]=="settled" and row.get("disposition")=="approved"),None)
         if rejection_for_assignment(state,dict(prior,issue=issue)) or rejected_criterion(state,issue,prior):
             stage="development"
+        elif qa and (gate:=prior.get("planGate") or {}).get("approved") and gate.get("scope") and gate.get("conforms") is False:
+            stage="conformance"
         else:
             stage="await-publication-verification" if qa else "qa"
     from .scope_intake import delivery_lane
@@ -365,6 +367,9 @@ def wake_architect(channel,area,state,lead):
     task=state.get("tasks",{}).get(str(lead["issue"]),{})
     started=task.get("started") or {}
     wake=[receipts,lead.get("reviewVerdict"),started,task.get("stage"),(task.get("completionCheck") or {}).get("next")]
+    gate=state.get("migrationInventory",{}).get(str(lead["issue"]),{}).get("planGate")
+    if gate:
+        wake.append(gate)
     if ci:
         wake.append(ci)
     path=area/("wake-"+hashlib.sha256(canonical(wake)).hexdigest())

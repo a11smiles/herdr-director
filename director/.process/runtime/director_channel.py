@@ -276,6 +276,12 @@ class DirectorChannel:
                 if packet.get("role") not in (None,self.cfg["targets"]["development"]["role"]):
                     raise Refused("train conflict is delegated to the issue developer")
                 return delegate_repair(self,issue,rejection)
+            from .issue_team import team_status
+            if team_status(self,state,issue)["stage"]=="conformance":
+                if packet.get("role")!=self.cfg["targets"]["conformance"]["role"]:
+                    raise Refused("existing PR conformance requires its assigned reviewer")
+                from .native_review_worker import delegate_adopted
+                return delegate_adopted(self,state,issue)
             if packet.get("role") not in (None,self.cfg["targets"]["qa"]["role"]):
                 raise Refused("existing PR evidence is delegated to QA")
             from .reviewer_launch import delegate_existing_qa

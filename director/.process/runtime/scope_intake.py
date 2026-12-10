@@ -158,6 +158,10 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
     def reconcile(row,task,criteria):
         issue=row["issue"]
         inventory=inspect(binding,issue)
+        from .native_review_worker import apply_adopted_verdict
+        for candidate in inventory["pulls"]:
+            if candidate["state"]=="OPEN":
+                apply_adopted_verdict(initial,issue,candidate)
         if refresh_pr and (inventory["next"]!="resume-existing-pr" or not any(
                 p["state"]=="OPEN" and (issue,p["pr"],p["head"])==refresh_pr for p in inventory["pulls"])):
             return dict(next="refresh-selection",issue=issue)
@@ -188,6 +192,11 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
         if not enabled() or state["owner"]["machine"]!=cfg["machine"] or binding["slug"]!=state["project"]:
             raise Refused("migration lost its current project owner")
         previous=state.get("migrationInventory",{}).get(str(issue),{})
+        review_key=f"{issue}/conformance"
+        signed=initial.get("nativeReviewWorkers",{}).get(review_key)
+        if (state.get("nativeReviewWorkers",{}).get(review_key)!=signed or
+                (signed and initial["actions"][signed]!=state["actions"].get(signed))):
+            return dict(next="refresh-selection",issue=issue)
         from .scope_reconciliation import pending_scope
         if pending_scope(state,issue):
             return dict(next="reconcile-task-scope",issue=issue)

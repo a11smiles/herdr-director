@@ -60,7 +60,7 @@ def issue_permit(store,machine,project,request,clock):
 
 
 def consume(store,machine,project,subject,phase,clock,enabled,observed_turns,*,worker=None,capacity=None,
-            verify_assignment=None):
+            verify_assignment=None, adopted=None):
     key=identity(subject)
     if phase not in {"inspect","hook","launch","ordinary"} or type(observed_turns)!=int or observed_turns<0:
         raise Refused("unknown review exception boundary")
@@ -87,7 +87,7 @@ def consume(store,machine,project,subject,phase,clock,enabled,observed_turns,*,w
                 return dict(id=key,status="eligible" if phase=="inspect" else "checked",action=active)
             if (worker is not None and action["cause"]==charge and action["epoch"]==state["epoch"]
                     and action["evidence"]==worker["evidence"] and action["assignedAgent"]==
-                    {k:worker[k] for k in ("harness","model")}):
+                    {k:worker[k] for k in ("harness","model")} and action.get("adoptedConformance")==adopted):
                 return dict(id=key,status="reserved",action=active)
             if action["status"]!="settled":
                 raise Refused("prior native reviewer needs reconciliation")
@@ -135,6 +135,10 @@ def consume(store,machine,project,subject,phase,clock,enabled,observed_turns,*,w
                         reviewStage=stage,subject=subject,evidence=worker["evidence"],exception=phase=="launch",
                         assignedAgent={k:worker[k] for k in ("harness","model")})
             state["actions"][receipt]=action
+            from .effects import bind_architect
+            bind_architect(state,action)
+            if adopted:
+                action["adoptedConformance"]=adopted
             state["stages"].setdefault("native/"+stage_key,[]).append(receipt)
             state.setdefault("nativeReviewWorkers",{})[stage_key]=receipt
             result.update(status="reserved",action=receipt)

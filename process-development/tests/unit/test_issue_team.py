@@ -241,6 +241,49 @@ class IssueTeamTests(unittest.TestCase):
 
 
 class ArchitectStageTests(unittest.TestCase):
+    def test_adopted_conformance_assigns_the_measured_pull_diff_in_the_architect_session(self):
+        from kit.runtime.native_review_worker import delegate_adopted
+        from kit.runtime.effects import team_request
+        head="a"*40
+        gate=dict(approved=True,scope=True,conforms=False,plan="p"*64,version=1,diff="d"*64)
+        prior=dict(pr=8,head=head,planGate=gate)
+        state=dict(epoch=2,issueTeams={"7":"lead"},migrationInventory={"7":prior})
+        channel=SimpleNamespace(cfg=dict(worktree="/repo"),store=Mock(),broker=SimpleNamespace(capacity=3),enabled=lambda:True)
+        pull=dict(state="OPEN",pr=8,head=head)
+        binding=dict(slug="org/project")
+        token=team_request.set(dict(lead="lead"))
+        self.addCleanup(team_request.reset,token)
+        with patch("kit.runtime.config.project_binding",return_value=binding), \
+             patch("kit.runtime.migration.linked_pull_inventory",return_value=dict(pulls=[pull])), \
+             patch("kit.runtime.pull_review.task_evidence",return_value=dict(base="b"*40)), \
+             patch("kit.runtime.migration.inspect_plan_records",return_value=[]), \
+             patch("kit.runtime.migration.existing_plan_gate",return_value=dict(gate,prompt="approved scope",turns=1,stopped=False)), \
+             patch("kit.runtime.issue_team.team_status",return_value=dict(stage="conformance")), \
+             patch("kit.runtime.task_source.materialize_source",return_value=dict(repository="/verified")) as materialize, \
+             patch("kit.runtime.native_review_worker.review") as reviewer:
+            delegate_adopted(channel,state,7)
+        materialize.assert_called_once_with(channel.cfg,dict(ref="refs/pull/8/head",revision=head))
+        kwargs=reviewer.call_args.kwargs
+        packet,used,phase=kwargs["measure"](channel.cfg,state,{})
+        self.assertEqual((packet["subject"]["candidate"],packet["publication"]["base"],used,phase),
+                         (gate["diff"],"b"*40,1,"ordinary"))
+        self.assertEqual(kwargs["source"],dict(root="/verified"))
+
+    def test_only_the_current_signed_conformance_clears_the_returning_pr_gate(self):
+        from kit.runtime.native_review_worker import adopted_identity,apply_adopted_verdict
+        pull=dict(pr=8,head="a"*40,delivery=dict(base="b"*40),
+                  planGate=dict(approved=True,scope=True,conforms=False,version=1,plan="c"*64,diff="d"*64))
+        pinned=adopted_identity(pull)
+        action=dict(id="r",issue=7,stage="native-review",epoch=2,reviewStage="conformance",status="settled",
+                    disposition="approved",assessment="e"*64,adoptedConformance=pinned,architectRequest=dict(lead="lead"))
+        state=dict(epoch=2,nativeReviewWorkers={"7/conformance":"r"},actions={"r":action})
+        pull["delivery"]["base"]="f"*40
+        apply_adopted_verdict(state,7,pull)
+        self.assertFalse(pull["planGate"]["conforms"])
+        pull["delivery"]["base"]=pinned["base"]
+        apply_adopted_verdict(state,7,pull)
+        self.assertEqual((pull["planGate"]["conforms"],pull["planGate"]["receipt"]),(True,"r"))
+
     def test_confirmed_lead_exit_preserves_the_existing_issue_and_published_verdict(self):
         from kit.runtime.issue_team import reconcile_lead_exit
         from test_effects import MemoryStore
@@ -287,6 +330,9 @@ class ArchitectStageTests(unittest.TestCase):
         retry=reserve(s,7,"qa","existing-pr-qa/recheck/review",1,existing_qa=head)
         retry.update(existingPr=8,inputHead=head,recheckVerdict="review",status="settled",disposition="approved")
         self.assertEqual(team_status(channel,s,7)["stage"],"await-publication-verification")
+        s["migrationInventory"]["7"]["planGate"]=dict(approved=True,scope=True,conforms=False,plan="p",diff="d")
+        channel.cfg["targets"]["conformance"]=dict(role="reviewer")
+        self.assertEqual(team_status(channel,s,7)["role"],"reviewer")
         self.assertEqual(reserve(s,7,"qa",retry["cause"],1,existing_qa=head)["id"],retry["id"])
         route_rejected_delivery(s,receipt,dict(criteria=[dict(number=1,result="failed",evidence="wrong bytes")]),None)
         self.assertEqual(team_status(channel,s,7)["role"],"developer")
