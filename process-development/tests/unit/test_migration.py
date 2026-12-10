@@ -8,6 +8,23 @@ from kit.runtime.migration import recover_remaining, inspect_existing_task, lega
 
 
 class MigrationTests(unittest.TestCase):
+    def test_post_qa_inventory_measures_the_native_plan_gate_for_a_returning_managed_pr(self):
+        pull=dict(state="OPEN",pr=8,head="a"*40,base="main",baseRepository="o/r",headRepository="o/r")
+        settings=dict(scripts={"planRecord":"@process"},review={"codeReviewer":"codex"})
+        binding=dict(slug="o/r",branch="main",project=settings)
+        gate=dict(approved=True,scope=True,conforms=True)
+        with patch("kit.runtime.migration.linked_pull_inventory",side_effect=lambda *a,**kw:dict(project="o/r",pulls=[dict(pull)])), \
+                patch("kit.runtime.migration.existing_delivery",return_value={"missingQa":[]}), \
+                patch("kit.runtime.migration.inspect_plan_records",return_value=[{"path":"native"}]) as records, \
+                patch("kit.runtime.migration.existing_plan_gate",return_value=gate) as verify:
+            current=inspect_existing_task(binding,7)["pulls"][0]
+            self.assertEqual(current.get("planGate"),gate)
+            records.assert_called_once()
+            verify.assert_called_once()
+            settings["legacyPlanDirectories"]=[]
+            self.assertNotIn("planGate",inspect_existing_task(binding,7)["pulls"][0])
+            self.assertEqual(records.call_count,1)
+
     def test_returning_repair_reads_its_committed_native_plan_without_legacy_migration(self):
         from kit.runtime.migration import inspect_plan_records
         from kit.runtime.train_source import git

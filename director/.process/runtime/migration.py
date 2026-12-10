@@ -224,7 +224,9 @@ def inspect_existing_task(binding,issue,*,read=query):
         route="resume-existing-pr"
     elif len(merged)==1 and not open_prs and local(merged[0]):
         route="verify-landed-task"
-    if route=="resume-existing-pr" and binding.get("project",{}).get("legacyPlanDirectories"):
+    project=binding.get("project",{})
+    managed_plan=project.get("scripts",{}).get("planRecord")=="@process"
+    if route=="resume-existing-pr" and project.get("legacyPlanDirectories",managed_plan):
         open_prs[0]["planRecords"]=inspect_plan_records(binding,open_prs[0],issue)
     elif not open_prs and not merged and binding.get("project",{}).get("legacyPlanDirectories"):
         from urllib.parse import quote
