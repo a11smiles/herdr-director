@@ -25,11 +25,33 @@ class RebuildStepTests(unittest.TestCase):
         self.fence = Mock()
 
     def step(self, candidate, **injected):
-        injected.setdefault("record", Mock())
-        return pr.rebuild(self.binding, SLOT, self.observation, candidate, self.storage, "img", 9,
-                          injected.pop("screen", Mock()), injected.pop("observe", Mock()), self.fence, **injected)
+        """Run the one handler the candidate's step names, with the collaborators the case injects."""
+        run = pr._Run(binding=self.binding, slot=SLOT, observation=self.observation, candidate=candidate,
+                      storage=self.storage, image="img", lock=9, screen=injected.pop("screen", Mock()),
+                      observe=injected.pop("observe", Mock()), fence=self.fence, capture=Mock(), assemble=Mock(),
+                      build=Mock(), isolate=Mock(), publish=Mock(), metadata=Mock(), empty=Mock(), record=Mock(),
+                      drop=Mock(), at=SLOT.rsplit("/", 1)[-1], train=self.train)
+        run.__dict__.update(injected)
+        return pr._STEP_HANDLERS.get(candidate["next"], pr._metadata_step)(run)
 
-    def test_refresh_and_assemble_steps_capture_the_screened_inventory_and_store_the_bundle(self):
+    def test_rebuild_routes_every_named_step_to_its_handler_and_anything_else_to_the_metadata_step(self):
+        for step in sorted(pr.STEPS):
+            with self.subTest(step), patch.dict(pr._STEP_HANDLERS, clear=False), \
+                    patch.object(pr, "_metadata_step", return_value="metadata") as metadata:
+                seen = Mock(return_value="handled")
+                if step in pr._STEP_HANDLERS:
+                    pr._STEP_HANDLERS[step] = seen
+                answer = pr.rebuild(self.binding, SLOT, self.observation, dict(next=step), self.storage, "img", 9,
+                                    "screen", "observe", self.fence, record="rec")
+                if step in pr._STEP_HANDLERS:
+                    run = seen.call_args.args[0]
+                    self.assertEqual((answer, run.at, run.train, run.image, run.lock, run.record, run.screen),
+                                     ("handled", "2026-12-01T10:00:00+00:00", self.train, "img", 9, "rec", "screen"))
+                else:
+                    self.assertEqual((answer, step), ("metadata", "read-promotion-metadata"))
+                    self.assertEqual(metadata.call_args.args[0].candidate, dict(next=step))
+
+    def test_the_refresh_step_captures_only_screened_undropped_ready_members(self):
         rows = [dict(pr=1, head="1" * 40), dict(pr=2, head="2" * 40), dict(pr=3, head="3" * 40)]
         checked = dict(screen=dict(joined=[dict(pr=1, head="1" * 40), dict(pr=2, head="2" * 40)]),
                        ready=dict(candidates=rows))
@@ -43,6 +65,8 @@ class RebuildStepTests(unittest.TestCase):
         self.fence.assert_called_once()
         with self.assertRaisesRegex(Refused, "Ready inventory changed during capture"):
             self.step(candidate, screen=screen, capture=Mock(return_value=dict(prs=[])))
+
+    def test_the_assemble_step_stores_the_bundle_and_routes_an_empty_train_to_its_report(self):
         packet = dict(prs=[dict(pr=1, head="1" * 40)])
         for included, expected in ((True, "check-promotion-build"), (False, "report-empty-promotion")):
             with self.subTest(included=included):
@@ -57,7 +81,7 @@ class RebuildStepTests(unittest.TestCase):
                 saved = json.loads(read_plan(self.storage, done["assembly"]))
                 self.assertEqual(saved["record"]["dropped"], [dict(pr=9)])
 
-    def test_isolate_report_publish_and_metadata_steps_refuse_changed_hosted_refs(self):
+    def test_the_isolate_step_maps_build_failure_routes_and_the_report_step_records_its_receipt(self):
         for found, expected in (("assemble-train", "refresh-train-assembly"),
                                 ("identify-build-failure", "isolate-promotion-build"), ("other", "other")):
             with self.subTest(found=found):
@@ -65,6 +89,8 @@ class RebuildStepTests(unittest.TestCase):
                 self.assertEqual(result["next"], expected)
         _, empty = self.step(dict(next="report-empty-promotion"), empty=Mock(return_value="receipt"))
         self.assertEqual((empty["next"], empty["emptyEvidence"]), ("empty-promotion", "receipt"))
+
+    def test_the_publish_step_refuses_a_rebuilt_pull_request_that_differs_from_its_publication(self):
         packet = save_bytes(self.storage, json.dumps(dict(prs=[])).encode())
         publish = Mock(return_value=dict(head="n" * 40))
         landed = dict(branch="train/x", train=dict(self.train, head="n" * 40, merge=None))
@@ -77,6 +103,8 @@ class RebuildStepTests(unittest.TestCase):
             with self.subTest(name), self.assertRaisesRegex(Refused, "rebuilt promotion PR differs"):
                 self.step(dict(next="publish-promotion-build", rebuildInput=packet), publish=publish,
                           observe=Mock(return_value=dict(landed, **change)))
+
+    def test_the_metadata_step_refuses_hosted_refs_that_moved_while_it_published(self):
         stable = dict(branch="train/x", train=dict(self.train))
         _, meta = self.step(dict(next="read-promotion-metadata", publication={}), metadata=Mock(return_value="d" * 64),
                             observe=Mock(return_value=stable))
@@ -86,7 +114,7 @@ class RebuildStepTests(unittest.TestCase):
                 self.step(dict(next="read-promotion-metadata", publication={}), metadata=Mock(return_value="d" * 64),
                           observe=Mock(return_value=dict(stable, train=bad)))
 
-    def test_drop_steps_hand_their_entries_back_to_a_fresh_assembly(self):
+    def test_the_drop_step_hands_its_entries_back_to_a_fresh_assembly(self):
         entries = [dict(pr=5, head="5" * 40)]
         drop = Mock(return_value=(entries, "log-digest"))
         original = dict(included=[], train="train/x")
