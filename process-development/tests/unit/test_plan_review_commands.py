@@ -53,14 +53,14 @@ class PlanReviewHarness(unittest.TestCase):
     def broker(self, arguments, **kwargs):
         if self.broker_down:
             return subprocess.CompletedProcess([], 1, "", "broker is down\n")
+        if arguments[0] == "plan-recovery":
+            return subprocess.CompletedProcess([], 1, "", "")
         packet = json.loads(kwargs["input"])
         if arguments[0] == "consume-review-permit":
             self.permits.append(packet)
             if not self.permit_ok:
                 return subprocess.CompletedProcess([], 1, "", "no permit")
             return subprocess.CompletedProcess([], 0, json.dumps({"status": "eligible" if packet["phase"] == "inspect" else "checked"}), "")
-        if arguments[0] == "plan-recovery":
-            return subprocess.CompletedProcess([], 1, "", "")
         text = self.verdicts.pop(0)
         return subprocess.CompletedProcess([], 0, json.dumps({
             "subject": packet["subject"], "receipt": hashlib.sha256(text.encode()).hexdigest(), "state": "settled",
