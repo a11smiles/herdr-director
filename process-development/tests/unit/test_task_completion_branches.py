@@ -11,58 +11,73 @@ from kit.runtime import task_completion as completion
 from kit.runtime.dispatch import Refused
 from kit.runtime.plans import save_bytes
 from kit.runtime.pull_review import ReviewChecksPending, ReviewTargetChanged
-from kit.runtime.task_completion import (complete_task, completion_evidence, failed_completion_gates, task_status,
-                                         write_qa, write_status)
+from kit.runtime.task_completion import (check_validation, complete_task, failed_completion_gates, premise_gap, read_pull,
+                                         task_status, tracker_gap, handoff_unchanged, qa_ledger_stale, signed_qa_report,
+                                         write_qa,
+                                         confirm_status_reply, fetch_verified_head, run_status_writer)
 
 
 class EvidenceTests(unittest.TestCase):
     def setUp(self):
         self.head = "a" * 40
-        self.state = dict(tasks={"7": dict(publication=dict(pr=77, head=self.head))})
         self.pull = dict(checkRollup="SUCCESS", pendingChecks=[], unresolved=[], mergeable="MERGEABLE")
+        self.report = dict(issue=7, trackerStatus="In Progress", validation="unknown", checksVerified=False)
 
-    def evidence(self, *, state=None, status="In Progress", inspect=None, premises=None):
-        reader = status if callable(status) else (lambda b, i: status)
-        with patch("kit.runtime.case_evidence.decision_cases", return_value=premises or {}), \
-                patch.object(completion, "hosted_checks_failed", side_effect=lambda pull: pull.get("failed", False)):
-            return completion_evidence({}, state or self.state, 7, status=reader,
-                                       inspect=inspect or Mock(return_value=self.pull))
+    def test_a_missing_board_status_or_journaled_pull_request_names_its_reason(self):
+        publication = dict(pr=77, head=self.head)
+        self.assertIsNone(tracker_gap(self.report, 7, "In Progress", publication))
+        for reason, board, published in (("tracker status unavailable", None, publication),
+                                         ("tracker status unavailable", "", publication),
+                                         ("no journaled task pull request", "In Progress", {}),
+                                         ("no journaled task pull request", "In Progress", dict(pr=77)),
+                                         ("no journaled task pull request", "In Progress", dict(head=self.head))):
+            with self.subTest(reason, board=board, published=published):
+                gap = tracker_gap(self.report, 7, board, published)
+                self.assertEqual((gap["reason"], gap["owner"], gap["validation"]), (reason, "director", "unknown"))
 
-    def test_every_unreadable_or_unfinished_observation_names_its_reason_and_a_good_one_passes(self):
+    def test_an_unreadable_or_moved_pull_request_names_its_reason_and_a_readable_one_is_returned(self):
         def broken(error):
             def raiser(*a):
                 raise error
             return raiser
-        rows = [
-            ("tracker status unavailable", dict(status=broken(OSError()))),
-            ("tracker status unavailable", dict(status=None)),
-            ("no journaled task pull request", dict(state=dict(tasks={"7": {}}))),
-            ("published head changed", dict(inspect=broken(ReviewTargetChanged("moved")))),
-            ("pull request evidence unavailable", dict(inspect=broken(Refused("no")))),
-        ]
-        for reason, kwargs in rows:
-            with self.subTest(reason):
-                self.assertEqual(self.evidence(**kwargs)["reason"], reason)
-        self.pull["failed"] = True
-        self.assertEqual(self.evidence()["validation"], "failed")
-        del self.pull["failed"]
-        self.pull["pendingChecks"] = ["lint"]
-        self.assertEqual(self.evidence()["validation"], "pending")
-        self.pull.update(pendingChecks=[], checkRollup="FAILURE")
-        self.assertEqual(self.evidence()["reason"], "final-head checks unavailable")
-        self.pull["verifiedBillingChecks"] = ["billing"]
-        self.assertEqual(self.evidence()["verifiedBillingChecks"], ["billing"])
-        passed = self.evidence()
-        self.assertEqual((passed["validation"], passed["checksVerified"], passed["completionRecorded"]), ("passed", True, False))
+        inspect = Mock(return_value=self.pull)
+        self.assertEqual(read_pull({}, self.report, 7, 77, self.head, inspect), (self.pull, None))
+        inspect.assert_called_once_with({}, 77, self.head)
+        for reason, error in (("published head changed", ReviewTargetChanged("moved")),
+                              ("pull request evidence unavailable", Refused("no")),
+                              ("pull request evidence unavailable", OSError()),
+                              ("pull request evidence unavailable", ValueError()),
+                              ("pull request evidence unavailable", subprocess.SubprocessError())):
+            with self.subTest(reason, error=type(error).__name__):
+                pull, gap = read_pull({}, self.report, 7, 77, self.head, broken(error))
+                self.assertEqual((pull, gap["reason"], gap["owner"]), (None, reason, "director"))
 
-    def test_a_completion_premise_without_evidence_at_the_head_blocks_and_a_recorded_check_is_reported(self):
+    def test_check_validation_reports_failed_pending_unavailable_and_billing_verified_checks(self):
+        def validate(**change):
+            report = dict(self.report)
+            outcome = check_validation(report, dict(self.pull, **change), 77, self.head)
+            return outcome, report
+        with patch.object(completion, "hosted_checks_failed", side_effect=lambda pull: pull.get("failed", False)):
+            outcome, report = validate()
+            self.assertEqual((outcome, report["checkRollup"], report["unresolvedThreads"]), (None, "SUCCESS", 0))
+            self.assertEqual(validate(failed=True)[0]["validation"], "failed")
+            for change in (dict(pendingChecks=["lint"]), dict(checkRollup="PENDING"), dict(checkRollup="EXPECTED")):
+                with self.subTest(change=change):
+                    self.assertEqual(validate(**change)[0]["validation"], "pending")
+            self.assertEqual(validate(checkRollup="FAILURE")[0]["reason"], "final-head checks unavailable")
+            outcome, report = validate(checkRollup="FAILURE", verifiedBillingChecks=["billing"])
+            self.assertEqual((outcome, report["verifiedBillingChecks"]), (None, ["billing"]))
+            self.assertEqual(validate(unresolved=[1, 2])[1]["unresolvedThreads"], 2)
+
+    def test_a_completion_premise_without_evidence_at_the_head_blocks_completion(self):
         premise = dict(status="open", owner="analyst", verification="Answer it.", head=self.head)
-        blocked = self.evidence(premises=dict(p=premise))
-        self.assertEqual((blocked["reason"], blocked["owner"]), ("completion premise lacks evidence at the published head", "analyst"))
-        self.assertEqual(self.evidence(premises=dict(p=dict(premise, status="verified", head="b" * 40)))["owner"], "analyst")
-        self.state["tasks"]["7"]["completionCheck"] = dict(head=self.head, next="complete")
-        recorded = self.evidence(premises=dict(p=dict(premise, status="verified")))
-        self.assertEqual((recorded["validation"], recorded["completionRecorded"]), ("passed", True))
+        blocked = premise_gap(dict(self.report), dict(p=premise), self.head)
+        self.assertEqual((blocked["reason"], blocked["owner"], blocked["verification"]),
+                         ("completion premise lacks evidence at the published head", "analyst", "Answer it."))
+        self.assertEqual(premise_gap(dict(self.report), dict(p=dict(premise, status="verified", head="b" * 40)), self.head)["owner"], "analyst")
+        report = dict(self.report)
+        self.assertIsNone(premise_gap(report, dict(p=dict(premise, status="verified")), self.head))
+        self.assertEqual(list(report["premises"]), ["p"])
 
 
 class WriterTests(unittest.TestCase):
@@ -92,18 +107,40 @@ class WriterTests(unittest.TestCase):
                 return head if args[0] == "rev-parse" else ""
             def run(reply):
                 return patch.object(completion.subprocess, "run", return_value=reply)
-            with patch.object(completion, "git", git), patch("kit.runtime.config.registered_program", return_value="/bin/writer"):
-                fence = Mock()
-                with run(Mock(returncode=0, stdout=b"#7 Status: Complete\n")):
-                    write_status(dict(root=tmp), 7, "Complete", 77, head, fence)
-                fence.assert_called_once()
-                self.assertEqual([c[0] for c in calls], ["fetch", "rev-parse", "worktree", "worktree"])
-                with run(Mock(returncode=0, stdout=b"nothing\n")), self.assertRaisesRegex(Refused, "needs readback"):
-                    write_status(dict(root=tmp), 7, "Complete", 77, head, fence)
-                calls.clear()
+            with patch.object(completion, "git", git):
+                fetch_verified_head(tmp, 77, head)
+                self.assertEqual(calls, [("fetch", "--no-tags", "origin", "refs/pull/77/head"), ("rev-parse", "FETCH_HEAD^{commit}")])
                 with patch.object(completion, "git", lambda root, *a: "b" * 40), \
                         self.assertRaisesRegex(Refused, "head changed before running"):
-                    write_status(dict(root=tmp), 7, "Complete", 77, head, fence)
+                    fetch_verified_head(tmp, 77, head)
+                calls.clear()
+                fence = Mock()
+                with run(Mock(returncode=0, stdout=b"#7 Status: Complete\n")) as writer:
+                    reply = run_status_writer(Path(tmp), "/bin/writer", 7, "Complete", head, fence)
+                fence.assert_called_once()
+                self.assertEqual([c[0] for c in calls], ["worktree", "worktree"])
+                self.assertEqual((calls[0][1], calls[1][1]), ("add", "remove"))
+                self.assertEqual(writer.call_args.args[0], ["/bin/writer", "7", "Complete"])
+                self.assertEqual(writer.call_args.kwargs["env"]["PROCESS_PROJECT_ROOT"], tmp)
+                confirm_status_reply(reply, 7, "Complete")
+                calls.clear()
+                failing = Mock(side_effect=OSError("fenced"))
+                with run(reply), self.assertRaisesRegex(OSError, "fenced"):
+                    run_status_writer(Path(tmp), "/bin/writer", 7, "Complete", head, failing)
+                self.assertEqual(calls[-1][1], "remove")
+
+    def test_the_status_reply_must_echo_the_issue_and_status_with_a_zero_exit(self):
+        for label, reply, ok in (("echoed", Mock(returncode=0, stdout=b"noise\n#7 Status: Complete\n"), True),
+                                 ("nothing", Mock(returncode=0, stdout=b"nothing\n"), False),
+                                 ("another issue", Mock(returncode=0, stdout=b"#8 Status: Complete\n"), False),
+                                 ("another status", Mock(returncode=0, stdout=b"#7 Status: Done\n"), False),
+                                 ("failed exit", Mock(returncode=4, stdout=b"#7 Status: Complete\n"), False)):
+            with self.subTest(label):
+                if ok:
+                    confirm_status_reply(reply, 7, "Complete")
+                else:
+                    with self.assertRaisesRegex(Refused, rf"needs readback \(exit {reply.returncode}\)"):
+                        confirm_status_reply(reply, 7, "Complete")
 
 
 class GateTests(unittest.TestCase):
@@ -155,24 +192,49 @@ class EarlyHandoffTests(unittest.TestCase):
         args.update(overrides)
         return complete_task(self.binding, self.state, 7, self.storage, self.storage, Mock(), **args)
 
-    def test_a_mismatched_report_a_changed_pull_or_a_foreign_status_is_refused_or_reconciled(self):
-        self.state["actions"]["r"]["stage"] = "review"
+    def test_a_report_for_another_head_plan_or_stage_is_refused_and_a_changed_pull_is_not_the_handoff(self):
+        task = self.state["tasks"]["7"]
+        signed, raw, qa = signed_qa_report(self.state, 7, task, self.storage, self.head)
+        self.assertEqual((signed["stage"], qa["report"], json.loads(raw)), ("qa", "Passed", self.qa))
+        for label, change in (("stage", lambda: self.state["actions"]["r"].update(stage="review")),
+                              ("disposition", lambda: self.state["actions"]["r"].update(disposition="revision-required")),
+                              ("plan", lambda: task.update(approvedPlan="other")),
+                              ("head", lambda: task["publication"].update(head="b" * 40))):
+            with self.subTest(label):
+                saved = (dict(self.state["actions"]["r"]), dict(task), dict(task["publication"]))
+                change()
+                with self.assertRaisesRegex(Refused, "requires the QA report"):
+                    signed_qa_report(self.state, 7, task, self.storage, task["publication"]["head"] if label == "head" else self.head)
+                self.state["actions"]["r"].update(saved[0])
+                task.update(saved[1])
+                task["publication"].update(saved[2])
         with self.assertRaisesRegex(Refused, "requires the QA report"):
-            self.advance()
-        self.state["actions"]["r"]["stage"] = "qa"
+            signed_qa_report(self.state, 8, task, self.storage, self.head)
+        self.assertTrue(handoff_unchanged(self.pull, self.binding, qa))
         for change in (dict(body="other"), dict(state="CLOSED"), dict(base="dev")):
-            with self.subTest(change), self.assertRaisesRegex(Refused, "changed after the architect handoff"):
-                self.pull.update(self.pull, **change)
-                try:
-                    self.advance()
-                finally:
-                    self.pull.update(body="Passed", state="OPEN", base="main")
+            with self.subTest(change):
+                self.assertFalse(handoff_unchanged(dict(self.pull, **change), self.binding, qa))
+
+    def test_the_qa_ledger_is_stale_for_criterion_problems_or_evidence_other_than_the_signed_row(self):
+        qa = dict(criteria=[dict(criterion="Met", evidence=" ok ")])
+        fresh = dict(criteria=[dict(number=1, text="Met")], criterionProblems=[], qaRecords={"1": dict(evidence=self.head + " ok")})
+        self.assertFalse(qa_ledger_stale(fresh, qa, self.head))
+        for label, change in (("problems", dict(criterionProblems=["x"])), ("no record", dict(qaRecords={})),
+                              ("another head", dict(qaRecords={"1": dict(evidence="b" * 40 + " ok")})),
+                              ("other evidence", dict(qaRecords={"1": dict(evidence=self.head + " no")}))):
+            with self.subTest(label):
+                self.assertTrue(qa_ledger_stale(dict(fresh, **change), qa, self.head))
+
+    def test_a_foreign_status_or_criteria_pending_checks_and_a_changed_pull_stop_before_any_status_write(self):
         self.assertEqual(self.advance(current_status=Mock(return_value="Blocked")),
                          dict(next="reconcile-task-status", head=self.head, status="Blocked"))
         self.source["criteria"][0]["text"] = "Different"
         self.assertEqual(self.advance()["next"], "reconcile-task-criteria")
-
-    def test_pending_checks_and_a_pull_that_changes_during_refresh_stop_before_any_status_write(self):
+        self.source["criteria"][0]["text"] = "Met"
+        self.pull.update(body="other")
+        with self.assertRaisesRegex(Refused, "changed after the architect handoff"):
+            self.advance()
+        self.pull.update(body="Passed")
         self.pull["pendingChecks"] = ["lint"]
         self.assertEqual(self.advance()["next"], "await-task-checks")
         self.pull["pendingChecks"] = []
