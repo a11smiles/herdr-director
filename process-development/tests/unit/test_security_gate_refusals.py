@@ -124,7 +124,6 @@ class SecurityReportAndPublicationTests(unittest.TestCase):
     def test_publication_requires_a_writer_an_unmoved_pr_unique_reviews_and_a_readable_review(self):
         action = dict(self.identity, assessment="c" * 64)
         report = dict(self.identity, verdict="fail", findings=[FINDING])
-        body = None
         def publish(*, login="writer", sha=HEAD, reviews=(), post=None):
             def read(args):
                 if args[-1] == "user":
