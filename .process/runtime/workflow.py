@@ -81,6 +81,58 @@ def authorize_draft(state,issue,epoch):
     return action
 
 
+def stage_cause(state,task,stage,history,recheck,gate):
+    """The operation identity of the next turn: first, repeated, successor, recheck or gate correction."""
+    cause="after/"+history[-1] if history else "initial"
+    successor=task.get("scopeDecision")
+    if successor and history and state["actions"][history[-1]].get("disposition")=="approved":
+        cause="successor/"+successor
+    if recheck:
+        cause="recheck/"+recheck
+    if gate:
+        if gate["head"]!=state["actions"][task["artifact"]]["head"] or gate["digest"]!=task["correction"]:
+            raise Refused("delivery gate correction belongs to another task head")
+        cause="correction/"+gate["digest"]
+    return cause
+
+
+def failed_turn(state,task,stage,history,cause):
+    """The failed prior turn to resume (None when not recovering) and the cause that resumes it."""
+    failed=state["actions"][history[-1]] if history else {}
+    interrupted=stage=="development" and failed.get("disposition")=="interrupted" and task.get("interruptedWorker")==failed["id"]
+    if failed.get("disposition")!="not-delivered" and not interrupted:
+        return None,cause
+    current_plan=task.get("candidatePlan" if stage=="plan" else "approvedPlan")
+    current_head=(state["actions"].get(task.get("artifact")) or {}).get("head")
+    if failed.get("plan")!=current_plan or failed.get("inputHead")!=current_head:
+        if stage!="plan":
+            raise Refused("failed worker requires a new scope decision for the changed head or plan")
+        return None,cause
+    return failed,("resume-interruption/" if interrupted else "transport-retry/")+failed["id"]
+
+
+def carry_failed_turn(task,failed,action):
+    for name in ("reviewReceipt","measurement","proofAssignment","metadataEvidence","metadataFinding","metadataArchitect",
+                 "gateEvidence","inputHead","plan","assignedAgent","interruptedWork"):
+        if name in failed:
+            action[name]=failed[name]
+    if "reviewReceipt" in failed:
+        receipt=failed.get("measurement",failed["reviewReceipt"])
+        if task.get("correctionReceipts",{}).get(receipt)==failed["id"]:
+            task["correctionReceipts"][receipt]=action["id"]
+
+
+def consume_metadata_correction(state,task,action,recheck):
+    repair=task["metadataCorrection"]
+    if (repair["digest"]!=recheck or repair["head"]!=state["actions"][task["artifact"]]["head"]
+            or any(task["publication"][key]!=repair[key] for key in ("head","pr"))):
+        raise Refused("metadata assignment differs from the published handoff")
+    action["metadataEvidence"]=repair["digest"]
+    action["metadataFinding"]=repair["finding"]
+    action["metadataArchitect"]=repair["actor"]
+    del task["metadataCorrection"]
+
+
 def authorize_stage(state,issue,stage,epoch):
     check_epoch(state,epoch)
     task=current(state,issue)
@@ -89,51 +141,17 @@ def authorize_stage(state,issue,stage,epoch):
     if task["active"]:
         return state["actions"][task["active"]]
     history=state["stages"].get(f"{issue}/{stage}",[])
-    cause="after/"+history[-1] if history else "initial"
-    successor=task.get("scopeDecision")
-    if successor and history and state["actions"][history[-1]].get("disposition")=="approved":
-        cause="successor/"+successor
     recheck = task.get("rechecks", {}).get(stage)
-    if recheck:
-        cause = "recheck/" + recheck
     gate=task.get("gateCorrection") if stage=="development" else None
-    if gate:
-        if gate["head"]!=state["actions"][task["artifact"]]["head"] or gate["digest"]!=task["correction"]:
-            raise Refused("delivery gate correction belongs to another task head")
-        cause="correction/"+gate["digest"]
-    failed=state["actions"][history[-1]] if history else {}
-    interrupted=stage=="development" and failed.get("disposition")=="interrupted" and task.get("interruptedWorker")==failed["id"]
-    recovering=failed.get("disposition")=="not-delivered" or interrupted
-    if recovering:
-        current_plan=task.get("candidatePlan" if stage=="plan" else "approvedPlan")
-        current_head=(state["actions"].get(task.get("artifact")) or {}).get("head")
-        if failed.get("plan")!=current_plan or failed.get("inputHead")!=current_head:
-            if stage!="plan":
-                raise Refused("failed worker requires a new scope decision for the changed head or plan")
-            recovering=False
-        else:
-            cause=("resume-interruption/" if interrupted else "transport-retry/")+failed["id"]
+    cause=stage_cause(state,task,stage,history,recheck,gate)
+    failed,cause=failed_turn(state,task,stage,history,cause)
     action=reserve(state,issue,stage,cause,epoch,approved_correction=bool(recheck or gate))
-    if recovering:
-        for name in ("reviewReceipt","measurement","proofAssignment","metadataEvidence","metadataFinding","metadataArchitect",
-                     "gateEvidence","inputHead","plan","assignedAgent","interruptedWork"):
-            if name in failed:
-                action[name]=failed[name]
-        if "reviewReceipt" in failed:
-            receipt=failed.get("measurement",failed["reviewReceipt"])
-            if task.get("correctionReceipts",{}).get(receipt)==failed["id"]:
-                task["correctionReceipts"][receipt]=action["id"]
+    if failed is not None:
+        carry_failed_turn(task,failed,action)
     if gate:
         action["gateEvidence"]=gate["digest"]
     if stage=="completion" and task.get("metadataCorrection"):
-        repair=task["metadataCorrection"]
-        if (repair["digest"]!=recheck or repair["head"]!=state["actions"][task["artifact"]]["head"]
-                or any(task["publication"][key]!=repair[key] for key in ("head","pr"))):
-            raise Refused("metadata assignment differs from the published handoff")
-        action["metadataEvidence"]=repair["digest"]
-        action["metadataFinding"]=repair["finding"]
-        action["metadataArchitect"]=repair["actor"]
-        del task["metadataCorrection"]
+        consume_metadata_correction(state,task,action,recheck)
     if recheck:
         del task["rechecks"][stage]
     task["active"]=action["id"]

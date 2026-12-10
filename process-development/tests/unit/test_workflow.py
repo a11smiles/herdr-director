@@ -14,8 +14,12 @@ class WorkflowTests(unittest.TestCase):
         acknowledge(self.s,a["id"],1,"t1")
         finish_stage(self.s,31,a["id"],1,result)
         return a
-    def test_initial_development_happens_once(self):
+    def test_initial_development_happens_once_and_a_task_cannot_reset_or_skip_stages(self):
         self.stage("plan")
+        begin_task(self.s,31,["AC-1"])
+        self.assertEqual(self.s["tasks"]["31"]["stage"],"development")
+        with self.assertRaises(Refused):begin_task(self.s,31,["different"])
+        with self.assertRaises(Refused):authorize_stage(self.s,31,"qa",1)
         a=authorize_stage(self.s,31,"development",1)
         self.assertEqual(authorize_stage(self.s,31,"development",1)["id"],a["id"])
         self.stage("development")
@@ -46,9 +50,3 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(self.stage(stage)["ordinal"],2)
         self.assertEqual(self.s["tasks"]["31"]["stage"],"completion")
         self.assertEqual(self.s["tasks"]["31"]["rechecks"],{})
-    def test_cannot_reset_task_or_skip_stage(self):
-        self.stage("plan")
-        begin_task(self.s,31,["AC-1"])
-        self.assertEqual(self.s["tasks"]["31"]["stage"],"development")
-        with self.assertRaises(Refused):begin_task(self.s,31,["different"])
-        with self.assertRaises(Refused):authorize_stage(self.s,31,"qa",1)

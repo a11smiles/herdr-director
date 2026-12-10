@@ -2,8 +2,8 @@ import unittest
 
 from kit.runtime.dispatch import Refused, acknowledge, new_state, reserve
 from kit.runtime.reviews import Correction
-from kit.runtime.workflow import (authorize_correction, authorize_draft, authorize_stage, begin_task, current, draft_cause,
-                                  finish_stage)
+from kit.runtime.workflow import (authorize_correction, authorize_draft, authorize_stage, begin_task, carry_failed_turn,
+                                  consume_metadata_correction, current, draft_cause, failed_turn, finish_stage, stage_cause)
 
 
 class WorkflowEdgeTests(unittest.TestCase):
@@ -127,19 +127,94 @@ class WorkflowEdgeTests(unittest.TestCase):
         resumed = authorize_stage(self.state, 31, "development", 1)
         self.assertEqual(resumed["cause"], "resume-interruption/d2")
         self.assertEqual(self.task["correctionReceipts"]["rv"], "someone-else")
+        # A completion turn consumes the published-handoff metadata correction exactly once.
+        self.setUp()
+        self.task.update(stage="completion", artifact="art", rechecks={"completion": "chk"}, publication=dict(head="h1", pr=7),
+                         metadataCorrection=dict(digest="chk", head="h1", pr=7, finding="f", actor="arch"))
+        self.state["actions"]["art"] = dict(id="art", head="h1")
+        action = authorize_stage(self.state, 31, "completion", 1)
+        self.assertEqual((action["metadataFinding"], action["cause"]), ("f", "recheck/chk"))
+        self.assertNotIn("metadataCorrection", self.task)
+        self.assertEqual(self.task["rechecks"], {})
+
+    def test_stage_cause_prefers_gate_then_recheck_then_successor_then_repetition(self):
+        self.task.update(artifact="art", correction="dg")
+        self.state["actions"]["art"] = dict(id="art", head="h1")
+        self.action("development", "d1", disposition="approved")
+        history = ["d1"]
+        gate = dict(head="h1", digest="dg")
+        for label, kwargs, expected in (
+                ("first turn", dict(history=[]), "initial"),
+                ("repeated turn", dict(), "after/d1"),
+                ("successor of an approved turn", dict(scope="s1"), "successor/s1"),
+                ("recheck", dict(recheck="r1", scope="s1"), "recheck/r1"),
+                ("gate correction", dict(recheck="r1", gate=gate), "correction/dg")):
+            with self.subTest(label):
+                self.task.pop("scopeDecision", None)
+                if "scope" in kwargs:
+                    self.task["scopeDecision"] = kwargs["scope"]
+                self.assertEqual(stage_cause(self.state, self.task, "development", kwargs.get("history", history),
+                                             kwargs.get("recheck"), kwargs.get("gate")), expected)
+        for label, bad in (("another head", dict(head="h2", digest="dg")), ("another digest", dict(head="h1", digest="x"))):
+            with self.subTest(label), self.assertRaisesRegex(Refused, "another task head"):
+                stage_cause(self.state, self.task, "development", history, None, bad)
+
+    def test_failed_turn_resumes_only_unchanged_work_and_carries_its_evidence(self):
+        self.task.update(approvedPlan="plan-a", candidatePlan="plan-b", artifact="art", interruptedWorker="d1")
+        self.state["actions"]["art"] = dict(id="art", head="h1")
+        self.assertEqual(failed_turn(self.state, self.task, "plan", [], "initial"), (None, "initial"))
+        self.action("development", "d1", disposition="revision-required", plan="plan-a", inputHead="h1")
+        self.assertEqual(failed_turn(self.state, self.task, "development", ["d1"], "after/d1"), (None, "after/d1"))
+        for label, disposition, stage, history, plan, head, expected in (
+                ("transport failure", "not-delivered", "development", ["d1"], "plan-a", "h1", "transport-retry/d1"),
+                ("interruption", "interrupted", "development", ["d1"], "plan-a", "h1", "resume-interruption/d1"),
+                ("failed plan draft", "not-delivered", "plan", ["d1"], "plan-b", "h1", "transport-retry/d1")):
+            with self.subTest(label):
+                self.state["actions"]["d1"].update(disposition=disposition, plan=plan, inputHead=head)
+                failed, cause = failed_turn(self.state, self.task, stage, history, "after/d1")
+                self.assertEqual((failed["id"], cause), ("d1", expected))
+        self.state["actions"]["d1"].update(disposition="not-delivered", plan="plan-old", inputHead="h1")
+        self.assertEqual(failed_turn(self.state, self.task, "plan", ["d1"], "after/d1"), (None, "after/d1"))
+        self.state["actions"]["d1"].update(disposition="not-delivered", plan="plan-a", inputHead="h0")
+        with self.assertRaisesRegex(Refused, "new scope decision"):
+            failed_turn(self.state, self.task, "development", ["d1"], "after/d1")
+        self.state["actions"]["d1"].update(disposition="interrupted", plan="plan-a", inputHead="h1")
+        self.task["interruptedWorker"] = "other"
+        self.assertEqual(failed_turn(self.state, self.task, "development", ["d1"], "after/d1"), (None, "after/d1"))
+
+    def test_carry_failed_turn_copies_evidence_and_repoints_only_its_own_correction_receipt(self):
+        failed = dict(id="d1", reviewReceipt="rv", measurement="ms", plan="p", unrelated="x")
+        for label, receipts, expected in (("its own receipt", {"ms": "d1"}, "d2"),
+                                          ("someone else's receipt", {"ms": "other"}, "other"),
+                                          ("no receipts", {}, None)):
+            with self.subTest(label):
+                action = dict(id="d2")
+                self.task["correctionReceipts"] = receipts
+                carry_failed_turn(self.task, failed, action)
+                self.assertEqual((action["measurement"], action["plan"], "unrelated" in action), ("ms", "p", False))
+                self.assertEqual(receipts.get("ms"), expected)
+        action = dict(id="d3")
+        carry_failed_turn(self.task, dict(id="d1", plan="p"), action)
+        self.assertEqual(action, dict(id="d3", plan="p"))
 
     def test_completion_metadata_correction_must_match_the_published_handoff_and_corrections_finish_the_active_review(self):
         self.task.update(stage="completion", artifact="art", rechecks={"completion": "chk"},
                          publication=dict(head="h1", pr=7),
                          metadataCorrection=dict(digest="chk", head="h1", pr=7, finding="f", actor="arch"))
         self.state["actions"]["art"] = dict(id="art", head="h1")
-        self.task["metadataCorrection"]["pr"] = 8
-        with self.assertRaisesRegex(Refused, "differs from the published handoff"):
-            authorize_stage(self.state, 31, "completion", 1)
-        self.task["metadataCorrection"]["pr"] = 7
-        action = authorize_stage(self.state, 31, "completion", 1)
-        self.assertEqual((action["metadataFinding"], action["metadataArchitect"]), ("f", "arch"))
+        action = dict(id="new")
+        for label, change in (("another pr", dict(pr=8)), ("another head", dict(head="h2")), ("another digest", dict(digest="x"))):
+            with self.subTest(label):
+                saved = dict(self.task["metadataCorrection"])
+                self.task["metadataCorrection"].update(change)
+                with self.assertRaisesRegex(Refused, "differs from the published handoff"):
+                    consume_metadata_correction(self.state, self.task, action, "chk")
+                self.task["metadataCorrection"] = saved
+        consume_metadata_correction(self.state, self.task, action, "chk")
+        self.assertEqual((action["metadataFinding"], action["metadataArchitect"], action["metadataEvidence"]), ("f", "arch", "chk"))
         self.assertNotIn("metadataCorrection", self.task)
+        action = reserve(self.state, 31, "completion", "recheck/chk", 1, approved_correction=True)
+        self.task["active"] = action["id"]
         with self.assertRaisesRegex(Refused, "not the current stage"):
             finish_stage(self.state, 31, "other", 1, "approved")
         correction = Correction("AC-1", "a" * 40, "f" * 64, "expected", "observed")
