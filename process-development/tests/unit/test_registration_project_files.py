@@ -92,6 +92,10 @@ class ValidatorFileTests(unittest.TestCase):
             with self.assertRaisesRegex(Refused, "invalid project validator path"):
                 registration.project_validator_files(root)
             (root / ".github/workflows").unlink()
+            real = Path.read_bytes
+            with patch.object(Path, "read_bytes", lambda self: b"no marker" if self.name == "train_project.py" else real(self)):
+                with self.assertRaisesRegex(Refused, "unexpected hosted configuration adapter"):
+                    registration.project_validator_files(root)
             # the template for a metadata workflow is installed only over the unmodified managed copy
             ordinary = (kit / "templates/ordinary-pr-metadata.yml").read_bytes()
             workflow = root / ".github/workflows/pr-metadata.yml"
@@ -221,6 +225,13 @@ class InitializeProjectTests(unittest.TestCase):
             self.assertEqual((root / ".github/workflows/trusted-train.yml").stat().st_mode & 0o777, 0o644)
             again = self.initialize(root, "o/r", home=home)
             self.assertEqual((again["created"], again["installed"]), (False, []))
+            # a repository whose default branch matches the shared default records no override
+            (Path(scratch) / "plain-parent").mkdir()
+            plain = make_repo(scratch + "/plain-parent")
+            with patch.object(registration, "install_tool_protections", return_value=True):
+                created = self.initialize(plain, "o/r", home=home)
+            self.assertEqual(json.loads((plain / ".process/project.json").read_text()), {"repository": {"slug": "o/r"}})
+            self.assertIn(".claude/settings.local.json", created["installed"])
 
     def test_initialization_refuses_unsafe_roots_symlinks_missing_defaults_and_foreign_configuration(self):
         with tempfile.TemporaryDirectory() as scratch:
@@ -254,6 +265,13 @@ class InitializeProjectTests(unittest.TestCase):
             with self.assertRaisesRegex(Refused, "differs from the bundled file"):
                 self.initialize(root, "o/r", home=home)
             self.assertEqual(edited.read_text(), "edited")
+            # a file recognised as a previous release's validator is upgraded in place
+            with patch.object(registration, "previous_validator", return_value=True):
+                upgraded = self.initialize(root, "o/r", home=home)
+            self.assertIn(".github/process-validator/agent_logs.py", upgraded["installed"])
+            self.assertNotEqual(edited.read_text(), "edited")
+            self.assertEqual(edited.stat().st_mode & 0o777, 0o644)
+            edited.write_text("edited again")
             (root / ".process").rename(root / "moved")
             (root / ".process").symlink_to(root / "moved")
             with self.assertRaisesRegex(Refused, "inside the selected checkout"):
@@ -287,6 +305,8 @@ class RegistrationFileTests(unittest.TestCase):
             legacy = home / "machine.json"
             legacy.write_text(json.dumps(fields))
             legacy.chmod(0o600)
+            with tempfile.TemporaryDirectory() as empty, self.assertRaisesRegex(Refused, "missing owner-private broker profile"):
+                registration.broker_profile(Path(empty), None)
             self.assertEqual(registration.broker_profile(home, None), fields)
             canonical = home / "broker-profile.json"
             self.assertEqual(json.loads(canonical.read_text()), fields)

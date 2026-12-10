@@ -68,6 +68,8 @@ class RegisterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             machine = Machine(scratch)
             machine.assertions = self
+            machine.profile["handoffPeers"] = {"peer": 1}
+            machine.profile["harnesses"]["claude"] = {"model": "claude-x", "localInference": {"local": 1}}
             result = machine.register()
             path = machine.config_path()
             cfg = json.loads(path.read_text())
@@ -79,7 +81,9 @@ class RegisterTests(unittest.TestCase):
             self.assertEqual(cfg["instructionSources"], {"rules": 1})
             self.assertNotIn("acknowledgmentDeadlineSeconds", cfg)
             self.assertEqual(set(cfg["targets"]), set(registration.STAGE_TARGETS) | {"train-provenance", "promotion-provenance"})
-            self.assertEqual(cfg["director"]["hostedWorker"], True)
+            self.assertEqual(cfg["handoffPeers"], {"peer": 1})
+            self.assertEqual((cfg["director"]["localInference"], cfg["director"]["model"]), ({"local": 1}, "claude-x"))
+            self.assertNotIn("hostedWorker", cfg["director"])
             self.assertEqual(path.stat().st_mode & 0o077, 0)
             for folder in ("channels",):
                 self.assertEqual((machine.home / folder).stat().st_mode & 0o077, 0)

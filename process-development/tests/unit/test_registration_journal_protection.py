@@ -89,7 +89,7 @@ class ProtectJournalTests(unittest.TestCase):
                              dict(ruleset=5, updatedAt="2026-01-01"))
 
     def test_an_existing_effective_ruleset_is_adopted_and_otherwise_one_is_created_and_verified(self):
-        api = FakeGitHub(effective=protection("non_fast_forward", "deletion") + protection("deletion", ruleset=9),
+        api = FakeGitHub(effective=protection("deletion", ruleset=9) + protection("non_fast_forward", "deletion"),
                          details={5: journal_detail()})
         self.assertEqual(registration.protect_journal(SLUG, api), dict(ruleset=5, updatedAt="2026-01-01"))
         self.assertFalse(any(body for _, body in api.calls))
