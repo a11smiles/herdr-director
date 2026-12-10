@@ -38,6 +38,12 @@ class ReviewPermitPolicyTests(unittest.TestCase):
             self.attempt("launch", sixth)
         self.assertEqual(self.attempt("ordinary", dict(self.subject, operation="conform"))["status"], "charged")
         self.assertEqual(self.store.state["nativeReviewCharges"], {"413/plan": 5, "413/conformance": 1})
+        # replaying an ordinary request cannot charge the same review twice
+        replayed = dict(self.subject, operation="conform")
+        prior_tip = self.store.tip
+        with self.assertRaisesRegex(Refused, "already charged"):
+            self.attempt("ordinary", replayed)
+        self.assertEqual(self.store.tip, prior_tip)
 
     def test_checking_a_permit_preserves_the_turn_until_the_reviewer_launches(self):
         # Criteria 2996/1,3: a file a worker leaves in the Git common directory is not a permit; only the journal is.
@@ -55,13 +61,6 @@ class ReviewPermitPolicyTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "unspent review exception"):
             self.attempt("launch")
         self.assertEqual(self.store.state["nativeReviewCharges"]["413/plan"], 1)
-
-    def test_replaying_an_ordinary_request_cannot_charge_the_same_review_twice(self):
-        self.attempt("ordinary")
-        prior_tip = self.store.tip
-        with self.assertRaisesRegex(Refused, "already charged"):
-            self.attempt("ordinary")
-        self.assertEqual(self.store.tip, prior_tip)
 
     def test_identity_binds_every_measured_field_and_refuses_malformed_subjects(self):
         keys={identity(self.subject)}

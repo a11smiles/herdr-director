@@ -58,9 +58,9 @@ class HookAdmissionConformTests(unittest.TestCase):
         self.admit()  # the matching diff passes the hook once; checking does not spend the permit
         with self.assertRaisesRegex(self.native["Refused"], "protected Director decision"):
             self.admit()  # a second check of the same permit exits 2 (criterion 2997/2)
-        consume(self.store, "m", self.project, dict(subject, candidate="d" * 64), "launch", lambda: 10, lambda: True, 0)
-        with self.assertRaisesRegex(BrokerRefused, "no unspent review exception"):
-            consume(self.store, "m", self.project, dict(subject, candidate="d" * 64), "launch", lambda: 10, lambda: True, 0)
+        spend = dict(subject, candidate="d" * 64)
+        self.assertTrue(self.protected_review("/repo", spend, "launch", 0))
+        self.assertFalse(self.protected_review("/repo", spend, "launch", 0))  # no unspent review exception remains
         statuses = {row["subject"]["candidate"]: row["status"] for row in self.store.state["nativeReviewPermits"].values()}
         self.assertEqual(statuses, {"e" * 64: "issued", "d" * 64: "spent"})
 
