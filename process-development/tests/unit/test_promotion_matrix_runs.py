@@ -86,7 +86,7 @@ class SnapshotRunTests(unittest.TestCase):
         self.assertEqual(found["files"]["evidence.md"], archive(EVIDENCE.encode()))
         self.assertEqual(found["log"], archive(b"container log"))
         self.assertEqual(self.runs[-1][-2:], ["train", "unit"])
-        self.assertEqual(self.runs[-1][3:5], ["refs/remotes/origin/main", "refs/pull/17/head"])
+        self.assertEqual(self.runs[-1][4:6], ["refs/remotes/origin/main", "refs/pull/17/head"])
         text = EVIDENCE.replace(f"PR 17 at head {HEAD}.\nMatrix from base {BASE}.", f"Commit {BASE}.")
         self.tar = package([("evidence.md", text.encode())])
         baseline = self.snapshot(baseline=True)
