@@ -194,7 +194,7 @@ class DeliveryReviewTests(unittest.TestCase):
             subprocess.run([worker,"ack"],env=env,check=True,capture_output=True)
             answer = dict(issue=9,pr=19,head=head,evidence=digest,criteria=[
                 dict(number=1,result="passed",evidence="The exact-head render test shows the label.")],
-                checks=["render test"],findings=[])
+                checks=["render test"],findings=[],provenance=[])
             with self.assertRaises(Refused):
                 verify_assessment(dict(packet,pull=dict(packet["pull"],unresolved=[{"thread":"x"}])),action,answer,"approved")
             with self.assertRaises(Refused):
