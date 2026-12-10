@@ -1,9 +1,14 @@
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from kit.runtime.admission import LaunchHeld
 from kit.runtime.context import recovery_brief
-from kit.runtime.task_recovery import assignment, launch_pending
+import subprocess
+
+from kit.runtime.broker import CapacityFull
+from kit.runtime.dispatch import Refused
+from kit.runtime.journal import Conflict
+from kit.runtime.task_recovery import assignment, launch_pending, launch_admitted, record_admission_hold, recovery_capacity
 from kit.runtime.workflow import begin_task
 from test_effects import MemoryStore
 
@@ -53,3 +58,58 @@ class WorkerAdmissionHoldTests(unittest.TestCase):
         launch_pending(self.channel, "/journal", previous, 1, "413", self.row)
         self.channel.dispatch.assert_not_called()
         self.channel.recover_development.assert_not_called()
+        channel, store, owner, row = self.channel, self.store, self.owner, self.row
+        channel.dispatch.return_value = None
+        self.assertFalse(launch_pending(channel, "/journal", owner, 1, "413", row))
+        self.assertTrue(launch_pending(channel, "/journal", owner, 1, "999", row))
+        self.assertTrue(launch_pending(channel, "/journal", owner, 1, "413", dict(row, source="changed")))
+        store.state["reviewAssignments"] = {"r": dict(issue=413)}
+        with patch("kit.runtime.task_recovery.current_assignment", return_value=True):
+            self.assertTrue(launch_pending(channel, "/journal", owner, 1, "413", row))
+        del store.state["reviewAssignments"]
+        for failure, expected in ((CapacityFull("full"), True), (Refused("no"), False), (OSError("io"), False),
+                                  (subprocess.TimeoutExpired("x", 1), False)):
+            with self.subTest(failure=type(failure).__name__):
+                channel.dispatch.side_effect = failure
+                self.assertIs(launch_pending(channel, "/journal", owner, 1, "413", row), expected)
+        channel.dispatch.side_effect = None
+        recovering = dict(row, next="recover-development")
+        store.state["tasks"]["413"].update(stage="recover-development", interruptedWorker="w")
+        recovering = dict(assignment(store.state, "413", store.state["tasks"]["413"]), due=1800)
+        store.state["taskRecovery"]["413"] = recovering
+        channel.recover_development.return_value = {"terminal": "t9"}
+        self.assertTrue(launch_pending(channel, "/journal", owner, 1, "413", recovering))
+        channel.recover_development.assert_called_once()
+        channel.recover_development.side_effect = CapacityFull("full")
+        self.assertFalse(launch_pending(channel, "/journal", owner, 1, "413", recovering))
+
+
+    def test_admission_hold_is_recorded_once_and_only_for_the_current_assignment(self):
+        channel, store, owner, row = self.channel, self.store, self.owner, self.row
+        record_admission_hold(channel, owner, 1, "413", dict(row, source="stale"), "held")
+        record_admission_hold(channel, owner, 1, "999", row, "held")
+        record_admission_hold(channel, dict(owner, terminal="old"), 1, "413", row, "held")
+        self.assertEqual(store.tip, 0)
+        record_admission_hold(channel, owner, 1, "413", row, "held")
+        record_admission_hold(channel, owner, 1, "413", row, "held")
+        self.assertEqual((store.tip, store.state["taskRecovery"]["413"]["admissionHold"]), (1, "held"))
+        real = store.append
+        store.append = Mock(side_effect=Conflict())
+        record_admission_hold(channel, owner, 1, "413", row, "different")
+        store.append = real
+        self.assertEqual(store.state["taskRecovery"]["413"]["admissionHold"], "held")
+
+    def test_recovery_capacity_and_parallel_admission_need_two_ready_issues(self):
+        channel, store, owner = self.channel, self.store, self.owner
+        for failure in (Refused("no"), Conflict(), OSError("io"), ValueError("v"), subprocess.TimeoutExpired("x", 1)):
+            channel.broker.capacity.side_effect = failure
+            self.assertEqual(recovery_capacity(channel, store.state), (0, set()))
+        channel.broker.capacity.side_effect = None
+        channel.broker.capacity.return_value = (3, {"t1"})
+        cap, admitted = recovery_capacity(channel, store.state)
+        self.assertEqual(cap, 3)
+        pending = {"413": self.row, "414": dict(self.row, issue=414, source="s2")}
+        self.assertEqual(launch_admitted(channel, "/journal", store.state, {"413": self.row}), {})
+        self.assertEqual(launch_admitted(channel, "/journal", store.state, pending), {})
+        channel.broker.capacity = None
+        self.assertEqual(launch_admitted(channel, "/journal", store.state, pending), {})

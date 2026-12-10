@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from kit.runtime.task_recovery import assignment
 
@@ -42,3 +43,11 @@ class RecoveryAssignmentTests(unittest.TestCase):
         self.assertNotEqual(new_head["source"], published["source"])
         self.task["qaReceipt"] = "new-qa"
         self.assertNotEqual(self.current()["source"], new_head["source"])
+
+    def test_a_recorded_stop_names_its_own_next_step_unless_dispatch_is_the_answer(self):
+        self.state["directions"] = {}
+        with patch("kit.runtime.task_recovery.stop_guidance",return_value=dict(next="inspect-pr-link",receipt="r",candidate="c")):
+            stopped = self.current()
+            self.assertEqual((stopped["next"],stopped["owner"]),("inspect-pr-link","director"))
+        with patch("kit.runtime.task_recovery.stop_guidance",return_value=dict(next="dispatch-approved-candidate")):
+            self.assertEqual(self.current()["next"],"dispatch")
