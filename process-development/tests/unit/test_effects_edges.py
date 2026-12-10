@@ -69,7 +69,6 @@ class DeliverAdmissionTests(unittest.TestCase):
 
 class SendReservedTests(unittest.TestCase):
     def reserved(self, store, issue=10):
-        original = effects.send_reserved
         with patch.object(effects, "send_reserved", lambda *a: None):
             deliver(store, issue, "plan", "c", 1, lambda _: None)
         return next(iter(store.state["actions"]))
@@ -111,7 +110,7 @@ class SendReservedTests(unittest.TestCase):
         task = store.state["tasks"]["10"]
         self.assertEqual((task["stage"], task["exhaustedLaunch"], task["active"], task["reviewStop"], task["reviewPermit"]),
                          ("owner-decision", action_id, None, "s", "p"))
-        assign.assert_called_once()
+        self.assertEqual(assign.call_count, 2)  # one per journal attempt
         busy = ConflictingStore()
         action_id = self.reserved(busy)
 
