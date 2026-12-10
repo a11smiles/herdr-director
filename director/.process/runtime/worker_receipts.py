@@ -200,7 +200,7 @@ def receive(cfg, store, action_id, *, enabled=None):
             if head == action["inputHead"]:
                 raise Refused("repair settlement needs a corrected commit")
             source = materialize_source(cfg, dict(ref=f"refs/pull/{action['repairPr']}/head", revision=action["inputHead"]))
-            scope = action["approvedRepairFiles"] if action.get("qaRejection") else action["trainRejection"]["drop"]["files"]
+            scope = action["approvedRepairFiles"] if "approvedRepairFiles" in action else action["trainRejection"]["drop"]["files"]
         else:
             text = read_plan(Path(cfg["witness"]).with_suffix(".plans"),action["plan"]).decode()
             scope = extract_scope(text,state["tasks"][str(action["issue"])]["criteria"])
@@ -430,7 +430,7 @@ def receive(cfg, store, action_id, *, enabled=None):
                     continue
             else:
                 raise Conflict("repair publication awaits journal confirmation")
-        if action.get("existingPr") and action["disposition"]=="approved":
+        if action.get("existingPr") and action["disposition"] in {"approved","revision-required"}:
             from .reviewer_launch import publish_existing_qa,refresh_adopted_qa
             binding=publish_existing_qa(cfg,action)
             if binding:

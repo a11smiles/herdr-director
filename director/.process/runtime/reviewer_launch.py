@@ -121,8 +121,9 @@ def publish_existing_qa(cfg,action):
     except ReviewTargetChanged:
         return  # The signed result remains evidence for its original commit only.
     if [row["text"] for row in measured["criteria"]]==action["criteria"]:
-        raw=read_plan(Path(cfg["witness"]).with_suffix(".qa-evidence"),action["assessment"])
-        write_qa(binding,action["issue"],raw)
+        if action.get("disposition")!="revision-required":
+            raw=read_plan(Path(cfg["witness"]).with_suffix(".qa-evidence"),action["assessment"])
+            write_qa(binding,action["issue"],raw)
         return binding
 
 
@@ -134,6 +135,8 @@ def refresh_adopted_qa(cfg,store,binding,action,enabled):
     _,state=store.read()
     prior=state.get("migrationInventory",{}).get(str(issue),{})
     if state["epoch"]!=action["epoch"] or prior.get("pr")!=action["existingPr"]:
+        return
+    if action.get("disposition")=="revision-required" and prior.get("head")==action["inputHead"]:
         return
     row=dict(prior["row"],status=task_status(binding,issue))
     result=register_selected(cfg,store,binding,{"issues":[row]},set(),action["epoch"],enabled,refresh_pr=expected)

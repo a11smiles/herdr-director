@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 from .authority import canonical
 from .broker import CapacityFull
@@ -142,6 +143,11 @@ def member_request(channel,area,state,lead,packet):
     token=team_request.set(context)
     try:
         result=channel.dispatch_member(area,packet,state)
+        if result.get("next")=="await-existing-pr-ci":
+            from .worker_receipts import publish_grant_reply
+            publish_grant_reply(area/"waiting-ci",dict(pr=result["pr"],head=result["head"],nonce=packet["nonce"]))
+        elif area is not None:
+            (area/"waiting-ci").unlink(missing_ok=True)
         if result.get("architectRequest",{}).get("selfStage"):
             return dict(result,assignment=stage_packet(result["id"]))
         return result
@@ -197,7 +203,7 @@ def team_status(channel,state,issue):
     elif not task and prior.get("pr"):
         qa=next((row for row in rows if row.get("existingPr")==prior["pr"] and row.get("inputHead")==prior["head"]
                  and row["stage"]=="qa" and row["status"]=="settled" and row.get("disposition")=="approved"),None)
-        if rejection_for_assignment(state,dict(prior,issue=issue)) or rejected_qa(state,issue,prior):
+        if rejection_for_assignment(state,dict(prior,issue=issue)) or rejected_criterion(state,issue,prior):
             stage="development"
         else:
             stage="await-publication-verification" if qa else "qa"
@@ -244,6 +250,15 @@ def rejected_qa(state,issue,pull):
             return verdict
 
 
+def rejected_criterion(state,issue,pull):
+    lead=state["actions"].get(state.get("issueTeams",{}).get(str(issue)),{})
+    verdict=lead.get("reviewVerdict",{})
+    if (lead.get("criterionRejection") and lead["criterionRejection"]==verdict.get("action")
+            and (verdict["pr"],verdict["head"])==(pull["pr"],pull["head"])):
+        return state["actions"][verdict["action"]]
+    return rejected_qa(state,issue,pull)
+
+
 def record_team_verdict(state,issue,receipt,*,approved):
     team=state.get("issueTeams",{}).get(str(issue))
     lead=state["actions"].get(team)
@@ -254,6 +269,26 @@ def record_team_verdict(state,issue,receipt,*,approved):
         lead.update(status="settled",disposition="approved",readyReceipt=receipt["action"])
 
 
+def ci_wakeup(channel,area):
+    from .config import project_binding
+    from .pull_review import inspect_pull,ReviewTargetChanged
+    from .worker_receipts import publish_grant_reply
+    path=area/"waiting-ci"
+    if not path.is_file():
+        return None
+    wait=json.loads(path.read_bytes())
+    now=int(time.time())
+    if wait.get("checkAt",0)>now:
+        return None
+    publish_grant_reply(path,dict(wait,checkAt=now+60))
+    try:
+        pr=inspect_pull(project_binding(channel.cfg["worktree"]),wait["pr"],wait["head"])
+    except ReviewTargetChanged:
+        return wait["nonce"]
+    if not pr["draft"] and pr["checkRollup"]=="SUCCESS" and not pr["pendingChecks"]:
+        return wait["nonce"]
+
+
 def wake_architect(channel,area,state,lead):
     from .herdr import find_launch,worker_launch_parent
     from .worker_receipts import publish_grant_reply
@@ -261,11 +296,15 @@ def wake_architect(channel,area,state,lead):
                     if row.get("architectRequest",{}).get("lead")==lead["id"] and
                     (row["status"]=="settled" or (row["status"]=="launched" and
                      row["architectRequest"].get("selfStage") and row.get("terminal")==lead["terminal"])))
-    if not receipts:
+    ci=ci_wakeup(channel,area) if channel.enabled() else None
+    if not receipts and not ci:
         return
     task=state.get("tasks",{}).get(str(lead["issue"]),{})
     started=(task.get("started") or {}).get("plan")
-    path=area/("wake-"+hashlib.sha256(canonical([receipts,lead.get("reviewVerdict"),started,task.get("stage")])).hexdigest())
+    wake=[receipts,lead.get("reviewVerdict"),started,task.get("stage")]
+    if ci:
+        wake.append(ci)
+    path=area/("wake-"+hashlib.sha256(canonical(wake)).hexdigest())
     if path.exists() or not channel.enabled():
         return
     _,live=channel.store.read()
@@ -277,6 +316,8 @@ def wake_architect(channel,area,state,lead):
     if terminal==lead["terminal"]:
         subprocess.run(["hc","send",terminal,"resume"],check=True,capture_output=True,timeout=15)
         publish_grant_reply(path,receipts)
+        if ci:
+            (area/"waiting-ci").unlink(missing_ok=True)
 
 
 def service(channel):

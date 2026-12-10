@@ -44,7 +44,8 @@ class DeliveryReviewTests(unittest.TestCase):
             db=MemoryStore()
             self.state.pop("tasks")
             self.state.update(owner=dict(machine="m",terminal="t2"),directorLaunch=dict(id="d"*64,machine="m",terminal="t2",state="launched"),
-                              migrationInventory={"9":dict(next="resume-existing-pr",pr=19,head=base)})
+                              migrationInventory={"9":dict(next="resume-existing-pr",pr=19,head=base,
+                                                           row=dict(issue=9,item="item",status="Not Ready"))})
             db.append(0,self.state)
             broker=SimpleNamespace(capacity=lambda:(3,["t2"]))
             channel=DirectorChannel(cfg,db,broker,None,enabled=lambda:True)
@@ -82,9 +83,12 @@ class DeliveryReviewTests(unittest.TestCase):
             report=root/"report.json"
             report.write_text(json.dumps(answer))
             subprocess.run([worker,"settle","approved",report],env=env,check=True,capture_output=True)
-            with patch("kit.runtime.reviewer_launch.task_evidence",return_value=task),patch("kit.runtime.task_completion.write_qa") as publish:
-                self.assertEqual(receive(cfg,db,action["id"])["disposition"],"approved")
+            with patch("kit.runtime.reviewer_launch.task_evidence",return_value=task),patch("kit.runtime.task_completion.write_qa") as publish, \
+                    patch("kit.runtime.task_completion.task_status",return_value="In Progress"), \
+                    patch("kit.runtime.scope_intake.register_selected") as refresh:
+                self.assertEqual(receive(cfg,db,action["id"],enabled=channel.enabled)["disposition"],"approved")
                 self.assertEqual(json.loads(publish.call_args.args[2]),answer)
+                self.assertEqual(refresh.call_args.kwargs["refresh_pr"],(9,19,head))
             self.assertNotIn("tasks",db.state)
             restarted=DirectorChannel(cfg,db,broker,None,enabled=lambda:True)
             self.addCleanup(restarted.close)

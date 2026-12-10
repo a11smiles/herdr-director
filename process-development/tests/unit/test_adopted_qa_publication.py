@@ -8,6 +8,13 @@ from kit.runtime.reviewer_launch import publish_existing_qa
 
 
 class AdoptedQAPublicationTests(unittest.TestCase):
+    @patch("kit.runtime.task_completion.write_qa")
+    def test_rejected_current_head_can_refresh_migration_without_writing_passing_qa(self,publish):
+        self.task_evidence.return_value={"criteria":[{"text":"Show team IDs"}]}
+        self.action["disposition"]="revision-required"
+        self.assertEqual(publish_existing_qa(self.cfg,self.action),self.binding)
+        publish.assert_not_called()
+
     def setUp(self):
         self.cfg = {"worktree": "/checkout"}
         self.action = dict(issue=413, existingPr=440, inputHead="a"*40, criteria=["Show team IDs"])

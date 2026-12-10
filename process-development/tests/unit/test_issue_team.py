@@ -105,22 +105,32 @@ class IssueTeamTests(unittest.TestCase):
 
     def test_published_ready_releases_grant_before_marking_the_team_settled(self):
         import tempfile
+        import subprocess
+        import sys
         from pathlib import Path
         from kit.runtime.issue_team import service
+        from kit.runtime.worker_receipts import ReceiptCollector,action_area
+        from kit.runtime.hosted_worker import wait_for_assignment
         lead=admit_team(self.channel,self.state,413,2)
         lead.update(status="settled",readyReceipt="ready")
         self.channel.store=Mock()
         self.channel.store.read.return_value=(None,self.state)
         self.channel.mailbox_jobs={}
         self.channel.cfg["project"]="org/repo"
-        with tempfile.TemporaryDirectory() as tmp,patch("kit.runtime.issue_team.action_area",return_value=Path(tmp)),patch("kit.runtime.worker_receipts.release") as release:
-            (Path(tmp)/"grant").mkdir()
-            key=Path(tmp)/"grant/key"
+        with tempfile.TemporaryDirectory() as tmp,patch("kit.runtime.worker_receipts.release") as release:
+            self.channel.cfg["checkoutRoot"]=tmp
+            area=action_area(self.channel.cfg,lead["id"])
+            (area/"grant").mkdir(parents=True)
+            key=area/"grant/key"
             key.touch()
             for _ in range(2):
                 service(self.channel)
             self.assertFalse(key.exists())
-            release.assert_called_once_with(Path(tmp),"org/repo",lead["id"])
+            release.assert_called_once_with(area,"org/repo",lead["id"])
+            ReceiptCollector(self.channel.cfg,self.channel.store).poll()
+            with subprocess.Popen([sys.executable,"-c","import time; time.sleep(2)"]) as child:
+                self.assertEqual(wait_for_assignment(child,area),0)
+                self.assertLess(child.returncode,0)
 
     def test_delayed_self_assignment_wakes_architect_before_any_specialist_settles(self):
         import tempfile
@@ -141,6 +151,25 @@ class IssueTeamTests(unittest.TestCase):
                 wake_architect(self.channel,Path(tmp),self.state,lead)
             send.assert_called_once()
 
+    def test_adopted_pr_wakes_its_lead_after_ci_without_a_worker_receipt(self):
+        import tempfile
+        from pathlib import Path
+        from kit.runtime.issue_team import wake_architect
+        lead=admit_team(self.channel,self.state,413,2)
+        lead.update(status="acknowledged",terminal="t2")
+        self.channel.store=Mock()
+        self.channel.store.read.return_value=(None,self.state)
+        self.channel.cfg["worktree"]="/project"
+        self.channel.dispatch_member=Mock(return_value=dict(next="await-existing-pr-ci",pr=440,head="a"*40))
+        with tempfile.TemporaryDirectory() as tmp,patch("kit.runtime.config.project_binding"), \
+                patch("kit.runtime.pull_review.inspect_pull",return_value=dict(checkRollup="SUCCESS",pendingChecks=[],draft=False)), \
+                patch("kit.runtime.herdr.find_launch",return_value="t2"),patch("kit.runtime.issue_team.subprocess.run") as send:
+            area=Path(tmp)
+            member_request(self.channel,area,self.state,lead,dict(operation="dispatch-role",issue=413,role="qa",nonce="request"))
+            for _ in range(2):
+                wake_architect(self.channel,area,self.state,lead)
+            send.assert_called_once()
+
     def test_team_releases_only_after_its_own_ready_verdict_is_published(self):
         from kit.runtime.issue_team import record_team_verdict
         lead=admit_team(self.channel,self.state,413,2)
@@ -154,6 +183,26 @@ class IssueTeamTests(unittest.TestCase):
 
 
 class ArchitectStageTests(unittest.TestCase):
+    def test_adopted_pr_with_a_published_failed_criterion_returns_to_development(self):
+        from kit.runtime.issue_team import team_status,record_team_verdict
+        from kit.runtime.delivery_publish import route_rejected_delivery
+        s=new_state("org/repo")
+        head="a"*40
+        s.update(epoch=1,owner=dict(machine="local"),migrationInventory={"7":dict(next="resume-existing-pr",pr=8,head=head)})
+        channel=SimpleNamespace(cfg=dict(machine="local",targets={"development":{"role":"developer"}}),
+                                enabled=lambda:True,broker=SimpleNamespace(capacity=None))
+        lead=admit_team(channel,s,7,1)
+        lead["status"]="acknowledged"
+        s["actions"]["qa"]=dict(issue=7,stage="qa",existingPr=8,inputHead=head,status="settled",disposition="approved")
+        s["actions"]["review"]=dict(id="review",issue=7,stage="delivery-review",pr=8,head=head,status="settled",
+                                    disposition="revision-required",assessment="signed")
+        receipt=dict(issue=7,pr=8,head=head,action="review",assessment="signed",status="Not Ready")
+        record_team_verdict(s,7,receipt,approved=False)
+        route_rejected_delivery(s,receipt,dict(criteria=[dict(number=1,result="failed",evidence="wrong bytes")]),None)
+        self.assertEqual(team_status(channel,s,7)["role"],"developer")
+        s["migrationInventory"]["7"]["head"]="b"*40
+        self.assertEqual(team_status(channel,s,7)["stage"],"qa")
+
     def test_unverified_delivery_authorizes_one_qa_recheck_at_the_same_head(self):
         from kit.runtime.broker import admitted_stage
         from kit.runtime.delivery_publish import route_rejected_delivery

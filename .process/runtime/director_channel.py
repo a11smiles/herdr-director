@@ -262,13 +262,13 @@ class DirectorChannel:
                 state.get("migrationInventory",{}).get(str(issue),{}).get("next")=="resume-existing-pr"):
             from .review_repair import delegate_repair, rejection_for_assignment
             observation = state["migrationInventory"][str(issue)]
-            from .issue_team import rejected_qa
-            qa=rejected_qa(state,issue,observation)
-            if qa:
+            from .issue_team import rejected_criterion
+            verdict=rejected_criterion(state,issue,observation)
+            if verdict:
                 if packet.get("role")!=self.cfg["targets"]["development"]["role"]:
-                    raise Refused("the signed QA finding requires the issue developer")
-                from .review_repair import delegate_qa_repair
-                return delegate_qa_repair(self,issue,qa)
+                    raise Refused("the signed criterion finding requires the issue developer")
+                from .review_repair import delegate_criterion_repair
+                return delegate_criterion_repair(self,issue,verdict)
             rejection = rejection_for_assignment(state, dict(observation, issue=issue))
             if rejection:
                 if packet.get("role") not in (None,self.cfg["targets"]["development"]["role"]):
@@ -357,9 +357,10 @@ class DirectorChannel:
             observed=reconcile_launch(self.store,receipt,self.cfg["machine"],
                         lambda key,parent:find_launch(key,parent,self.cfg["worktree"]))
             if observed["status"]=="reserved" and observed.get("transport")=="not-sent" and self.enabled():
-                if current.get("qaRejection"):
-                    from .review_repair import delegate_qa_repair
-                    delegate_qa_repair(self,current["issue"],state["actions"][current["qaRejection"]])
+                finding=current.get("qaRejection") or current.get("deliveryRejection")
+                if finding:
+                    from .review_repair import delegate_criterion_repair
+                    delegate_criterion_repair(self,current["issue"],state["actions"][finding])
                 elif current.get("repairPr"):
                     from .review_repair import delegate_repair
                     delegate_repair(self,current["issue"],current["trainRejection"])
