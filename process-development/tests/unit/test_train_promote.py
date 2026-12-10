@@ -276,3 +276,231 @@ class TrainPromoteTests(unittest.TestCase):
         code, out, _ = self.promote()
         self.assertEqual(code, 3)
         self.assertIn("failed: git fetch origin failed", out)
+
+    def merged_train(self):
+        self.fake.pr.update(merged=True, mergeCommit={"oid": MERGE}, isDraft=False)
+
+    def test_a_merged_train_settles_each_issue_by_its_status_and_reports_unverified_prs(self):
+        self.merged_train()
+        self.fake.issues.clear()
+        self.fake.closing(5, 101, status="Ready")
+        self.fake.closing(5, 103, status="Merged")
+        self.fake.closing(5, 104, status="In Progress")
+        self.fake.closing(5, 105, status=None)
+        self.fake.closing(5, 106, on_project=False)
+        self.fake.closing(6, 103, status="Merged")  # one issue closed by two PRs
+        code, out, _ = self.promote()
+        self.assertEqual(code, 0, out)
+        lines = [line.split(": ", 1)[1] for line in out.splitlines()]
+        self.assertIn("#5: on main; #101 Merged set, #103 already Merged, #104 left at In Progress, #105 left at no Status, "
+                      "#106 left at not on the project", lines)
+        self.assertIn("#6: on main; #103 already Merged", lines)
+        self.assertIn("train 2026-03-02-1800: 2 PRs on main, 1 Merged set, 1 already Merged, 3 left", lines)
+        self.assertEqual(lines[0], "already merged PR #30 as " + MERGE[:12])
+        self.fake.issues.clear()
+        self.fake.closing(5, 101)
+        code, out, _ = self.promote()
+        self.assertIn("#6: on main; no closing issue", out)
+        # a head the branch lacks or GitHub doesn't show merged leaves its issues unwritten and ends in exit 3
+        self.fake.items["it101"] = "Ready"
+        self.fake.merged[5] = False
+        self.heads[6] = "d" * 40
+        self.set_record()
+        code, out, _ = self.promote()
+        self.assertEqual(code, 3)
+        self.assertIn("#5: not merged on GitHub", out)
+        self.assertIn("#6: not on main", out)
+        self.assertIn("left: set Merged on #101", out)
+        self.assertEqual(self.fake.items["it101"], "Ready")
+        self.assertIn("rerun: train-promote 30", out)
+
+    def test_status_writes_that_fail_keep_their_outcome_and_end_the_run_without_hiding_later_ones(self):
+        self.merged_train()
+        self.fake.closing(5, 103)
+        for effect, code, text in (("Todo", 3, "failed: #101 read back Todo after writing Merged"),
+                                   (self.gh_process.Failure("boom\nmore"), 3, "failed: #101: boom"),
+                                   (self.gh_process.Failure("secondary rate limit"), 75, "rate limited: ")):
+            with self.subTest(text=text):
+                self.fake.items.update(it101="Ready", it102="Ready", it103="Ready")
+                self.fake.inject, self.fake.read_back = {}, None
+                if isinstance(effect, Exception):
+                    self.fake.inject = {"updateProjectV2ItemFieldValue": effect}
+                else:
+                    self.fake.read_back = effect
+                got, out, _ = self.promote()
+                self.assertEqual(got, code, out)
+                self.assertIn(text, out)
+                self.assertIn("rerun: train-promote 30", out)
+                if code == 3:
+                    self.assertIn("#5: on main; #101 not set, #103 not set", out)
+                    self.assertIn("#6: on main; #102 not set", out)
+        self.fake.inject, self.fake.read_back = {}, None
+        state = json.loads(next((self.dir / "process/train-promote").glob("*/state.json")).read_text())
+        self.assertIn("rate limit", state["error"])
+
+    def test_reads_that_come_back_malformed_or_unverified_end_in_a_failure_with_the_steps_left(self):
+        self.merged_train()
+        self.fake.items["it101"] = "Ready"
+        # git cannot find a head: not on branch (an exit 1 of merge-base is the same answer)
+        self.heads[5] = "e" * 40  # a commit this clone doesn't have
+        self.set_record()
+        code, out, _ = self.promote()
+        self.assertEqual(code, 3)
+        self.assertIn("#5: not on main", out)
+        (self.clone / "other").write_text("o")
+        git(self.clone, "checkout", "-q", "-b", "elsewhere")
+        git(self.clone, "add", "-A")
+        git(self.clone, "commit", "-qm", "not on main")
+        stray = git(self.clone, "rev-parse", "HEAD")
+        git(self.clone, "checkout", "-q", "main")
+        self.heads[5] = stray  # a commit the clone has, but main doesn't
+        self.set_record()
+        code, out, _ = self.promote()
+        self.assertIn("#5: not on main", out)
+        self.assertEqual(code, 3)
+        # PR #30 not merged on GitHub after the merge call, a missing PR and project, a short closing-issue list
+        self.heads[5] = git(self.clone, "rev-parse", "main~1")
+        self.set_record()
+        self.fake.pr.update(merged=False, mergeCommit=None)
+        self.fake.inject = {"pr merge": b""}
+        code, out, _ = self.promote()
+        self.assertIn("failed: PR #30 isn't merged on GitHub", out)
+        self.fake.pr.update(merged=True, mergeCommit={"oid": MERGE})
+        self.fake.inject = {}
+        original = self.fake.graphql
+        def shaped(query, args, change):
+            data = original(query, args)
+            change(data)
+            return data
+        for name, change, text in (
+                ("board", lambda d: d["data"]["board"].update(projectV2=None), "wrong shape"),
+                ("closing", lambda d: d["data"]["repository"]["p0"]["closingIssuesReferences"].update(totalCount=3),
+                 "gh returned 1 of 3 closing issues of #5"),
+                ("missing", lambda d: d["data"]["repository"].update(p0=None), "no pull request #5 in o/n"),
+                ("no pr", lambda d: d["data"]["repository"].update(pr=None), "no pull request #30 in o/n")):
+            with self.subTest(name), patch.object(self.fake, "graphql", lambda q, a, change=change: shaped(q, a, change)):
+                if name == "no pr":
+                    self.fake.pr, saved = None, self.fake.pr
+                    code, out, _ = self.promote()
+                    self.fake.pr = saved
+                else:
+                    code, out, _ = self.promote()
+                self.assertEqual(code, 3, out)
+
+    def test_arguments_and_project_config_are_refused_before_any_gh_call(self):
+        sha = "a" * 64
+        for argv in ([], ["x"], ["0"], ["30", "31"], ["30", "--bogus"], ["30", "--json", "--json"],
+                     ["30", "--verified-body=zz"], ["30", "--verified-body=" + sha, "--verified-body=" + sha],
+                     ["30", "--verified-body=" + sha, "--reconcile-only"]):
+            with self.subTest(argv=argv):
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = self.tool["main"](argv)
+                self.assertEqual((code, out.getvalue(), err.getvalue()), (1, "", "train-promote: " + self.tool["USAGE"] + "\n"))
+        cases = [(lambda p: p.pop("train"), 0, "project.json has no train; train-promote is off."),
+                 (lambda p: p["train"].pop("mergeMethod"), 0, "project.json has no train.mergeMethod"),
+                 (lambda p: p["train"].pop("branchPrefix"), 0, "project.json has no train.branchPrefix"),
+                 (lambda p: p.update(train=[]), 1, "train in project.json isn't an object"),
+                 (lambda p: p.pop("repository"), 1, "repository in project.json isn't an object"),
+                 (lambda p: p["tracker"].update(number=0), 1, "tracker.number in project.json isn't a positive whole number"),
+                 (lambda p: p["repository"].update(slug="x"), 1, "repository.slug in project.json isn't <owner>/<name>"),
+                 (lambda p: p["tracker"].update(owner=" "), 1, "tracker.owner in project.json isn't a non-empty text"),
+                 (lambda p: p["train"].update(mergeMethod="fast-forward"), 1, "isn't one of merge, squash, rebase"),
+                 (lambda p: p["train"].update(mergedStatus="Done"), 1, "is tracker.doneStatus; the script never sets that"),
+                 (lambda p: p.pop("baselineCompare"), 1, "baselineCompare in project.json isn't an object")]
+        for mutate, code, text in cases:
+            with self.subTest(text=text):
+                project = copy.deepcopy(PROJECT)
+                mutate(project)
+                self.config(project)
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    got = self.tool["main"](["30"])
+                self.assertEqual(got, code)
+                self.assertIn(text, out.getvalue() + err.getvalue())
+        for raw, text in (("[]", "project.json in project.json isn't an object"), ("{", "can't read project.json")):
+            (self.dir / ".process/project.json").write_text(raw)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(self.tool["main"](["30"]), 1)
+            self.assertIn(text, err.getvalue())
+        self.assertEqual(self.fake.calls, [])
+
+    def test_a_verified_description_is_merged_only_when_it_still_matches_title_and_refs(self):
+        title = "[train] 2026-03-02-1800: 2 PRs"
+        body = self.fake.pr["body"]
+        digest = hashlib.sha256(body.encode()).hexdigest()
+        self.fake.pr.update(title=title, isDraft=False)
+        code, out, _ = self.promote("--verified-body=" + digest)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.commands(), [("pr", "merge")])  # the verified text is kept, so nothing is edited
+        self.assertEqual(self.fake.pr["body"], body)
+        for change, text in ((dict(title="other"), "independently verified"), (dict(baseRefName="dev"), "base branch dev"),
+                             (dict(state="CLOSED"), "independently verified"), (dict(body=body + "x"), "independently verified")):
+            with self.subTest(text=text):
+                self.fake.pr.update(merged=False, mergeCommit=None, title=title, baseRefName="main", state="OPEN", body=body)
+                self.fake.pr.update(change)
+                self.fake.calls.clear()
+                code, out, _ = self.promote("--verified-body=" + digest)
+                self.assertEqual(code, 2, out)
+                self.assertIn("refused", out)
+                self.assertEqual(self.commands(), [])
+        # a draft is readied, then read again; one that stays a draft is refused before the merge
+        self.fake.pr.update(merged=False, mergeCommit=None, title=title, baseRefName="main", state="OPEN", body=body, isDraft=True)
+        self.fake.inject = {"pr ready": b""}
+        self.fake.calls.clear()
+        code, out, _ = self.promote("--verified-body=" + digest)
+        self.assertEqual(code, 2)
+        self.assertIn("refused: the verified train is still a draft", out)
+        self.assertEqual(self.commands(), [("pr", "ready")])
+
+    def test_long_reports_fold_to_forty_lines_with_the_rest_in_json_or_a_file(self):
+        self.merged_train()
+        self.fake.issues.clear()
+        many = range(100, 144)
+        for n in many:
+            self.heads[n] = self.base  # a head every PR shares keeps the clone small
+            self.fake.merged[n] = True
+            self.fake.closing(n, 1000 + n)
+        self.fake.items.update({"it%d" % (1000 + n): "Ready" for n in many})
+        self.set_record(base=self.base)
+        code, out, _ = self.promote()
+        lines = out.splitlines()
+        self.assertEqual((code, len(lines)), (0, 40))
+        self.assertTrue(lines[-1].startswith("train-promote: train 2026-03-02-1800: 46 PRs on main"), out)
+        self.assertRegex("\n".join(lines), r"and \d+ more PRs \(--json\)")
+        self.assertIn("46 PRs on main, 44 Merged set", out)
+        # exit 3 lists at most ten left steps and folds the rest
+        self.fake.items.update({"it%d" % (1000 + n): "Ready" for n in many})
+        self.fake.inject = {"updateProjectV2ItemFieldValue": self.gh_process.Failure("boom")}
+        code, out, _ = self.promote()
+        self.assertEqual(code, 3)
+        self.assertEqual(len([line for line in out.splitlines() if line.startswith("train-promote: left: ")]), 9)
+        self.assertRegex(out, r"and \d+ more steps \(--json\)")
+
+    def test_interrupt_removes_the_description_and_names_the_state_file(self):
+        folder = self.dir / "run"
+        folder.mkdir()
+        description, state = folder / "description.md", folder / "state.json"
+        description.write_text("d")
+        state.write_text("{}")
+        self.g["RUN"].update(description=str(description), state=str(state))
+        err = io.StringIO()
+        with patch.object(signal, "signal") as handler, patch.object(sys, "stderr", err), self.assertRaises(SystemExit) as stop:
+            self.tool["interrupt"](signal.SIGINT, None)
+        self.assertEqual((stop.exception.code, description.exists()), (130, False))
+        self.assertEqual(err.getvalue(), "train-promote: interrupted by SIGINT; state: %s\n" % state)
+        self.assertEqual(handler.call_count, 2)
+        state.unlink()
+        err = io.StringIO()
+        with patch.object(signal, "signal"), patch.object(sys, "stderr", err), self.assertRaises(SystemExit):
+            self.tool["interrupt"](signal.SIGTERM, None)
+        self.assertEqual(err.getvalue(), "train-promote: interrupted by SIGTERM\n")
+        real = runpy.run_path(str(Path(settings.__file__).resolve().parents[1] / "scripts/train-promote.py"))
+        with patch.object(real["signal"], "signal") as install:
+            real["install_interrupt"]()
+        self.assertEqual([call.args[0] for call in install.call_args_list], [signal.SIGINT, signal.SIGTERM])
+
+
+if __name__ == "__main__":
+    unittest.main()
