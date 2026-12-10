@@ -26,7 +26,7 @@ class DispatchTests(unittest.TestCase):
         settle(self.state, receipt["id"], 3, "revision-required")
         return receipt
 
-    def test_five_per_stage_and_no_frozen_history_grants_extra_turns(self):
+    def test_five_per_stage(self):
         for stage in sorted(STAGES):
             for i in range(5):
                 self.complete(stage, str(i))
