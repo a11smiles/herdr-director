@@ -117,7 +117,9 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate):
     exhausted=decision["exhausted"] or decision["reason"]=="stage limit"
     options=["retain-delivery-hold"] if exhausted else ["correct-within-approved-scope","retain-delivery-hold"]
     metadata=decision.get("gate")=="metadata"
-    if metadata and decision["reason"]=="unchanged after remeasurement":
+    if decision.get("gate")=="provenance":
+        options=["retain-delivery-hold"]
+    elif metadata and decision["reason"]=="unchanged after remeasurement":
         options=["retain-delivery-hold"]
     elif metadata and not exhausted:
         options=["remeasure-published-metadata","retain-delivery-hold"]

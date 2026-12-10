@@ -125,6 +125,9 @@ def authorize_stage(state,issue,stage,epoch):
                 task["correctionReceipts"][receipt]=action["id"]
     if gate:
         action["gateEvidence"]=gate["digest"]
+    finding=task.get("completionCheck") or {}
+    if stage=="qa" and finding.get("next")=="correct-provenance-report" and recheck==finding["digest"]:
+        action["gateEvidence"]=recheck
     if stage=="completion" and task.get("metadataCorrection"):
         repair=task["metadataCorrection"]
         if (repair["digest"]!=recheck or repair["head"]!=state["actions"][task["artifact"]]["head"]

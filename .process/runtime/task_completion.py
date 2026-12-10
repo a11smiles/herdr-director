@@ -215,6 +215,13 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
             return dict(next="await-task-checks",checks=pending.names,head=head)
         pull = packet["pull"]
         failed = failed_completion_gates(packet)
+        if "provenance" in failed:
+            claims=[row for row in packet["provenance"]["claims"] if row["verdict"]=="FAILED"]
+            start=pull["body"].find(qa["report"])
+            if claims and start>=0 and any(start<=row["start"]<row["end"]<=start+len(qa["report"]) for row in claims):
+                finding=dict(issue=issue,pr=pr,head=head,gate="provenance",claims=claims,report=qa["report"])
+                return dict(next="correct-provenance-report",head=head,reportOwner="qa",
+                            digest=save_bytes(storage,canonical(finding)))
         if failed:
             return dict(next="resolve-task-gates",head=head,failed=failed,evidence=save_bytes(storage,canonical(packet)))
         fence()

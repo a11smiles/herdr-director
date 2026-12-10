@@ -256,6 +256,18 @@ class TaskPublication:
                         result = complete(binding,state,issue,witness.with_suffix(".pr-evidence"),
                                           witness.with_suffix(".qa-evidence"),fence)
                         changes = dict(completionCheck=result)
+                        if result["next"]=="correct-provenance-report":
+                            digest=result["digest"]
+                            history=state["stages"].get(f"{issue}/qa",[])
+                            limit=task.get("historyBaseline",{}).get("remaining",{}).get("qa",5)
+                            repeated=any(state["actions"][entry].get("gateEvidence")==digest for entry in history)
+                            if repeated or len(history)>=limit:
+                                changes.update(stage="adjudicate-delivery-gate",gateDecision=dict(
+                                    gate="provenance",head=result["head"],digest=digest,receipt=task["qaReceipt"],
+                                    exhausted=["qa"] if len(history)>=limit else [],
+                                    reason="unchanged provenance finding" if repeated else "stage limit"))
+                            else:
+                                changes.update(stage="qa",rechecks=dict(task.get("rechecks",{}),qa=digest,completion=digest))
                         if result["next"]=="correct-task-metadata":
                             digest=result["digest"]
                             history=state["stages"].get(f"{issue}/completion",[])
