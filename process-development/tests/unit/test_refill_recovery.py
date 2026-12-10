@@ -173,7 +173,6 @@ class DependencyNotificationTests(unittest.TestCase):
         self.assertEqual(self.delivery(), dict(state="claimed", at=20))
         self.store.state["owner"] = OWNER
         self.store.state["workerRefills"][RECEIPT]["dependencies"].pop("delivery")
-        calls = []
         def conflicting(*args, **kwargs):
             self.store.conflicts = 99
             return Mock(returncode=0)
@@ -197,3 +196,45 @@ class DependencyNotificationTests(unittest.TestCase):
         self.store.conflicts = 99
         with self.assertRaisesRegex(Conflict, "acknowledgment changed"):
             refill.acknowledge_dependencies(self.store, OWNER, 1, graph)
+
+    def test_dependency_checks_wait_for_the_owner_a_signal_the_project_and_an_actual_change(self):
+        owner = OWNER
+        graph = dict(issue=7, leaves=[7], cycles=[], edges={"7": []})
+        def refresh(**kwargs):
+            with patch.object(refill, "project_binding", return_value=dict(slug="o/r")):
+                return refill.refresh_dependencies(self.channel, RECEIPT, owner, 1, clock=lambda: 100,
+                                                   observe=Mock(return_value=graph), **kwargs)
+        row = self.store.state["workerRefills"][RECEIPT]
+        row.pop("dependencies")
+        self.enabled = False
+        self.assertIsNone(refresh())
+        self.enabled = True
+        row["signal"] = None
+        self.assertIsNone(refresh())
+        row["signal"] = {"kind": "WAITING"}
+        first = refresh()
+        self.assertEqual((first["checkAt"], first["leaves"], first["due"]), (160, [7], 100 + 1800))
+        attempts = self.store.attempts
+        self.assertEqual(refresh(), first)
+        self.assertEqual(self.store.attempts, attempts)
+        with patch.object(refill, "project_binding", return_value=dict(slug="o/r")):
+            later = refill.refresh_dependencies(self.channel, RECEIPT, owner, 1, clock=lambda: 300,
+                                                observe=Mock(return_value=graph))
+        self.assertEqual((later["checkAt"], later["due"]), (360, first["due"]))
+        self.assertEqual(self.store.attempts, attempts + 1)
+        with patch.object(refill, "project_binding", return_value=dict(slug="o/r")):
+            self.assertEqual(refill.refresh_dependencies(self.channel, RECEIPT, owner, 1, clock=lambda: 300, force=True,
+                                                         observe=Mock(return_value=graph)), later)
+        self.assertEqual(self.store.attempts, attempts + 1)
+        with patch.object(refill, "project_binding", return_value=dict(slug="elsewhere")), \
+                self.assertRaisesRegex(Refused, "belongs to another project"):
+            refill.refresh_dependencies(self.channel, RECEIPT, owner, 1, clock=lambda: 900, force=True)
+        with patch.object(refill, "check_epoch") as epoch, patch.object(refill, "refresh_dependencies") as one, \
+                patch.object(refill, "resume_released_dependency") as two, patch.object(refill, "dispatch_dependency_leaf") as three, \
+                patch.object(refill, "dependency_delivery") as four:
+            order = []
+            for name, mock in (("refresh", one), ("resume", two), ("dispatch", three), ("deliver", four)):
+                mock.side_effect = lambda *a, _n=name, **k: order.append(_n)
+            refill.check_dependency_wait(self.channel, RECEIPT, owner, 1, force=True)
+        self.assertEqual(order, ["refresh", "resume", "dispatch", "deliver"])
+        self.assertTrue(one.call_args.kwargs["force"])
