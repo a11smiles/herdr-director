@@ -279,7 +279,7 @@ class Listing(QueueCase):
         self.assertEqual(kinds(result.calls), ["listing", "batch"], result.err)
         listing = variables(result.calls[0])
         self.assertEqual((listing["first"], listing.get("after")), ("100", None))
-        self.assertEqual(listing["filter"], '"Status":"Complete"')
+        self.assertEqual(listing["filter"], 'status:"Complete"')
 
     def test_next_page_is_one_more_read_of_fifty_after_the_cursor(self):
         for number in range(1, 121):
@@ -744,18 +744,18 @@ class ProjectValues(QueueCase):
     def test_other_project_values_drive_the_queries(self):
         project = json.loads(json.dumps(PROJECT))
         project["repository"] = {"slug": "other-org/gadgets", "defaultBranch": "trunk"}
-        project["tracker"].update({"owner": "other-org", "number": 9, "statusField": "Phase",
+        project["tracker"].update({"owner": "other-org", "number": 9, "statusField": "Pipeline status",
                                    "statuses": [{"name": "Finished"}, {"name": "Waiting"}, {"name": "Bounced"}],
                                    "completion": {"status": "Finished", "finished": ["Finished"]}})
         project["review"]["queue"] = {"needsReviewStatus": "Waiting", "notReadyStatus": "Bounced"}
-        self.data.update(field="Phase", complete="Finished")
+        self.data.update(field="Pipeline status", complete="Finished")
         self.add(1, [pull(11)], repo="other-org/gadgets")
         self.add(2, [pull(12)], status="Waiting", repo="other-org/gadgets")
         result = self.run_script(project=project)
         self.assertEqual(len(result.calls), 2, result.calls)
         listing, batch = variables(result.calls[0]), variables(result.calls[1])
-        self.assertEqual((listing["owner"], listing["number"], listing["field"]), ("other-org", "9", "Phase"))
-        self.assertEqual(listing["filter"], '"Phase":"Finished"')
+        self.assertEqual((listing["owner"], listing["number"], listing["field"]), ("other-org", "9", "Pipeline status"))
+        self.assertEqual(listing["filter"], 'pipeline-status:"Finished"')
         self.assertEqual((batch["owner"], batch["name"]), ("other-org", "gadgets"))
         self.assertEqual([line.split()[0] for line in item_lines(result)], ["#1"])
 

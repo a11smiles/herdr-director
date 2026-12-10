@@ -433,7 +433,8 @@ def shape(action):
 def list_items(gh, project):
     """(issues, total, read): the issue numbers of the completion status in listing order, the project's count for the
     filter and the number of items read."""
-    filter_text = '"%s":"%s"' % (project["field"], project["complete"])
+    qualifier = "-".join(project["field"].lower().split())
+    filter_text = qualifier + ":" + json.dumps(project["complete"],ensure_ascii=False)
     issues, read, total, after = [], 0, 0, None
     absent = "review-queue: no project %d owned by %s" % (project["number"], project["tracker"])
     for first in (FIRST_PAGE, NEXT_PAGE):  # never more than these two reads, whatever the pages hold
