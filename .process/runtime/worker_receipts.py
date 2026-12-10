@@ -184,6 +184,304 @@ def release_worker_grant(area, project, action_id):
     (area/"grant/key").unlink(missing_ok=True)
 
 
+def witness_area(cfg, suffix):
+    return Path(cfg["witness"]).with_suffix(suffix)
+
+
+def verify_worker_head(cfg, area, state, action, head, attribution=None):
+    if (area/"grant/attribution-required").exists() and attribution is None:
+        raise Refused("developer handoff requires the commit note inventory")
+    if action.get("repairPr"):
+        if head == action["inputHead"]:
+            raise Refused("repair settlement needs a corrected commit")
+        source = materialize_source(cfg, dict(ref=f"refs/pull/{action['repairPr']}/head", revision=action["inputHead"]))
+        scope = action["trainRejection"]["drop"]["files"]
+    else:
+        text = read_plan(witness_area(cfg,".plans"),action["plan"]).decode()
+        scope = extract_scope(text,state["tasks"][str(action["issue"])]["criteria"])
+        source = source_for(cfg, state, action["issue"])
+    from .instruction_sources import protected_files
+    import_head(area, source, head, scope=scope,attribution=attribution,
+                protected=protected_files(cfg))
+
+
+def verify_worker_finding(cfg, area, state, action, digest):
+    text = read_plan(witness_area(cfg,".plans"),action["plan"]).decode()
+    prior={}
+    if "priorPlanReviews" in action:
+        inherited=set(action.get("inheritedPlanReferences",[]))
+        sources=set(action["priorPlanReviews"])|{ref.rsplit("/",1)[0] for ref in inherited}
+        for key in sources:
+            report=load_review(cfg,state["actions"][key])
+            for number,row in enumerate(report.get("findings",[report]),1):
+                ref=f"{key}/{number}"
+                if key in action["priorPlanReviews"] or ref in inherited:
+                    prior[ref]=row
+    retain_finding(area,digest,state["tasks"][str(action["issue"])]["criteria"],text,stage=action["stage"],prior_findings=prior)
+
+
+def verify_worker_coaching(cfg, area, digest):
+    from .coaching import verify_events
+    raw = assessment_bytes(area,digest,limit=8*1024*1024)
+    source = json.loads((area/"grant/coaching-source.json").read_bytes())
+    verify_events(raw,source["harness"])
+    save_bytes(witness_area(cfg,".coaching-evidence"),raw)
+    return source.get("role")
+
+
+class Assessment:
+    """The worker report being settled: where it lives, who sent it and what the broker has recorded."""
+    def __init__(self, cfg, area, state, action, digest, outcome):
+        self.cfg, self.area, self.state, self.action, self.digest, self.outcome = cfg, area, state, action, digest, outcome
+
+    def receive(self, suffix, validate=None):
+        return receive_assessment(self.area,witness_area(self.cfg,suffix),self.action,self.digest,self.outcome,
+                                  **({} if validate is None else dict(validate=validate)))
+
+
+def assess_proof(env):
+    action = env.action
+    raw=assessment_bytes(env.area,env.digest)
+    verify_proof(action["proofAssignment"],json.loads(raw),action["inputHead"],action["head"],
+                 env.area/("verified-"+action["head"]+".git"))
+    return save_bytes(witness_area(env.cfg,".review-evidence"),raw)
+
+
+def assess_prior_work(env):
+    from .prior_work import compare_task
+    def prior(packet,assigned,report,disposition):
+        if (disposition!="approved" or assigned["inputHead"]!=packet["revision"]
+                or assigned["contextDigest"]!=packet["digest"] or assigned["issue"]!=packet["task"]):
+            raise Refused("prior-work assessment differs from the reserved Task or revision")
+        compare_task(env.area/"checkout",packet,report)
+    return env.receive(".prior-work-evidence",prior)
+
+
+def assess_requirement(env):
+    if env.action.get("planningSubject")=="feature":
+        from .feature_review import verify_feature
+        return env.receive(".requirement-evidence",verify_feature)
+    from .requirement_review import evaluate,verify_source
+    def validate(packet,assigned,report,disposition):
+        if (disposition!="approved" or packet["context"]["requirement"]["number"]!=assigned["issue"]
+                or packet["head"]!=assigned["inputHead"] or packet["context"]["digest"]!=assigned["contextDigest"]):
+            raise Refused("Requirement review differs from its measured source or assignment")
+        evaluate(packet["context"],report,lambda ref:verify_source(env.area/"checkout",packet["head"],ref),
+                 split_sources=packet.get("splitSources",[]))
+    return env.receive(".requirement-evidence",validate)
+
+
+def assess_coaching(env):
+    from .coaching import verify_report
+    return env.receive(".coaching-evidence",lambda packet,assigned,report,result:verify_report(
+        packet,assigned,report,result,repository=env.area/"checkout"))
+
+
+def assess_coaching_qa(env):
+    from .coaching import verify_coaching_qa
+    return env.receive(".coaching-evidence",lambda packet,assigned,report,result:verify_coaching_qa(
+        packet,assigned,report,result,repository=env.area/"checkout"))
+
+
+def assess_plan(env):
+    raw=assessment_bytes(env.area,env.digest)
+    verify_plan_resolutions(env.action,json.loads(raw),lambda key:load_review(env.cfg,env.state["actions"][key]))
+    return save_bytes(witness_area(env.cfg,".review-evidence"),raw)
+
+
+def assess_refinement(env):
+    cfg,state,action = env.cfg,env.state,env.action
+    data=json.loads(assessment_bytes(env.area,env.digest))
+    task=state["tasks"][str(action["issue"])]
+    fields={"issue","previous","text"}
+    if task.get("resourceAssessment"):
+        fields.add("resources")
+    if (not isinstance(data,dict) or set(data)!=fields or data["issue"]!=action["issue"]
+            or data["previous"]!=action["previousPlan"]):
+        raise Refused("draft must identify the assigned Task and previous candidate")
+    plans=witness_area(cfg,".plans")
+    contract=review_contract(data["text"],task.get("reviewContract"))
+    sha,paths=save_plan(plans,data["text"],task["criteria"])
+    prior=[state["actions"][key].get("plan") for key in state["stages"].get(f'{action["issue"]}/plan',[])]
+    if sha in prior or sha==action["previousPlan"]:
+        raise Refused("draft repeats a previously reviewed candidate")
+    resources=resource_scope(dict(files=paths,**data["resources"])) if "resources" in data else None
+    if task.get("scopeDecision"):
+        approved=task["scopeDecisions"][task["scopeDecision"]]["resources"]
+        if paths!=approved["files"] or (resources is not None and resources!=approved):
+            raise Refused("successor resources differ from the recorded scope decision")
+    result=dict(plan=sha,resources=resources)
+    probes=probe_contracts(data["text"],task["criteria"],task.get("probeContracts",()))
+    if probes or "probeContracts" in task:
+        result["probeContracts"]=probes
+    if contract is not None:
+        result["reviewContract"]=contract
+    return result
+
+
+def assess_qa(env):
+    cfg,state,action = env.cfg,env.state,env.action
+    raw = assessment_bytes(env.area,env.digest)
+    if action.get("existingPr"):
+        from .reviewer_launch import verify_existing_qa
+        verify_existing_qa(action,json.loads(raw),env.outcome)
+        return save_bytes(witness_area(cfg,".qa-evidence"),raw)
+    case_file=env.area/"grant/case-evidence.json"
+    verify_qa_report(state,action,json.loads(raw),json.loads(case_file.read_bytes()) if case_file.exists() else None)
+    return save_bytes(witness_area(cfg,".qa-evidence"),raw)
+
+
+def assess_completion(env):
+    cfg,state,action = env.cfg,env.state,env.action
+    raw = assessment_bytes(env.area,env.digest)
+    report = json.loads(raw)
+    verify_pr_handoff(state,action,report)
+    if action.get("metadataEvidence"):
+        from .metadata_correction import verify_correction
+        storage=witness_area(cfg,".pr-evidence")
+        original=json.loads(read_plan(storage,state["tasks"][str(action["issue"])]["publication"]["handoff"]))
+        verify_correction(storage,action,original,report)
+    qa = json.loads(read_plan(witness_area(cfg,".qa-evidence"),report["qa"]))
+    if qa["report"] not in report["body"]:
+        raise Refused("PR handoff must retain the signed QA report")
+    return save_bytes(witness_area(cfg,".pr-evidence"),raw)
+
+
+def assess_provenance(env):
+    suffix = ".build-evidence" if env.action["stage"]=="train-provenance" else ".matrix-evidence"
+    return env.receive(suffix,verify_provenance_assessment)
+
+
+# Stages whose report is validated by one function and stored under one evidence suffix: (suffix, module, function).
+VALIDATED_STAGES = {
+    "iteration-conflict-review":(".requirement-evidence",".iteration_conflicts","verified_conflicts"),
+    "question-sweep":(".question-evidence",".question_sweep","verify_answer"),
+    "coaching-metadata":(".coaching-evidence",".coaching_metadata","verify_metadata"),
+    "native-review":(".native-reviews",".native_review_worker","verify_verdict"),
+    "backlog-filing":(".incidental-evidence",".debt_filing","verify_filing")}
+
+
+def assess_validated(env):
+    import importlib
+    suffix,module,name = VALIDATED_STAGES[env.action["stage"]]
+    return env.receive(suffix,getattr(importlib.import_module(module,__package__),name))
+
+
+def assess_security(env):
+    return env.receive(".pr-evidence",verify_security)
+
+
+def assess_principal(env):
+    return env.receive(".matrix-evidence",verify_principal)
+
+
+ASSESSORS = {"prior-work-review":assess_prior_work,"requirement-review":assess_requirement,
+             "coaching":assess_coaching,"coaching-qa":assess_coaching_qa,"plan":assess_plan,
+             "refinement":assess_refinement,"qa":assess_qa,"completion":assess_completion,
+             "security":assess_security,"principal-review":assess_principal,
+             "train-provenance":assess_provenance,"promotion-provenance":assess_provenance,
+             **{stage:assess_validated for stage in VALIDATED_STAGES}}
+
+
+def assess_report(cfg, area, state, action, digest, outcome):
+    """Validate one worker report by its stage and store the evidence; unnamed stages keep the review evidence."""
+    env = Assessment(cfg,area,state,action,digest,outcome)
+    if action["stage"]=="development" and action.get("proofAssignment"):
+        return assess_proof(env)
+    handler = ASSESSORS.get(action["stage"])
+    if handler:
+        return handler(env)
+    env.receive(".review-evidence")
+
+
+def read_outbox(area, op, action_id):
+    """The signed request the worker left for one operation, or None when it has not written it."""
+    try:
+        fd = os.open(area/"outbox"/(op+".json"),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd,"rb") as stream:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Refused("worker receipt must be a regular file")
+        raw = stream.read(131073)
+    if len(raw)>131072:
+        raise Refused("worker receipt too large")
+    packet = json.loads(raw)
+    request = packet["request"]
+    if request["operation"] != op or request["cause"] != action_id:
+        raise Refused("worker receipt is outside its grant")
+    return packet
+
+
+def repair_fence(cfg, store, state, action, binding, enabled):
+    def fence():
+        _, current = store.read()
+        if (enabled is None or not enabled() or current.get("owner") != state.get("owner") or current["epoch"]!=action["epoch"]
+                or current.get("retirement") or binding["slug"]!=cfg["project"]):
+            raise Refused("repair publication lost its project owner")
+    return fence
+
+
+def share_agent_notes(cfg, repo, fence):
+    """Push the worker's attribution notes to the shared remote; true only when the push confirms silently."""
+    from .train_source import git
+    with tempfile.TemporaryDirectory() as tmp:
+        git(tmp,"init","--quiet","--template=")
+        git(tmp,"remote","add","origin",cfg["remote"])
+        git(tmp,"config","user.name","Process")
+        git(tmp,"config","user.email","process@localhost")
+        git(tmp,"fetch","--no-tags",repo,"refs/notes/agent:refs/notes/agent")
+        fence()
+        helper = Path(__file__).resolve().parents[1]/"scripts/agent-note"
+        shared = subprocess.run([helper,"push-notes","origin"],cwd=tmp,capture_output=True,timeout=110)
+        if shared.returncode or shared.stderr:
+            raise Refused("repair attribution needs confirmed publication")
+
+
+def record_repair_publication(store, state, action, action_id, publication):
+    from .journal import Conflict
+    for _ in range(8):
+        tip, current = store.read()
+        saved = current["actions"][action_id]
+        if saved.get("repairPublication") in {"published","superseded"}:
+            return
+        if (current["epoch"] != action["epoch"] or saved.get("head") != action["head"]
+                or current.get("owner")!=state.get("owner") or current.get("retirement")):
+            raise Refused("repair publication lost its confirmed revision")
+        saved["repairPublication"] = publication
+        try:
+            store.append(tip, current)
+            return
+        except Conflict:
+            continue
+    raise Conflict("repair publication awaits journal confirmation")
+
+
+def publish_repair_receipt(cfg, store, state, action, action_id, area, enabled):
+    """Push an approved repair to its pull request once and record whether it was published or superseded."""
+    from .config import project_binding
+    from .migration import linked_pull_inventory
+    from .review_repair import publish_repair, RepairSuperseded
+    from .train_source import git
+    binding = project_binding(cfg["worktree"])
+    fence = repair_fence(cfg,store,state,action,binding,enabled)
+    repo = area / ("verified-"+action["head"]+".git")
+    def push(ref, before, after):
+        git(repo,"check-ref-format",ref)
+        git(repo,"merge-base","--is-ancestor",before,after)
+        fence()
+        git(repo,"push","--force-with-lease="+ref+":"+before,"--",cfg["remote"],after+":"+ref)
+    publication = "published"
+    try:
+        publish_repair(binding, action, linked_pull_inventory, push)
+    except RepairSuperseded:
+        fence()
+        publication = "superseded"
+    if publication == "published" and git(repo,"ls-remote","--refs",repo,"refs/notes/agent"):
+        share_agent_notes(cfg,repo,fence)
+    record_repair_publication(store,state,action,action_id,publication)
+
+
 def receive(cfg, store, action_id, *, enabled=None):
     area = action_area(cfg,action_id)
     _, state = store.read()
@@ -191,237 +489,23 @@ def receive(cfg, store, action_id, *, enabled=None):
     if not action or (state.get("owner") or {}).get("machine") != cfg["machine"]:
         raise Refused("unknown worker or inactive broker")
     trust = Authority(area/"allowed")
-    def verify(state, action, head,attribution=None):
-        if (area/"grant/attribution-required").exists() and attribution is None:
-            raise Refused("developer handoff requires the commit note inventory")
-        if action.get("repairPr"):
-            if head == action["inputHead"]:
-                raise Refused("repair settlement needs a corrected commit")
-            source = materialize_source(cfg, dict(ref=f"refs/pull/{action['repairPr']}/head", revision=action["inputHead"]))
-            scope = action["trainRejection"]["drop"]["files"]
-        else:
-            text = read_plan(Path(cfg["witness"]).with_suffix(".plans"),action["plan"]).decode()
-            scope = extract_scope(text,state["tasks"][str(action["issue"])]["criteria"])
-            source = source_for(cfg, state, action["issue"])
-        from .instruction_sources import protected_files
-        import_head(area, source, head, scope=scope,attribution=attribution,
-                    protected=protected_files(cfg))
-    def finding(state, action, digest):
-        text = read_plan(Path(cfg["witness"]).with_suffix(".plans"),action["plan"]).decode()
-        prior={}
-        if "priorPlanReviews" in action:
-            inherited=set(action.get("inheritedPlanReferences",[]))
-            sources=set(action["priorPlanReviews"])|{ref.rsplit("/",1)[0] for ref in inherited}
-            for key in sources:
-                report=load_review(cfg,state["actions"][key])
-                for number,row in enumerate(report.get("findings",[report]),1):
-                    ref=f"{key}/{number}"
-                    if key in action["priorPlanReviews"] or ref in inherited:
-                        prior[ref]=row
-        retain_finding(area,digest,state["tasks"][str(action["issue"])]["criteria"],text,stage=action["stage"],prior_findings=prior)
-    def assessment(action,digest,outcome):
-        if action["stage"]=="development" and action.get("proofAssignment"):
-            raw=assessment_bytes(area,digest)
-            verify_proof(action["proofAssignment"],json.loads(raw),action["inputHead"],action["head"],
-                         area/("verified-"+action["head"]+".git"))
-            return save_bytes(Path(cfg["witness"]).with_suffix(".review-evidence"),raw)
-        if action["stage"]=="iteration-conflict-review":
-            from .iteration_conflicts import verified_conflicts
-            return receive_assessment(area,Path(cfg["witness"]).with_suffix(".requirement-evidence"),action,digest,outcome,
-                                      validate=verified_conflicts)
-        if action["stage"]=="prior-work-review":
-            from .prior_work import compare_task
-            def prior(packet,assigned,report,disposition):
-                if (disposition!="approved" or assigned["inputHead"]!=packet["revision"]
-                        or assigned["contextDigest"]!=packet["digest"] or assigned["issue"]!=packet["task"]):
-                    raise Refused("prior-work assessment differs from the reserved Task or revision")
-                compare_task(area/"checkout",packet,report)
-            return receive_assessment(area,Path(cfg["witness"]).with_suffix(".prior-work-evidence"),action,digest,outcome,
-                                      validate=prior)
-        if action["stage"]=="requirement-review":
-            if action.get("planningSubject")=="feature":
-                from .feature_review import verify_feature
-                return receive_assessment(area,Path(cfg["witness"]).with_suffix(".requirement-evidence"),action,digest,outcome,
-                                          validate=verify_feature)
-            from .requirement_review import evaluate,verify_source
-            def validate(packet,assigned,report,disposition):
-                if (disposition!="approved" or packet["context"]["requirement"]["number"]!=assigned["issue"]
-                        or packet["head"]!=assigned["inputHead"] or packet["context"]["digest"]!=assigned["contextDigest"]):
-                    raise Refused("Requirement review differs from its measured source or assignment")
-                evaluate(packet["context"],report,lambda ref:verify_source(area/"checkout",packet["head"],ref),
-                         split_sources=packet.get("splitSources",[]))
-            return receive_assessment(area,Path(cfg["witness"]).with_suffix(".requirement-evidence"),action,digest,outcome,
-                                      validate=validate)
-        if action["stage"]=="question-sweep":
-            from .question_sweep import verify_answer
-            return receive_assessment(area,Path(cfg["witness"]).with_suffix(".question-evidence"),action,digest,outcome,
-                                      validate=verify_answer)
-        if action["stage"]=="coaching":
-            from .coaching import verify_report
-            return receive_assessment(area,Path(cfg["witness"]).with_suffix(".coaching-evidence"),action,digest,outcome,
-                                      validate=lambda packet,assigned,report,result:verify_report(
-                                          packet,assigned,report,result,repository=area/"checkout"))
-        if action["stage"]=="coaching-qa":
-            from .coaching import verify_coaching_qa
-            return receive_assessment(area,Path(cfg["witness"]).with_suffix(".coaching-evidence"),action,digest,outcome,
-                                      validate=lambda packet,assigned,report,result:verify_coaching_qa(
-                                          packet,assigned,report,result,repository=area/"checkout"))
-        if action["stage"]=="coaching-metadata":
-            from .coaching_metadata import verify_metadata
-            return receive_assessment(area,Path(cfg["witness"]).with_suffix(".coaching-evidence"),action,digest,outcome,
-                                      validate=verify_metadata)
-        if action["stage"]=="native-review":
-            from .native_review_worker import verify_verdict
-            return receive_assessment(area,Path(cfg["witness"]).with_suffix(".native-reviews"),action,digest,outcome,
-                                      validate=verify_verdict)
-        if action["stage"]=="backlog-filing":
-            from .debt_filing import verify_filing
-            return receive_assessment(area,Path(cfg["witness"]).with_suffix(".incidental-evidence"),action,digest,outcome,
-                                      validate=verify_filing)
-        if action["stage"]=="plan":
-            raw=assessment_bytes(area,digest)
-            verify_plan_resolutions(action,json.loads(raw),lambda key:load_review(cfg,state["actions"][key]))
-            return save_bytes(Path(cfg["witness"]).with_suffix(".review-evidence"),raw)
-        if action["stage"]=="refinement":
-            data=json.loads(assessment_bytes(area,digest))
-            task=state["tasks"][str(action["issue"])]
-            fields={"issue","previous","text"}
-            if task.get("resourceAssessment"):
-                fields.add("resources")
-            if (not isinstance(data,dict) or set(data)!=fields or data["issue"]!=action["issue"]
-                    or data["previous"]!=action["previousPlan"]):
-                raise Refused("draft must identify the assigned Task and previous candidate")
-            plans=Path(cfg["witness"]).with_suffix(".plans")
-            contract=review_contract(data["text"],task.get("reviewContract"))
-            sha,paths=save_plan(plans,data["text"],task["criteria"])
-            prior=[state["actions"][key].get("plan") for key in state["stages"].get(f'{action["issue"]}/plan',[])]
-            if sha in prior or sha==action["previousPlan"]:
-                raise Refused("draft repeats a previously reviewed candidate")
-            resources=resource_scope(dict(files=paths,**data["resources"])) if "resources" in data else None
-            if task.get("scopeDecision"):
-                approved=task["scopeDecisions"][task["scopeDecision"]]["resources"]
-                if paths!=approved["files"] or (resources is not None and resources!=approved):
-                    raise Refused("successor resources differ from the recorded scope decision")
-            result=dict(plan=sha,resources=resources)
-            probes=probe_contracts(data["text"],task["criteria"],task.get("probeContracts",()))
-            if probes or "probeContracts" in task:
-                result["probeContracts"]=probes
-            if contract is not None:
-                result["reviewContract"]=contract
-            return result
-        if action["stage"]=="qa":
-            raw = assessment_bytes(area,digest)
-            if action.get("existingPr"):
-                from .reviewer_launch import verify_existing_qa
-                verify_existing_qa(action,json.loads(raw),outcome)
-                return save_bytes(Path(cfg["witness"]).with_suffix(".qa-evidence"),raw)
-            case_file=area/"grant/case-evidence.json"
-            verify_qa_report(state,action,json.loads(raw),json.loads(case_file.read_bytes()) if case_file.exists() else None)
-            return save_bytes(Path(cfg["witness"]).with_suffix(".qa-evidence"),raw)
-        if action["stage"]=="completion":
-            raw = assessment_bytes(area,digest)
-            report = json.loads(raw)
-            verify_pr_handoff(state,action,report)
-            if action.get("metadataEvidence"):
-                from .metadata_correction import verify_correction
-                storage=Path(cfg["witness"]).with_suffix(".pr-evidence")
-                original=json.loads(read_plan(storage,state["tasks"][str(action["issue"])]["publication"]["handoff"]))
-                verify_correction(storage,action,original,report)
-            qa = json.loads(read_plan(Path(cfg["witness"]).with_suffix(".qa-evidence"),report["qa"]))
-            if qa["report"] not in report["body"]:
-                raise Refused("PR handoff must retain the signed QA report")
-            return save_bytes(Path(cfg["witness"]).with_suffix(".pr-evidence"),raw)
-        if action["stage"]=="security":
-            return receive_assessment(area,Path(cfg["witness"]).with_suffix(".pr-evidence"),action,digest,outcome,
-                                      validate=verify_security)
-        if action["stage"]=="principal-review":
-            return receive_assessment(area,Path(cfg["witness"]).with_suffix(".matrix-evidence"),action,digest,outcome,
-                                      validate=verify_principal)
-        if action["stage"] in {"train-provenance","promotion-provenance"}:
-            suffix = ".build-evidence" if action["stage"]=="train-provenance" else ".matrix-evidence"
-            return receive_assessment(area,Path(cfg["witness"]).with_suffix(suffix),action,digest,outcome,
-                                      validate=verify_provenance_assessment)
-        receive_assessment(area,Path(cfg["witness"]).with_suffix(".review-evidence"),action,digest,outcome)
-    def coaching(action,digest):
-        from .coaching import verify_events
-        raw = assessment_bytes(area,digest,limit=8*1024*1024)
-        source = json.loads((area/"grant/coaching-source.json").read_bytes())
-        verify_events(raw,source["harness"])
-        save_bytes(Path(cfg["witness"]).with_suffix(".coaching-evidence"),raw)
-        return source.get("role")
-    broker = Broker(cfg["project"],store,trust,{},machine=cfg["machine"],verify_head=verify,verify_finding=finding,verify_coaching=coaching,
-                    verify_assessment=assessment,review_deadline=cfg.get("acknowledgmentDeadlineSeconds") or 1800,premise_config=cfg)
+    broker = Broker(cfg["project"],store,trust,{},machine=cfg["machine"],
+                    verify_head=lambda state,action,head,attribution=None:verify_worker_head(
+                        cfg,area,state,action,head,attribution),
+                    verify_finding=lambda state,action,digest:verify_worker_finding(cfg,area,state,action,digest),
+                    verify_coaching=lambda action,digest:verify_worker_coaching(cfg,area,digest),
+                    verify_assessment=lambda action,digest,outcome:assess_report(cfg,area,state,action,digest,outcome),
+                    review_deadline=cfg.get("acknowledgmentDeadlineSeconds") or 1800,premise_config=cfg)
     for op in ("ack","settle"):
         if action["status"] == "settled" or (op == "ack" and action["status"] == "acknowledged"):
             continue
-        try:
-            fd = os.open(area/"outbox"/(op+".json"),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
-        except FileNotFoundError:
+        packet = read_outbox(area,op,action_id)
+        if packet is None:
             break
-        with os.fdopen(fd,"rb") as stream:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise Refused("worker receipt must be a regular file")
-            raw = stream.read(131073)
-        if len(raw)>131072:
-            raise Refused("worker receipt too large")
-        packet = json.loads(raw)
-        request = packet["request"]
-        if request["operation"] != op or request["cause"] != action_id:
-            raise Refused("worker receipt is outside its grant")
-        action = broker.apply(request,packet["signature"])
+        action = broker.apply(packet["request"],packet["signature"])
     if action["status"] == "settled":
         if action.get("repairPr") and action["disposition"]=="approved" and action.get("repairPublication")!="superseded":
-            from .config import project_binding
-            from .migration import linked_pull_inventory
-            from .review_repair import publish_repair, RepairSuperseded
-            from .train_source import git
-            binding = project_binding(cfg["worktree"])
-            def fence():
-                _, current = store.read()
-                if (enabled is None or not enabled() or current.get("owner") != state.get("owner") or current["epoch"]!=action["epoch"]
-                        or current.get("retirement") or binding["slug"]!=cfg["project"]):
-                    raise Refused("repair publication lost its project owner")
-            repo = area / ("verified-"+action["head"]+".git")
-            def push(ref, before, after):
-                git(repo,"check-ref-format",ref)
-                git(repo,"merge-base","--is-ancestor",before,after)
-                fence()
-                git(repo,"push","--force-with-lease="+ref+":"+before,"--",cfg["remote"],after+":"+ref)
-            publication = "published"
-            try:
-                publish_repair(binding, action, linked_pull_inventory, push)
-            except RepairSuperseded:
-                fence()
-                publication = "superseded"
-            if publication == "published" and git(repo,"ls-remote","--refs",repo,"refs/notes/agent"):
-                with tempfile.TemporaryDirectory() as tmp:
-                    git(tmp,"init","--quiet","--template=")
-                    git(tmp,"remote","add","origin",cfg["remote"])
-                    git(tmp,"config","user.name","Process")
-                    git(tmp,"config","user.email","process@localhost")
-                    git(tmp,"fetch","--no-tags",repo,"refs/notes/agent:refs/notes/agent")
-                    fence()
-                    helper = Path(__file__).resolve().parents[1]/"scripts/agent-note"
-                    shared = subprocess.run([helper,"push-notes","origin"],cwd=tmp,capture_output=True,timeout=110)
-                    if shared.returncode or shared.stderr:
-                        raise Refused("repair attribution needs confirmed publication")
-            from .journal import Conflict
-            for _ in range(8):
-                tip, current = store.read()
-                saved = current["actions"][action_id]
-                if saved.get("repairPublication") in {"published","superseded"}:
-                    break
-                if (current["epoch"] != action["epoch"] or saved.get("head") != action["head"]
-                        or current.get("owner")!=state.get("owner") or current.get("retirement")):
-                    raise Refused("repair publication lost its confirmed revision")
-                saved["repairPublication"] = publication
-                try:
-                    store.append(tip, current)
-                    break
-                except Conflict:
-                    continue
-            else:
-                raise Conflict("repair publication awaits journal confirmation")
+            publish_repair_receipt(cfg,store,state,action,action_id,area,enabled)
         if action.get("existingPr") and action["disposition"]=="approved":
             from .reviewer_launch import publish_existing_qa
             publish_existing_qa(cfg,action)

@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 from kit.runtime.dispatch import Refused
 from kit.runtime.plans import read_plan, save_bytes
-from kit.runtime.promotion_rebuild import rebuild
+from kit.runtime.promotion_rebuild import _Run, _check_step
 
 
 class PromotionBuildReceiptTests(unittest.TestCase):
@@ -20,10 +20,9 @@ class PromotionBuildReceiptTests(unittest.TestCase):
         self.measurement = dict(record, project="example/project", image="worker-image")
 
     def advance(self, measurement):
-        _, result = rebuild(
-            {"slug": "example/project"}, "example/project/train-promotion/slot", {"train": {}},
-            self.candidate, self.storage, "worker-image", None, None, None, None,
-            build=Mock(return_value=measurement))
+        _, result = _check_step(_Run(
+            binding={"slug": "example/project"}, observation={"train": {}}, candidate=self.candidate,
+            storage=self.storage, image="worker-image", build=Mock(return_value=measurement)))
         return result
 
     def test_a_passing_build_advances_the_exact_receipt_to_publication(self):

@@ -4,7 +4,9 @@ import unittest
 
 from kit.runtime.dispatch import Refused
 from kit.runtime.journal import Conflict
-from kit.runtime.native_review_permits import consume, identity, issue_permit, stopped_native
+from kit.runtime.native_review_permits import (consume, identity, issue_permit, replay_reservation, require_admission,
+                                                 require_owned_project, require_request, reserve_worker, stage_position,
+                                                 stopped_native)
 from test_effects import MemoryStore
 
 
@@ -145,24 +147,117 @@ class ConsumeNativeWorkerTests(unittest.TestCase):
         for phase, expected in (("inspect", "eligible"), ("hook", "checked")):
             self.assertEqual(self.consume(phase), dict(id=launched["id"], status=expected, action=launched["action"]))
 
-    def test_unregistered_workers_unknown_boundaries_and_landed_work_are_refused(self):
+    def test_unregistered_workers_and_unknown_boundaries_are_refused_before_any_journal_read(self):
         refusals = (
             ("registered actor", dict(phase="hook", worker=self.worker)),
+            ("registered actor", dict(phase="inspect", worker=self.worker)),
             ("registered actor", dict(worker=dict(self.worker, harness="vim"))),
             ("registered actor", dict(worker=dict(self.worker, evidence="short"))),
             ("registered actor", dict(worker=dict(self.worker, extra=1))),
+            ("registered actor", dict(worker=dict(harness="codex", evidence=self.evidence))),
             ("unknown review exception boundary", dict(phase="later")),
             ("unknown review exception boundary", dict(turns=-1)),
-            ("enabled owning project", dict(enabled=lambda: False)),
+            ("unknown review exception boundary", dict(turns="1")),
         )
         for message, kwargs in refusals:
             with self.subTest(kwargs=kwargs), self.assertRaisesRegex(Refused, message):
-                self.consume(**kwargs)
-        self.store.state["landedTasks"] = {"9": {}}
-        with self.assertRaisesRegex(Refused, "enabled owning project"):
-            self.consume()
+                require_request(SUBJECT, kwargs.get("phase", "ordinary"), kwargs.get("turns", 0), kwargs.get("worker"))
+        self.assertEqual(require_request(SUBJECT, "launch", 2, self.worker), identity(SUBJECT))
+
+    def test_only_the_enabled_owning_project_with_unlanded_work_may_consume(self):
+        state = dict(project="r", owner={"machine": "m"})
+        require_owned_project(state, "m", "r", SUBJECT, lambda: True)
+        for name, args in (("no state", (None, "m", "r")), ("disabled", (state, "m", "r")),
+                           ("other project", (dict(state, project="x"), "m", "r")),
+                           ("other machine", (state, "n", "r")), ("no owner", (dict(state, owner=None), "m", "r")),
+                           ("landed", (dict(state, landedTasks={"9": {}}), "m", "r"))):
+            with self.subTest(name), self.assertRaisesRegex(Refused, "enabled owning project"):
+                require_owned_project(*args, SUBJECT, (lambda: False) if name == "disabled" else (lambda: True))
+
+    def test_a_conflicting_journal_stops_consumption_after_eight_attempts(self):
         with self.assertRaisesRegex(Conflict, "needs journal reconciliation"):
             self.consume(store=self.prepared(ConflictingStore(8)))
+        self.assertEqual(self.consume(store=self.prepared(ConflictingStore(7)))["status"], "charged")
+
+    def test_a_reservation_replays_for_its_exact_charge_and_blocks_a_different_reviewer_until_settled(self):
+        state = self.store.state
+        charge = identity(SUBJECT) + "/0"
+        receipt = reserve_worker(state, SUBJECT, self.worker, None, "r", charge, 0, "plan", "9/plan", "ordinary", lambda: 10)
+        action = state["actions"][receipt]
+        self.assertEqual((action["status"], action["stage"], action["exception"], action["ordinal"], action["cause"]),
+                         ("reserved", "native-review", False, 1, charge))
+        self.assertEqual((state["nativeReviewWorkers"]["9/plan"], state["stages"]["native/9/plan"]), (receipt, [receipt]))
+        self.assertTrue(reserve_worker(state, SUBJECT, self.worker, None, "r", charge, 0, "plan", "9/plan", "launch",
+                                       lambda: 10) == receipt)
+        self.assertTrue(state["actions"][receipt]["exception"])
+        replay = lambda phase="ordinary", worker=self.worker, row=None, cause=charge: replay_reservation(
+            state, identity(SUBJECT), phase, cause, worker, row or {}, "9/plan")
+        self.assertEqual(replay(), dict(id=identity(SUBJECT), status="reserved", action=receipt))
+        self.assertEqual(replay("inspect", None, dict(status="spent")),
+                         dict(id=identity(SUBJECT), status="eligible", action=receipt))
+        self.assertEqual(replay("hook", None, dict(status="spent")),
+                         dict(id=identity(SUBJECT), status="checked", action=receipt))
+        with self.assertRaisesRegex(Refused, "prior native reviewer needs reconciliation"):
+            replay(worker=dict(self.worker, evidence="e" * 64))
+        with self.assertRaisesRegex(Refused, "prior native reviewer needs reconciliation"):
+            replay(cause="another/0")
+        state["actions"][receipt]["status"] = "settled"
+        self.assertIsNone(replay(worker=dict(self.worker, evidence="e" * 64)))
+        self.assertIsNone(replay_reservation(state, "k", "ordinary", charge, self.worker, {}, "9/conformance"))
+
+    def test_admission_needs_an_unstopped_uncharged_ordinary_review_or_an_unspent_current_exception(self):
+        state = dict(epoch=1, actions={}, stages={}, tasks={})
+        charge = identity(SUBJECT) + "/0"
+        admit = lambda phase, row=None, st=state, clock=lambda: 10: require_admission(
+            st, SUBJECT, phase, row if row is not None else {}, "plan", "9/plan", charge, clock)
+        admit("ordinary")
+        for name, change, text in (
+                ("stopped task", dict(tasks={"9": dict(reviewStop=dict(stage="plan"))}), "review is stopped"),
+                ("charged", dict(nativeReviewAttempts={charge: {}}), "already charged")):
+            with self.subTest(name), self.assertRaisesRegex(Refused, text):
+                admit("ordinary", st=dict(state, **change))
+        admit("ordinary", st=dict(state, tasks={"9": dict(reviewStop=dict(stage="conformance"))}))
+        row = dict(status="issued", subject=SUBJECT, expires=50, epoch=1)
+        admit("hook", row)
+        admit("launch", row)
+        admit("launch", dict(row, status="checked"))
+        for name, phase, change in (("checked at hook", "hook", dict(status="checked")),
+                                    ("spent", "launch", dict(status="spent")),
+                                    ("other subject", "launch", dict(subject=dict(SUBJECT, version=2))),
+                                    ("expired", "launch", dict(expires=10))):
+            with self.subTest(name), self.assertRaisesRegex(Refused, "no unspent review exception"):
+                admit(phase, dict(row, **change))
+        with self.assertRaisesRegex(Refused, "no unspent review exception"):
+            admit("launch")
+        with self.assertRaisesRegex(Refused, "invalid owner epoch"):
+            admit("launch", dict(row, epoch=2))
+
+    def test_a_stage_position_counts_central_and_native_reviews_and_stops_at_the_limit(self):
+        state = dict(stages={}, actions={}, tasks={}, migrationInventory={}, nativeReviewCharges={})
+        position = lambda turns=0, st=state: stage_position(st, SUBJECT, "plan", "9/plan", turns)
+        self.assertEqual(position(), (0, 0))
+        self.assertEqual(position(3), (3, 0))
+        state["stages"]["9/plan"] = ["a1"]
+        state["actions"]["a1"] = dict(status="settled")
+        state["nativeReviewCharges"]["9/plan"] = 2
+        self.assertEqual(position(), (3, 1))
+        state["tasks"]["9"] = dict(historyBaseline=dict(remaining=dict(plan=3)))
+        state["nativeReviewCharges"]["9/plan"] = 1
+        self.assertEqual(position(), (4, 3))
+        state["migrationInventory"]["9"] = dict(minimumSpent=dict(plan=3))
+        state["nativeReviewCharges"]["9/plan"] = 0
+        self.assertEqual(position(), (4, 4))
+        state["migrationInventory"]["9"] = dict(minimumSpent=dict(plan=4))
+        with self.assertRaisesRegex(Refused, "stage limit reached"):
+            position()
+        state["tasks"] = {}
+        state["migrationInventory"] = {}
+        state["actions"]["a1"]["status"] = "reserved"
+        with self.assertRaisesRegex(Refused, "prior delivery needs reconciliation"):
+            position()
+        state["actions"]["a1"]["status"] = "settled"
+        with self.assertRaisesRegex(Refused, "stage limit reached"):
+            position(5)
 
     def prepared(self, store):
         store.state.update(project="r", owner={"machine": "m"})

@@ -5,6 +5,22 @@ from kit.runtime.dispatch import new_state, Refused
 from kit.runtime.journal import Conflict
 
 
+def intake_context(cfg, store, binding, queue, claimed=(), epoch=1, enabled=lambda: True, *, observe=None, ready=None,
+                   inspect=None, import_merge=None, clock=None, origin=None, coverage=None, repair_issue=None,
+                   capacity=None, pending=()):
+    """The registration pass register_selected builds, for tests that exercise one of its steps directly."""
+    from kit.runtime import scope_intake
+    cutoff = scope_intake.intake_start(store, cfg["machine"], epoch, enabled)
+    _, initial = store.read()
+    return scope_intake._Intake(
+        cfg=cfg, store=store, binding=binding, queue=queue, claimed=list(claimed), epoch=epoch, enabled=enabled,
+        observe=observe or scope_intake.observe_scope, ready=ready or scope_intake.ready_in_checkout,
+        inspect=inspect or scope_intake.inspect_existing_task, import_merge=import_merge or scope_intake.import_landed_task,
+        clock=clock or __import__("time").time, origin=origin, coverage=coverage, repair_issue=repair_issue,
+        capacity=capacity, cutoff=cutoff, legacy=[], pending=list(pending),
+        receipts=initial.get("migrationInventory", {}))
+
+
 class MemoryStore:
     def __init__(self):
         self.state = new_state("r")

@@ -12,8 +12,8 @@ from kit.runtime.dispatch import Refused
 from kit.runtime.journal import Conflict
 from kit.runtime.plans import save_bytes
 from kit.runtime.scope_intake import (check_registration_target, delivery_lane, free_slots, intake_start,
-                                      latest_issue, observe_scope, register_selected)
-from test_effects import MemoryStore
+                                      latest_issue, observe_scope, import_finished_merge, reconcile_scope)
+from test_effects import MemoryStore, intake_context
 
 CUTOFF = dict(issue=15, since="2026-12-01T00:00:00+00:00")
 
@@ -59,13 +59,18 @@ class IntakeFixture(unittest.TestCase):
             return len(calls) == 1
         return enabled
 
-    def select(self, queue, claimed=(), enabled=lambda: True, **options):
+    def context(self, queue, claimed=(), enabled=lambda: True, **options):
         options.setdefault("observe", self.observe)
         options.setdefault("inspect", self.inspect)
         options.setdefault("ready", lambda *_: True)
         options.setdefault("clock", lambda: 1000)
-        return register_selected(self.cfg, self.store, self.binding, queue, list(claimed), 1, enabled, **options)
+        return intake_context(self.cfg, self.store, self.binding, queue, claimed, 1, enabled, **options)
 
+    def select(self, queue, claimed=(), enabled=lambda: True, **options):
+        """Reconcile the one queued existing Task the way the registration pass does."""
+        ctx = self.context(queue, claimed, enabled, **options)
+        row = queue["existing"][0]
+        return reconcile_scope(ctx, row, *ctx.observe(self.binding, row))
 
 class ExistingWorkReconciliationTests(IntakeFixture):
     def existing(self, **pull_changes):
@@ -159,16 +164,19 @@ class TerminalTransitionTests(IntakeFixture):
         queue = dict(iteration="week", finished=[7, 8], issues=[])
         landed = dict(next="verify-landed-task", pulls=[dict(state="OPEN", pr=1, head="x"), dict(state="MERGED",
                                                                                            pr=81, head="b" * 40)])
+        def imports(claimed=(), enabled=lambda: True, **options):
+            ctx = self.context(queue, claimed, enabled, **options)
+            return import_finished_merge(ctx)
         self.inventories[7] = dict(landed, next="resume-existing-pr")
-        self.assertEqual(self.select(queue)["next"], "no-eligible-task")
+        self.assertIsNone(imports())
         self.inventories[7] = landed
         refused = Mock(side_effect=Refused("not mergeable"))
-        self.assertEqual(self.select(queue, import_merge=refused)["next"], "no-eligible-task")
+        self.assertIsNone(imports(import_merge=refused))
         refused.assert_called_once()
-        self.assertEqual(self.select(queue, claimed=[7], import_merge=refused)["next"], "no-eligible-task")
+        self.assertIsNone(imports(claimed=[7], import_merge=refused))
         with self.assertRaisesRegex(Refused, "lost its current project owner"):
-            self.select(queue, enabled=self.loses_owner())
-        imported = self.select(queue, import_merge=lambda *args: dict(status="Done"))
+            imports(enabled=self.loses_owner())
+        imported = imports(import_merge=lambda *args: dict(status="Done"))
         self.assertEqual((imported["next"], imported["pr"], imported["head"]), ("imported-merge", 81, "b" * 40))
 
 

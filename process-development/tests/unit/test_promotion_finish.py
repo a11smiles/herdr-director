@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 from kit.runtime.authority import canonical
 from kit.runtime.dispatch import Refused
 from kit.runtime.plans import save_bytes,read_plan
-from kit.runtime.promotion_finish import finish
+from kit.runtime.promotion_finish import finish,STAGES,_Stage
 from kit.runtime.promotion_record import final_description,promote_verified,publish_final_description
 
 
@@ -68,9 +68,10 @@ class PromotionFinishTests(unittest.TestCase):
                 for code,manual,expected in [(0,[],"merge-verified-train"),(0,[1],"reject-train"),(2,[],"reject-train")]:
                     with self.subTest(step=step,code=code,manual=manual):
                         packet=dict(body="body",report=dict(exit=code,manual=manual))
-                        _,result,_=finish({},dict(train=dict(body="body")),"slot",
-                            dict(next=step,publication={},metadata={},provenance="prior"),{},Path(tmp),None,None,None,None,
-                            Mock(side_effect=AssertionError("unexpected agent dispatch")),measure=Mock(return_value=packet))
+                        stage=_Stage(binding={},observation=dict(train=dict(body="body")),slot="slot",
+                                     candidate=dict(next=step,publication={},metadata={},provenance="prior"),
+                                     storage=Path(tmp),measure=Mock(return_value=packet))
+                        _,result,_=STAGES[step](stage)
                         if step in {"reconcile-promotion-provenance-limit","correct-train-description"}:
                             self.assertEqual((result["next"],result["rejection"]),("reject-train","prior"))
                         else:
@@ -256,6 +257,9 @@ class PromotionFinishTests(unittest.TestCase):
                     self.assertEqual((rejection["next"],rejection["rejection"]),("reject-train","p"*64))
             with self.assertRaisesRegex(Refused,"unknown final promotion stage"):
                 step("mystery")
+            for name,stage in STAGES.items():
+                with self.subTest(name),patch.dict(STAGES,{name:Mock(return_value="done")}):
+                    self.assertEqual(step(name),"done")
             packet = dict(body="2"*64,report=dict(exit=0,manual=[]))
             with self.assertRaisesRegex(ReviewEvidenceChanged,"body changed during its provenance check"):
                 step("review-train-provenance",measure=Mock(return_value=packet))

@@ -27,19 +27,36 @@ def restore_reports(folder,config,result,storage):
         target.write_bytes(read_plan(storage,result["files"][name]))
 
 
-def compare_baseline(binding,source,train,image,receipt,storage,*,measure=snapshot_matrix):
-    parser = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/baseline-compare.py"))
-    project = json.loads(subprocess.check_output(["git","--no-replace-objects","-C",source,"show",
-                         train["base"]+":.process/project.json"],timeout=30))
-    result = json.loads(read_plan(storage,receipt["evidence"]))
+def baseline_parser():
+    return runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/baseline-compare.py"))
+
+
+def base_project(source,train):
+    """The project configuration as committed at the train's base, never the train's own copy."""
+    return json.loads(subprocess.check_output(["git","--no-replace-objects","-C",source,"show",
+                      train["base"]+":.process/project.json"],timeout=30))
+
+
+def require_measured_train(result,train,image):
     if (result["pr"],result["base"],result["head"],result["image"]) != (train["pr"],train["base"],train["head"],image):
         raise Refused("baseline comparison needs the measured train at this base and head")
+
+
+def require_project(config,binding):
+    if (config["slug"],config["branch"]) != (binding["slug"],binding["branch"]):
+        raise Refused("baseline configuration belongs to another project")
+
+
+def compare_baseline(binding,source,train,image,receipt,storage,*,measure=snapshot_matrix):
+    parser = baseline_parser()
+    project = base_project(source,train)
+    result = json.loads(read_plan(storage,receipt["evidence"]))
+    require_measured_train(result,train,image)
     try:
         config = parser["configure"](project)
     except parser["Off"] as error:
         return dict(verdict="blocked",reason=str(error),rows=[])
-    if (config["slug"],config["branch"]) != (binding["slug"],binding["branch"]):
-        raise Refused("baseline configuration belongs to another project")
+    require_project(config,binding)
     with tempfile.TemporaryDirectory(prefix="promotion-baseline-") as scratch:
         root = Path(scratch)
         restore_reports(root/"train",config,result,storage)
@@ -48,48 +65,85 @@ def compare_baseline(binding,source,train,image,receipt,storage,*,measure=snapsh
         if head != train["head"] or results != result["rows"]:
             raise Refused("train evidence and recorded matrix rows disagree")
         rows,passed = parser["classify"](config,str(root/"train"),results)
-        compare = {r["id"]:r["tests"] for r in rows if r["verdict"]=="COMPARE"}
-        reference = None
-        if compare:
-            observed = measure(binding,source,train,image,list(compare),lambda data:save_bytes(storage,data),baseline=True)
-            if ((observed["pr"],observed["head"],observed["base"],observed["image"]) !=
-                (train["pr"],train["base"],train["base"],image) or list(observed["rows"])!=list(compare)):
-                raise Refused("baseline measurement belongs to different rows or source")
-            reference = save_bytes(storage,canonical(observed))
-            restore_reports(root/"base",config,observed,storage)
-            base,base_rows = parser["read_evidence"](str(root/"base"),config["ids"])
-            if base != train["base"] or base_rows != observed["rows"]:
-                raise Refused("default branch evidence and recorded matrix rows disagree")
-            verdicts = parser["compare_rows"](config,compare,str(root/"base"))
-            for row in rows:
-                if row["id"] in verdicts:
-                    verdict,tests,reason = verdicts[row["id"]]
-                    row.update(verdict=verdict,tests=tests or row["tests"],reason=reason)
+        reference = replay_on_default(parser,config,root,(binding,source,train,image,storage),rows,measure)
         for row in rows:
             row["tests"] = sorted(row["tests"] or [])
+    return summarize_comparison(config,rows,passed,reference)
+
+
+def replay_on_default(parser,config,root,context,rows,measure):
+    """Measure the COMPARE rows on the default branch and settle each against it; returns the evidence digest."""
+    binding,source,train,image,storage = context
+    compare = {r["id"]:r["tests"] for r in rows if r["verdict"]=="COMPARE"}
+    if not compare:
+        return None
+    observed = measure(binding,source,train,image,list(compare),lambda data:save_bytes(storage,data),baseline=True)
+    if ((observed["pr"],observed["head"],observed["base"],observed["image"]) !=
+        (train["pr"],train["base"],train["base"],image) or list(observed["rows"])!=list(compare)):
+        raise Refused("baseline measurement belongs to different rows or source")
+    reference = save_bytes(storage,canonical(observed))
+    restore_reports(root/"base",config,observed,storage)
+    base,base_rows = parser["read_evidence"](str(root/"base"),config["ids"])
+    if base != train["base"] or base_rows != observed["rows"]:
+        raise Refused("default branch evidence and recorded matrix rows disagree")
+    verdicts = parser["compare_rows"](config,compare,str(root/"base"))
+    for row in rows:
+        if row["id"] in verdicts:
+            verdict,tests,reason = verdicts[row["id"]]
+            row.update(verdict=verdict,tests=tests or row["tests"],reason=reason)
+    return reference
+
+
+def summarize_comparison(config,rows,passed,reference):
     failures = any(r["verdict"] not in {"BASELINE","EXEMPT"} for r in rows)
     needs_bugs = any(r["verdict"]=="BASELINE" for r in rows)
     verdict = "verify-bugs" if needs_bugs else "blocked" if failures else "passed"
     return dict(verdict=verdict,trainFailures=failures,passed=passed,rows=rows,defaultEvidence=reference,bugLabel=config["bug_label"])
 
 
+def failing_row(report,selected):
+    """The first row measured NEW or TRAIN-ONLY with named tests (and the selected id, when one is given)."""
+    return next((r for r in report["rows"] if r["verdict"] in {"TRAIN-ONLY","NEW"} and r["tests"]
+                 and (selected is None or selected==r["id"])),None)
+
+
+def bisect_estimate(prepared,storage,record,row_id,announce):
+    summary = prepared.get("matrixBisectEstimate")
+    if not summary:
+        matrix = json.loads(read_plan(storage,prepared["matrix"]["evidence"]))
+        timed = row_timings(read_plan(storage,matrix["files"]["evidence.md"]).decode(),[row_id])
+        summary = estimate(record,[row_id],[dict(id=k,**v) for k,v in timed.items()])
+        if announce:
+            print(summary,file=sys.stderr,flush=True)
+    return summary
+
+
+def probe_prefix(binding,source,train,image,measure,storage,row_id,commit):
+    """Measure one train prefix for one row; returns (measurement digest, classified rows, passed)."""
+    observed = measure(binding,source,train,image,[row_id],lambda data:save_bytes(storage,data),prefix=commit)
+    if (observed["base"],observed["head"],observed["pr"],observed["image"],list(observed["rows"]))!=(
+            train["base"],commit,train["pr"],image,[row_id]):
+        raise Refused("matrix probe does not match its selected row and prefix")
+    evidence = save_bytes(storage,canonical(observed))
+    parser = baseline_parser()
+    config = parser["configure"](base_project(source,train))
+    with tempfile.TemporaryDirectory(prefix="promotion-probe-") as scratch:
+        folder = Path(scratch)/"probe"
+        restore_reports(folder,config,observed,storage)
+        rows,passed = parser["classify"](config,str(folder),observed["rows"])
+    return evidence,rows,passed
+
+
 def isolate_matrix_failure(binding,source,train,image,prepared,read_record,storage,measure=snapshot_matrix,*,selected=None,announce=True):
     report = json.loads(read_plan(storage,prepared["baseline"]["evidence"]))
-    row = next((r for r in report["rows"] if r["verdict"] in {"TRAIN-ONLY","NEW"} and r["tests"]
-                and (selected is None or selected==r["id"])),None)
+    row = failing_row(report,selected)
     if row is None:
         return dict(prepared,next="reconcile-matrix-evidence",unsettled=report["rows"])
     record = read_record(binding,train)
     if (record["base"],record["head"])!=(train["base"],train["head"]):
         raise Refused("matrix bisection source differs from the published train")
     row_id,name = row["id"],row["tests"][0]
-    summary=prepared.get("matrixBisectEstimate")
-    if not summary:
-        matrix=json.loads(read_plan(storage,prepared["matrix"]["evidence"]))
-        timed=row_timings(read_plan(storage,matrix["files"]["evidence.md"]).decode(),[row_id])
-        summary=estimate(record,[row_id],[dict(id=k,**v) for k,v in timed.items()])
-        if announce:
-            print(summary,file=sys.stderr,flush=True)
+    summary = bisect_estimate(prepared,storage,record,row_id,announce)
     commits = train_prefixes(source,record)
     probes = dict(prepared.get("matrixProbes",{}))
     probes["0"] = dict(passed=True,evidence=report["defaultEvidence"])
@@ -97,19 +151,7 @@ def isolate_matrix_failure(binding,source,train,image,prepared,read_record,stora
     boundary = next_probe(commits,probes)
     if boundary["next"]=="probe":
         index = boundary["index"]
-        observed = measure(binding,source,train,image,[row_id],lambda data:save_bytes(storage,data),prefix=commits[index])
-        if (observed["base"],observed["head"],observed["pr"],observed["image"],list(observed["rows"]))!=(
-                train["base"],commits[index],train["pr"],image,[row_id]):
-            raise Refused("matrix probe does not match its selected row and prefix")
-        evidence = save_bytes(storage,canonical(observed))
-        parser = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/baseline-compare.py"))
-        project = json.loads(subprocess.check_output(["git","--no-replace-objects","-C",source,"show",
-                             train["base"]+":.process/project.json"],timeout=30))
-        config = parser["configure"](project)
-        with tempfile.TemporaryDirectory(prefix="promotion-probe-") as scratch:
-            folder = Path(scratch)/"probe"
-            restore_reports(folder,config,observed,storage)
-            rows,passed = parser["classify"](config,str(folder),observed["rows"])
+        evidence,rows,passed = probe_prefix(binding,source,train,image,measure,storage,row_id,commits[index])
         if not passed and (len(rows)!=1 or rows[0]["verdict"]!="COMPARE"):
             return dict(prepared,next="reconcile-matrix-evidence",unsettled=rows,probeEvidence=evidence)
         probes[str(index)] = dict(passed=bool(passed or name not in rows[0]["tests"]),evidence=evidence)
@@ -123,7 +165,7 @@ def isolate_matrix_failure(binding,source,train,image,prepared,read_record,stora
 
 
 def baseline_bugs(binding,report,read=query):
-    parser = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/baseline-compare.py"))
+    parser = baseline_parser()
     names = sorted({name for row in report["rows"] if row["verdict"]=="BASELINE" for name in row["tests"]})
     if not names or report["verdict"]!="verify-bugs":
         raise Refused("expected named default-branch failures")

@@ -73,16 +73,30 @@ class CommitCheckTests(unittest.TestCase):
             code = self.module["main"](list(argv))
         return code, out.getvalue(), err.getvalue()
 
-    def test_main_passes_a_branch_whose_commits_and_body_hold_the_delivery_lines(self):
+    def helper(self, name, *argv, stdin=""):
+        """Run one of main's two checks directly, reporting a Failure the way main does."""
+        options, head = self.module["parse"](list(argv))
+        root = self.module["run"](["git", "rev-parse", "--show-toplevel"]).stdout.strip()
+        project = self.module["load_project"](root)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), patch.object(sys, "stdin", io.StringIO(stdin)):
+            try:
+                code = self.module[name](root, project, options, head)
+            except self.Failure as error:
+                print("commit-check: %s" % error, file=sys.stderr)
+                code = 2
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_branch_passes_whose_commits_and_body_hold_the_delivery_lines(self):
         self.git("checkout", "-qb", "issue-5-feature")
         head = self.commit("one\n\n" + GOOD)
         body = self.body("Closes #5\nLane: Standard\nHead: %s\n" % head[:10])
-        self.assertEqual(self.call("--body-file", body), (0, "commit-check: issue-5-feature: 1 commit, no problems found\n", ""))
+        self.assertEqual(self.helper("check_current", "--body-file", body), (0, "commit-check: issue-5-feature: 1 commit, no problems found\n", ""))
         other = self.commit("two\n\n- Lane:\tHigh\nRefs #5\n")
-        self.assertEqual(self.call("--body-file", body, "--branch", "issue-5-feature", other, "--base", "main")[0], 1)
-        self.assertEqual(self.call("--base", "main", head)[1], "commit-check: issue-5-feature: 1 commit, no problems found\n")
+        self.assertEqual(self.helper("check_current", "--body-file", body, "--branch", "issue-5-feature", other, "--base", "main")[0], 1)
+        self.assertEqual(self.helper("check_current", "--base", "main", head)[1], "commit-check: issue-5-feature: 1 commit, no problems found\n")
 
-    def test_main_reports_one_line_per_problem_in_the_commits_and_the_body(self):
+    def test_a_branch_reports_one_line_per_problem_in_the_commits_and_the_body(self):
         self.git("checkout", "-qb", "issue-5-feature")
         self.commit("no lane\n\nRefs #5\n")
         self.commit("two lanes\n\nLane: High\nLane: Trivial\nRefs #5\n")
@@ -91,7 +105,7 @@ class CommitCheckTests(unittest.TestCase):
         head = self.commit("empty lane\n\nLane:\nRefs #5\n")
         body = self.body("Closes #6 and closes #7\nsee /Users/me/x and /tmp/y\nLane: High\nLane: High\nHead: 1234567\n"
                          "names deadbee and %s\n" % ("a" * 40))
-        code, out, err = self.call("--body-file", body)
+        code, out, err = self.helper("check_current", "--body-file", body)
         self.assertEqual((code, out), (1, ""))
         for expected in ("has no Lane: line", "has 2 Lane: lines; it needs exactly one",
                          "Lane: line names Giant, not Trivial, Standard or High",
@@ -102,11 +116,11 @@ class CommitCheckTests(unittest.TestCase):
                          "names deadbee, which isn't a commit", "names " + "a" * 40 + ", which isn't a commit"):
             self.assertIn(expected, err)
         self.assertTrue(all(line.startswith("commit-check: issue-5-feature: ") for line in err.splitlines()))
-        self.assertEqual(self.call("--body-file", self.body("Closes #9\nLane: Standard\nHead: %s\n" % head))[2].count(
+        self.assertEqual(self.helper("check_current", "--body-file", self.body("Closes #9\nLane: Standard\nHead: %s\n" % head))[2].count(
             "branch issue-5-feature names #5, but the PR closes #9"), 1)
-        self.assertIn("the body has no Head: <sha> line", self.call("--body-file", self.body("Closes #5\nLane: High\n"))[2])
+        self.assertIn("the body has no Head: <sha> line", self.helper("check_current", "--body-file", self.body("Closes #5\nLane: High\n"))[2])
 
-    def test_main_checks_only_the_commits_a_push_adds_and_skips_the_default_branch_and_tags(self):
+    def test_a_push_checks_only_the_commits_a_push_adds_and_skips_the_default_branch_and_tags(self):
         self.git("checkout", "-qb", "issue-5-feature")
         first = self.commit("one\n\n" + GOOD)
         second = self.commit("two\n\nno delivery lines\n")
@@ -115,19 +129,19 @@ class CommitCheckTests(unittest.TestCase):
                            "(delete) %s refs/heads/old %s" % (zero, first),
                            "refs/tags/v1 %s refs/tags/v1 %s" % (first, zero),
                            "refs/heads/issue-5-feature %s refs/heads/issue-5-feature %s" % (second, first)])
-        code, out, err = self.call("--pre-push", "origin", "url", stdin=lines)
+        code, out, err = self.helper("check_pushed", "--pre-push", "origin", "url", stdin=lines)
         self.assertEqual((code, out), (1, ""))
         self.assertIn("commit %s has no Lane: line" % second[:8], err)
         self.assertNotIn(first[:8], err)
         new = "refs/heads/issue-5-feature %s refs/heads/issue-5-feature %s\n" % (first, zero)
-        self.assertEqual(self.call("--pre-push", "origin", "url", stdin=new),
+        self.assertEqual(self.helper("check_pushed", "--pre-push", "origin", "url", stdin=new),
                          (0, "commit-check: issue-5-feature: 1 commit, no problems found\n", ""))
-        self.assertEqual(self.call("--pre-push", "origin", "url", stdin=""), (0, "", ""))
+        self.assertEqual(self.helper("check_pushed", "--pre-push", "origin", "url", stdin=""), (0, "", ""))
         unknown = "refs/heads/issue-5-feature %s refs/heads/issue-5-feature %s\n" % (second, "f" * 40)
-        code, _, err = self.call("--pre-push", "origin", "url", stdin=unknown)
+        code, _, err = self.helper("check_pushed", "--pre-push", "origin", "url", stdin=unknown)
         self.assertEqual(code, 2)
         self.assertIn("this clone doesn't have; fetch, then push again", err)
-        self.assertEqual(self.call("--pre-push", "origin", "url", stdin="one two\n")[0], 2)
+        self.assertEqual(self.helper("check_pushed", "--pre-push", "origin", "url", stdin="one two\n")[0], 2)
 
     def test_main_exits_two_for_bad_arguments_unusable_projects_and_missing_bases_or_heads(self):
         usage = self.module["USAGE"]
