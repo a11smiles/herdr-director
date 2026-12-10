@@ -1,0 +1,14 @@
+{
+  "path": "K/scripts/check_instructions.py",
+  "effects": "project-native-suite",
+  "nativeSuite": "run_check_instructions.py",
+  "nativeCases": 46,
+  "refusal": {
+    "argv": [
+      "first",
+      "second"
+    ],
+    "status": 2,
+    "usage": "usage: check-instructions.sh"
+  }
+}

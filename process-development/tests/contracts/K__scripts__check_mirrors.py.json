@@ -1,0 +1,53 @@
+{
+  "path": "K/scripts/check_mirrors.py",
+  "effects": "read-only",
+  "cases": [
+    {
+      "name": "different titles preserve the same rule",
+      "project": {
+        "mirrors": {
+          "pairs": [
+            {
+              "source": "source.md",
+              "mirror": "copy.md",
+              "compare": "title"
+            }
+          ]
+        }
+      },
+      "files": {
+        "source.md": "# Source\nRead the criterion.\n",
+        "copy.md": "# Mirror\nRead the criterion.\n"
+      },
+      "argv": [
+        "."
+      ],
+      "status": 0,
+      "stdout": "check-mirrors: skipped substitutions: no --substitutions option and no \"mirrors.substitutions\" in .process/project.json\ncheck-mirrors: 1 pairs, all equivalent\n",
+      "stderr": ""
+    },
+    {
+      "name": "missing configured mirror",
+      "project": {
+        "mirrors": {
+          "pairs": [
+            {
+              "source": "source.md",
+              "mirror": "copy.md",
+              "compare": "title"
+            }
+          ]
+        }
+      },
+      "files": {
+        "source.md": "# Source\nRead the criterion.\n"
+      },
+      "argv": [
+        "."
+      ],
+      "status": 1,
+      "stdout": "check-mirrors: skipped substitutions: no --substitutions option and no \"mirrors.substitutions\" in .process/project.json\nMISSING copy.md (mirror of source.md)\ncheck-mirrors: 1 pairs, 1 not equivalent\n",
+      "stderr": ""
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "expected": ["ready", "complete"],
+  "producer": {"ready": "hourly", "complete": "on receipt"},
+  "rendered": {"ready": "hourly", "complete": "on receipt"},
+  "consumer": {"ready": "hourly", "complete": "on receipt"}
+}

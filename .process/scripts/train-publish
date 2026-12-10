@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Push the merge train's branch, write its draft PR's description and report each dropped PR on its closing issue.
+# Usage: train-publish <record.json> --repo <clone> --run <run id> [--rebuilt-from <sha>] [--build-evidence <pr>=<file>]... [--json].
+# The logic, and the one definition of the inputs, output lines, checks and exit codes, are in train-publish.py's docstring.
+exec python3 -I -B "$(dirname "$0")/train-publish.py" "$@"

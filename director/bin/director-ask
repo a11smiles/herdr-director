@@ -11,7 +11,53 @@ note about the exit into the parent's terminal, so the asking agent gets the ans
 --log <file> also appends `HH:MM:SS EVENT ANSWER <id>: <answer>` to that file (a Director's event log).
 Outside Herdr (no HC_TERMINAL_ID) it refuses with exit 2.
 """
-import base64, datetime, os, re, sys
+import base64, datetime, json, os, re, subprocess, sys
+from pathlib import Path
+
+
+def check_disposition(argv):
+    """Apply a registered project's review rulings before presenting a question."""
+    def git(*args):
+        return subprocess.run(["git", "--no-replace-objects", *args], capture_output=True,
+                              text=True, timeout=10, stdin=subprocess.DEVNULL)
+    location = git("rev-parse", "--show-toplevel")
+    if location.returncode:
+        return
+    root = Path(location.stdout.strip())
+    config = root / ".process/project.json"
+    if not config.exists():
+        return
+    repository = json.loads(config.read_bytes())["repository"]
+    machine = Path.home() / ".process/config.json"
+    if "defaultBranch" in repository:
+        branch = repository["defaultBranch"]
+    elif machine.is_file():
+        branch = json.loads(machine.read_bytes())["repository"]["defaultBranch"]
+    else:
+        branch = "main"
+    ref = "refs/remotes/origin/" + branch
+    tree = git("rev-parse", "--verify", ref + "^{tree}")
+    if tree.returncode:
+        raise ValueError("cannot verify the registered default branch")
+    for path in ("tools/review-dispositions.json", ".process/project/review-dispositions.json"):
+        entry = git("ls-tree", tree.stdout.strip(), "--", ":(top,literal)" + path)
+        entry.check_returncode()
+        if entry.stdout:
+            break
+    else:
+        return
+    if not entry.stdout.startswith("100644 blob "):
+        raise ValueError("invalid project review dispositions")
+    content = git("show", tree.stdout.strip() + ":" + path)
+    content.check_returncode()
+    dispositions = json.loads(content.stdout)
+    if not isinstance(dispositions, dict) or any(not key.isdecimal() or type(v) is not int or v < 1
+                                                for key, v in dispositions.items()):
+        raise ValueError("invalid project review dispositions")
+    for number in dispositions:
+        if (root.name.startswith(number + "-") or Path.cwd().name.startswith(number + "-")
+                or any(re.search(r"(?<!\d)" + number + r"(?!\d)", arg) for arg in argv)):
+            return number
 
 def b64(s):
     return base64.b64encode(s.encode()).decode()
@@ -24,7 +70,7 @@ def report(state, extra=""):
     except OSError:
         pass
 
-def read_answer(n):
+def read_answer(n, show_question):
     """A single digit 1..n (the Alerts option buttons press only that key, no Enter) answers at once; anything else
     is read up to Enter as a typed answer."""
     import termios, tty
@@ -32,10 +78,14 @@ def read_answer(n):
     try:
         old = termios.tcgetattr(fd)
     except termios.error:
+        show_question()
         return sys.stdin.readline().strip()
     try:
+        # Entering cbreak mode flushes pending input. Arm the reader before
+        # either the terminal prompt or an Alerts button can solicit a reply.
         tty.setcbreak(fd)
-        first = os.read(fd, 1).decode(errors="replace")
+        show_question()
+        first = sys.stdin.read(1)
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
     if first.isdigit() and 1 <= int(first) <= min(n, 9):
@@ -46,18 +96,32 @@ def read_answer(n):
 
 def main(argv):
     log = None
+    check_only = argv[:1] == ["--check-disposition"]
+    if check_only:
+        argv = argv[1:]
     if argv[:1] == ["--log"] and len(argv) > 1:
         log, argv = argv[1], argv[2:]
-    if len(argv) < 3 or not os.environ.get("HC_TERMINAL_ID"):
+    if len(argv) < 3 or not (check_only or os.environ.get("HC_TERMINAL_ID")):
         sys.stderr.write(__doc__)
         return 2
+    try:
+        ruled = check_disposition(argv)
+    except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        print(f"director-ask: {error}", file=sys.stderr)
+        return 2
+    if ruled:
+        print(f"director-ask: #{ruled} has a recorded disposition. Apply the recorded ruling.", file=sys.stderr)
+        return 5 if check_only else 2
+    if check_only:
+        return 0
     qid, title, msg, opts = argv[0], argv[1], argv[2], argv[3:]
-    print(title + "\n\n" + msg + "\n")
-    for i, o in enumerate(opts, 1):
-        print("  %d. %s" % (i, o))
-    print("\nType a number or your own answer, then press Enter.")
-    report("blocked", ":kind=question:title=%s:msg=%s" % (b64(title), b64(msg)))
-    line = read_answer(len(opts))
+    def show_question():
+        print(title + "\n\n" + msg + "\n")
+        for i, o in enumerate(opts, 1):
+            print("  %d. %s" % (i, o))
+        print("\nType a number or your own answer, then press Enter.", flush=True)
+        report("blocked", ":kind=question:title=%s:msg=%s" % (b64(title), b64(msg)))
+    line = read_answer(len(opts), show_question)
     m = re.fullmatch(r"<hc[^>]*>(.*)</hc>", line, re.S)  # hc send from an agent wraps the text
     line = (m.group(1) if m else line).strip()
     ans = opts[int(line) - 1] if line.isdigit() and 1 <= int(line) <= len(opts) else line

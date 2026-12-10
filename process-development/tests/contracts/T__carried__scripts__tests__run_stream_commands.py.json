@@ -1,0 +1,5 @@
+{
+  "entry": "scripts/tests/run_stream_commands.py",
+  "projectCase": "CommandSelectionTests.test_exact_stream_workloads",
+  "projectRunner": ".process/project/tests/run_stream_commands.py"
+}

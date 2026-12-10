@@ -1,0 +1,128 @@
+"""Check which shipped adapter suites the public retained command invokes."""
+from pathlib import Path
+import json
+import os
+import runpy
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+
+class ProviderDiscoveryTests(unittest.TestCase):
+    def test_provider_suite_loads_its_own_integration_helpers_on_a_developer_machine(self):
+        source = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as directory:
+            other = Path(directory)/"tests"
+            other.mkdir()
+            (other/"__init__.py").write_text('"""An unrelated installed test package."""')
+            command = ["import sys", "sys.path[:0]=sys.argv[1:3]",
+                       "from tests.integration import provider_fixture",
+                       "print(provider_fixture.__file__)"]
+            actual = subprocess.run([sys.executable,"-IB","-c",";".join(command),str(source),directory],
+                                    capture_output=True,text=True)
+            self.assertEqual(actual.returncode,0,actual.stderr)
+            self.assertEqual(Path(actual.stdout.strip()),source/"tests/integration/provider_fixture.py")
+
+
+class RetainedCommandTests(unittest.TestCase):
+    def test_four_retained_shards_partition_the_actual_inventory_and_balance_slow_groups(self):
+        runner = Path(__file__).resolve().parents[1] / "run-tests.py"
+        script = runpy.run_path(str(runner))
+        def selected(*flags):
+            with patch.object(sys, "argv", [str(runner), "--suite", "retained", *flags]), patch("subprocess.run") as launch:
+                script["main"]()
+            return [Path(next(str(arg) for arg in call.args[0] if str(arg).endswith(".py"))).stem
+                    for call in launch.call_args_list]
+        all_groups = selected()
+        shards = [selected("--shard", f"{index}/4") for index in range(1, 5)]
+        self.assertCountEqual(sum(shards, []), all_groups)
+        slow = {"run_train_publish","run_train_promote","run_pr_metadata","run_train_assemble"}
+        self.assertTrue(all(len(set(group) & slow) == 1 for group in shards))
+        self.assertEqual(shards[1], selected("--shard", "2/4"))
+        for suite, value in (("retained","0/4"),("retained","5/4"),("unit","1/4")):
+            result=subprocess.run([sys.executable,runner,"--suite",suite,"--shard",value],capture_output=True,text=True)
+            self.assertEqual(result.returncode,2)
+
+    def test_shared_deadline_reaps_a_nested_process_without_retry(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as temporary:
+            base=Path(temporary)
+            dev=base/"process-development"
+            directory=dev/"tests/carried/adapters/codex/scripts/tests"
+            directory.mkdir(parents=True)
+            (base/".process/policy").mkdir(parents=True)
+            (base/".process/policy/executables.json").write_text("{}")
+            (dev/"packaging").mkdir()
+            for name in ("audit-executables.py","model-check.py"):
+                (dev/name).touch()
+            runner=dev/"run-tests.py"
+            shutil.copy2(Path(__file__).resolve().parents[1]/runner.name, runner)
+            marker=base/"attempt"
+            finished=base/"child-finished"
+            (directory/"run_loop_usage.py").write_text("import time\ntime.sleep(1)\n")
+            (directory/"run_set_verdict.py").write_text("import subprocess,sys,time\nfrom pathlib import Path\n"
+                + f"with Path({str(marker)!r}).open('a') as stream: stream.write('attempt\\n')\n"
+                + f"subprocess.Popen([sys.executable,'-c',\"import time; from pathlib import Path; time.sleep(4); Path({str(finished)!r}).touch()\"],start_new_session=sys.platform!='win32')\n"
+                + "time.sleep(30)\n")
+            env = os.environ.copy()
+            if sys.platform.startswith("linux"):
+                # Minimal Linux workers may have procfs but no working ps utility.
+                ps = base / "ps"
+                ps.write_text("#!/bin/sh\nexit 1\n")
+                ps.chmod(0o755)
+                env["PATH"] = str(base) + os.pathsep + env["PATH"]
+            start=time.monotonic()
+            result=subprocess.run([sys.executable,runner,"--suite","retained","--timeout-seconds","3"],capture_output=True,text=True,timeout=9,env=env)
+            self.assertEqual(result.returncode,124,result.stderr)
+            self.assertLess(time.monotonic()-start,4.0)
+            self.assertEqual(marker.read_text(),"attempt\n")
+            time.sleep(2.5)
+            self.assertFalse(finished.exists())
+
+    def test_release_inventory_contains_every_shipped_runtime_file(self):
+        development = Path(__file__).resolve().parents[1]
+        kit = development.parent / ".process"
+        allowlist = json.loads((development / "packaging/bundle-files.json").read_bytes())
+        runtime_files = [path.relative_to(kit).as_posix() for path in kit.rglob("*")
+                         if path.is_file() and "__pycache__" not in path.parts]
+        self.assertCountEqual(allowlist, runtime_files)
+
+    def test_focused_unit_case_runs_once_and_unknown_method_fails(self):
+        runner = Path(__file__).resolve().parents[1] / "run-tests.py"
+        cli = [sys.executable,"-B",runner,"--suite","unit","--case"]
+        case = "test_dispatch.DispatchTests.test_five_per_stage"
+        result = subprocess.run([*cli,case,"--case",case],capture_output=True,text=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertIn("Ran 1 test ",result.stderr)
+        missing = subprocess.run([*cli,"test_dispatch.DispatchTests.test_missing"],capture_output=True,text=True)
+        self.assertNotEqual(missing.returncode,0)
+
+    def test_full_commands_run_the_public_runner_suite_from_its_source(self):
+        runner = Path(__file__).resolve().parents[1] / "run-tests.py"
+        for suite in ("unit", "offline", "all", "retained"):
+            with self.subTest(suite=suite), patch.object(sys, "argv", [str(runner), "--suite", suite]), \
+                    patch("subprocess.check_output", return_value="[]"), patch("subprocess.run") as invoke:
+                runpy.run_path(str(runner))["main"]()
+                calls = [call for call in invoke.call_args_list if "test_public_runner.py" in call.args[0]]
+                self.assertEqual(len(calls), int(suite != "retained"))
+                if calls:
+                    self.assertEqual(calls[0].kwargs["cwd"], runner.parent)
+
+    def test_runs_both_shipped_codex_suites_once(self):
+        runner = Path(__file__).resolve().parents[1] / "run-tests.py"
+        observed = []
+
+        def record(argv, **kwargs):
+            path = Path(next(str(arg) for arg in argv if str(arg).endswith(".py")))
+            self.assertIn("-v",argv[argv.index(path)+1:])
+            self.assertTrue(path.is_file(), path)
+            if path.parent.parts[-4:] == ("adapters", "codex", "scripts", "tests"):
+                observed.append(path.name)
+
+        with patch.object(sys, "argv", [str(runner), "--suite", "retained"]):
+            with patch("subprocess.run", side_effect=record):
+                runpy.run_path(str(runner))["main"]()
+        self.assertCountEqual(observed, ["run_loop_usage.py", "run_set_verdict.py"])

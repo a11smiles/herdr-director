@@ -1,0 +1,49 @@
+{
+  "path": "K/scripts/check_test_switches.py",
+  "effects": "read-only",
+  "cases": [
+    {
+      "name": "declared opt-in is accepted",
+      "argv": [],
+      "project": {
+        "testSwitches": {
+          "projects": [
+            "Widget.csproj"
+          ],
+          "pattern": "Run*Tests",
+          "argument": "/p:{name}=true"
+        },
+        "heavyRuns": {
+          "optInProperties": {
+            "Widget.csproj": "/p:RunServiceTests=true"
+          }
+        }
+      },
+      "files": {
+        "Widget.csproj": "<Project><PropertyGroup><RunServiceTests>false</RunServiceTests></PropertyGroup></Project>\n"
+      },
+      "status": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "name": "undocumented test property refuses admission",
+      "argv": [],
+      "project": {
+        "testSwitches": {
+          "projects": [
+            "Widget.csproj"
+          ],
+          "pattern": "Run*Tests",
+          "argument": "/p:{name}=true"
+        }
+      },
+      "files": {
+        "Widget.csproj": "<Project><PropertyGroup><RunServiceTests>false</RunServiceTests></PropertyGroup></Project>\n"
+      },
+      "status": 1,
+      "stdout": "",
+      "stderr": "check-test-switches: Widget.csproj: RunServiceTests isn't accepted by heavyRuns.optInProperties (needs \"/p:RunServiceTests=true\")\n"
+    }
+  ]
+}

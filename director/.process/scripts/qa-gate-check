@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# The developer's pre-QA check of a pull request: every QA gate line and definition-of-complete condition a script
+# can verify from git, gh and the PR body, then a "needs QA" list of the rest.
+# Usage: qa-gate-check <pr number> [--no-delivery-check] [--red <red sha> -- <test-command>...]
+# Exit codes: 0 every check passes; 1 one line per failed check, each naming its gate line; 2 bad input; 130, 143 or
+# 129 (128 + the signal's number) when SIGINT, SIGTERM or SIGHUP stops it; the first stop sent determines the exit
+# and later stops are ignored.
+# The logic is in qa-gate-check.py; see its docstring.
+# -X pycache_prefix=<nowhere> makes Python ignore every __pycache__ in the checkout (-B only stops writing them).
+exec python3 -I -B -X pycache_prefix=/nonexistent/qa-gate-check-no-bytecode "$(dirname "$0")/qa-gate-check.py" "$@"

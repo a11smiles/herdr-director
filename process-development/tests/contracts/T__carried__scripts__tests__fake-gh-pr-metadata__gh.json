@@ -1,0 +1,30 @@
+{
+  "entry": "scripts/tests/fake-gh-pr-metadata/gh",
+  "state": {
+    "prs": {
+      "7": {
+        "number": 7,
+        "body": "fixture",
+        "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    }
+  },
+  "argv": [
+    "api",
+    "graphql",
+    "-f",
+    "query=query { p7: pullRequest(number: 7) { number } }"
+  ],
+  "reply": {
+    "data": {
+      "repository": {
+        "p7": {
+          "number": 7,
+          "body": "fixture",
+          "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    }
+  },
+  "unknownExit": 1
+}

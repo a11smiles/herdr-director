@@ -1,0 +1,4 @@
+{
+  "entry": "scripts/tests/run_run_cleanup.py",
+  "tests": 50
+}

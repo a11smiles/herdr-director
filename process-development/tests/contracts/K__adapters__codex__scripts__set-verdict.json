@@ -1,0 +1,29 @@
+{
+  "path": "K/adapters/codex/scripts/set-verdict",
+  "effects": "tracker-verdict",
+  "publishedSuite": "retained.set-verdict",
+  "cases": [
+    {
+      "name": "unconfigured reviewer cannot mutate the tracker",
+      "argv": [
+        "17",
+        "Ready",
+        "--head",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "status": 0,
+      "stdout": "set-verdict: off: project.json has no codex.reviewer, so set-verdict is off\n",
+      "stderr": ""
+    },
+    {
+      "name": "reject malformed reviewer configuration before any write",
+      "project": {
+        "codex": 17
+      },
+      "argv": [],
+      "status": 1,
+      "stdout": "",
+      "stderr": "set-verdict: codex must be an object\n"
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "path": "K/adapters/herdr/director-guards",
+  "effects": "director-mailbox",
+  "cases": [
+    {
+      "argv": [
+        "sessions"
+      ],
+      "replies": {
+        "sessions": {
+          "live": 2
+        }
+      },
+      "calls": [
+        {
+          "operation": "sessions"
+        }
+      ],
+      "status": 0,
+      "result": 2
+    },
+    {
+      "argv": [
+        "sessions"
+      ],
+      "replies": {},
+      "calls": [
+        {
+          "operation": "sessions"
+        }
+      ],
+      "status": 3
+    }
+  ]
+}

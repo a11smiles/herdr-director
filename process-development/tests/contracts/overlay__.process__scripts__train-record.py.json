@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/train-record.py",
+  "uses": "K__scripts__train-record.py.json"
+}

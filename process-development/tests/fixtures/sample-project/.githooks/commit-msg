@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Refuse a commit message that would close an issue or credit a co-author (plan R2 item 3).
+# - A closing keyword (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved), an optional colon,
+#   then an issue reference (#N, owner/repo#N or a github.com issue URL), in any case: the user closes issues.
+#   The check runs on the whole message with its line breaks collapsed to spaces, so a keyword and a reference
+#   split across lines are refused too.
+#   The one exception is a deliberate closing line, the approved stacked-PR convention: a line of its own that is,
+#   case-sensitively, "Closes #N", "Closes #N, #M and #K", and so on, with an optional final period. Each
+#   reference may be owner/repo#N. The joined check leaves these lines out.
+# - Any Co-Authored-By line (commented out or not), and any trailer that git interpret-trailers parses as
+#   co-authored-by: CLAUDE.md says no agent co-author attribution.
+# Everything above the scissors line is checked, comment lines included: git keeps them with -m, -F or
+# --cleanup=verbatim. Git always drops the text below the scissors line, so it is not checked.
+# Enable with: git config core.hooksPath .githooks (see README.md for what skips this hook).
+set -u
+shopt -s nocasematch
+
+issue_url='https?://(www\.)?github\.com/[^/[:space:]]+/[^/[:space:]]+/issues/[0-9]+'
+reference='([[:alnum:]_.-]+/[[:alnum:]_.-]+)?#[0-9]+'
+issue="($reference|$issue_url)"
+deliberate="^Closes $reference(, $reference)*( and $reference)?\.?$"
+closing="(^|[^[:alnum:]_])(close[sd]?|fix(e[sd])?|resolve[sd]?)[[:space:]]*:?[[:space:]]*$issue"
+co_author='^[[:space:]]*#?[[:space:]]*co-authored-by[[:space:]]*:'
+scissors='# ------------------------ >8 ------------------------'
+closing_reason='a closing keyword before an issue reference; the user closes issues'
+co_author_reason='CLAUDE.md allows no agent co-author attribution'
+refused=0
+closing_lines=0
+joined=''
+
+refuse() {
+    printf 'commit-msg: refused %s:\n  %s\n' "$1" "$2" >&2
+    refused=1
+}
+
+# Matches case-sensitively, so "closes #1" and "CLOSES #1" are not deliberate closing lines.
+is_deliberate_closing_line() {
+    local matched=1
+    shopt -u nocasematch
+    [[ $1 =~ $deliberate ]] && matched=0
+    shopt -s nocasematch
+    return "$matched"
+}
+
+while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line == "$scissors" ]] && break
+    is_deliberate_closing_line "$line" && continue
+    joined+="${line%$'\r'} "
+    if [[ $line =~ $closing ]]; then
+        refuse "$closing_reason" "$line"
+        closing_lines=1
+    fi
+    [[ $line =~ $co_author ]] && refuse "a Co-Authored-By line; $co_author_reason" "$line"
+done < "$1"
+
+# The per-line check names each offending line; the joined text also catches a keyword split from its reference.
+if (( ! closing_lines )) && [[ $joined =~ $closing ]]; then
+    refuse "$closing_reason (split across lines)" "${BASH_REMATCH[0]}"
+fi
+
+# git interpret-trailers stops at the scissors line itself and uses the repository's trailer config.
+if ! trailers=$(git interpret-trailers --parse < "$1"); then
+    printf 'commit-msg: refused the message: git interpret-trailers could not parse it\n' >&2
+    exit 1
+fi
+while IFS= read -r line; do
+    [[ $line == co-authored-by:* ]] && refuse "a Co-Authored-By trailer; $co_author_reason" "$line"
+done <<< "$trailers"
+
+exit "$refused"

@@ -1,0 +1,4 @@
+{
+  "entry": "scripts/tests/run_review_queue.py",
+  "tests": 101
+}

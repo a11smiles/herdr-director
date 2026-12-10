@@ -1,0 +1,30 @@
+{
+  "path": "K/scripts/manual-ops-audit",
+  "effects": "read-only",
+  "cases": [
+    {
+      "name": "empty tracked inventory passes",
+      "argv": [
+        "scan", "--root", "."
+      ],
+      "files": {
+        ".process/project/manual-ops.json": "{\"folders\":[\"docs\"],\"covered\":[]}"
+      },
+      "status": 0,
+      "stdout": "0 files scanned, 0 binary not scanned, 0 occurrences, 0 covered, 0 not covered, 0 stale\n",
+      "stderr": ""
+    },
+    {
+      "name": "invalid inventory refused",
+      "argv": [
+        "scan", "--root", "."
+      ],
+      "files": {
+        ".process/project/manual-ops.json": "{}"
+      },
+      "status": 2,
+      "stdout": "",
+      "stderr": "manual-ops-audit: .process/project/manual-ops.json: expected {\"folders\": [folder...], \"covered\": [entry...]}\n"
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Install the signed process payload distributed with this Director mod."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+sys.dont_write_bytecode=True
+
+
+def load_verified(name,source,expected):
+    data=source.read_bytes()
+    if hashlib.sha256(data).hexdigest()!=expected:
+        raise ValueError("invalid installer module: "+name)
+    # Compile the same bytes that passed verification; do not reopen the path for import.
+    import types
+    module=types.ModuleType(name)
+    exec(compile(data,str(source),"exec"),module.__dict__)
+    return module
+
+
+def update():
+    distributor=Path(__file__).resolve().parents[1]
+    payload=distributor/".process"
+    root=Path.home()/".process"
+    root.mkdir(mode=0o700,parents=True,exist_ok=True)
+    trust_file=distributor/"process-release.allowed-signers"
+    sig=distributor/"process-release.sig"
+    raw=(payload/"release-manifest.json").read_bytes()
+    digest=hashlib.sha256(raw).hexdigest()
+    event={"namespace":"process-release","digest":digest}
+    verification=subprocess.run(["ssh-keygen","-Y","verify","-f",str(trust_file),"-I","publisher",
+                                 "-n","herdr-process-event-v1","-s",str(sig)],
+                                input=json.dumps(event,separators=(",",":"),sort_keys=True).encode(),
+                                capture_output=True,timeout=15)
+    if verification.returncode:raise ValueError("untrusted process release")
+    manifest=json.loads(raw)["files"]
+    modules={}
+    for name in ("authority","update"):
+        key=f"runtime/{name}.py"
+        modules[name]=load_verified(name,payload/key,manifest[key]["sha256"])
+    if manifest.get("bin/process",{}).get("mode") != 0o755:
+        raise ValueError("missing executable process entry")
+    if getattr(modules["update"],"INSTALL_LAYOUT",None)!="flat":
+        raise ValueError("Director requires a signed flat-layout process bundle")
+    return modules["update"].install(payload,root,sig.read_text(),modules["authority"].Authority(trust_file),
+                                     "publisher",publisher_keys=trust_file.read_bytes())
+
+
+if __name__=="__main__":
+    if len(sys.argv)!=1:sys.exit("director-process-update takes no arguments")
+    try:print(update())
+    except (OSError,ValueError,KeyError,subprocess.SubprocessError) as error:sys.exit(str(error))

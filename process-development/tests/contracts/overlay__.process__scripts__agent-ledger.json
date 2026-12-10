@@ -1,0 +1,5 @@
+{
+  "entry": ".process/scripts/agent-ledger",
+  "runner": ".process/scripts/tests/run_agent_ledger.py",
+  "tests": 29
+}

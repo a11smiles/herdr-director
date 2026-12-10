@@ -1,0 +1,33 @@
+{
+  "entry": "scripts/tests/fake-gh-review-queue/gh",
+  "state": {
+    "items": []
+  },
+  "argv": [
+    "api",
+    "graphql",
+    "-f",
+    "query=query { organization { projectV2(number: 7) { items { totalCount } } } }",
+    "-F",
+    "first=10",
+    "-f",
+    "filter=Status:\"Ready\""
+  ],
+  "reply": {
+    "data": {
+      "organization": {
+        "projectV2": {
+          "items": {
+            "totalCount": 0,
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "c0"
+            },
+            "nodes": []
+          }
+        }
+      }
+    }
+  },
+  "unknownExit": 1
+}

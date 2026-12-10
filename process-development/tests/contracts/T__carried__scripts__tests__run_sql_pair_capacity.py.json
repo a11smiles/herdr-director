@@ -1,0 +1,5 @@
+{
+  "entry": "scripts/tests/run_sql_pair_capacity.py",
+  "projectCase": "CapacityTests.test_no_effect_handle_without_actual_assigned_lock",
+  "projectRunner": ".process/project/tests/run_sql_pair_capacity.py"
+}

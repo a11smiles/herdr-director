@@ -14,9 +14,11 @@ import { DEFAULT_PRICES } from "../lib/roi.js";
 
 const AGENTS = [["claude", "Claude Code"], ["codex", "Codex"], ["copilot", "Copilot CLI"]];
 const agentName = (k) => AGENTS.find(([x]) => x === k)?.[1] ?? k;
+const directorStopped = (a) => A.state.directors?.[a.repo] === null;
 
 /** Active, Paused, Done (a once-automation that ran) or Last run failed: [text, GitHub color]. */
 export function autoStatus(a) {
+  if (a.active && !onceDone(a) && directorStopped(a)) return ["Director stopped", "GRAY"];
   if (lastFailed(a.id)) return ["Last run failed", "RED"];
   if (liveRun(a.id)) return ["Running", "GREEN"];
   if (onceDone(a)) return ["Done", "GRAY"];
@@ -26,7 +28,7 @@ export function autoStatus(a) {
 export const autoGlyph = (a) => (liveRun(a.id) ? "working" : lastFailed(a.id) ? "blocked" : a.active && !onceDone(a) ? "idle" : "done");
 
 export function nextRun(a) {
-  if (!a.active || onceDone(a)) return null;
+  if (!a.active || directorStopped(a) || onceDone(a)) return null;
   if (a.schedule?.once != null) return a.schedule.once > Date.now() ? a.schedule.once : null;
   return a.schedule?.cron ? nextCron(a.schedule.cron) : null;
 }
@@ -218,6 +220,7 @@ export const automationsView = {
         .when(r.state !== "live" && Boolean(r.worktree), (el) => el.child(button("ar-resume", r.kind === "script" ? "Open its worktree" : "Resume where it left off", this.resume(a, r), "primary", { h: 26 }))),
       muted([r.state === "failed" ? (r.exit != null ? `failed · exit ${r.exit}` : "failed") : r.state === "live" ? "running" : `done${r.exit != null ? ` · exit ${r.exit}` : ""}`,
         ran ? `ran ${ran}` : null, r.branch, r.kept ? "worktree kept (it has changes)" : r.worktree && r.state !== "live" ? "worktree removed, branch kept" : null,
+        r.schedulerRecovered ? `scheduler recovered ${when(r.schedulerRecovered)}` : null,
         r.manual ? "started by hand" : null].filter(Boolean).join(" · ")),
       r.error ? box(r.error, false) : null,
       r.state === "live" ? muted("Its last screen is kept here once it ends.") : box(r.screen || "(no output kept)"));
@@ -256,7 +259,7 @@ export const automationsView = {
         .child(pill(st, color, true))
         .child(chip(a.repo.split("/")[1], { mono: true })),
       h_flex().gap(8).flex_wrap()
-        .child(button("au-run", "Run now", act(() => runNow(a.id), "Couldn't start it"), "primary", { disabled: !repoPaths(a.repo, null) }))
+        .child(button("au-run", "Run now", act(() => runNow(a.id), "Couldn't start it"), "primary", { disabled: !repoPaths(a.repo, null) || directorStopped(a) }))
         .child(a.active
           ? button("au-pause", "Pause", act(() => setActive(a.id, false), "Couldn't pause it"))
           : button("au-resume", "Resume", act(() => setActive(a.id, true), "Couldn't resume it"), null, { disabled: !repoPaths(a.repo, null) }))

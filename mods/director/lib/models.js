@@ -102,12 +102,13 @@ export function iterationsOf(items, field) {
 }
 
 // Sums weights into day buckets, then running totals: O(items + days).
-function cumulative(entries, start, days) {
+function cumulative(entries, start, days, clampLate = false) {
   const add = { count: new Array(days).fill(0), points: new Array(days).fill(0) };
   for (const [ms, pts] of entries) {
     if (ms === null || ms === undefined) continue;
     const i = Math.max(0, Math.floor((ms - start) / DAY));
-    if (i >= days) continue;
+    if (i >= days && !clampLate) continue;
+    if (i >= days) { add.count[days - 1] += 1; add.points[days - 1] += pts; continue; }
     add.count[i] += 1; add.points[i] += pts;
   }
   for (const k of ["count", "points"]) for (let i = 1; i < days; i++) add[k][i] += add[k][i - 1];
@@ -120,7 +121,7 @@ export function burndownFor(iter, work, now) {
   const s = dateOnly(iter.startDate), n = iter.duration;
   const its = work.filter((w) => w.it.iteration?.title === iter.title);
   const upTo = Math.max(0, Math.min(n - 1, Math.floor((now - s) / DAY)));
-  const doneCum = cumulative(its.map((w) => [w.done, w.pts]), s, n);
+  const doneCum = cumulative(its.map((w) => [w.done, w.pts]), s, n, true); // work finished after the iteration ended still lowers its last day
   const total = { count: its.length, points: its.reduce((a, w) => a + w.pts, 0) };
   const rem = {};
   for (const k of ["count", "points"]) rem[k] = Array.from({ length: upTo + 1 }, (_, i) => total[k] - doneCum[k][i]);

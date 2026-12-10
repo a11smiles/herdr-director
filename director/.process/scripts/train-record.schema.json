@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "train-record.schema.json",
+  "title": "Train record v1",
+  "description": "The record train-record keeps in a train PR's description, in the hidden block that starts with `<!-- train-record v1`. Times are text and compare as text. train-record.py checks the same rules with a hand-written checker, and its tests hold the two to the same fixtures. A number is finite and from -9007199254740991 to 9007199254740991 (2**53 - 1), the same limit in the checker.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["train", "base", "head", "included", "dropped", "runs", "matrix"],
+  "properties": {
+    "train": {"description": "The train branch's name: one `git check-ref-format --branch` accepts.", "type": "string", "minLength": 1, "pattern": "^(?!-)(?!/)(?!\\.)(?!.*(?:\\.\\.|@\\{|//|/\\.|\\.lock(?:/|$)|[/.]$))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]+$"},
+    "base": {"description": "The base commit.", "$ref": "#/$defs/sha"},
+    "head": {"description": "The train branch's head commit.", "$ref": "#/$defs/sha"},
+    "included": {
+      "description": "The PRs in the train, in merge order.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pr", "head", "issue", "added_at", "added_by_run", "exemption", "resolutions"],
+        "properties": {
+          "pr": {"$ref": "#/$defs/number"},
+          "head": {"$ref": "#/$defs/sha"},
+          "issue": {"description": "The issue the PR closes, or null.", "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991},
+          "added_at": {"$ref": "#/$defs/text"},
+          "added_by_run": {"$ref": "#/$defs/text"},
+          "exemption": {"description": "The exemption comment's URL (an issue or pull request comment on github.com), or null.", "type": ["string", "null"], "pattern": "^https://github\\.com/[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\\.{1,2}/)[A-Za-z0-9._-]{1,100}/(issues|pull)/[1-9][0-9]*#issuecomment-[1-9][0-9]*$"},
+          "resolutions": {"description": "The generated-text resolutions made for this PR.", "type": "array", "items": {"$ref": "#/$defs/text"}}
+        }
+      }
+    },
+    "dropped": {
+      "description": "The PRs taken out of the train, with the reason.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pr", "head", "reason", "files", "against_pr", "run", "at"],
+        "properties": {
+          "pr": {"$ref": "#/$defs/number"},
+          "head": {"$ref": "#/$defs/sha"},
+          "reason": {"enum": ["conflict", "build", "matrix", "not-ready", "exemption"]},
+          "files": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+          "against_pr": {"description": "The PR it conflicted with, or null.", "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991},
+          "run": {"$ref": "#/$defs/text"},
+          "at": {"$ref": "#/$defs/text"}
+        }
+      }
+    },
+    "runs": {
+      "description": "Every build and matrix run, as a run or as at most one folded entry, kept first, that stands for the oldest build runs.",
+      "type": "array",
+      "items": {"oneOf": [{"$ref": "#/$defs/run"}, {"$ref": "#/$defs/folded"}]},
+      "contains": {"$ref": "#/$defs/folded"},
+      "minContains": 0,
+      "maxContains": 1
+    },
+    "matrix": {
+      "description": "Null, or the qa-matrix evidence summary, one row per matrix row.",
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "start", "end", "seconds", "result", "note"],
+        "properties": {
+          "id": {"$ref": "#/$defs/text"},
+          "start": {"$ref": "#/$defs/text"},
+          "end": {"$ref": "#/$defs/text"},
+          "seconds": {"type": "number", "minimum": 0, "maximum": 9007199254740991},
+          "result": {"$ref": "#/$defs/text"},
+          "note": {"type": ["string", "null"]}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "text": {"type": "string", "minLength": 1},
+    "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "number": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run", "at", "kind", "head", "result", "commands"],
+      "properties": {
+        "run": {"$ref": "#/$defs/text"},
+        "at": {"$ref": "#/$defs/text"},
+        "kind": {"enum": ["build", "matrix"]},
+        "head": {"$ref": "#/$defs/sha"},
+        "result": {"$ref": "#/$defs/text"},
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["cmd", "exit", "seconds", "log"],
+            "properties": {
+              "cmd": {"$ref": "#/$defs/text"},
+              "exit": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991},
+              "seconds": {"type": "number", "minimum": 0, "maximum": 9007199254740991},
+              "log": {"$ref": "#/$defs/text"}
+            }
+          }
+        }
+      }
+    },
+    "folded": {
+      "description": "The oldest build runs folded into one counted entry to keep the description under GitHub's limit.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["folded", "kind", "from", "to"],
+      "properties": {
+        "folded": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "kind": {"const": "build"},
+        "from": {"$ref": "#/$defs/text"},
+        "to": {"$ref": "#/$defs/text"}
+      }
+    }
+  }
+}

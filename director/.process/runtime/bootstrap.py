@@ -1,0 +1,248 @@
+"""Perform and recover the first operational action of a project Director."""
+import subprocess
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+
+from .broker import CapacityFull,require_capacity
+from .admission import LaunchHeld
+from .dispatch import BudgetExhausted,Refused
+from .journal import Conflict
+from .directions import effective
+from .director import next_bootstrap_cycle
+from .context import stop_guidance
+from .reviews import ReviewStopped
+from .herdr import find_launch,terminal_identity
+
+
+def deliver_handoff(channel,owner,epoch,key):
+    from .herdr import find_director
+    tip,state=channel.store.read()
+    entry=state.get("directorHandoffs",{}).get(str(epoch),{}).get(key)
+    if (state["owner"]!=owner or state["epoch"]!=epoch or not channel.enabled() or
+            entry in ("delivered","already-finished")):
+        return
+    if find_director(state["directorLaunch"]["id"],channel.cfg["worktree"])!=owner["terminal"]:
+        return
+    if isinstance(entry,dict) and entry["until"]>time.time():
+        return
+    state.setdefault("directorHandoffs",{}).setdefault(str(epoch),{})[key]=dict(until=int(time.time())+60)
+    channel.store.append(tip,state)
+    sent=subprocess.run(["hc","send",owner["terminal"],"start"],capture_output=True,timeout=15)
+    for _ in range(8):
+        tip,state=channel.store.read()
+        entries=state["directorHandoffs"][str(epoch)]
+        if sent and sent.returncode:
+            entries.pop(key,None)
+        else:
+            entries[key]="delivered"
+        try:
+            channel.store.append(tip,state)
+            break
+        except Conflict:
+            continue
+
+
+def continue_queue(channel,area,owner,epoch):
+    cycle=first_action(channel,area,owner,epoch,wake=True)
+    action=cycle.get("action",{})
+    route=action.get("next")
+    if route in {"reconcile-existing-task-history","resolve-inconsistent-plan-history"}:
+        issues=action.get("issues") or [action.get("issue")]
+        key=f"{route}/{issues}/{action.get('head','')}"
+        deliver_handoff(channel,owner,epoch,key)
+    return cycle
+
+
+def record(store,owner,epoch,change):
+    for _ in range(8):
+        tip,state=store.read()
+        if not state or state["owner"]!=owner or state["epoch"]!=epoch:
+            raise Refused("Director bootstrap ownership changed")
+        prior=state.get("directorBootstrap")
+        if prior is None or prior["epoch"]!=epoch:
+            prior=dict(epoch=epoch,cycle=1)
+        updated=change(dict(prior))
+        if updated==state.get("directorBootstrap"):
+            return updated
+        state["directorBootstrap"]=updated
+        try:
+            store.append(tip,state)
+            return updated
+        except Conflict:
+            continue
+    raise Conflict("Director bootstrap state changed during verification")
+
+
+def released_hold(cycle,enabled):
+    return (cycle.get("action") or {}).get("next")=="observe-project-hold" and enabled()
+
+
+def initial_worker(state,issue,origin):
+    receipt=state.get("issueTeams",{}).get(str(issue))
+    action=state["actions"].get(receipt,{})
+    if action.get("epoch")==state["epoch"] and action.get("terminal") and action["status"]!="settled":
+        return action
+
+
+def recovery_owns_stage(state,number,task):
+    from .task_recovery import assignment
+    entry=state.get("taskRecovery",{}).get(number)
+    return bool(entry and entry["source"]==assignment(state,number,task)["source"])
+
+
+def dispatch_start_group(channel,area,state,selected,origin):
+    members={int(key):task["registrationOrigin"] for key,task in state.get("tasks",{}).items()
+             if task.get("startGroup")==origin and task.get("slotEpoch")==state["epoch"]
+             and task["stage"]=="plan" and not task.get("active") and not task.get("candidatePlan")}
+    members[selected]=origin
+    def launch(issue,nonce):
+        _,live=channel.store.read()
+        if live["owner"]!=state["owner"] or live["epoch"]!=state["epoch"] or not channel.enabled():
+            raise Refused("Director lost its authorization before architect dispatch")
+        return initial_worker(live,issue,nonce) or channel.dispatch(area,dict(issue=issue,nonce=nonce),live)
+    if len(members)==1:
+        return launch(selected,origin)
+    with ThreadPoolExecutor(max_workers=len(members)) as pool:
+        jobs={issue:pool.submit(launch,issue,nonce) for issue,nonce in members.items()}
+        for issue,job in jobs.items():
+            if issue!=selected:
+                try:
+                    job.result()
+                except (CapacityFull,LaunchHeld,Conflict,Refused):
+                    # The signed reservation remains available to the existing recovery scheduler.
+                    continue
+        return jobs[selected].result()
+
+
+def launched_issue(action):
+    return action.get("next")=="dispatched" or (action.get("next")=="existing-pr-qa"
+        and action.get("status") in {"launched","acknowledged"} and bool(action.get("terminal")))
+
+
+def still_at_capacity(channel,state,saved):
+    action=saved.get("action",{})
+    if action.get("next")!="reconcile-existing-action" or not action.get("observed") or not channel.enabled():
+        return False
+    work=[r for r in state["actions"].values() if r["status"]!="settled" and r["stage"]!="backlog-filing"]
+    if not any(r["id"]==action["receipt"] for r in work):
+        return False
+    from .director import occupied_issues
+    limit,live=channel.broker.capacity()
+    return (all(r.get("terminal") in live for r in work)
+            and len(occupied_issues(state,live))>=limit
+            and saved.get("directions")==[r["id"] for r in effective(channel.cfg,state,None,None)])
+
+
+def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
+    store=channel.store
+    clock=clock or time.time
+    now=int(clock())
+    def begin(prior):
+        due=prior.get("wakeAt")
+        if released_hold(prior,channel.enabled) or (wake and "action" in prior and (due is None or due<=now)):
+            return next_bootstrap_cycle(prior)
+        return prior
+    cycle=record(store,owner,epoch,begin)
+    if "action" in cycle:
+        return cycle
+    origin=cycle.get("dispatchOrigin") or str(uuid.uuid5(uuid.NAMESPACE_URL,f"{channel.cfg['project']}/director-start/{epoch}/{cycle['cycle']}"))
+    _,state=store.read()
+    queue=state.get("repairQueue")
+    from .review_repair import current_inventory
+    if queue and not current_inventory(state) and channel.enabled():
+        from .config import project_binding
+        from .review_repair import refresh_after_start
+        refresh_after_start(channel,project_binding(channel.cfg["worktree"]))
+        _,state=store.read()
+        if state["owner"]!=owner or state["epoch"]!=epoch or not current_inventory(state):
+            raise Refused("Director cannot select work before the current repair inventory is ready")
+    directions=[r["id"] for r in effective(channel.cfg,state,None,None)]
+    tasks=state.get("tasks",{})
+    selected=cycle.get("pendingIssue") or next((int(number) for number,t in tasks.items() if t.get("registrationOrigin")==origin),None)
+    delivery=[r for r in state["actions"].values() if r["status"]!="settled" and r["stage"]!="backlog-filing"]
+    ongoing=sorted(delivery,
+                   key=lambda r:(r.get("transport")!="not-sent",r["id"]))
+    waiting=sorted((int(n),t) for n,t in tasks.items() if t.get("scope_evidence") and not t["active"]
+                   and t["stage"] not in {"complete","done"} and n not in state.get("landedTasks",{})
+                   and not recovery_owns_stage(state,n,t))
+    wait=False
+    if channel.enabled() and selected is None and ongoing and all(r.get("terminal") for r in ongoing):
+        cap,live=channel.broker.capacity()
+        from .director import occupied_issues
+        if all(r["terminal"] in live for r in ongoing) and len(occupied_issues(state,live))<cap:
+            ongoing=[]
+    if not channel.enabled():
+        action=dict(next="observe-project-hold")
+        wait=True
+    elif selected is None and ongoing:
+        _,live=channel.broker.capacity()
+        row=ongoing[0]
+        if row["status"]=="reserved" and row.get("transport") in {"not-sent","send-claimed"}:
+            row=channel.recover_delivery(row)
+            _,live=channel.broker.capacity()
+        measured=find_launch(*terminal_identity(state,row["id"]),channel.cfg["worktree"])
+        action=dict(next="reconcile-existing-action",receipt=row["id"],stage=row["stage"],
+                    observed=bool(measured and measured in live and row.get("terminal") in (None,measured)))
+        wait=True
+    else:
+        try:
+            if selected is None and waiting:
+                issue,task=waiting[0]
+                guidance=stop_guidance(state,issue)
+                if guidance or task["stage"] not in {"plan","refinement"}:
+                    def recover(prior):
+                        if prior["cycle"]==cycle["cycle"] and "action" not in prior:
+                            prior.update(action=guidance or dict(next="reconcile-existing-stage",issue=issue,stage=task["stage"]),
+                                         directions=directions,wakeAt=(int(clock())//60+1)*60)
+                        return prior
+                    return record(store,owner,epoch,recover)
+                selected=issue
+            if selected is None and state.get("taskIntakePaused"):
+                action=dict(next="no-eligible-task",reason="new task assignments are paused")
+            elif selected is None:
+                require_capacity(state,channel.broker.capacity)
+                landed=set(map(int,state.get("landedTasks",{})))
+                in_progress={r["issue"] for r in delivery if r.get("issue")}
+                claimed=set(map(int,tasks))|landed|in_progress
+                active={int(n) for n,t in tasks.items() if int(n) not in landed and t["stage"] not in {"complete","done"}}
+                action=channel.select((),claimed,active|in_progress,epoch,origin=origin,start_group=True)
+                if action["next"]=="dispatch":
+                    selected=action["issue"]
+            if selected is not None:
+                _,current=store.read()
+                if current["owner"]!=owner or current["epoch"]!=epoch or not channel.enabled():
+                    raise Refused("Director bootstrap lost its project authorization")
+                if [r["id"] for r in effective(channel.cfg,current,None,None)]!=directions:
+                    raise Refused("applicable project instructions changed during Director bootstrap")
+                receipt=initial_worker(current,selected,origin)
+                if receipt is None:
+                    receipt=dispatch_start_group(channel,area,current,selected,origin)
+                action=dict(next="dispatched",issue=selected,receipt=receipt["id"],stage=receipt["stage"])
+            else:
+                wait=action["next"] in {"no-eligible-task","refresh-selection","await-requirement-review","await-existing-pr-ci"}
+        except CapacityFull:
+            action=dict(next="observe-capacity")
+            wait=True
+        except LaunchHeld as held:
+            action=dict(next="await-project-admission",issue=selected,reason=str(held))
+            wait=True
+        except (BudgetExhausted,ReviewStopped):
+            if selected is None:
+                raise
+            _,current=store.read()
+            action=stop_guidance(current,selected) or dict(next="route-owner-decision",issue=selected)
+    def finish(prior):
+        if prior["cycle"]!=cycle["cycle"] or "action" in prior:
+            return prior
+        prior["action"]=action
+        prior["directions"]=directions
+        finished_at=int(clock())
+        prior["wakeAt"]=finished_at if launched_issue(action) else (finished_at//60+1)*60
+        if wait and selected is not None:
+            prior.update(pendingIssue=selected,dispatchOrigin=origin)
+        else:
+            prior.pop("pendingIssue",None)
+            prior.pop("dispatchOrigin",None)
+        return prior
+    return record(store,owner,epoch,finish)

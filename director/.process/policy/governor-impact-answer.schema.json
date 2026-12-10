@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["choice", "criterion", "nextActor", "closure", "indeterminate", "decidingEvidence", "impact", "impactEvidence"],
+  "properties": {
+    "choice": {"type": ["string", "null"]},
+    "criterion": {"type": ["string", "null"]},
+    "nextActor": {"type": ["string", "null"]},
+    "closure": {"type": ["string", "null"]},
+    "indeterminate": {"type": "boolean"},
+    "decidingEvidence": {"type": ["string", "null"]},
+    "impact": {"enum": ["low", "medium", "high", "critical", "unknown"]},
+    "impactEvidence": {"type": ["string", "null"]}
+  }
+}

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Claim, release and list the project's hot files across every session and worktree of one repository.
+# Usage: hot-files claim <file> --task <number> --session <name> | release <file> --task <number> | list
+# The hot files are .process/project.json's hotFiles; the claims live in one file under the main repository's .git
+# folder. The logic and the exit codes are in hot-files.py; the workflow is ../workflows/hot-files.md.
+# -X pycache_prefix=<nowhere> makes Python ignore every __pycache__ in the checkout, since -B only stops writing one.
+exec python3 -I -B -X pycache_prefix=/nonexistent/no-bytecode "$(dirname "$0")/hot-files.py" "$@"

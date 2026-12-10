@@ -82,12 +82,15 @@ export function tokenPrice(tokens, price) {
 export function priceFor(table, model) {
   if (!table || !model) return null;
   if (table[model]) return table[model];
-  const m = String(model).toLowerCase();
+  const name = String(model).toLowerCase();
+  const m = name.startsWith("claude-") ? name.replace(/(\d)\.(?=\d)/g, "$1-") : name;
   let best = null;
   for (const [k, v] of Object.entries(table)) {
     const kl = k.toLowerCase();
-    if (kl === m) return v;
-    if (m.startsWith(kl) && (!best || kl.length > best[0].length)) best = [kl, v];
+    if (kl === name) return v;
+    const literal = name.startsWith(kl);
+    if ((literal || m.startsWith(kl)) && (!best || kl.length > best[0].length ||
+        (kl.length === best[0].length && literal))) best = [kl, v];
   }
   return best ? best[1] : null;
 }
@@ -671,10 +674,10 @@ export function periodFigures(data, conf, pStart, pEnd, now) {
   let apiEq = null;
   const unpricedModels = new Set();
   if (conf.apiEquivalent && Object.keys(conf.apiEquivalent).length) {
-    apiEq = 0;
     for (const l of ledger) for (const m of tokensByModel(l)) {
       const price = priceFor(conf.apiEquivalent, m.model);
-      if (price) apiEq += tokenPrice(m.tokens, price); else if (m.total > 0) unpricedModels.add(m.model);
+      if (price && m.total > 0) apiEq = (apiEq ?? 0) + tokenPrice(m.tokens, price);
+      else if (m.total > 0) unpricedModels.add(m.model);
     }
   }
 

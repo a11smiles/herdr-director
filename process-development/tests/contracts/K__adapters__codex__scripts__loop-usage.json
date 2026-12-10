@@ -1,0 +1,22 @@
+{
+  "path": "K/adapters/codex/scripts/loop-usage",
+  "effects": "read-only",
+  "cases": [
+    {
+      "name": "unconfigured loop emits empty report",
+      "argv": [],
+      "status": 0,
+      "stdout": "loop-usage: project.json has no loops key; nothing to measure\n",
+      "stderr": ""
+    },
+    {
+      "name": "unknown range argument",
+      "argv": [
+        "--invalid"
+      ],
+      "status": 2,
+      "stdout": "",
+      "stderr": "usage: loop-usage [--since YYYY-MM-DD] [--until YYYY-MM-DD]\n"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "entry": "scripts/tests/fake-codex/codex",
+  "version": "codex-cli fake 1.0",
+  "replies": ["revise", "approved"],
+  "failure": 75
+}

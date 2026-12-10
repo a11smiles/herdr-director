@@ -1,0 +1,316 @@
+"""Project ownership and worker capacity decisions. Commit mutations with the shared journal CAS."""
+
+from .dispatch import Refused
+from .journal import Conflict
+from .herdr import address, director_checkout
+import secrets
+import json
+import subprocess
+
+
+def caller_identity(info):
+    foreground = info.get("foreground") or {}
+    app = (info.get("status") or {}).get("app")
+    if (app in {"claude-code","codex","copilot","github-copilot"}
+            and type(foreground.get("pid")) is int and foreground["pid"] > 0
+            and type(info.get("created_ms")) is int):
+        return dict(created=info["created_ms"],pid=foreground["pid"],app=app)
+    return None
+
+
+def active_director_program(info, receipt):
+    if not info.get("keep"):
+        return True
+    # A recoverable terminal can outlive its program. Herdr reports the
+    # foreground argv independently of the original launch, even after recovery.
+    original = info.get("argv") or []
+    foreground = info.get("foreground") or {}
+    current = foreground.get("argv") or []
+    return bool(info.get("pid") and foreground.get("pid") == info["pid"]
+                and len(original)>1 and original[1:]==current[1:]
+                and any(arg.startswith("type=bind,source=") and
+                        arg.endswith("-"+receipt+"/requests,target=/run/process-requests")
+                        for arg in original))
+
+
+def automation_window(cfg, state, run=subprocess.run):
+    """Only the signed owning launch can run this project's automations."""
+    if not state or state.get("project") != cfg["project"]:
+        return None
+    from .directions import dispatch_hold
+    if dispatch_hold(state,None,"automation") or any(
+            row["scope"] == "project" and not row.get("resolution")
+            for row in state.get("instructionConflicts",{}).values()):
+        return None
+    launch = state.get("directorLaunch") or {}
+    terminal = launch.get("terminal")
+    since = launch.get("startedAtMs")
+    if (not terminal or launch.get("state") != "launched" or type(since) is not int or since <= 0
+            or launch.get("machine") != cfg["machine"]
+            or state.get("owner") != {"machine": cfg["machine"], "terminal": terminal}):
+        return None
+    try:
+        result = run(["hc","get","--json",address(terminal)],capture_output=True,text=True,timeout=10,check=True)
+        info = json.loads(result.stdout)
+        if (info.get("state") == "live" and info.get("address") == terminal
+                and (info.get("labels") or {}).get("process.director") == launch["id"]
+                and (caller_identity(info)==launch["caller"] if launch.get("caller")
+                     else active_director_program(info,launch["id"]))
+                and director_checkout(info["cwd"], cfg["worktree"])):
+            return {"terminal": terminal, "sinceMs": since}
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def archive_stopped_jobs(state):
+    """Keep unfinished receipts for audit without scheduling them in the successor window."""
+    slot_field = {"coaching": "cause", "coaching-qa": "cause", "coaching-metadata": "cause", "security": "slot"}
+    inherited = {action.get(slot_field[action["stage"]]) for action in state.get("actions", {}).values()
+                 if action.get("stage") in slot_field and action.get("epoch") == state.get("epoch")
+                 and action.get("status") in {"reserved", "launched", "acknowledged"}}
+    for slot, job in list(state.get("jobs", {}).items()):
+        if job["state"] != "complete" and slot not in inherited:
+            state.setdefault("stoppedJobs", {})[slot] = state["jobs"].pop(slot)
+
+
+def finished_local_director(cfg, state, run=subprocess.run):
+    launch = state.get("directorLaunch") or {}
+    owner = state.get("owner") or {}
+    if (launch.get("state") != "launched" or owner.get("machine") != cfg["machine"]
+            or launch.get("machine") != owner["machine"] or launch.get("terminal") != owner.get("terminal")):
+        return False
+    return finished_local_launch(cfg, launch, run)
+
+
+def finished_local_launch(cfg, launch, run=subprocess.run):
+    if launch.get("state") not in {"attaching","launched"} or launch.get("machine") != cfg["machine"]:
+        return False
+    terminal = address(launch["terminal"])
+    receipt = launch.get("id")
+    if not receipt:
+        return False
+    try:
+        info = json.loads(run(["hc","get","--json",terminal],capture_output=True,
+                              text=True,timeout=10,check=True).stdout)
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 3 or "/" in terminal:
+            raise
+        error = json.loads(exc.stderr or exc.stdout)["error"]
+        if error.get("kind") != "not_found" or error.get("message") != f'no terminal "{terminal}"':
+            raise
+    else:
+        if info.get("address") != terminal:
+            return False
+        if not isinstance(info.get("labels"), dict):
+            return False
+        observed = info["labels"].get("process.director")
+        if launch["state"]=="attaching" and info.get("state")=="live" and caller_identity(info)==launch.get("caller"):
+            return False
+        if observed == receipt:
+            if launch.get("caller") and info.get("state")=="live":
+                return caller_identity(info)!=launch["caller"]
+            return (info.get("state") == "finished"
+                    and director_checkout(info["cwd"], cfg["worktree"]))
+        if "/" in terminal:
+            return False
+    # Herdr may recycle addresses across restarts. Confirm the launch itself
+    # is absent independently of the terminal that submitted the prompt.
+    listing = run(["hc","ls","--json","--label","process.director="+receipt],
+                  capture_output=True,text=True,timeout=10,check=True)
+    return json.loads(listing.stdout).get("terminals") == []
+
+
+def open_session(store, machine, launch, observe, *, finished=None):
+    """Reserve first. After an uncertain launch, read Herdr and never send the command again."""
+    for _ in range(8):
+        revision, state = store.read()
+        if not state:
+            raise Refused("commission project before opening Director")
+        if state["owner"]:
+            return {"state": "owned", **state["owner"]}
+        if state.get("retirement", {}).get("successor", machine) != machine:
+            raise Refused("another machine owns the handoff")
+        prior = state.get("directorLaunch")
+        if prior:
+            if prior["machine"] != machine:
+                return prior
+            if prior.get("terminal"):
+                if finished is None or not finished(prior):
+                    return prior
+                # The unclaimed launch ended. Reserve its replacement against
+                # this revision so a concurrent claim or opener wins atomically.
+            else:
+                terminal = observe(prior["id"])
+                if terminal is None:
+                    return prior
+                receipt = prior["id"]
+                break
+        receipt = secrets.token_hex(32)
+        state["directorLaunch"] = {"id": receipt, "machine": machine, "state": "reserved"}
+        try:
+            store.append(revision, state)
+        except Conflict:
+            continue
+        terminal = launch(receipt)
+        break
+    else:
+        raise Conflict("Director launch journal busy")
+    terminal = address(terminal)
+    for _ in range(8):
+        revision, state = store.read()
+        record = state.get("directorLaunch", {})
+        if record.get("id") != receipt:
+            raise Refused("Director launch reservation changed")
+        if record.get("terminal"):
+            if record["terminal"] != terminal:
+                raise Refused("conflicting Director launch receipt")
+            return record
+        record.update(state="launched", terminal=terminal)
+        try:
+            store.append(revision, state)
+        except Conflict:
+            continue
+        return record
+    raise Conflict("Director launched and awaits receipt reconciliation")
+
+
+def pending_repair(state):
+    for action in state["actions"].values():
+        if not action.get("repairPr"):
+            continue
+        if action["status"] == "acknowledged" or action.get("repairPublication") == "pending":
+            return True
+        if action.get("epoch") == state["epoch"] and action["status"] in {"reserved", "launched"}:
+            return True
+    return False
+
+
+def needs_local_worker_recovery(state):
+    return pending_repair(state) or any(
+        action.get("epoch") == state["epoch"] and action["status"] in {"reserved", "launched", "acknowledged"}
+        for action in state["actions"].values()
+    )
+
+
+def retire(state, machine, terminal, successor, *, replace_local=False):
+    if state.get("owner") != {"machine": machine, "terminal": terminal}:
+        raise Refused("only the current Director can retire this ownership")
+    if not isinstance(successor, str) or not 0 < len(successor) <= 200:
+        raise Refused("invalid successor machine")
+    if replace_local:
+        if successor != machine or not needs_local_worker_recovery(state):
+            raise Refused("worker recovery requires the original machine")
+        parents=state.setdefault("workerLaunchParents",{})
+        for receipt,action in state["actions"].items():
+            if action.get("epoch")==state["epoch"] and (action.get("terminal") or action.get("transport")=="send-claimed"):
+                parents.setdefault(receipt,terminal)
+        launch=state.pop("directorLaunch")
+        state["retirement"]=dict(owner=state["owner"],epoch=state["epoch"],successor=machine,
+                                 launch={key:launch[key] for key in ("id","terminal","machine")},localRepairRecovery=True)
+        state["owner"]=None
+        return
+    if any(a["status"] in {"reserved", "launched"} for a in state["actions"].values()):
+        raise Refused("reconcile uncertain deliveries before retirement")
+    if pending_repair(state):
+        raise Refused("finish repair publication before retirement")
+    if any(j["state"] != "complete" for j in state.get("jobs", {}).values()):
+        raise Refused("reconcile outstanding job slots before retirement")
+    if (state.get("pendingTaskLinks") or state.get("pendingTaskCreates") or
+            any("number" not in item for item in state.get("debtRequirements",{}).values()) or
+            any("number" not in item for item in state.get("filedProductQuestions",{}).values())):
+        raise Refused("reconcile outstanding Requirement links before retirement")
+    if any(q["state"] in {"reserved","open"} for q in state.get("questions",{}).values()):
+        raise Refused("reconcile the live owner Alert before retirement")
+    state["retirement"] = {"owner": state["owner"], "epoch": state["epoch"], "successor": successor}
+    if state.get("directorLaunch"):
+        state["retirement"]["launch"]={k:state["directorLaunch"].get(k) for k in ("id","terminal","machine")}
+    state["epoch"] += 1
+    state["owner"] = None
+    state.pop("directorLaunch", None)
+
+
+def next_bootstrap_cycle(prior):
+    following = dict(epoch=prior["epoch"], cycle=prior["cycle"] + 1)
+    if "pendingIssue" in prior:
+        following.update(pendingIssue=prior["pendingIssue"], dispatchOrigin=prior["dispatchOrigin"])
+    return following
+
+
+def claim(state, machine, terminal):
+    if not all(isinstance(v, str) and 0 < len(v) <= 200 for v in (machine, terminal)):
+        raise Refused("invalid Director address")
+    candidate = {"machine": machine, "terminal": terminal}
+    pending = state.get("directorLaunch")
+    if pending and (pending["machine"] != machine or pending.get("terminal") != terminal):
+        raise Refused("a different or unconfirmed Director launch is already reserved")
+    if state["owner"] == candidate:
+        return state["epoch"]
+    retirement = state.get("retirement")
+    if retirement and retirement["successor"] != machine:
+        raise Refused("Director belongs to the designated successor")
+    if state["owner"] is not None:
+        raise Refused("existing Director owns project")
+    if retirement and retirement.get("localRepairRecovery"):
+        if not pending or pending.get("state")!="launched" or pending.get("id")==retirement["launch"]["id"]:
+            raise Refused("repair recovery requires a confirmed replacement Director")
+        bootstrap = state.get("directorBootstrap") or {}
+        if bootstrap.get("epoch") == state["epoch"] and "action" in bootstrap:
+            state["directorBootstrap"] = next_bootstrap_cycle(bootstrap)
+    else:
+        state["epoch"] += 1
+    state["owner"] = candidate
+    state.pop("retirement", None)
+    return state["epoch"]
+
+
+def occupied_issues(state, terminals):
+    occupied=set(terminals)
+    for key,task in state.get("tasks",{}).items():
+        if ("slotEpoch" in task and task["slotEpoch"]==state.get("epoch") and
+                task.get("stage") not in {"complete","done","recover-development","await-split-delivery","owner-decision"}
+                and key not in state.get("landedTasks",{})):
+            occupied.add(int(key))
+    for receipt, action in state.get("actions",{}).items():
+        terminal=action.get("terminal")
+        if (not terminal and action.get("transport") == "send-claimed" and action.get("status") == "reserved"
+                and action.get("epoch") == state.get("epoch") and type(action.get("issue")) is int):
+            terminal = getattr(terminals, "pending_by_receipt", {}).get(receipt)
+        issue=action.get("issue")
+        if terminal in terminals:
+            occupied.discard(terminal)
+        if type(issue) is not int:
+            continue
+        if action.get("stage")=="backlog-filing":
+            lead=state["actions"].get(state.get("issueTeams",{}).get(str(issue)),{})
+            if lead.get("status")=="settled" and lead.get("readyReceipt"):
+                continue
+        task=state.get("tasks",{}).get(str(issue),{})
+        if action.get("stage")=="issue-team" and task.get("stage")=="await-split-delivery":
+            continue
+        unfinished=(bool(task) and task.get("stage") not in
+                    {"complete","done","recover-development","await-split-delivery","owner-decision"}
+                    and str(issue) not in state.get("landedTasks",{}))
+        continuing=unfinished and task.get("scope_evidence")
+        if action.get("repairPr") and action.get("repairPublication")=="pending":
+            continuing=True
+        adopted=state.get("migrationInventory",{}).get(str(issue),{})
+        if (action.get("existingPr") and adopted.get("pr")==action["existingPr"] and
+                (adopted.get("completionCheck") or {}).get("next")!="complete" and
+                state.get("directorHandoffs",{}).get(str(action.get("epoch")),{}).get(action["id"])!="already-finished"):
+            continuing=True
+        if ((terminal in terminals and (action["status"]!="settled" or unfinished)) or (action.get("epoch",state.get("epoch"))==state.get("epoch")
+                and (action["status"]!="settled" or continuing))):
+            occupied.add(issue)
+    for review in state.get("taskPRReviewAttempts",{}).values():
+        if review.get("running") and review.get("issue"):
+            occupied.add(review["issue"])
+    return occupied
+
+
+def available_slots(open_sessions, reservations, cap):
+    if type(cap) is not int or cap < 1:
+        raise Refused("invalid session cap")
+    # Reconcile only by verified claim ID. Distinct uncorrelated sessions still count.
+    observed = set(open_sessions)
+    return max(0, cap - len(observed.union(reservations)))

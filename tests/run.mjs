@@ -6,15 +6,12 @@ import { fileURLToPath } from "node:url";
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 // roi.test.mjs and models.test.mjs load lib modules that import which imports the app's store; stubs/register.mjs swaps in stand-ins.
-const needsStubs = new Set(["roi.test.mjs", "models.test.mjs"]);
+const needsStubs = new Set(["roi.test.mjs", "models.test.mjs", "process-update.test.mjs", "automations.test.mjs", "nav.test.mjs"]);
 const runs = [
   ...readdirSync(here("./unit")).filter((f) => f.endsWith(".test.mjs")).sort().map((f) => ({
     name: `unit/${f}`, args: [...(needsStubs.has(f) ? ["--import", here("./unit/stubs/register.mjs")] : []), here(`./unit/${f}`)] })),
-  { name: "unit/inference_server.test.py", cmd: "python3", args: ["-I", here("./unit/inference_server.test.py")] },
-  { name: "unit/usage_gate.test.py", cmd: "python3", args: ["-I", here("./unit/usage_gate.test.py")] },
-  { name: "unit/director_ask.test.py", cmd: "python3", args: ["-I", here("./unit/director_ask.test.py")] },
-  { name: "unit/install.test.py", cmd: "python3", args: ["-I", here("./unit/install.test.py")] },
-  { name: "unit/director_automation.test.py", cmd: "python3", args: ["-I", here("./unit/director_automation.test.py")] },
+  ...readdirSync(here("./unit")).filter((f) => f.endsWith(".test.py")).sort().map((f) => ({
+    name: `unit/${f}`, cmd: "python3", args: ["-I", here(`./unit/${f}`)] })),
   { name: "render", args: [here("./render/run.mjs")] },
 ];
 let failed = 0;

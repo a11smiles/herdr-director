@@ -1,0 +1,30 @@
+{
+  "entry": "scripts/tests/fake-gh-train-record/gh",
+  "state": {
+    "prs": {
+      "7": {
+        "number": 7,
+        "body": "fixture",
+        "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    }
+  },
+  "argv": [
+    "api",
+    "graphql",
+    "-f",
+    "query=query { pr: pullRequest(number: 7) { number } }"
+  ],
+  "reply": {
+    "data": {
+      "repository": {
+        "pr": {
+          "number": 7,
+          "body": "fixture",
+          "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    }
+  },
+  "unknownExit": 1
+}

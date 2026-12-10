@@ -1,0 +1,13 @@
+{
+  "path": "K/scripts/merge-replay.py",
+  "effects": "project-native-suite",
+  "nativeSuite": "run_merge_replay.py",
+  "nativeCases": 62,
+  "refusal": {
+    "argv": [
+      "--invalid"
+    ],
+    "status": 2,
+    "usage": "usage: merge-replay"
+  }
+}

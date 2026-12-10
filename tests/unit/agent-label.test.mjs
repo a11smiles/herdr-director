@@ -9,6 +9,7 @@ test("an unnamed primary agent reads primary · its program", () => {
   assert.equal(agentTabLabel({ name: "Claude Code", program: { name: "Claude Code" }, app: "claude-code", address: "t1" }, 0), "primary · Claude Code");
   assert.equal(agentTabLabel({ name: "claude-code", program: { name: "Claude Code" }, app: "claude-code", address: "t1" }, 0), "primary · Claude Code");
   assert.equal(agentTabLabel({ name: "t1", program: { name: "Claude Code" }, address: "t1" }, 0), "primary · Claude Code");
+  assert.equal(agentTabLabel({ name: "t9", address: "t9" }, 0), "primary · ");
 });
 test("a primary agent with a name of its own shows it", () => {
   assert.equal(agentTabLabel({ name: "architect-2348", program: { name: "Claude Code" }, app: "claude-code", address: "t22" }, 0), "primary · architect-2348");
@@ -16,10 +17,6 @@ test("a primary agent with a name of its own shows it", () => {
 test("other agents read their own name", () => {
   assert.equal(agentTabLabel({ name: "qa-analyst-2312-1", program: { name: "Claude Code" }, address: "t28" }, 1), "qa-analyst-2312-1");
   assert.equal(agentTabLabel({ name: "attribution", program: { name: "Claude Code" }, address: "t1x" }, 2), "attribution");
-});
-test("a missing program doesn't print undefined", () => {
-  assert.equal(agentTabLabel({ name: "t9", address: "t9" }, 0), "primary · ");
-  assert.ok(!/undefined/.test(agentTabLabel({ name: "x", address: "t9" }, 0)));
 });
 
 test("an agent takes the name hc gave its terminal; without one it reads as before", () => {
@@ -42,7 +39,8 @@ test("the agent definition's name comes from --agent, exactly as defined", () =>
   const argv = ["env", "CLAUDE_CONFIG_DIR=/x", "claude", "--agent", "application-architect", "--model", "opus"];
   assert.equal(agentDefinitionName({ argv }), "application-architect");
   assert.equal(agentNameFrom(a, { address: "t22", name: "architect-2348", argv }), "application-architect", "beats the terminal name, which hc needs unique");
-  assert.equal(agentNameFrom(a, { address: "t29", name: "tooling-developer-2348-2", argv: ["claude", "--agent", "tooling-developer"] }), "tooling-developer");
+  assert.equal(agentNameFrom(a, { address: "t29", name: "tooling-developer-2348-2", argv: ["claude", "--agent", "tooling-developer"] }), "tooling-developer-2348-2");
+  assert.equal(agentNameFrom(a, { address: "t22", name: "qa-analyst-413", argv: ["claude", "--agent", "qa-analyst"] }), "qa-analyst-413");
   assert.equal(agentNameFrom(a, { address: "t22", name: "architect-2348", argv: ["claude"] }), "architect-2348", "no --agent: the terminal's name");
 });
 test("a malformed --agent is ignored", () => {

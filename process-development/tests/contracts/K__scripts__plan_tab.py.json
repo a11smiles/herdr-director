@@ -1,0 +1,25 @@
+{
+  "path": "K/scripts/plan_tab.py",
+  "effects": "read-only",
+  "cases": [
+    {
+      "name": "outside Herdr preserves the worktree",
+      "argv": [
+        "submit",
+        "12"
+      ],
+      "status": 0,
+      "stdout": "plan-tab: skipped: not in Herdr (HC_TERMINAL_ID is not set)\n",
+      "stderr": ""
+    },
+    {
+      "name": "unknown operation",
+      "argv": [
+        "close"
+      ],
+      "status": 1,
+      "stdout": "",
+      "stderr": "usage: plan-tab submit <n> | update <n> <step> <state> | clear <n>\n"
+    }
+  ]
+}

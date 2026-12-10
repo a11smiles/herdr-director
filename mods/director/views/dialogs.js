@@ -4,7 +4,8 @@ import { h_flex, v_flex, InputState, Input, TextareaState, Textarea } from "gpui
 import { theme, props, machines, knownAgents, closeOverlay, run, exec, settings, appHome, pickFolder, notify } from "herdr";
 import { chip, pill, button, muted, glyph } from "../lib/ui.js";
 import { openRepos } from "../lib/nav.js";
-import { S, cfg, projectKey, sessionList, setStatus, statusColor, toastError, refreshNow, loadConfig, configured, loadRepoIssues, machineName, repoEntries, repoPaths, projectsFolder, setProjectsFolder, tildify, expandPath, setEditor, agentInstructions, identities, identityFor, identityArgv, addIdentity, removeIdentity, setupIdentity } from "../lib/store.js";
+import { S, cfg, projectKey, sessionList, setStatus, statusColor, toastError, refreshNow, loadConfig, configured, loadRepoIssues, machineName, repoEntries, repoPaths, projectsFolder, setProjectsFolder, tildify, expandPath, setEditor, identities, identityFor, identityArgv, addIdentity, removeIdentity, setupIdentity } from "../lib/store.js";
+import { agentInstructions } from "../lib/store.js";
 
 export const label = (text) => div().text_size(11).font_semibold().text_color(theme().muted).child(text.toUpperCase());
 export const choice = (id, text, on, onClick, opts = {}) => {
@@ -276,23 +277,24 @@ export const settingsView = {
         .child(row("Usage meters", (c.usage ?? []).map((u) => u.name).join(", ") || "none"))
         .child(div().h(1).bg(t.border))
         .child(div().text_size(13).font_semibold().child("Agent instructions"))
-        .child(muted("Adds a short section to each agent's own global instructions (Claude Code's CLAUDE.md, Codex's AGENTS.md, Copilot CLI's copilot-instructions.md), so \"start a new session in herdr\" opens it in this app's sidebar instead of the TUI or as a sub-agent. Only Director's marked section is changed; the first change keeps a .director-bak copy. New agent sessions pick it up."))
+        .child(muted("Install the bundled process in ~/.process on the selected machine and update the managed instructions for Claude, Codex and Copilot."))
         .child(v_flex().gap(8).children(machines().filter((m) => m.layout !== "unavailable").map((m) => {
           const k = m.name ?? "", st = this.aiState(m, cx), got = st.state ?? {};
           const present = ["claude", "codex", "copilot"].filter((a) => got[a] && got[a] !== "none");
-          const done = present.length > 0 && present.every((a) => got[a] === "yes"), any = present.some((a) => got[a] === "yes");
+          const done = present.length > 0 && present.every((a) => got[a] === "yes");
+          const any = present.some((a) => ["yes", "outdated"].includes(got[a]));
           const name = { claude: "Claude Code", codex: "Codex", copilot: "Copilot CLI" };
           return h_flex().id(`ai-${k || "here"}`).gap(10).items_center().px(12).py(10).rounded(8).bg(t.raised).border(1).border_color(t.border)
             .child(div().w(130).flex_none().truncate().text_size(12.5).text_color(t.foreground).child(machineName(m.name)))
             .child(h_flex().flex_1().min_w(0).gap(6).flex_wrap().items_center()
               .when(Boolean(st.error), (el) => el.child(div().text_size(12).text_color("#F2705F").child(st.error)))
+              .when(Boolean(got.runtime), (el) => el.child(muted("Process " + got.runtime.slice(0, 12))))
               .when(!st.error && !st.state, (el) => el.child(div().text_size(12).text_color(t.dim).child("Checking…")))
               .when(Boolean(st.state), (el) => el.children(["claude", "codex", "copilot"].map((a) =>
-                chip(`${got[a] === "yes" ? "✓" : got[a] === "none" ? "–" : "○"} ${name[a]}${got[a] === "none" ? " not installed" : ""}`, { h: 22 })))))
+                chip(`${got[a] === "yes" ? "✓" : got[a] === "none" ? "–" : "○"} ${name[a]}${({none:" not installed", error:" needs repair", outdated:" update available"})[got[a]] ?? ""}`, { h: 22 })))))
             .child(button(`ai-do-${k || "here"}`, st.busy ? "Working…" : done ? "Update" : "Install", (_e, cx) => this.aiDo(m, "install", cx), done ? null : "primary", { h: 28, disabled: st.busy || !st.state || present.length === 0 }))
             .when(any, (el) => el.child(button(`ai-rm-${k || "here"}`, "Remove", (_e, cx) => this.aiDo(m, "remove", cx), null, { h: 28, disabled: st.busy })));
         })))
-        .child(div().text_size(11.5).text_color(t.dim).child("New sessions start with director/bin/director-session, which must be on that machine (it is on this one; copy director/bin to others)."))
         .child(div().h(1).bg(t.border))
         .child(div().text_size(13).font_semibold().child("Helpers for agents"))
         .child(muted("Small helpers in director/bin feed Director's meters:"))

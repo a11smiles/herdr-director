@@ -1,0 +1,10 @@
+{
+  "path": "K/scripts/pr-metadata.py",
+  "effects": "pr-metadata",
+  "argv": [
+    "12",
+    "--validate"
+  ],
+  "missingBlock": 1,
+  "validBlock": 0
+}

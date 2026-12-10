@@ -2,9 +2,9 @@
 // plan records, usage, machine stats and daily snapshots for the charts.
 // One copy (the status bar) runs the refresh loops; every copy reads this module's state,
 // and bump() re-renders them all through a tiny shared counter.
-import { sweepAsks } from "./askclear.js";
 import { hcOk, replyArgs } from "./hcresult.js";
 import { AGENT_INSTRUCTIONS } from "./instructions.js";
+import { processInstructions } from "./process-update.js";
 import { parseChoices } from "./choices.js";
 import { runGuard, guardedRun } from "./runguard.js";
 import { agentNameFrom } from "./agent-label.js";
@@ -14,7 +14,7 @@ import { exec, hc, run, home, spaces, agents, terminals, machines, appHome, read
 import * as fs from "fs/promises";
 import { buildWanted, refreshBuilt } from "./models.js";
 import { refreshIterations } from "./iterations.js";
-import { automationOfSpace, automationOfTerminal, refreshAutomations } from "./automations.js";
+import { automationOfSpace, automationOfTerminal, refreshAutomations, terminalInSpace } from "./automations.js";
 import { refreshInference } from "./inference.js";
 import { roiTick } from "./roi.js";
 import { complianceTick } from "./compliance-state.js";
@@ -130,7 +130,7 @@ export async function loadConfig() {
     }
   }
   if (text === null) { S.config = null; S.configError = "missing"; return; }
-  if (text === S.configText) return;
+  if (text === S.configText && !S.configError) return;
   try {
     const c = merge(DEFAULTS, normalize(JSON.parse(text.replaceAll("hq/bin/", "director/bin/"))));
     // The GitHub projects to sync: one per repository that has one.
@@ -184,25 +184,91 @@ export { AGENT_INSTRUCTIONS };
 // Claude Code: ~/.claude/CLAUDE.md, Codex: $CODEX_HOME/AGENTS.md, Copilot CLI: ~/.copilot/copilot-instructions.md.
 // An agent whose folder doesn't exist on that machine is "none". The first change keeps a
 // <file>.director-bak; edits replace only the marked block.
-const AGENT_INSTR_SH = `block=$1; action=$2
-for spec in "claude|$HOME/.claude|CLAUDE.md" "codex|\${CODEX_HOME:-$HOME/.codex}|AGENTS.md" "copilot|$HOME/.copilot|copilot-instructions.md"; do
-  name=\${spec%%|*}; rest=\${spec#*|}; dir=\${rest%%|*}; file="$dir/\${rest#*|}"
-  if [ ! -d "$dir" ]; then echo "$name|none"; continue; fi
-  has=no; [ -f "$file" ] && grep -q '<!-- director:sessions -->' "$file" && has=yes
-  if [ "$action" = check ]; then echo "$name|$has"; continue; fi
-  if [ "$action" = remove ] && [ $has = no ]; then echo "$name|no"; continue; fi
-  [ -f "$file" ] && [ ! -e "$file.director-bak" ] && cp "$file" "$file.director-bak"
-  tmp="$file.director-tmp"
-  if [ -f "$file" ]; then
-    awk '/<!-- director:sessions -->/{skip=1} !skip{ if ($0 == "") n++; else { while (n > 0) { print ""; n-- } print } } /<!-- \\/director:sessions -->/{skip=0}' "$file" > "$tmp"
-  else : > "$tmp"; fi
-  if [ "$action" = install ]; then [ -s "$tmp" ] && printf '\\n' >> "$tmp"; printf '%s\\n' "$block" >> "$tmp"; fi
-  cat "$tmp" > "$file" && rm -f "$tmp"
-  if [ "$action" = install ]; then echo "$name|yes"; else echo "$name|no"; fi
-done`;
+const AGENT_INSTR_SH = `exec python3 -IB - "$1" "$2" <<'PY'
+import fcntl, os, stat, sys, tempfile
+from pathlib import Path
+block, action = sys.argv[1].encode(), sys.argv[2]
+opening, closing = b"<!-- director:sessions -->", b"<!-- /director:sessions -->"
+home = Path.home()
+targets = {"claude": home/".claude/CLAUDE.md",
+           "codex": Path(os.environ.get("CODEX_HOME") or home/".codex")/"AGENTS.md",
+           "copilot": home/".copilot/copilot-instructions.md"}
+newline = bytes([10])
+
+def update(path):
+    if not path.parent.is_dir():
+        return "none"
+    if path.is_symlink() or path.exists() and not path.is_file():
+        raise ValueError("instruction path is not a regular file")
+    exists = path.exists()
+    original = path.read_bytes() if exists else b""
+    lines = original.splitlines(keepends=True)
+    first = [i for i, line in enumerate(lines) if line.rstrip(bytes([13,10])) == opening]
+    last = [i for i, line in enumerate(lines) if line.rstrip(bytes([13,10])) == closing]
+    if first or last:
+        if len(first) != 1 or len(last) != 1 or first[0] >= last[0]:
+            raise ValueError("managed instruction markers need repair")
+        before, after = b"".join(lines[:first[0]]), b"".join(lines[last[0]+1:])
+        current = b"".join(lines[first[0]:last[0]+1]).rstrip(bytes([13,10]))
+    else:
+        before, after, current = original, b"", None
+    if action == "check":
+        return "yes" if current == block else "outdated" if current is not None else "no"
+    if action == "remove":
+        value = before + after
+    else:
+        if current is None and before:
+            before += newline if before.endswith(newline) else newline*2
+        value = before + block + newline + after
+    if value != original:
+        mode = stat.S_IMODE(path.stat().st_mode) if exists else 0o600
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+            staged = Path(tmp.name)
+        try:
+            if exists:
+                backup = path.with_name(path.name+".director-bak")
+                if not backup.exists():
+                    with tempfile.NamedTemporaryFile(dir=path.parent) as first_copy:
+                        first_copy.write(original)
+                        first_copy.flush()
+                        os.fsync(first_copy.fileno())
+                        os.link(first_copy.name, backup)
+            with staged.open("wb") as stream:
+                os.fchmod(stream.fileno(), mode)
+                stream.write(value)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(staged, path)
+        finally:
+            staged.unlink(missing_ok=True)
+    if (path.read_bytes() if path.exists() else b"") != value:
+        raise ValueError("instruction write could not be confirmed")
+    return "yes" if action == "install" else "no"
+
+if action not in {"check", "install", "remove"}:
+    sys.exit(2)
+for name, path in targets.items():
+    try:
+        if action != "check" and path.parent.is_dir():
+            fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                status = update(path)
+            finally:
+                os.close(fd)
+        else:
+            status = update(path)
+    except (OSError, ValueError):
+        status = "error"
+    print(name + "|" + status)
+PY`;
 
 /** {claude, codex, copilot} → "yes" | "no" | "none" on that machine, after doing `action`. */
 export async function agentInstructions(machine, action = "check") {
+  return processInstructions(machine, action, updateHarnessInstructions);
+}
+
+async function updateHarnessInstructions(machine, action) {
   const r = await exec("sh", ["-c", AGENT_INSTR_SH, "director", AGENT_INSTRUCTIONS, action], { on: machine, timeout: 15000 });
   if (r.code !== 0) throw new Error((r.stderr || "couldn't reach that machine").trim().split("\n").pop());
   const out = {};
@@ -369,6 +435,14 @@ export async function expandPath(machine, path) {
   if (!path || !path.startsWith("~")) return path;
   const r = await exec("sh", ["-c", `${EXPAND}; x "$1"`, "expand", path], { on: machine ?? undefined, timeout: 15000 });
   return r.code === 0 && r.stdout.trim() ? r.stdout.trim() : path;
+}
+
+export async function installProjectConfig(machine, clone, repo) {
+  const folder = await expandPath(machine, clone);
+  const command = 'result=$("$HOME/.process/bin/process" init-project --project "$1" --repo "$2") || exit $?; "${HERDR_APP_HOME:-$HOME/.config/herdr-app}/director/bin/director-automation" onboard-process "$2" "$1" >&2 || exit $?; printf "%s\\n" "$result"';
+  const result = await exec("sh", ["-c", command, "director-project", folder, repo], { on: machine ?? undefined, timeout: 60000 });
+  if (result.code !== 0) throw new Error((result.stderr || "Project setup failed").trim());
+  return JSON.parse(result.stdout);
 }
 
 /** What's at a folder on a machine: missing, empty, a clone (and of which remote), or something else. */
@@ -745,14 +819,26 @@ function parseRemote(url) {
  *  a new session groups under its repo at once. "~" is resolved for this computer only. */
 export function repoForFolder(machine, folder) {
   if (!folder) return null;
-  const f = folder.replace(/\/$/, ""), h = machine ? null : home();
-  const abs = (p) => (p && p.startsWith("~") ? (h ? h + p.slice(1) : null) : p)?.replace(/\/$/, "");
+  const localHome = machine ? null : home();
+  const normalize = (path) => {
+    if (!path) return null;
+    const expanded = localHome && (path === "~" || path.startsWith("~/")) ? localHome + path.slice(1) : path;
+    return expanded.replace(/\/+$/, "") || "/";
+  };
+  const current = normalize(folder);
+  let selected = null;
+  let longest = 0;
   for (const r of repoEntries()) {
     const m = r.machines?.[mkey(machine)];
     if (!m) continue;
-    for (const base of [abs(m.worktrees), abs(m.clone)]) if (base && (f === base || f.startsWith(`${base}/`) || f === m.clone || f.startsWith(`${m.clone}/`))) return r.repo;
+    for (const base of [normalize(m.clone), normalize(m.worktrees)]) {
+      if (base && base.length > longest && (current === base || current.startsWith(base === "/" ? "/" : base + "/"))) {
+        selected = r.repo;
+        longest = base.length;
+      }
+    }
   }
-  return null;
+  return selected;
 }
 
 export async function resolveRepos() {
@@ -797,14 +883,18 @@ export function sessionList() {
     const item = repo && issue ? findIssue(repo, issue) : null;
     const own = ag.filter((a) => a.space === sp.id);
     const addrs = new Set(own.map((a) => a.address));
-    // Sub-agents: started by one of this session's agents and given no place of their own. One an
-    // agent started as a new session (director-session: herdr.space labels) is its own session.
-    const kids = ts.filter((t) => t.state === "live" && t.parent && addrs.has(t.parent) && !placed.has(t.address) && !JSON.stringify(t.labels ?? "").includes("herdr.space"))
-      .map((t) => ({ address: t.address, name: t.name || t.program?.name || t.address, program: t.program, status: kidStatus(t), parent: t.parent }));
+    // A child with its own issue space stays there. Herdr may report its terminal before its agent.
+    const kids = ts.filter((t) => {
+      if (t.state !== "live" || !t.parent || placed.has(t.address)) return false;
+      if (!t.labels?.["herdr.space"]) return addrs.has(t.parent);
+      return terminalInSpace(t, sp.id, sp.machine) && (addrs.has(t.parent) || Boolean(t.labels["process.action"] && t.labels["herdr.tab"]));
+    })
+      .map((t) => ({ address: t.address, name: t.name || t.program?.name || t.address, program: t.program,
+        status: kidStatus(t), parent: t.parent, tab: t.labels?.["herdr.tab"] }));
     return {
       id: sp.id, space: sp, repo, group: repo ? repo.split("/")[1] : machineName(sp.machine),
       issue, item, title: item?.title ?? sp.name, status: sp.status ?? "idle", machine: sp.machine,
-      branch: sp.branch, folder: sp.folder, automation: automationOfSpace(sp.id),
+      branch: sp.branch, folder: sp.folder, automation: automationOfSpace(sp.id, sp.machine),
       agents: own.map((a) => ({ address: a.address, name: agentNameFrom(a, ts.find((t) => t.address === a.address)), program: a.program, status: a.status, primary: true, focused: a.focused })),
       kids,
     };
@@ -1306,24 +1396,6 @@ export async function ensureSnapshots(key) { try { await loadSnapshots(key); } c
 
 // ---------- the loops (run by one copy) ----------
 
-/** Ends director-ask questions the person answered by talking to the asking agent directly (lib/askclear.js
- *  says which), so their alerts clear (hc kill, then hc rm). Ending one types a note into the agent, so it knows the question is gone. */
-async function clearAnsweredAsks() {
-  // One line per start, clear or failure in cache/asks.log (the newest 200), so the sweep is never silent.
-  const log = (o) => exec("sh", ["-c", 'mkdir -p "$(dirname "$2")"; printf "%s\\n" "$1" >> "$2"; tail -n 200 "$2" > "$2.tmp" && mv "$2.tmp" "$2"', "log",
-    JSON.stringify({ at: new Date().toISOString(), ...o }), `${dirHome()}/cache/asks.log`]).catch(() => {});
-  if (!S.askSweep) log({ started: true });
-  const r = await hc(["ls"]);
-  if (r.code !== 0) { log({ error: `hc ls exited ${r.code}`, stderr: String(r.stderr ?? "").slice(0, 200) }); return; }
-  let terms;
-  try { terms = JSON.parse(r.stdout).terminals ?? []; } catch (e) { log({ error: "hc ls isn't JSON", stdout: String(r.stdout ?? "").slice(0, 200) }); return; }
-  const out = sweepAsks(S.askSweep, terms, Date.now());
-  S.askSweep = out.state;
-  // hc rm removes only a finished terminal: end the question first (hc then notes the exit in the asking agent).
-  for (const a of out.clear) { const k = await hc(["kill", a]); const x = await hc(["rm", a]); log({ cleared: a, kill: k.code, rm: x.code }); }
-  if (out.clear.length) bump();
-}
-
 export function startLoops(cx) {
   if (checking() || S.loopsStarted) return;
   S.loopsStarted = true;
@@ -1340,7 +1412,6 @@ export function startLoops(cx) {
     if (due("usage", r.usage)) { S.last.usage = Date.now(); S.last.usageLocal = Date.now(); jobs.push(refreshUsage(true)); }
     else if (due("usageLocal", 30)) { S.last.usageLocal = Date.now(); jobs.push(refreshUsage(false)); }
     if (due("github", r.github)) jobs.push(refreshGithub());
-    if (due("asks", 5)) { S.last.asks = Date.now(); jobs.push(clearAnsweredAsks().catch(() => {})); }
     if (cfg().inference?.servers?.length) jobs.push(refreshInference().catch(() => {}));
     await Promise.allSettled(jobs);
     bump();

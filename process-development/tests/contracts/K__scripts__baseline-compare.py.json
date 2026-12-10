@@ -1,0 +1,13 @@
+{
+  "path": "K/scripts/baseline-compare.py",
+  "effects": "project-baseline",
+  "nativeSuite": "run_baseline_compare.py",
+  "nativeCases": 124,
+  "refusal": {
+    "argv": [
+      "--invalid"
+    ],
+    "status": 1,
+    "usage": "usage: baseline-compare"
+  }
+}

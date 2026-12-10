@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Route a Herdr user's plain start prompt to the broker-owned project Director."""
+import json
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+
+def command(argv, **kwargs):
+    return subprocess.check_output(argv, text=True, timeout=90, **kwargs)
+
+
+def route(cwd, source, *, mailbox_only=False):
+    kit = Path.home() / ".process"
+    sys.path.insert(0, str(kit))
+    from runtime.config import broker_config, private_configuration, project_binding
+    from runtime.authority import Authority
+    from runtime.herdr import address, director_checkout
+    from runtime.director import caller_identity, finished_local_director
+    from runtime.director_channel import mailbox
+
+    root = project_binding(cwd)
+    config = broker_config(root["slug"])
+    cfg = private_configuration(config)
+    caller = json.loads(command(["hc","get","--json",address(source)]))
+    if (caller["state"] != "live" or caller["address"] != source or
+            project_binding(caller["cwd"])["root"] != root["root"] or
+            (caller.get("labels") or {}).get("process.action")):
+        raise ValueError("Start requires a live project terminal")
+    if Path(cfg["worktree"]).resolve() != Path(root["root"]).resolve():
+        raise ValueError("Start requires the registered checkout")
+    def broker(operation, *args, **kwargs):
+        return json.loads(command([kit/"bin/process-broker",operation,"--config",config,*args],**kwargs))
+    snapshot = broker("state")
+    state = snapshot["state"]
+    owner = state.get("owner")
+    if mailbox_only:
+        launch=state.get("directorLaunch") or {}
+        if (owner!={"terminal":source,"machine":cfg["machine"]} or launch.get("terminal")!=source
+                or launch.get("state")!="launched" or not launch.get("caller")
+                or caller_identity(caller)!=launch["caller"]
+                or (caller.get("labels") or {}).get("process.director")!=launch["id"]):
+            raise ValueError("This session does not own the project Director")
+        return str(mailbox(cfg,launch["id"]))
+    if owner and owner["machine"] == cfg["machine"]:
+        if finished_local_director(cfg,state):
+            request = dict(schema=1,operation="retire",project=cfg["project"],revision=snapshot["revision"],
+                           machine=cfg["machine"],terminal=owner["terminal"],successor=cfg["machine"],
+                           expires=int(time.time())+120)
+            authority = Authority(cfg["allowedSigners"])
+            key = Path(cfg.get("retirementSigningKey",Path(cfg["allowedSigners"]).with_name("retirement")))
+            signature = authority.sign(request,key)
+            authority.verify(request,signature,"director-retirement")
+            broker("apply",input=json.dumps(dict(request=request,signature=signature)))
+    result = broker("open-director","--terminal",source)
+    if result.get("machine") != cfg["machine"] or result.get("state") not in ("owned","launched"):
+        raise ValueError("Broker could not confirm a local Director for this project")
+    terminal = address(result["terminal"])
+    state = broker("state")["state"]
+    launch = state["directorLaunch"]
+    target = json.loads(command(["hc","get","--json",terminal]))
+    if (target["state"]!="live" or target["address"]!=terminal or launch["terminal"]!=terminal or
+            (target.get("labels") or {}).get("process.director")!=launch["id"] or
+            not director_checkout(target["cwd"],cfg["worktree"])):
+        raise ValueError("Director terminal no longer matches the signed project launch")
+    if launch.get("caller"):
+        area = mailbox(cfg,launch["id"])
+        env = dict(os.environ,PROCESS_DIRECTOR_REQUESTS=str(area/"requests"),PROCESS_DIRECTOR_REPLIES=str(area/"replies"))
+        response=subprocess.run([kit/"bin/process-director","start"],env=env,capture_output=True,check=True,timeout=1805)
+        action=json.loads(response.stdout).get("bootstrap",{}).get("action",{})
+        route_name=action.get("next")
+        issue=action.get("issue")
+        if route_name=="dispatched" or (route_name=="existing-pr-qa" and action.get("terminal")
+                                        and action.get("status") in {"launched","acknowledged"}):
+            return f"Started {cfg['project']} in {terminal}. Task #{issue} dispatched to {action.get('stage','qa')}."
+        prefix=f"Director {cfg['project']} in {terminal}."
+        if route_name=="route-owner-decision":
+            return f"{prefix} Task #{issue} requires an owner decision ({action.get('reason','see the signed decision request')})."
+        return f"{prefix} Queue status: {route_name or 'awaiting first dispatch'}. {action.get('reason','')}".rstrip()
+    if terminal == source:
+        raise ValueError("Use process-director start inside the managed Director")
+    command(["hc","send",terminal,"start"])
+    return f"Start delivered to {cfg['project']} Director ({terminal})."
+
+
+def submit_start(cwd,source):
+    """Keep journal I/O and team selection outside Claude's prompt deadline."""
+    project=Path(cwd).resolve()
+    key=hashlib.sha256(json.dumps([str(project),source]).encode()).hexdigest()
+    directory=Path.home()/".process"/"state"/"start-requests"
+    directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+    log=directory/(key+".log")
+    with (directory/(key+".lock")).open("a+b") as lock:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            return f"Director start already pending for {project.name} in {source}."
+        with log.open("w") as output:
+            subprocess.Popen([sys.executable,str(Path(__file__).resolve())],cwd=project,
+                             env=dict(os.environ,HC_TERMINAL_ID=source),stdin=subprocess.DEVNULL,
+                             stdout=output,stderr=subprocess.STDOUT,start_new_session=True,pass_fds=(lock.fileno(),))
+    return f"Director start submitted for {project.name} in {source}."
+
+
+def main():
+    hook = sys.argv[1:] == ["--claude-prompt"]
+    source = os.environ.get("HC_TERMINAL_ID")
+    if hook:
+        event = json.load(sys.stdin)
+        if (event.get("prompt","").strip().casefold() != "start" or not source
+                or Path("/run/process-requests").is_dir() or Path("/run/process-grant").is_dir()):
+            return 0
+        cwd = event["cwd"]
+    else:
+        if sys.argv[1:]==["--caller-mailbox"] and source:
+            print(route(os.getcwd(),source,mailbox_only=True))
+            return 0
+        if sys.argv[1:] or not source:
+            sys.exit("Run director-start in an ordinary Herdr project terminal")
+        cwd = os.getcwd()
+    if hook:
+        print(json.dumps({"continue": False, "stopReason": submit_start(cwd,source)}))
+    else:
+        print(route(cwd,source))
+    return 0
+
+
+if __name__=="__main__":
+    try:
+        sys.exit(main())
+    except (KeyError, ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        print(str(exc),file=sys.stderr)
+        sys.exit(2)

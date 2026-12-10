@@ -1,0 +1,5 @@
+{
+  "entry": "scripts/tests/run_qa_matrix_fixture.py",
+  "projectCase": "FixtureLifecycleTests.test_consumers_share_the_environment_read_at_provisioning",
+  "projectRunner": ".process/project/tests/run_qa_matrix_fixture.py"
+}

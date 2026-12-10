@@ -1,0 +1,8 @@
+{
+  "path": "K/adapters/claude/hooks/launch.sh",
+  "effects": "installed-claude-hook",
+  "events": "overlay__.process__adapters__claude__hooks__launch.sh.json",
+  "unitCases": [
+    "test_claude_hook_entries.ClaudeHookTests.test_message_and_stop_apply_time_rule_without_repeating_stop"
+  ]
+}

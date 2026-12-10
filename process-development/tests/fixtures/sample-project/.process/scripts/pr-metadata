@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Fill a pull request's pr-metadata block from the agent notes on its commits, git blame, the session ledger, the
+# required checks and the risk rules in project.json's prMetadata, or a train PR's train-metadata block from its PRs.
+# Usage: pr-metadata <pr> [--write] [--json] | pr-metadata <pr> --evidence | pr-metadata <pr> --validate |
+# pr-metadata --train <pr> [--write] [--json] [--security-findings <file>]. Prints the new description; --write
+# saves it, --evidence prints the ceiling, floor and attribution evidence, --validate checks the block.
+# The logic is in pr-metadata.py; see its docstring for the inputs, the rules and the exit codes, and
+# ../pr-metadata-rubric.md for the definitions.
+exec python3 -I -B "$(dirname "$0")/pr-metadata.py" "$@"

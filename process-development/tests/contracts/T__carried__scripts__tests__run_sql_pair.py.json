@@ -1,0 +1,5 @@
+{
+  "entry": "scripts/tests/run_sql_pair.py",
+  "projectCase": "PairTests.test_invalid_plan_refuses_before_effects",
+  "projectRunner": ".process/project/tests/run_sql_pair.py"
+}

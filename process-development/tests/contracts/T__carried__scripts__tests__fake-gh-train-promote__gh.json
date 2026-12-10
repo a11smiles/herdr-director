@@ -1,0 +1,35 @@
+{
+  "entry": "scripts/tests/fake-gh-train-promote/gh",
+  "state": {
+    "slug": "org/repo",
+    "prs": {
+      "7": {
+        "headRefName": "branch",
+        "headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "body": "fixture"
+      }
+    }
+  },
+  "argv": [
+    "api",
+    "graphql",
+    "-f",
+    "query=query { pr: pullRequest(number: 7) { headRefName headRefOid body } }",
+    "-f",
+    "owner=org",
+    "-f",
+    "name=repo"
+  ],
+  "reply": {
+    "data": {
+      "repository": {
+        "pr": {
+          "headRefName": "branch",
+          "headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "body": "fixture"
+        }
+      }
+    }
+  },
+  "unknownExit": 1
+}

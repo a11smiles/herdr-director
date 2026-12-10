@@ -1,0 +1,11 @@
+[
+  ["BLOCK", "[ $# -eq 1 ] && sed -i 's/a/b/' \"$1\"", "qa-h9 hash#0: # inside $# isn't a comment"],
+  ["BLOCK", "n=${#list[@]}; sed -i 's/a/b/' f.txt", "qa-h9 hash#1: # inside ${#...} isn't a comment"],
+  ["BLOCK", "echo ${#x}; perl -pi -e 's/a/b/' f.txt", "qa-h9 hash#2: # inside ${#x} isn't a comment"],
+  ["BLOCK", "git checkout -b issue#1; gawk -i inplace '{print}' f.txt", "qa-h9 hash#3: # mid-word isn't a comment"],
+  ["BLOCK", "echo C#; vim -c wq f.txt", "qa-h9 hash#4: # at the end of a word isn't a comment"],
+  ["BLOCK", "echo $#\nsed -i 's/a/b/' f.txt", "qa-h9 hash#5: $# then a newline"],
+  ["pass", "echo ${#x}\nls", "qa-h9 hash#6"],
+  ["pass", "echo a#b 'it is'", "qa-h9 hash#7: a mid-word # with a quote after it"],
+  ["pass", "echo a#'\nsed -i x f\n'", "qa-h9 hash#8: the quote after a# spans the sed line"]
+]

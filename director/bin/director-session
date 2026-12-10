@@ -8,7 +8,7 @@
 # How: herdr-core terminals labelled herdr.space=<id> / herdr.tab=<id> show up in the app, and
 # an id the app doesn't know yet becomes a new space and tab.
 set -e
-cwd=$PWD; name=; on=
+cwd=$PWD; name=; on=; receipt=
 while [ $# -gt 0 ]; do
   case "$1" in
     --cwd) cwd=$2; shift 2 ;;
@@ -17,6 +17,11 @@ while [ $# -gt 0 ]; do
     --name=*) name=${1#--name=}; shift ;;
     --on) on=$2; shift 2 ;;
     --on=*) on=${1#--on=}; shift ;;
+    --receipt)
+      receipt=${2-}
+      case "$receipt" in *[!0123456789abcdef]*) exit 2 ;; esac
+      [ "${#receipt}" -eq 64 ] || exit 2
+      shift 2 ;;
     -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     --) shift; break ;;
     *) break ;;
@@ -29,9 +34,15 @@ id="d$(date +%s)$$"
 help=$(hc run --help 2>&1 || true)
 has() { [ "$1" = -- ] && shift; printf '%s' "$help" | grep -q -- "$1"; }
 
-set -- --keep --cwd "$cwd" --label "herdr.space=$id" --label "herdr.tab=$id" -- "$@"
+set -- --cwd "$cwd" --label "herdr.space=$id" --label "herdr.tab=$id" -- "$@"
+if [ -n "$receipt" ]; then
+  set -- --label "process.director=$receipt" "$@"
+else
+  # An ordinary tab may recover to a shell. A managed Director ends with its worker.
+  set -- --keep "$@"
+fi
 [ -n "$on" ] && set -- --on "$on" "$@"
 [ -n "$name" ] && has -- --name && set -- --name "$name" "$@"
 # Started from inside an agent, hc records it as that agent's child; don't let it end with it.
 has --outlive-parent && set -- --outlive-parent "$@"
-exec hc run "$@"
+exec hc run --bg --json "$@"

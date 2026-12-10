@@ -13,6 +13,7 @@ export const BACKFILL_DAYS = 370;      // ROI compares its longest period (180 d
 export const FULL_EVERY = 7 * 24 * 3600000; // a weekly full re-read catches anything an incremental search missed
 export const TYPES_EVERY = 24 * 3600000;
 export const REVERTS_EVERY = 30 * 60000;
+export const SAVE_IDLE = 30 * 60000;    // an unchanged snapshot is still written this often, so a restart resumes near now
 const WINDOW_DAYS = 30;
 const BATCH = 6;                       // searches per GraphQL request                // backfill in created-date windows: search returns at most 1,000 per query
 
@@ -47,9 +48,12 @@ export function compactIssue(n) {
 export const ISSUE_FIELDS = `number title url state createdAt closedAt updatedAt body issueType { name } labels(first: 20) { nodes { name } }
   blockedBy(first: 50) { nodes { number state repository { nameWithOwner } } }`;
 
-/** The engine. deps: { graphql(query) -> data, exec(cmd, args, opts), readTextFile(path), writeTextFile(path, text, expected), dir() }. */
+/** The engine. deps: { graphql(query) -> data, exec(cmd, args, opts), readTextFile(path), writeTextFile(path, text), dir() }. */
 export function createSync(deps) {
-  const G = { repos: {}, busy: false, listeners: new Set(), texts: {} };
+  // Memory matters: mods share one 256 MiB engine, and a large snapshot is ~18 MiB parsed and ~12 MiB as text. So
+  // only the parsed snapshot is kept (never its text), and it's written only when something changed (or every
+  // SAVE_IDLE, so a restart resumes from near now), not on every two-minute sync.
+  const G = { repos: {}, busy: false, listeners: new Set(), savedAt: {} };
   const q = (s) => JSON.stringify(s);
   const path = (repo) => `${deps.dir()}/${repo.replace("/", "__")}.json`;
   const empty = (repo) => ({ schemaVersion: SCHEMA, repo, since: null, syncedAt: 0, fullAt: 0, typesAt: 0, revertsAt: 0, prs: {}, issues: {}, types: {}, reverts: [] });
@@ -59,20 +63,19 @@ export function createSync(deps) {
     let snap = null;
     try {
       const text = await deps.readTextFile(path(repo));
-      G.texts[repo] = text;
       snap = text ? JSON.parse(text) : null;
     } catch { snap = null; }
     G.repos[repo] = snap?.schemaVersion === SCHEMA && snap.repo === repo ? snap : empty(repo);
+    G.savedAt[repo] = G.repos[repo].syncedAt;
     return G.repos[repo];
   }
 
-  async function save(repo) {
-    const text = JSON.stringify(G.repos[repo]);
-    try { await deps.writeTextFile(path(repo), text, G.texts[repo] ?? null); G.texts[repo] = text; }
-    catch { // the file changed under us (another window): re-read what's there, then write over it
-      try { G.texts[repo] = await deps.readTextFile(path(repo)); await deps.writeTextFile(path(repo), text, G.texts[repo] ?? null); G.texts[repo] = text; } catch { /* next sync */ }
-    }
+  /** Writes the snapshot. A failure (e.g. out of memory) is thrown: it shows as this repository's error. */
+  async function save(repo, now = Date.now()) {
+    await deps.writeTextFile(path(repo), JSON.stringify(G.repos[repo]));
+    G.savedAt[repo] = now;
   }
+
 
   /** Runs search queries (aliased, all pages) and returns nodes per alias. jobs: [{ alias, query, fields, first }]. */
   async function search(jobs) {
@@ -136,13 +139,14 @@ export function createSync(deps) {
     }
     if (full) { s.fullAt = now; s.since = now - BACKFILL_DAYS * DAY; }
     s.syncedAt = now;
+    let extra = false; // types or reverts were read again
     // Issue types (colors) change rarely; revert commits pushed without a PR, every half hour.
     if (now - s.typesAt >= TYPES_EVERY) {
       try {
         const [owner, name] = repo.split("/");
         const d = await deps.graphql(`query { repository(owner: ${q(owner)}, name: ${q(name)}) { issueTypes(first: 25) { nodes { name color } } } }`);
         s.types = Object.fromEntries((d?.repository?.issueTypes?.nodes ?? []).filter((x) => x?.name).map((x) => [x.name, x.color ?? "GRAY"]));
-        s.typesAt = now;
+        s.typesAt = now; extra = true;
       } catch { /* keep the last */ }
     }
     if (now - s.revertsAt >= REVERTS_EVERY) {
@@ -150,11 +154,11 @@ export function createSync(deps) {
         const r = await deps.exec("gh", ["api", "-X", "GET", "search/commits", "-f", `q=repo:${repo} revert committer-date:>=${isoDay(now - BACKFILL_DAYS * DAY)}`, "-f", "per_page=100"], { timeout: 60000 });
         if (r.code === 0) {
           s.reverts = (JSON.parse(r.stdout).items ?? []).map((c) => ({ sha: c.sha, message: c.commit?.message ?? "", date: c.commit?.committer?.date ?? null, url: c.html_url }));
-          s.revertsAt = now;
+          s.revertsAt = now; extra = true;
         }
       } catch { /* next time */ }
     }
-    await save(repo); // even with nothing changed, syncedAt moved: a restart resumes from here
+    if (changed || full || extra || now - (G.savedAt[repo] ?? 0) >= SAVE_IDLE) await save(repo, now);
     if (changed || full) for (const f of G.listeners) { try { f(repo); } catch { /* a listener's problem */ } }
     return { changed, full };
   }
@@ -171,7 +175,7 @@ export function createSync(deps) {
           // Keep the error with the snapshot, so it shows in Director and survives a restart.
           out[r] = { error: String(e?.message ?? e) };
           const snap = await load(r).catch(() => null);
-          if (snap) { snap.lastError = { at: now, message: out[r].error.slice(0, 500) }; await save(r); }
+          if (snap) { snap.lastError = { at: now, message: out[r].error.slice(0, 500) }; await save(r).catch(() => {}); } // best effort: the error is already reported
         }
       }
     }

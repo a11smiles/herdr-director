@@ -1,0 +1,25 @@
+{
+  "path": "K/scripts/delegate",
+  "effects": "delegation",
+  "publishedSuite": "retained.delegate",
+  "cases": [
+    {
+      "name": "list tasks on an unconfigured machine",
+      "argv": [
+        "--list"
+      ],
+      "status": 0,
+      "stdout": "task summarize (up to 700 output tokens)\ntask extract (up to 900 output tokens)\ntask classify (up to 80 output tokens)\ntask commit-msg (up to 260 output tokens)\ntask explain-error (up to 300 output tokens)\nno endpoints on this machine (no ~/.process/machine.json)\n",
+      "stderr": ""
+    },
+    {
+      "name": "refuse an unknown task",
+      "argv": [
+        "unknown-task"
+      ],
+      "status": 1,
+      "stdout": "",
+      "stderr": "usage: delegate <summarize|extract|classify|commit-msg|explain-error> [options] [file ... | -]\n"
+    }
+  ]
+}

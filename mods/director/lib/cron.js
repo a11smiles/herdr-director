@@ -4,10 +4,11 @@
 function field(text, lo, hi) {
   const out = new Set();
   for (let part of text.split(",")) {
+    if (!/^(?:\*|[0-9]+(?:-[0-9]+)?)(?:\/[0-9]+)?$/.test(part)) throw new Error(`Invalid cron field "${text}"`);
     let step = 1;
     if (part.includes("/")) { const [p, s] = part.split("/"); part = p; step = Number(s); }
     let a, b;
-    if (part === "*" || part === "") { a = lo; b = hi; }
+    if (part === "*") { a = lo; b = hi; }
     else if (part.includes("-")) { [a, b] = part.split("-").map(Number); }
     else { a = Number(part); b = step > 1 ? hi : a; }
     if (![a, b, step].every(Number.isInteger) || a < lo || b > hi || a > b || step < 1) throw new Error(`"${text}" isn't valid here (${lo}–${hi})`);
@@ -36,7 +37,9 @@ export function nextCron(expr, from = Date.now()) {
   let c;
   try { c = parseCron(expr); } catch { return null; }
   const d = new Date(from); d.setSeconds(0, 0); d.setMinutes(d.getMinutes() + 1);
-  for (let i = 0; i < 366 * 24 * 60; i++) {
+  const deadline = new Date(from);
+  deadline.setFullYear(deadline.getFullYear() + 1);
+  while (d <= deadline) {
     if (matches(c, d)) return d.getTime();
     // Skip whole hours or days that can't match, so a yearly schedule doesn't take 500k steps.
     const day = c.dom.has(d.getDate()), wd = c.dow.has(d.getDay());

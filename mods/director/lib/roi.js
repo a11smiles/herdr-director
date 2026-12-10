@@ -17,7 +17,7 @@ import * as fs from "fs/promises";
 
 // Published API prices, $ per million tokens (input, cached input, output), used for the API-equivalent
 // figures only. Claude: Anthropic's model pricing (cached 2026-11-03); OpenAI: its API pricing page, standard
-// tier (read 2026-11-20). A key matches any model name that starts with it; config.json "roi.apiEquivalent"
+// tier (https://developers.openai.com/api/docs/pricing, checked 2026-12-09). A key matches any model name that starts with it; config.json "roi.apiEquivalent"
 // overrides or adds entries.
 export const DEFAULT_PRICES = {
   "claude-fable-5-2": { input: 8, cachedInput: 0.2, output: 40 },
@@ -25,6 +25,10 @@ export const DEFAULT_PRICES = {
   "claude-sonnet-5-5": { input: 2, cachedInput: 0.1, output: 10 },
   "claude-haiku-5-5": { input: 0.1, cachedInput: 0.01, output: 0.5 },
   "gpt-6-astra": { input: 10, cachedInput: 1, output: 50 },
+  "gpt-6.2-astra": { input: 8, cachedInput: 0.4, output: 40 },
+  "gpt-6.2-sol": { input: 2, cachedInput: 0.1, output: 10 },
+  "gpt-6.1-terra": { input: 1, cachedInput: 0.05, output: 5 },
+  "gpt-5.6-luna": { input: 0.2, cachedInput: 0.02, output: 1.2 },
   "gpt-6.1-sol": { input: 2, cachedInput: 0.1, output: 10 },
   "gpt-6-sol": { input: 2, cachedInput: 0.2, output: 10 },
   "gpt-6-luna": { input: 0.1, cachedInput: 0.01, output: 0.5 },
@@ -198,6 +202,25 @@ async function limited(key, f) {
   try { return await f(); } finally { s.n -= 1; s.waiting.shift()?.(); }
 }
 
+async function collectLedger(st, dir, machine) {
+  if (Date.now() - (st.collectedAt ?? 0) < 60 * 60000) return null;
+  st.collectedAt = Date.now();
+  const options = { on: machine, timeout: 600000 };
+  try {
+    const helper = await readTextFile(appHome() + "/director/bin/roi-ledger.py");
+    if (!helper) throw new Error("ROI ledger helper is missing");
+    const collector = st.home + "/.process/scripts/agent-ledger";
+    const installed = await exec("test", ["-x", collector], options);
+    if (installed.code !== 0) throw new Error("Session ledger collector is unavailable on this machine");
+    const first = isoDay(Date.now() - 2 * Math.max(...PERIODS) * DAY);
+    const result = await exec("python3", ["-I", "-c", helper, collector, dir, first, isoDay(Date.now())], options);
+    if (result.code !== 0) throw new Error("Session ledger collection failed (exit " + result.code + ")");
+    st.collectionError = null;
+    return result.stdout.trim();
+  } catch (e) { st.collectionError = String(e?.message ?? e); }
+  return null;
+}
+
 async function loadFiles(kind, since) {
   R.filesBusy[kind] = true;
   const days = [];
@@ -212,17 +235,18 @@ async function loadFiles(kind, since) {
       st.home ??= await machineHome(m.name);
       if (!st.home) throw new Error("couldn't find its home folder");
       const dir = DIRS[kind].replace("~", st.home);
-      const todo = days.filter((d) => !st.days[d] || d >= recent);
+      const collectedSince = kind === "ledger" ? await collectLedger(st, dir, m.name) : null;
+      const todo = days.filter((d) => !st.days[d] || d >= recent || (collectedSince && d >= collectedSince));
       for (let i = 0; i < todo.length; i += 8) {
         await Promise.all(todo.slice(i, i + 8).map(async (d) => {
           const text = await limited(key, () => readTextFile(`${dir}/${d}.jsonl`, { on: m.name ?? undefined }));
           const lines = [];
           if (text) for (const ln of text.split("\n")) { if (!ln.trim()) continue; try { lines.push(JSON.parse(ln)); } catch { /* skip a bad line */ } }
-          if (!st.days[d] || st.days[d].lines.length !== lines.length) changed = true;
-          st.days[d] = { at: Date.now(), lines, present: text != null };
+          if (!st.days[d] || st.days[d].text !== text) changed = true;
+          st.days[d] = { at: Date.now(), lines, text, present: text != null };
         }));
       }
-      st.error = null;
+      st.error = st.collectionError ?? null;
     } catch (e) { st.error = String(e?.message ?? e); }
   }));
   R.filesAt[kind] = Date.now();

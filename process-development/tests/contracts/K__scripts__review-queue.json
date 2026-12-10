@@ -1,0 +1,13 @@
+{
+  "path": "K/scripts/review-queue",
+  "effects": "project-native-suite",
+  "nativeSuite": "run_review_queue.py",
+  "nativeCases": 101,
+  "refusal": {
+    "argv": [
+      "--invalid"
+    ],
+    "status": 1,
+    "usage": "usage: review-queue"
+  }
+}

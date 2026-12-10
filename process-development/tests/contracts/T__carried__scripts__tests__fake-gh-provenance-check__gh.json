@@ -1,0 +1,29 @@
+{
+  "entry": "scripts/tests/fake-gh-provenance-check/gh",
+  "state": {
+    "slug": "org/project",
+    "items": {
+      "7": {
+        "kind": "pr",
+        "body": "report",
+        "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    }
+  },
+  "argv": [
+    "pr",
+    "view",
+    "7",
+    "--repo",
+    "org/project",
+    "--json",
+    "body,headRefOid,number"
+  ],
+  "reply": {
+    "number": 7,
+    "body": "report",
+    "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "callLog": "words",
+  "unknownExit": 1
+}

@@ -1,0 +1,212 @@
+{
+  "schema": 1,
+  "transitions": [
+    ["planned", "claim", ["director"], "planning"],
+    ["planning", "approve-plan", ["codex-reviewer"], "developing"],
+    ["developing", "submit", ["developer"], "conformance"],
+    ["conformance", "conform", ["reviewer"], "qa"],
+    ["qa", "qa-accept", ["qa-analyst"], "completion"],
+    ["completion", "complete", ["application-architect", "project-manager"], "complete"],
+    ["complete", "ready", ["codex-reviewer"], "ready"],
+    ["complete", "reject", ["codex-reviewer"], "not-ready"],
+    ["ready", "include", ["codex-train-operator"], "on-train"],
+    ["on-train", "drop", ["codex-train-operator"], "not-ready"],
+    ["on-train", "merge", ["codex-train-operator"], "merged"],
+    ["merged", "close", ["product-owner"], "done"]
+  ],
+  "common": [
+    "schema",
+    "operation",
+    "project"
+  ],
+  "operations": {
+    "start": {
+      "principal": "process-owner",
+      "effect": "claim Director ownership",
+      "required": [
+        "revision",
+        "machine",
+        "terminal",
+        "expires"
+      ],
+      "optional": []
+    },
+    "retire": {
+      "principal": "director-retirement",
+      "effect": "retire the current Director",
+      "required": [
+        "revision",
+        "machine",
+        "terminal",
+        "expires",
+        "successor"
+      ],
+      "optional": []
+    },
+    "resume": {
+      "principal": "process-owner",
+      "effect": "read Director recovery",
+      "required": [
+        "epoch",
+        "machine",
+        "terminal"
+      ],
+      "optional": []
+    },
+    "dispatch": {
+      "principal": "process-owner",
+      "effect": "reserve a stage and deliver its grant",
+      "required": [
+        "issue",
+        "stage",
+        "cause",
+        "epoch",
+        "expires",
+        "target"
+      ],
+      "optional": []
+    },
+    "ack": {
+      "principal": "worker-{cause}",
+      "effect": "acknowledge a delivered grant",
+      "required": [
+        "issue",
+        "stage",
+        "cause",
+        "epoch",
+        "expires",
+        "target"
+      ],
+      "optional": ["coaching"]
+    },
+    "settle": {
+      "principal": "worker-{cause}",
+      "effect": "settle the granted stage",
+      "required": [
+        "issue",
+        "stage",
+        "cause",
+        "epoch",
+        "expires",
+        "target"
+      ],
+      "optional": [
+        "assessment",
+        "attribution",
+        "coaching",
+        "finding",
+        "head"
+      ]
+    },
+    "register-task": {
+      "principal": "process-scope",
+      "effect": "register measured task criteria",
+      "required": [
+        "issue",
+        "epoch",
+        "criteria",
+        "evidence",
+        "expires",
+        "history"
+      ],
+      "optional": [
+        "resources",
+        "source"
+      ]
+    },
+    "submit-plan": {
+      "principal": "process-scope",
+      "effect": "register candidate plan bytes",
+      "required": [
+        "issue",
+        "epoch",
+        "previous",
+        "text",
+        "expires"
+      ],
+      "optional": []
+    },
+    "authorize-successor": {
+      "principal": "process-scope",
+      "effect": "record a successor scope",
+      "required": [
+        "issue",
+        "epoch",
+        "expires",
+        "approved",
+        "criteria",
+        "resources",
+        "source",
+        "reason"
+      ],
+      "optional": []
+    },
+    "resolve-plan-history": {
+      "principal": "process-scope",
+      "effect": "resolve the measured plan history",
+      "required": [
+        "issue",
+        "epoch",
+        "expires",
+        "history",
+        "retain",
+        "text",
+        "reason",
+        "source"
+      ],
+      "optional": []
+    },
+    "release-claims": {
+      "principal": "process-scope",
+      "effect": "release measured file claims",
+      "required": [
+        "issue",
+        "epoch",
+        "expires",
+        "scope",
+        "evidence",
+        "files",
+        "reason"
+      ],
+      "optional": []
+    },
+    "remeasure-finding": {
+      "principal": "process-evidence",
+      "effect": "archive independent remeasurement",
+      "required": [
+        "issue",
+        "epoch",
+        "expires",
+        "receipt",
+        "head",
+        "criterion",
+        "check",
+        "observed"
+      ],
+      "optional": []
+    },
+    "correct-finding": {
+      "principal": "process-owner",
+      "effect": "authorize a scoped correction",
+      "required": [
+        "issue",
+        "epoch",
+        "receipt",
+        "expires"
+      ],
+      "optional": []
+    },
+    "issue-review-permit": {
+      "principal": "process-owner",
+      "effect": "issue an exact candidate review permit",
+      "required": [
+        "epoch",
+        "subject",
+        "source",
+        "reason",
+        "expires"
+      ],
+      "optional": []
+    }
+  }
+}

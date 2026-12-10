@@ -1,6 +1,7 @@
 # Tests for director/bin/director-ask: a question for the person in Herdr's Alerts view, answered by a digit or text.
 # Run: python3 -I tests/unit/director_ask.test.py
 import os, pty, select, subprocess, sys, tempfile, time, unittest
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ASK = os.path.join(HERE, "..", "..", "director", "bin", "director-ask")
@@ -44,6 +45,29 @@ def ask(typed, env_id="t1", extra=(), args=("q1", "Title", "The question", *OPTS
 
 
 class Ask(unittest.TestCase):
+    def test_relocated_project_ruling_takes_precedence_in_the_registered_tree(self):
+        import json
+        code = "import runpy,sys; print(runpy.run_path(sys.argv[1])['check_disposition'](['#42']))"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            git = ["git", "-C", folder, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost",
+                   "-c", "core.hooksPath=/dev/null"]
+            subprocess.run([*git, "init", "-q"], check=True)
+            legacy = root / ".process/project/review-dispositions.json"
+            legacy.parent.mkdir(parents=True)
+            (root / ".process/project.json").write_text(json.dumps({"repository": {"defaultBranch": "trunk"}}))
+            legacy.write_text('{"42":1}')
+            moved = root / "tools/review-dispositions.json"
+            moved.parent.mkdir()
+            for update, expected in ((False, "42"), (True, "None")):
+                if update:
+                    moved.write_text('{"43":2}')
+                subprocess.run([*git, "add", "."], check=True)
+                subprocess.run([*git, "commit", "-qm", "Ruling"], check=True)
+                subprocess.run([*git, "update-ref", "refs/remotes/origin/trunk", "HEAD"], check=True)
+                result = subprocess.check_output([sys.executable, "-IB", "-c", code, ASK], cwd=root, text=True)
+                self.assertEqual(result.strip(), expected)
+
     def test_refuses_outside_herdr(self):
         code, out = ask(None, env_id=None)
         self.assertEqual(code, 2)
@@ -65,13 +89,36 @@ class Ask(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertRegex(out, r"ANSWER q1: Amend the criterion \(received by \d\d:\d\d:\d\d\)")
 
+    def test_click_when_alert_becomes_visible_is_received(self):
+        # Deliver the option key synchronously at publication on a real terminal.
+        code = """import os, runpy, sys
+main = runpy.run_path(sys.argv[1])['main']
+def publish(state, extra=''):
+    if state == 'blocked':
+        os.write(int(sys.argv[2]), b'2')
+main.__globals__['report'] = publish
+sys.exit(main(['q1', 'Title', 'The question', *sys.argv[3:]]))
+"""
+        master, slave = pty.openpty()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                done = subprocess.run([sys.executable, "-I", "-c", code, ASK, str(master), *OPTS],
+                                      stdin=slave, capture_output=True, pass_fds=(master,), cwd=folder,
+                                      env=dict(os.environ, HC_TERMINAL_ID="fixture"), text=True, timeout=5)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("ANSWER q1: Amend the criterion", done.stdout)
+        finally:
+            os.close(slave)
+            os.close(master)
+
     def test_digit_then_enter_answers_the_same(self):
         _, out = ask("1\n")
         self.assertIn("ANSWER q1: Apply the ruling", out)
 
     def test_typed_text_answers_when_enter_is_pressed(self):
-        _, out = ask("use plan v5 instead\n")
-        self.assertIn("ANSWER q1: use plan v5 instead", out)
+        code, out = ask("Évaluer le plan v5\n")
+        self.assertEqual(code, 0, out)
+        self.assertIn("ANSWER q1: Évaluer le plan v5", out)
 
     def test_a_number_beyond_the_options_is_a_typed_answer(self):
         _, out = ask("7\n")

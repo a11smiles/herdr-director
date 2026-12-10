@@ -1,0 +1,4 @@
+{
+  "entry": "scripts/tests/run_sql_pool_leases.py",
+  "tests": 7
+}

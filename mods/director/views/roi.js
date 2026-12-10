@@ -264,13 +264,13 @@ function acceptanceChart(M) {
 
 function valueChart(M) {
   let paid = 0, api = 0;
-  const xs = M.trend, P = [], A = [];
+  const xs = M.trend.filter(b => b.apiEq != null), P = [], A = [];
   for (const b of xs) { paid += b.aiPaid || 0; api += b.apiEq || 0; P.push(paid); A.push(api); }
   const any = api > 0 || paid > 0;
   return frame("roi-val", "What you paid vs. API prices", null, [["Paid", PALETTE[3], "line"], ["Same tokens at API prices", PALETTE[0], "line"]],
     any && xs.length > 1 ? lineChart("roi-val-l", xs, [{ name: "Paid", values: P, color: PALETTE[3] }, { name: "At API prices", values: A, color: PALETTE[0] }], { fmt: money, xLabel: bucketLabel })
-      : muted("Set your plans in Cost inputs to compare."), null,
-    "Cumulative over the period. Paid: your agent plans and overages. API prices: the same tokens at the published per-token rates for Claude and OpenAI models (built in; override in config.json).");
+      : muted(xs.length < 2 ? "Two periods with priced token usage are needed to draw the comparison." : "Set your plans in Cost inputs to compare."), null,
+    "Cumulative for periods with priced usage. Paid includes agent plans and overages. API prices use the configured per-token rates.");
 }
 
 function costByLineChart(M) {

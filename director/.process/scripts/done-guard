@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# List the tracker's Done items whose closing pull request isn't merged, or that have none, with each PR's number and
+# state. Changes no status. Usage: done-guard (no arguments).
+# The tracker, repository and status names are .process/project.json's; without a tracker key it exits 0 with no
+# output. The logic and the exit codes are in done-guard.py.
+# -X pycache_prefix=<nowhere> makes Python ignore every __pycache__ in the checkout, since -B only stops writing one.
+exec python3 -I -B -X pycache_prefix=/nonexistent/no-bytecode "$(dirname "$0")/done-guard.py" "$@"

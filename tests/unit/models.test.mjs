@@ -27,6 +27,13 @@ await test("a past iteration burns down over its whole length, from what it star
   assert.equal(b.rem.points[13], 2);
 });
 
+await test("a past iteration's last day counts items finished after it ended", async () => {
+  const past = iter("Iteration 1", -30);
+  const b = burndownFor(past, [item(1, past, -25), item(2, past, -5), item(3, past, null)], NOW);
+  assert.equal(b.rem.count[13], 1);
+  assert.equal(b.open.length, 1);
+});
+
 await test("the current iteration stops at today", async () => {
   const cur = iter("Iteration 3", -3);
   const b = burndownFor(cur, [item(1, cur, -1), item(2, cur, null)], NOW);

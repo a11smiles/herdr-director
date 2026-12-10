@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""A fake `codex` for run_plan_review.py (PLAN_REVIEW_CODEX points at it). `--version` prints "codex-cli fake 1.0".
+`exec ... -o <file> -` reads the prompt from stdin, appends one line to the file named by FAKE_CODEX_LOG (the
+prompt's length, then the arguments as JSON), and answers from FAKE_CODEX_QUEUE, a folder of files 1, 2, 3 ...: the
+Nth call writes file N's bytes to the -o file (the last file answers every later call). FAKE_CODEX_SLEEP makes it
+sleep that many seconds first; FAKE_CODEX_EXIT makes it exit with that code after writing; FAKE_CODEX_STDERR makes it
+print that text to stderr; FAKE_CODEX_NOANSWER makes it write no -o file at all. With --json it prints events on
+stdout before anything else, as `codex exec --json` does: FAKE_CODEX_EVENTS (raw text, may be empty) when set, else
+one `thread.started` event whose thread_id is `fake-thread-<call number>`."""
+import json
+import os
+import sys
+import time
+
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("codex-cli fake 1.0")
+    sys.exit(0)
+prompt = sys.stdin.read()
+log = os.environ["FAKE_CODEX_LOG"]
+with open(log, "a", encoding="utf-8") as f:
+    f.write(json.dumps({"args": args, "prompt": prompt}) + "\n")
+with open(log, encoding="utf-8") as f:
+    call = len(f.readlines())
+if "--json" in args:
+    events = os.environ.get("FAKE_CODEX_EVENTS")
+    sys.stdout.write(events if events is not None else
+                     json.dumps({"type": "thread.started", "thread_id": "fake-thread-%d" % call}) + "\n")
+    sys.stdout.flush()
+time.sleep(float(os.environ.get("FAKE_CODEX_SLEEP", "0")))
+queue = os.environ["FAKE_CODEX_QUEUE"]
+names = sorted(os.listdir(queue), key=int)
+chosen = names[min(call, len(names)) - 1]
+with open(os.path.join(queue, chosen), "rb") as f:
+    reply = f.read()
+if os.environ.get("FAKE_CODEX_STDERR"):
+    sys.stderr.write(os.environ["FAKE_CODEX_STDERR"] + "\n")
+if not os.environ.get("FAKE_CODEX_NOANSWER"):
+    with open(args[args.index("-o") + 1], "wb") as f:
+        f.write(reply)
+sys.exit(int(os.environ.get("FAKE_CODEX_EXIT", "0")))

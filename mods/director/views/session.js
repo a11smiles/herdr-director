@@ -83,7 +83,7 @@ export const agentTabs = {
     const t = theme(), s = activeSession();
     if (!s) return div();
     const f = focused();
-    const tabs = [...s.agents.map((a, i) => ({ ...a, label: agentTabLabel(a, i) })), ...s.kids.map((k) => ({ ...k, label: k.name, sub: true }))];
+    const tabs = [...s.agents.map((a, i) => ({ ...a, label: agentTabLabel(a, i) })), ...s.kids.map((k) => ({ ...k, label: k.name, sub: !k.tab }))];
     return h_flex().size_full().gap(2).items_end().overflow_x_scrollbar().border_b(1).border_color(t.border)
       .children(tabs.map((a) => {
         const on = f?.terminal === a.address;
@@ -279,7 +279,10 @@ export const pr = {
     if (!s.repo || !s.branch) return empty("This session has no GitHub repo or branch yet.");
     const p = prOf(s);
     if (!p || (Date.now() - p.at > 60000 && !p.loading)) cx.spawn(async () => loadPr(s));
-    const primary = s.agents[0];
+    const primary = s.agents.find((agent) => {
+      const terminal = terminals().find((entry) => entry.address === agent.address);
+      return terminal && !terminal.labels?.["process.director"];
+    });
     const ask = (text) => () => primary ? sendText(primary.address, text).catch((e) => toastError("Couldn't send", e)) : null;
     if (!p || p.loading && !p.pr) return page("pr", muted("Looking for a pull request…"));
     if (p.error) return page("pr", panel("pr-err", null, div().text_color("#F2705F").text_size(12.5).child(p.error)));

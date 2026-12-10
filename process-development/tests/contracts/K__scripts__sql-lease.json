@@ -1,0 +1,17 @@
+{
+  "path": "K/scripts/sql-lease",
+  "effects": "project-sql-lease",
+  "free": {
+    "status": 0,
+    "stdout": "free: 5 of 5 pools\n"
+  },
+  "run": {
+    "argv": [
+      "run",
+      "--task",
+      "42"
+    ],
+    "status": 19,
+    "stdout": "pool-1\n"
+  }
+}

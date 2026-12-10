@@ -1,0 +1,26 @@
+{
+  "path": "K/scripts/set_status.py",
+  "effects": "tracker-status",
+  "cases": [
+    {
+      "name": "skip a project without a tracker",
+      "argv": [
+        "12",
+        "Planned"
+      ],
+      "status": 0,
+      "stdout": "",
+      "stderr": "set-status: skipped: no tracker (project.json has no \"tracker\" key)\n"
+    },
+    {
+      "name": "refuse a user-owned status before tracker access",
+      "argv": [
+        "12",
+        "Done"
+      ],
+      "status": 2,
+      "stdout": "",
+      "stderr": "Only the user sets Done.\n"
+    }
+  ]
+}

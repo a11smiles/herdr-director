@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Launch admission snapshot; usage and exits are documented in launch-rules.md.
+exec python3 -I -B -X pycache_prefix=/nonexistent/launch-rules-no-bytecode "$(dirname "$0")/launch-rules.py" "$@"

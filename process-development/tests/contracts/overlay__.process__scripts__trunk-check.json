@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/trunk-check",
+  "uses": "K__scripts__trunk-check.json"
+}

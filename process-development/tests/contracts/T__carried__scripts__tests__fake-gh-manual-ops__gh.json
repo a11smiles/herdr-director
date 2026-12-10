@@ -1,0 +1,5 @@
+{
+  "entry": "scripts/tests/fake-gh-manual-ops/gh",
+  "accepted": ["issue", "view", "7", "--repo", "Org/repo", "--json", "state,issueType,body"],
+  "refused": ["issue", "close", "7"]
+}

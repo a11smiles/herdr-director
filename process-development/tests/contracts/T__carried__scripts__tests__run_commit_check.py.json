@@ -1,0 +1,4 @@
+{
+  "entry": "scripts/tests/run_commit_check.py",
+  "tests": 72
+}

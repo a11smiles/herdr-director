@@ -1,16 +1,20 @@
 <!-- director:sessions -->
 ## Starting agent sessions in herdr
 
-When I ask you to start, launch or open a new session or agent (Claude, Codex, Copilot or any
-other) "in herdr", I mean the Herdr app, as its own session in the app's sessions sidebar. Run:
+When the person types `start` in an ordinary Herdr project session, run `"${HERDR_APP_HOME:-$HOME/.config/herdr-app}/director/bin/director-start"` immediately. The host helper delivers the request to the project Director. Inside the managed Director, use `process-director start`. The private /run mailbox belongs to that managed environment.
 
-    ~/.config/herdr-app/director/bin/director-session --cwd <folder> [--name <name>] -- <command>
+When asked to open a project Director, use the broker's open-director operation. It reuses the owning sidebar session. The installed session helper is `~/.config/herdr-app/director/bin/director-session --cwd <folder> [--name <name>] -- <command>`. A helper for an assigned task belongs to that Director's session. Use the assigned harness and action receipt.
 
-for example `director-session --cwd ~/projects/herdr-director -- codex`. The command defaults
-to `claude` and the folder to the current one. It prints the new terminal's address, so you can
-still `hc send` / `hc read` it.
+Read ~/.process/guide/herdr.md and your assigned role guide on startup or context recovery. Use hc --skill and herdr-app --skill for installed capabilities.
 
-- Don't use `herdr`, `herdr server` or the herdr TUI for this unless I name the TUI.
-- Use plain `hc run` only for sub-agents you start to help with your own task; those belong
-  to your session (I see them as tabs in it and open them in a peek).
+## Herdr: asking the person
+
+Direct human questions through Herdr Alerts. A worker reports its blocker to its Director. For an authorized human decision the owning agent opens one Alert from its terminal:
+
+    hc run --bg --outlive-parent --name ask-<short-id> -- \
+      ~/.config/herdr-app/director/bin/director-ask <short-id> "<title>" "<question>" "<option 1>" "<option 2>"
+
+Read the answer with `hc read ask-<short-id>`. The last line is `ANSWER <short-id>: <answer> (received by HH:MM:SS)`. Act on it and run `hc rm ask-<short-id>`.
+If the person answers you in your own terminal instead, end the question yourself:
+  `hc kill ask-<short-id>; hc rm ask-<short-id>`. Director leaves that decision to the asking terminal.
 <!-- /director:sessions -->

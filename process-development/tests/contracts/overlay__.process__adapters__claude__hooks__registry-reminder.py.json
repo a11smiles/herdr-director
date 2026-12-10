@@ -1,0 +1,20 @@
+{
+  "entry": ".process/adapters/claude/hooks/registry-reminder.py",
+  "cases": [
+    {
+      "name": "normal state advice",
+      "event": {},
+      "status": 0,
+      "stream": "stdout",
+      "contains": "State:"
+    },
+    {
+      "name": "invalid project configuration gives a diagnostic",
+      "event": {},
+      "status": 0,
+      "stream": "stdout",
+      "contains": "project.json",
+      "alter": "config"
+    }
+  ]
+}

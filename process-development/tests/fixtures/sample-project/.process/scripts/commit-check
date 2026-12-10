@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Check each commit a branch has since the default branch, and its pull request body, for the delivery lines (Lane:,
+# Refs, closing keyword, branch number) before a push. It changes nothing. Usage: commit-check [--base <ref>]
+# [--branch <name>] [--body-file <file>] [<head>], or commit-check --pre-push <remote> <url> (the hook form, reading
+# git's pushed refs on stdin). The logic and exit codes are in commit-check.py. -B and the pycache prefix keep Python
+# from writing or loading bytecode in the checkout.
+exec python3 -I -B -X pycache_prefix=/nonexistent/commit-check-no-bytecode "$(dirname "$0")/commit-check.py" "$@"

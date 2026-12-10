@@ -1,0 +1,40 @@
+{
+  "path": "K/scripts/criteria.py",
+  "effects": "read-only",
+  "cases": [
+    {
+      "name": "criterion text edit leaves QA checkbox open",
+      "files": {
+        "issue before.md": "### Acceptance criteria\n- [ ] 1. Show the receipt.\n",
+        "issue after.md": "### Acceptance criteria\n- [ ] 1. Show its receipt.\n"
+      },
+      "argv": [
+        "edit-check",
+        "issue before.md",
+        "issue after.md",
+        "--by",
+        "developer"
+      ],
+      "status": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "name": "developer cannot self-certify a task",
+      "files": {
+        "issue before.md": "### Acceptance criteria\n- [ ] 1. Show the receipt.\n",
+        "issue after.md": "### Acceptance criteria\n- [x] 1. Show the receipt.\n"
+      },
+      "argv": [
+        "edit-check",
+        "issue before.md",
+        "issue after.md",
+        "--by",
+        "developer"
+      ],
+      "status": 2,
+      "stdout": "",
+      "stderr": "criteria: refused: developer changed the box of criterion 1: only QA ticks or unticks a criterion box (definitions/definition-of-complete.md, \"Who edits the criteria boxes\")\n"
+    }
+  ]
+}

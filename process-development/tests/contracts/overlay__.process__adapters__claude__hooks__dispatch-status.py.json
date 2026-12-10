@@ -1,0 +1,31 @@
+{
+  "entry": ".process/adapters/claude/hooks/dispatch-status.py",
+  "cases": [
+    {
+      "name": "unrelated tool passes",
+      "event": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo fixture"
+        }
+      },
+      "status": 0,
+      "stream": "stdout",
+      "contains": "",
+      "quiet": true
+    },
+    {
+      "name": "missing task blocks developer dispatch",
+      "event": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "csharp-api-developer",
+          "prompt": "Implement."
+        }
+      },
+      "status": 2,
+      "stream": "stderr",
+      "contains": "Task: #NNN"
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+FOLDERS = (("scripts", preflight.RUNNERS), ("hooks", os.path.join(".claude", "hooks", "tests")),
+           ("process", os.path.join(".process", "scripts", "tests")),
+           ("codex", ".process/adapters/codex/scripts/tests"))

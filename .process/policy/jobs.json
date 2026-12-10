@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "jobs": {
+    "completed-work-review": {"role":"codex-reviewer","group":"train"},
+    "train-build": {"role":"codex-train-operator","group":"train"},
+    "train-promotion": {"role":"codex-train-operator","group":"train"},
+    "review-repair": {"role":"application-architect","group":"session-timers"},
+    "progress": {"role":"application-architect","group":"session-timers"},
+    "coaching": {"role":"performance-coach","group":"session-timers"},
+    "question-sweep": {"role":"business-analyst","group":"session-timers"},
+    "stall-watchdog": {"role":"director","group":"session-timers"}
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "path": "K/scripts/agent-note",
+  "effects": "agent-attribution",
+  "cases": [
+    {
+      "name": "unattributed commit writes no agent note",
+      "argv": [
+        "record",
+        "--json"
+      ],
+      "status": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "name": "refuse unknown note command",
+      "argv": [
+        "--oops"
+      ],
+      "status": 2,
+      "stdout": "",
+      "stderr": "usage: agent-note record [--json] | agent-note detect [--json] | agent-note push-notes <remote> | agent-note declare <agent>\n"
+    }
+  ]
+}

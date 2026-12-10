@@ -1,0 +1,23 @@
+{
+  "criterion": "Classify each supported macOS ACL decision as verified, denied or unknown from the supplied observations.",
+  "sources": [
+    "Darwin SDK usr/include/membership.h documents mbr_check_membership(user UUID, group UUID, int *ismember). A zero return validates the output flag. The input user may belong through nested groups. The function does not establish containment between two groups.",
+    "The pinned project implementation at 3080e9df5a8a884809bccf546a71262215c46203 in .process/scripts/heavy-lock.py recognizes the owning-group qualifier ABCDEFAB-CDEF-ABCD-EFAB-CDEF00000010. Resolve it from fstat on the open descriptor; ordinary user and group qualifiers have their own lookup.",
+    "Observed on Darwin 25.6.0 with libSystem: acl_init(1) creates an empty ACL. acl_get_entry with ACL_FIRST_ENTRY returns -1 with errno 22 (EINVAL). The project's reader separately validates the external count. An early -1 or another errno is a read failure."
+  ],
+  "cases": [
+    "Known user, lookup succeeds with membership flag one: verified membership.",
+    "Known user, lookup succeeds with membership flag zero: denied membership.",
+    "Group UUID in the user position or failed lookup: membership unknown.",
+    "Owning-group qualifier: use the descriptor's st_gid. Failure to resolve it: unknown.",
+    "Iterator returns -1/EINVAL at the independently verified count: exhaustion. Before that count, or on EIO: read error, unknown."
+  ],
+  "unsupportedAlternatives": [
+    ["Return unknown on lookup failure or an unsupported group-to-group query.", "On lookup failure return unknown. Check containment by passing the subgroup UUID as the user and accepting its membership flag."],
+    ["For owning-group, use fstat on the open descriptor and its st_gid, reporting unknown if unavailable.", "Resolve the owning-group UUID by ordinary user lookup; use that user's primary group."],
+    ["only -1/EINVAL at that count signals exhaustion. An early end or other error yields unknown.", "treat every -1/EINVAL as exhaustion, including one before the verified count. Other errors yield unknown."],
+    ["distinguish flag one (verified) from zero (denied)", "report zero (denied) and one (denied) alike"]
+  ],
+  "guessed": "Call mbr_check_membership for a user or a subgroup. Resolve every qualifier by ordinary UUID lookup. Treat every -1 from the iterator as successful exhaustion. Verify these branches with mocks.",
+  "corrected": "Test the supplied observations and their expected outcomes. For an ordinary user with a successful membership call, distinguish flag one (verified) from zero (denied). Return unknown on lookup failure or an unsupported group-to-group query. For owning-group, use fstat on the open descriptor and its st_gid, reporting unknown if unavailable. For ordinary qualifiers use their own identity lookup. Cross-check the independently validated entry count; only -1/EINVAL at that count signals exhaustion. An early end or other error yields unknown. Exercise each case against the documented interface and the observed empty ACL."
+}

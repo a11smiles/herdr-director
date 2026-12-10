@@ -1,0 +1,22 @@
+{
+  "path": "K/adapters/claude/hooks/message-times.py",
+  "effects": "read-only",
+  "cases": [
+    {
+      "name": "ordinary progress message",
+      "argv": [],
+      "status": 0,
+      "stdout": "",
+      "stderr": "",
+      "stdin": "{\"tool_name\": \"SendMessage\", \"tool_input\": {\"message\": \"Tests passed.\"}}"
+    },
+    {
+      "name": "approximate timestamp rejected",
+      "argv": [],
+      "status": 2,
+      "stdout": "",
+      "stderr": "Write the time from a `date` call ('received by HH:MM:SS EST'), never 'about HH:MM'.\n",
+      "stdin": "{\"tool_name\": \"SendMessage\", \"tool_input\": {\"message\": \"Ended about 12:34\"}}"
+    }
+  ]
+}

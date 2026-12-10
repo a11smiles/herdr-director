@@ -1,0 +1,4 @@
+{
+  "entry": ".process/scripts/suite-split",
+  "uses": "K__scripts__suite-split.json"
+}
