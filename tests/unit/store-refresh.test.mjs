@@ -217,3 +217,82 @@ test("startLoops runs once, ticks every job through its stand-ins and marks the 
     assert.deepEqual(S.last, {});
   } finally { globalThis.__checking = true; S.loopsStarted = false; }
 });
+
+const projectReply = (items, hasNext = false) => ({ data: { repositoryOwner: { projectV2: { id: "P", title: "Plan", url: "u",
+  fields: { nodes: [null, { id: "F", name: "Status", options: [{ id: "o1", name: "Todo" }, { id: "o2", name: "Done" }] },
+    { id: "I", name: "Iteration", configuration: { iterations: [{ id: "i1", title: "It 1", startDate: "2026-01-01", duration: 14 }], completedIterations: [] } }] },
+  items: { pageInfo: { hasNextPage: hasNext, endCursor: "c1" }, nodes: items } } } } });
+const issueNode = (n, extra = {}) => ({ id: `item${n}`, fieldValues: { nodes: [null, { field: { name: "Status" }, name: "Todo", updatedAt: "2026-01-02T00:00:00Z" },
+  { field: { name: "Iteration" }, title: "It 1", startDate: "2026-01-01", duration: 14, iterationId: "i1" }, { field: { name: "Estimate" }, number: 3 },
+  { field: { name: "Start date" }, date: "2026-01-01" }, { field: { name: "Target date" }, date: "2026-01-09" }, { field: {} }] },
+  content: { __typename: "Issue", number: n, title: `I${n}`, url: "u", state: "OPEN", createdAt: "2026-01-01T00:00:00Z", closedAt: null, updatedAt: "2026-01-03T00:00:00Z",
+    issueType: { name: "Task" }, repository: { nameWithOwner: "o/a" }, parent: { number: 1, title: "P", issueType: null }, labels: { nodes: [{ name: "x", color: "fff" }] }, ...extra } });
+
+test("refreshGithub pages a project, rebuilds iterations, caches it and reuses it on an incremental read", async () => {
+  globalThis.__checking = false;
+  try {
+    files.set(`${dir}/config.json`, JSON.stringify({ repos: [{ repo: "o/a", project: { owner: "o", number: 1 } }, { repo: "o/b" }], fields: { status: "Status", iteration: "Iteration", estimate: "Estimate", start: "Start date", target: "Target date" } }));
+    await st.loadConfig();
+    assert.equal(st.configured(), true);
+    let page = 0;
+    const seen = [];
+    answers.push([(c, a) => c === "gh" && a.join(" ").includes("projectV2(number"), (c, a) => {
+      seen.push(a.filter((x) => x.startsWith("filter=") || x.startsWith("cursor=")));
+      return ok(JSON.stringify(page++ === 0 ? projectReply([issueNode(1), { id: "pr", content: { __typename: "PullRequest" } }, { id: "none", fieldValues: { nodes: [] }, content: null }], true) : projectReply([issueNode(2)])));
+    }]);
+    await st.refreshGithub(true);
+    const proj = S.projects["o/1"];
+    assert.deepEqual(proj.items.map((i) => [i.number, i.status, i.estimate, i.iteration?.title, i.start, i.parent?.number]), [[1, "Todo", 3, "It 1", "2026-01-01", 1], [2, "Todo", 3, "It 1", "2026-01-01", 1]]);
+    assert.equal(S.projectErrors["o/1"], null);
+    assert.equal(proj.fullAt, proj.fetchedAt);
+    assert.deepEqual(seen[1], ["cursor=c1"]);
+    page = 5;
+    answers.length = 0;
+    answers.push([(c, a) => c === "gh" && a.join(" ").includes("projectV2(number"), ok(JSON.stringify(projectReply([issueNode(2, { title: "I2 changed" })])))]);
+    await st.refreshGithub(true);
+    assert.equal(S.projects["o/1"].items.length, 2);
+    assert.equal(S.projects["o/1"].items.find((i) => i.number === 2).title, "I2 changed");
+    assert.equal(S.projects["o/1"].ver, 1);
+    answers.length = 0;
+    answers.push([(c, a) => c === "gh" && a.join(" ").includes("projectV2(number"), ok(JSON.stringify({ data: { repositoryOwner: { projectV2: null } } }))]);
+    S.projects["o/1"].fullAt = 0;
+    await st.refreshGithub(true);
+    assert.match(S.projectErrors["o/1"], /not found or not visible/);
+    S.configText = null; files.set(`${dir}/config.json`, JSON.stringify({ repos: [] }));
+    await st.loadConfig();
+    assert.equal(await st.refreshGithub(true), undefined);
+  } finally { globalThis.__checking = true; }
+});
+
+test("forceGithubSync marks the sync busy and clears it after, and failures reach the sync log", async () => {
+  globalThis.__checking = false;
+  try {
+    files.set(`${dir}/config.json`, JSON.stringify({ repos: [{ repo: "o/a", project: { owner: "o", number: 1 } }] }));
+    S.configText = null; await st.loadConfig();
+    answers.push([(c, a) => c === "gh", { code: 1, stdout: "", stderr: "offline" }]);
+    const done = st.forceGithubSync();
+    assert.equal(S.syncing, true);
+    await done;
+    assert.equal(S.syncing, false);
+    assert.match(S.projectErrors["o/1"], /offline/);
+    assert.ok(calls.some((c) => c[0] === "sh" && /sync\.log/.test(c[1].at(-1))));
+  } finally { globalThis.__checking = true; }
+});
+
+test("loadCached shows saved snapshots and project items without a network call", async () => {
+  globalThis.__checking = false;
+  try {
+    const { mkdirSync: mk, writeFileSync: wf } = await import("node:fs");
+    mk(join(dir, "cache/projects"), { recursive: true });
+    wf(join(dir, "cache/projects/o__1.json"), JSON.stringify({ title: "Cached", fetchedAt: 1234, items: [], repoName: "o/a" }));
+    files.set(`${dir}/config.json`, JSON.stringify({ repos: [{ repo: "o/a", project: { owner: "o", number: 1 } }] }));
+    S.configText = null; S.projects = {}; S.last = {};
+    const timers = [], tasks = [];
+    const cx = { spawn(f) { const p = Promise.resolve().then(() => f(cx)); tasks.push(p); return p; }, notify() {}, timer: { every: (ms, f) => timers.push([ms, f]) } };
+    S.loopsStarted = false;
+    st.startLoops(cx);
+    await Promise.all(tasks.splice(0, 1));
+    assert.equal(S.projects["o/1"].title, "Cached");
+    assert.equal(S.last.github, 1234);
+  } finally { globalThis.__checking = true; S.loopsStarted = false; }
+});
