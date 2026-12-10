@@ -62,7 +62,7 @@ class TaskStartReceiptTests(unittest.TestCase):
         self.assertEqual((result["receipt"],result["status"]),("signed-history","In Progress"))
         self.assertEqual((self.logs/result["log"]).read_bytes(),b"status applied\n")
 
-    def test_native_plan_refusal_reaches_director_before_development_changes_tracker_status(self):
+    def test_every_refusal_reaches_director_before_tracker_status_changes_and_a_corrected_retry_starts(self):
         self.state["stages"]["3/plan"] = ["plan-review"]
         self.state["actions"]["plan-review"] = dict(id="plan-review", issue=3, stage="plan",
             status="settled", disposition="approved", plan=self.digest)
@@ -77,3 +77,22 @@ class TaskStartReceiptTests(unittest.TestCase):
         native.assert_called_once()
         self.fence.assert_not_called()
         status.assert_not_called()
+
+        # Criteria 2783/1-3: a refused start leaves the status unchanged and names the Task; once corrected it starts.
+        def attempt(exit_code, status):
+            def run(args, **kwargs):
+                if "input" in kwargs:
+                    return subprocess.CompletedProcess(args, 0, json.dumps(dict(branch="issue-3-record")), "")
+                return subprocess.CompletedProcess(args, exit_code, b"", b"correct-requirement")
+            with patch("kit.runtime.task_start.review_checkout", return_value=contextlib.nullcontext(self.binding)), \
+                 patch("kit.runtime.task_start.git"), patch("kit.runtime.task_start.registered_program", return_value="/kit/start"), \
+                 patch("kit.runtime.task_start.subprocess.run", side_effect=run):
+                return self.start(status)
+        unread = Mock(return_value="Planned")
+        with self.assertRaisesRegex(Refused, r"refused Task 3 \(exit 1"):
+            attempt(1, unread)
+        unread.assert_not_called()  # the tracker status is never read as success after a refusal
+        with self.assertRaisesRegex(Refused, "does not permit development"):
+            attempt(0, Mock(return_value="Planned"))
+        started = attempt(0, Mock(return_value="In Progress"))
+        self.assertEqual((started["status"], started["branch"], started["plan"]), ("In Progress", "issue-3-record", self.digest))
