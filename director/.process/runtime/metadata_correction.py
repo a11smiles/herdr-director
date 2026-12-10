@@ -44,6 +44,20 @@ def editable_finding(details,identity):
     return False
 
 
+def assessor_entry(entry,identity,receipt):
+    if not isinstance(entry,dict) or any(entry.get(k)!=v for k,v in identity.items()):
+        return False
+    facts=dict(commits=0,lines={"added":0,"removed":0},wallSeconds=None,activeSeconds=None,tokens=None)
+    for key,value in entry.items():
+        if key in identity:
+            continue
+        if key=="sessions" and (value==[] or (receipt and value==[receipt])):
+            continue
+        if key not in facts or json.dumps(value,sort_keys=True)!=json.dumps(facts[key],sort_keys=True):
+            return False
+    return True
+
+
 def verify_correction(storage,action,original,proposed):
     details=json.loads(read_plan(storage,action["metadataEvidence"]))
     if (details["issue"],details["head"])!=(action["issue"],action["inputHead"]):
@@ -60,7 +74,9 @@ def verify_correction(storage,action,original,proposed):
     identity=action["metadataArchitect"]
     architect_ids={row["id"] for row in previous.get("agents",[]) if isinstance(row,dict) and
                    all(row.get(key)==value for key,value in identity.items() if key!="id")}
-    if not architect_ids and revised.get("agents")==previous.get("agents",[])+[identity]:
+    agents=revised.get("agents")
+    if (not architect_ids and isinstance(agents,list) and agents and agents[:-1]==previous.get("agents",[])
+            and assessor_entry(agents[-1],identity,action.get("id"))):
         if any(row.get("id")==identity["id"] for row in previous.get("agents",[]) if isinstance(row,dict)):
             raise Refused("the architect metadata identity conflicts with an existing participant")
         architect_ids.add(identity["id"])

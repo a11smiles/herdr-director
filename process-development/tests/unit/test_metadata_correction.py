@@ -10,6 +10,16 @@ from kit.runtime.plans import save_bytes
 
 
 class MetadataCorrectionTests(unittest.TestCase):
+    def test_new_assessor_may_report_its_own_receipt_and_zero_code_contribution(self):
+        from kit.runtime.metadata_correction import assessor_entry
+        identity=dict(id="architect",role="application-architect",model="model",harness="Claude Code")
+        receipt="a"*64
+        entry=dict(identity,sessions=[receipt],commits=0,lines={"added":0,"removed":0},
+                   wallSeconds=None,activeSeconds=None,tokens=None)
+        self.assertTrue(assessor_entry(entry,identity,receipt))
+        for changes in (dict(sessions=["another"]),dict(commits=1),dict(tokens=123),dict(extra=True)):
+            self.assertFalse(assessor_entry(dict(entry,**changes),identity,receipt))
+
     def test_only_architect_assessment_on_exact_hosted_body_is_editable(self):
         with tempfile.TemporaryDirectory() as scratch:
             store=Path(scratch)
