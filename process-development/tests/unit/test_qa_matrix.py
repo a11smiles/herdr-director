@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import signal
 import stat
 import subprocess
@@ -489,3 +490,212 @@ class QaMatrixRowRunTests(QaMatrixCase):
             m["terminated"](signal.SIGTERM, None)
         self.assertEqual(exit_.exception.code, 128 + signal.SIGTERM)
         self.assertTrue(set(m["CAUGHT"]) <= signal.pthread_sigmask(signal.SIG_BLOCK, []))
+
+
+FIXTURE_SCRIPT = '''import json, os, sys
+action = sys.argv[1]
+out = sys.argv[sys.argv.index("--output") + 1]
+if action == "provision":
+    os.makedirs(out, mode=0o700)
+    os.chmod(out, 0o700)
+    fd = os.open(os.path.join(out, "environment.json"), os.O_WRONLY | os.O_CREAT, 0o600)
+    os.write(fd, json.dumps({"FIX_VAR": "fixed"}).encode())
+    os.close(fd)
+    print("provisioned " + os.environ.get("POOL_NAME", "no-pool"))
+else:
+    print("dropped")
+'''
+
+
+class QaMatrixRunTests(QaMatrixCase):
+    """A whole run: a real repository cloned detached, rows run in it, evidence written, gh answered by a stub."""
+
+    def setUp(self):
+        super().setUp()
+        self.origin = self.tmp / "origin"
+        self.origin.mkdir()
+        py = sys.executable
+        rows = [
+            {"id": "pass", "command": [py, "-c", "print('ok')"], "note": "first row"},
+            {"id": "fail", "command": [py, "-c", "import sys; print('bad'); sys.exit(1)"]},
+            {"id": "number", "command": [py, "-c", "import sys; print('pr', sys.argv[1])", "<pr number>"]},
+            {"id": "heavy", "heavy": True, "command": [py, "-c", "print('heavy ran')"]},
+            {"id": "consumer", "cwd": "sub", "command": [py, "-c", "import os; print(os.environ['FIX_VAR'], os.path.basename(os.getcwd()))"]},
+        ]
+        project = {"matrix": rows, "matrixFixture": {"rows": ["consumer"], "projectScript": "tools/fix.py",
+                                                     "optionVariables": {"--pool": "POOL_NAME"}}}
+        self.git("init", "-q", "-b", "main")
+        (self.origin / ".process/scripts").mkdir(parents=True)
+        (self.origin / ".process/scripts/heavy-lock").write_text('#!/bin/sh\nexec "$@"\n')
+        (self.origin / ".process/scripts/heavy-lock").chmod(0o755)
+        (self.origin / "tools").mkdir()
+        (self.origin / "tools/fix.py").write_text(FIXTURE_SCRIPT)
+        (self.origin / "sub").mkdir()
+        (self.origin / "sub/keep").write_text("x")
+        (self.origin / ".process/project.json").write_text(json.dumps(project))
+        (self.origin / ".process-records/notes").mkdir(parents=True)
+        (self.origin / ".process-records/notes/qa-matrix-exemptions.md").write_text(
+            "| Row | Ruling | Until | Why |\n| --- | --- | --- | --- |\n| `fail` | waived | 2027-01 | known |\n")
+        self.base = self.commit("base")
+        (self.origin / "later.txt").write_text("x")
+        self.head = self.commit("head")
+        self.git("remote", "add", "origin", str(self.origin))
+        self.tmpdir = self.tmp / "tmpdir"
+        self.tmpdir.mkdir()
+        self.environ = {"TMPDIR": str(self.tmpdir)}
+        self.patched(ROOT=str(self.origin), LOCAL_KIT=True, matrix_memory=lambda: (64.0, 8))
+        for number in self.matrix["CAUGHT"]:
+            handler = signal.getsignal(number)
+            self.addCleanup(signal.signal, number, handler)
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+        self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, mask)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.heads = [self.head]
+        self.write_gh()
+
+    def git(self, *args):
+        env = dict(os.environ, GIT_AUTHOR_NAME="T", GIT_AUTHOR_EMAIL="t@example.test",
+                   GIT_COMMITTER_NAME="T", GIT_COMMITTER_EMAIL="t@example.test")
+        done = subprocess.run(["git", *args], cwd=self.origin, env=env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.strip()
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("commit", "-qm", message)
+        return self.git("rev-parse", "HEAD")
+
+    def write_gh(self, answers=None):
+        """A gh stub: the first `pr view` answers the base and head, a later one the next head in self.heads."""
+        counter = self.tmp / "gh-count"
+        counter.write_text("0")
+        answers = answers or [{"headRefOid": self.head, "baseRefOid": self.base}] + [
+            {"headRefOid": head} for head in self.heads]
+        (self.bin / "gh").write_text(
+            "#!%s\nimport json, sys\nanswers = %r\nf = %r\nn = int(open(f).read()); open(f, 'w').write(str(n + 1))\n"
+            "print(json.dumps(answers[min(n, len(answers) - 1)]))\n" % (sys.executable, answers, str(counter)))
+        (self.bin / "gh").chmod(0o755)
+
+    def main(self, *args, environ=None):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.matrix["main"](list(args), dict(self.environ, **(environ or {})))
+        return code, out.getvalue(), err.getvalue()
+
+    def evidence(self, name):
+        folders = sorted((self.tmpdir / "qa-matrix").glob(name))
+        self.assertEqual(len(folders), 1, folders)
+        return folders[0]
+
+    def test_a_pull_request_matrix_runs_every_base_row_at_the_head_and_writes_evidence(self):
+        pool = json.dumps([["--pool", "codex"]])
+        code, out, err = self.main("7", environ={self.matrix["OPTIONS_VARIABLE"]: pool})
+        self.assertEqual(code, 1, err)
+        self.assertIn("qa-matrix: pass: first row\n", err)
+        lines = out.splitlines()
+        self.assertEqual(lines[0], "## QA matrix")
+        table = [line for line in lines if line.startswith("| ") and line.split(" | ")[0][2:] in
+                 ("pass", "fail", "number", "heavy", "consumer")][:5]
+        self.assertEqual([line.split(" | ")[0][2:] for line in table], ["pass", "fail", "number", "heavy", "consumer"])
+        cells = {line.split(" | ")[0][2:]: line.split(" | ") for line in table}
+        self.assertEqual((cells["pass"][3], cells["pass"][4], cells["pass"][5].rstrip(" |")), ("0", "ok", "PASS"))
+        self.assertEqual((cells["fail"][3], cells["fail"][5].rstrip(" |")), ("1", "FAIL; EXEMPT: waived, until 2027-01 (known)"))
+        self.assertEqual(cells["number"][4], "pr 7")
+        self.assertEqual(cells["heavy"][4], "heavy ran")
+        self.assertEqual(cells["consumer"][4], "fixed sub")
+        self.assertIn("Matrix from base %s." % self.base, lines)
+        folder = self.evidence("pr-7-*")
+        self.assertEqual(lines[-1], str(folder / "evidence.md"))
+        evidence = (folder / "evidence.md").read_text()
+        self.assertIn("PR 7 at head %s.\nMatrix from base %s." % (self.head, self.base), evidence)
+        self.assertIn("- Note: first row", evidence)
+        self.assertEqual((folder / "consumer.log").read_text(), "fixed sub\n")
+        self.assertEqual((folder / "fixture/environment.json").stat().st_mode & 0o777, 0o600)
+        timing = (folder / "fixture-timing.log").read_text().splitlines()
+        self.assertEqual([line.split(":")[0] for line in timing], ["provision", "drop"])
+        self.assertFalse((folder / "clone").exists())
+        self.assertEqual(self.main("7")[0], 2)  # the fixture output of the first run is still there
+
+    def test_a_pr_run_is_refused_when_the_head_moves_or_a_source_is_unusable(self):
+        self.heads = ["c" * 40]
+        self.write_gh()
+        code, out, err = self.main("7")
+        self.assertEqual((code, out), (2, ""))
+        self.assertTrue(err.endswith("qa-matrix: PR 7's head moved from %s to %s during the run\n" % (self.head, "c" * 40)), err)
+        self.write_gh()
+        code, _, err = self.main("7", environ={"PROCESS_MATRIX_EXPECTED_HEAD": "d" * 40})
+        self.assertEqual((code, err), (2, "qa-matrix: PR 7 expected head %s, observed %s\n" % ("d" * 40, self.head)))
+        self.write_gh([{"headRefOid": "short", "baseRefOid": self.base}])
+        self.assertEqual(self.main("7")[2], "qa-matrix: gh pr view 7 gave no head commit\n")
+        self.write_gh([{"headRefOid": self.head}])
+        self.assertEqual(self.main("7")[2], "qa-matrix: gh pr view 7 gave no base commit\n")
+        (self.bin / "gh").write_text("#!/bin/sh\nexit 4\n")
+        self.assertEqual(self.main("7")[2], "qa-matrix: gh pr view 7 failed with exit 4\n")
+        self.assertEqual(self.main("0")[1:], ("", self.matrix["USAGE"] + "\n"))
+        self.assertEqual(self.main("1", "2")[0], 2)
+        self.assertEqual(self.main("7", environ={"TMPDIR": ""})[2], "qa-matrix: TMPDIR is unset or empty\n")
+        self.write_gh()
+        self.write_matrix_at_base("{")
+        self.assertIn("is not JSON", self.main("7")[2])
+
+    def write_matrix_at_base(self, text):
+        """Rewrite the base commit's project.json, so the PR form reads the new text from the base."""
+        self.git("checkout", "-q", "-B", "rewrite", self.base)
+        (self.origin / ".process/project.json").write_text(text)
+        self.base = self.commit("broken base")
+        self.git("checkout", "-q", "-B", "main", self.head)
+        self.git("branch", "-q", "-f", "keep", self.base)
+        self.write_gh([{"headRefOid": self.head, "baseRefOid": self.base}])
+
+    def test_a_ref_run_picks_rows_at_one_commit_and_refuses_a_bad_selection(self):
+        code, out, err = self.main("--ref", self.head, "--rows", "number,pass")
+        self.assertEqual(code, 1, err)
+        self.assertEqual(err, "qa-matrix: pass: first row\n")
+        self.assertIn("| number | `(local path) -c 'import sys; print(", out)
+        self.assertIn("BLOCKED: needs a PR number", out)
+        self.assertNotIn("Matrix from base", out)
+        folder = self.evidence("ref-%s-*" % self.head)
+        self.assertIn("Commit %s." % self.head, (folder / "evidence.md").read_text())
+        self.assertEqual(self.main("--ref", self.head, "--rows", "pass,pass")[2], "qa-matrix: --rows repeats pass\n")
+        self.assertEqual(self.main("--ref", "x", "--rows", "pass")[2], self.matrix["REF_USAGE"] + "\n")
+        self.assertEqual(self.main("--ref", self.head, "--rows", "pass")[0], 2)  # this run's folder is there already
+        shutil.rmtree(folder)
+        self.assertIn("--rows names nope, which is not a matrix id", self.main("--ref", self.head, "--rows", "nope")[2])
+        self.assertEqual(list((self.tmpdir / "qa-matrix").iterdir()), [])  # a run refused before any row leaves nothing
+        os.mkdir(self.tmpdir / "qa-matrix" / ("ref-%s-%d" % (self.base, os.getpid())), 0o700)
+        code, _, err = self.main("--ref", self.base, "--rows", "pass")
+        self.assertEqual(code, 2)
+        self.assertIn("already exists", err)
+        self.patched(matrix_memory=lambda: (1.0, 8))
+        code, _, err = self.main("--ref", self.head, "--rows", "pass,fail,number,heavy,consumer")
+        self.assertEqual((code, err), (2, "qa-matrix: 1.00 GiB free memory is below the 8 GiB full matrix floor\n"))
+
+    def test_launch_hands_its_arguments_to_the_matrix_or_names_what_is_wrong_with_them(self):
+        launch = self.matrix["launch"]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            for args, expected in (
+                    (["--pool"], self.matrix["USAGE"]), (["--pool", "Bad Pool", "7"], "--pool must be codex"),
+                    (["--offline-train", "main", BASE, HEAD, "x"], "expected branch, base SHA, head SHA, PR and one row for a probe"),
+                    (["--offline-probe", "main", BASE, HEAD, "7"], "expected branch, base SHA, head SHA, PR and one row"),
+                    (["--offline-probe", "", BASE, HEAD, "7", "row"], "expected branch"),
+                    (["--expected-head", "short", "7"], "--expected-head requires a full commit and PR number"),
+                    (["--expected-head", HEAD], "--expected-head requires a full commit and PR number")):
+                with self.subTest(args=args):
+                    err.seek(0)
+                    err.truncate()
+                    self.assertEqual(launch(args, {"PROCESS_MATRIX_PROMOTION": "x"}), 2)
+                    self.assertIn(expected, err.getvalue())
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                patch.dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"]):
+            code = launch(["--ref", self.head, "--rows", "pass"], dict(self.environ, PROCESS_MATRIX_PROMOTION="x"))
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertIn("| pass |", out.getvalue())
+        with contextlib.redirect_stderr(err):
+            err.seek(0)
+            err.truncate()
+            self.assertEqual(launch(["--native-matrix", "7"], self.environ), 2)
+        self.assertTrue(err.getvalue().startswith("qa-matrix: "), err.getvalue())
