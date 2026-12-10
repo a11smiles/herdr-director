@@ -153,6 +153,45 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
     return action
 
 
+class SettlementShape:
+    """The fields a signed request may carry, and the kind of settlement its operation, stage and target imply."""
+
+    def __init__(self, request, state, verify_coaching):
+        operation, stage, target = request.get("operation"), request.get("stage"), request.get("target")
+        self.fields = {"schema","operation","project","issue","stage","cause","epoch","expires","target"}
+        self.dev_result = operation == "settle" and stage == "development" and target == "approved"
+        if self.dev_result:
+            self.fields.add("head")
+            if "assessment" in request:
+                self.fields.add("assessment")
+            if "attribution" in request:
+                self.fields.add("attribution")
+        self.existing_qa = stage=="qa" and isinstance(request.get("cause"),str) and (state or {}).get("actions",{}).get(request["cause"],{}).get("existingPr")
+        self.assessing = operation == "settle" and (self.existing_qa or stage in {"security","delivery-review","train-provenance","promotion-provenance","principal-review","backlog-filing","question-sweep","coaching","coaching-qa","coaching-metadata","native-review","requirement-review","prior-work-review","iteration-conflict-review"})
+        self.handoff = operation=="settle" and stage in {"refinement","qa","completion"} and target=="approved"
+        self.plan_approval = operation=="settle" and stage=="plan" and target=="approved"
+        if self.assessing or self.handoff:
+            self.fields.add("assessment")
+        if self.plan_approval and "assessment" in request:
+            self.fields.add("assessment")
+        self.reviewing = (operation == "settle" and target == "revision-required"
+                          and stage in {"plan","conformance","qa"})
+        if self.reviewing and "finding" in request:
+            self.fields.add("finding")
+        if operation in {"ack","settle"} and "coaching" in request and verify_coaching:
+            self.fields.add("coaching")
+        self.revised_approval = self.assigned_proof = False
+
+    def bind(self, action):
+        """Note whether the action being settled calls for a revised-plan resolution or an assigned proof."""
+        self.revised_approval = self.plan_approval and "priorPlanReviews" in action
+        self.assigned_proof = self.dev_result and bool(action.get("proofAssignment"))
+
+    @property
+    def assessment_required(self):
+        return bool(self.assessing or self.handoff or self.revised_approval or self.assigned_proof)
+
+
 class Broker:
     def __init__(self, project, store, trust, executor, clock=time.time, *, machine=None, capacity=None,
                  verify_head=None, archive_plan=None, verify_finding=None, load_finding=None,
@@ -185,84 +224,66 @@ class Broker:
         self.restore_handoff = restore_handoff
         self.check_registration = check_registration
 
+    OPERATIONS = {"issue-review-permit":"_issue_permit","release-claims":"_release_claims","remeasure-finding":"_remeasure_finding",
+                  "submit-plan":"_submit_plan","authorize-successor":"_authorize_successor",
+                  "resolve-plan-history":"_resolve_plan_history","correct-finding":"_correct_finding","resume":"_resume",
+                  "register-task":"_register_task","start":"_authorized_ownership","retire":"_authorized_ownership"}
+
     def apply(self, request, signature):
         from .contracts import event_principal
         principal = event_principal(request)
         self.trust.verify(request, signature, principal)
-        if request.get("operation")=="issue-review-permit":
-            from .native_review_permits import issue_permit
-            return issue_permit(self.store,self.machine,self.project,request,self.clock)
-        if request.get("operation") == "release-claims":
-            return self._release_claims(request)
-        if request.get("operation") == "remeasure-finding":
-            fields = {"schema","operation","project","issue","epoch","expires","receipt","head","criterion","check","observed"}
-            if (set(request) != fields or type(request["schema"]) is not int or request["schema"] != 1
-                    or request["project"] != self.project or type(request["expires"]) is not int
-                    or request["expires"] <= self.clock() or type(request["issue"]) is not int
-                    or not self.archive_measurement or not self.load_finding):
-                raise Refused("invalid signed remeasurement")
-            return register_remeasurement(self.store,self.machine,request,self.load_finding,self.archive_measurement)
-        if request.get("operation") == "submit-plan":
-            return self._submit_plan(request)
-        if request.get("operation") == "authorize-successor":
-            return self._authorize_successor(request)
-        if request.get("operation") == "resolve-plan-history":
-            return self._resolve_plan_history(request)
-        if request.get("operation") == "correct-finding":
-            return self._correct_finding(request)
-        if request.get("operation") == "resume":
-            if (set(request) != {"operation", "schema", "project", "epoch", "machine", "terminal"}
-                    or type(request["schema"]) is not int or request["schema"] != 1
-                    or request["project"] != self.project or request["machine"] != self.machine):
-                raise Refused("invalid Director recovery authorization")
-            tip, state = self.store.read()
-            owner = {"machine": self.machine, "terminal": address(request["terminal"])}
-            if not state or state["project"] != self.project or state["owner"] != owner:
-                raise Refused("Director recovery requires current ownership")
-            check_epoch(state, request["epoch"])
-            return {"revision": tip, "brief": recovery_brief(state)}
-        if request.get("operation") == "register-task":
-            return self._register_task(request)
-        if request.get("operation") in {"start", "retire"}:
-            if self.machine is not None and request.get("machine") != self.machine:
-                raise Refused("Director ownership operation belongs to another machine")
-            return self._ownership(request)
-        fields = {
-            "schema",
-            "operation",
-            "project",
-            "issue",
-            "stage",
-            "cause",
-            "epoch",
-            "expires",
-            "target",
-        }
-        dev_result = (request.get("operation") == "settle" and request.get("stage") == "development"
-                      and request.get("target") == "approved")
-        if dev_result:
-            fields.add("head")
-            if "assessment" in request:
-                fields.add("assessment")
-            if "attribution" in request:
-                fields.add("attribution")
+        return self.admit(request)
+
+    def admit(self, request):
+        """Route a verified request to its operation, or admit it as a dispatch, acknowledgment or settlement."""
+        handler = self.OPERATIONS.get(request.get("operation"))
+        if handler:
+            return getattr(self, handler)(request)
         tip, state = self.store.read()
-        existing_qa = request.get("stage")=="qa" and isinstance(request.get("cause"),str) and (state or {}).get("actions",{}).get(request["cause"],{}).get("existingPr")
-        assessing = request.get("operation") == "settle" and (existing_qa or request.get("stage") in {"security","delivery-review","train-provenance","promotion-provenance","principal-review","backlog-filing","question-sweep","coaching","coaching-qa","coaching-metadata","native-review","requirement-review","prior-work-review","iteration-conflict-review"})
-        handoff = request.get("operation")=="settle" and request.get("stage") in {"refinement","qa","completion"} and request.get("target")=="approved"
-        plan_approval=request.get("operation")=="settle" and request.get("stage")=="plan" and request.get("target")=="approved"
-        if assessing or handoff:
-            fields.add("assessment")
-        if plan_approval and "assessment" in request:
-            fields.add("assessment")
-        reviewing = (request.get("operation") == "settle" and request.get("target") == "revision-required"
-                     and request.get("stage") in {"plan","conformance","qa"})
-        if reviewing and "finding" in request:
-            fields.add("finding")
-        if request.get("operation") in {"ack","settle"} and "coaching" in request and self.verify_coaching:
-            fields.add("coaching")
+        shape = SettlementShape(request, state, self.verify_coaching)
+        self._check_admissible(request, tip, state, shape)
+        op = request["operation"]
+        if op == "dispatch":
+            return self._dispatch(request)
+        if op in {"settle", "ack"}:
+            return self._settle(request, tip, state, shape)
+        raise Refused("unknown operation")
+
+    def _issue_permit(self, request):
+        from .native_review_permits import issue_permit
+        return issue_permit(self.store,self.machine,self.project,request,self.clock)
+
+    def _remeasure_finding(self, request):
+        fields = {"schema","operation","project","issue","epoch","expires","receipt","head","criterion","check","observed"}
+        if (set(request) != fields or type(request["schema"]) is not int or request["schema"] != 1
+                or request["project"] != self.project or type(request["expires"]) is not int
+                or request["expires"] <= self.clock() or type(request["issue"]) is not int
+                or not self.archive_measurement or not self.load_finding):
+            raise Refused("invalid signed remeasurement")
+        return register_remeasurement(self.store,self.machine,request,self.load_finding,self.archive_measurement)
+
+    def _resume(self, request):
+        if (set(request) != {"operation", "schema", "project", "epoch", "machine", "terminal"}
+                or type(request["schema"]) is not int or request["schema"] != 1
+                or request["project"] != self.project or request["machine"] != self.machine):
+            raise Refused("invalid Director recovery authorization")
+        tip, state = self.store.read()
+        owner = {"machine": self.machine, "terminal": address(request["terminal"])}
+        if not state or state["project"] != self.project or state["owner"] != owner:
+            raise Refused("Director recovery requires current ownership")
+        check_epoch(state, request["epoch"])
+        return {"revision": tip, "brief": recovery_brief(state)}
+
+    def _authorized_ownership(self, request):
+        if self.machine is not None and request.get("machine") != self.machine:
+            raise Refused("Director ownership operation belongs to another machine")
+        return self._ownership(request)
+
+    def _check_admissible(self, request, tip, state, shape):
+        """Refuse a request of the wrong shape, expired, or aimed at a project this broker does not own."""
         if (
-            set(request) != fields
+            set(request) != shape.fields
             or request["schema"] != 1
             or request["project"] != self.project
         ):
@@ -271,189 +292,228 @@ class Broker:
             raise Refused("expired request")
         if not tip or not state or state.get("project") != self.project:
             raise Refused("no verified project state")
-        op = request["operation"]
         if self.machine is not None and (state.get("owner") or {}).get("machine") != self.machine:
             raise Refused("only the active project broker can admit this operation")
         check_epoch(state, request["epoch"])
-        if op == "dispatch":
-            if request["target"] != request["stage"] or request["target"] not in self.executor:
-                raise Refused("unregistered execution target")
-            previous = None
-            def admit(live, issue, stage, cause, epoch):
-                nonlocal previous
-                task = live.get("tasks", {}).get(str(issue), {})
-                grouped = (stage == "refinement" and task.get("startGroup") and task.get("slotEpoch") == epoch
-                           and not task.get("launchAdmission") and self.project_admission is not None)
-                reuse = (grouped and previous and self.clock() < request["expires"]
-                         and group_admission_inputs(live, issue, previous[1]) == previous[0])
-                before = copy.deepcopy(live) if grouped and not reuse else None
-                action = admitted_stage(live, issue, stage, cause, epoch, capacity=self.capacity,
-                            require_plan=self.archive_plan is not None, targets=self.targets,
-                            project_admission=(lambda *_: previous[1]) if reuse else self.project_admission,
-                            check_iteration=None if reuse else self.check_iteration, check_interrupted=self.check_interrupted,
-                            premise_config=self.premise_config)
-                if before is not None and "launchAdmission" in task:
-                    grant = task["launchAdmission"]
-                    if "writeFiles" in grant:
-                        previous = group_admission_inputs(before, issue, grant), grant
-                return action
-            return deliver(
-                self.store,
-                request["issue"],
-                request["stage"],
-                request["cause"],
-                request["epoch"],
-                self.executor[request["target"]],
-                before_admit=self._check_plan_change if self.read_plan_text and request["stage"]=="plan" else None,
-                admit=admit,
-            )
-        if op in {"settle", "ack"}:
-            for _ in range(8):
-                action = state["actions"].get(request["cause"])
-                if (
-                    not action
-                    or action["issue"] != request["issue"]
-                    or action["stage"] != request["stage"]
-                ):
-                    raise Refused("target action mismatch")
-                if "coaching" in request:
-                    stored = action.setdefault("coachingSnapshots",{}).get(op)
-                    if stored is not None and stored != request["coaching"]:
-                        raise Refused("coaching evidence changed on replay")
-                    if stored is None:
-                        role = self.verify_coaching(action, request["coaching"])
-                        if role:
-                            action["coachingRole"] = role
-                        action["coachingSnapshots"][op] = request["coaching"]
-                revised_approval=plan_approval and "priorPlanReviews" in action
-                assigned_proof=dev_result and bool(action.get("proofAssignment"))
-                if dev_result and assigned_proof!=("assessment" in request):
-                    raise Refused("developer must supply the assigned red and green proof")
-                if plan_approval and revised_approval!=("assessment" in request):
-                    raise Refused("revised plan approval requires a resolution for each prior finding")
-                if op == "ack":
-                    if action.get("terminal") != request["target"]:
-                        raise Refused("acknowledgment lacks matching launch receipt")
-                    acknowledge(state, action["id"], request["epoch"], request["target"])
-                    action.setdefault("acknowledgedAt", int(self.clock()))
-                elif (
-                    action["status"] == "settled"
-                    and action["disposition"] == request["target"]
-                ):
-                    if dev_result and (action.get("head") != request["head"] or action.get("attribution")!=request.get("attribution")):
-                        raise Refused("developer head changed after settlement")
-                    if reviewing and action.get("finding") != request.get("finding"):
-                        raise Refused("review finding changed after settlement")
-                    if (assessing or handoff or revised_approval or assigned_proof) and action.get("assessment") != request["assessment"]:
-                        raise Refused("delivery assessment changed after settlement")
-                    return action
-                else:
-                    if plan_approval:
-                        from .case_evidence import require_decision
-                        rows=require_decision(self.premise_config,state,action["issue"],"approve")
-                        if rows:
-                            action["approvalEvidence"]=rows
-                    if reviewing and action.get("plan"):
-                        if self.verify_finding is None or action["status"] != "acknowledged":
-                            raise Refused("authenticated review evidence required")
-                        self.verify_finding(state, action, request.get("finding"))
-                        action["finding"] = request["finding"]
-                    if dev_result:
-                        if self.verify_head is None or action["status"] != "acknowledged":
-                            raise Refused("verified developer artifact required")
-                        if action.get("gateEvidence") and request["head"]==action.get("inputHead"):
-                            raise Refused("delivery gate correction requires a new commit for independent verification")
-                        if "attribution" in request:
-                            self.verify_head(state, action, request["head"],request["attribution"])
-                            action["attribution"]=request["attribution"]
-                        else:
-                            self.verify_head(state, action, request["head"])
-                        action["head"] = request["head"]
-                        if not action.get("repairPr"):
-                            state["tasks"][str(action["issue"])]["artifact"] = action["id"]
-                    if assessing or handoff or revised_approval or assigned_proof:
-                        if self.verify_assessment is None or action["status"] != "acknowledged":
-                            raise Refused("authenticated delivery assessment required")
-                        verified=self.verify_assessment(action,request["assessment"],request["target"])
-                        action["assessment"] = request["assessment"]
-                    if assessing:
-                        settle(state,action["id"],request["epoch"],request["target"])
-                        if action["stage"] == "coaching":
-                            job = state["jobs"][action["cause"]]
-                            if job["action"] != action["id"] or job["evidence"] != action["evidence"]:
-                                raise Refused("coaching review lost its scheduled window")
-                            job.update(state="awaiting-qa" if job.get("deliveryRequired") else "assessed",
-                                       assessment=action["assessment"])
-                            if job.get("deliveryRequired"):
-                                job["coachingOnly"] = verified["coachingOnly"]
-                                job["lane"] = verified["lane"]
-                                job["reviewedTree"] = verified["tree"]
-                                if action.get("expectedTree"):
-                                    if job.get("qaDisposition")!="approved" or verified["tree"]!=action["expectedTree"]:
-                                        raise Refused("one-pass coaching correction requires its independent approval")
-                                    job["state"] = "reviewed"
-                        if action["stage"]=="coaching-qa":
-                            job = state["jobs"][action["cause"]]
-                            if job.get("qaAction")!=action["id"] or job["state"]!="awaiting-qa":
-                                raise Refused("coaching QA lost its assigned patch")
-                            job.update(state="correction-required" if verified["hasFindings"] else "reviewed",
-                                       qaAssessment=action["assessment"],qaDisposition=action["disposition"])
-                            job.pop("correctionEvidence",None)
-                            if verified.get("correctedTree"):
-                                job["correctedTree"] = verified["correctedTree"]
-                            if verified["hasFindings"] and (len(state["stages"].get(action["cause"],[]))>=5
-                                    or action["disposition"]=="exhausted"):
-                                job.update(state="adjudicate-coaching",stopEvidence=action["assessment"])
-                        if action["stage"]=="backlog-filing":
-                            item=state["incidentalFindings"][action["cause"]]
-                            item.update(status="ready-to-file",assessment=action["assessment"],architect=action["id"])
-                    elif action.get("repairPr"):
-                        settle(state, action["id"], request["epoch"], request["target"])
-                        if action["disposition"] == "approved":
-                            action["repairPublication"] = "pending"
-                        from .review_repair import reconcile_repair_outcome
-                        reconcile_repair_outcome(state, action)
-                    elif action["stage"]=="refinement":
-                        task=state["tasks"][str(action["issue"])]
-                        if task.get("active")!=action["id"] or task["stage"]!="plan" or task.get("candidatePlan")!=action["previousPlan"]:
-                            raise Refused("draft does not belong to the current plan request")
-                        settle(state,action["id"],request["epoch"],request["target"])
-                        task["active"]=None
-                        if action["disposition"]=="approved":
-                            task["candidatePlan"]=verified["plan"]
-                            if verified.get("reviewContract") is not None:
-                                task["reviewContract"]=verified["reviewContract"]
-                            if "probeContracts" in verified:
-                                task["probeContracts"]=verified["probeContracts"]
-                            if verified["resources"] is not None:
-                                task.update(resources=verified["resources"],resourceAssessment=verified["plan"],recheckClaims=True)
-                        elif action["disposition"] in ("referred-to-owner","exhausted"):
-                            task["stage"]="owner-decision"
-                    else:
-                        finish_stage(state, request["issue"], action["id"], request["epoch"], request["target"])
-                        if handoff:
-                            key = "qaReceipt" if action["stage"]=="qa" else "prReceipt"
-                            state["tasks"][str(action["issue"])][key] = action["id"]
-                    action["settledAt"]=int(self.clock())
-                    if not assessing and not action.get("repairPr") and action["disposition"] in {"revision-required","exhausted"}:
-                        record_stop(state,state["tasks"][str(action["issue"])],action)
-                    if not existing_qa and (action["stage"] in {"plan","conformance","qa"} or (
-                            state.get("tasks",{}).get(str(action["issue"]),{}).get("stage")=="owner-decision"
-                            and action["disposition"] in {"exhausted","referred-to-owner"})):
-                        from .reviews import assign_review
-                        stop=state["tasks"][str(action["issue"])].get("reviewStop") or {}
-                        if stop.get("receipt")==action["id"] or action["disposition"] in {"exhausted","referred-to-owner"}:
-                            assign_review(state,action,self.review_deadline)
-                    if action["stage"] == "plan" and action.get("plan") and action["disposition"] == "approved":
-                        state["tasks"][str(action["issue"])]["approvedPlan"] = action["plan"]
-                try:
-                    self.store.append(tip, state)
-                except Conflict:
-                    tip, state = self.store.read()
-                    continue
-                return action
-            raise Conflict("project journal busy")
-        raise Refused("unknown operation")
+
+    def _group_admission(self, request):
+        """The admission step for one dispatch, reusing a sibling's measurement within a start group."""
+        previous = None
+        def admit(live, issue, stage, cause, epoch):
+            nonlocal previous
+            task = live.get("tasks", {}).get(str(issue), {})
+            grouped = (stage == "refinement" and task.get("startGroup") and task.get("slotEpoch") == epoch
+                       and not task.get("launchAdmission") and self.project_admission is not None)
+            reuse = (grouped and previous and self.clock() < request["expires"]
+                     and group_admission_inputs(live, issue, previous[1]) == previous[0])
+            before = copy.deepcopy(live) if grouped and not reuse else None
+            action = admitted_stage(live, issue, stage, cause, epoch, capacity=self.capacity,
+                        require_plan=self.archive_plan is not None, targets=self.targets,
+                        project_admission=(lambda *_: previous[1]) if reuse else self.project_admission,
+                        check_iteration=None if reuse else self.check_iteration, check_interrupted=self.check_interrupted,
+                        premise_config=self.premise_config)
+            if before is not None and "launchAdmission" in task:
+                grant = task["launchAdmission"]
+                if "writeFiles" in grant:
+                    previous = group_admission_inputs(before, issue, grant), grant
+            return action
+        return admit
+
+    def _dispatch(self, request):
+        if request["target"] != request["stage"] or request["target"] not in self.executor:
+            raise Refused("unregistered execution target")
+        return deliver(
+            self.store,
+            request["issue"],
+            request["stage"],
+            request["cause"],
+            request["epoch"],
+            self.executor[request["target"]],
+            before_admit=self._check_plan_change if self.read_plan_text and request["stage"]=="plan" else None,
+            admit=self._group_admission(request),
+        )
+
+    def _settle(self, request, tip, state, shape):
+        op = request["operation"]
+        for _ in range(8):
+            action = state["actions"].get(request["cause"])
+            if (
+                not action
+                or action["issue"] != request["issue"]
+                or action["stage"] != request["stage"]
+            ):
+                raise Refused("target action mismatch")
+            if "coaching" in request:
+                self._record_coaching(op, action, request)
+            shape.bind(action)
+            if shape.dev_result and shape.assigned_proof!=("assessment" in request):
+                raise Refused("developer must supply the assigned red and green proof")
+            if shape.plan_approval and shape.revised_approval!=("assessment" in request):
+                raise Refused("revised plan approval requires a resolution for each prior finding")
+            if op == "ack":
+                if action.get("terminal") != request["target"]:
+                    raise Refused("acknowledgment lacks matching launch receipt")
+                acknowledge(state, action["id"], request["epoch"], request["target"])
+                action.setdefault("acknowledgedAt", int(self.clock()))
+            elif (
+                action["status"] == "settled"
+                and action["disposition"] == request["target"]
+            ):
+                return self._replay_settlement(action, request, shape)
+            else:
+                self._settle_action(state, action, request, shape)
+            try:
+                self.store.append(tip, state)
+            except Conflict:
+                tip, state = self.store.read()
+                continue
+            return action
+        raise Conflict("project journal busy")
+
+    def _record_coaching(self, op, action, request):
+        stored = action.setdefault("coachingSnapshots",{}).get(op)
+        if stored is not None and stored != request["coaching"]:
+            raise Refused("coaching evidence changed on replay")
+        if stored is None:
+            role = self.verify_coaching(action, request["coaching"])
+            if role:
+                action["coachingRole"] = role
+            action["coachingSnapshots"][op] = request["coaching"]
+
+    def _replay_settlement(self, action, request, shape):
+        """A repeated settlement must carry exactly the evidence it was first settled with."""
+        if shape.dev_result and (action.get("head") != request["head"] or action.get("attribution")!=request.get("attribution")):
+            raise Refused("developer head changed after settlement")
+        if shape.reviewing and action.get("finding") != request.get("finding"):
+            raise Refused("review finding changed after settlement")
+        if shape.assessment_required and action.get("assessment") != request["assessment"]:
+            raise Refused("delivery assessment changed after settlement")
+        return action
+
+    def _verify_settlement(self, state, action, request, shape):
+        """Check the evidence a settlement carries; returns the verified assessment, if one was required."""
+        verified = None
+        if shape.plan_approval:
+            from .case_evidence import require_decision
+            rows=require_decision(self.premise_config,state,action["issue"],"approve")
+            if rows:
+                action["approvalEvidence"]=rows
+        if shape.reviewing and action.get("plan"):
+            if self.verify_finding is None or action["status"] != "acknowledged":
+                raise Refused("authenticated review evidence required")
+            self.verify_finding(state, action, request.get("finding"))
+            action["finding"] = request["finding"]
+        if shape.dev_result:
+            self._verify_developer_head(state, action, request)
+        if shape.assessment_required:
+            if self.verify_assessment is None or action["status"] != "acknowledged":
+                raise Refused("authenticated delivery assessment required")
+            verified=self.verify_assessment(action,request["assessment"],request["target"])
+            action["assessment"] = request["assessment"]
+        return verified
+
+    def _verify_developer_head(self, state, action, request):
+        if self.verify_head is None or action["status"] != "acknowledged":
+            raise Refused("verified developer artifact required")
+        if action.get("gateEvidence") and request["head"]==action.get("inputHead"):
+            raise Refused("delivery gate correction requires a new commit for independent verification")
+        if "attribution" in request:
+            self.verify_head(state, action, request["head"],request["attribution"])
+            action["attribution"]=request["attribution"]
+        else:
+            self.verify_head(state, action, request["head"])
+        action["head"] = request["head"]
+        if not action.get("repairPr"):
+            state["tasks"][str(action["issue"])]["artifact"] = action["id"]
+
+    def _settle_action(self, state, action, request, shape):
+        verified = self._verify_settlement(state, action, request, shape)
+        if shape.assessing:
+            self._settle_assessed(state, action, request, verified)
+        elif action.get("repairPr"):
+            settle(state, action["id"], request["epoch"], request["target"])
+            if action["disposition"] == "approved":
+                action["repairPublication"] = "pending"
+            from .review_repair import reconcile_repair_outcome
+            reconcile_repair_outcome(state, action)
+        elif action["stage"]=="refinement":
+            self._settle_refinement(state, action, request, verified)
+        else:
+            finish_stage(state, request["issue"], action["id"], request["epoch"], request["target"])
+            if shape.handoff:
+                key = "qaReceipt" if action["stage"]=="qa" else "prReceipt"
+                state["tasks"][str(action["issue"])][key] = action["id"]
+        self._record_outcome(state, action, shape)
+
+    def _settle_assessed(self, state, action, request, verified):
+        settle(state,action["id"],request["epoch"],request["target"])
+        if action["stage"] == "coaching":
+            self._settle_coaching(state, action, verified)
+        if action["stage"]=="coaching-qa":
+            self._settle_coaching_qa(state, action, verified)
+        if action["stage"]=="backlog-filing":
+            item=state["incidentalFindings"][action["cause"]]
+            item.update(status="ready-to-file",assessment=action["assessment"],architect=action["id"])
+
+    def _settle_coaching(self, state, action, verified):
+        job = state["jobs"][action["cause"]]
+        if job["action"] != action["id"] or job["evidence"] != action["evidence"]:
+            raise Refused("coaching review lost its scheduled window")
+        job.update(state="awaiting-qa" if job.get("deliveryRequired") else "assessed",
+                   assessment=action["assessment"])
+        if job.get("deliveryRequired"):
+            job["coachingOnly"] = verified["coachingOnly"]
+            job["lane"] = verified["lane"]
+            job["reviewedTree"] = verified["tree"]
+            if action.get("expectedTree"):
+                if job.get("qaDisposition")!="approved" or verified["tree"]!=action["expectedTree"]:
+                    raise Refused("one-pass coaching correction requires its independent approval")
+                job["state"] = "reviewed"
+
+    def _settle_coaching_qa(self, state, action, verified):
+        job = state["jobs"][action["cause"]]
+        if job.get("qaAction")!=action["id"] or job["state"]!="awaiting-qa":
+            raise Refused("coaching QA lost its assigned patch")
+        job.update(state="correction-required" if verified["hasFindings"] else "reviewed",
+                   qaAssessment=action["assessment"],qaDisposition=action["disposition"])
+        job.pop("correctionEvidence",None)
+        if verified.get("correctedTree"):
+            job["correctedTree"] = verified["correctedTree"]
+        if verified["hasFindings"] and (len(state["stages"].get(action["cause"],[]))>=5
+                or action["disposition"]=="exhausted"):
+            job.update(state="adjudicate-coaching",stopEvidence=action["assessment"])
+
+    def _settle_refinement(self, state, action, request, verified):
+        task=state["tasks"][str(action["issue"])]
+        if task.get("active")!=action["id"] or task["stage"]!="plan" or task.get("candidatePlan")!=action["previousPlan"]:
+            raise Refused("draft does not belong to the current plan request")
+        settle(state,action["id"],request["epoch"],request["target"])
+        task["active"]=None
+        if action["disposition"]=="approved":
+            task["candidatePlan"]=verified["plan"]
+            if verified.get("reviewContract") is not None:
+                task["reviewContract"]=verified["reviewContract"]
+            if "probeContracts" in verified:
+                task["probeContracts"]=verified["probeContracts"]
+            if verified["resources"] is not None:
+                task.update(resources=verified["resources"],resourceAssessment=verified["plan"],recheckClaims=True)
+        elif action["disposition"] in ("referred-to-owner","exhausted"):
+            task["stage"]="owner-decision"
+
+    def _record_outcome(self, state, action, shape):
+        """Stamp the settlement, record a stop, and assign the owner review it calls for."""
+        action["settledAt"]=int(self.clock())
+        if not shape.assessing and not action.get("repairPr") and action["disposition"] in {"revision-required","exhausted"}:
+            record_stop(state,state["tasks"][str(action["issue"])],action)
+        if not shape.existing_qa and (action["stage"] in {"plan","conformance","qa"} or (
+                state.get("tasks",{}).get(str(action["issue"]),{}).get("stage")=="owner-decision"
+                and action["disposition"] in {"exhausted","referred-to-owner"})):
+            from .reviews import assign_review
+            stop=state["tasks"][str(action["issue"])].get("reviewStop") or {}
+            if stop.get("receipt")==action["id"] or action["disposition"] in {"exhausted","referred-to-owner"}:
+                assign_review(state,action,self.review_deadline)
+        if action["stage"] == "plan" and action.get("plan") and action["disposition"] == "approved":
+            state["tasks"][str(action["issue"])]["approvedPlan"] = action["plan"]
 
     def _correct_finding(self, request):
         if (set(request) != {"schema","operation","project","issue","epoch","receipt","expires"}

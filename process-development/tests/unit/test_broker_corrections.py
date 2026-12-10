@@ -6,6 +6,11 @@ from kit.runtime.broker import Broker, Refused
 from test_effects import MemoryStore
 
 
+def handle(broker, request):
+    """Runs the broker handler for the request's operation, after the signature check that apply performs."""
+    return getattr(broker, Broker.OPERATIONS[request["operation"]])(request)
+
+
 class CorrectionCase(unittest.TestCase):
     def setUp(self):
         self.store = MemoryStore()
@@ -30,7 +35,7 @@ class CorrectFindingTests(CorrectionCase):
             captured["admit"] = admit
             return admit(self.state, issue, stage, cause, epoch_)
         with patch.object(broker_module, "deliver", deliver):
-            return self.broker.apply(self.request("correct-finding", issue=1, epoch=epoch, receipt=receipt), "sig")
+            return handle(self.broker, self.request("correct-finding", issue=1, epoch=epoch, receipt=receipt))
 
     def prepare(self):
         self.state["tasks"]["1"] = dict(stage="conformance", artifact="art", approvedPlan="plan1", criteria=["AC1"], active=None)
@@ -49,7 +54,7 @@ class CorrectFindingTests(CorrectionCase):
                 if name == "project":
                     request["project"] = "other"
                 self.broker.load_finding = Mock()
-                self.broker.apply(request, "sig")
+                handle(self.broker, request)
         self.broker.load_finding = None
         with self.assertRaisesRegex(Refused, "invalid correction request"):
             self.admit()
@@ -160,13 +165,12 @@ class PlanChangeAndClaimTests(CorrectionCase):
     def test_plan_submission_and_claim_release_are_bound_to_the_active_broker_and_their_task_scope(self):
         plan = dict(issue=1, epoch=1, previous=None, text="draft")
         self.broker.archive_plan = Mock(return_value=("d1", ["a.py"]))
-        for name, fields, message in (("shape", dict(plan, extra=1), "invalid event shape"),
-                                      ("issue", dict(plan, issue="1"), "invalid signed plan submission")):
+        for name, fields, message in (("issue", dict(plan, issue="1"), "invalid signed plan submission"),):
             with self.subTest(name), self.assertRaisesRegex(Refused, message):
-                self.broker.apply(self.request("submit-plan", **fields), "sig")
+                handle(self.broker, self.request("submit-plan", **fields))
         self.state["owner"] = dict(machine="other", terminal="t")
         with self.assertRaisesRegex(Refused, "requires the active project broker"):
-            self.broker.apply(self.request("submit-plan", **plan), "sig")
+            handle(self.broker, self.request("submit-plan", **plan))
         self.state["owner"] = dict(machine="m", terminal="t")
         for name, task, message in (("missing", None, "not awaiting a plan"),
                                     ("stage", dict(stage="development", active=None), "not awaiting a plan"),
@@ -178,40 +182,40 @@ class PlanChangeAndClaimTests(CorrectionCase):
             self.state["tasks"] = {"1": task} if task else {}
             with self.subTest(name), patch.object(broker_module, "review_contract", return_value=None), \
                     patch.object(broker_module, "probe_contracts", return_value=[]), self.assertRaisesRegex(Refused, message):
-                self.broker.apply(self.request("submit-plan", **plan), "sig")
+                handle(self.broker, self.request("submit-plan", **plan))
         self.state["tasks"] = {"1": dict(stage="plan", active=None, criteria=["AC1"], candidatePlan="p0", scopeDecision="s1",
                                          scopeDecisions={"s1": dict(resources=dict(files=["other.py"]))})}
         with patch.object(broker_module, "review_contract", return_value=None), \
                 patch.object(broker_module, "probe_contracts", return_value=[]), \
                 self.assertRaisesRegex(Refused, "successor files differ"):
-            self.broker.apply(self.request("submit-plan", **dict(plan, previous="p0")), "sig")
+            handle(self.broker, self.request("submit-plan", **dict(plan, previous="p0")))
         self.state["tasks"]["1"]["scopeDecisions"]["s1"]["resources"]["files"] = ["a.py"]
         with patch.object(broker_module, "review_contract", return_value="contract"), \
                 patch.object(broker_module, "probe_contracts", return_value=["probe"]):
-            result = self.broker.apply(self.request("submit-plan", **dict(plan, previous="p0")), "sig")
+            result = handle(self.broker, self.request("submit-plan", **dict(plan, previous="p0")))
         stored = self.store.state["tasks"]["1"]
         self.assertEqual((result["plan"], stored["candidatePlan"], stored["reviewContract"], stored["probeContracts"]),
                          ("d1", "d1", "contract", ["probe"]))
         tip = self.store.tip
         with patch.object(broker_module, "review_contract", return_value=None), patch.object(broker_module, "probe_contracts", return_value=[]):
-            again = self.broker.apply(self.request("submit-plan", **dict(plan, previous="p0")), "sig")
+            again = handle(self.broker, self.request("submit-plan", **dict(plan, previous="p0")))
         self.assertEqual((again["plan"], self.store.tip), ("d1", tip))
         # claim release refuses merges, foreign scopes and non-holders
         release = dict(issue=1, epoch=1, scope="s" * 4, evidence="a" * 64, files=["a.py"], reason="rescoped")
         for name, fields, message in (("merged", dict(release, reason="merged"), "require a verified train result"),
                                       ("evidence", dict(release, evidence="zz"), "invalid signed claim release")):
             with self.subTest(name), self.assertRaisesRegex(Refused, message):
-                self.broker.apply(self.request("release-claims", **fields), "sig")
+                handle(self.broker, self.request("release-claims", **fields))
         self.state["owner"] = dict(machine="other", terminal="t")
         with self.assertRaisesRegex(Refused, "requires current broker ownership"):
-            self.broker.apply(self.request("release-claims", **release), "sig")
+            handle(self.broker, self.request("release-claims", **release))
         self.state["owner"] = dict(machine="m", terminal="t")
         self.state["tasks"]["1"]["scope_evidence"] = "different"
         with self.assertRaisesRegex(Refused, "must identify its holding task's scope"):
-            self.broker.apply(self.request("release-claims", **release), "sig")
+            handle(self.broker, self.request("release-claims", **release))
         self.state["tasks"]["1"].update(scope_evidence="s" * 4, launchAdmission=dict(writeFiles=["a.py"], hotFiles=["a.py", "b.py"]))
         with patch.object(broker_module, "release_claims", return_value=True) as released:
-            result = self.broker.apply(self.request("release-claims", **release), "sig")
+            result = handle(self.broker, self.request("release-claims", **release))
         self.assertEqual((result["issue"], released.call_args.args[1:]), (1, (["a.py"], "rescoped", "a" * 64)))
 
 

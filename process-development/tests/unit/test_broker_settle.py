@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from kit.runtime import broker as broker_module
-from kit.runtime.broker import Broker, Refused
+from kit.runtime.broker import Broker, Refused, SettlementShape
 from kit.runtime.dispatch import new_state
 from kit.runtime.journal import Conflict
 from test_effects import MemoryStore
@@ -42,25 +42,36 @@ class SettleCase(unittest.TestCase):
         request.update(extra)
         return request
 
+    def shape(self, request, state):
+        return SettlementShape(request, state, self.broker.verify_coaching)
+
     def apply(self, **kwargs):
-        return self.broker.apply(self.request(**kwargs), "sig")
+        """Settles or acknowledges the action as the broker does once the request is admitted."""
+        request = self.request(**kwargs)
+        tip, state = self.store.read()
+        return self.broker._settle(request, tip, state, self.shape(request, state))
+
+    def admissible(self, **kwargs):
+        request = self.request(**kwargs)
+        tip, state = self.store.read()
+        return self.broker._check_admissible(request, tip, state, self.shape(request, state))
 
 
 class SettleRefusalTests(SettleCase):
     def test_settlement_refuses_a_foreign_project_stale_state_or_mismatched_target_action(self):
         self.action()
         with patch.object(self.store, "read", return_value=(0, self.state)), self.assertRaisesRegex(Refused, "no verified project state"):
-            self.apply(target="revision-required")
+            self.admissible(target="revision-required")
         self.state["owner"] = dict(machine="other", terminal="t")
         with self.assertRaisesRegex(Refused, "only the active project broker"):
-            self.apply(target="revision-required")
+            self.admissible(target="revision-required")
         self.state["owner"] = dict(machine="m", terminal="t")
         for name, edit in (("issue", dict(issue=2)), ("stage", dict(stage="conformance", target="revision-required"))):
             with self.subTest(name), self.assertRaisesRegex(Refused, "target action mismatch"):
-                self.broker.apply(self.request(**edit), "sig")
+                self.apply(**edit)
         # an acknowledgement must name the launch receipt's terminal
         with self.assertRaisesRegex(Refused, "lacks matching launch receipt"):
-            self.broker.apply(self.request(operation="ack", target="other"), "sig")
+            self.apply(operation="ack", target="other")
 
     def test_each_settlement_kind_requires_its_authenticated_evidence_and_replays_only_identically(self):
         action = self.action()
@@ -135,6 +146,15 @@ class SettleRefusalTests(SettleCase):
 class SettleStageTests(SettleCase):
     def task(self):
         return self.state["tasks"]["1"]
+
+    def apply(self, **kwargs):
+        """Settles the acknowledged action in place, as the broker does before it appends the new state."""
+        request = self.request(**kwargs)
+        state = self.state
+        action = state["actions"]["a1"]
+        shape = self.shape(request, state)
+        shape.bind(action)
+        return self.broker._settle_action(state, action, request, shape)
 
     def settle(self, stage, **kwargs):
         self.broker.verify_assessment = Mock(return_value=kwargs.pop("verified", {}))
@@ -223,6 +243,54 @@ class SettleStageTests(SettleCase):
         with patch("kit.runtime.review_repair.reconcile_repair_outcome"):
             self.apply(stage="qa", target="exhausted")
         self.assertNotIn("repairPublication", self.state["actions"]["a1"])
+
+
+class SettlementShapeTests(unittest.TestCase):
+    BASE = {"schema", "operation", "project", "issue", "stage", "cause", "epoch", "expires", "target"}
+
+    def request(self, **over):
+        request = dict(schema=1, operation="settle", project="r", issue=1, stage="plan", cause="a1", epoch=1, expires=500,
+                       target="approved")
+        request.update(over)
+        return request
+
+    def test_the_fields_a_request_may_carry_follow_from_its_operation_stage_and_target(self):
+        state = dict(actions={"a1": dict(existingPr=4), "a2": {}})
+        for name, request, verify, extra, flags in (
+                ("dispatch", self.request(operation="dispatch"), None, set(), ()),
+                ("developer result", self.request(stage="development", head="h", attribution="a", assessment="x"), None,
+                 {"head", "assessment", "attribution"}, ("dev_result",)),
+                ("developer bare", self.request(stage="development", head="h"), None, {"head"}, ("dev_result",)),
+                ("assessed stage", self.request(stage="security"), None, {"assessment"}, ("assessing",)),
+                ("handoff", self.request(stage="refinement"), None, {"assessment"}, ("handoff",)),
+                ("plan approval", self.request(), None, set(), ("plan_approval",)),
+                ("plan approval with resolution", self.request(assessment="x"), None, {"assessment"}, ("plan_approval",)),
+                ("review", self.request(target="revision-required", finding="f"), None, {"finding"}, ("reviewing",)),
+                ("unverifiable review", self.request(target="revision-required"), None, set(), ("reviewing",)),
+                ("coaching evidence", self.request(operation="ack", coaching={"s": 1}), lambda *_: None, {"coaching"}, ()),
+                ("coaching unverified", self.request(operation="ack", coaching={"s": 1}), None, set(), ())):
+            with self.subTest(name):
+                shape = broker_module.SettlementShape(request, state, verify)
+                self.assertEqual(shape.fields, self.BASE | extra)
+                for flag in ("dev_result", "assessing", "handoff", "plan_approval", "reviewing"):
+                    self.assertEqual(bool(getattr(shape, flag)), flag in flags, flag)
+        shape = broker_module.SettlementShape(self.request(stage="qa", cause="a1"), state, None)
+        self.assertEqual((bool(shape.existing_qa), bool(shape.assessing), shape.fields - self.BASE), (True, True, {"assessment"}))
+        shape = broker_module.SettlementShape(self.request(stage="qa", cause="a2"), state, None)
+        self.assertEqual((bool(shape.existing_qa), bool(shape.assessing)), (False, False))
+
+    def test_binding_an_action_decides_whether_a_resolution_or_assigned_proof_must_be_assessed(self):
+        for request, action, revised, proof, required in (
+                (self.request(), {"priorPlanReviews": ["r"]}, True, False, True),
+                (self.request(), {}, False, False, False),
+                (self.request(stage="development", head="h"), {"proofAssignment": {"p": 1}}, False, True, True),
+                (self.request(stage="development", head="h"), {"proofAssignment": {}}, False, False, False),
+                (self.request(stage="security"), {}, False, False, True)):
+            with self.subTest(request["stage"], action=action):
+                shape = broker_module.SettlementShape(request, {}, None)
+                shape.bind(action)
+                self.assertEqual((shape.revised_approval, shape.assigned_proof, shape.assessment_required),
+                                 (revised, proof, required))
 
 
 if __name__ == "__main__":
