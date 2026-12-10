@@ -31,7 +31,12 @@ const { default: Director } = await import("../../mods/director/main.js");
 const now = Date.now(), D = 864e5;
 const mkcx = (what, dead = () => false) => ({ notify() { if (dead()) problems.push(`${what}: notify on dead cx`); }, spawn(f) { Promise.resolve().then(() => f(mkcx(what + " task"))).catch(() => {}); }, stop_propagation() {}, open_url() {}, focus() {}, blur() {} });
 
-function fixture() {
+function fixture(mode = "full") {
+  fixtureFull();
+  if (mode === "bare") bare(); else if (mode === "alt") alt();
+}
+
+function fixtureFull() {
   const proj = { owner: "o", number: 1 };
   store.S.config = { repos: [{ repo: "o/app", machines: { "": { clone: "/c/app", worktrees: "/c/app/.wt" } } }], projects: [{ repo: "o/app", project: proj }],
     types: { question: "Question", bug: "Bug", feature: "Feature", requirement: "Requirement", task: "Task" },
@@ -65,7 +70,9 @@ function fixture() {
   store.S.ctx = { t1: { pct: 52, tokens: 100 }, t3: { pct: 20 } };
   store.S.usage = [{ name: "Claude", window: "5h", pct: 40, resetAt: now + 3600e3, detail: "x" }, { name: "Claude", window: "7d", pct: 90, resetAt: null, stale: true, at: now - D },
     { name: "Copilot", metered: true, spend: 12.5, budget: 50, budgetFrom: "org", pct: 25 }, { name: "Copilot2", metered: true, spend: 3, budget: null, budgetNote: "none", pct: 0 }, { name: "Codex", missing: true, hint: "wait" }, { name: "Gem", error: "none" }, { name: "Q", quota: true, unlimited: true, window: "mo", pct: 0, detail: "none" }];
-  store.S.machineStats = { "": { host: "mac", cpu: 12, mem: 40, disk: 50, gpu: 10, at: now, memUsed: 8, memTotal: 16 }, remote: { cpu: 5, at: now } };
+  const G = 2 ** 30;
+  store.S.machineStats = { "": { host: "mac", os: "darwin", cpus: 8, cpu: 12, load: 1, mem: 50, memUsed: 8 * G, memTotal: 16 * G, disk: 50, gpu: 10, gpuInfo: { cores: 10 }, at: now }, remote: { error: "ssh failed" } };
+  globalThis.__machines = [{ name: null, layout: "ready" }, { name: "remote", layout: "ready" }];
   store.S.prs = { "o/app@feat-3-thing": { number: 9, title: "PR", url: "u", state: "OPEN", checks: [{ name: "ci", state: "SUCCESS" }], reviews: [], comments: [], mergeable: "MERGEABLE" } };
   store.S.specs = { "o/app#3": { body: "# Spec\ntext", at: now } };
   store.S.history = [{ id: "h1", address: "t8", name: "claude", program: "claude", key: "claude", started: now - 9000, ended: now - 3000, exit: 0, msg: "done", cwd: "/c/app", session: "abc", screen: "bye" }];
@@ -145,14 +152,64 @@ const SCENARIOS = [
   ["menu", "menuView", MENU], ["automations", "automationsView"], ["automations new", "automationsView", {}, { "auto.sel": "new" }], ["compliance", "complianceView"],
 ];
 const VIEW_OF = { rail: "rail", topbar: "topbar", status: "status", nav: "nav", dashboard: "dashboard", control: "control", controlMachines: "controlMachines", controlUsage: "controlUsage" };
-for (const [label, name, P = {}, sh = {}, text] of SCENARIOS) {
-  test(`${label} draws cleanly and its click handlers run`, async () => {
-    fixture();
+const MODES = ["full", "bare", "alt"];
+for (const mode of MODES) for (const [label, name, P = {}, sh = {}, text] of SCENARIOS) {
+  test(`${label} draws cleanly and its click handlers run (${mode})`, async () => {
+    fixture(mode);
     const v = views[name];
     assert.ok(v, `no view ${name}`);
     const r = drawAll(name, v, P, sh);
     await new Promise((res) => setTimeout(res, 5));
     assert.deepEqual(r.problems.filter((p) => !(ALLOWED[name] ?? []).includes(p)), []);
-    if (text) assert.ok(r.first.toLowerCase().includes(text.toLowerCase()), `expected "${text}" in: ${r.first.slice(0, 300)}`);
+    if (text && mode === "full") assert.ok(r.first.toLowerCase().includes(text.toLowerCase()), `expected "${text}" in: ${r.first.slice(0, 300)}`);
   });
+}
+
+/** Nothing known yet: no sessions, no config, no usage, no machine stats. */
+function bare() {
+  delete globalThis.__machines;
+  store.S.config = null; store.S.configText = null; store.S.configError = "missing";
+  store.S.projects = {}; store.S.deps = {}; store.S.mergedPRs = {}; store.S.history = []; store.S.prs = {}; store.S.specs = {}; store.S.ctx = {};
+  store.S.usage = []; store.S.machineStats = {}; store.S.snapshots = {}; store.S.reqScreen = {}; store.S.last = {};
+  H.sessionData.spaces = []; H.sessionData.agents = []; H.sessionData.terminals = [];
+}
+
+/** The other side of the branches: errors, finished and idle work, merged and failing PRs, unreachable machines, a remote session. */
+function alt() {
+  store.S.projectErrors = { "o/1": "GraphQL failed" }; store.S.configError = "bad json";
+  store.S.config.repos.push({ repo: "o/other" }, { repo: "x/rel", machines: { remote: { clone: "/r/rel", worktrees: "/r/rel/.wt" } } });
+  store.S.config.projects.push({ repo: "o/other", project: { owner: "o", number: 2 } });
+  store.S.config.identities = [{ key: "work", name: "Work", configDir: "/cfg" }];
+  store.S.config.repos[0].identity = "work";
+  store.S.config.machineAliases = { remote: "Build box" };
+  H.sessionData.spaces = [
+    { id: "s1", name: "app", branch: "feat-3-thing", folder: "/c/app/.wt/feat-3", machine: null, status: "done", active: false, tabs: [] },
+    { id: "s2", name: "rem", branch: "fix-12", folder: "/r/rel/.wt/fix-12", machine: "remote", status: "idle", active: true, tabs: [{ changed_at: now - 99999999 }] },
+    { id: "s4", name: "term", branch: null, folder: "/tmp/z", machine: null, status: "idle", active: false, tabs: [] },
+  ];
+  H.sessionData.agents = [
+    { address: "remote:t5", space: "s2", pane_name: null, program: { name: "copilot", key: "copilot", agent: true }, status: "blocked" },
+    { address: "t6", space: "s2", pane_name: null, program: { name: "codex", key: "codex", agent: true }, status: "idle" },
+    { address: "t7", space: "s1", pane_name: "claude", program: { name: "claude", key: "claude", agent: true }, status: "done" },
+  ];
+  H.sessionData.terminals = [
+    { address: "remote:t5", state: "live", name: "copilot", program: { name: "copilot", key: "copilot", agent: true }, report: { kind: "question", msg: "Which one?", app: "copilot" }, labels: {} },
+    { address: "t6", state: "live", name: "codex", program: { name: "codex", key: "codex", agent: true }, labels: {} },
+    { address: "t7", state: "live", name: "claude", program: { name: "claude", key: "claude", agent: true }, labels: {} },
+    { address: "t8", state: "live", parent: "t6", name: "vite", program: { name: "vite" }, labels: {}, argv: ["vite"] },
+    { address: "t10", state: "exited", name: "gone", program: { name: "codex", key: "codex", agent: true }, started_ms: now - 99999, finished_ms: now - 50000, exit_code: 1, cwd: "/c/app" },
+  ];
+  store.S.reqScreen = { "remote:t5": "Pick:\n 1. A\n 2. B\nEsc to cancel" };
+  store.S.ctx = { t7: { pct: 75 }, t6: { pct: 10 } };
+  const G = 2 ** 30;
+  store.S.machineStats = { "": { host: "mac", os: "darwin", cpus: 8, cpu: 95, mem: 70, memUsed: 11 * G, memTotal: 16 * G, disk: 91, gpu: 99, gpuInfo: { count: 2 }, at: now }, remote: { os: "linux", cpus: 4, cpu: 5, mem: 20, memUsed: G, memTotal: 4 * G, gpu: 5, gpuInfo: {}, at: now - 99999999 }, down: { offline: true } };
+  globalThis.__machines = [{ name: null, layout: "ready" }, { name: "remote", layout: "ready" }, { name: "down", layout: "unavailable" }];
+  store.S.usage = [{ name: "Claude", window: "5h", pct: 99, resetAt: now + 60e3 }, { name: "Claude · Work", missing: true }];
+  store.S.prs = { "o/app@feat-3-thing": { number: 9, title: "PR", url: "u", state: "MERGED", statusCheckRollup: [{ name: "ci", conclusion: "FAILURE" }, { context: "x", state: "PENDING" }, { name: "y", status: "IN_PROGRESS" }], reviewDecision: "CHANGES_REQUESTED", mergeable: "CONFLICTING", isDraft: true } };
+  store.S.specs = { "o/app#3": { loading: true }, "o/app#12": { error: "nope" } };
+  const proj = store.S.projects["o/1"];
+  for (const it of proj.items) { it.iteration = null; it.estimate = null; it.status = it.status === "Done" ? "Todo" : "Done"; it.closedAt = null; it.assignees = []; it.labels = [{ name: "x", color: "ff0000" }]; it.start = null; it.target = null; }
+  proj.items[0].type = "Question"; proj.items[0].status = "Answered";
+  store.S.deps = { "o/app": [] };
+  store.S.last = { github: null, machines: now - 99999999, usage: null };
 }
