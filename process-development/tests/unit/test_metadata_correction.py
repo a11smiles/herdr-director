@@ -10,6 +10,18 @@ from kit.runtime.plans import save_bytes
 
 
 class MetadataCorrectionTests(unittest.TestCase):
+    def test_validated_correction_rechecks_only_one_superseded_failure_on_the_same_task_head(self):
+        from kit.runtime.metadata_correction import superseded_metadata_run
+        head="a"*40
+        run=dict(id=10,head_sha=head,event="pull_request",path=".github/workflows/pr-metadata.yml",
+                 run_attempt=1,status="completed",conclusion="failure",pull_requests=[{"number":6}])
+        passed=dict(run,id=12,conclusion="success")
+        self.assertEqual(superseded_metadata_run([run,passed,dict(run,id=9)],6,head),10)
+        for altered in (dict(run_attempt=2),dict(head_sha="b"*40),dict(pull_requests=[{"number":7}]),
+                        dict(path=".github/workflows/build.yml"),dict(status="in_progress")):
+            self.assertIsNone(superseded_metadata_run([dict(run,**altered),passed],6,head))
+        self.assertIsNone(superseded_metadata_run([run,dict(passed,id=8)],6,head))
+
     def test_new_assessor_may_report_its_own_receipt_and_zero_code_contribution(self):
         from kit.runtime.metadata_correction import assessor_entry
         identity=dict(id="architect",role="application-architect",model="model",harness="Claude Code")

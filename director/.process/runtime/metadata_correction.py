@@ -1,12 +1,38 @@
 """Constrain an architect's metadata repair to the existing, independently verified PR."""
 import json
 import re
+import subprocess
 
 from .dispatch import Refused
 from .plans import read_plan
 
 
 BLOCK=re.compile(r"<!-- pr-metadata:[ \t]*\r?\n(.*?)\r?\n[ \t]*-->",re.DOTALL)
+
+
+def superseded_metadata_run(runs,pr,head):
+    matching=[row for row in runs if row["path"]==".github/workflows/pr-metadata.yml"
+              and row["event"]=="pull_request" and row["head_sha"]==head
+              and [item["number"] for item in row["pull_requests"]]==[pr]]
+    if not matching or any(row["status"]!="completed" for row in matching):
+        return None
+    newest=max(matching,key=lambda row:row["id"])
+    if newest["conclusion"]=="success":
+        return max((row["id"] for row in matching if row["conclusion"]=="failure"
+                    and row["run_attempt"]==1 and row["id"]<newest["id"]),default=None)
+
+
+def recheck_corrected_metadata(binding,pr,head,fence):
+    from .tracker import query
+    endpoint="repos/"+binding["slug"]+"/actions"
+    pages=query(["api","--paginate","--slurp","--method","GET",endpoint+"/runs",
+                 "-f","head_sha="+head,"-f","event=pull_request","-F","per_page=100"])
+    run=superseded_metadata_run([r for page in pages for r in page["workflow_runs"]],pr,head)
+    if run:
+        fence()
+        subprocess.run(["gh","api","--method","POST",endpoint+"/runs/"+str(run)+"/rerun-failed-jobs"],
+                       check=True,capture_output=True,timeout=60)
+    return run
 
 
 def architect_identity(target):
