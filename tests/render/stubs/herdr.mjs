@@ -10,7 +10,7 @@ export const openOverlay = () => "ov"; export const closeOverlay = () => null;
 export const run = (...args) => { sessionData.commands.push(args); return null; };
 export const notify = () => null;
 export const exec = async (...a) => (globalThis.__exec ? globalThis.__exec(...a) : { code: 0, stdout: "", stderr: "" }); export const hc = exec;
-export const readTextFile = async (...a) => (globalThis.__read ? globalThis.__read(...a) : null); export const writeTextFile = async () => null;
+export const readTextFile = async (...a) => (globalThis.__read ? globalThis.__read(...a) : null); export const writeTextFile = async (...a) => (globalThis.__write ? globalThis.__write(...a) : null);
 export const machines = () => globalThis.__machines ?? [{ name: null, layout: "ready" }]; export const home = () => "/Users/x"; export const appHome = () => "/Users/x/.config/herdr-app";
 export const checking = () => true;
 export const sessionData = { spaces: [], agents: [], terminals: [], commands: [] };
