@@ -45,26 +45,26 @@ Submit with /run/process-grant/process-worker settle approved /tmp/assessment.js
 settle revision-required /tmp/assessment.json for Not Ready. The broker owns tracker writes."""
 
 
-def launch_reviewer(cfg,store,capacity,enabled,slot,row,prepared,cause):
-    if not enabled():
-        return False
-    spec = cfg["targets"].get("delivery-review")
-    if not spec:
-        raise Refused("the project requires a registered delivery reviewer")
-    _,state = store.read()
-    epoch = state["epoch"]
+def reviewer_admission(cfg,enabled,capacity,slot,prepared):
+    """The admission check run before cloning and repeated by the signed compare-and-swap."""
     def admit(current,*args):
         if current["owner"]["machine"] != cfg["machine"] or not enabled():
             raise Refused("reviewer delivery owner changed or dispatch paused")
         require_capacity(current,capacity,args[0])
         return admit_review(current,*args,slot=slot,evidence=prepared["evidence"])
-    args = (row["issue"],"delivery-review",cause,epoch)
-    # Check before cloning. The signed CAS repeats admission before a terminal can be opened.
-    admit(state,*args)
+    return admit
+
+
+def load_review_packet(cfg,prepared):
     binding = project_binding(cfg["worktree"])
     archive = Path(cfg["witness"]).with_suffix(".review-evidence")
     packet = json.loads(read_plan(archive,prepared["evidence"]))
     patch = read_plan(archive,packet["patch"]["sha256"])
+    return binding,packet,patch
+
+
+def confirm_review_target(cfg,binding,packet,row):
+    """The reviewed Task is still Complete and its evidence still matches the stored packet."""
     issue,pr,head = row["issue"],row["pr"],row["head"]
     if binding["slug"] != cfg["project"] or packet["pull"]["repository"].casefold() != binding["slug"].casefold():
         raise Refused("reviewer project binding changed")
@@ -74,21 +74,49 @@ def launch_reviewer(cfg,store,capacity,enabled,slot,row,prepared,cause):
     if (task_evidence(binding,issue,pr,head) != packet["task"]
             or review_inputs({"pull":inspect_pull(binding,pr,head,include_body=True)}) != review_inputs({"pull":packet["pull"]})):
         raise ReviewEvidenceChanged("delivery evidence changed before admission")
+
+
+def refresh_stale_attribution(cfg,store,enabled,epoch,source,packet,row):
+    """Refresh stale PR attribution and demand a new packet; False when the owner or epoch no longer allows it."""
+    metadata=packet["metadata"]
+    if not metadata.get("malformed") and (not metadata["current"] or stale_domains(metadata)):
+        _,live = store.read()
+        if not enabled() or live["epoch"] != epoch or live["owner"]["machine"] != cfg["machine"]:
+            return False
+        refresh_attribution(source,row["pr"],row["head"],derived_domains=stale_domains(metadata))
+        raise ReviewEvidenceChanged("refreshed PR attribution requires a new evidence packet")
+    return True
+
+
+def fetch_review_head(source,pr,head):
+    git = ["git","-c","core.hooksPath=/dev/null","-C",source["root"]]
+    ref = "refs/process/reviewer"
+    subprocess.run([*git,"fetch","--no-tags","origin",f"refs/pull/{pr}/head:{ref}"],
+                   check=True,capture_output=True,timeout=180)
+    if subprocess.check_output([*git,"rev-parse",ref],text=True,timeout=30).strip() != head:
+        raise ReviewTargetChanged("delivery head moved before worker launch")
+
+
+def launch_reviewer(cfg,store,capacity,enabled,slot,row,prepared,cause):
+    if not enabled():
+        return False
+    spec = cfg["targets"].get("delivery-review")
+    if not spec:
+        raise Refused("the project requires a registered delivery reviewer")
+    _,state = store.read()
+    epoch = state["epoch"]
+    admit = reviewer_admission(cfg,enabled,capacity,slot,prepared)
+    args = (row["issue"],"delivery-review",cause,epoch)
+    # Check before cloning. The signed CAS repeats admission before a terminal can be opened.
+    admit(state,*args)
+    binding,packet,patch = load_review_packet(cfg,prepared)
+    issue,pr,head = row["issue"],row["pr"],row["head"]
+    confirm_review_target(cfg,binding,packet,row)
     command = launch_argv(spec["harness"],spec["role"],BRIEF,spec.get("model"))
     with review_checkout(binding) as source:
-        metadata=packet["metadata"]
-        if not metadata.get("malformed") and (not metadata["current"] or stale_domains(metadata)):
-            _,live = store.read()
-            if not enabled() or live["epoch"] != epoch or live["owner"]["machine"] != cfg["machine"]:
-                return False
-            refresh_attribution(source,pr,head,derived_domains=stale_domains(metadata))
-            raise ReviewEvidenceChanged("refreshed PR attribution requires a new evidence packet")
-        git = ["git","-c","core.hooksPath=/dev/null","-C",source["root"]]
-        ref = "refs/process/reviewer"
-        subprocess.run([*git,"fetch","--no-tags","origin",f"refs/pull/{pr}/head:{ref}"],
-                       check=True,capture_output=True,timeout=180)
-        if subprocess.check_output([*git,"rev-parse",ref],text=True,timeout=30).strip() != head:
-            raise ReviewTargetChanged("delivery head moved before worker launch")
+        if refresh_stale_attribution(cfg,store,enabled,epoch,source,packet,row) is False:
+            return False
+        fetch_review_head(source,pr,head)
         files = {"packet.json":canonical(packet),"change.patch":patch,
                  "assignment-evidence.json":canonical(dict(issue=issue,pr=pr,head=head,evidence=prepared["evidence"]))}
         def send(action):

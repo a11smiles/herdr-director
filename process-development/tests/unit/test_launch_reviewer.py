@@ -102,21 +102,31 @@ class LaunchReviewerTests(unittest.TestCase):
                 self.assertEqual(len(self.delivered), before)
 
     def test_stale_attribution_is_repaired_and_requires_a_fresh_packet_unless_ownership_changed(self):
-        self.packet["metadata"] = dict(current=False, valid=False, validationReport="stale")
-        self.prepared["evidence"] = save_bytes(self.archive, canonical(self.packet))
-        with self.assertRaisesRegex(ReviewEvidenceChanged, "requires a new evidence packet"):
-            self.launch()
-        self.refresh.assert_called_once()
-        self.assertEqual(self.refresh.call_args.args[1:3], (4, HEAD))
-        self.assertEqual(self.refresh.call_args.kwargs, dict(derived_domains=False))
-        self.refresh.reset_mock()
-        with self.assertRaisesRegex(ReviewEvidenceChanged, "requires a new evidence packet"):
-            self.launch(stale=True)
-        self.assertTrue(self.refresh.call_args.kwargs["derived_domains"])
-        malformed = dict(self.packet, metadata=dict(malformed=True, current=False))
-        self.prepared["evidence"] = save_bytes(self.archive, canonical(malformed))
-        self.assertEqual(self.launch(), "sent")
-        self.assertEqual(len(self.delivered), 1)
+        def refresh_stale(metadata, *, enabled=lambda: True, epoch=1, stale=False):
+            packet = dict(self.packet, metadata=metadata)
+            with patch.object(reviewer_launch, "stale_domains", return_value=stale), \
+                    patch.object(reviewer_launch, "refresh_attribution") as refresh:
+                try:
+                    return reviewer_launch.refresh_stale_attribution(self.cfg, self.store, enabled, epoch, dict(root="/src"),
+                                                                     packet, self.row), refresh
+                except ReviewEvidenceChanged as error:
+                    self.assertIn("requires a new evidence packet", str(error))
+                    return "refreshed", refresh
+        outcome, refresh = refresh_stale(dict(current=False, valid=False, validationReport="stale"))
+        self.assertEqual(outcome, "refreshed")
+        self.assertEqual(refresh.call_args.args[1:3], (4, HEAD))
+        self.assertEqual(refresh.call_args.kwargs, dict(derived_domains=False))
+        outcome, refresh = refresh_stale(dict(current=True, valid=True), stale=True)
+        self.assertEqual(outcome, "refreshed")
+        self.assertTrue(refresh.call_args.kwargs["derived_domains"])
+        for metadata, kwargs in ((dict(malformed=True, current=False), {}), (dict(current=True, valid=True), {})):
+            outcome, refresh = refresh_stale(metadata, **kwargs)
+            self.assertTrue(outcome)
+            refresh.assert_not_called()
+        for kwargs in (dict(enabled=lambda: False), dict(epoch=2)):
+            outcome, refresh = refresh_stale(dict(current=False), **kwargs)
+            self.assertIs(outcome, False)
+            refresh.assert_not_called()
 
 
 if __name__ == "__main__":
