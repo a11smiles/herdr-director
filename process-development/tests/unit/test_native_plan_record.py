@@ -40,6 +40,16 @@ class ExistingPlanVerificationTests(unittest.TestCase):
                                       plan="approved", diff="measured-diff"))
         self.native["require_scope"].assert_called_once()
         self.native["require_conformance"].assert_called_once_with(7, self.native["load_valid_record"].return_value, self.diff)
+        with self.subTest("empty diff skips scope and conformance but is still approved"):
+            self.native["require_scope"].reset_mock()
+            self.diff.empty.return_value = True
+            self.assertEqual(native_plan_record.verify_existing(self.request)["diff"], "measured-diff")
+            self.native["require_scope"].assert_not_called()
+        with self.subTest("projects without current-approval support use the plain approval gate"):
+            del self.native["require_current_approval"]
+            self.native["require_approved"] = Mock()
+            self.assertTrue(native_plan_record.verify_existing(self.request)["approved"])
+            self.native["require_approved"].assert_called_once_with(7, self.native["load_valid_record"].return_value)
 
     def test_rejected_conformance_preserves_the_verified_scope_only(self):
         self.native["require_conformance"].side_effect = self.Refusal(2)
@@ -51,6 +61,10 @@ class ExistingPlanVerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "measurement unavailable"):
             native_plan_record.verify_existing(self.request)
         self.native["task_diff"].assert_not_called()
+        with self.subTest("a plan record that differs from the inspected blob is refused first"):
+            self.request["sha256"] = "0" * 64
+            with self.assertRaisesRegex(ValueError, "differs from the inspected blob"):
+                native_plan_record.verify_existing(self.request)
 
 
 class NativePlanRecordTests(unittest.TestCase):
@@ -101,3 +115,62 @@ class NativePlanRecordTests(unittest.TestCase):
             self.assertEqual(reply.returncode,2,reply.stderr)
             self.assertIn("criteria changed",json.loads(reply.stdout)["refusal"])
             self.assertFalse((root/"task").exists())
+
+
+class PrepareDecisionTests(unittest.TestCase):
+    text = "Implement the written result."
+
+    def run_prepare(self, record, native_extra=(), escape=False, **override):
+        digest = hashlib.sha256(self.text.encode()).hexdigest()
+        with tempfile.TemporaryDirectory() as folder:
+            tree = Path(folder) / "worker"
+            tree.mkdir()
+            api = {"fetch_issue": Mock(return_value=("Task", "body")),
+                   "parse_criteria": Mock(return_value=[(1, "Return the result.")]),
+                   "issue_slug": Mock(return_value="issue-7"),
+                   "record_path": Mock(return_value=(Path(folder) / "outside.json") if escape else tree / "record.json"),
+                   "load_valid_record": Mock(return_value=record), "scope_paths": Mock(return_value=["b.py", "a.py"]),
+                   "check_plan": Mock(), "new_version": Mock(return_value={"version": 2}),
+                   "utc_now": Mock(return_value="NOW"), "record_review": Mock(), "new_record": Mock()}
+            api.update(native_extra)
+            request = {"root": folder, "tree": str(tree), "issue": 7, "program": "native", "text": self.text,
+                       "criteria": ["Return the result."], "head": "a" * 40, "digest": digest,
+                       "settledAt": None, "receipt": "receipt"}
+            request.update(override)
+            with patch.object(native_plan_record.runpy, "run_path", return_value=api), patch.object(subprocess, "run"):
+                return native_plan_record.prepare(request), api, digest
+
+    def test_prepare_refuses_escaped_records_and_unrecorded_history_or_successor_decisions(self):
+        record = lambda **extra: dict(issue=7, branch="issue-7", criteria=[], versions=[{}], approved=None, **extra)
+        with self.subTest("record path escaping the worktree"), self.assertRaisesRegex(ValueError, "escaped"):
+            self.run_prepare(record(), escape=True)
+        scope = dict(issue=7, branch="issue-7", criteria=[], versions=[{}], approved={"version": 1, "sha256": "old"})
+        history = hashlib.sha256(json.dumps(scope, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                                            allow_nan=False).encode()).hexdigest()
+        with self.subTest("adopted history that does not match the recorded decision"), \
+                self.assertRaisesRegex(ValueError, "history differs"):
+            self.run_prepare(dict(scope), adoptedHistory="0" * 64)
+        with self.subTest("adopted history whose approval differs from the requested plan"), \
+                self.assertRaisesRegex(ValueError, "history differs"):
+            self.run_prepare(dict(scope), adoptedHistory=history)
+        stale = dict(scope, versions=[{}, {}])
+        with self.subTest("unresolved successor without the project's current-approval gate"), \
+                self.assertRaisesRegex(ValueError, "recovery decision"):
+            self.run_prepare(dict(stale))
+        with self.subTest("a successor needs the decision for its previous approval"), \
+                self.assertRaisesRegex(ValueError, "recorded decision"):
+            self.run_prepare(dict(scope), scopeDecision=dict(approved="other"))
+        gate = Mock()
+        digest = hashlib.sha256(self.text.encode()).hexdigest()
+        resumed = dict(scope, approved={"version": 1, "sha256": digest}, versions=[{}, {}])
+        with self.subTest("an approved plan behind its latest version runs the current-approval gate"):
+            branch, api, _ = self.run_prepare(resumed, native_extra=dict(require_current_approval=gate))
+            gate.assert_called_once()
+            self.assertEqual(branch, "issue-7")
+        with self.subTest("a decided successor records the decision and imports a new approval at the native clock"):
+            decision = dict(approved="old", criteria=["Return the result."], resources=dict(files=["a.py", "b.py"]))
+            old = dict(scope, versions=[{}])
+            branch, api, digest = self.run_prepare(old, scopeDecision=decision)
+            self.assertEqual(old["scopeDecisions"][0]["successor"], digest)
+            self.assertEqual(old["criteria"], [dict(number=1, text="Return the result.")])
+            self.assertEqual(api["record_review"].call_args.args[-1]["at"], "NOW")
