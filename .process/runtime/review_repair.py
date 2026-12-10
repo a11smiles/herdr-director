@@ -96,7 +96,7 @@ def admit_repair(state, issue, rejection, epoch):
 def repair_cause(state,issue,cause):
     for receipt in state["stages"].get(f"{issue}/development", []):
         previous = state["actions"][receipt]
-        if previous["cause"] == cause and previous.get("disposition") in {"interrupted", "revision-required"}:
+        if previous["cause"] == cause and previous.get("disposition") in {"interrupted", "revision-required", "not-delivered"}:
             cause = "repair-recovery/" + receipt
     return cause
 

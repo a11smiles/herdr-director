@@ -21,6 +21,8 @@ class TrainRepairHandoffTests(unittest.TestCase):
         self.assertEqual(repair_cause(state,8,cause),"repair-recovery/first")
         state["actions"]["second"].update(status="settled",disposition="revision-required")
         self.assertEqual(repair_cause(state,8,cause),"repair-recovery/second")
+        state["actions"]["second"].update(disposition="not-delivered",transport="exec-refused")
+        self.assertEqual(repair_cause(state,8,cause),"repair-recovery/second")
 
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
