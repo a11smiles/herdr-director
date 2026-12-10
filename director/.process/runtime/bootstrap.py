@@ -120,6 +120,20 @@ def launched_issue(action):
         and action.get("status") in {"launched","acknowledged"} and bool(action.get("terminal")))
 
 
+def still_at_capacity(channel,state,saved):
+    action=saved.get("action",{})
+    if action.get("next")!="reconcile-existing-action" or not action.get("observed") or not channel.enabled():
+        return False
+    work=[r for r in state["actions"].values() if r["status"]!="settled" and r["stage"]!="backlog-filing"]
+    if not any(r["id"]==action["receipt"] for r in work):
+        return False
+    from .director import occupied_issues
+    limit,live=channel.broker.capacity()
+    return (all(r.get("terminal") in live for r in work)
+            and len(occupied_issues(state,live))>=limit
+            and saved.get("directions")==[r["id"] for r in effective(channel.cfg,state,None,None)])
+
+
 def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
     store=channel.store
     clock=clock or time.time

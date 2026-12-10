@@ -224,6 +224,9 @@ class DirectorBootstrapTests(unittest.TestCase):
         self.channel.select.assert_not_called()
         self.channel.dispatch.assert_not_called()
         self.assertEqual(self.store.state["directorBootstrap"]["wakeAt"],180)
+        with patch("kit.runtime.director_channel.find_director",return_value="t1"):
+            self.channel.scheduled_bootstrap(180)
+            self.assertIsNone(self.channel.boot_future,"An occupied issue must not race a no-op scheduler journal write")
         self.store.state["actions"]["work"]["status"]="settled"
         self.broker.capacity.return_value=(3,["t1"])
         self.channel.select.return_value=dict(next="dispatch",issue=12)

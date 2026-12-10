@@ -28,7 +28,7 @@ from .admission import LaunchHeld
 from .skills import herdr_guidance
 from .scope_intake import register_selected
 from .governor import read_case
-from .bootstrap import continue_queue,first_action,launched_issue,released_hold
+from .bootstrap import continue_queue,first_action,launched_issue,released_hold,still_at_capacity
 
 
 def mailbox(cfg, receipt):
@@ -212,6 +212,8 @@ class DirectorChannel:
         launch=state.get("directorLaunch") or {}
         if (launch.get("state")!="launched" or launch.get("terminal")!=owner["terminal"] or
                 find_director(launch["id"],self.cfg["worktree"])!=owner["terminal"]):
+            return
+        if still_at_capacity(self,state,saved):
             return
         self.boot_future=self.pool.submit(continue_queue,self,mailbox(self.cfg,launch["id"]),owner,state["epoch"])
 
