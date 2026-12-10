@@ -171,11 +171,12 @@ class FixtureCommandTests(RowRunnerBase):
 
     def test_an_installed_kit_finds_its_checkout_through_the_project_file(self):
         checkout, Refusal = self.rr["fixture_checkout"], self.rr["Refusal"]
+        path = list(sys.path)
         with patch.dict(os.environ, PROCESS_PROJECT_ROOT=str(self.tmp)):
             self.assertEqual(checkout(), str(self.tmp))
         with patch.dict(os.environ, PROCESS_PROJECT_ROOT="relative"), self.assertRaisesRegex(Refusal, "absolute checkout"):
             checkout()
-        self.assertNotIn(self.rr["HERE"], sys.path[:1])
+        self.assertEqual(sys.path, path)  # the kit folder is only borrowed while the project file is looked up
         slots = self.rr["fixture_slot_descriptors"]
         with patch.dict(os.environ):
             os.environ.pop("HEAVY_LOCK_HOLDER", None)
