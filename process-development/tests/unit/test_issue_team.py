@@ -296,6 +296,7 @@ class ArchitectStageTests(unittest.TestCase):
         apply_adopted_verdict(state,7,pull)
         self.assertFalse(pull["planGate"]["conforms"])
         pull["delivery"]["base"]=pinned["base"]
+        state["epoch"]+=1
         apply_adopted_verdict(state,7,pull)
         self.assertEqual((pull["planGate"]["conforms"],pull["planGate"]["receipt"]),(True,"r"))
 

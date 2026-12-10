@@ -163,7 +163,7 @@ def apply_adopted_verdict(state,issue,pull):
     key=state.get("nativeReviewWorkers",{}).get(f"{issue}/conformance")
     action=state.get("actions",{}).get(key,{})
     gate=pull.get("planGate") or {}
-    if (key and action.get("issue")==issue and action.get("epoch")==state["epoch"]
+    if (key and action.get("issue")==issue and 0 < action.get("epoch",0) <= state["epoch"]
             and action.get("stage")=="native-review" and action.get("reviewStage")=="conformance"
             and action.get("architectRequest",{}).get("lead") and action.get("assessment")
             and action.get("status")=="settled" and action.get("disposition")=="approved"
