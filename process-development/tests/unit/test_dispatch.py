@@ -26,7 +26,7 @@ class DispatchTests(unittest.TestCase):
         settle(self.state, receipt["id"], 3, "revision-required")
         return receipt
 
-    def test_five_per_stage(self):
+    def test_five_per_stage_and_no_frozen_history_grants_extra_turns(self):
         for stage in sorted(STAGES):
             for i in range(5):
                 self.complete(stage, str(i))
@@ -34,15 +34,15 @@ class DispatchTests(unittest.TestCase):
             with self.assertRaises(BudgetExhausted):
                 self.reserve(stage=stage, cause="six")
             self.assertEqual(self.state, snapshot)
-
-    def test_older_or_invalid_stage_history_cannot_grant_extra_turns(self):
+        self.state = new_state("repo1")
+        self.state["epoch"] = 3
         for remaining in ({},{"plan":6},{"plan":True}):
             self.state["tasks"] = {"12":{"historyBaseline":{"remaining":remaining}}}
             with self.subTest(remaining=remaining),self.assertRaises(BudgetExhausted):
                 self.reserve()
             self.assertFalse(self.state["actions"])
 
-    def test_reservation_is_not_an_acknowledgment(self):
+    def test_reservation_is_idempotent_fenced_and_not_an_acknowledgment(self):
         record = self.reserve()
         self.assertEqual(record["status"], "reserved")
         self.assertEqual(self.reserve()["id"], record["id"])
@@ -50,8 +50,8 @@ class DispatchTests(unittest.TestCase):
             self.reserve(cause="new-wakeup")
         with self.assertRaises(Refused):
             settle(self.state, record["id"], 3, "approved")
-
-    def test_idempotent_seen_result_and_fenced_owner(self):
+        self.state = new_state("repo1")
+        self.state["epoch"] = 3
         rec = self.complete("plan", "abc")
         self.assertEqual(self.reserve(cause="abc"), rec)
         with self.assertRaises(Refused):
@@ -59,17 +59,15 @@ class DispatchTests(unittest.TestCase):
         with self.assertRaises(Refused):
             self.reserve(stage="plan-v2")
 
-    def test_accepted_stage_cannot_restart_itself(self):
-        rec = self.reserve()
-        acknowledge(self.state, rec["id"], 3, "t123")
-        settle(self.state, rec["id"], 3, "approved")
-        with self.assertRaises(Refused):
-            self.reserve(cause="timer")
-
-    def test_unresolved_effect_survives_owner_change(self):
+    def test_accepted_or_unresolved_stage_cannot_restart_itself(self):
         rec = self.reserve()
         self.state["epoch"] = 4
         with self.assertRaises(Refused):
             acknowledge(self.state, rec["id"], 3, "t1")
         with self.assertRaises(Refused):
             self.reserve(cause="restart", epoch=4)
+        self.state["epoch"] = 3
+        acknowledge(self.state, rec["id"], 3, "t123")
+        settle(self.state, rec["id"], 3, "approved")
+        with self.assertRaises(Refused):
+            self.reserve(cause="timer")
