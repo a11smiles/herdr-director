@@ -272,7 +272,7 @@ class RecordExemptionTrainTests(unittest.TestCase):
                 env.references, env.pr_body = options["references"], options["pr_body"]
                 result, text = env.run("verify_train", [5], "train/x")
                 self.assertEqual(result, 3)
-                self.assertIn("verify-train: PR #5: error: cannot set Not Ready: " + reason, text.splitlines())
+                self.assertIn("verify-train: PR #5: error: " + reason, text.splitlines())
         env = self.train((2, [LINE]))
         env.failing.add(5)
         result, text = env.run("verify_train", [5], "train/x")
