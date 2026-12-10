@@ -156,7 +156,7 @@ class Evidence(unittest.TestCase):
                         dict(check_suite={"id": 1}), dict(name="Build"), dict(details_url=None)):
                 self.assertFalse(trusted(slug, head, dict(job, **bad), {}), bad)
         self.assertEqual(fetched[:1], ["repos/%s/actions/runs/33" % slug])
-        self.assertEqual(fetched.count("repos/%s/actions/runs/33" % slug), 1 + 4)
+        self.assertEqual(fetched.count("repos/%s/actions/runs/33" % slug), 2)  # one cached read, one for the wrong suite
         runs = [dict(job, conclusion="success", status="completed", started_at="1"), dict(run, status="completed", conclusion="failure"),
                 dict(run, name="CodeQL", app={"id": 5}, status="completed", conclusion="success"),
                 {"name": "plain", "status": "queued"}]
