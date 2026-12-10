@@ -11,7 +11,7 @@ class ExistingPrQaVerdictTests(unittest.TestCase):
         self.report = dict(issue=413, pr=440, head="a"*40, criteria=[self.row])
 
     def test_unverified_criterion_requires_revision(self):
-        verify_existing_qa(self.action, self.report, "revision-required")
+        self.assertEqual(verify_existing_qa(self.action, self.report, "revision-required"),"recheck")
         with self.assertRaises(Refused):
             verify_existing_qa(self.action, self.report, "approved")
 

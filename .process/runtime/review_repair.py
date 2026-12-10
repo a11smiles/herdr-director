@@ -214,7 +214,16 @@ def delegate_criterion_repair(channel,issue,verdict):
         verify_assessment(packet,verdict,report,"revision-required")
         criteria=[row["text"] for row in packet["task"]["criteria"]]
     else:
-        verify_existing_qa(verdict,report,"revision-required")
+        if verify_existing_qa(verdict,report,"revision-required")=="recheck":
+            # Older receipts predate the stored distinction between a failed and an unverified criterion.
+            tip,current=store.read()
+            prior=current["actions"].get(verdict["id"])
+            if (not channel.enabled() or current["epoch"]!=state["epoch"] or current["owner"]!=state["owner"]
+                    or prior!=verdict or rejected_criterion(current,issue,current["migrationInventory"][str(issue)])!=verdict):
+                raise Refused("QA recheck lost its signed finding or project owner")
+            prior["qaFollowup"]="recheck"
+            store.append(tip,current)
+            return dict(next="dispatch-role",issue=issue,role=cfg["targets"]["qa"]["role"],head=pull["head"])
         criteria=verdict["criteria"]
     live_pulls=[p for p in linked_pull_inventory(binding,issue)["pulls"] if p["state"]=="OPEN"]
     if len(live_pulls)!=1 or (live_pulls[0]["pr"],live_pulls[0]["head"])!=(pull["pr"],pull["head"]):

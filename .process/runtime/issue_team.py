@@ -300,6 +300,12 @@ def team_feedback(cfg,rows):
 
 
 def adopted_qa_recheck(state,issue,pull):
+    history=state["stages"].get(f"{issue}/qa",[])
+    if history:
+        latest=state["actions"][history[-1]]
+        if (latest.get("status")=="settled" and latest.get("qaFollowup")=="recheck" and
+                (latest.get("existingPr"),latest.get("inputHead"))==(pull.get("pr"),pull.get("head"))):
+            return latest["id"]
     lead=state["actions"].get(state.get("issueTeams",{}).get(str(issue)),{})
     verdict=lead.get("reviewVerdict") or {}
     if (lead.get("qaRecheck") and lead["qaRecheck"]==verdict.get("action") and
@@ -313,7 +319,7 @@ def rejected_qa(state,issue,pull):
         verdict=state["actions"][history[-1]]
         if (verdict.get("existingPr")==pull.get("pr") and verdict.get("inputHead")==pull.get("head")
                 and verdict.get("status")=="settled" and verdict.get("disposition")=="revision-required"
-                and verdict.get("assessment")):
+                and verdict.get("assessment") and verdict.get("qaFollowup")!="recheck"):
             return verdict
 
 

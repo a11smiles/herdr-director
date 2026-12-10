@@ -326,7 +326,9 @@ def receive(cfg, store, action_id, *, enabled=None):
             raw = assessment_bytes(area,digest)
             if action.get("existingPr"):
                 from .reviewer_launch import verify_existing_qa
-                verify_existing_qa(action,json.loads(raw),outcome)
+                followup=verify_existing_qa(action,json.loads(raw),outcome)
+                if followup:
+                    action["qaFollowup"]=followup
                 return save_bytes(Path(cfg["witness"]).with_suffix(".qa-evidence"),raw)
             case_file=area/"grant/case-evidence.json"
             verify_qa_report(state,action,json.loads(raw),json.loads(case_file.read_bytes()) if case_file.exists() else None)

@@ -111,6 +111,8 @@ def verify_existing_qa(action, report, outcome):
     passed=all(row["result"]=="passed" for row in rows)
     if outcome!=("approved" if passed else "revision-required"):
         raise Refused("QA disposition differs from its criterion results")
+    if not passed:
+        return "repair" if any(row["result"]=="failed" for row in rows) else "recheck"
 
 
 def publish_existing_qa(cfg,action):
