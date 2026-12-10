@@ -11,6 +11,7 @@ import sys
 import tempfile
 import types
 import unittest
+import warnings
 from unittest.mock import Mock, patch
 
 from kit.runtime import settings as kit_settings
@@ -49,7 +50,9 @@ class HeavyLockMainCase(unittest.TestCase):
         fakes = dict(load_project=lambda path=None: runs, project_root=lambda: str(self.tmp), account_home=lambda: str(self.home))
         fakes.update(patches)
         err = io.StringIO()
-        with patch.dict(self.g, fakes), patch("sys.stderr", err):
+        with patch.dict(self.g, fakes), patch("sys.stderr", err), warnings.catch_warnings():
+            # a measuring interpreter runs helper threads, which makes os.fork() warn on stderr
+            warnings.simplefilter("ignore", DeprecationWarning)
             code = self.api["main"](list(args), environ)
         return code, err.getvalue()
 
