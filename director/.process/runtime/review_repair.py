@@ -229,6 +229,8 @@ def delegate_criterion_repair(channel,issue,verdict):
     if not gate.get("approved") or not gate.get("files"):
         raise Refused("QA correction requires the approved plan's file scope")
     paths=resource_scope(dict(files=gate["files"],sql=False,heavy=False))["files"]
+    from .scope_intake import commit_instructions,delivery_lane
+    lane=delivery_lane(cfg,pull)
     kind="conformance" if native else "delivery" if delivery else "qa"
     cause=repair_cause(state,issue,kind+"-correction/"+verdict["id"])
     def admit(live,number,stage,reason,epoch):
@@ -240,7 +242,7 @@ def delegate_criterion_repair(channel,issue,verdict):
         action=reserve(live,number,stage,reason,epoch,qa_repair=True)
         action[kind+"Rejection"]=verdict["id"]
         action.update(repairPr=prior["pr"],inputHead=prior["head"],
-                      criteria=criteria,approvedRepairFiles=paths,repairFiles=claims)
+                      criteria=criteria,approvedRepairFiles=paths,repairFiles=claims,deliveryLane=lane)
         return action
     def send(action):
         source=verified_repair_source(cfg,action)
@@ -248,6 +250,7 @@ def delegate_criterion_repair(channel,issue,verdict):
         brief=("Acknowledge your assignment with process-worker ack. Read packet.json in the grant. "
                "Correct the failed criteria on the assigned PR branch within the approved file scope. "
                "Run the affected tests and submit the corrected commit with process-worker settle approved.")
+        brief+=commit_instructions(action.get("deliveryLane"),issue)
         command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         return send_reviewer(cfg,store,channel.enabled,source,action["inputHead"],spec,command,
                              {"packet.json":canonical({"deliveryReview" if delivery else kind:report,

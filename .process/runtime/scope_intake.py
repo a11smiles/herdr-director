@@ -31,7 +31,7 @@ SCOPE = """query($item:ID!,$status:String!,$iteration:String!){
 
 
 def delivery_lane(cfg, task):
-    evidence = task.get("scope_evidence")
+    evidence = task.get("evidence") if task.get("next")=="resume-existing-pr" else task.get("scope_evidence")
     if not evidence:
         return None
     try:
@@ -43,6 +43,14 @@ def delivery_lane(cfg, task):
     check = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/complete-check.py"))
     lane, _ = check["lane"](scope.get("number"), scope.get("body", ""))
     return lane
+
+
+def commit_instructions(lane,issue):
+    if not lane:
+        return ""
+    return (f"\nInclude exactly one Lane: {lane} line in every task commit message, "
+            f"including the failing-test commit. Cite Refs #{issue} in each. "
+            "Verify the entire assigned commit range before settlement.")
 
 
 def latest_issue(slug,read=query):

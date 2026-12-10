@@ -91,12 +91,9 @@ def destination(config,store,stage):
         lane = None
         prior_handoff = None
         if stage == "development":
-            from .scope_intake import delivery_lane
+            from .scope_intake import commit_instructions,delivery_lane
             lane = delivery_lane(config, task)
-            if lane:
-                brief += (f"\nInclude exactly one Lane: {lane} line in every task commit message, "
-                          f"including the failing-test commit. Cite Refs #{action['issue']} in each. "
-                          "Verify the entire assigned commit range before settlement.")
+            brief+=commit_instructions(lane,action["issue"])
         if stage=="refinement":
             brief += ("\nDraft the scoped plan from the written criteria and repository. Quote each criterion in its "
                       "own ## Criterion N section. State its concrete deliverable, actual prerequisites and observable "
