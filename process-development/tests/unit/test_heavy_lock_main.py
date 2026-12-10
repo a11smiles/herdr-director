@@ -53,6 +53,8 @@ class HeavyLockMainCase(unittest.TestCase):
         with patch.dict(self.g, fakes), patch("sys.stderr", err), warnings.catch_warnings():
             # a measuring interpreter runs helper threads, which makes os.fork() warn on stderr
             warnings.simplefilter("ignore", DeprecationWarning)
+            # another test's unreaped child may be collected during this call
+            warnings.simplefilter("ignore", ResourceWarning)
             code = self.api["main"](list(args), environ)
         return code, err.getvalue()
 
