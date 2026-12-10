@@ -61,8 +61,7 @@ def launch_pending(channel,area,owner,epoch,key,row):
             or assignment(live,key,task)["source"]!=row["source"]):
         return True
     issue=row["issue"]
-    if any(review["issue"]==issue and current_assignment(live,receipt)
-           for receipt,review in live.get("reviewAssignments",{}).items()):
+    if under_review(live,issue):
         return True
     try:
         require_capacity(live,channel.broker.capacity,issue)
@@ -118,21 +117,26 @@ def launch_admitted(channel,area,state,pending):
         return {key:job.result() for key,job in jobs.items()}
 
 
-def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
+def under_review(live,issue):
+    return any(review["issue"]==issue and current_assignment(live,receipt)
+               for receipt,review in live.get("reviewAssignments",{}).items())
+
+
+def director_area(channel,state,locate=None):
+    """The launched Director's mailbox, or None when the recorded terminal is no longer that Director."""
     from .director_channel import mailbox
     from .herdr import find_director
-    tip,state=channel.store.read()
-    if not owned(channel,state):
-        return
-    now=int((clock or time.time)())
     owner=state["owner"]
-    epoch=state["epoch"]
     launch=state.get("directorLaunch") or {}
     if (launch.get("state")!="launched" or launch.get("terminal")!=owner["terminal"] or
             (locate or find_director)(launch["id"],channel.cfg["worktree"])!=owner["terminal"]):
-        return
-    area=mailbox(channel.cfg,launch["id"])
-    deadline=channel.cfg.get("acknowledgmentDeadlineSeconds") or 1800
+        return None
+    return mailbox(channel.cfg,launch["id"])
+
+
+def track_assignments(state,now,deadline):
+    """Refresh the journaled recovery entries; return the unfinished Tasks and whether anything changed."""
+    owner=state["owner"]
     entries=state.setdefault("taskRecovery",{})
     changes=False
     pending={}
@@ -147,6 +151,74 @@ def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
     for key in set(entries)-set(pending):
         del entries[key]
         changes=True
+    return pending,changes
+
+
+def qa_deferred(live,task,now):
+    if not task.get("active"):
+        return False
+    progress=live["actions"][task["active"]].get("qaProgress",{})
+    return progress.get("state")=="verified-test" and progress["checkAt"]>=now
+
+
+def escalate_fallback(channel,live,key,row,task,owner,epoch,now,deadline):
+    """Once a sent reminder stays unanswered, put the exact unresolved decision before the product owner."""
+    issue=row["issue"]
+    if (now<row["escalation"]["at"]+deadline or row.get("fallback")
+            or any(r.get("issue")==issue and r.get("fallback") for r in live.get("reviewAssignments",{}).values())):
+        return
+    from .alerts import queue_question
+    packet=dict(project=live["project"],issue=issue,action="task-recovery/"+row["source"],
+                category="implementation",risk="unknown",criteria=task["criteria"],
+                measurement=row["source"],evidence=f"Director recovery for {stage_name(row)} remains unverified after delivery.",
+                options=["Have the Director verify the recorded action.",
+                         "I will verify the recorded action."])
+    def eligible(current):
+        current_task=current.get("tasks",{}).get(key)
+        return (owned(channel,current) and current["epoch"]==epoch and current["owner"]==owner and current_task
+                and assignment(current,key,current_task)["source"]==row["source"])
+    question=queue_question(channel.cfg,channel.store,epoch,packet,dict(route="owner",
+                          reason="The original recovery owner did not verify the assigned action."),eligible=eligible)
+    tip,current=channel.store.read()
+    if question and eligible(current):
+        current["taskRecovery"][key]["fallback"]=question
+        channel.store.append(tip,current)
+
+
+def send_reminder(channel,key,row,owner,epoch,now,send=None):
+    """Claim the reminder in the journal, deliver it to the Director, then record the delivery outcome."""
+    tip,current=channel.store.read()
+    record=current.get("taskRecovery",{}).get(key,{})
+    if (not owned(channel,current) or current["owner"]!=owner or current["epoch"]!=epoch
+            or record.get("source")!=row["source"] or record.get("escalation")
+            or assignment(current,key,current["tasks"][key])["source"]!=row["source"]):
+        return
+    record["escalation"]=dict(state="claimed",at=now)
+    channel.store.append(tip,current)
+    try:
+        delivered=(send or subprocess.run)(["hc","send",owner["terminal"],"start"],capture_output=True,timeout=15)
+        outcome="sent" if delivered.returncode==0 else "send-failed"
+    except (OSError,subprocess.SubprocessError):
+        outcome="delivery-unconfirmed"
+    tip,current=channel.store.read()
+    record=current.get("taskRecovery",{}).get(key,{})
+    if current["owner"]==owner and current["epoch"]==epoch and record.get("source")==row["source"]:
+        record["escalation"]=dict(state=outcome,at=now)
+        channel.store.append(tip,current)
+
+
+def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
+    tip,state=channel.store.read()
+    if not owned(channel,state):
+        return
+    now=int((clock or time.time)())
+    owner=state["owner"]
+    epoch=state["epoch"]
+    area=director_area(channel,state,locate)
+    if area is None:
+        return
+    deadline=channel.cfg.get("acknowledgmentDeadlineSeconds") or 1800
+    pending,changes=track_assignments(state,now,deadline)
     if changes:
         channel.store.append(tip,state)
     launched=launch_admitted(channel,area,state,pending)
@@ -157,63 +229,19 @@ def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
         if not owned(channel,live) or live["epoch"]!=epoch or live["owner"]!=owner:
             return
         task=live["tasks"].get(key)
-        if not task or assignment(live,key,task)["source"]!=row["source"]:
-            continue
-        issue=row["issue"]
-        if any(review["issue"]==issue and current_assignment(live,receipt)
-               for receipt,review in live.get("reviewAssignments",{}).items()):
+        if not task or assignment(live,key,task)["source"]!=row["source"] or under_review(live,row["issue"]):
             continue
         if key not in launched and row["next"] in {"dispatch","recover-development"}:
             if launch_pending(channel,area,owner,epoch,key,row):
                 continue
-        if row["next"]=="observe-owner-release":
-            continue
-        if task.get("active"):
-            progress=live["actions"][task["active"]].get("qaProgress",{})
-            if progress.get("state")=="verified-test" and progress["checkAt"]>=now:
-                continue
-        if row["due"]>now:
+        if row["next"]=="observe-owner-release" or qa_deferred(live,task,now) or row["due"]>now:
             continue
         if row.get("escalation"):
             # A sent reminder keeps its original deadline. If the accountable
             # Director never responds, the owner sees the exact unresolved decision.
-            if (now>=row["escalation"]["at"]+deadline and not row.get("fallback")
-                    and not any(r.get("issue")==issue and r.get("fallback") for r in live.get("reviewAssignments",{}).values())):
-                from .alerts import queue_question
-                packet=dict(project=live["project"],issue=issue,action="task-recovery/"+row["source"],
-                            category="implementation",risk="unknown",criteria=task["criteria"],
-                            measurement=row["source"],evidence=f"Director recovery for {stage_name(row)} remains unverified after delivery.",
-                            options=["Have the Director verify the recorded action.",
-                                     "I will verify the recorded action."])
-                def eligible(current):
-                    current_task=current.get("tasks",{}).get(key)
-                    return (owned(channel,current) and current["epoch"]==epoch and current["owner"]==owner and current_task
-                            and assignment(current,key,current_task)["source"]==row["source"])
-                question=queue_question(channel.cfg,channel.store,epoch,packet,dict(route="owner",
-                                      reason="The original recovery owner did not verify the assigned action."),eligible=eligible)
-                tip,current=channel.store.read()
-                if question and eligible(current):
-                    current["taskRecovery"][key]["fallback"]=question
-                    channel.store.append(tip,current)
+            escalate_fallback(channel,live,key,row,task,owner,epoch,now,deadline)
             continue
-        tip,current=channel.store.read()
-        record=current.get("taskRecovery",{}).get(key,{})
-        if (not owned(channel,current) or current["owner"]!=owner or current["epoch"]!=epoch
-                or record.get("source")!=row["source"] or record.get("escalation")
-                or assignment(current,key,current["tasks"][key])["source"]!=row["source"]):
-            continue
-        record["escalation"]=dict(state="claimed",at=now)
-        channel.store.append(tip,current)
-        try:
-            delivered=(send or subprocess.run)(["hc","send",owner["terminal"],"start"],capture_output=True,timeout=15)
-            outcome="sent" if delivered.returncode==0 else "send-failed"
-        except (OSError,subprocess.SubprocessError):
-            outcome="delivery-unconfirmed"
-        tip,current=channel.store.read()
-        record=current.get("taskRecovery",{}).get(key,{})
-        if current["owner"]==owner and current["epoch"]==epoch and record.get("source")==row["source"]:
-            record["escalation"]=dict(state=outcome,at=now)
-            channel.store.append(tip,current)
+        send_reminder(channel,key,row,owner,epoch,now,send)
 
 
 def stage_name(row):
