@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
       - id: check
         env:
@@ -31,12 +31,15 @@ jobs:
           pull = event["pull_request"]
           tool = runpy.run_path(".github/process-validator/pr-metadata.py")
           slug, default, settings = tool["project"]()
-          base = pull["base"]["sha"]
+          base = os.environ["GITHUB_SHA"]
           if (slug != os.environ["GITHUB_REPOSITORY"] or default != pull["base"]["ref"]
+                  or os.environ["GITHUB_REF"] != "refs/heads/" + default
                   or subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() != base):
               raise SystemExit("trusted checkout differs from the configured base")
           if not settings["trainPrefix"] or not pull["head"]["ref"].startswith(settings["trainPrefix"]):
               raise SystemExit(0)
+          if pull["base"]["sha"] != base:
+              raise SystemExit("trusted checkout differs from the train event base")
           pr = tool["pulls"](slug, [pull["number"]])[pull["number"]]
           if (pr["body"], pr["headRefOid"], pr["headRefName"]) != (pull["body"], pull["head"]["sha"], pull["head"]["ref"]):
               raise SystemExit("superseded train event")

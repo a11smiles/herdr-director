@@ -37,6 +37,12 @@ class ScopeIntakeTests(unittest.TestCase):
             args=(dict(witness=tmp+"/head",machine="m"),store,dict(slug="r"),dict(issues=[row],iteration="week"),[],1,lambda:True)
             options=dict(observe=lambda *_:(task,["AC1"]),inspect=inspect,clock=lambda:60)
             register_selected(*args,**options)
+            from kit.runtime.journal import Conflict
+            append=store.append
+            def busy_once(tip,state):
+                store.append=append
+                raise Conflict("another issue published a receipt")
+            store.append=busy_once
             result=register_selected(*args,**options,repair_issue=7)
             self.assertEqual((result["next"],result["issue"],result["pr"]),("resume-existing-pr",7,81))
             self.assertEqual(inspect.call_count,2)

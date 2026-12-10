@@ -225,6 +225,9 @@ def route_split(cfg,store,binding,owner,epoch,receipt,targets,*,size=task_sizing
 def split_next(state,route,binding,ready):
     for issue in route["targets"]:
         task=state["tasks"].get(str(issue),{})
+        lead=state["actions"].get(state.get("issueTeams",{}).get(str(issue)),{})
+        if lead.get("epoch")==state["epoch"] and lead.get("status")!="settled":
+            continue
         if (task.get("reviewStop") or state.get("splitReviewStops",{}).get(str(issue))) and not task.get("reviewPermit"):
             continue
         if str(issue) not in state.get("landedTasks",{}) and not task.get("active") and task.get("stage","plan")=="plan":

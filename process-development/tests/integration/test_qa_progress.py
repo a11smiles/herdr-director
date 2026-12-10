@@ -45,9 +45,11 @@ class QAProgressTests(unittest.TestCase):
             try:
                 def until(check):
                     end=time.monotonic()+12
-                    while not check() and time.monotonic()<end:
+                    while time.monotonic()<end:
+                        if check():
+                            return
                         time.sleep(.05)
-                    self.assertTrue(check())
+                    self.fail("QA observation did not reach its expected state")
                 ticks=area/"outbox/ticks"
                 until(lambda:ticks.is_file() and int(ticks.read_text() or 0)>2)
                 seen=int(ticks.read_text())
@@ -71,8 +73,10 @@ class QAProgressTests(unittest.TestCase):
                     delivery.assert_called_once_with("qa-worker")
                     self.assertEqual(observe()["qaProgress"]["state"],"collect-report")
                     now[0]=40
-                    watch.advance()
-                    watch.advance()
+                    def capacity_released():
+                        watch.advance()
+                        return observe().get("capacityReleased")
+                    until(capacity_released)
                     _,final=store.read()
                     self.assertEqual(list(final["reviewAssignments"]),[receipt])
                     self.assertEqual(final["reviewAssignments"][receipt]["owner"],"director")

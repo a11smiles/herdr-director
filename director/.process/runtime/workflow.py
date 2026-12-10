@@ -96,6 +96,8 @@ def authorize_stage(state,issue,stage,epoch):
     recheck = task.get("rechecks", {}).get(stage)
     if recheck:
         cause = "recheck/" + recheck
+        if history and state["actions"][history[-1]].get("rejectedAssessment"):
+            cause="resubmit/"+history[-1]
     gate=task.get("gateCorrection") if stage=="development" else None
     if gate:
         if gate["head"]!=state["actions"][task["artifact"]]["head"] or gate["digest"]!=task["correction"]:
@@ -125,6 +127,9 @@ def authorize_stage(state,issue,stage,epoch):
                 task["correctionReceipts"][receipt]=action["id"]
     if gate:
         action["gateEvidence"]=gate["digest"]
+    finding=task.get("completionCheck") or {}
+    if stage=="qa" and finding.get("next")=="correct-provenance-report" and recheck==finding["digest"]:
+        action["gateEvidence"]=recheck
     if stage=="completion" and task.get("metadataCorrection"):
         repair=task["metadataCorrection"]
         if (repair["digest"]!=recheck or repair["head"]!=state["actions"][task["artifact"]]["head"]
@@ -133,8 +138,12 @@ def authorize_stage(state,issue,stage,epoch):
         action["metadataEvidence"]=repair["digest"]
         action["metadataFinding"]=repair["finding"]
         action["metadataArchitect"]=repair["actor"]
+        if repair.get("refusal"):
+            action["metadataRefusal"]=repair["refusal"]
         del task["metadataCorrection"]
     if recheck:
+        if stage=="qa":
+            action["qaRecheckAuthorization"]=recheck
         del task["rechecks"][stage]
     task["active"]=action["id"]
     return action

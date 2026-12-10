@@ -43,6 +43,11 @@ class CompletionStatusWriterTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused,"writer needs readback"):
             write_status(self.binding,413,"Complete",440,self.head,fence)
         self.assertEqual((self.checkout/"observed").read_text().strip(),self.head)
+        self.writer.write_text("#!/bin/sh\necho \"Refused: #413 can't be Complete until delivery-check passes on its PR at the pushed head:\" >&2\necho '- PR #440: missing Head line' >&2\nexit 2\n")
+        from kit.runtime.task_completion import DeliveryCheckFailed
+        with self.assertRaises(DeliveryCheckFailed) as error:
+            write_status(self.binding,413,"Complete",440,self.head,Mock())
+        self.assertEqual(error.exception.gaps,["missing Head line"])
         fence.assert_called_once_with()
         self.assertEqual(self.git("worktree","list","--porcelain").count("worktree "),1)
 

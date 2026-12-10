@@ -13,6 +13,69 @@ from kit.runtime.config import Refused
 
 
 class OrdinaryMetadataWorkflowTests(unittest.TestCase):
+    def test_success_supersedes_only_a_verified_legacy_metadata_failure_for_the_same_pr_head(self):
+        import os
+        kit=Path(__file__).resolve().parents[2]/"kit"
+        template=(kit/"templates/ordinary-pr-metadata.yml").read_text()
+        script=textwrap.dedent(template.split("  publish:\n",1)[1].split("        run: |\n",1)[1])
+        functions=[node for node in ast.parse(script).body if isinstance(node,ast.FunctionDef) and node.name=="legacy_failures"]
+        self.assertEqual(len(functions),1)
+        prefix="pr-metadata/7/"
+        url="https://github.com/o/r/actions/runs/"
+        row=dict(context=prefix+"a"*64,state="failure",description="Metadata review required",
+                 creator=dict(login="github-actions[bot]"),target_url=url+"17")
+        rows=[[dict(row,context=prefix+"c"*64,state="success"),row],
+              [dict(row,context=prefix+"c"*64),dict(row,context="tests"),dict(row,context=prefix+"d"*64,target_url=url+"18")]]
+        def api(path,*,pages=False):
+            if pages:
+                self.assertEqual(path,"commits/head/statuses?per_page=100")
+                return rows
+            self.assertIn(path,("actions/runs/17","actions/runs/18"))
+            return dict(path=".github/workflows/pr-metadata.yml",event="pull_request_target",head_sha="head",
+                        pull_requests=[{"number":7 if path.endswith("/17") else 8}])
+        context=dict(os=os,api=api,head="head",number=7,slug="o/r",re=__import__("re"))
+        exec(compile(ast.Module(body=functions,type_ignores=[]),"<publisher>","exec"),context)
+        with patch.dict(os.environ,GITHUB_SERVER_URL="https://github.com"):
+            self.assertEqual(list(context["legacy_failures"]()),[row["context"]])
+
+    def test_rerun_accepts_only_the_description_just_measured_on_the_original_target(self):
+        import hashlib
+        import json
+        import os
+        kit=Path(__file__).resolve().parents[2]/"kit"
+        workflow=(kit/"templates/ordinary-pr-metadata.yml").read_text()
+        start=workflow.index("          def current():")
+        script=textwrap.dedent(workflow[start:workflow.index("          code=",start)])
+        original=dict(number=7,head={"sha":"a"*40},base={"sha":"b"*40,"ref":"main","repo":{"full_name":"o/r"}},
+                      body="old",draft=False,state="open")
+        live=dict(original,body="corrected")
+        digest=hashlib.sha256(json.dumps([live["body"],False]).encode()).hexdigest()
+        with patch.dict(os.environ,GITHUB_RUN_ATTEMPT="2",DESCRIPTION=digest):
+            for row,acceptable in ((live,True),(dict(live,body="changed again"),False),
+                                   (dict(live,head={"sha":"c"*40}),False)):
+                context=dict(api=lambda _:row,pull=original,number=7,slug="o/r",os=os,hashlib=hashlib,json=json)
+                if acceptable:
+                    exec(script,context)
+                    self.assertEqual(context["pull"]["body"],"corrected")
+                else:
+                    with self.assertRaises(SystemExit):
+                        exec(script,context)
+
+    def test_corrected_description_replaces_its_failed_status_on_the_same_commit(self):
+        kit=Path(__file__).resolve().parents[2]/"kit"
+        publish=(kit/"templates/ordinary-pr-metadata.yml").read_text().split("  publish:\n",1)[1]
+        snippet=publish.split('          api("statuses/"+head',1)
+        body='api("statuses/"+head'+snippet[1].split('          comments=api',1)[0]
+        statuses={}
+        def api(path,method,record):
+            statuses[record["context"]]=record["state"]
+        import os
+        with patch.dict(os.environ,GITHUB_SERVER_URL="https://github.com",GITHUB_RUN_ID="1"):
+            for passed,revision in ((False,"original"),(True,"corrected")):
+                exec(body,dict(api=api,passed=passed,revision=revision,number=7,head="a"*40,
+                               slug="owner/repository",os=os))
+        self.assertEqual(set(statuses.values()),{"success"})
+
     def test_upgrade_recognizes_9c4f302_validator_and_preserves_edits(self):
         original = Path(__file__).resolve().parents[1] / "fixtures/hosted/pr-metadata-9c4f302.py.gz"
         with tempfile.TemporaryDirectory() as tmp:
@@ -112,7 +175,7 @@ class OrdinaryMetadataWorkflowTests(unittest.TestCase):
             self.assertNotIn("actions/checkout",publish)
             self.assertIn("pull-requests: write",publish)
             self.assertIn("statuses: write",publish)
-            self.assertIn('f"pr-metadata/{number}/{revision}"', publish)
+            self.assertIn('f"pr-metadata/{number}"', publish)
             self.assertIn('"success" if passed else "failure"', publish)
             self.assertLess(publish.index('api("statuses/"'), publish.index('comments=api('))
 

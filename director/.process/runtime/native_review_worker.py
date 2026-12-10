@@ -110,7 +110,7 @@ def _measure(cfg,state,request,read,native):
     return dict(subject=subject,prompt=prompt),used,"launch" if stopped or ruled else "ordinary"
 
 
-def review(cfg,store,request,enabled,capacity,*,measure=measured_packet,clock=None):
+def review(cfg,store,request,enabled,capacity,*,measure=measured_packet,clock=None,adopted=None,source=None):
     from time import time
     from .reviewer_launch import send_reviewer
     clock = clock or time
@@ -126,7 +126,8 @@ def review(cfg,store,request,enabled,capacity,*,measure=measured_packet,clock=No
         recovery = {key:value for key,value in current.get("planHistoryDecisions", {}).items()
                     if value.get("issue") == issue}
         return (current["epoch"], task.get("criteria"), task.get("candidatePlan"), task.get("approvedPlan"),
-                progress(current, issue), recovery)
+                progress(current, issue), recovery,
+                current.get("migrationInventory",{}).get(str(issue)) if adopted else None)
     measured_authority = authority(state)
     def verify_assignment(current):
         if authority(current) != measured_authority:
@@ -143,16 +144,72 @@ containing your exact verdict line and reasons. Run /run/process-grant/process-w
 approved /tmp/review.json for approval or revision-required /tmp/review.json for a rejection."""
     command = launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
     admitted = consume(store,cfg["machine"],cfg["project"],subject,phase,clock,enabled,used,
-                       worker=worker,capacity=capacity,verify_assignment=verify_assignment)
+                       worker=worker,capacity=capacity,verify_assignment=verify_assignment,adopted=adopted)
     def send(action):
-        return send_reviewer(cfg,store,enabled,dict(root=cfg["worktree"]),subject["head"],spec,command,
+        return send_reviewer(cfg,store,enabled,source or dict(root=cfg["worktree"]),subject["head"],spec,command,
                              {"packet.json":data,"assignment-evidence.json":canonical({"evidence":evidence})},
                              action,writable=False)
     action = send_reserved(store,admitted["action"],state["epoch"],send)
-    return result(cfg,store,action["id"],subject)
+    return result(cfg,store,action["id"],subject,enabled=enabled)
 
 
-def result(cfg,store,receipt,subject):
+def adopted_identity(pull):
+    gate=pull["planGate"]
+    return dict(pr=pull["pr"],base=pull["delivery"]["base"],head=pull["head"],
+                version=gate["version"],plan=gate["plan"],candidate=gate["diff"])
+
+
+def apply_adopted_verdict(state,issue,pull):
+    key=state.get("nativeReviewWorkers",{}).get(f"{issue}/conformance")
+    action=state.get("actions",{}).get(key,{})
+    gate=pull.get("planGate") or {}
+    if (key and action.get("issue")==issue and 0 < action.get("epoch",0) <= state["epoch"]
+            and action.get("stage")=="native-review" and action.get("reviewStage")=="conformance"
+            and action.get("architectRequest",{}).get("lead") and action.get("assessment")
+            and action.get("status")=="settled" and action.get("disposition")=="approved"
+            and gate.get("approved") and gate.get("scope") and gate.get("conforms") is False
+            and action.get("adoptedConformance")==adopted_identity(pull)):
+        gate.update(conforms=True,receipt=key)
+
+
+def delegate_adopted(channel,state,issue):
+    from .config import project_binding
+    from .effects import team_request
+    from .migration import existing_plan_gate,inspect_plan_records,linked_pull_inventory
+    from .pull_review import task_evidence
+    from .task_source import materialize_source
+    from .issue_team import team_status
+    cfg=channel.cfg
+    lead=(team_request.get() or {}).get("lead")
+    if not lead or state.get("issueTeams",{}).get(str(issue))!=lead:
+        raise Refused("existing PR conformance requires its assigned architect")
+    binding=project_binding(cfg["worktree"])
+    pulls=[p for p in linked_pull_inventory(binding,issue)["pulls"] if p["state"]=="OPEN"]
+    prior=state["migrationInventory"][str(issue)]
+    if (len(pulls)!=1 or (pulls[0]["pr"],pulls[0]["head"])!=(prior["pr"],prior["head"])
+            or team_status(channel,state,issue)["stage"]!="conformance"):
+        raise Refused("existing PR conformance assignment changed")
+    pull=pulls[0]
+    pull["delivery"]=task_evidence(binding,issue,pull["pr"],pull["head"])
+    pull["planRecords"]=inspect_plan_records(binding,pull,issue)
+    gate=existing_plan_gate(binding,issue,pull,review=True)
+    if not (gate.get("approved") and gate.get("scope") and not gate.get("conforms") and gate.get("prompt")):
+        raise Refused("existing PR needs a measured approved plan and scoped diff")
+    pinned=adopted_identity(dict(pull,planGate=gate))
+    if any(prior["planGate"].get(k)!=gate[k] for k in ("plan","version","diff")):
+        raise Refused("registered plan or candidate changed before conformance")
+    subject=dict(operation="conform",issue=issue,head=pull["head"],version=gate["version"],candidate=gate["diff"])
+    packet=dict(subject=subject,prompt=gate["prompt"],publication=pinned)
+    source=materialize_source(cfg,dict(ref=f'refs/pull/{pull["pr"]}/head',revision=pull["head"]))
+    def measure(cfg,current,request):
+        if current["epoch"]!=state["epoch"] or current["migrationInventory"][str(issue)]!=prior:
+            raise Refused("existing PR changed while preparing conformance")
+        return packet,gate["turns"],"launch" if gate["stopped"] else "ordinary"
+    return review(cfg,channel.store,{},channel.enabled,channel.broker.capacity,measure=measure,
+                  adopted=pinned,source=dict(root=source["repository"]))
+
+
+def result(cfg,store,receipt,subject,*,enabled=None):
     from .worker_receipts import receive
     _,state = store.read()
     action = state["actions"].get(receipt,{})
@@ -160,7 +217,7 @@ def result(cfg,store,receipt,subject):
             or action.get("stage")!="native-review" or action["subject"]!=subject):
         raise Refused("unknown native review receipt")
     if action["status"] in {"launched","acknowledged"}:
-        action = receive(cfg,store,receipt)
+        action = receive(cfg,store,receipt,enabled=enabled)
     result = dict(receipt=receipt,subject=subject,actor=action["assignedAgent"],state=action["status"])
     if action["status"]=="settled" and action.get("assessment"):
         report = json.loads(read_plan(Path(cfg["witness"]).with_suffix(".native-reviews"),action["assessment"]))

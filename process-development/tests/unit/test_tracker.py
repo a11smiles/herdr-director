@@ -186,7 +186,7 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(result["scanned"],2)
         self.assertEqual(result["items"],[{"issue":2,"node":"i2","item":"pi2"}])
         self.assertIn("cursor=next",read.call_args.args[0])
-        self.assertIn('filter="Status":"Complete"',read.call_args.args[0])
+        self.assertIn('filter=status:"Complete"',read.call_args.args[0])
 
     def test_incomplete_duplicate_or_partial_inventory_is_refused(self):
         for pages in ([self.page(1)], [self.page(1,"next"),self.page(1)],

@@ -1,6 +1,6 @@
 # Intermediate security review
 
-The broker assigns the intermediate security review to the registered security harness and model
+For a Task, its issue architect requests the intermediate security reviewer. The broker launches the registered harness and model in that issue session
 on the PR's final head, after QA and before Complete, when the lane is High or the risk floor
 is at or above `prMetadata.security.intermediateMinLevel`. The definitions are in the
 [pr-metadata rubric](pr-metadata-rubric.md) (Risk, Domains, securityReview, Security review levels).

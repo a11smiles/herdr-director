@@ -12,6 +12,25 @@ from test_effects import MemoryStore
 
 
 class TrainRepairHandoffTests(unittest.TestCase):
+    def test_qa_repair_retry_follows_only_proven_interrupted_attempts(self):
+        from kit.runtime.effects import NotDelivered
+        from kit.runtime.review_repair import verified_repair_source
+        from unittest.mock import Mock
+        action=dict(criteria=["current criterion"])
+        for load in (Mock(side_effect=OSError("checkout missing")),Mock(return_value={"criteria":["changed"]})):
+            with self.assertRaises(NotDelivered):
+                verified_repair_source({},action,load=load)
+        from kit.runtime.review_repair import repair_cause
+        cause="qa-correction/qa"
+        state=dict(stages={"8/development":["first","second"]},actions={
+            "first":dict(cause=cause,disposition="interrupted"),
+            "second":dict(cause="repair-recovery/first",status="acknowledged")})
+        self.assertEqual(repair_cause(state,8,cause),"repair-recovery/first")
+        state["actions"]["second"].update(status="settled",disposition="revision-required")
+        self.assertEqual(repair_cause(state,8,cause),"repair-recovery/second")
+        state["actions"]["second"].update(disposition="not-delivered",transport="exec-refused")
+        self.assertEqual(repair_cause(state,8,cause),"repair-recovery/second")
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
@@ -129,9 +148,10 @@ class TrainRepairHandoffTests(unittest.TestCase):
         self.assertEqual(published_conflicts(dict(witness=str(self.witness)), self.store.state,
                                              self.item["pulls"]), {})
 
-    def test_start_assigns_a_rejected_pull_to_its_issue_worker_once(self):
+    def test_start_assigns_rejected_pull_to_architect_who_dispatches_one_repair(self):
         from kit.runtime.bootstrap import first_action
         from kit.runtime.director_channel import DirectorChannel
+        from kit.runtime.issue_team import admit_team,member_request
         self.publish()
         self.route()
         owner = self.store.state["owner"]
@@ -146,7 +166,12 @@ class TrainRepairHandoffTests(unittest.TestCase):
                                   enabled=lambda:True)
         self.addCleanup(channel.close)
         binding = dict(slug="r", project=dict(tracker=dict(number=1)))
+        def assigned(issue,state):
+            lead=admit_team(channel,self.store.state,issue,1)
+            lead.update(status="acknowledged",terminal="t4")
+            return lead
         with patch("kit.runtime.director_channel.project_binding", return_value=binding), \
+             patch.object(channel,"assign_team",side_effect=assigned), \
              patch("kit.runtime.director_channel.selected_iteration", return_value="MVP1"), \
              patch("kit.runtime.director_channel.selection_queue", return_value=dict(issues=[row])), \
              patch("kit.runtime.director_channel.register_selected", return_value=observed), \
@@ -154,7 +179,12 @@ class TrainRepairHandoffTests(unittest.TestCase):
              patch("kit.runtime.reviewer_launch.send_reviewer", return_value="t2"):
             for _ in range(2):
                 first_action(channel,self.witness.parent,owner,1)
-        assignments = [a for a in self.store.read()[1]["actions"].values() if a.get("issue")==413]
+            lead=self.store.state["actions"][self.store.state["issueTeams"]["413"]]
+            self.assertEqual(list(self.store.state["actions"]),[lead["id"]])
+            for _ in range(2):
+                member_request(channel,self.witness.parent,self.store.read()[1],lead,
+                               dict(operation="dispatch-role",issue=413,role="developer",nonce="repair"))
+        assignments = [a for a in self.store.read()[1]["actions"].values() if a.get("stage")=="development"]
         self.assertEqual(len(assignments),1,"start must deliver one repair assignment for the rejected issue")
         self.assertEqual(assignments[0]["terminal"],"t2")
         self.assertEqual(assignments[0]["inputHead"],self.head)

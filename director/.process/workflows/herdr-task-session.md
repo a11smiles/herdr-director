@@ -2,8 +2,10 @@
 
 The owning project Director uses `process-director next` with the assigned streams, then calls
 `process-director dispatch <issue>`. Before delivery, the broker reserves the
-stage in the signed project journal, checks that project's worker capacity, and
-binds the worker to the owning Herdr terminal. The worker acknowledges the
+issue assignment in the signed project journal, checks the project's distinct-issue
+cap, and opens its application architect in the issue session. The architect
+requests every issue specialist through its issue-scoped mailbox. Each specialist
+works in a named tab parented to that architect. The worker acknowledges the
 receipt with `process-worker ack`. Each disposition names that same receipt.
 
 After interruption, use `process-director resume` to reconcile the receipt,

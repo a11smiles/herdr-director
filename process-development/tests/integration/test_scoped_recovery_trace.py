@@ -76,7 +76,7 @@ class ScopedRecoveryTraceTests(unittest.TestCase):
                     machine="fixture",capacity=lambda:(2,occupied),archive_plan=partial(save_plan,root/"plans"),
                     verify_finding=lambda _,action,value:self.assertEqual(value,evidence),
                     load_finding=lambda _:finding,verify_head=verify_head)
-                return DirectorChannel(cfg,journal,broker,authority)
+                return DirectorChannel(cfg,journal,broker,authority,team_transport=lambda action:"t"+str(action["issue"]))
             channel = channel_for(store)
             stack.callback(channel.close)
             for name in ("hc","herdr-app"):
@@ -110,7 +110,26 @@ class ScopedRecoveryTraceTests(unittest.TestCase):
                 self.assertEqual(ack["status"],"acknowledged")
                 return event(issue,"settle",stage=stage,target=outcome,cause=receipt,**fields)
             def dispatch(issue):
-                return command("dispatch",str(issue))
+                from kit.runtime.issue_team import member_request,team_status
+                from kit.runtime.context import stop_guidance
+                from kit.runtime.dispatch import acknowledge,Refused
+                from uuid import uuid4
+                tip,live=store.read()
+                assigned=live.get("issueTeams",{}).get(str(issue))
+                if not assigned:
+                    assigned=command("dispatch",str(issue))["id"]
+                    tip,live=store.read()
+                    acknowledge(live,assigned,1,live["actions"][assigned]["terminal"])
+                    store.append(tip,live)
+                role=team_status(channel,live,issue)["role"]
+                try:
+                    return member_request(channel,box,live,live["actions"][assigned],dict(
+                        operation="dispatch-role",nonce=str(uuid4()),issue=issue,role=role))
+                except Refused as error:
+                    stop=stop_guidance(live,issue)
+                    if not stop:
+                        raise
+                    raise AssertionError(json.dumps(stop,separators=(",",":"))) from error
             graph = command("blockers",str(parent))
             self.assertEqual(graph["leaves"],[prerequisite])
             holds = {}

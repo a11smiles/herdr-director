@@ -80,7 +80,7 @@ class RequirementRefillTests(unittest.TestCase):
             if cap==3:
                 observed.remove("t82")
             broker=Broker(slug,store,authority,{"refinement":send,"development":send},machine="m",capacity=lambda:(cap,observed))
-            channel=DirectorChannel(cfg,store,broker,authority)
+            channel=DirectorChannel(cfg,store,broker,authority,team_transport=send)
             self.addCleanup(channel.close)
             mount_mailbox(cfg,receipt,["docker","run","fixture"])
             run=partial(director_command,channel,mailbox(cfg,receipt))
@@ -263,10 +263,17 @@ class RequirementRefillTests(unittest.TestCase):
                             self.assertEqual(launches,[expected,80])
                             dep=store.read()[1]["workerRefills"][original["id"]]["dependencies"]
                             self.assertEqual(dep["removedEdges"],[11,12])
-                            recovered=run("recover-development","80")
+                            lead=run("recover-development","80")
+                            self.assertEqual(lead["stage"],"issue-team")
+                            self.assertEqual(run("recover-development","80")["id"],lead["id"])
+                            from kit.runtime.issue_team import member_request
+                            tip,live=store.read()
+                            acknowledge(live,lead["id"],1,lead["terminal"])
+                            store.append(tip,live)
+                            recovered=member_request(channel,mailbox(cfg,receipt),live,live["actions"][lead["id"]],
+                                dict(operation="dispatch-role",issue=80,role="developer",nonce="resumed-developer"))
                             self.assertEqual(recovered["interruptedWork"]["receipt"],original["id"])
-                            self.assertEqual(run("recover-development","80")["id"],recovered["id"])
-                            self.assertEqual(launches,[expected,80])
+                            self.assertEqual(launches,[expected,80,80])
                     finally:
                         watch.close()
                     return
@@ -299,5 +306,5 @@ class RequirementRefillTests(unittest.TestCase):
                 self.assertEqual(run("next")["next"],"no-eligible-task")
                 self.assertEqual(launches,[10,13,20,11,30])
                 saved=store.read()[1]["tasks"]
-                self.assertTrue(all(saved[str(n)]["active"] for n in launches))
+                self.assertTrue(all(str(n) in store.read()[1]["issueTeams"] for n in launches))
                 self.assertNotIn("12",saved)

@@ -32,6 +32,13 @@ class QaCommandStateTests(unittest.TestCase):
         run = Mock(side_effect=[Mock(stdout=self.container), Mock(stdout=json.dumps([info])), Mock(stdout="live")])
         self.assertEqual(command_state(self.cfg, self.receipt, run=run), dict(state="running", **self.subject))
         self.assertEqual(run.call_args.args[0][-3:], ["413", report["run"], self.receipt])
+        lead="c"*64
+        space=action_area(self.cfg,lead)/"grant"
+        info["Mounts"][0]["Source"]=str(space)
+        run=Mock(side_effect=[Mock(stdout=self.container),Mock(stdout=json.dumps([info])),Mock(stdout="live")])
+        self.assertEqual(command_state(self.cfg,self.receipt,lead=lead,run=run)["state"],"running")
+        self.assertIn("label=process.worker="+lead,run.call_args_list[0].args[0])
+        self.assertIn("/run/process-grant/team-stages/"+self.receipt+"/grant/qa-commands.json",run.call_args.args[0])
 
     def test_container_removed_during_inspection_is_confirmed_before_reporting_exit(self):
         for readback, expected in [("", dict(state="exited", **self.subject)), ("c"*64, dict(state="unknown"))]:
@@ -64,6 +71,11 @@ class QaWorkerRetirementTests(unittest.TestCase):
         self.assertEqual(docker.call_args_list[1].args[0], ["docker", "stop", "--time", "5", container])
         self.assertEqual(self.store.state["actions"][self.receipt]["capacityReleased"], dict(container=container, grantRetained=True))
         self.assertEqual(self.store.tip, 1)
+        self.store.state["actions"][self.receipt].pop("capacityReleased")
+        self.store.state["actions"][self.receipt]["architectRequest"]=dict(lead="lead",selfStage="qa")
+        docker.reset_mock()
+        self.release(lambda:True,inspect,docker)
+        docker.assert_not_called()
 
     def test_a_running_or_unverified_command_retains_the_worker(self):
         for state in ("unknown", "running"):

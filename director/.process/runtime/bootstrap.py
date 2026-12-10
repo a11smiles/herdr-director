@@ -12,7 +12,7 @@ from .directions import effective
 from .director import next_bootstrap_cycle
 from .context import stop_guidance
 from .reviews import ReviewStopped
-from .herdr import find_launch,worker_launch_parent
+from .herdr import find_launch,terminal_identity
 
 
 def deliver_handoff(channel,owner,epoch,key):
@@ -44,31 +44,10 @@ def deliver_handoff(channel,owner,epoch,key):
 
 
 def continue_queue(channel,area,owner,epoch):
-    from .config import project_binding
-    from .task_completion import task_status
-    _,state=channel.store.read()
-    # A settled QA terminal can still occupy the final project slot.
-    for row in state["actions"].values():
-        if row.get("existingPr") and row["stage"]=="qa" and row["status"]=="settled" and row["epoch"]==epoch:
-            key=row["id"]
-            if state.get("directorHandoffs",{}).get(str(epoch),{}).get(key)=="already-finished":
-                continue
-            binding=project_binding(channel.cfg["worktree"])
-            finished=binding["project"]["tracker"]["completion"]["finished"]
-            status=task_status(binding,row["issue"])
-            if status in finished:
-                tip,live=channel.store.read()
-                if live["owner"]==owner and live["epoch"]==epoch and channel.enabled():
-                    live.setdefault("directorHandoffs",{}).setdefault(str(epoch),{})[key]="already-finished"
-                    channel.store.append(tip,live)
-            elif status:
-                deliver_handoff(channel,owner,epoch,key)
     cycle=first_action(channel,area,owner,epoch,wake=True)
     action=cycle.get("action",{})
     route=action.get("next")
-    if route=="existing-pr-qa" and action["status"] in {"launched","acknowledged"}:
-        deliver_handoff(channel,owner,epoch,"launch/"+action["receipt"])
-    if route in {"resume-existing-pr","reconcile-existing-task-history","resolve-inconsistent-plan-history"}:
+    if route in {"reconcile-existing-task-history","resolve-inconsistent-plan-history"}:
         issues=action.get("issues") or [action.get("issue")]
         key=f"{route}/{issues}/{action.get('head','')}"
         deliver_handoff(channel,owner,epoch,key)
@@ -100,12 +79,10 @@ def released_hold(cycle,enabled):
 
 
 def initial_worker(state,issue,origin):
-    task=state.get("tasks",{}).get(str(issue),{})
-    if task.get("registrationOrigin")==origin:
-        for receipt in state["stages"].get(f"{issue}/refinement",[]):
-            action=state["actions"][receipt]
-            if action["epoch"]==state["epoch"] and action.get("terminal"):
-                return action
+    receipt=state.get("issueTeams",{}).get(str(issue))
+    action=state["actions"].get(receipt,{})
+    if action.get("epoch")==state["epoch"] and action.get("terminal") and action["status"]!="settled":
+        return action
 
 
 def recovery_owns_stage(state,number,task):
@@ -141,6 +118,20 @@ def dispatch_start_group(channel,area,state,selected,origin):
 def launched_issue(action):
     return action.get("next")=="dispatched" or (action.get("next")=="existing-pr-qa"
         and action.get("status") in {"launched","acknowledged"} and bool(action.get("terminal")))
+
+
+def still_at_capacity(channel,state,saved):
+    action=saved.get("action",{})
+    if action.get("next")!="reconcile-existing-action" or not action.get("observed") or not channel.enabled():
+        return False
+    work=[r for r in state["actions"].values() if r["status"]!="settled" and r["stage"]!="backlog-filing"]
+    if not any(r["id"]==action["receipt"] for r in work):
+        return False
+    from .director import occupied_issues
+    limit,live=channel.broker.capacity()
+    return (all(r.get("terminal") in live for r in work)
+            and len(occupied_issues(state,live))>=limit
+            and saved.get("directions")==[r["id"] for r in effective(channel.cfg,state,None,None)])
 
 
 def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
@@ -190,7 +181,7 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
         if row["status"]=="reserved" and row.get("transport") in {"not-sent","send-claimed"}:
             row=channel.recover_delivery(row)
             _,live=channel.broker.capacity()
-        measured=find_launch(row["id"],worker_launch_parent(state,row["id"]),channel.cfg["worktree"])
+        measured=find_launch(*terminal_identity(state,row["id"]),channel.cfg["worktree"])
         action=dict(next="reconcile-existing-action",receipt=row["id"],stage=row["stage"],
                     observed=bool(measured and measured in live and row.get("terminal") in (None,measured)))
         wait=True

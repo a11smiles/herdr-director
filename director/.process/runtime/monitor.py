@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from .dispatch import Refused
 from .effects import reconcile_launch,send_reserved
 from .journal import Conflict
-from .herdr import find_launch,worker_launch_parent
+from .herdr import find_launch,terminal_identity
 
 
 def observe(previous, *, project, task, kind, evidence, owner, wake):
@@ -64,7 +64,10 @@ def reconcile_ack(cfg,store,action_id,enabled,send,*,find=find_launch,now=time.t
         return
     readable=True
     try:
-        terminal=find(action_id,worker_launch_parent(state,action_id),cfg["worktree"])
+        from .worker_receipts import action_area
+        attached=(not row.get("architectRequest",{}).get("selfStage") or
+                  (action_area(cfg,action_id)/"attached-in-lead").is_file())
+        terminal=find(*terminal_identity(state,action_id),cfg["worktree"]) if attached else None
     except (ValueError,RuntimeError,OSError,subprocess.SubprocessError):
         terminal=None
         readable=False
@@ -190,7 +193,7 @@ def observe_missing_verdict(cfg,store,receipt,enabled,*,read=None,clock=None,pro
         return (area/"grant").is_dir() and (area/"outbox").is_dir() and not (area/"outbox/settle.json").exists()
     if not awaiting():
         return
-    info=(read or launch_info)(receipt,worker_launch_parent(snapshot,receipt),cfg["worktree"])
+    info=(read or launch_info)(*terminal_identity(snapshot,receipt),cfg["worktree"])
     if not info or info.get("address")!=row["terminal"]:
         return
     stopped_test=None
@@ -201,7 +204,10 @@ def observe_missing_verdict(cfg,store,receipt,enabled,*,read=None,clock=None,pro
         now=int(clock())
         if now<progress.get("checkAt",row.get("reservedAt",0)+interval):
             return
-        observation=(probe or command_state)(cfg,receipt,progress.get("test"))
+        request=row.get("architectRequest",{})
+        lead=request.get("lead") if request.get("selfStage")=="qa" else None
+        observation=(probe(cfg,receipt,progress.get("test")) if probe else
+                     command_state(cfg,receipt,progress.get("test"),lead=lead))
         if observation["state"]=="unknown":
             return
         subject={k:observation[k] for k in ("run","pid","container")}

@@ -28,7 +28,7 @@ from .broker import Broker
 from .commission import challenge, enroll
 from .dispatch import Refused
 from .harness import launch_argv
-from .herdr import find_director, find_launch, helper, launched, live_terminals, start_director, verify_director_session
+from .herdr import find_director, find_launch, helper, launched, live_terminals, start_director, verify_director_session,worker_launch_parent
 from .director import automation_window, caller_identity, claim, finished_local_launch, open_session
 from .director_channel import DirectorChannel, mount_mailbox
 from .task_links import link_task
@@ -44,7 +44,7 @@ from .receipts import ObservedHead
 from .worker import worker_argv
 from .hosted_worker import governed_command
 from .workspace import checkout, mount_checkout
-from .worker_receipts import ReceiptCollector, issue_grant, receive, source_for, load_review
+from .worker_receipts import ReceiptCollector, granted_launch, issue_grant, receive, source_for, load_review
 from .inference import provision, release
 from .plans import read_plan, save_plan, save_bytes
 from .transport import AgentChannel
@@ -91,12 +91,9 @@ def destination(config,store,stage):
         lane = None
         prior_handoff = None
         if stage == "development":
-            from .scope_intake import delivery_lane
+            from .scope_intake import commit_instructions,delivery_lane
             lane = delivery_lane(config, task)
-            if lane:
-                brief += (f"\nInclude exactly one Lane: {lane} line in every task commit message, "
-                          f"including the failing-test commit. Cite Refs #{action['issue']} in each. "
-                          "Verify the entire assigned commit range before settlement.")
+            brief+=commit_instructions(lane,action["issue"])
         if stage=="refinement":
             brief += ("\nDraft the scoped plan from the written criteria and repository. Quote each criterion in its "
                       "own ## Criterion N section. State its concrete deliverable, actual prerequisites and observable "
@@ -166,7 +163,10 @@ def destination(config,store,stage):
             brief += ("\nUse the hosted body in /run/process-grant/correction.json. Correct only architect-owned "
                       "assessment fields named by the native validator. Keep the branch, title, QA, attribution, "
                       "risk domains, other assessors and all text outside the metadata block exactly as supplied. "
+                      "Preserve each field the validator accepts, including an existing unknown confidence or rationale. "
                       "If your assessor entry is missing, use only this registered identity: "+json.dumps(action["metadataArchitect"]))
+            if action.get("metadataRefusal"):
+                brief+="\nThe prior submission was refused: "+action["metadataRefusal"]
         if "gateEvidence" in action:
             correction=json.loads(read_plan(Path(config["witness"]).with_suffix(".pr-evidence"),action["gateEvidence"]))
             brief += "\nAddress only the measured delivery gate in /run/process-grant/correction.json within the approved scope."
@@ -190,10 +190,11 @@ def destination(config,store,stage):
         writable = stage == "development"
         target = checkout(config["checkoutRoot"], source["repository"], config["project"],
                           action["id"], source["revision"], writable=writable,
-                          verified_history=bool(task.get("artifact")))
+                          verified_history=bool(task.get("artifact")),branch=(task.get("started") or {}).get("branch"))
         if writable:
             (target.parent/"initial-status.json").write_text(json.dumps(legacy_signal(target.parent)))
-        if "localInference" in spec:
+        self_stage=action.get("architectRequest",{}).get("selfStage")==stage
+        if "localInference" in spec and not self_stage:
             worker = provision(target.parent,config["project"],action["id"],config["workerImage"],command,spec)
         else:
             worker = worker_argv(config["workerImage"],command,terminal=True)
@@ -222,19 +223,21 @@ def destination(config,store,stage):
                 file=target.parent/"grant/directions.json"
                 file.write_text(json.dumps(directions))
                 file.chmod(0o444)
+            if self_stage:
+                from .issue_team import attach_stage
+                from .worker_receipts import action_area
+                lead=state["actions"][action["architectRequest"]["lead"]]
+                attach_stage(action_area(config,lead["id"]),target.parent,action["id"],brief)
+                return lead["terminal"]
             worker=governed_command(spec,worker,config["workerImage"],target.parent/"grant")
-            call=helper(state["owner"]["terminal"],"task-"+action["id"][:20],config["worktree"],action["id"],worker,
+            call=helper(worker_launch_parent(state,action["id"]),"task-"+action["id"][:20],config["worktree"],action["id"],worker,
                         project=config["project"],issue=action["issue"],role=spec["role"])
         except Exception:
             release(target.parent, config["project"], action["id"])
             (target.parent/"grant/key").unlink(missing_ok=True)
             raise
-        try:
+        with granted_launch(target.parent,config["project"],action["id"]):
             return send_herdr(call)
-        except NotDelivered:
-            release(target.parent,config["project"],action["id"])
-            (target.parent/"grant/key").unlink(missing_ok=True)
-            raise
     return send
 
 

@@ -407,6 +407,13 @@ class WrapperTests(unittest.TestCase):
                                         cwd=root,env=env,capture_output=True,text=True)
                 self.assertEqual(result.returncode,code,result.stderr)
 
+            (scripts.parent/"project.json").write_text(json.dumps(dict(repository=dict(slug="acme/example",defaultBranch="main"),
+                                                                    tracker=dict(ownerType="User",number=68,statuses={}))))
+            claims.write_text(json.dumps(dict(pr=None,head=None,body_sha256="0"*64,claims=[])))
+            result=subprocess.run([SCRIPTS/"provenance-check","--claims",claims,"--json"],
+                                  cwd=root,env=env,capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+
     def test_plan_tools_require_the_worktree_and_owning_herdr_terminal(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

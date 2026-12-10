@@ -60,7 +60,7 @@ def verify_assessment(packet,action,assessment,outcome):
         raise Refused("pending CI keeps the Task Complete")
     keys = {"issue","pr","head","evidence","criteria","checks","findings"}
     manual = packet["provenance"].get("manual",[])
-    if manual:
+    if manual or assessment.get("provenance")==[]:
         keys.add("provenance")
     if (set(assessment) != keys
             or (assessment["issue"],assessment["pr"],assessment["head"],assessment["evidence"]) !=

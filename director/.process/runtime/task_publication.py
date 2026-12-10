@@ -171,6 +171,13 @@ def publish_task(binding,state,issue,source,storage,qa_storage,fence,*,lookup=br
                 raise Refused("PR changed before publishing the corrected description")
             update(binding,existing["pr"],amended)
         if not existing:
+            # The project opener runs gh against this checkout. A single-branch
+            # clone initially tracks only the base, even after pushing the task.
+            git(checkout,"remote","set-branches","--add","origin",branch)
+            git(checkout,"fetch","--no-tags","origin",ref+":refs/remotes/origin/"+branch)
+            if git(checkout,"rev-parse","refs/remotes/origin/"+branch)!=head:
+                raise Refused("task branch changed before PR creation")
+            git(checkout,"branch","--set-upstream-to=origin/"+branch,branch)
             body = Path(tmp)/"pr.md"
             body.write_text(handoff["body"])
             fence()
@@ -189,6 +196,19 @@ def publish_task(binding,state,issue,source,storage,qa_storage,fence,*,lookup=br
         if notes_warning:
             result["notesWarning"]=notes_warning
         return result
+
+
+def provenance_handoff(state,task,issue,result):
+    from .dispatch import exhausted_stages
+    digest=result["digest"]
+    history=state["stages"].get(f"{issue}/qa",[])
+    repeated=any(state["actions"][entry].get("gateEvidence")==digest for entry in history)
+    closed=exhausted_stages(state,task,issue,("qa","completion"))
+    if repeated or closed:
+        return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
+            gate="provenance",head=result["head"],digest=digest,receipt=task["qaReceipt"],exhausted=closed,
+            reason="stage limit" if closed else "unchanged provenance finding"))
+    return dict(stage="qa",rechecks=dict(task.get("rechecks",{}),qa=digest,completion=digest))
 
 
 class TaskPublication:
@@ -249,6 +269,8 @@ class TaskPublication:
                         result = complete(binding,state,issue,witness.with_suffix(".pr-evidence"),
                                           witness.with_suffix(".qa-evidence"),fence)
                         changes = dict(completionCheck=result)
+                        if result["next"]=="correct-provenance-report":
+                            changes.update(provenance_handoff(state,task,issue,result))
                         if result["next"]=="correct-task-metadata":
                             digest=result["digest"]
                             history=state["stages"].get(f"{issue}/completion",[])

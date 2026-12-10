@@ -23,6 +23,26 @@ class MemoryStore:
 
 
 class EffectsTests(unittest.TestCase):
+    def test_worker_grant_is_released_only_for_a_provably_unsent_launch(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from kit.runtime.effects import NotDelivered
+        from kit.runtime.worker_receipts import granted_launch
+        with TemporaryDirectory() as tmp, patch("kit.runtime.worker_receipts.release") as release:
+            area=Path(tmp)
+            (area/"grant").mkdir()
+            key=area/"grant/key"
+            key.touch()
+            with self.assertRaises(TimeoutError), granted_launch(area,"org/project","receipt"):
+                raise TimeoutError("delivery unknown")
+            self.assertTrue(key.exists())
+            release.assert_not_called()
+            with self.assertRaises(NotDelivered), granted_launch(area,"org/project","receipt"):
+                raise NotDelivered("exec refused")
+            release.assert_called_once_with(area,"org/project","receipt")
+            self.assertFalse(key.exists())
+
     def setUp(self):
         self.db = MemoryStore()
         self.args = (self.db, 10, "plan", "criterion-gap", 1)

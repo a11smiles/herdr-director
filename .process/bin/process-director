@@ -66,7 +66,8 @@ async function main() {
   if (Buffer.byteLength(JSON.stringify(packet)) > 256) throw Error("Director request too large");
   fs.writeFileSync(staged, JSON.stringify(packet),
     {flag: "wx", mode: 0o644});
-  fs.renameSync(staged, path.join(inbox, "request"));
+  const requestName = process.env.PROCESS_ISSUE_TEAM_MAILBOX === "1" ? "request-" + nonce : "request";
+  fs.renameSync(staged, path.join(inbox, requestName));
   const end = Date.now() + (operation === "start" || operation === "resume" || selecting || splitReview || blockers ? 30 * 60000 : 60000);
   do {
     try {

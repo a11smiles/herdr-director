@@ -38,9 +38,10 @@ class PromotionFinishTests(unittest.TestCase):
             subprocess.run(["git","-c","user.name=Test","-c","user.email=test@localhost","commit","-qm","base"],cwd=root,check=True)
             base = subprocess.check_output(["git","rev-parse","HEAD"],cwd=root,text=True).strip()
             event = root/"event"
-            env = dict(os.environ,PROCESS_PROJECT_ROOT=str(root),GITHUB_EVENT_PATH=str(event),GITHUB_REPOSITORY="o/r")
-            for sha,expected in ((base,0),("a"*40,1)):
-                event.write_text(json.dumps(dict(pull_request=dict(base=dict(ref="main",sha=sha),head=dict(ref="topic")))))
+            env = dict(os.environ,PROCESS_PROJECT_ROOT=str(root),GITHUB_EVENT_PATH=str(event),GITHUB_REPOSITORY="o/r",
+                       GITHUB_SHA=base,GITHUB_REF="refs/heads/main")
+            for branch,sha,expected in (("topic",base,0),("topic","a"*40,0),("release/test","a"*40,1)):
+                event.write_text(json.dumps(dict(pull_request=dict(base=dict(ref="main",sha=sha),head=dict(ref=branch)))))
                 result = subprocess.run([sys.executable,"-IB","-c",check],cwd=root,env=env,capture_output=True,text=True)
                 self.assertEqual(result.returncode,expected,result.stderr)
                 if expected:

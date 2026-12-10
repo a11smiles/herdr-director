@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 import hashlib
 from unittest.mock import patch
@@ -31,6 +32,13 @@ class LivePipelineEntryTests(unittest.TestCase):
 
 
 class PipelineEvidenceTests(unittest.TestCase):
+    def test_a_window_reconnection_reads_the_same_desktop_without_restarting_workers(self):
+        error=subprocess.CalledProcessError(2,["herdr-app","ls"],stderr="no Herdr window at herdr-app.sock: Connection refused")
+        with patch.object(subprocess,"check_output",side_effect=[error,'{"spaces":[]}']) as read, \
+                patch.object(pipeline.time,"sleep"):
+            self.assertEqual(pipeline.desktop_spaces(time.monotonic()+10),[])
+            self.assertEqual([call.args[0] for call in read.call_args_list],[("herdr-app","ls")]*2)
+
     def test_start_confirmation_survives_worker_exit_messages_scrolling_it_offscreen(self):
         message = "Started fixture/example in t5."
         with patch.object(subprocess, "check_output", side_effect=[message, "worker exited"]) as read:

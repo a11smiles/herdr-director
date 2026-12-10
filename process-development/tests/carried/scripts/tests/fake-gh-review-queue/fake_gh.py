@@ -139,7 +139,7 @@ def comment_page(comments, before=None):
 
 if kind == "listing":
     wanted = re.fullmatch(r'"?([^":]+)"?:"(.*)"', variables["filter"])
-    items = [item for item in data["items"] if wanted and wanted.group(1).lower() == data.get("field", "Status").lower()
+    items = [item for item in data["items"] if wanted and wanted.group(1) == "-".join(data.get("field", "Status").lower().split())
              and (wanted.group(2) == item["status"] or item.get("leak"))]
     first = min(int(variables["first"]), data.get("short", 10 ** 9))
     start = offset(variables.get("after"))

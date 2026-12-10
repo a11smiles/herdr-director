@@ -31,7 +31,7 @@ SCOPE = """query($item:ID!,$status:String!,$iteration:String!){
 
 
 def delivery_lane(cfg, task):
-    evidence = task.get("scope_evidence")
+    evidence = task.get("evidence") if task.get("next")=="resume-existing-pr" else task.get("scope_evidence")
     if not evidence:
         return None
     try:
@@ -43,6 +43,14 @@ def delivery_lane(cfg, task):
     check = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/complete-check.py"))
     lane, _ = check["lane"](scope.get("number"), scope.get("body", ""))
     return lane
+
+
+def commit_instructions(lane,issue):
+    if not lane:
+        return ""
+    return (f"\nInclude exactly one Lane: {lane} line in every task commit message, "
+            f"including the failing-test commit. Cite Refs #{issue} in each. "
+            "Verify the entire assigned commit range before settlement.")
 
 
 def latest_issue(slug,read=query):
@@ -133,7 +141,7 @@ def observe_scope(binding,row,*,read=query):
 
 def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_scope,ready=ready_in_checkout,
                       inspect=inspect_existing_task,import_merge=import_landed_task,clock=time.time,origin=None,coverage=None,
-                      repair_issue=None,capacity=None):
+                      repair_issue=None,capacity=None,refresh_pr=None):
     cutoff=intake_start(store,cfg["machine"],epoch,enabled)
     legacy=[]
     pending=[]
@@ -158,6 +166,13 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
     def reconcile(row,task,criteria):
         issue=row["issue"]
         inventory=inspect(binding,issue)
+        from .native_review_worker import apply_adopted_verdict
+        for candidate in inventory["pulls"]:
+            if candidate["state"]=="OPEN":
+                apply_adopted_verdict(initial,issue,candidate)
+        if refresh_pr and (inventory["next"]!="resume-existing-pr" or not any(
+                p["state"]=="OPEN" and (issue,p["pr"],p["head"])==refresh_pr for p in inventory["pulls"])):
+            return dict(next="refresh-selection",issue=issue)
         if (inventory["node"]!=task["id"] or inventory["state"]!=task["state"]
                 or len(inventory["pulls"])!=task["closedByPullRequestsReferences"]["totalCount"] or observe(binding,row)!=(task,criteria)):
             return dict(next="refresh-selection",issue=issue)
@@ -180,11 +195,25 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
                 receipt["delivery"] = dict(missingQa=delivery["missingQa"], qaWithoutExactHead=delivery["qaWithoutExactHead"],
                                            openThreads=len(delivery["unresolved"]), checks=delivery["checkRollup"],
                                            reviewedHead=delivery["reviewedHead"], draft=delivery["draft"])
+        for _ in range(8):
+            try:
+                return publish_inventory(issue,inventory,dict(receipt))
+            except Conflict:
+                continue
+        raise Conflict("scope observation lost its journal revision")
+
+    def publish_inventory(issue,inventory,receipt):
+        pull=next((p for p in inventory["pulls"] if p["state"]=="OPEN"),{})
         tip,state=store.read()
         check_epoch(state,epoch)
         if not enabled() or state["owner"]["machine"]!=cfg["machine"] or binding["slug"]!=state["project"]:
             raise Refused("migration lost its current project owner")
         previous=state.get("migrationInventory",{}).get(str(issue),{})
+        review_key=f"{issue}/conformance"
+        signed=initial.get("nativeReviewWorkers",{}).get(review_key)
+        if (state.get("nativeReviewWorkers",{}).get(review_key)!=signed or
+                (signed and initial["actions"][signed]!=state["actions"].get(signed))):
+            return dict(next="refresh-selection",issue=issue)
         from .scope_reconciliation import pending_scope
         if pending_scope(state,issue):
             return dict(next="reconcile-task-scope",issue=issue)
@@ -235,7 +264,7 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
             if origin and row["status"]=="Not Ready" and needs_qa_dispatch(initial,issue,previous):
                 return reconcile(row,task,criteria)
             if task["closedByPullRequestsReferences"]["totalCount"] and (
-                    receipts.get(str(issue),{}).get("row")!=row or (issue==repair_issue and row["status"]=="Not Ready")):
+                    refresh_pr or receipts.get(str(issue),{}).get("row")!=row or (issue==repair_issue and row["status"]=="Not Ready")):
                 return reconcile(row,task,criteria)
             legacy.append(issue)
             continue

@@ -85,7 +85,7 @@ class MachineAdmissionTests(unittest.TestCase):
                 broker=Broker("fixture",store,trust,{"plan":transport},machine="host",capacity=preflight,clock=lambda:1)
                 cfg=dict(project="fixture",machine="host",targets={"plan":dict(role="reviewer")},
                          directorSigningKey=str(key),dispatchEnabled=True)
-                channel=DirectorChannel(cfg,store,broker,trust)
+                channel=DirectorChannel(cfg,store,broker,trust,team_transport=transport)
                 self.addCleanup(channel.close)
                 def dispatch():
                     try:
@@ -114,13 +114,15 @@ class MachineAdmissionTests(unittest.TestCase):
             tip,state=seed.read()
             self.assertIsNone(state["tasks"][str(loser)]["active"])
             acknowledge(state,receipt["id"],1,"t5")
-            finish_stage(state,winner,receipt["id"],1,"approved")
+            self.assertEqual(state["issueTeams"][str(winner)],receipt["id"])
             seed.append(tip,state)
             self.assertIsNone(entries[loser]())
             live.remove("t5")
             # The first issue still owns its slot between stages after the worker exits.
             self.assertIsNone(entries[loser]())
             tip,state=seed.read()
+            from kit.runtime.issue_team import record_team_verdict
+            record_team_verdict(state,winner,dict(status="Ready",action="review"),approved=True)
             state["landedTasks"]={str(winner):{"head":"a"*40}}
             seed.append(tip,state)
             self.assertEqual(entries[loser]()["issue"],loser)

@@ -4,7 +4,11 @@ Own the Task's scoped plan and handoffs from its written criteria. Draft a
 concrete deliverable and observable check for each criterion. List the files
 the Task may change. Use the exact source revision or observation for any
 premise that could change the decision. Submit the draft through the
-refinement grant. The Director dispatches the independent reviewer.
+refinement grant. You lead the issue team through PR readiness. In your team
+session, read the signed issue state with `process-director resume`. Request
+the next specialist with `process-director dispatch-role <issue> <role>`.
+The broker opens that agent's tab inside your issue session. When a specialist
+returns a finding, read the receipt and coordinate the next handoff.
 
 For a criterion gap, preserve the review receipt, grouped findings and stage
 budget. Give the developer the accepted plan, approved paths, latest source,

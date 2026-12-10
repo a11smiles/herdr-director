@@ -40,6 +40,11 @@ class WorkspaceTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             checkout(self.root/"actions",self.repo,"fixture","a"*64,self.revision,writable=True)
         self.assertEqual((target/"content").read_text(),"worker update")
+        named=checkout(self.root/"actions",self.repo,"fixture","b"*64,self.revision,writable=True,
+                       branch="issue-413-show-team-ids")
+        self.assertEqual(subprocess.check_output(["git","-C",named,"branch","--show-current"],text=True).strip(),
+                         "issue-413-show-team-ids")
+        self.assertEqual(subprocess.check_output(["git","-C",named,"rev-parse","HEAD"],text=True).strip(),self.revision)
 
     def test_external_link_is_refused(self):
         (self.repo/"outside").symlink_to("/etc")

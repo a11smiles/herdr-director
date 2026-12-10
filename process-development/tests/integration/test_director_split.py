@@ -98,7 +98,7 @@ class DirectorSplitTests(unittest.TestCase):
                     event("ack",stage="plan",target="t2",cause=receipt)
                     event("settle",stage="plan",target="revision-required",cause=receipt,finding=digest)
                 self.assertEqual(transport.call_count,3)
-                channel=DirectorChannel(cfg,store,broker,auth)
+                channel=DirectorChannel(cfg,store,broker,auth,team_transport=transport)
                 mount_mailbox(cfg,director,["docker","run","fixture"])
                 box=mailbox(cfg,director)
                 def invoke(*args):
@@ -147,9 +147,9 @@ class DirectorSplitTests(unittest.TestCase):
                         self.assertEqual((replacement["next"],replacement["selectedIssue"]),("replacement-dispatched",41))
                         launched=after["actions"][replacement["replacementReceipt"]]
                         self.assertEqual(launched["issue"],41)
-                        self.assertEqual(launched["stage"],"refinement" if issue==2794 else "plan")
+                        self.assertEqual(launched["stage"],"issue-team")
                         channel.close()
-                        channel=DirectorChannel(cfg,store,broker,auth)
+                        channel=DirectorChannel(cfg,store,broker,auth,team_transport=transport)
                         refill(channel,box,"stopped-worker",owner,1)
                         self.assertEqual(invoke("split-review",receipt,"42","41")["next"],"follow-split-delivery")
                         self.assertEqual(invoke("dispatch","41")["id"],launched["id"])

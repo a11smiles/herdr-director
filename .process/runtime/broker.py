@@ -64,10 +64,12 @@ def group_admission_inputs(state, issue, grant):
     architect_stages = {f"{n}/refinement" for n in siblings}
     inputs = dict(state, tasks=tasks,
                   actions={k:v for k,v in state["actions"].items() if k not in receipts},
+                  workerLaunchParents={k:v for k,v in state.get("workerLaunchParents",{}).items() if k not in receipts},
                   requests={k:v for k,v in state.get("requests", {}).items() if v not in receipts},
                   stages={k:v for k,v in state["stages"].items() if k not in architect_stages})
     # Recovery deadlines are updated independently of task scope, ownership and grants.
     inputs.pop("taskRecovery", None)
+    inputs.pop("directorBootstrap",None)
     return inputs
 
 
@@ -93,7 +95,8 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
         if any(state["actions"][prior].get("plan") == plan and state["actions"][prior].get("disposition")!="not-delivered"
                for prior in state["stages"].get(str(issue)+"/plan", [])):
             raise Refused("this plan already has a review receipt")
-    if require_plan and stage in {"conformance","qa"} and task.get("artifact"):
+    if (require_plan and stage in {"conformance","qa"} and task.get("artifact")
+            and not (stage=="qa" and task.get("rechecks",{}).get("qa"))):
         artifact=state["actions"][task["artifact"]]
         head=artifact["head"]
         proof=artifact.get("assessment") if artifact.get("proofAssignment") else None
@@ -275,6 +278,8 @@ class Broker:
         if self.machine is not None and (state.get("owner") or {}).get("machine") != self.machine:
             raise Refused("only the active project broker can admit this operation")
         check_epoch(state, request["epoch"])
+        if op=="settle" and request.get("stage")=="issue-team":
+            raise Refused("the team remains assigned until the reviewer's Ready verdict is published")
         if op == "dispatch":
             if request["target"] != request["stage"] or request["target"] not in self.executor:
                 raise Refused("unregistered execution target")
@@ -336,6 +341,9 @@ class Broker:
                         raise Refused("acknowledgment lacks matching launch receipt")
                     acknowledge(state, action["id"], request["epoch"], request["target"])
                     action.setdefault("acknowledgedAt", int(self.clock()))
+                elif (action["status"]=="settled" and action.get("rejectedAssessment") and handoff
+                      and request.get("assessment")==action["rejectedAssessment"] and request["target"]=="approved"):
+                    return action
                 elif (
                     action["status"] == "settled"
                     and action["disposition"] == request["target"]
@@ -376,7 +384,12 @@ class Broker:
                             raise Refused("authenticated delivery assessment required")
                         verified=self.verify_assessment(action,request["assessment"],request["target"])
                         action["assessment"] = request["assessment"]
-                    if assessing:
+                    if (handoff and action.get("metadataEvidence") and isinstance(verified,dict)
+                            and "invalidMetadataSubmission" in verified):
+                        from .metadata_correction import return_invalid_submission
+                        action.pop("assessment")
+                        return_invalid_submission(state,action,request["assessment"],verified["invalidMetadataSubmission"])
+                    elif assessing:
                         settle(state,action["id"],request["epoch"],request["target"])
                         if action["stage"] == "coaching":
                             job = state["jobs"][action["cause"]]
