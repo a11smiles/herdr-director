@@ -273,4 +273,4 @@ class ScheduledReviewTests(unittest.TestCase):
         self.job.launch = Mock()
         self.assertTrue(self.job.advance(measure))
         self.job.launch.assert_not_called()
-        self.assertEqual(prepared()["next"],"review-evidence")
+        self.assertEqual(prepared()["next"],"review-limit")
