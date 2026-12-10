@@ -2,11 +2,11 @@
 import { el } from "../el.mjs";
 export const h_flex = () => el("h_flex");
 export const v_flex = () => el("v_flex");
-const state = (o = {}) => { let v = o.value ?? ""; return { value: () => v, set_value: (x) => { v = x; }, on: () => {} }; };
+const state = (o = {}) => { let v = o.value ?? ""; return { value: () => v, set_value: (x) => { v = x; }, on: () => {}, focus: () => {} }; };
 export const InputState = { new: state };
 export const TextareaState = { new: state };
 export const Input = { new: () => el("input") };
-export const TextView = { new: () => el("text-view") };
+export const TextView = { new: () => el("text-view"), markdown: () => el("text-view") };
 export const Textarea = { new: (state) => {
   const field = el("textarea");
   field.__st.input = state;
