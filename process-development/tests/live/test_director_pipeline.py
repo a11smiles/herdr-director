@@ -160,6 +160,9 @@ class DirectorPipeline(unittest.TestCase):
                     receipt = action["id"]
                     worker = action.get("terminal")
                     self_stage=action.get("architectRequest",{}).get("selfStage")==stage
+                    if fixture and stage=="qa":
+                        self.assertEqual(self_stage,fixture.lanes[issue]=="Trivial",
+                                         f"QA ownership differs from the {fixture.lanes[issue]} lane on #{issue}")
                     if receipt not in tabs and worker in by_address:
                         row = read_json("hc","get","--json",worker)
                         labels = row["labels"]

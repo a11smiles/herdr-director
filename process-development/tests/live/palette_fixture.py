@@ -15,6 +15,7 @@ class PaletteFixture:
         self.created=[]
         self.run=uuid.uuid4().hex[:12]
         self.expected={}
+        self.lanes={}
         self.board=settings["board"]
         metadata=json.loads(gh("project","view",str(self.board),"--owner",self.owner,"--format","json"))
         if (not self.repo.split("/")[-1].startswith("herdr-process-vetting-") or
@@ -65,15 +66,16 @@ class PaletteFixture:
             +f"- [ ] 1. In the repository root, `paste -d: {' '.join(paths)}` prints exactly `ochre:teal:indigo` followed by one newline.",
             feature)
         items=[self.assign_iteration(url)]
-        for path,color in zip(paths,("ochre","teal","indigo")):
+        for path,color,lane in zip(paths,("ochre","teal","indigo"),("Trivial","Standard","High")):
             number,url=self.issue("Task","Supply the "+color+" input",
                 f"### Outcome\nProvide the {color} palette input.\n\n### Acceptance criteria\n"
                 +f"- [ ] 1. The root file `{path}` contains exactly `{color}` followed by a single newline.\n\n"
-                +"### Area\n- Lane: Standard\n\n### Context\n- Budget: Unmeasured (development, QA, delivery).\n"
+                +f"### Area\n- Lane: {lane}\n\n### Context\n- Budget: Unmeasured (development, QA, delivery).\n"
                 +f"- Blocked by: none.\n- Verification: `printf '{color}\\n' | cmp - {path}` exits zero.\n\n"
                 +f"### Write scope\n- `{path}`\n",parent)
             items.append(self.assign_iteration(url))
             self.expected[number]=(path,color+"\n")
+            self.lanes[number]=lane
         for item in items:
             gh("project","item-edit","--project-id",self.project,"--id",item,
                "--field-id",self.status["field"],"--single-select-option-id",self.status["value"])

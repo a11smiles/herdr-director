@@ -12,6 +12,17 @@ spec.loader.exec_module(fixture)
 
 
 class PaletteMembershipTests(unittest.TestCase):
+    def test_seed_exercises_each_delivery_lane(self):
+        f=fixture.PaletteFixture.__new__(fixture.PaletteFixture)
+        f.run,f.expected,f.lanes="test",{},{}
+        f.project,f.status="board",dict(field="status",value="planned")
+        with patch.object(f,"issue",side_effect=[(n,str(n)) for n in range(1,6)]) as issue, \
+                patch.object(f,"assign_iteration"),patch.object(fixture,"gh"):
+            f.seed()
+        self.assertEqual(set(f.lanes.values()),{"Trivial","Standard","High"})
+        for number,call in enumerate(issue.call_args_list[2:],3):
+            self.assertIn("- Lane: "+f.lanes[number]+"\n",call.args[2])
+
     def test_hosted_fixture_rejects_base_without_native_closing_references(self):
         with patch.object(fixture,"gh",side_effect=[
             '{"id":"board","title":"Disposable Director test","public":false}',
