@@ -507,8 +507,8 @@ else:
 '''
 
 
-class QaMatrixRunTests(QaMatrixCase):
-    """A whole run: a real repository cloned detached, rows run in it, evidence written, gh answered by a stub."""
+class QaMatrixRepositoryCase(QaMatrixCase):
+    """A real repository the matrix clones detached, with a stub gh on the path."""
 
     def setUp(self):
         super().setUp()
@@ -588,6 +588,11 @@ class QaMatrixRunTests(QaMatrixCase):
         folders = sorted((self.tmpdir / "qa-matrix").glob(name))
         self.assertEqual(len(folders), 1, folders)
         return folders[0]
+
+
+
+class QaMatrixRunTests(QaMatrixRepositoryCase):
+    """A whole run: rows run in the clone, evidence written, gh answered by a stub."""
 
     def test_a_pull_request_matrix_runs_every_base_row_at_the_head_and_writes_evidence(self):
         pool = json.dumps([["--pool", "codex"]])
@@ -699,3 +704,186 @@ class QaMatrixRunTests(QaMatrixCase):
             err.truncate()
             self.assertEqual(launch(["--native-matrix", "7"], self.environ), 2)
         self.assertTrue(err.getvalue().startswith("qa-matrix: "), err.getvalue())
+
+
+class QaMatrixBoundaryTests(QaMatrixRepositoryCase):
+    """The same repository, with the promotion snapshot, retired launcher, fixture and memory boundaries."""
+
+    def test_the_retired_offline_launcher_is_replaced_only_when_the_base_holds_exactly_that_launcher(self):
+        m = self.matrix
+        retired = {"matrix": [{"id": "off", "command": ["sh", m["RETIRED_OFFLINE_LAUNCHER"], "check"]},
+                              {"id": "kept", "command": ["sh", "other.sh", "x"]}, "not a row"]}
+        answers = {}
+
+        def fake_call(args, what):
+            if args[3:5] == ["cat-file", "blob"]:
+                return json.dumps(retired)
+            return answers.get(args[4], "")
+
+        self.patched(call=fake_call)
+        answers[BASE] = m["RETIRED_OFFLINE_TREE_ENTRY"] + "\n"
+        found = m["read_base_project"]("clone", BASE)
+        self.assertEqual(found["matrix"][0]["command"], ["@process/scripts/pnpm-offline-check", "check"])
+        self.assertEqual(found["matrix"][1]["command"], ["sh", "other.sh", "x"])
+        retired["matrix"][0]["command"] = ["sh", m["RETIRED_OFFLINE_LAUNCHER"], "check"]
+        answers["HEAD"] = "still there"
+        self.assertEqual(m["read_base_project"]("clone", BASE)["matrix"][0]["command"][0], "sh")
+        answers.update({BASE: "100644 blob other\t" + m["RETIRED_OFFLINE_LAUNCHER"], "HEAD": ""})
+        self.assertEqual(m["read_base_project"]("clone", BASE)["matrix"][0]["command"][0], "sh")
+        retired["matrix"] = "none"
+        self.assertEqual(m["read_base_project"]("clone", BASE), {"matrix": "none"})
+
+    def test_gh_and_git_calls_name_what_failed_and_a_relative_origin_is_read_from_the_root(self):
+        m = self.matrix
+        with patch.object(subprocess, "run", side_effect=FileNotFoundError(2, "No such file", "gh")):
+            with self.assertRaises(self.Failure) as refusal:
+                m["call"](["gh"], "gh pr view 7")
+        self.assertIn("gh pr view 7 can't start", str(refusal.exception))
+        (self.bin / "gh").write_text("#!/bin/sh\necho not json\n")
+        with patch.dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"]):
+            self.assertIsNone(m["pr_view"]("7", "headRefOid"))
+            with self.assertRaises(self.Failure):
+                m["moved_head"]("7")
+        self.git("remote", "set-url", "origin", ".")
+        clone = self.tmp / "relative-clone"
+        m["check_out"](self.head, str(clone), self.base)
+        self.assertEqual(subprocess.run(["git", "-C", str(clone), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip(),
+                         self.head)
+        self.assertEqual(subprocess.run(["git", "-C", str(clone), "remote", "get-url", "origin"], capture_output=True,
+                                        text=True).stdout.strip(), str(self.origin) + "/.")
+
+    def test_a_promotion_snapshot_is_run_from_its_captured_refs_with_the_hosted_scanning_receipt(self):
+        m = self.matrix
+        project = json.loads((self.origin / ".process/project.json").read_text())
+        project["matrix"] = [{"id": "pass", "command": [sys.executable, "-c", "print('ok')"]},
+                             {"id": "scan", "command": ["gh", "pr", "checks", "<pr number>"]}]
+        del project["matrixFixture"]
+        (self.origin / ".process-records/notes/qa-matrix-exemptions.md").unlink()
+        (self.origin / ".process/project.json").write_text(json.dumps(project))
+        base = self.commit("promotion base")
+        (self.origin / "next.txt").write_text("x")
+        head = self.commit("promotion head")
+        self.git("update-ref", "refs/pull/7/head", head)
+        self.git("update-ref", "refs/remotes/origin/main", base)
+        kit = self.tmp / "kit"
+        (kit / "scripts").mkdir(parents=True)
+        self.patched(HERE=str(kit / "scripts"))
+        snapshot = json.dumps(["main", base, head])
+        env = {"PROCESS_MATRIX_PROMOTION": snapshot, "PROCESS_MATRIX_EXPECTED_HEAD": head}
+        receipt = kit.parent / "process-scanning.json"
+        receipt.write_text(json.dumps({"pr": 7, "base": base, "head": head, "exit": 1,
+                                       "output": "CodeQL\tpass\nbuild\tfail\n"}))
+        code, out, err = self.main("7", environ=env)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("| scan | `gh pr checks 7` | %s | 1 | passed: CodeQL | PASS |" % head, out)
+        self.assertEqual((self.evidence("pr-7-*") / "scan.log").read_text(), "CodeQL\tpass\nbuild\tfail\n")
+        shutil.rmtree(self.evidence("pr-7-*"))
+        receipt.write_text(json.dumps({"pr": 8, "base": base, "head": head, "exit": 0, "output": ""}))
+        self.assertEqual(self.main("7", environ=env)[2], "qa-matrix: hosted scanning receipt differs from the measured PR\n")
+        receipt.unlink()
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.assertEqual(self.main("7", environ=env)[2], "qa-matrix: promotion source differs from the observed base or head\n")
+        self.git("update-ref", "refs/remotes/origin/main", base)
+        code, out, _ = self.main("7", environ=dict(env, PROCESS_MATRIX_PROMOTION=json.dumps(["main", base, head, "pass"])))
+        self.assertEqual(code, 0)
+        self.assertNotIn("| scan |", out)
+
+    def test_a_row_gets_its_report_file_and_never_the_callers_project_root(self):
+        m = self.matrix
+        script = "import os; print(os.environ.get('REPORT'), os.environ.get('PROCESS_PROJECT_ROOT'))"
+        descriptor, path = self.private_folder()
+        entry = {"id": "pw", "reportVariable": "REPORT", "failures": {"parser": "playwright-json", "path": "pw.playwright.json"}}
+        self.patched(LOCAL_KIT=False)
+        clone = self.tmp / "clone"
+        clone.mkdir()
+        with patch.dict(os.environ, PROCESS_PROJECT_ROOT="/caller"):
+            code, summary, result, _ = m["run_row"](entry, [sys.executable, "-c", script], str(clone), descriptor, path)
+        self.assertEqual((code, summary, result), (0, "%s/pw.playwright.json None" % path, "PASS"))
+        self.assertEqual(stat.S_IMODE(os.stat(Path(path) / "pw.playwright.json").st_mode), 0o600)
+
+    def test_memory_and_fixture_failures_block_the_consumers_and_report_what_was_left(self):
+        m = self.matrix
+        kit = self.tmp / "fake-kit"
+        kit.mkdir()
+        rules = kit / "launch-rules.py"
+        self.patched(HERE=str(kit))
+        rules.write_text("class Failure(Exception): pass\nclass STATE: Failure = Failure\n"
+                         "def free_memory(): raise ValueError('no reading')\ndef settings(): return {'memoryFloorGiB': 8}\n")
+        with self.assertRaises(self.Failure) as refusal:
+            m["matrix_memory"]()
+        self.assertEqual(str(refusal.exception), "qa-matrix: full matrix free memory could not be measured")
+        rules.write_text("def free_memory(): return 12.5\ndef settings(): return {'memoryFloorGiB': 8}\n")
+        self.assertEqual(m["matrix_memory"](), (12.5, 8))
+        descriptor, path = self.private_folder()
+        fixture = {"projectScript": "tools/fix.py", "rows": ["consumer"]}
+        timings = []
+
+        def stage(result, summary=None):
+            return lambda *args, **options: (1, summary, result, 0)
+
+        self.patched(fixture_stage=stage("FAIL", "boom"))
+        self.assertEqual(m["provision_fixture"](fixture, "c", descriptor, path, timings, {}, None),
+                         (None, "fixture provisioning failed: boom"))
+        self.patched(fixture_stage=lambda *a, **k: (_ for _ in ()).throw(OSError("disk")))
+        self.assertEqual(m["provision_fixture"](fixture, "c", descriptor, path, timings, {}, None),
+                         (None, "fixture provisioning failed: disk"))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertFalse(m["drop_fixture"](fixture, "c", descriptor, path, timings))
+            self.patched(fixture_stage=stage("FAIL"))
+            self.assertFalse(m["drop_fixture"](fixture, "c", descriptor, path, timings))
+            self.patched(fixture_stage=stage("PASS"))
+            self.assertTrue(m["drop_fixture"](fixture, "c", descriptor, path, timings))
+        self.assertEqual(err.getvalue().count("qa-matrix: fixture cleanup failed: "), 2)
+        self.assertIn("disk; remaining resources unverified; recovery: %s/fixture" % path, err.getvalue())
+        self.assertIn("FAIL; remaining resources unverified", err.getvalue())
+
+    def test_the_fixture_snapshot_is_read_only_from_a_private_folder_holding_a_private_environment_file(self):
+        m = self.matrix
+        run = self.tmp / "round"
+        folder = run / "fixture"
+        folder.mkdir(parents=True)
+        folder.chmod(0o700)
+        environment = folder / "environment.json"
+        environment.write_text(json.dumps({"A_B": "x"}))
+        environment.chmod(0o600)
+        self.assertEqual(m["fixture_environment"](str(run)), {"A_B": "x"})
+        self.assertEqual(m["on_fixture"](str(run), {"K": "v"}, "sub"), (str(run / "clone/sub"), {"K": "v", "A_B": "x"}))
+        self.assertEqual(m["on_fixture"](str(run), {"K": "v"}, None, provisioned=True), (None, {"K": "v"}))
+        self.assertEqual(m["inherited_fixture"](str(run), {"K": "v"}, ""), (os.path.join(str(run), "clone", ""), {"K": "v"}))
+        message = "qa-matrix: fixture/environment.json must be a private environment object"
+        for text, mode in (('{"A": 1}', 0o600), ('{"1a": "x"}', 0o600), ('[]', 0o600), ('{"A": "x\\u0000"}', 0o600),
+                           ('{"A": "1", "A": "2"}', 0o600), ('{', 0o600), ('{}', 0o644)):
+            environment.write_text(text)
+            environment.chmod(mode)
+            with self.subTest(text=text, mode=mode), self.assertRaises(self.Failure) as refusal:
+                m["fixture_environment"](str(run))
+            self.assertEqual(str(refusal.exception), message)
+        environment.chmod(0o600)
+        folder.chmod(0o755)
+        with self.assertRaises(self.Failure):
+            m["inherited_fixture"](str(run), {}, "")
+        folder.chmod(0o700)
+        environment.unlink()
+        with self.assertRaises(self.Failure):
+            m["fixture_environment"](str(run))
+
+    def test_an_interrupted_or_unwritable_run_ends_with_its_exit_code_and_message(self):
+        m = self.matrix
+        with patch.dict(self.globals, run=lambda *args: (_ for _ in ()).throw(KeyboardInterrupt)):
+            self.assertEqual(m["main"](["7"], self.environ), 128 + signal.SIGINT)
+        descriptor, path = self.private_folder()
+        os.mkdir(Path(path) / "evidence.md")
+        with self.assertRaises(self.Failure) as refusal:
+            m["write_evidence"](descriptor, path, ["Commit x."], "h", [({"id": "r"}, "`c`", 0, "s", "PASS")], ["## t"])
+        self.assertIn("evidence.md can't be written", str(refusal.exception))
+
+    @unittest.skipUnless(sys.platform == "darwin", "libSystem ACL and membership calls exist only on macOS")
+    def test_the_macos_acl_and_membership_calls_read_a_plain_folder_and_the_owner(self):
+        m = self.matrix
+        descriptor, _ = self.private_folder()
+        self.assertEqual(m["read_acl"](descriptor), [])
+        found = m["owner_uuid"](os.getuid())
+        self.assertRegex(found, r"^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$")
+        self.assertIs(m["check_membership"](found, m["EVERYONE_UUID"]), True)
+        self.assertIsNone(m["acl_refusal"](descriptor, os.getuid()))
