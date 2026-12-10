@@ -25,6 +25,19 @@ def read_json(*argv):
     return json.loads(subprocess.check_output(argv, text=True, timeout=45))
 
 
+def desktop_spaces(deadline):
+    """Keep the same observation when Herdr reconnects its desktop window."""
+    while True:
+        try:
+            return json.loads(subprocess.check_output(("herdr-app","ls"),text=True,
+                              stderr=subprocess.PIPE,timeout=45))["spaces"]
+        except subprocess.CalledProcessError as error:
+            remaining=deadline-time.monotonic()
+            if remaining<=0 or error.returncode!=2 or "no Herdr window at " not in (error.stderr or ""):
+                raise
+            time.sleep(min(3,remaining))
+
+
 def saw_start(previously_seen, project, terminal):
     if previously_seen:
         return True
@@ -152,7 +165,7 @@ class DirectorPipeline(unittest.TestCase):
                             owned.add(int(issue))
                 rows = read_json("hc","ls","--all","--json","--label","process.project="+project)
                 by_address = {r["address"]:r for r in rows["terminals"]}
-                desktop = {s["id"]:s for s in read_json("herdr-app","ls")["spaces"]}
+                desktop = {s["id"]:s for s in desktop_spaces(deadline)}
                 for action in state["actions"].values():
                     issue,stage = action["issue"],action["stage"]
                     if action["epoch"]!=epoch or issue not in owned or stage not in observed_stages:
