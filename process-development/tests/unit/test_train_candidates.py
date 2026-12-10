@@ -64,3 +64,37 @@ class TrainCandidateTests(unittest.TestCase):
         more["data"]["node"]["id"] = "elsewhere"
         with self.assertRaisesRegex(Refused,"pagination"):
             self.snapshot([issue],[more])
+        self.refused_inventories()
+
+    def refused_inventories(self):
+        pr = self.pull(9)
+        ready = ["Ready at " + pr["headRefOid"]]
+        def with_links(**links):
+            issue = self.task(1, [pr], ready)
+            issue["closedByPullRequestsReferences"].update(links)
+            return issue
+        comments = self.task(1, [pr], ready)
+        comments["comments"]["nodes"] = [dict(id="C", body=ready[0]), dict(id="C", body="again")]
+        board = dict(items=[dict(issue=1, node="I1")], project="P", status="Ready")
+        def inventory(nodes, read=None, items=None):
+            with patch("kit.runtime.train_candidates.status_queue", return_value=dict(board, items=items or board["items"])):
+                return train_inventory(self.binding, "Ready", read=read or Mock(return_value=dict(data=dict(nodes=nodes))))
+        cases = (
+            ("graphql errors", lambda: inventory([], read=Mock(return_value=dict(errors=[dict(message="x")]))), "incomplete train candidate inventory"),
+            ("duplicate comment ids", lambda: inventory([comments]), "duplicate or missing"),
+            ("count changed", lambda: inventory([with_links(totalCount="2")]), "closing PR inventory changed"),
+            ("count short", lambda: inventory([with_links(totalCount=2)]), "incomplete closing PR count"),
+            ("pagination cursor", lambda: inventory([with_links(pageInfo=dict(hasNextPage=True, endCursor=""))]), "incomplete candidate pagination"),
+            ("batch short", lambda: inventory([]), "incomplete batch of Ready items"),
+            ("identity", lambda: inventory([dict(self.task(1, [pr], ready), number=2)]), "Ready item identity changed"),
+            ("pr identity", lambda: inventory([self.task(1, [dict(pr, headRefOid="short")], ready)]), "invalid PR identity"),
+            ("pr disagreement", lambda: inventory([self.task(1, [pr], ready), self.task(2, [dict(pr, createdAt="2026-11-26T11:00:00Z")], ready)],
+                items=[dict(issue=1, node="I1"), dict(issue=2, node="I2")]), "disagree about the PR"))
+        for name, call, text in cases:
+            with self.subTest(name), self.assertRaisesRegex(Refused, text):
+                call()
+        offset = dict(self.pull(4), createdAt="2026-11-25T10:00:00+00:00")
+        later = self.pull(5)
+        nodes = [self.task(5, [later], ["Ready at " + later["headRefOid"]]), self.task(4, [offset], ["Ready at " + offset["headRefOid"]])]
+        found = self.snapshot(nodes)
+        self.assertEqual([row["pr"] for row in found["candidates"]], [4, 5])
