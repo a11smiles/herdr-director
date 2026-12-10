@@ -126,7 +126,7 @@ class MainTests(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with patch.dict(os.environ, env if env is not None else {"HC_TERMINAL_ID": "t5"}, clear=env is not None), \
                 patch.object(sys, "argv", ["director-start", *argv]), patch.object(sys, "stdin", io.StringIO(stdin)), \
-                patch.object(Path, "is_dir", lambda path: str(path) in dirs), patch.dict(ns["main"].__globals__, route=route), \
+                patch.object(Path, "is_dir", lambda path: str(path) in dirs), patch.dict(ns["main"].__globals__, route=route, submit_start=route), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 code = ns["main"]()
