@@ -18,6 +18,7 @@ jobs:
     outputs:
       code: ${{ steps.measure.outputs.code }}
       report: ${{ steps.measure.outputs.report }}
+      description: ${{ steps.measure.outputs.description }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -81,6 +82,13 @@ jobs:
                      ("python3","-I","-B","@process/scripts/criteria.py","check","<issue>")}
           if any(tuple(check["command"]) not in allowed for check in policy["requiredChecks"] if check["source"]=="command"):
               raise SystemExit("unsupported command in hosted metadata policy")
+          # Reruns retain the original event payload. Bind a new measurement to the live description.
+          measured_pull=pull
+          if int(os.environ["GITHUB_RUN_ATTEMPT"])>1:
+              measured_pull=json.loads(subprocess.check_output(["gh","api",f"repos/{slug}/pulls/{number}"]))
+              if (measured_pull["head"]["sha"],measured_pull["base"]["sha"],measured_pull["state"])!=(head,pull["base"]["sha"],"open"):
+                  raise SystemExit("superseded PR target")
+          description=hashlib.sha256(json.dumps([measured_pull["body"],measured_pull["draft"]]).encode()).hexdigest()
           # Keep PR content in the Git object database; every executed file comes from the base.
           measured = subprocess.run([sys.executable,"-IB",str(scripts/"pr-metadata.py"),str(number),
                                      "--notes-only","--expected-head",head,"--validate"],
@@ -89,6 +97,7 @@ jobs:
           if len(measured.stdout)>len(raw):
               raw += b"\n[report truncated]"
           with open(os.environ["GITHUB_OUTPUT"],"a") as out:
+              print("description="+description,file=out)
               print("code="+str(measured.returncode),file=out)
               print("report="+base64.b64encode(raw).decode("ascii"),file=out)
   publish:
@@ -104,6 +113,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CODE: ${{ needs.validate.outputs.code }}
+          DESCRIPTION: ${{ needs.validate.outputs.description }}
           REPORT: ${{ needs.validate.outputs.report }}
           RESULT: ${{ needs.validate.result }}
         run: |
@@ -126,6 +136,12 @@ jobs:
               return all(live[s]["sha"]==pull[s]["sha"] for s in ("head","base")) and (
                   live["base"]["repo"]["full_name"],live["base"]["ref"],live["body"],live["draft"],live["state"])==(
                   slug,pull["base"]["ref"],pull["body"],pull["draft"],"open")
+          if int(os.environ["GITHUB_RUN_ATTEMPT"])>1:
+              measured=api(f"pulls/{number}")
+              description=hashlib.sha256(json.dumps([measured["body"],measured["draft"]]).encode()).hexdigest()
+              if description!=os.environ["DESCRIPTION"]:
+                  raise SystemExit("description changed during remeasurement")
+              pull=dict(pull,body=measured["body"],draft=measured["draft"])
           if not current(): raise SystemExit("superseded PR event")
           code=os.environ["CODE"] if os.environ["RESULT"]=="success" else "infrastructure"
           passed=code=="0"
@@ -141,8 +157,8 @@ jobs:
           # Diagnostic only. Train admission independently revalidates the current PR and signed evidence.
           snapshot = [number, head, pull["base"]["sha"], pull["base"]["ref"], pull["body"], pull["draft"]]
           revision = hashlib.sha256(json.dumps(snapshot, separators=(",", ":")).encode()).hexdigest()
-          api("statuses/"+head,"POST",{"state":"success" if passed else "failure","context":f"pr-metadata/{number}/{revision}",
-              "description":"Metadata valid" if passed else "Metadata review required",
+          api("statuses/"+head,"POST",{"state":"success" if passed else "failure","context":f"pr-metadata/{number}",
+              "description":("Metadata valid" if passed else "Metadata review required")+" at "+revision,
               "target_url":f'{os.environ["GITHUB_SERVER_URL"]}/{slug}/actions/runs/{os.environ["GITHUB_RUN_ID"]}'})
           comments=api(f"issues/{number}/comments?per_page=100",pages=True)
           prior=next((c["id"] for page in comments for c in page if c["user"]["login"]=="github-actions[bot]"

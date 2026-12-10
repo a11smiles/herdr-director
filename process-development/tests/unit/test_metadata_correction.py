@@ -34,6 +34,8 @@ class MetadataCorrectionTests(unittest.TestCase):
                  run_attempt=1,status="completed",conclusion="failure",pull_requests=[{"number":6}])
         passed=dict(run,id=12,conclusion="success")
         self.assertEqual(superseded_metadata_run([run,passed,dict(run,id=9)],6,head),10)
+        target=dict(run,event="pull_request_target")
+        self.assertEqual(superseded_metadata_run([target,dict(passed,event="pull_request_target")],6,head),10)
         for altered in (dict(run_attempt=2),dict(head_sha="b"*40),dict(pull_requests=[{"number":7}]),
                         dict(path=".github/workflows/build.yml"),dict(status="in_progress")):
             self.assertIsNone(superseded_metadata_run([dict(run,**altered),passed],6,head))

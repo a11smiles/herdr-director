@@ -182,8 +182,7 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
             return metadata_finding(issue,pr,head,pull["body"],initial,sticky,storage)
         if initial.get("malformed"):
             return correction()
-        if (pull.get("checkRollup")=="FAILURE" and initial.get("valid") and
-                state["actions"].get(task.get("prReceipt"),{}).get("metadataEvidence")):
+        if pull.get("checkRollup")=="FAILURE" and initial.get("valid"):
             from .metadata_correction import recheck_corrected_metadata
             retry=recheck_corrected_metadata(trusted,pr,head,fence)
             if retry:

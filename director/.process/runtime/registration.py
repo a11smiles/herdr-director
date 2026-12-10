@@ -142,8 +142,18 @@ def previous_validator(root, path):
                                                    "2c0810f56e0b5655a37394e095a172b0a18d760c52b9425a9ce4fbff86563f96",
                                                    "4f306d97bf8186d26868cf70ff3a11c08dda0b7a3794eba414a2f42f5d0fe831"},
     }
-    digests = previous.get(path.relative_to(root).as_posix(), set())
-    return bool(digests and path.is_file() and not path.is_symlink() and hashlib.sha256(path.read_bytes()).hexdigest() in digests)
+    name=path.relative_to(root).as_posix()
+    digests=previous.get(name,set())
+    if not digests or path.is_symlink() or not path.is_file():
+        return False
+    data=path.read_bytes()
+    if hashlib.sha256(data).hexdigest() in digests:
+        return True
+    if name==".github/workflows/pr-metadata.yml":
+        normalized=re.sub(rb'(?m)^(          KIT_TAG: ")process-kit-[a-f0-9]{8,64}("$)',rb'\1\2',data)
+        normalized=re.sub(rb'(?m)^(          KIT_SHA256: ")[a-f0-9]{64}("$)',rb'\1\2',normalized)
+        return hashlib.sha256(normalized).hexdigest()=="e00c9a1b922dfe03425f2a0176ea422cbc403c40f7345a88be264112c4e4979e"
+    return False
 
 
 def project_validator_files(root):
