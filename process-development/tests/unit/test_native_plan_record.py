@@ -91,14 +91,12 @@ class NativePlanRecordTests(unittest.TestCase):
             api["check_plan"].assert_called_once_with(7, text, "body", record)
             return api
 
-    def test_imported_approval_keeps_the_authenticated_reviewer_receipt_and_settlement_time(self):
+    def test_imported_approval_keeps_the_authenticated_reviewer_receipt_and_a_resumed_plan_adds_no_review(self):
         api = self.prepare_approval(existing=False)
         api["record_review"].assert_called_once()
         review = api["record_review"].call_args.args[-1]
         self.assertEqual((review["result"], review["reviewer"], review["receipt"], review["at"]),
                          ("approved", "assigned", "signed-receipt", "1970-01-01T00:00:00+00:00"))
-
-    def test_resuming_the_same_approved_plan_does_not_create_a_version_or_another_review(self):
         api = self.prepare_approval(existing=True)
         api["new_version"].assert_not_called()
         api["record_review"].assert_not_called()
