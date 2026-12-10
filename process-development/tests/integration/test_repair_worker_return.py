@@ -103,6 +103,10 @@ class RepairWorkerReturnTests(unittest.TestCase):
                 self.assertEqual(git(remote,"ls-remote","--refs",remote,"refs/notes/agent"),"")
                 receive(cfg,store,action["id"],enabled=lambda:True)
             self.assertEqual((receipt["status"],git(remote,"rev-parse","task-413")),("settled",head))
+            refreshed=store.state["migrationInventory"]["413"]
+            self.assertEqual((refreshed["pr"],refreshed["head"]),(440,head))
+            from kit.runtime.review_repair import rejection_for_assignment
+            self.assertIsNone(rejection_for_assignment(store.state,dict(refreshed,issue=413)))
             self.assertEqual(git(remote,"rev-parse","main"),base)
             self.assertEqual(json.loads(git(remote,"notes","--ref=agent","show",head)), json.loads(note))
             retire(store.read()[1],"m","replacement","another-machine")
