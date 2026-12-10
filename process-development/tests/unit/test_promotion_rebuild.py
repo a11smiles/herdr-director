@@ -1,0 +1,154 @@
+"""promotion_rebuild.rebuild steps and publish_drops: the scheduled promotion's receipt-driven rebuild."""
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from kit.runtime import promotion_rebuild as pr
+from kit.runtime.dispatch import Refused
+from kit.runtime.plans import read_plan, save_bytes
+
+BASE, HEAD, MEMBER = "b" * 40, "d" * 40, "c" * 40
+SLOT = "o/r/train-promotion/2026-12-01T10:00:00+00:00"
+
+
+class RebuildStepTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.storage = Path(folder.name)
+        self.binding = dict(slug="o/r", branch="main")
+        self.train = dict(pr=7, head=HEAD, base=BASE, merge="m" * 40)
+        self.observation = dict(branch="train/x", train=self.train)
+        self.fence = Mock()
+
+    def step(self, candidate, **injected):
+        injected.setdefault("record", Mock())
+        return pr.rebuild(self.binding, SLOT, self.observation, candidate, self.storage, "img", 9,
+                          injected.pop("screen", Mock()), injected.pop("observe", Mock()), self.fence, **injected)
+
+    def test_refresh_and_assemble_steps_capture_the_screened_inventory_and_store_the_bundle(self):
+        rows = [dict(pr=1, head="1" * 40), dict(pr=2, head="2" * 40), dict(pr=3, head="3" * 40)]
+        checked = dict(screen=dict(joined=[dict(pr=1, head="1" * 40), dict(pr=2, head="2" * 40)]),
+                       ready=dict(candidates=rows))
+        screen = Mock(return_value=dict(evidence=save_bytes(self.storage, json.dumps(checked).encode())))
+        capture = Mock(side_effect=lambda binding, slot, wanted, promotion: dict(prs=[dict(pr=r["pr"], head=r["head"]) for r in wanted]))
+        candidate = dict(next="refresh-train-assembly", buildDrops={"2": dict(head="2" * 40)})
+        _, refreshed = self.step(candidate, screen=screen, capture=capture)
+        self.assertEqual([r["pr"] for r in capture.call_args.args[2]], [1])
+        self.assertEqual(refreshed["next"], "assemble-promotion")
+        self.assertEqual(json.loads(read_plan(self.storage, refreshed["rebuildInput"]))["prs"], [dict(pr=1, head="1" * 40)])
+        self.fence.assert_called_once()
+        with self.assertRaisesRegex(Refused, "Ready inventory changed during capture"):
+            self.step(candidate, screen=screen, capture=Mock(return_value=dict(prs=[])))
+        packet = dict(prs=[dict(pr=1, head="1" * 40)])
+        for included, expected in ((True, "check-promotion-build"), (False, "report-empty-promotion")):
+            with self.subTest(included=included):
+                def assemble(binding, packet, at, image, product):
+                    Path(product).write_bytes(b"bundle")
+                    return dict(record=dict(included=[1] if included else [], dropped=[]))
+                held = dict(next="assemble-promotion", rebuildInput=save_bytes(self.storage, json.dumps(packet).encode()),
+                            promotionDrops=[dict(pr=9)])
+                _, done = self.step(held, assemble=assemble)
+                self.assertEqual(done["next"], expected)
+                self.assertEqual(done["bundle"], pr.file_digest(self.storage / done["bundle"]))
+                saved = json.loads(read_plan(self.storage, done["assembly"]))
+                self.assertEqual(saved["record"]["dropped"], [dict(pr=9)])
+
+    def test_isolate_report_publish_and_metadata_steps_refuse_changed_hosted_refs(self):
+        for found, expected in (("assemble-train", "refresh-train-assembly"),
+                                ("identify-build-failure", "isolate-promotion-build"), ("other", "other")):
+            with self.subTest(found=found):
+                _, result = self.step(dict(next="isolate-promotion-build"), isolate=Mock(return_value=dict(next=found)))
+                self.assertEqual(result["next"], expected)
+        _, empty = self.step(dict(next="report-empty-promotion"), empty=Mock(return_value="receipt"))
+        self.assertEqual((empty["next"], empty["emptyEvidence"]), ("empty-promotion", "receipt"))
+        packet = save_bytes(self.storage, json.dumps(dict(prs=[])).encode())
+        publish = Mock(return_value=dict(head="n" * 40))
+        landed = dict(branch="train/x", train=dict(self.train, head="n" * 40, merge=None))
+        observed, published = self.step(dict(next="publish-promotion-build", rebuildInput=packet), publish=publish,
+                                        observe=Mock(return_value=landed))
+        self.assertEqual((published["next"], published["publication"]["promotion"]), ("read-promotion-metadata", True))
+        self.assertIs(observed, landed)
+        for name, change in (("branch", dict(branch="other")), ("merged", dict(train=dict(landed["train"], merge="x"))),
+                             ("head", dict(train=dict(landed["train"], head="z" * 40))), ("gone", dict(train=None))):
+            with self.subTest(name), self.assertRaisesRegex(Refused, "rebuilt promotion PR differs"):
+                self.step(dict(next="publish-promotion-build", rebuildInput=packet), publish=publish,
+                          observe=Mock(return_value=dict(landed, **change)))
+        stable = dict(branch="train/x", train=dict(self.train))
+        _, meta = self.step(dict(next="read-promotion-metadata", publication={}), metadata=Mock(return_value="d" * 64),
+                            observe=Mock(return_value=stable))
+        self.assertEqual(meta, dict(next="reload-rebuilt-record", metadata="d" * 64))
+        for bad in (None, dict(stable["train"], head="f" * 40)):
+            with self.subTest(bad=bad), self.assertRaisesRegex(Refused, "refs changed while publishing"):
+                self.step(dict(next="read-promotion-metadata", publication={}), metadata=Mock(return_value="d" * 64),
+                          observe=Mock(return_value=dict(stable, train=bad)))
+
+    def test_drop_steps_hand_their_entries_back_to_a_fresh_assembly(self):
+        entries = [dict(pr=5, head="5" * 40)]
+        drop = Mock(return_value=(entries, "log-digest"))
+        original = dict(included=[], train="train/x")
+        record = Mock(return_value=original)
+        for step in ("drop-principal-findings", "drop-matrix-failure", "drop-failed-member-checks"):
+            with self.subTest(step):
+                _, result = self.step(dict(next=step, promotionDrops=[dict(pr=4)]), drop=drop, record=record)
+                self.assertEqual((result["next"], result["promotionDrops"], result["dropReceipt"]),
+                                 ("refresh-train-assembly", [dict(pr=4), *entries], "log-digest"))
+        self.assertEqual(drop.call_args.args[:3], (self.binding, original, self.train))
+        self.assertEqual(drop.call_args.args[5], "2026-12-01T10:00:00+00:00")
+        _, first = self.step(dict(next="drop-matrix-failure"), drop=drop, record=record)
+        self.assertEqual(first["promotionDrops"], entries)
+
+
+class PublishDropsTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.storage = Path(folder.name)
+        self.train = dict(pr=7, head=HEAD, base=BASE)
+        self.record = dict(train="train/x", base=BASE, head=HEAD, included=[dict(pr=5, head=MEMBER, issue=50)])
+        failed = dict(pr=5, issue=50, head=MEMBER, message="check lint failed")
+        self.candidate = dict(next="drop-failed-member-checks", failedMembers={"5": failed})
+        self.receipt = dict(exit=0, pushed=False, pr=None, problems=[],
+                            dropped=[dict(pr=5, issue=50, reason="not-ready", result="commented")])
+
+    def publish(self, *, remote=None, receipt=None, code=0, candidate=None):
+        remote = remote if remote is not None else f"{MEMBER}\trefs/pull/5/head"
+        receipt = receipt if receipt is not None else self.receipt
+        checkout = Mock()
+        checkout.return_value.__enter__ = Mock(return_value=dict(root="/trusted"))
+        checkout.return_value.__exit__ = Mock(return_value=False)
+        reply = subprocess.CompletedProcess([], code, json.dumps(receipt).encode(), b"err")
+        with patch.object(pr, "review_checkout", checkout), patch.object(pr, "git", return_value=remote) as git, \
+                patch.object(pr.subprocess, "run", return_value=reply) as run:
+            result = pr.publish_drops(dict(root="/r"), self.record, self.train, candidate or self.candidate,
+                                      self.storage, "2026-12-01T10:00:00+00:00", 11)
+        self.git, self.run = git, run
+        return result
+
+    def test_each_dropped_member_is_commented_once_and_read_back_before_it_is_recorded(self):
+        entries, log = self.publish()
+        self.assertEqual([(e["pr"], e["head"], e["reason"]) for e in entries], [(5, MEMBER, "not-ready")])
+        self.assertIn(b"err", read_plan(self.storage, log))
+        self.assertEqual(self.git.call_args.args[1:5], ("ls-remote", "--refs", "origin", "refs/pull/5/head"))
+        argv = self.run.call_args.args[0]
+        self.assertIn("--empty-drops-only", argv)
+        self.assertEqual(self.run.call_args.kwargs["pass_fds"], (11,))
+        sent = json.loads(read_plan(self.storage, entries[0]["run"]))
+        self.assertIn("dropped PR #5", sent["5"]["message"])
+
+    def test_a_moved_head_a_failed_writer_or_a_mismatched_readback_stops_the_drop(self):
+        wrong = dict(self.receipt, dropped=[dict(pr=5, issue=51, reason="not-ready", result="commented")])
+        cases = (("head moved", dict(remote=f"{'0' * 40}\trefs/pull/5/head"), "head changed before promotion drop"),
+                 ("exit", dict(code=3), r"incomplete \(exit 3"),
+                 ("issue", dict(receipt=wrong), "readback does not match"),
+                 ("pushed", dict(receipt=dict(self.receipt, pushed=True)), "readback does not match"),
+                 ("extra", dict(receipt=dict(self.receipt, dropped=self.receipt["dropped"] * 2)), "readback does not match"))
+        for name, kwargs, text in cases:
+            with self.subTest(name), self.assertRaisesRegex(Refused, text):
+                self.publish(**kwargs)
+        other = dict(self.candidate, failedMembers={"5": dict(self.candidate["failedMembers"]["5"], head="a" * 40)})
+        with self.assertRaisesRegex(Refused, "belongs to another member"):
+            self.publish(candidate=other)
