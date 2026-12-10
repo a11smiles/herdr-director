@@ -179,6 +179,9 @@ def delegate_existing_qa(channel,issue,*,expected=None):
     if expected is not None and expected["cause"]!=cause:
         raise Refused("reserved QA candidate changed before recovery")
     def handoff(action):
+        if action.get("disposition")=="exhausted":
+            return dict(next="route-owner-decision",stage="qa",reason="QA turn budget exhausted",
+                        receipt=action["id"],**identity)
         return dict(next="existing-pr-qa",**identity,receipt=action["id"],status=action["status"],
                     terminal=action.get("terminal"),disposition=action.get("disposition"))
     existing=next((a for a in state["actions"].values() if a["cause"]==cause),None)

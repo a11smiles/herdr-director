@@ -64,6 +64,10 @@ class DeliveryReviewTests(unittest.TestCase):
                 checks.update(checkRollup="SUCCESS",pendingChecks=[])
                 result=dispatch()
                 self.assertEqual(dispatch(),result)
+                exhausted=db.state["actions"][result["receipt"]]
+                with patch.dict(exhausted,status="settled",disposition="exhausted",ordinal=5):
+                    route=dispatch()
+                    self.assertEqual((route["next"],route["receipt"]),("route-owner-decision",exhausted["id"]))
                 helper.assert_called_once()
                 self.assertEqual(helper.call_args.args[0],"t4")
             action=db.state["actions"][result["receipt"]]
