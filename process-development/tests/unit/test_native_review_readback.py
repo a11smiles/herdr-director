@@ -40,9 +40,19 @@ class NativeReviewReadbackTests(unittest.TestCase):
         read.assert_called_once_with(self.cfg, self.store, "receipt")
         self.assertEqual(observed["state"], "acknowledged")
         self.assertNotIn("text", observed)
+        self.action.update(status="settled")
+        with patch("kit.runtime.worker_receipts.receive") as receive:
+            observed = result(self.cfg, self.store, "receipt", self.subject)
+        receive.assert_not_called()
+        self.assertEqual(observed, {"receipt": "receipt", "subject": self.subject, "actor": "reviewer",
+                                    "state": "settled"})
 
     def test_a_receipt_for_a_different_revision_cannot_supply_the_requested_verdict(self):
         with patch("kit.runtime.worker_receipts.receive") as receive:
             with self.assertRaisesRegex(Refused, "unknown native review receipt"):
                 result(self.cfg, self.store, "receipt", dict(self.subject, head="b" * 40))
         receive.assert_not_called()
+        for field, value in (("owner", {"machine": "other"}), ("project", "x")):
+            with self.subTest(field), patch.dict(self.store.state, {field: value}), \
+                    self.assertRaisesRegex(Refused, "unknown native review receipt"):
+                result(self.cfg, self.store, "receipt", self.subject)
