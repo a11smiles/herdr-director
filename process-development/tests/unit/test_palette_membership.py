@@ -12,17 +12,26 @@ spec.loader.exec_module(fixture)
 
 
 class PaletteMembershipTests(unittest.TestCase):
+    def test_hosted_fixture_rejects_base_without_native_closing_references(self):
+        with patch.object(fixture,"gh",side_effect=[
+            '{"id":"board","title":"Disposable Director test","public":false}',
+            "true","main"
+        ]):
+            with self.assertRaisesRegex(ValueError,"GitHub default branch"):
+                fixture.PaletteFixture(dict(project="test/herdr-process-vetting-private",
+                    board=1,iteration={},status={},base="temporary"),unittest.TestCase())
+
     def test_interrupted_observation_preserves_issue_until_verified_release(self):
         case=unittest.TestCase()
         with patch.object(fixture,"gh",side_effect=[
             '{"id":"board","title":"Disposable Director test","public":false}',
-            "true","https://github.com/test/issues/42",""
+            "true","main","https://github.com/test/issues/42",""
         ]) as github:
             project=fixture.PaletteFixture(dict(project="test/herdr-process-vetting-private",
-                board=1,iteration={},status={}),case)
+                board=1,iteration={},status={},base="main"),case)
             project.issue("Task","Test","Verification")
             case.doCleanups()
-            self.assertEqual(github.call_count,3)
+            self.assertEqual(github.call_count,4)
             project.release()
             github.assert_called_with("issue","close","42","-R",project.repo)
 

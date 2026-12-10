@@ -105,7 +105,11 @@ class DirectorPipeline(unittest.TestCase):
             fixture_type = runpy.run_path(str(Path(__file__).with_name("palette_fixture.py")))["PaletteFixture"]
             board=json.loads(Path(os.environ["DIRECTOR_E2E_BOARD"]).read_text())
             self.assertFalse(observe_only,"Attaching to an operator's start must be read-only")
-            fixture=fixture_type(dict(board,project=project),self)
+            repository=json.loads((Path(settings["worktree"])/".process/project.json").read_text())["repository"]
+            base=repository.get("defaultBranch") or subprocess.check_output(
+                ["git","-C",settings["worktree"],"symbolic-ref","refs/remotes/origin/HEAD"],text=True
+            ).strip().removeprefix("refs/remotes/origin/")
+            fixture=fixture_type(dict(board,project=project,base=base),self)
         if not observe_only:
             prior = snapshot()
             self.assertTrue(project.split("/")[-1].startswith("herdr-process-vetting-"),

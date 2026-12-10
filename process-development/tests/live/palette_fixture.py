@@ -21,6 +21,8 @@ class PaletteFixture:
                 gh("repo","view",self.repo,"--json","isPrivate","--jq",".isPrivate")!="true" or
                 not metadata["title"].startswith("Disposable Director ") or metadata.get("public") is not False):
             raise ValueError("Palette fixture requires a private disposable Director board and repository")
+        if settings["base"] != gh("repo","view",self.repo,"--json","defaultBranchRef","--jq",".defaultBranchRef.name"):
+            raise ValueError("The qualification base must be the GitHub default branch for native closing references")
         self.project=metadata["id"]
         self.iteration=settings["iteration"]
         self.status=settings["status"]
