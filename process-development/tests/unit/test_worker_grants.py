@@ -1,8 +1,10 @@
 """What a worker's private grant contains for its stage, and the guard rails on receipts read back from it."""
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+import unittest.mock
 from unittest.mock import patch
 
 from kit.runtime.dispatch import Refused
@@ -149,3 +151,245 @@ class ReceiptGuardTests(GrantFixture):
         for cases in (None, dict(case=dict(head="x")), dict(other=dict(head="h" * 40))):
             with self.subTest(cases), self.assertRaisesRegex(Refused, "broker observations at the assigned head"):
                 verify_qa_report(state, action, good, cases)
+
+
+class Racing(MemoryStore):
+    def __init__(self, losses=0):
+        super().__init__()
+        self.losses = losses
+
+    def append(self, base, state):
+        if self.losses:
+            self.losses -= 1
+            from kit.runtime.journal import Conflict
+            raise Conflict()
+        return super().append(base, state)
+
+
+class ReceiveBoundaryTests(GrantFixture):
+    def setUp(self):
+        super().setUp()
+        self.id = "c" * 64
+        self.store = Racing()
+        self.store.state.update(project="r", owner={"machine": "m"})
+        self.store.state["actions"][self.id] = dict(id=self.id, issue=7, epoch=1, stage="qa", status="launched")
+        self.area = action_area(self.cfg, self.id)
+        (self.area / "outbox").mkdir(parents=True)
+        (self.area / "allowed").write_text("")
+
+    def test_only_a_regular_bounded_receipt_for_this_worker_and_operation_is_read(self):
+        self.assertEqual(receive(self.cfg, self.store, self.id)["status"], "launched")
+        for action_id, owner in (("d" * 64, "m"), (self.id, "other")):
+            self.store.state["owner"] = {"machine": owner}
+            with self.subTest(action_id, owner=owner), self.assertRaisesRegex(Refused, "unknown worker or inactive"):
+                receive(self.cfg, self.store, action_id)
+        self.store.state["owner"] = {"machine": "m"}
+        receipt = self.area / "outbox" / "ack.json"
+        os.mkfifo(receipt)
+        with self.assertRaisesRegex(Refused, "must be a regular file"):
+            receive(self.cfg, self.store, self.id)
+        receipt.unlink()
+        receipt.write_bytes(b" " * 131073)
+        with self.assertRaisesRegex(Refused, "worker receipt too large"):
+            receive(self.cfg, self.store, self.id)
+        for request in (dict(operation="settle", cause=self.id), dict(operation="ack", cause="e" * 64)):
+            receipt.write_text(json.dumps(dict(request=request, signature="")))
+            with self.subTest(request), self.assertRaisesRegex(Refused, "outside its grant"):
+                receive(self.cfg, self.store, self.id)
+        self.assertEqual(self.store.state["actions"][self.id]["status"], "launched")
+
+
+class RepairPublicationTests(GrantFixture):
+    def setUp(self):
+        super().setUp()
+        self.id = "c" * 64
+        self.store = Racing()
+        self.store.state.update(project="r", owner={"machine": "m"})
+        self.action = dict(id=self.id, issue=7, epoch=1, stage="development", status="settled", disposition="approved",
+                           repairPr=81, head="b" * 40, inputHead="a" * 40)
+        self.store.state["actions"][self.id] = self.action
+        self.area = action_area(self.cfg, self.id)
+        self.area.mkdir()
+        (self.area / "allowed").write_text("")
+        self.cfg.update(worktree=str(self.root), remote="origin-url")
+        self.git = []
+        self.notes = ""
+
+    def fake_git(self, repo, *args):
+        self.git.append(args)
+        return self.notes if args[0] == "ls-remote" else ""
+
+    def receive(self, publish, enabled=lambda: True, shared=(0, b"")):
+        run = unittest.mock.Mock(return_value=unittest.mock.Mock(returncode=shared[0], stderr=shared[1]))
+        with patch("kit.runtime.config.project_binding", return_value=dict(slug="r")), \
+                patch("kit.runtime.review_repair.publish_repair", publish), \
+                patch("kit.runtime.train_source.git", self.fake_git), \
+                patch("kit.runtime.worker_receipts.subprocess.run", run), \
+                patch("kit.runtime.worker_receipts.release_worker_grant") as release:
+            result = receive(self.cfg, self.store, self.id, enabled=enabled)
+        return result, release
+
+    def push_once(self, binding, action, inventory, push):
+        push("refs/heads/repair", "a" * 40, "b" * 40)
+
+    def test_a_settled_repair_is_published_once_with_its_fenced_push_and_confirmed_attribution_notes(self):
+        result, release = self.receive(self.push_once)
+        self.assertEqual(self.store.state["actions"][self.id]["repairPublication"], "published")
+        release.assert_called_once()
+        push = [args for args in self.git if args[0] == "push"][0]
+        self.assertEqual(push[1], "--force-with-lease=refs/heads/repair:" + "a" * 40)
+        self.assertEqual(push[-1], "b" * 40 + ":refs/heads/repair")
+        self.assertIn(("merge-base", "--is-ancestor", "a" * 40, "b" * 40), self.git)
+        tip = self.store.tip
+        self.receive(self.push_once)
+        self.assertEqual(self.store.tip, tip)
+        self.store.state["actions"][self.id].pop("repairPublication")
+        self.notes = "refs/notes/agent"
+        self.git.clear()
+        self.receive(self.push_once, shared=(0, b""))
+        self.assertIn("fetch", [args[0] for args in self.git])
+        self.store.state["actions"][self.id].pop("repairPublication")
+        with self.assertRaisesRegex(Refused, "attribution needs confirmed publication"):
+            self.receive(self.push_once, shared=(1, b""))
+        with self.assertRaisesRegex(Refused, "attribution needs confirmed publication"):
+            self.receive(self.push_once, shared=(0, b"warning"))
+
+    def test_a_superseded_repair_a_lost_owner_or_a_lost_journal_race_is_never_reported_as_published(self):
+        from kit.runtime.review_repair import RepairSuperseded
+        def superseded(binding, action, inventory, push):
+            raise RepairSuperseded("newer head")
+        self.receive(superseded)
+        self.assertEqual(self.store.state["actions"][self.id]["repairPublication"], "superseded")
+        self.store.state["actions"][self.id].pop("repairPublication")
+        self.store.state["actions"][self.id]["repairPublication"] = "superseded"
+        tip = self.store.tip
+        self.receive(self.push_once)
+        self.assertEqual(self.store.tip, tip)
+        self.store.state["actions"][self.id].pop("repairPublication")
+        for label, enabled in (("disabled", lambda: False), ("unchecked", None)):
+            with self.subTest(label), self.assertRaisesRegex(Refused, "lost its project owner"):
+                self.receive(self.push_once, enabled=enabled)
+        self.store.state["epoch"] = 2
+        with self.assertRaises(Refused):
+            self.receive(self.push_once)
+        self.store.state["epoch"] = 1
+        def reassigned(binding, action, inventory, push):
+            _, state = self.store.read()
+            state["actions"][self.id]["head"] = "d" * 40
+            self.store.append(self.store.tip, state)
+            push("refs/heads/repair", "a" * 40, "b" * 40)
+        with self.assertRaisesRegex(Refused, "lost its confirmed revision"):
+            self.receive(reassigned)
+        self.store.state["actions"][self.id]["head"] = "b" * 40
+        self.store.losses = 1
+        self.receive(self.push_once)
+        self.assertEqual(self.store.state["actions"][self.id]["repairPublication"], "published")
+        self.store.state["actions"][self.id].pop("repairPublication")
+        self.store.losses = 8
+        from kit.runtime.journal import Conflict
+        with self.assertRaisesRegex(Conflict, "awaits journal confirmation"):
+            self.receive(self.push_once)
+
+    def test_an_approved_existing_pr_review_is_published_after_settlement_and_before_the_grant_is_released(self):
+        self.action.pop("repairPr")
+        self.action.update(existingPr=81)
+        with patch("kit.runtime.reviewer_launch.publish_existing_qa") as publish:
+            result, release = self.receive(self.push_once)
+        publish.assert_called_once_with(self.cfg, self.store.state["actions"][self.id])
+        release.assert_called_once()
+        self.assertEqual(self.git, [])
+        self.action.update(disposition="rejected")
+        with patch("kit.runtime.reviewer_launch.publish_existing_qa") as publish:
+            self.receive(self.push_once)
+        publish.assert_not_called()
+
+
+class CollectorTests(GrantFixture):
+    def area(self, action_id="a" * 64):
+        area = action_area(self.cfg, action_id)
+        (area / "outbox").mkdir(parents=True)
+        return area
+
+    def poll(self, collector, now):
+        collector.clock = lambda: now
+        with patch("sys.stderr") as stderr:
+            collector.poll()
+        return "".join(call.args[0] for call in stderr.write.call_args_list)
+
+    def test_polling_is_rate_limited_ignores_foreign_areas_and_backs_off_after_a_failed_receipt(self):
+        area = self.area()
+        (self.root / "unrelated").mkdir()
+        (self.root / (collector_prefix(self.cfg) + "not-an-action")).mkdir()
+        (area / "outbox/ack.json").write_text("{}")
+        store = MemoryStore()
+        collector = ReceiptCollector(self.cfg, store)
+        calls = []
+        def failing(cfg, db, action_id, enabled=None):
+            calls.append(action_id)
+            raise OSError("receipt unreadable")
+        with patch("kit.runtime.worker_receipts.receive", failing):
+            printed = self.poll(collector, 10)
+            self.assertIn("Worker receipt pending " + "a" * 64 + " OSError", printed)
+            self.assertNotIn("unreadable", printed)
+            self.poll(collector, 10)
+            self.poll(collector, 12)
+            self.assertEqual(len(calls), 1)
+            self.poll(collector, 41)
+            self.assertEqual(len(calls), 2)
+        quiet = ReceiptCollector({k: v for k, v in self.cfg.items() if k != "checkoutRoot"}, store)
+        self.poll(quiet, 100)
+        self.assertEqual(quiet.next_scan, 0)
+
+    def test_signed_worker_reports_are_retained_once_and_a_failed_report_keeps_the_area_open(self):
+        area = self.area()
+        digest = "f" * 64
+        for name in (f"incidental-{digest}.json", f"rate-limit-{digest}.json", f"product-question-{'e' * 64}.json",
+                     "other.json", f"incidental-{'d' * 64}.json"):
+            (area / "outbox" / name).write_text("{}")
+        (area / ("received-incidental-" + "d" * 64)).touch()
+        (area / "received-settle").touch()
+        collector = ReceiptCollector(self.cfg, MemoryStore())
+        retained, held = [], []
+        def retain(cfg, store, where, action_id, report):
+            if report.name.startswith("product-question"):
+                raise ValueError("bad report")
+            retained.append(report.name)
+        with patch("kit.runtime.worker_receipts.retain_worker_report", retain), \
+                patch("kit.runtime.monitor.retain_rate_hold", lambda *args: held.append(args[-1].name)):
+            printed = self.poll(collector, 5)
+        self.assertEqual((retained, held), ([f"incidental-{digest}.json"], [f"rate-limit-{digest}.json"]))
+        self.assertIn("Worker report pending " + "a" * 64 + " ValueError", printed)
+        self.assertFalse((area / "received-reports").exists())
+        self.assertTrue((area / ("received-incidental-" + digest)).exists())
+        (area / "outbox" / f"product-question-{'e' * 64}.json").unlink()
+        with patch("kit.runtime.worker_receipts.retain_worker_report", retain):
+            self.poll(collector, 7)
+        self.assertTrue((area / "received-reports").exists())
+        collector.next_scan = 0
+        with patch("kit.runtime.worker_receipts.receive", side_effect=AssertionError("settled areas are skipped")):
+            self.poll(collector, 9)
+
+    def test_acknowledged_and_settled_receipts_leave_markers_only_for_the_state_they_reached(self):
+        area = self.area()
+        (area / "outbox/ack.json").write_text("{}")
+        collector = ReceiptCollector(self.cfg, MemoryStore(), enabled=lambda: True)
+        statuses = iter(["launched", "acknowledged"])
+        seen = []
+        def receipt(cfg, store, action_id, enabled=None):
+            seen.append(enabled())
+            return dict(status=next(statuses))
+        with patch("kit.runtime.worker_receipts.receive", receipt):
+            self.poll(collector, 5)
+            self.assertEqual(list(area.glob("received-*")), [])
+            self.poll(collector, 7)
+        self.assertEqual((seen, [p.name for p in area.glob("received-*")]), ([True, True], ["received-ack"]))
+        (area / "outbox/settle.json").write_text("{}")
+        with patch("kit.runtime.worker_receipts.receive", return_value=dict(status="settled")):
+            self.poll(collector, 9)
+        self.assertEqual(sorted(p.name for p in area.glob("received-*")),
+                         ["received-ack", "received-reports", "received-settle"])
+
+
+def collector_prefix(cfg):
+    import hashlib
+    return hashlib.sha256(cfg["project"].encode()).hexdigest() + "-"
