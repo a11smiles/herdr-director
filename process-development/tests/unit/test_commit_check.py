@@ -174,6 +174,7 @@ class CommitCheckTests(unittest.TestCase):
             "def project_settings(value):\n    return dict(value, repository={'slug': 'shared/x'})\n")
         self.project({})
         with patch.object(sys, "path", sys.path.copy()), patch.dict(sys.modules):
+            sys.modules.pop("train_project", None)  # another test may have imported the kit's own copy
             self.assertEqual(load(str(self.repo))[0], {"slug": "shared/x"})
 
     def test_base_ref_prefers_the_argument_then_the_configured_branch_then_origins_head_then_main_or_master(self):
