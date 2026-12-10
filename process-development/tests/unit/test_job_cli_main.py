@@ -12,7 +12,7 @@ from kit.runtime.dispatch import Refused
 BINDING = dict(slug="o/r", root="/r", branch="main", project=dict(train=dict(readyStatus="Ready")))
 
 
-def run(argv, **patches):
+def run(argv, via=None, **patches):
     out, err = io.StringIO(), io.StringIO()
     names = dict(project_binding=Mock(return_value=dict(BINDING)))
     names.update(patches)
@@ -21,9 +21,12 @@ def run(argv, **patches):
         stack.enter_context(patch.object(job_cli, name, value))
     with stack, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
-            job_cli.main(["--project", "/p", *argv] if argv[0] not in ("due", "queue", "review", "review-packet", "metadata",
-                                                                      "inspect-merge", "verify-build", "verify-matrix")
-                         else [argv[0], "--project", "/p", *argv[1:]])
+            full = [argv[0], "--project", "/p", *argv[1:]]
+            if via is None:
+                job_cli.main(full)
+            else:
+                parser = job_cli.build_parser()
+                via(parser, parser.parse_args(full), dict(BINDING))
             code = 0
         except SystemExit as stop:
             code = stop.code
@@ -112,14 +115,14 @@ class JobCliVerificationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             verify = Mock(return_value=dict(passed=True, log="x"))
             argv = ["verify-build", "--base", "b", "--head", "h", "--image", "img", "--evidence-dir", tmp]
-            code, out, _ = run(argv, verify_build=verify)
+            code, out, _ = run(argv, via=job_cli.verify_build_command, verify_build=verify)
             self.assertEqual((code, json.loads(out)["passed"]), (0, True))
             self.assertEqual(verify.call_args.args, (BINDING, "b", "h", "img"))
             saved = Mock()
             archiving = Mock(side_effect=lambda *a, archive: archive(b"log") and dict(passed=True))
-            run(argv, verify_build=archiving, save_bytes=saved)
+            run(argv, via=job_cli.verify_build_command, verify_build=archiving, save_bytes=saved)
             saved.assert_called_once_with(Path(tmp), b"log")
-            code, out, _ = run(argv, verify_build=Mock(return_value=dict(passed=False)))
+            code, out, _ = run(argv, via=job_cli.verify_build_command, verify_build=Mock(return_value=dict(passed=False)))
             self.assertEqual((code, json.loads(out)), (1, dict(passed=False)))
 
     def test_matrix_verification_pins_the_registered_executor_and_the_train_refs(self):
@@ -136,27 +139,36 @@ class JobCliVerificationTests(unittest.TestCase):
             common = dict(broker_config=Mock(return_value=Path(tmp) / "missing.json"), train_source=source,
                           snapshot_matrix=snapshot, confirm_train_refs=confirm)
             with patch.object(job_cli.subprocess, "check_output", return_value=policy) as shown:
-                code, out, _ = run(argv, **common)
+                code, out, _ = run(argv, via=job_cli.verify_matrix_command, **common)
                 self.assertEqual((code, json.loads(out)), (3, dict(exit=3, rows=2)))
                 self.assertEqual(snapshot.call_args.args[3:5], ("img", ["a", "b"]))
                 self.assertEqual(shown.call_args.args[0][-1], "b:.process/project.json")
                 self.assertNotIn("matrixExecutor", seen["project"])
                 confirm.assert_called_once()
-                registered = Path(tmp) / "registered.json"
-                registered.write_text("{}")
-                private = Mock(return_value=dict(project="o/r", matrixExecutor="exec"))
-                common.update(broker_config=Mock(return_value=registered), private_configuration=private,
-                              matrix_image=Mock(return_value="img"))
-                run(argv, **common)
-                self.assertEqual(seen["project"]["matrixExecutor"], "exec")
-                common["matrix_image"] = Mock(return_value="other")
-                code, _, err = run(argv, **common)
-                self.assertEqual(code, 2)
-                self.assertIn("registered native matrix image", err)
-                common["private_configuration"] = Mock(return_value=dict(project="x/y"))
-                code, _, err = run(argv, **common)
-                self.assertEqual(code, 2)
-                self.assertIn("another project", err)
+
+    def test_a_registered_matrix_pins_the_image_and_supplies_the_executor_for_its_own_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            registered = Path(tmp) / "registered.json"
+            project = dict(slug="o/r")
+            with patch.object(job_cli, "broker_config", return_value=Path(tmp) / "missing.json"):
+                job_cli.register_matrix_executor(project, "img")
+            self.assertNotIn("matrixExecutor", project)
+            registered.write_text("{}")
+            plain = Mock(return_value=dict(project="o/r"))
+            shown = [Mock(return_value=dict(project="o/r", matrixExecutor="exec")), plain, Mock(return_value=dict(project="x/y"))]
+            for private, image, message in ((shown[0], "img", None), (plain, "img", None),
+                                            (shown[0], "other", "registered native matrix image"),
+                                            (shown[2], "img", "another project")):
+                with self.subTest(message), patch.object(job_cli, "broker_config", return_value=registered), \
+                        patch.object(job_cli, "private_configuration", private), \
+                        patch.object(job_cli, "matrix_image", Mock(return_value="img")):
+                    project = dict(slug="o/r")
+                    if message:
+                        with self.assertRaisesRegex(Refused, message):
+                            job_cli.register_matrix_executor(project, image)
+                    else:
+                        job_cli.register_matrix_executor(project, image)
+                        self.assertEqual(project.get("matrixExecutor"), "exec" if private is shown[0] else None)
 
 
 if __name__ == "__main__":
