@@ -228,3 +228,31 @@ class SetStatusBoardTests(unittest.TestCase):
         self.assertIn("no current project status", plan("Planned", {"id": "I9"})[0])
         self.assertIn("no current project status", plan("Planned", None)[0])
         self.assertIn("can only set Planned", plan("Todo", {"id": "I9", "status": "Todo"})[0])
+
+    def test_a_sub_issue_blocks_completion_unless_it_is_finished_or_a_question(self):
+        blocker = self.s["blocker"]
+        sub = lambda number, kind="Task", labels=(): {"number": number, "type": {"name": kind}, "labels": [{"name": n} for n in labels],
+                                                      "repository_url": "https://api.github.com/repos/example/project"}
+        items = {1: {"status": "Done"}, 2: {"status": "Todo"}, 3: {"status": None}, 4: None}
+        with self.patch_globals(project_item=lambda repository, number, timeout=None: items[number]):
+            self.assertIsNone(blocker(sub(1)))
+            self.assertEqual(blocker(sub(2)), "#2 (Todo)")
+            self.assertEqual(blocker(sub(3)), "#3 (no status)")
+            self.assertEqual(blocker(sub(4)), "#4 (not on project)")
+            self.assertIsNone(blocker(sub(2, "Question")))
+            self.assertIsNone(blocker(sub(2, "Task", ["question"])))
+            with self.assertRaises(self.Failure):
+                blocker(dict(sub(1), repository_url="https://example.com/x"))
+
+    def test_a_project_item_is_read_for_the_registered_project_with_the_callers_timeout(self):
+        calls = []
+        def read(gh, owner, project, repository, number, field):
+            calls.append((owner, project, repository, number, field))
+            gh("api", "x")
+            return {"id": "I", "status": "Todo"}
+        seen = []
+        with self.patch_globals(gh=lambda *args, **kwargs: seen.append((args, kwargs)) or {}), \
+                patch.object(self.s["board"], "project_item", read):
+            self.assertEqual(self.s["project_item"]("example/project", 5, timeout=9), {"id": "I", "status": "Todo"})
+        self.assertEqual(calls, [("example", "7", "example/project", 5, "Status")])
+        self.assertEqual(seen, [(("api", "x"), {"timeout": 9})])
