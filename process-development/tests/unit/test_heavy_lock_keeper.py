@@ -66,8 +66,11 @@ class HeavyLockKeeperReportTests(HeavyLockKernelCase):
         for data, stopped, expected in table:
             with self.subTest(data=data, stopped=stopped):
                 self.assertEqual(self.command(data).outlived(stopped), expected)
-        keeper = self.api["ForkedKeeper"](subprocess.Popen(["/bin/sh", "-c", "exit 4"]).pid)
+        # hold the Popen: a dropped one is collected into subprocess's reaper list, and any later Popen can reap this child first
+        child = subprocess.Popen(["/bin/sh", "-c", "exit 4"])
+        keeper = self.api["ForkedKeeper"](child.pid)
         self.assertEqual((keeper.wait(), keeper.wait()), (4, 4))
+        child.returncode = 4  # the keeper reaped it
 
     def test_the_keeper_reports_the_command_status_then_group_gone_then_children_left(self):
         report_for, group_gone, remain = (self.api[n] for n in ("status_report", "group_gone", "children_remain"))
