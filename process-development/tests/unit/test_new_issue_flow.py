@@ -118,7 +118,8 @@ class Tracker:
         return stack
 
 
-class NewIssueFlowTests(unittest.TestCase):
+class NewIssueFlowCase(unittest.TestCase):
+    """A new_issue.py loaded over a fake tracker, and helpers to build and file a Spec."""
     def setUp(self):
         self.n = load_new_issue(self)
         self.status = self.n["set_status"]
@@ -141,6 +142,8 @@ class NewIssueFlowTests(unittest.TestCase):
             code = self.n["reported"](lambda: self.n["refusing"](spec, **kwargs))
         return code, out.getvalue(), err.getvalue()
 
+
+class NewIssueFlowTests(NewIssueFlowCase):
     def test_a_bug_and_a_feature_are_created_placed_by_their_rules_and_read_back_in_full(self):
         for kind, labels, expected in (("Bug", ["area", "bug"], "MVP3"), ("Feature", ["area"], None)):
             with self.subTest(kind=kind):
