@@ -31,8 +31,9 @@ def load_new_issue(case, **tracker_changes):
                     patch("os.path.isfile", lambda path: False if str(path).endswith("config.json") else isfile(path))):
         patcher.start()
         case.addCleanup(patcher.stop)
-    module = runpy.run_path(str(SCRIPTS / "new_issue.py"))
-    return module
+    for name in ("set_status", "edit_issue", "state", "train_project", "board", "delivery_check", "criteria"):
+        sys.modules.pop(name, None)  # another test may have imported them over its own project; restored at cleanup
+    return runpy.run_path(str(SCRIPTS / "new_issue.py"))
 
 
 class NewIssueOptionTests(unittest.TestCase):

@@ -36,6 +36,8 @@ def load(case):
     for patcher in (patch.object(sys, "path", [str(SCRIPTS)] + sys.path), patch.dict(sys.modules)):
         patcher.start()
         case.addCleanup(patcher.stop)
+    for name in ("set_status", "edit_issue", "state", "train_project", "board", "delivery_check", "criteria"):
+        sys.modules.pop(name, None)
     return runpy.run_path(str(SCRIPTS / "new_issue.py"))
 
 
