@@ -282,6 +282,8 @@ def occupied_issues(state, terminals):
         if type(issue) is not int:
             continue
         task=state.get("tasks",{}).get(str(issue),{})
+        if action.get("stage")=="issue-team" and task.get("stage")=="await-split-delivery":
+            continue
         unfinished=(bool(task) and task.get("stage") not in
                     {"complete","done","recover-development","await-split-delivery","owner-decision"}
                     and str(issue) not in state.get("landedTasks",{}))

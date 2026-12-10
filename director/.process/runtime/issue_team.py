@@ -241,8 +241,10 @@ def record_team_verdict(state,issue,receipt,*,approved):
 def wake_architect(channel,area,state,lead):
     from .herdr import find_launch,worker_launch_parent
     from .worker_receipts import publish_grant_reply
-    receipts=sorted((row["id"],row.get("repairPublication")) for row in state["actions"].values()
-                    if row.get("architectRequest",{}).get("lead")==lead["id"] and row["status"]=="settled")
+    receipts=sorted((row["id"],row["status"],row.get("repairPublication")) for row in state["actions"].values()
+                    if row.get("architectRequest",{}).get("lead")==lead["id"] and
+                    (row["status"]=="settled" or (row["status"]=="launched" and
+                     row["architectRequest"].get("selfStage") and row.get("terminal")==lead["terminal"])))
     if not receipts:
         return
     task=state.get("tasks",{}).get(str(lead["issue"]),{})

@@ -133,7 +133,7 @@ def observe_scope(binding,row,*,read=query):
 
 def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_scope,ready=ready_in_checkout,
                       inspect=inspect_existing_task,import_merge=import_landed_task,clock=time.time,origin=None,coverage=None,
-                      repair_issue=None,capacity=None):
+                      repair_issue=None,capacity=None,refresh_pr=None):
     cutoff=intake_start(store,cfg["machine"],epoch,enabled)
     legacy=[]
     pending=[]
@@ -158,6 +158,9 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
     def reconcile(row,task,criteria):
         issue=row["issue"]
         inventory=inspect(binding,issue)
+        if refresh_pr and (inventory["next"]!="resume-existing-pr" or not any(
+                p["state"]=="OPEN" and (issue,p["pr"],p["head"])==refresh_pr for p in inventory["pulls"])):
+            return dict(next="refresh-selection",issue=issue)
         if (inventory["node"]!=task["id"] or inventory["state"]!=task["state"]
                 or len(inventory["pulls"])!=task["closedByPullRequestsReferences"]["totalCount"] or observe(binding,row)!=(task,criteria)):
             return dict(next="refresh-selection",issue=issue)
@@ -235,7 +238,7 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
             if origin and row["status"]=="Not Ready" and needs_qa_dispatch(initial,issue,previous):
                 return reconcile(row,task,criteria)
             if task["closedByPullRequestsReferences"]["totalCount"] and (
-                    receipts.get(str(issue),{}).get("row")!=row or (issue==repair_issue and row["status"]=="Not Ready")):
+                    refresh_pr or receipts.get(str(issue),{}).get("row")!=row or (issue==repair_issue and row["status"]=="Not Ready")):
                 return reconcile(row,task,criteria)
             legacy.append(issue)
             continue

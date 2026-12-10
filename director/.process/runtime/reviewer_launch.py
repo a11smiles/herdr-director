@@ -123,6 +123,22 @@ def publish_existing_qa(cfg,action):
     if [row["text"] for row in measured["criteria"]]==action["criteria"]:
         raw=read_plan(Path(cfg["witness"]).with_suffix(".qa-evidence"),action["assessment"])
         write_qa(binding,action["issue"],raw)
+        return binding
+
+
+def refresh_adopted_qa(cfg,store,binding,action,enabled):
+    from .scope_intake import register_selected
+    from .task_completion import task_status
+    issue=action["issue"]
+    expected=(issue,action["existingPr"],action["inputHead"])
+    _,state=store.read()
+    prior=state.get("migrationInventory",{}).get(str(issue),{})
+    if (state["epoch"]!=action["epoch"] or (issue,prior.get("pr"),prior.get("head"))!=expected):
+        return
+    row=dict(prior["row"],status=task_status(binding,issue))
+    result=register_selected(cfg,store,binding,{"issues":[row]},set(),action["epoch"],enabled,refresh_pr=expected)
+    if result.get("next")=="refresh-selection":
+        raise Refused("QA ledger changed during migration readback")
 
 
 def delegate_existing_qa(channel,issue,*,expected=None):

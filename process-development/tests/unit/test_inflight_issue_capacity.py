@@ -7,6 +7,13 @@ from kit.runtime.herdr import live_terminals
 
 
 class InflightIssueCapacity(unittest.TestCase):
+    def test_waiting_architect_releases_slot_for_its_split_child(self):
+        state={"epoch":1,"tasks":{"7":{"stage":"await-split-delivery","slotEpoch":1}},
+               "actions":{"lead":{"issue":7,"stage":"issue-team","status":"acknowledged","epoch":1,"terminal":"t4"}}}
+        self.assertEqual(occupied_issues(state,{"t4"}),set())
+        state["tasks"]["7"]["stage"]="complete"
+        self.assertEqual(occupied_issues(state,{"t4"}),{7})
+
     def test_visible_worker_and_its_pending_launch_share_one_issue_slot(self):
         receipt = "a" * 64
         state = {"epoch": 1, "actions": {receipt: {

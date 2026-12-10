@@ -33,6 +33,22 @@ class AdoptedQAPublicationTests(unittest.TestCase):
 
 
 class QALedgerWriterTests(unittest.TestCase):
+    def test_approved_remeasured_qa_refreshes_the_selected_pr_without_spending_another_turn(self):
+        from kit.runtime.reviewer_launch import refresh_adopted_qa
+        from unittest.mock import Mock
+        head="b"*40
+        action=dict(issue=7,epoch=2,existingPr=9,inputHead=head)
+        row=dict(issue=7,status="Not Ready",item="item")
+        store=Mock()
+        store.read.return_value=(None,dict(epoch=2,migrationInventory={"7":dict(pr=9,head=head,row=row)}))
+        with patch("kit.runtime.scope_intake.register_selected") as refresh,patch("kit.runtime.task_completion.task_status",return_value="In Progress"):
+            refresh_adopted_qa({},store,{},action,lambda:True)
+            self.assertEqual(refresh.call_args.args[3]["issues"],[dict(row,status="In Progress")])
+            self.assertEqual(refresh.call_args.kwargs["refresh_pr"],(7,9,head))
+            action["inputHead"]="c"*40
+            refresh_adopted_qa({},store,{},action,lambda:True)
+            self.assertEqual(refresh.call_count,1)
+
     def test_ledger_receives_the_exact_signed_report_in_the_registered_project(self):
         from kit.runtime.task_completion import write_qa
         raw=b'{"head":"original bytes","criteria":[]}\n'

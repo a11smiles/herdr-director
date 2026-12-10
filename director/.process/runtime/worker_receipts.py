@@ -418,7 +418,7 @@ def receive(cfg, store, action_id, *, enabled=None):
                     raise Refused("repair publication lost its confirmed revision")
                 saved["repairPublication"] = publication
                 prior=current.get("migrationInventory",{}).get(str(saved["issue"]),{})
-                if (publication=="published" and saved.get("qaRejection") and
+                if (publication=="published" and
                         (prior.get("pr"),prior.get("head"))==(saved["repairPr"],saved["inputHead"])):
                     prior["head"]=saved["head"]
                     prior.pop("planGate",None)
@@ -431,8 +431,10 @@ def receive(cfg, store, action_id, *, enabled=None):
             else:
                 raise Conflict("repair publication awaits journal confirmation")
         if action.get("existingPr") and action["disposition"]=="approved":
-            from .reviewer_launch import publish_existing_qa
-            publish_existing_qa(cfg,action)
+            from .reviewer_launch import publish_existing_qa,refresh_adopted_qa
+            binding=publish_existing_qa(cfg,action)
+            if binding:
+                refresh_adopted_qa(cfg,store,binding,action,enabled)
         release_worker_grant(area, cfg["project"], action_id)
     return action
 

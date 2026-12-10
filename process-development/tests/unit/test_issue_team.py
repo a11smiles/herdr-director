@@ -118,6 +118,25 @@ class IssueTeamTests(unittest.TestCase):
             self.assertFalse(key.exists())
             release.assert_called_once_with(Path(tmp),"org/repo",lead["id"])
 
+    def test_delayed_self_assignment_wakes_architect_before_any_specialist_settles(self):
+        import tempfile
+        from pathlib import Path
+        from kit.runtime.issue_team import wake_architect
+        lead=admit_team(self.channel,self.state,413,2)
+        lead.update(status="acknowledged",terminal="t2")
+        row=dict(id="refine",issue=413,status="reserved",architectRequest=dict(lead=lead["id"],selfStage="refinement"))
+        self.state["actions"]["refine"]=row
+        self.channel.store=Mock()
+        self.channel.store.read.return_value=(None,self.state)
+        self.channel.cfg["worktree"]="/project"
+        with tempfile.TemporaryDirectory() as tmp,patch("kit.runtime.herdr.find_launch",return_value="t2"),patch("kit.runtime.issue_team.subprocess.run") as send:
+            wake_architect(self.channel,Path(tmp),self.state,lead)
+            send.assert_not_called()
+            row.update(status="launched",terminal="t2")
+            for _ in range(2):
+                wake_architect(self.channel,Path(tmp),self.state,lead)
+            send.assert_called_once()
+
     def test_team_releases_only_after_its_own_ready_verdict_is_published(self):
         from kit.runtime.issue_team import record_team_verdict
         lead=admit_team(self.channel,self.state,413,2)
