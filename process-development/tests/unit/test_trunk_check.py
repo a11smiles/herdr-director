@@ -532,7 +532,7 @@ class Interrupts(unittest.TestCase):
         self.assertEqual(caught.exception.code, 130)
         self.assertEqual(err.getvalue(), "trunk-check: interrupted by SIGTERM\n")
         self.assertFalse(folder.exists())
-        self.assertEqual(process.wait(5), -signal.SIGTERM)  # ended, though end_group may leave the leader to its owner
+        self.assertIn(process.wait(5), (-signal.SIGTERM, -signal.SIGKILL))  # ended by a signal (end_group escalates to KILL under load)
         with patch.object(signal, "signal") as installed:
             self.m["install_interrupt"]()
         self.assertEqual([call.args[0] for call in installed.call_args_list],

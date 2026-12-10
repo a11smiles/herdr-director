@@ -52,7 +52,8 @@ class HeavyLaneRunTests(RunCase):
                 os.close(saved)
                 os.close(write)
             self.assertEqual(code, 4)
-            self.assertEqual(os.read(read, 200).decode(), "heavy-lane: the run ledger can't be written: No space left on device\n")
+            # Other tests' garbage collection may also write to fd 2 while it is redirected; the message must be present.
+            self.assertIn("heavy-lane: the run ledger can't be written: No space left on device\n", os.read(read, 65536).decode())
             os.close(read)
 
     def test_an_interrupted_wait_kills_the_whole_group_and_reaps_it(self):
