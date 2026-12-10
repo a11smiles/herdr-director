@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import time
 import sys
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from .admission import claimed_files,release_claims
@@ -350,11 +351,215 @@ class PromotionService:
             step = "assess-principal-security" if candidate["principal"] else "verify-promotion-exemptions"
         return dict(candidate,matrix=receipt,next=step)
 
+    def evidence_storage(self):
+        return Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
+
+    def source_cache(self):
+        return Path(self.cfg["witness"]).with_suffix(".train-sources")
+
+    def confirm_unchanged(self,run):
+        """The slot's source, owner and journal record are still what this pass observed; return the live journal or None."""
+        if not self.enabled() or run.seam.observe(run.binding,run.slot)!=run.observation:
+            return None
+        _,live = self.store.read()
+        check_epoch(live,run.state["epoch"])
+        if live["owner"]["machine"]!=self.cfg["machine"] or live["jobs"][run.slot]!=run.saved:
+            return None
+        return live
+
+    def needs_preparation(self,run):
+        current,recorded = run.current,run.saved.get("promotion") or {}
+        recovering_edit = (current.get("next") in (promotion_finish.WRITES | {"read-promotion-metadata"}) and
+                           promotion_finish.matching_source(recorded,run.observation))
+        return bool((recorded != run.observation and not recovering_edit) or not current
+                    or current.get("next")=="reload-rebuilt-record" or run.saved["next"] == "repair-included-metadata"
+                    or (current.get("next") in {"screen-promotion-inventory","verify-promotion-exemptions"}
+                        and "included" not in current))
+
+    def publish_train(self,run,candidate):
+        """Rebuild or finish the train under a fence that proves the slot was not lost before publication."""
+        seam,state,saved = run.seam,run.state,run.saved
+        def fence():
+            _,live = self.store.read()
+            check_epoch(live,state["epoch"])
+            if (not self.enabled() or live["owner"]["machine"]!=self.cfg["machine"]
+                    or live["jobs"][run.slot]!=saved or seam.observe(run.binding,run.slot)!=run.observation):
+                raise Refused("promotion lost its source or owner before publication")
+        storage = self.evidence_storage()
+        try:
+            if candidate["next"] in promotion_rebuild.STEPS:
+                run.observation,run.preparation = promotion_rebuild.rebuild(run.binding,run.slot,run.observation,candidate,
+                    storage,self.cfg["workerImage"],run.lock.fileno(),seam.screen,seam.observe,fence,record=read_record)
+            else:
+                run.observation,run.preparation,run.report = promotion_finish.finish(run.binding,run.observation,run.slot,
+                    candidate,state,storage,run.lock.fileno(),read_record,seam.observe,fence,self.provenance)
+        except ReviewEvidenceChanged:
+            run.observation = seam.observe(run.binding,run.slot)
+            if not run.observation["train"] or run.observation["train"]["merge"]:
+                return False
+            run.preparation = seam.prepare(run.binding,run.observation)
+        return True
+
+    def screen_inventory(self,run,candidate):
+        if self.confirm_unchanged(run) is None:
+            return False
+        stage = candidate["next"]
+        result = run.seam.screen(run.binding,run.observation["branch"],candidate["included"],run.lock.fileno(),
+                                 self.evidence_storage())
+        following = "verify-train-matrix" if stage=="screen-promotion-inventory" else "verify-promotion-provenance"
+        run.preparation = dict(candidate,screening=result["evidence"],
+                               next=following if result["matched"] else "refresh-train-assembly")
+        return True
+
+    def verify_train_matrix(self,run,candidate):
+        path = run.seam.source(self.source_cache(),run.binding,run.train)
+        identity = path.name
+        if candidate.get("source") not in (None,identity):
+            raise Refused("promotion source identity changed on recovery")
+        run.preparation = dict(candidate,source=identity)
+        if run.current == run.preparation and run.saved.get("promotion") == run.observation:
+            _,live = self.store.read()
+            check_epoch(live,run.state["epoch"])
+            if (not self.enabled() or live["owner"]["machine"] != self.cfg["machine"]
+                    or live["jobs"][run.slot] != run.saved):
+                return False
+            run.preparation = self.measured_preparation(run.binding,path,run.train,run.preparation,run.saved,run.seam.measure)
+            if not self.enabled():
+                return False
+        return True
+
+    def assess_principal(self,run,candidate):
+        storage = self.evidence_storage()
+        try:
+            packet = run.seam.principal_source(run.binding,run.train,candidate["principal"],
+                                               self.cfg["targets"]["principal-review"],storage)
+            run.preparation = dict(candidate,next="review-principal-evidence",principalEvidence=save_bytes(storage,canonical(packet)))
+        except PrincipalUnavailable as error:
+            run.preparation = dict(candidate,next="select-independent-principal",reason=str(error))
+        return True
+
+    def review_principal(self,run,candidate):
+        if not self.principal:
+            return True
+        try:
+            action = self.principal(run.slot,run.saved,self.evidence_storage(),run.seam.observe)
+        except BudgetExhausted:
+            run.preparation = dict(candidate,next="reconcile-principal-review-limit")
+        else:
+            if action and action["status"]=="settled":
+                run.preparation = dict(candidate,next="publish-principal-findings",principalAction=action["id"])
+        return True
+
+    def publish_principal_findings(self,run,candidate):
+        storage = self.evidence_storage()
+        live = self.confirm_unchanged(run)
+        if live is None:
+            return False
+        action = live["actions"][candidate["principalAction"]]
+        result = run.seam.principal_write(run.binding,run.observation,candidate,action,storage,run.lock.fileno())
+        updated = run.seam.observe(run.binding,run.slot)
+        if updated["branch"]!=run.observation["branch"] or not updated["train"] or any(
+                updated["train"].get(k)!=run.train.get(k) for k in ("pr","base","head","merge")):
+            raise Refused("train changed during principal findings publication")
+        run.observation = updated
+        run.preparation = dict(candidate,principalReport=result,next="drop-principal-findings" if result["drops"]
+                               else "resolve-train-security-findings" if result.get("aggregate",{}).get("passed") is False
+                               else "verify-promotion-exemptions")
+        return True
+
+    def compare_matrix_baseline(self,run,candidate):
+        matrix = candidate["matrix"]
+        baseline = run.saved.get("baselines",{}).get(matrix["input"])
+        if baseline is None:
+            storage = self.evidence_storage()
+            path = run.seam.source(self.source_cache(),run.binding,run.train)
+            if path.name != candidate["source"]:
+                raise Refused("baseline source differs from the train matrix")
+            result = run.seam.compare(run.binding,path,run.train,matrix_image(self.cfg),matrix,storage)
+            baseline = dict(verdict=result["verdict"],evidence=save_bytes(storage,canonical(result)))
+        following = {"blocked":"resolve-matrix-failures","verify-bugs":"verify-baseline-bugs",
+                     "passed":"assess-principal-security" if candidate["principal"] else "verify-promotion-exemptions"}
+        run.preparation = dict(candidate,baseline=baseline,next=following[baseline["verdict"]])
+        return True
+
+    def resolve_matrix_failures(self,run,candidate):
+        path = run.seam.source(self.source_cache(),run.binding,run.train)
+        run.preparation = isolate_matrix_failure(run.binding,path,run.train,matrix_image(self.cfg),candidate,
+                                                 read_record,self.evidence_storage(),run.seam.measure)
+        return True
+
+    def verify_baseline_bugs(self,run,candidate):
+        storage = self.evidence_storage()
+        comparison = json.loads(read_plan(storage,candidate["baseline"]["evidence"]))
+        matches = run.seam.bugs(run.binding,comparison)
+        following = "assess-principal-security" if candidate["principal"] else "verify-promotion-exemptions"
+        if comparison.get("trainFailures"):
+            following = "resolve-matrix-failures"
+        if not matches["verified"]:
+            following = "await-baseline-bugs" if candidate.get("filing") else "file-baseline-bugs"
+        run.preparation = dict(candidate,bugs=save_bytes(storage,canonical(matches)),next=following)
+        return True
+
+    def file_baseline_bugs(self,run,candidate):
+        storage = self.evidence_storage()
+        comparison = json.loads(read_plan(storage,candidate["baseline"]["evidence"]))
+        matches = json.loads(read_plan(storage,candidate["bugs"]))
+        if self.confirm_unchanged(run) is None:
+            return False
+        journal = Path(self.cfg["witness"]).with_suffix(".baseline-filings")/candidate["matrix"]["input"]
+        receipt = run.seam.file_bugs(run.binding,run.train,comparison,matches,storage,journal,run.lock.fileno())
+        run.preparation = dict(candidate,filing=receipt,next="await-baseline-bugs")
+        return True
+
+    def step_for(self,name):
+        """The handler for a promotion preparation step, or None when the step is not this service's to run."""
+        if name in promotion_finish.STEPS|promotion_rebuild.STEPS:
+            return self.publish_train
+        if name in {"screen-promotion-inventory","verify-promotion-exemptions"}:
+            return self.screen_inventory
+        return {"verify-train-matrix":self.verify_train_matrix,"assess-principal-security":self.assess_principal,
+                "review-principal-evidence":self.review_principal,"publish-principal-findings":self.publish_principal_findings,
+                "compare-matrix-baseline":self.compare_matrix_baseline,"resolve-matrix-failures":self.resolve_matrix_failures,
+                "verify-baseline-bugs":self.verify_baseline_bugs,"await-baseline-bugs":self.verify_baseline_bugs,
+                "file-baseline-bugs":self.file_baseline_bugs}.get(name)
+
+    def prepare_train(self,run):
+        """Prepare an open train for its next step; False ends the whole pass."""
+        run.saved = run.state["jobs"][run.slot]
+        run.current = run.saved.get("preparation") or {}
+        if self.needs_preparation(run):
+            run.preparation = run.seam.prepare(run.binding,run.observation)
+        candidate = run.preparation or run.current
+        step = self.step_for(candidate["next"])
+        return step(run,candidate) if step else True
+
+    def advance_slot(self,run):
+        """Observe one slot, reconcile or prepare its train, then stamp the result; False ends the whole pass."""
+        run.observation = run.seam.observe(run.binding,run.slot)
+        run.report = run.preparation = None
+        run.train = run.observation["train"]
+        if run.train and run.train["merge"]:
+            if not self.enabled():
+                return False
+            run.report = run.seam.reconcile(run.binding,run.observation,run.lock.fileno())
+        elif run.train and not self.prepare_train(run):
+            return False
+        if run.preparation is not None:
+            if not self.enabled():
+                return False
+            if run.seam.observe(run.binding,run.slot) != run.observation:
+                raise Refused("train changed while preparing the promotion")
+        stamp_promotion(self.store,self.cfg["machine"],run.state["epoch"],run.slot,run.observation,run.report,run.preparation)
+        return True
+
     def advance(self, *, observe=observe_train, reconcile=reconcile_train, prepare=prepare_open_train,
                 source=train_source, measure=snapshot_matrix, compare=compare_baseline, bugs=baseline_bugs,
                 file_bugs=file_baseline_bugs,screen=promotion_screen,principal_source=principal_packet,principal_write=publish_principal):
         if not self.enabled():
             return
+        seam = SimpleNamespace(observe=observe,reconcile=reconcile,prepare=prepare,source=source,measure=measure,
+                               compare=compare,bugs=bugs,file_bugs=file_bugs,screen=screen,
+                               principal_source=principal_source,principal_write=principal_write)
         lock_path = Path(self.cfg["witness"]).with_suffix(".promotion-lock")
         with lock_path.open("a+b") as lock:
             try:
@@ -376,157 +581,8 @@ class PromotionService:
             for slot in sorted(pending):
                 if not self.enabled():
                     return
-                observation = observe(binding,slot)
-                report = None
-                preparation = None
-                train = observation["train"]
-                if train and train["merge"]:
-                    if not self.enabled():
-                        return
-                    report = reconcile(binding,observation,lock.fileno())
-                elif train:
-                    saved = state["jobs"][slot]
-                    current = saved.get("preparation") or {}
-                    recorded = saved.get("promotion") or {}
-                    recovering_edit = (current.get("next") in (promotion_finish.WRITES | {"read-promotion-metadata"}) and
-                                       promotion_finish.matching_source(recorded,observation))
-                    if ((recorded != observation and not recovering_edit) or not current or current.get("next")=="reload-rebuilt-record"
-                            or saved["next"] == "repair-included-metadata"
-                            or (current.get("next") in {"screen-promotion-inventory","verify-promotion-exemptions"}
-                                and "included" not in current)):
-                        preparation = prepare(binding,observation)
-                    candidate = preparation or current
-                    if candidate["next"] in promotion_finish.STEPS|promotion_rebuild.STEPS:
-                        def fence():
-                            _,live = self.store.read()
-                            check_epoch(live,state["epoch"])
-                            if (not self.enabled() or live["owner"]["machine"]!=self.cfg["machine"]
-                                    or live["jobs"][slot]!=saved or observe(binding,slot)!=observation):
-                                raise Refused("promotion lost its source or owner before publication")
-                        storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
-                        try:
-                            if candidate["next"] in promotion_rebuild.STEPS:
-                                observation,preparation = promotion_rebuild.rebuild(binding,slot,observation,candidate,storage,
-                                    self.cfg["workerImage"],lock.fileno(),screen,observe,fence,record=read_record)
-                            else:
-                                observation,preparation,report = promotion_finish.finish(binding,observation,slot,candidate,state,
-                                    storage,lock.fileno(),read_record,observe,fence,self.provenance)
-                        except ReviewEvidenceChanged:
-                            observation = observe(binding,slot)
-                            if not observation["train"] or observation["train"]["merge"]:
-                                return
-                            preparation = prepare(binding,observation)
-                    elif candidate["next"] in {"screen-promotion-inventory","verify-promotion-exemptions"}:
-                        if not self.enabled() or observe(binding,slot)!=observation:
-                            return
-                        _,live = self.store.read()
-                        check_epoch(live,state["epoch"])
-                        if live["owner"]["machine"]!=self.cfg["machine"] or live["jobs"][slot]!=saved:
-                            return
-                        stage = candidate["next"]
-                        storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
-                        result = screen(binding,observation["branch"],candidate["included"],lock.fileno(),storage)
-                        following = "verify-train-matrix" if stage=="screen-promotion-inventory" else "verify-promotion-provenance"
-                        preparation = dict(candidate,screening=result["evidence"],
-                                           next=following if result["matched"] else "refresh-train-assembly")
-                    elif candidate["next"] == "verify-train-matrix":
-                        cache = Path(self.cfg["witness"]).with_suffix(".train-sources")
-                        path = source(cache,binding,train)
-                        identity = path.name
-                        if candidate.get("source") not in (None,identity):
-                            raise Refused("promotion source identity changed on recovery")
-                        preparation = dict(candidate,source=identity)
-                        if current == preparation and saved.get("promotion") == observation:
-                            _,live = self.store.read()
-                            check_epoch(live,state["epoch"])
-                            if (not self.enabled() or live["owner"]["machine"] != self.cfg["machine"]
-                                    or live["jobs"][slot] != saved):
-                                return
-                            preparation = self.measured_preparation(binding,path,train,preparation,saved,measure)
-                            if not self.enabled():
-                                return
-                    elif candidate["next"]=="assess-principal-security":
-                        storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
-                        try:
-                            packet = principal_source(binding,train,candidate["principal"],self.cfg["targets"]["principal-review"],storage)
-                            preparation = dict(candidate,next="review-principal-evidence",principalEvidence=save_bytes(storage,canonical(packet)))
-                        except PrincipalUnavailable as error:
-                            preparation = dict(candidate,next="select-independent-principal",reason=str(error))
-                    elif candidate["next"]=="review-principal-evidence" and self.principal:
-                        storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
-                        try:
-                            action = self.principal(slot,saved,storage,observe)
-                        except BudgetExhausted:
-                            preparation = dict(candidate,next="reconcile-principal-review-limit")
-                        else:
-                            if action and action["status"]=="settled":
-                                preparation = dict(candidate,next="publish-principal-findings",principalAction=action["id"])
-                    elif candidate["next"]=="publish-principal-findings":
-                        storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
-                        if not self.enabled() or observe(binding,slot)!=observation:
-                            return
-                        _,live = self.store.read()
-                        check_epoch(live,state["epoch"])
-                        if live["owner"]["machine"]!=self.cfg["machine"] or live["jobs"][slot]!=saved:
-                            return
-                        action = live["actions"][candidate["principalAction"]]
-                        result = principal_write(binding,observation,candidate,action,storage,lock.fileno())
-                        updated = observe(binding,slot)
-                        if updated["branch"]!=observation["branch"] or not updated["train"] or any(
-                                updated["train"].get(k)!=train.get(k) for k in ("pr","base","head","merge")):
-                            raise Refused("train changed during principal findings publication")
-                        observation = updated
-                        preparation = dict(candidate,principalReport=result,next="drop-principal-findings" if result["drops"]
-                                           else "resolve-train-security-findings" if result.get("aggregate",{}).get("passed") is False
-                                           else "verify-promotion-exemptions")
-                    elif candidate["next"] == "compare-matrix-baseline":
-                        matrix = candidate["matrix"]
-                        baseline = saved.get("baselines",{}).get(matrix["input"])
-                        if baseline is None:
-                            storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
-                            path = source(Path(self.cfg["witness"]).with_suffix(".train-sources"),binding,train)
-                            if path.name != candidate["source"]:
-                                raise Refused("baseline source differs from the train matrix")
-                            result = compare(binding,path,train,matrix_image(self.cfg),matrix,storage)
-                            baseline = dict(verdict=result["verdict"],evidence=save_bytes(storage,canonical(result)))
-                        following = {"blocked":"resolve-matrix-failures","verify-bugs":"verify-baseline-bugs",
-                                     "passed":"assess-principal-security" if candidate["principal"] else "verify-promotion-exemptions"}
-                        preparation = dict(candidate,baseline=baseline,next=following[baseline["verdict"]])
-                    elif candidate["next"]=="resolve-matrix-failures":
-                        storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
-                        path = source(Path(self.cfg["witness"]).with_suffix(".train-sources"),binding,train)
-                        preparation = isolate_matrix_failure(binding,path,train,matrix_image(self.cfg),candidate,
-                                                             read_record,storage,measure)
-                    elif candidate["next"] in {"verify-baseline-bugs","await-baseline-bugs"}:
-                        storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
-                        comparison = json.loads(read_plan(storage,candidate["baseline"]["evidence"]))
-                        matches = bugs(binding,comparison)
-                        following = "assess-principal-security" if candidate["principal"] else "verify-promotion-exemptions"
-                        if comparison.get("trainFailures"):
-                            following = "resolve-matrix-failures"
-                        if not matches["verified"]:
-                            following = "await-baseline-bugs" if candidate.get("filing") else "file-baseline-bugs"
-                        preparation = dict(candidate,bugs=save_bytes(storage,canonical(matches)),
-                                           next=following)
-                    elif candidate["next"]=="file-baseline-bugs":
-                        storage = Path(self.cfg["witness"]).with_suffix(".matrix-evidence")
-                        comparison = json.loads(read_plan(storage,candidate["baseline"]["evidence"]))
-                        matches = json.loads(read_plan(storage,candidate["bugs"]))
-                        if not self.enabled() or observe(binding,slot)!=observation:
-                            return
-                        _,live = self.store.read()
-                        check_epoch(live,state["epoch"])
-                        if live["owner"]["machine"]!=self.cfg["machine"] or live["jobs"][slot]!=saved:
-                            return
-                        journal = Path(self.cfg["witness"]).with_suffix(".baseline-filings")/candidate["matrix"]["input"]
-                        receipt = file_bugs(binding,train,comparison,matches,storage,journal,lock.fileno())
-                        preparation = dict(candidate,filing=receipt,next="await-baseline-bugs")
-                    if preparation is not None:
-                        if not self.enabled():
-                            return
-                        if observe(binding,slot) != observation:
-                            raise Refused("train changed while preparing the promotion")
-                stamp_promotion(self.store,self.cfg["machine"],state["epoch"],slot,observation,report,preparation)
+                if not self.advance_slot(SimpleNamespace(seam=seam,binding=binding,slot=slot,lock=lock,state=state)):
+                    return
 
     def poll(self):
         if not self.enabled() or time.monotonic() < self.next_at:
