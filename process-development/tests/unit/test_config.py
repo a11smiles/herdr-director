@@ -204,3 +204,56 @@ print(json.dumps([tool['risk_floor']([p],settings)[:2] for p in ['README.md','ap
             (folder / "project.json").symlink_to(outside)
             with self.assertRaises(Refused):
                 project_binding(folder)
+            # an unusable checkout, repository slug or default branch is refused as well
+            with self.assertRaisesRegex(Refused, "registered project checkout"):
+                project_binding(directory)
+            (folder / "project.json").unlink()
+            for name, project, message in (("slug", {"repository": {"slug": "not a slug", "defaultBranch": "main"}},
+                                            "repository slug"),
+                                           ("branch", {"repository": {"slug": "o/r", "defaultBranch": "-main"}},
+                                            "default branch")):
+                (folder / "project.json").write_text(json.dumps(project))
+                with self.subTest(name), self.assertRaisesRegex(Refused, message):
+                    project_binding(folder)
+
+
+class ProgramAndPrivateConfigurationTests(unittest.TestCase):
+    def test_registered_programs_must_be_relative_and_stay_inside_the_checkout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "bin").mkdir()
+            (root / "bin/start").write_text("#!/bin/sh\n")
+            for value in (None, "", 7, "/bin/sh", "../start", "bin/../../start"):
+                with self.subTest(value=value), self.assertRaisesRegex(Refused, "invalid registered project program"):
+                    registered_program({"root": str(root), "project": {"scripts": {"startTask": value}}}, "startTask")
+            binding = {"root": str(root), "project": {"scripts": {"startTask": "bin/start"}}}
+            self.assertEqual(registered_program(binding, "startTask"), root / "bin/start")
+            with self.assertRaisesRegex(Refused, "invalid registered project program"):
+                registered_program(binding, "unregistered")
+
+    def test_broker_configuration_must_be_an_owner_private_regular_file(self):
+        from kit.runtime.config import board_action_enabled, broker_config, private_configuration
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            good = root / "good.json"
+            good.write_text('{"witness": "w"}')
+            good.chmod(0o600)
+            self.assertEqual(private_configuration(good), {"witness": "w"})
+            link = root / "link.json"
+            link.symlink_to(good)
+            shared = root / "shared.json"
+            shared.write_text("{}")
+            shared.chmod(0o640)
+            for name, path, message in (("symlink", link, "symlink"), ("group readable", shared, "owner-private"),
+                                        ("directory", root, "owner-private")):
+                with self.subTest(name), self.assertRaisesRegex(Refused, message):
+                    private_configuration(path)
+            with patch("pathlib.Path.home", return_value=root):
+                self.assertEqual(broker_config("o/p"), broker_config("o/p"))
+                self.assertNotEqual(broker_config("o/p"), broker_config("o/q"))
+                self.assertEqual(broker_config("o/p").parent, root / ".process/brokers")
+        statuses = {"tracker": {"statuses": {"Ready": "x"}}}
+        self.assertTrue(board_action_enabled({"scripts": {"setStatus": "custom.sh"}}, "setStatus"))
+        self.assertFalse(board_action_enabled({"scripts": {"setStatus": "@process"}}, "setStatus"))
+        self.assertTrue(board_action_enabled(dict(statuses, scripts={"setStatus": "@process"}), "setStatus"))
+        self.assertFalse(board_action_enabled(dict(statuses), "setStatus"))
