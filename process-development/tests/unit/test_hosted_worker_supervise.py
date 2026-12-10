@@ -121,7 +121,7 @@ class SuperviseTests(Harness):
         status, plan, _ = self.supervise("worker", "claude", run_status=0, plan=dict(metrics_status=9))
         self.assertEqual(status, 9)
 
-    def test_director_and_interactive_controllers_get_private_trusted_homes_and_instructions(self):
+    def test_director_and_terminal_controllers_get_private_trusted_homes_instructions_and_a_stopping_observer(self):
         for harness, instruction in (("claude", "CLAUDE.md"), ("copilot", ".github/copilot-instructions.md"),
                                      ("codex", "AGENTS.md")):
             with self.subTest(harness):
@@ -142,7 +142,6 @@ class SuperviseTests(Harness):
                 if harness == "claude":
                     self.assertTrue(json.loads(run["home"][".claude.json"])["projects"])
 
-    def test_a_terminal_worker_starts_its_provider_and_stops_with_the_assignment(self):
         wait = Mock(return_value=4)
         observer = Mock()
         with patch.object(hosted_worker, "wait_for_assignment", wait), patch.object(hosted_worker, "interactive_metrics",
@@ -156,7 +155,7 @@ class SuperviseTests(Harness):
         self.assertEqual(observer.call_args.args[2], "copilot")
         self.assertTrue(observer.call_args.args[5].is_set())
 
-    def test_startup_problems_surface_before_any_provider_is_launched(self):
+    def test_an_unusable_docker_image_or_a_worker_that_never_started_is_refused_before_any_provider(self):
         with patch.object(hosted_worker.shutil, "which", return_value=None), self.assertRaisesRegex(ValueError, "Docker"):
             hosted_worker.supervise("worker", "claude", "", "/g", IMAGE, [])
         with patch.object(hosted_worker.shutil, "which", return_value="/usr/bin/docker"), \
@@ -164,10 +163,30 @@ class SuperviseTests(Harness):
             hosted_worker.supervise("worker", "claude", "", "/g", "latest", [])
         with self.assertRaisesRegex(RuntimeError, "exited during startup"):
             self.supervise("worker", "claude", plan=dict(cid=False, exited=1))
-        clock = iter([0, 0, 100, 100, 100])
-        fake_time = Mock(monotonic=lambda: next(clock), sleep=Mock())
-        with patch.object(hosted_worker, "time", fake_time), self.assertRaisesRegex(RuntimeError, "did not start"):
-            self.supervise("worker", "claude", plan=dict(cid=False))
+
+
+class StartupHelperTests(unittest.TestCase):
+    def test_the_worker_start_waits_for_its_container_id_then_its_tool_and_gives_up_on_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cid = Path(tmp) / "cid"
+            holder = Mock(poll=Mock(return_value=None))
+            cid.write_text("not an id\n")
+            clock = iter([0, 0, 100])
+            with patch.object(hosted_worker, "time", Mock(monotonic=lambda: next(clock), sleep=Mock())), \
+                    self.assertRaisesRegex(RuntimeError, "did not start"):
+                hosted_worker.start_worker("docker", cid, holder)
+            cid.write_text(IDENT + "\n")
+            with patch.object(hosted_worker, "await_worker_tool") as ready:
+                self.assertEqual(hosted_worker.start_worker("docker", cid, holder), IDENT)
+            self.assertEqual(ready.call_args.args[:3], ("docker", IDENT, holder))
+
+    def test_the_holder_is_closed_and_terminated_when_it_will_not_exit(self):
+        holder = Mock()
+        holder.wait.side_effect = [hosted_worker.subprocess.TimeoutExpired("d", 10), 0]
+        hosted_worker.release_holder(holder)
+        holder.stdin.close.assert_called_once()
+        holder.terminate.assert_called_once()
+        self.assertEqual(holder.wait.call_count, 2)
 
 
 class EndpointRequestTests(unittest.TestCase):
