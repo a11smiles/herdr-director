@@ -6,8 +6,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from kit.runtime import debt_filing
-from kit.runtime.debt_filing import (DebtService, advance_filing, criterion_of, debt_children, file_native, filing_child,
-                                     reserve_requirement, requirement_children, sibling_criteria)
+from kit.runtime.debt_filing import (DebtService, advance_filing, check_proposal, confirm_reservation, criterion_of, debt_children, file_native, filing_child,
+                                     match_requirement, reserve_requirement, requirement_children, sibling_criteria)
 from kit.runtime.dispatch import Refused
 from kit.runtime.journal import Conflict
 from kit.runtime.plans import save_bytes
@@ -65,23 +65,36 @@ class ReserveRequirementTests(unittest.TestCase):
             self.reserve([child(9, "A different outcome.")])
         self.assertEqual(self.send.call_count, 1)
 
-    def test_an_existing_matching_requirement_is_adopted_and_ambiguity_or_misdescription_is_refused(self):
-        existing = child(4, "The debt is visible.")
-        adopted = self.reserve([existing])
-        self.assertEqual((adopted["number"], adopted["reuse"], adopted["adopted"]), (4, True, True))
-        self.send.assert_not_called()
-        self.store.state["debtRequirements"] = {}
-        with self.assertRaisesRegex(Refused, "multiple existing"):
-            self.reserve([existing, child(5, "The debt is visible.")])
+    def test_a_specification_that_differs_from_the_handoff_or_has_no_criterion_is_refused(self):
+        self.assertEqual(check_proposal(self.spec, self.proposal, criterion_of), "The debt is visible.")
         for change, message in ((dict(feature=3), "differs from the architect"), (dict(title="x"), "differs"),
                                 (dict(body="x"), "differs"), (dict(labels=["a"]), "differs"),
                                 (dict(milestone="Now"), "differs"), (dict(tasks="2"), "differs"),
                                 (dict(tasks=3), "differs"), (dict(iteration=4), "differs")):
             with self.subTest(change), self.assertRaisesRegex(Refused, message):
-                self.reserve(proposal=dict(self.proposal, **change))
+                check_proposal(self.spec, dict(self.proposal, **change), criterion_of)
         self.spec["requirement"] = dict(self.requirement, body="no criterion here")
         with self.assertRaisesRegex(Refused, "one written criterion"):
-            self.reserve(proposal=dict(self.proposal, body="no criterion here"))
+            check_proposal(self.spec, dict(self.proposal, body="no criterion here"), criterion_of)
+
+    def test_an_existing_matching_requirement_is_adopted_and_ambiguity_is_refused(self):
+        existing = child(4, "The debt is visible.")
+        crit = "The debt is visible."
+        action, record = match_requirement(None, [existing], crit, criterion_of, "f1", "<!-- process-debt:")
+        self.assertEqual((action, record["number"], record["adopted"]), ("adopt", 4, True))
+        self.assertEqual(match_requirement(None, [], crit, criterion_of, "f1", "p"), ("create", None))
+        with self.assertRaisesRegex(Refused, "multiple existing"):
+            match_requirement(None, [existing, child(5, "The debt is visible.")], crit, criterion_of, "f1", "p")
+
+    def test_a_recorded_requirement_is_reused_until_it_or_its_criterion_changes(self):
+        crit = "The debt is visible."
+        entry = dict(finding="f1", number=4)
+        action, record = match_requirement(entry, [child(4, crit)], crit, criterion_of, "f1", "p")
+        self.assertEqual((action, record["reuse"]), ("reuse", False))
+        self.assertTrue(match_requirement(entry, [child(4, crit)], crit, criterion_of, "other", "p")[1]["reuse"])
+        for observed in ([], [child(4, "A different outcome.")]):
+            with self.assertRaisesRegex(Refused, "original debt Requirement"):
+                match_requirement(entry, observed, crit, criterion_of, "f1", "p")
 
     def test_planned_requirements_use_their_own_ledger_and_require_the_debt_classification_to_match(self):
         unlabeled = child(6, "The debt is visible.", labels=())
@@ -94,7 +107,7 @@ class ReserveRequirementTests(unittest.TestCase):
         self.assertNotIn("debtRequirements", self.store.state)
         guard.assert_called()
 
-    def test_a_journal_that_keeps_changing_never_sends_and_a_lost_reservation_stops_creation(self):
+    def test_a_journal_that_keeps_changing_never_sends(self):
         class Busy(MemoryStore):
             def append(self, base, state):
                 raise Conflict()
@@ -104,21 +117,14 @@ class ReserveRequirementTests(unittest.TestCase):
         with self.assertRaisesRegex(Conflict, "reconciliation"):
             self.reserve()
         self.send.assert_not_called()
-        self.store = MemoryStore()
-        self.store.state.update(owner=dict(machine="m"), project="o/r")
-        original = self.store.read
-        reads = []
-        def read():
-            reads.append(1)
-            tip, state = original()
-            if len(reads) == 2:
-                state["debtRequirements"] = {key: dict(entry, author=99) for key, entry in
-                                             state["debtRequirements"].items()}
-            return tip, state
-        self.store.read = read
-        with self.assertRaisesRegex(Refused, "reservation changed"):
-            self.reserve()
-        self.send.assert_not_called()
+
+    def test_a_reservation_that_changed_or_vanished_before_creation_is_refused(self):
+        entry = dict(finding="f1", author=5)
+        confirm_reservation(dict(epoch=1, debtRequirements=dict(k=entry)), dict(epoch=1), "debtRequirements", "k", entry)
+        for live in (dict(epoch=2, debtRequirements=dict(k=entry)), dict(epoch=1, debtRequirements=dict(k=dict(entry, author=99))),
+                     dict(epoch=1, debtRequirements={}), dict(epoch=1)):
+            with self.subTest(live), self.assertRaisesRegex(Refused, "reservation changed before creation"):
+                confirm_reservation(live, dict(epoch=1), "debtRequirements", "k", entry)
 
 
 class NativeReadsTests(unittest.TestCase):

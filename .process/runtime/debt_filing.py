@@ -164,11 +164,10 @@ def open_debt_requirement(cfg,store,binding,identity,proposal,enabled,*,children
     return reserve_requirement(cfg,store,binding,identity,proposal,enabled,spec,children,prepare,send)
 
 
-def reserve_requirement(cfg,store,binding,identity,proposal,enabled,spec,children,prepare,send,*,planning=False,guard=None,
-                        identify=criterion_of):
-    feature=spec["feature"]
+def check_proposal(spec,proposal,identify):
+    """The native specification must equal the architect handoff; return its single written criterion."""
     req=spec["requirement"]
-    if (proposal.get("feature")!=feature or proposal.get("title")!=req["title"] or proposal.get("body")!=req["body"]
+    if (proposal.get("feature")!=spec["feature"] or proposal.get("title")!=req["title"] or proposal.get("body")!=req["body"]
             or sorted(proposal.get("labels",[]))!=sorted(spec["labels"]) or proposal.get("milestone")!=spec["milestone"]
             or type(proposal.get("tasks"))!=int or proposal["tasks"]!=len(spec["tasks"])
             or not (proposal.get("iteration") is None or isinstance(proposal["iteration"],str))):
@@ -176,6 +175,40 @@ def reserve_requirement(cfg,store,binding,identity,proposal,enabled,spec,childre
     criterion=identify(req["body"])
     if not criterion:
         raise Refused("debt outcome requires one written criterion")
+    return criterion
+
+
+def match_requirement(entry,observed,criterion,identify,identity,prefix):
+    """Classify the hosted Requirements against the ledger entry: ('reuse'|'adopt'|'create', record)."""
+    if entry and entry.get("number"):
+        row=next((r for r in observed if r["number"]==entry["number"]),None)
+        if not row or identify(row["body"])!=criterion:
+            raise Refused("original debt Requirement or its placement under the Feature changed")
+        return "reuse",dict(entry,reuse=entry["finding"]!=identity or entry.get("adopted",False))
+    matches=[r for r in observed if identify(r["body"])==criterion]
+    if entry:
+        marker=prefix+entry["token"]+" -->\n\n"
+        matches=[r for r in matches if r["body"].startswith(marker) and r["user"]["id"]==entry["author"]]
+        if not matches:
+            raise Refused("pending debt Requirement creation awaits hosted readback")
+    if len(matches)>1:
+        raise Refused("multiple existing Requirements claim the same debt outcome")
+    if matches:
+        return "adopt",dict(entry or dict(finding=identity,adopted=True),number=matches[0]["number"])
+    return "create",None
+
+
+def confirm_reservation(live,state,ledger,key,entry):
+    """The reservation made before creation must still be the journal's current one."""
+    if live["epoch"]!=state["epoch"] or live.get(ledger,{}).get(key)!=entry:
+        raise Refused("debt filing reservation changed before creation")
+
+
+def reserve_requirement(cfg,store,binding,identity,proposal,enabled,spec,children,prepare,send,*,planning=False,guard=None,
+                        identify=criterion_of):
+    feature=spec["feature"]
+    req=spec["requirement"]
+    criterion=check_proposal(spec,proposal,identify)
     key=hashlib.sha256(canonical([binding["slug"],feature,criterion])).hexdigest()
     ledger="plannedRequirements" if planning else "debtRequirements"
     prefix="<!-- process-planning:" if planning else "<!-- process-debt:"
@@ -189,21 +222,10 @@ def reserve_requirement(cfg,store,binding,identity,proposal,enabled,spec,childre
             if planning and "debt" in spec["labels"] and any(identify(row["body"])==criterion and
                     "debt" not in {label["name"] for label in row.get("labels",[])} for row in observed):
                 raise Refused("matching Requirement lacks the debt classification required for placement")
-            if entry and entry.get("number"):
-                row=next((r for r in observed if r["number"]==entry["number"]),None)
-                if not row or identify(row["body"])!=criterion:
-                    raise Refused("original debt Requirement or its placement under the Feature changed")
-                return dict(entry,reuse=entry["finding"]!=identity or entry.get("adopted",False))
-            matches=[r for r in observed if identify(r["body"])==criterion]
-            if entry:
-                marker=prefix+entry["token"]+" -->\n\n"
-                matches=[r for r in matches if r["body"].startswith(marker) and r["user"]["id"]==entry["author"]]
-                if not matches:
-                    raise Refused("pending debt Requirement creation awaits hosted readback")
-            if len(matches)>1:
-                raise Refused("multiple existing Requirements claim the same debt outcome")
-            if matches:
-                record=dict(entry or dict(finding=identity,adopted=True),number=matches[0]["number"])
+            action,record=match_requirement(entry,observed,criterion,identify,identity,prefix)
+            if action=="reuse":
+                return record
+            if action=="adopt":
                 state[ledger][key]=record
                 try:
                     store.append(tip,state)
@@ -220,8 +242,7 @@ def reserve_requirement(cfg,store,binding,identity,proposal,enabled,spec,childre
             _,live=owned_state(cfg,store,binding,enabled)
             if guard:
                 guard(live)
-            if live["epoch"]!=state["epoch"] or live[ledger][key]!=entry:
-                raise Refused("debt filing reservation changed before creation")
+            confirm_reservation(live,state,ledger,key,entry)
             send(binding,feature,fields,prefix+entry["token"]+" -->\n\n"+req["body"],kind="Requirement")
     raise Conflict("debt Requirement needs journal reconciliation")
 
