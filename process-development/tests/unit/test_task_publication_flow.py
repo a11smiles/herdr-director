@@ -55,6 +55,7 @@ class PublishFlow(unittest.TestCase):
         return ""
 
     notes = False
+    stderr = b""
     trusted = "main"
 
     def publish(self, state, lookups, opener_rc=0, source=None, **kw):
@@ -67,7 +68,7 @@ class PublishFlow(unittest.TestCase):
             if cmd[0] == "git":
                 return real_run(cmd, **k)
             opened.append(cmd)
-            return subprocess.CompletedProcess(cmd, opener_rc, b"o", b"e")
+            return subprocess.CompletedProcess(cmd, opener_rc, b"o", self.stderr)
         lookup = Mock(side_effect=lookups)
         with patch.object(tp, "review_checkout", checkout), patch.object(tp, "git", self.git), \
                 patch.object(tp, "registered_program", return_value="/bin/opener"), \
@@ -147,6 +148,58 @@ class PublishTaskTests(PublishFlow):
         update.assert_called_once_with(dict(slug="o/r", branch="main"), 44, amended)
         error, _ = self.publish(new_state, [self.pull(pr=99)])
         self.assertRegex(str(error), "retain the original")
+
+
+class DescriptionAndRepairTests(PublishFlow):
+    def test_update_description_patches_the_pull_request_and_refuses_a_failed_edit(self):
+        seen = []
+
+        def gh(cmd, **kw):
+            seen.append((cmd, kw["input"]))
+            return subprocess.CompletedProcess(cmd, rc[0], "", "")
+        for rc, ok in (([0], True), ([1], False)):
+            with self.subTest(ok=ok), patch.object(tp.subprocess, "run", gh):
+                if ok:
+                    tp.update_description(dict(slug="o/r"), 44, "new body")
+                else:
+                    with self.assertRaisesRegex(Refused, "needs readback"):
+                        tp.update_description(dict(slug="o/r"), 44, "new body")
+        self.assertEqual(seen[0][0][:5], ["gh", "api", "--method", "PATCH", "repos/o/r/pulls/44"])
+        self.assertEqual(json.loads(seen[0][1]), dict(body="new body"))
+
+    def test_metadata_repair_and_agent_notes_publish_only_against_the_original_pr(self):
+        old_state, old_pr = self.state()
+        state, new_pr = self.state(body="Closes #7\n\nQA passed\nrepaired", evidence="e" * 64)
+        existing = self.pull()
+        update, verify = Mock(), Mock()
+        details = dict(pr=44, body="Closes #7\n\nQA passed")
+        task = state["tasks"]["7"]
+        # no prior publication handoff: the repair has nothing to correct
+        error, _ = self.publish(state, [existing])
+        self.assertRegex(str(error), "original open PR")
+        task["publication"] = dict(handoff=old_pr, pr=44, head=HEAD)
+        with patch.object(tp, "verify_correction", return_value=dict(details, pr=45)):
+            error, _ = self.publish(state, [existing])
+        self.assertRegex(str(error), "different PR")
+        with patch.object(tp, "verify_correction", return_value=details), \
+                patch.object(tp, "merge_correction", return_value="Closes #7\n\nQA passed\nmerged"):
+            result, _ = self.publish(state, [existing, existing, dict(existing, body="Closes #7\n\nQA passed\nmerged")],
+                                     update=update, verify=verify)
+            self.assertEqual(result["handoff"], new_pr)
+            update.assert_called_once()
+            error, _ = self.publish(state, [existing, dict(existing, head="b" * 40)])
+            self.assertRegex(str(error), "changed before publishing")
+            error, _ = self.publish(state, [existing, existing, existing], update=update)
+            self.assertRegex(str(error), "hosted readback")
+        # shared agent notes are pushed once the branch is verified; a noisy push becomes a saved warning
+        plain, _ = self.state()
+        self.notes, self.remote[REF] = True, HEAD
+        source = dict(revision=HEAD, repository="/src", verifiedHistory=True)
+        for stderr, warns in ((b"", False), (b"warn", True)):
+            with self.subTest(stderr=stderr):
+                self.stderr = stderr
+                result, _ = self.publish(plain, [existing, existing], source=source)
+            self.assertEqual("notesWarning" in result, warns)
 
 
 class AdvanceTests(unittest.TestCase):
