@@ -179,6 +179,49 @@ class SiblingFilingTests(unittest.TestCase):
         self.assertIn("Keep this owner note.",native[2]["body"])
         self.assertEqual(self.store.state["requirementSplits"]["2"]["status"],"complete")
 
+    def test_a_changed_original_sibling_or_task_refuses_the_transfer_before_anything_is_recorded(self):
+        context,scopes,_=signed_siblings(self.cfg,self.store,self.binding,"signed",lambda:True,self.observe)
+        source=dict(number=2,kind="Requirement",parent=1,title="Release runner and keep first signal",iteration="current",
+                    state="open",body="### Outcome\nOld aggregate.\n\n### Acceptance criteria\n"+
+                    "\n".join(f"- [ ] {i}. {s}" for i,s in enumerate(context["requirement"]["criteria"],1))+"\n")
+        context["requirement"].update(written_scope(source))
+        groups=[]
+        base={2:source,9:dict(source,number=9,title=scopes[1]["title"],body=scopes[1]["body"],iteration="future")}
+        for n,scope in zip((2,9),scopes):
+            child,=scope["tasks"]
+            base[child]=dict(source,number=child,kind="Task",parent=2,body=scope["body"])
+            groups.append(dict(requirement=n,tasks=[child],originalCriteria=scope["originalCriteria"]))
+        write=lambda *_:self.fail("a refused transfer must not write")
+        def attempt(native,groups=groups,scopes=scopes):
+            return transfer(self.cfg,self.store,self.binding,2,"signed",lambda:True,file=lambda *_:groups,
+                decision=lambda *_:(context,scopes,None),inspect=lambda _,n:deepcopy(native[n]),
+                size=lambda *_:self.fail("no sizing before the checks"),checkout=lambda _:nullcontext(dict(root="fixture")),
+                write=write,dependencies=lambda *_:dict(relationships=[]))
+        def mutated(**edits):
+            native=deepcopy(base)
+            for n,change in edits.items():
+                native[int(n[1:])].update(change)
+            return native
+        cases=(("original kind",dict(n2=dict(kind="Task")),"original Requirement changed"),
+               ("original parent",dict(n2=dict(parent=7)),"original Requirement changed"),
+               ("sibling parent",dict(n9=dict(parent=7)),"lost its Feature parent"),
+               ("sibling outcome",dict(n9=dict(title="Renamed")),"changed its outcome or acceptance criteria"),
+               ("task kind",dict(n3=dict(kind="Requirement")),"existing Task identity or written criteria changed"),
+               ("task parent",dict(n4=dict(parent=9)),"existing Task identity or written criteria changed"),
+               ("task criteria",dict(n4=dict(body="### Acceptance criteria\n- [ ] 1. Different.\n")),"existing Task identity"))
+        with patch("kit.runtime.sibling_hierarchy.git",return_value="a"*40):
+            for name,edits,text in cases:
+                with self.subTest(name),self.assertRaisesRegex(Refused,text):
+                    attempt(mutated(**edits))
+            with self.assertRaisesRegex(Refused,"inventory differs from its signed assignments"):
+                attempt(base,groups=groups[:1])
+            with self.assertRaisesRegex(Refused,"changed its signed Task or criterion owners"):
+                attempt(base,groups=[dict(groups[0],tasks=[4]),groups[1]])
+            self.store.state["actions"]["signed"]["disposition"]="revision-required"
+            with self.assertRaisesRegex(Refused,"lost its signed scope"):
+                attempt(base)
+        self.assertEqual(self.store.state.get("requirementSplits",{}),{})
+
     def test_later_oversized_sibling_fails_the_shared_preparation_and_prestart_check(self):
         binding=dict(self.binding,root="fixture",project=dict(tracker=dict(requirementCoverage=True)))
         self.store.state["requirementSplitGroups"]={"first":[2,9]}
