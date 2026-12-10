@@ -331,7 +331,8 @@ test("localSavings: no prices → tokens only, model listed as unpriced", () => 
 const conf = { stabilizationDays: 28, enablementLabels: ["tooling", "stream:tools"], enablementLifeDays: 182, licenses: [{ name: "Max", monthly: 200 }],
   computeMonthly: 0, loadedRate: 100, humanHoursMonthly: 10, trainChecks: { build: "build", matrix: "matrix" }, costAttribution: "active" };
 test("buildRoi: no data at all", () => {
-  const m = M.buildRoi({ now, periodDays: 30, conf, prs: [], trains: [], evidence: {}, ledger: [], inference: [] });
+  const m = M.buildRoi({ now, periodDays: 30, conf: { ...conf, apiEquivalent: { example: {input: 1} } }, prs: [], trains: [], evidence: {}, ledger: [], inference: [] });
+  assert.ok(m.trend.every(bucket => bucket.apiEq === null), "missing usage cannot be priced at zero");
   assert.equal(m.cur.O, 0); assert.equal(m.cur.U, null); assert.ok(m.warnings.some((w) => w.kind === "month"));
 });
 test("buildRoi: some data", () => {

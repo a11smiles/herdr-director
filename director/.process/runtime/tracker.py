@@ -68,7 +68,8 @@ def project_items(binding,query_text,read,extra=(),*,status=None):
     while True:
         args = ["api","graphql","-f","query="+query_text,"-f","project="+project,"-f","field="+tracker["statusField"],*extra]
         if status is not None:
-            args.extend(["-f","filter="+json.dumps(tracker["statusField"])+":"+json.dumps(status)])
+            qualifier="-".join(tracker["statusField"].lower().split())
+            args.extend(["-f","filter="+qualifier+":"+json.dumps(status,ensure_ascii=False)])
         if cursor is not None:
             args.extend(["-f","cursor="+cursor])
         page = read(args)

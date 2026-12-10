@@ -36,7 +36,9 @@ class TaskPublicationTests(unittest.TestCase):
             writer.chmod(0o755)
             opener = checkout/"opener.sh"
             hosted = root/"hosted"
-            opener.write_text(f'#!/bin/sh\nset -eu\ntest "$1" = 7\ntest ! -e "{hosted}"\ncp "$3" "{hosted}"\n')
+            opener.write_text(f'#!/bin/sh\nset -eu\ntest "$1" = 7\ntest ! -e "{hosted}"\n'
+                              'test "$(git rev-parse @{upstream})" = "$(git rev-parse HEAD)"\n'
+                              f'cp "$3" "{hosted}"\n')
             opener.chmod(0o755)
             git(checkout,"add",".")
             git(checkout,"commit","-qm","Base")
@@ -108,14 +110,24 @@ class TaskPublicationTests(unittest.TestCase):
             pull = dict(state="OPEN",base="main",baseOid=git(checkout,"rev-parse","origin/main"),body='<!-- pr-metadata:\n{"agents":[{"model":"developer-model"}]}\n-->')
             with patch("kit.runtime.reviewer_launch.inspect_pull",return_value=pull), \
                     patch("kit.runtime.reviewer_launch.send_reviewer",return_value="t2") as launch:
-                for _ in range(2):
+                from kit.runtime.effects import team_request
+                security_state["issueTeams"]={"7":"lead"}
+                security_state["actions"]["lead"]=dict(id="lead",issue=7,epoch=1,stage="issue-team",
+                                                        status="acknowledged",terminal="architect")
+                run_task_security(cfg,Store(),None,lambda:True,binding,security_state,7,pr_storage,fence)
+                launch.assert_not_called()
+                token=team_request.set(dict(lead="lead",nonce="security-assignment"))
+                try:
                     run_task_security(cfg,Store(),None,lambda:True,binding,security_state,7,pr_storage,fence)
+                finally:
+                    team_request.reset(token)
                 binding["project"]["stageTargets"] = {}
                 binding["project"]["prMetadata"] = {}
                 cfg["targets"]["development"]["model"] = None
                 run_task_security(cfg,Store(),None,lambda:True,binding,security_state,7,pr_storage,fence)
                 launch.assert_called_once()
-                action = next(iter(security_state["actions"].values()))
+                action = security_state["actions"][security_state["stages"]["7/security"][-1]]
+                self.assertEqual(security_state["workerLaunchParents"][action["id"]],"architect")
                 self.assertEqual((action["issue"],action["pr"],action["head"],action["status"]),(7,42,head,"launched"))
                 self.assertFalse(launch.call_args.kwargs["writable"])
                 self.assertIn(b"exit 9",launch.call_args.args[-2]["change.patch"])

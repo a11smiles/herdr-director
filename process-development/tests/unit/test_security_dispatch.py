@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from kit.runtime import reviewer_launch
 from kit.runtime.authority import canonical
 from kit.runtime.dispatch import Refused
+from kit.runtime.effects import team_request
 from kit.runtime.plans import save_bytes
 from kit.runtime.pull_review import ReviewTargetChanged
 from test_effects import MemoryStore
@@ -26,6 +27,9 @@ class SecurityDispatchTests(unittest.TestCase):
         self.store.state["owner"] = dict(machine="m", terminal="t")
         self.store.state["tasks"] = {"7": dict(publication=dict(pr=4, head=HEAD))}
         self.store.state["jobs"] = {"slot": dict(published=dict(pr=4, head=HEAD), securityRechecks=["recheck"])}
+        self.store.state["issueTeams"] = {"7": "lead"}
+        token = team_request.set(dict(lead="lead"))
+        self.addCleanup(team_request.reset, token)
         self.cfg = dict(machine="m", targets=dict(security=dict(harness="codex", role="security", model="sec-1"),
                                                   development=dict(model="dev-1"), coaching=dict(model="coach-1")))
         self.binding = dict(slug="o/r", branch="main", root="/r",

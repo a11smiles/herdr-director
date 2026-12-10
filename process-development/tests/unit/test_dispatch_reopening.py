@@ -15,6 +15,7 @@ class DispatchReopeningTests(unittest.TestCase):
         return reopens(self.state, 12, stage, cause, previous, **{**self.flags, **flags})
 
     def test_reopens_follows_each_approved_correction_and_review_rule(self):
+        self.state["migrationInventory"] = {"12":dict(pr=1, head="h2")}
         self.state["tasks"] = {"12":{"scopeDecision":"d1","scopeDecisions":{"d1":{}}}}
         for label, args, flags, expected in (
                 ("development correction", ("development","correction/1"), dict(approved_correction=True), True),
@@ -25,13 +26,15 @@ class DispatchReopeningTests(unittest.TestCase):
                 ("new governor measurement", ("governor","m"), dict(new_governor_measurement=True), True),
                 ("backlog filing", ("backlog-filing","c"), dict(backlog=True), True),
                 ("existing qa without an existing PR", ("qa","c"), dict(existing_qa=True), False),
-                ("existing qa", ("qa","c"), dict(existing_qa=True, ), True),
+                ("existing qa on a new head", ("qa","c"), dict(existing_qa="h2"), True),
+                ("existing qa on the reviewed head", ("qa","c"), dict(existing_qa="h1"), False),
+                ("existing qa without a head", ("qa","c"), dict(existing_qa=True), False),
                 ("scope decision successor", ("plan","successor/d1"), {}, True),
                 ("unknown scope decision", ("plan","successor/zz"), {}, False),
                 ("verified review", ("security","c"), dict(verified_delivery_head=True), True),
                 ("unverified review", ("security","c"), {}, False)):
             with self.subTest(label):
-                previous = dict(existingPr=1) if label == "existing qa" else None
+                previous = dict(existingPr=1, inputHead="h1") if label.startswith("existing qa ") and "without an" not in label else None
                 self.assertIs(self.reopens(*args, previous=previous, **flags), expected)
         self.assertFalse(self.reopens("governor","m","revision-required",new_governor_measurement=True))
         self.assertTrue(self.reopens("governor","m","referred-to-owner",new_governor_measurement=True))
@@ -53,7 +56,7 @@ class DispatchReopeningTests(unittest.TestCase):
                 ("fresh task", {}, {}, 3),
                 ("frozen remaining", {"historyBaseline":{"remaining":{"plan":4}}}, {}, 2),
                 ("frozen without the stage", {"historyBaseline":{"remaining":{}}}, {}, -2),
-                ("existing pr without baseline", {}, dict(existing_qa=True), -1),
+                ("existing pr without baseline keeps the full budget", {}, dict(existing_qa=True), 3),
                 ("repair worker without baseline", {}, dict(repair_worker="w"), -1),
                 ("invalid baseline value", {"historyBaseline":{"remaining":{"plan":True}}}, {}, True)):
             with self.subTest(label):

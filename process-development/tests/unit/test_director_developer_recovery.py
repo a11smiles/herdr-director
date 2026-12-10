@@ -14,13 +14,13 @@ class DirectorDeveloperRecoveryTests(unittest.TestCase):
         self.area = Path(folder.name)
         self.channel = Mock(cfg={"project": "org/project"})
         self.task = {"stage": "recover-development", "interruptedWorker": "original"}
-        self.state = {"tasks": {"7": self.task}}
+        self.state = {"tasks": {"7": self.task}, "actions": {}}
 
     def recover(self):
         return DirectorChannel.recover_development(self.channel, self.area, 7, self.state, "terminal")
 
     def test_resume_dispatches_the_recovered_state_and_reuses_the_original_dispatch_on_replay(self):
-        updated = {"tasks": {"7": dict(self.task, stage="development")}}
+        updated = {"tasks": {"7": dict(self.task, stage="development")}, "actions": {}}
         self.channel.store.read.return_value = ("commit", updated)
         with patch("kit.runtime.refill.recover_evidence") as capture:
             self.recover()

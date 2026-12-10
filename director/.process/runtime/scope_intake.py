@@ -31,7 +31,7 @@ SCOPE = """query($item:ID!,$status:String!,$iteration:String!){
 
 
 def delivery_lane(cfg, task):
-    evidence = task.get("scope_evidence")
+    evidence = task.get("evidence") if task.get("next")=="resume-existing-pr" else task.get("scope_evidence")
     if not evidence:
         return None
     try:
@@ -43,6 +43,14 @@ def delivery_lane(cfg, task):
     check = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/complete-check.py"))
     lane, _ = check["lane"](scope.get("number"), scope.get("body", ""))
     return lane
+
+
+def commit_instructions(lane,issue):
+    if not lane:
+        return ""
+    return (f"\nInclude exactly one Lane: {lane} line in every task commit message, "
+            f"including the failing-test commit. Cite Refs #{issue} in each. "
+            "Verify the entire assigned commit range before settlement.")
 
 
 def latest_issue(slug,read=query):
@@ -133,6 +141,9 @@ def observe_scope(binding,row,*,read=query):
 
 class _Intake:
     """One registration pass: the project, the queue, the cutover and the collaborators the pass may call."""
+    refresh_pr=None
+    initial={}
+
     def __init__(self,**fields):
         self.__dict__.update(fields)
 
@@ -223,16 +234,39 @@ def reconcile_scope(ctx,row,task,criteria):
     """Record the migration receipt for a Task that already has delivery work, or ask for a fresh selection."""
     issue=row["issue"]
     inventory=ctx.inspect(ctx.binding,issue)
+    from .native_review_worker import apply_adopted_verdict
+    for candidate in inventory["pulls"]:
+        if candidate["state"]=="OPEN":
+            apply_adopted_verdict(ctx.initial,issue,candidate)
+    if ctx.refresh_pr and (inventory["next"]!="resume-existing-pr" or not any(
+            p["state"]=="OPEN" and (issue,p["pr"],p["head"])==ctx.refresh_pr for p in inventory["pulls"])):
+        return dict(next="refresh-selection",issue=issue)
     if (inventory["node"]!=task["id"] or inventory["state"]!=task["state"]
             or len(inventory["pulls"])!=task["closedByPullRequestsReferences"]["totalCount"] or ctx.observe(ctx.binding,row)!=(task,criteria)):
         return dict(next="refresh-selection",issue=issue)
     report=save_bytes(Path(ctx.cfg["witness"]).with_suffix(".scope-evidence"),canonical(dict(row=row,scope=task,inventory=inventory)))
     receipt,pull=inventory_receipt(ctx,row,task,criteria,inventory,report)
+    for _ in range(8):
+        try:
+            return publish_inventory(ctx,issue,inventory,pull,dict(receipt))
+        except Conflict:
+            continue
+    raise Conflict("scope observation lost its journal revision")
+
+
+def publish_inventory(ctx,issue,inventory,pull,receipt):
+    """Journal the migration receipt unless ownership, the signed native review or the Task's state moved."""
+    pull=pull or {}
     tip,state=ctx.store.read()
     check_epoch(state,ctx.epoch)
     if not ctx.enabled() or state["owner"]["machine"]!=ctx.cfg["machine"] or ctx.binding["slug"]!=state["project"]:
         raise Refused("migration lost its current project owner")
     previous=state.get("migrationInventory",{}).get(str(issue),{})
+    review_key=f"{issue}/conformance"
+    signed=ctx.initial.get("nativeReviewWorkers",{}).get(review_key)
+    if (state.get("nativeReviewWorkers",{}).get(review_key)!=signed or
+            (signed and ctx.initial["actions"][signed]!=state["actions"].get(signed))):
+        return dict(next="refresh-selection",issue=issue)
     from .scope_reconciliation import pending_scope
     if pending_scope(state,issue):
         return dict(next="reconcile-task-scope",issue=issue)
@@ -352,8 +386,11 @@ def consider_row(ctx,row):
     created=datetime.fromisoformat(task["createdAt"].replace("Z","+00:00"))
     if (issue<=ctx.cutoff["issue"] or created<=datetime.fromisoformat(ctx.cutoff["since"]) or row["status"]!="Planned"
             or task["closedByPullRequestsReferences"]["totalCount"]!=0):
+        previous=ctx.receipts.get(str(issue),{})
+        if ctx.origin and row["status"]=="Not Ready" and needs_qa_dispatch(ctx.initial,issue,previous):
+            return reconcile_scope(ctx,row,task,criteria)
         if task["closedByPullRequestsReferences"]["totalCount"] and (
-                ctx.receipts.get(str(issue),{}).get("row")!=row or (issue==ctx.repair_issue and row["status"]=="Not Ready")):
+                ctx.refresh_pr or previous.get("row")!=row or (issue==ctx.repair_issue and row["status"]=="Not Ready")):
             return reconcile_scope(ctx,row,task,criteria)
         ctx.legacy.append(issue)
         return None
@@ -386,15 +423,31 @@ def settle_scan(ctx):
     return dict(next="no-eligible-task",iteration=queue["iteration"])
 
 
+def needs_qa_dispatch(state,issue,inventory):
+    delivery=inventory.get("delivery",{})
+    if (not inventory.get("pr") or delivery.get("checks")!="SUCCESS" or delivery.get("draft")
+            or not (delivery.get("missingQa") or delivery.get("qaWithoutExactHead"))):
+        return False
+    history=state["stages"].get(f"{issue}/qa",[])
+    available=inventory.get("registration",{}).get("historyBaseline",{}).get("remaining",{}).get("qa",5)
+    if len(history)>=available:
+        return False
+    if not history:
+        return True
+    previous=state["actions"][history[-1]]
+    return (previous.get("existingPr")==inventory["pr"] and previous.get("disposition")=="approved"
+            and previous.get("inputHead")!=inventory.get("head"))
+
+
 def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_scope,ready=ready_in_checkout,
                       inspect=inspect_existing_task,import_merge=import_landed_task,clock=time.time,origin=None,coverage=None,
-                      repair_issue=None,capacity=None):
+                      repair_issue=None,capacity=None,refresh_pr=None):
     cutoff=intake_start(store,cfg["machine"],epoch,enabled)
     _,initial=store.read()
     ctx=_Intake(cfg=cfg,store=store,binding=binding,queue=queue,claimed=claimed,epoch=epoch,enabled=enabled,observe=observe,
                 ready=ready,inspect=inspect,import_merge=import_merge,clock=clock,origin=origin,coverage=coverage,
-                repair_issue=repair_issue,capacity=capacity,cutoff=cutoff,legacy=[],pending=[],
-                receipts=initial.get("migrationInventory",{}))
+                repair_issue=repair_issue,capacity=capacity,refresh_pr=refresh_pr,cutoff=cutoff,legacy=[],pending=[],
+                initial=initial,receipts=initial.get("migrationInventory",{}))
     imported=import_finished_merge(ctx)
     if imported:
         return imported

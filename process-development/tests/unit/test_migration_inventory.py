@@ -105,7 +105,7 @@ class PlanRecordInspectionTests(unittest.TestCase):
             self.assertEqual(fetched[0]["path"], "plans/issue-5-a.json")
             with self.assertRaisesRegex(Refused, "advanced"):
                 inspect_plan_records(remote, dict(head="b" * 40), 5)
-        self.assertEqual(inspect_plan_records(dict(project={}), dict(head=HEAD), 5), [])
+        self.assertEqual(inspect_plan_records(dict(project=dict(legacyPlanDirectories=[])), dict(head=HEAD), 5), [])
 
     def test_refuses_unsafe_locations_missing_branch_and_non_regular_files(self):
         for bad in (["/abs"], ["../up"], ["a/./b"], ["-x"], "plans", [""], ["a//b"]):

@@ -37,7 +37,7 @@ class NativeReviewReadbackTests(unittest.TestCase):
         self.action["status"] = "launched"
         with patch("kit.runtime.worker_receipts.receive", return_value=dict(self.action, status="acknowledged")) as read:
             observed = result(self.cfg, self.store, "receipt", self.subject)
-        read.assert_called_once_with(self.cfg, self.store, "receipt")
+        read.assert_called_once_with(self.cfg, self.store, "receipt", enabled=None)
         self.assertEqual(observed["state"], "acknowledged")
         self.assertNotIn("text", observed)
         self.action.update(status="settled")

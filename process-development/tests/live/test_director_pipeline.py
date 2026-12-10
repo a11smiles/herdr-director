@@ -25,11 +25,25 @@ def read_json(*argv):
     return json.loads(subprocess.check_output(argv, text=True, timeout=45))
 
 
+def desktop_spaces(deadline):
+    """Keep the same observation when Herdr reconnects its desktop window."""
+    while True:
+        try:
+            return json.loads(subprocess.check_output(("herdr-app","ls"),text=True,
+                              stderr=subprocess.PIPE,timeout=45))["spaces"]
+        except subprocess.CalledProcessError as error:
+            remaining=deadline-time.monotonic()
+            if remaining<=0 or error.returncode!=2 or "no Herdr window at " not in (error.stderr or ""):
+                raise
+            time.sleep(min(3,remaining))
+
+
 def saw_start(previously_seen, project, terminal):
     if previously_seen:
         return True
     transcript = subprocess.check_output(["hc", "read", "--lines", "100", terminal], text=True, timeout=20)
-    return f"Started {project} in {terminal}." in transcript
+    return (f" in {terminal}." in transcript and "Director start submitted for " in transcript
+            or any(prefix in transcript for prefix in (f"Started {project} in {terminal}.",f"Director {project} in {terminal}.")))
 
 
 def desktop_id(terminal, label):
@@ -104,7 +118,11 @@ class DirectorPipeline(unittest.TestCase):
             fixture_type = runpy.run_path(str(Path(__file__).with_name("palette_fixture.py")))["PaletteFixture"]
             board=json.loads(Path(os.environ["DIRECTOR_E2E_BOARD"]).read_text())
             self.assertFalse(observe_only,"Attaching to an operator's start must be read-only")
-            fixture=fixture_type(dict(board,project=project),self)
+            repository=json.loads((Path(settings["worktree"])/".process/project.json").read_text())["repository"]
+            base=repository.get("defaultBranch") or subprocess.check_output(
+                ["git","-C",settings["worktree"],"symbolic-ref","refs/remotes/origin/HEAD"],text=True
+            ).strip().removeprefix("refs/remotes/origin/")
+            fixture=fixture_type(dict(board,project=project,base=base),self)
         if not observe_only:
             prior = snapshot()
             self.assertTrue(project.split("/")[-1].startswith("herdr-process-vetting-"),
@@ -122,7 +140,7 @@ class DirectorPipeline(unittest.TestCase):
         peak = 0
         start_confirmed = not fixture or Path(terminal["argv"][0]).name != "claude"
         stages = ("refinement","plan","development","qa")
-        observed_stages = (*stages, "conformance", "completion")
+        observed_stages = (*stages, "conformance", "completion", "issue-team")
         while True:
             state = snapshot()
             if fixture:
@@ -147,29 +165,41 @@ class DirectorPipeline(unittest.TestCase):
                             owned.add(int(issue))
                 rows = read_json("hc","ls","--all","--json","--label","process.project="+project)
                 by_address = {r["address"]:r for r in rows["terminals"]}
-                desktop = {s["id"]:s for s in read_json("herdr-app","ls")["spaces"]}
+                desktop = {s["id"]:s for s in desktop_spaces(deadline)}
                 for action in state["actions"].values():
                     issue,stage = action["issue"],action["stage"]
                     if action["epoch"]!=epoch or issue not in owned or stage not in observed_stages:
                         continue
                     receipt = action["id"]
                     worker = action.get("terminal")
+                    self_stage=action.get("architectRequest",{}).get("selfStage")==stage
+                    if fixture and stage=="qa":
+                        self.assertEqual(self_stage,fixture.lanes[issue]=="Trivial",
+                                         f"QA ownership differs from the {fixture.lanes[issue]} lane on #{issue}")
                     if receipt not in tabs and worker in by_address:
                         row = read_json("hc","get","--json",worker)
                         labels = row["labels"]
-                        self.assertEqual(labels["process.action"],receipt)
+                        lead=state["issueTeams"][str(issue)]
+                        self.assertEqual(labels["process.action"],lead if self_stage else receipt)
                         self.assertEqual(labels["process.project"],project)
+                        if stage=="issue-team" or self_stage:
+                            self.assertEqual(worker,state["actions"][lead]["terminal"])
+                            self.assertEqual(row["parent"],origin)
+                        else:
+                            self.assertEqual(action["architectRequest"]["lead"],lead)
+                            self.assertEqual(row["parent"],state["actions"][lead]["terminal"])
                         group = desktop_id(worker, labels["herdr.space"])
                         tab = desktop_id(worker, labels["herdr.tab"])
                         self.assertNotEqual(group,director_space)
                         self.assertEqual(spaces.setdefault(issue,group),group)
                         self.assertEqual(len(set(spaces.values())),len(spaces))
-                        self.assertNotIn(tab,[item[1] for item in tabs.values()])
-                        self.assertNotIn(worker,[item[0] for item in tabs.values()])
+                        if not self_stage and stage!="issue-team":
+                            self.assertNotIn(tab,[item[1] for item in tabs.values()])
+                            self.assertNotIn(worker,[item[0] for item in tabs.values()])
                         tabs[receipt] = (worker,tab)
                     if receipt in tabs and receipt not in visible:
                         screen = desktop.get(spaces[issue],{})
-                        role = settings["targets"][stage]["role"]
+                        role = settings["targets"]["refinement" if stage=="issue-team" or self_stage else stage]["role"]
                         for prefix in ("codex-","claude-","copilot-"):
                             role = role.removeprefix(prefix)
                         if any(t["id"]==tabs[receipt][1] and t["name"]==f"{role}-{issue}"
@@ -181,6 +211,12 @@ class DirectorPipeline(unittest.TestCase):
                     self.assertTrue(action.get("acknowledgedAt"))
                     work = progress.setdefault(issue,{})
                     task = state["tasks"][str(issue)]
+                    if stage=="issue-team":
+                        review=state["actions"][action["readyReceipt"]]
+                        self.assertEqual((review["issue"],review["stage"],review["disposition"]),
+                                         (issue,"delivery-review","approved"))
+                        self.assertEqual(action["reviewVerdict"]["head"],review["head"])
+                        work["ready"]=review["head"]
                     artifact = state["actions"].get(task.get("artifact"),{})
                     align_artifact(work,artifact.get("head"))
                     if stage in work:
@@ -210,10 +246,14 @@ class DirectorPipeline(unittest.TestCase):
                 peak=max(peak,len(working_issues(state,current_issues)))
                 live_settled = [worker for receipt,(worker,_) in tabs.items()
                                 if state["actions"][receipt]["status"]=="settled"
+                                and not state["actions"][receipt].get("architectRequest",{}).get("selfStage")
                                 and by_address.get(worker,{}).get("state")=="live"]
-                if peak>=3 and not live_settled and sum(all(stage in work for stage in stages) for work in progress.values())>=3:
+                if peak>=3 and not live_settled and sum(all(stage in work for stage in stages)
+                        and work.get("ready")==work["development"] for work in progress.values())>=3:
                     self.assertTrue(start_confirmed, "The ordinary Claude session must show the successful broker start to its user")
                     print(json.dumps(dict(epoch=epoch,peakConcurrentIssues=peak,issues=progress,sessions=spaces,tabs=tabs),sort_keys=True))
+                    if fixture:
+                        fixture.release()
                     return
             if time.monotonic()>=deadline:
                 self.fail(json.dumps(dict(owner=owner,epoch=epoch,

@@ -83,12 +83,23 @@ else: sys.exit(42)
                     nested = project / "source"
                     nested.mkdir()
                     (home/"terminal").write_text("t7")
+                    def completed_start(response,terminal,cwd):
+                        self.assertEqual(response.returncode,0,response.stderr)
+                        self.assertEqual(json.loads(response.stdout),{"continue":False,
+                            "stopReason":f"Director start submitted for {cwd.name} in {terminal}."})
+                        key=hashlib.sha256(json.dumps([str(cwd.resolve()),terminal]).encode()).hexdigest()
+                        log=kit/"state/start-requests"/(key+".log")
+                        deadline=time.monotonic()+35
+                        while time.monotonic()<deadline:
+                            if log.exists() and log.stat().st_size:
+                                break
+                            time.sleep(.1)
+                        self.assertEqual(log.read_text().strip(),f"Director {slug} in {terminal}. Queue status: awaiting first dispatch.")
                     for cwd in (nested, project):
                         (home/"terminal-cwd").write_text(str(cwd))
                         result=subprocess.run([helper,"--claude-prompt"],env=env,cwd=cwd,timeout=35,
                             input=json.dumps(dict(prompt="start",cwd=str(cwd))),capture_output=True,text=True)
-                        self.assertEqual(result.returncode,0,result.stderr)
-                        self.assertEqual(json.loads(result.stdout), {"continue":False,"stopReason":f"Started {slug} in t7."})
+                        completed_start(result,"t7",cwd)
                     self.assertEqual(store.read()[1]["owner"],dict(machine="host",terminal="t7"))
                     self.assertTrue(json.loads(config.read_text())["dispatchEnabled"])
                     previous_epoch = store.read()[1]["epoch"]
@@ -96,8 +107,7 @@ else: sys.exit(42)
                     env["HC_TERMINAL_ID"] = "t8"
                     restarted = subprocess.run([helper,"--claude-prompt"],env=env,cwd=project,timeout=35,
                         input=json.dumps(dict(prompt="start",cwd=str(project))),capture_output=True,text=True)
-                    self.assertEqual(restarted.returncode,0,restarted.stderr)
-                    self.assertEqual(json.loads(restarted.stdout), {"continue":False,"stopReason":f"Started {slug} in t8."})
+                    completed_start(restarted,"t8",project)
                     state = store.read()[1]
                     self.assertEqual(state["owner"],dict(machine="host",terminal="t8"))
                     self.assertGreater(state["epoch"],previous_epoch)
@@ -111,8 +121,7 @@ else: sys.exit(42)
                     env["HC_TERMINAL_ID"] = "t9"
                     resumed = subprocess.run([helper,"--claude-prompt"],env=env,cwd=project,timeout=35,
                         input=json.dumps(dict(prompt="start",cwd=str(project))),capture_output=True,text=True)
-                    self.assertEqual(resumed.returncode, 0, resumed.stderr)
-                    self.assertEqual(json.loads(resumed.stdout)["stopReason"], f"Started {slug} in t9.")
+                    completed_start(resumed,"t9",project)
                     state = store.read()[1]
                     self.assertEqual(state["epoch"], epoch)
                     self.assertEqual(state["owner"]["terminal"], "t9")

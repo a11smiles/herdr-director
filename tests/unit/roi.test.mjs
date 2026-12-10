@@ -123,5 +123,40 @@ await test("ledger and inference files are read at most 6 at a time per machine 
   assert.ok(peak <= 6, `at most 6 reads at once on one machine, saw ${peak}`);
 });
 
+await test("ROI collects recorded usage on a fresh installation and prices the backfilled ledger", async () => {
+  const { T: host } = await import("./stubs/stub-herdr.mjs");
+  const day = iso(Date.now() - 8 * DAY).slice(0, 10);
+  const dir = "/home/test/.process/state/ledger";
+  let collections = 0;
+  X.R.files.ledger = {"":{home:"/home/test",days:{[day]:{lines:[],present:false}},collectedAt:0}};
+  host.files["/home/test/.config/herdr-app/director/bin/roi-ledger.py"] = "test collector wrapper";
+  host.exec = async (command, args) => {
+    if (command === "python3" && args.includes("/home/test/.process/scripts/agent-ledger")) {
+      collections++;
+      assert.ok(args.includes(dir));
+      assert.ok(args.at(-2) <= day);
+      host.files[dir + "/" + day + ".jsonl"] = JSON.stringify({day, harness:"codex", session:"1", tokens:{input:1000000}, models:[{model:"gpt-6-astra", calls:1}]});
+    }
+    return {code:0, stdout:args.at(-2), stderr:""};
+  };
+  X.R.filesAt.ledger = Date.now() - 6 * 60000;
+  const c = cx();
+  X.roiTick(c);
+  await settle(c);
+  assert.equal(collections, 1);
+  assert.equal(X.roiModel().cur.apiEq, 10);
+  host.exec = null;
+});
+
+await test("recorded OpenAI models and Claude version spellings receive their configured per-million rates", async () => {
+  const {priceFor} = await import("../../mods/director/lib/roi-math.js");
+  for (const [model, input, cachedInput, output] of [
+    ["gpt-6.2-astra", 8, 0.4, 40], ["gpt-6.2-sol", 2, 0.1, 10],
+    ["gpt-5.6-luna", 0.2, 0.02, 1.2], ["claude-opus-5.5", 4, 0.2, 20],
+  ]) assert.deepEqual(priceFor(X.DEFAULT_PRICES, model), {input, cachedInput, output}, model);
+  const override = {input: 17, output: 24};
+  assert.equal(priceFor({...X.DEFAULT_PRICES, "claude-opus-5.5": override}, "Claude-Opus-5.5-20261103"), override);
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

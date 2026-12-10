@@ -80,7 +80,7 @@ def worker_targets(profile,project):
             spec["hostedWorker"] = True
         model = selected.get("model",spec.get("model"))
         fallback = stage_defaults.get(stage, {})
-        if model is None and fallback.get("harness") == harness:
+        if model is None and fallback.get("harness") == harness and (not fallback.get("hostedOnly") or spec.get("hostedWorker")):
             model = fallback.get("model")
         if stage=="governor":
             model=chosen.get("model","gpt-6.2-astra" if harness=="codex" else model)
@@ -117,6 +117,8 @@ def registered_remote(binding,profile):
 
 def previous_validator(root, path):
     previous = {
+        ".github/process-validator/config.json": {"c2f6b390559a407754caedf75f0864bd4b7f801c6c5563199d14ee3ead15d66e"},
+        ".github/workflows/trusted-train.yml": {"17cc2f63eb90eafac6b88392a8a1c736b574c0138a4a78b8928ae91981e19583"},
         ".github/workflows/pr-metadata.yml": {"3191d579892f472be37335efe1a33dad573a1f0dd518289a660c39972027248f",
                                              "a82da9252f9309f2d2e5ba12c80e3cc9e9caac0c54a9bd96b13e6898e943a7a9",
                                              "9e34ff883eec9c8a1ca68f7d7849cd36d557847aa1f8c32d297392f045962792",
@@ -141,8 +143,21 @@ def previous_validator(root, path):
                                                    "2c0810f56e0b5655a37394e095a172b0a18d760c52b9425a9ce4fbff86563f96",
                                                    "4f306d97bf8186d26868cf70ff3a11c08dda0b7a3794eba414a2f42f5d0fe831"},
     }
-    digests = previous.get(path.relative_to(root).as_posix(), set())
-    return bool(digests and path.is_file() and not path.is_symlink() and hashlib.sha256(path.read_bytes()).hexdigest() in digests)
+    name=path.relative_to(root).as_posix()
+    digests=previous.get(name,set())
+    if not digests or path.is_symlink() or not path.is_file():
+        return False
+    data=path.read_bytes()
+    if hashlib.sha256(data).hexdigest() in digests:
+        return True
+    if name==".github/workflows/pr-metadata.yml":
+        normalized=re.sub(rb'(?m)^(          KIT_TAG: ")process-kit-[a-f0-9]{8,64}("$)',rb'\1\2',data)
+        normalized=re.sub(rb'(?m)^(          KIT_SHA256: ")[a-f0-9]{64}("$)',rb'\1\2',normalized)
+        return hashlib.sha256(normalized).hexdigest() in {
+            "e00c9a1b922dfe03425f2a0176ea422cbc403c40f7345a88be264112c4e4979e",
+            "3614e911591ec0cad8193e86294a89c942db1061867e4316527d62adb67355de",
+        }
+    return False
 
 
 def project_validator_files(root):

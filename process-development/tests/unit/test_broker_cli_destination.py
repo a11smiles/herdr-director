@@ -47,6 +47,7 @@ class Fixture:
         stack = contextlib.ExitStack()
         for key, value in values.items():
             stack.enter_context(patch.object(broker_cli, key, value))
+        stack.enter_context(patch("kit.runtime.worker_receipts.release", values["release"]))
         stack.enter_context(patch("kit.runtime.scope_intake.delivery_lane", return_value=(patches or {}).get("lane")))
         stack.enter_context(patch("kit.runtime.instruction_sources.protected_files", return_value=["prot"]))
         stack.enter_context(patch("kit.runtime.case_evidence.decision_cases", return_value={"d": 1}))
@@ -87,7 +88,7 @@ class DestinationTests(unittest.TestCase):
             self.assertIn("Include exactly one Lane: fast line", fixture.brief)
             self.assertIn("Cite Refs #7", fixture.brief)
             self.assertEqual(mocks["launch_argv"].call_args.args[:2], ("h", "r"))
-            self.assertEqual(mocks["checkout"].call_args.kwargs, dict(writable=True, verified_history=True))
+            self.assertEqual(mocks["checkout"].call_args.kwargs, dict(writable=True, verified_history=True, branch=None))
             self.assertEqual(json.loads((fixture.parent / "initial-status.json").read_text()), {"s": 1})
             mocks["worker_argv"].assert_called_once_with("img", ["cmd"], terminal=True)
             self.assertEqual(mocks["mount_checkout"].call_args.kwargs, dict(writable=True, protected=["prot"]))

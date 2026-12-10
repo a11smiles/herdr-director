@@ -94,9 +94,11 @@ class Journal:
             return None, None
         # Readers share the bare cache. FETCH_HEAD can be truncated by another live reader.
         # Fetch the exact observed commit without writing any mutable result ref.
-        self._run("fetch", "-q", "--no-tags", "--no-write-fetch-head", self.remote, oid)
-        contents = self._run("show", oid + ":state.json").stdout
-        return oid, json.loads(contents)
+        snapshot = self._run("show", oid + ":state.json", check=False)
+        if snapshot.returncode:
+            self._run("fetch", "-q", "--no-tags", "--no-write-fetch-head", self.remote, oid)
+            snapshot = self._run("show", oid + ":state.json")
+        return oid, json.loads(snapshot.stdout)
 
     def append(self, parent, state):
         if parent is not None:

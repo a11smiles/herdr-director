@@ -1,4 +1,5 @@
 """Broker-owned action grants and readback from a worker's private outbox."""
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -159,6 +160,8 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
         assigned_stage="qa"
     if assigned_stage=="coaching-metadata":
         assigned_stage="completion"
+    if assigned_stage=="issue-team":
+        assigned_stage="refinement"
     herdr_guidance(grant/"guidance","worker",assigned_stage)
     from .instruction_sources import write_grant
     write_grant(cfg,grant/"guidance",assigned_stage)
@@ -195,7 +198,7 @@ def verify_worker_head(cfg, area, state, action, head, attribution=None):
         if head == action["inputHead"]:
             raise Refused("repair settlement needs a corrected commit")
         source = materialize_source(cfg, dict(ref=f"refs/pull/{action['repairPr']}/head", revision=action["inputHead"]))
-        scope = action["trainRejection"]["drop"]["files"]
+        scope = action["approvedRepairFiles"] if "approvedRepairFiles" in action else action["trainRejection"]["drop"]["files"]
     else:
         text = read_plan(witness_area(cfg,".plans"),action["plan"]).decode()
         scope = extract_scope(text,state["tasks"][str(action["issue"])]["criteria"])
@@ -324,7 +327,9 @@ def assess_qa(env):
     raw = assessment_bytes(env.area,env.digest)
     if action.get("existingPr"):
         from .reviewer_launch import verify_existing_qa
-        verify_existing_qa(action,json.loads(raw),env.outcome)
+        followup=verify_existing_qa(action,json.loads(raw),env.outcome)
+        if followup:
+            action["qaFollowup"]=followup
         return save_bytes(witness_area(cfg,".qa-evidence"),raw)
     case_file=env.area/"grant/case-evidence.json"
     verify_qa_report(state,action,json.loads(raw),json.loads(case_file.read_bytes()) if case_file.exists() else None)
@@ -340,7 +345,11 @@ def assess_completion(env):
         from .metadata_correction import verify_correction
         storage=witness_area(cfg,".pr-evidence")
         original=json.loads(read_plan(storage,state["tasks"][str(action["issue"])]["publication"]["handoff"]))
-        verify_correction(storage,action,original,report)
+        try:
+            verify_correction(storage,action,original,report)
+        except Refused as error:
+            save_bytes(storage,raw)
+            return {"invalidMetadataSubmission":str(error)}
     qa = json.loads(read_plan(witness_area(cfg,".qa-evidence"),report["qa"]))
     if qa["report"] not in report["body"]:
         raise Refused("PR handoff must retain the signed QA report")
@@ -449,6 +458,12 @@ def record_repair_publication(store, state, action, action_id, publication):
                 or current.get("owner")!=state.get("owner") or current.get("retirement")):
             raise Refused("repair publication lost its confirmed revision")
         saved["repairPublication"] = publication
+        prior=current.get("migrationInventory",{}).get(str(saved.get("issue")),{})
+        if (publication=="published" and prior and
+                (prior.get("pr"),prior.get("head"))==(saved.get("repairPr"),saved.get("inputHead"))):
+            prior["head"]=saved["head"]
+            prior.pop("planGate",None)
+            prior.pop("delivery",None)
         try:
             store.append(tip, current)
             return
@@ -482,6 +497,16 @@ def publish_repair_receipt(cfg, store, state, action, action_id, area, enabled):
     record_repair_publication(store,state,action,action_id,publication)
 
 
+@contextmanager
+def granted_launch(area, project, action_id):
+    from .effects import NotDelivered
+    try:
+        yield
+    except NotDelivered:
+        release_worker_grant(area,project,action_id)
+        raise
+
+
 def receive(cfg, store, action_id, *, enabled=None):
     area = action_area(cfg,action_id)
     _, state = store.read()
@@ -506,9 +531,17 @@ def receive(cfg, store, action_id, *, enabled=None):
     if action["status"] == "settled":
         if action.get("repairPr") and action["disposition"]=="approved" and action.get("repairPublication")!="superseded":
             publish_repair_receipt(cfg,store,state,action,action_id,area,enabled)
-        if action.get("existingPr") and action["disposition"]=="approved":
-            from .reviewer_launch import publish_existing_qa
-            publish_existing_qa(cfg,action)
+        if enabled and action.get("adoptedConformance") and action.get("disposition")=="approved":
+            from .config import project_binding
+            from .reviewer_launch import refresh_adopted_qa
+            subject=action["adoptedConformance"]
+            refresh_adopted_qa(cfg,store,project_binding(cfg["worktree"]),
+                               dict(action,existingPr=subject["pr"],inputHead=subject["head"]),enabled)
+        if action.get("existingPr") and action["disposition"] in {"approved","revision-required"}:
+            from .reviewer_launch import publish_existing_qa,refresh_adopted_qa
+            binding=publish_existing_qa(cfg,action)
+            if binding:
+                refresh_adopted_qa(cfg,store,binding,action,enabled)
         release_worker_grant(area, cfg["project"], action_id)
     return action
 

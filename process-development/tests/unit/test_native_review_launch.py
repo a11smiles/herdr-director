@@ -33,7 +33,7 @@ class NativeReviewLaunchTests(unittest.TestCase):
             sent.append((head, spec, command, files, action["status"], writable))
             return "terminal"
         with patch("kit.runtime.reviewer_launch.send_reviewer", send_reviewer), \
-                patch.object(worker, "result", side_effect=lambda cfg, store, receipt, subject: receipt):
+                patch.object(worker, "result", side_effect=lambda cfg, store, receipt, subject, **kw: receipt):
             receipt = self.review()
         head, spec, command, files, status, writable = sent[0]
         self.assertEqual((head, spec["role"], status, writable), ("f" * 40, "reviewer", "reserved", False))

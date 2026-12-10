@@ -27,10 +27,10 @@ def reported_tests(area,receipt):
             continue
 
 
-INSPECTOR=("const fs=require('fs'),path=require('path'); const [pid,run,receipt]=process.argv.slice(1);"
+INSPECTOR=("const fs=require('fs'),path=require('path'); const [commands,pid,run,receipt]=process.argv.slice(1);"
            "try { const e=fs.readFileSync('/proc/'+pid+'/environ','utf8').split('\\0');"
            "const a=fs.readFileSync('/proc/'+pid+'/cmdline','utf8').split('\\0').slice(0,-1);"
-           "const approved=JSON.parse(fs.readFileSync('/run/process-grant/qa-commands.json','utf8'));"
+           "const approved=JSON.parse(fs.readFileSync(commands,'utf8'));"
            "const match=approved.some(c=>(c[0]===a[0]||c[0]===path.basename(a[0]||''))&&"
            "JSON.stringify(c.slice(1))===JSON.stringify(a.slice(1)));"
            "console.log(e.includes('PROCESS_TEST_RUN='+run)&&e.includes('PROCESS_TEST_RECEIPT='+receipt)&&match?'live':'gone');"
@@ -59,18 +59,18 @@ def inspect_container(docker,selection,container,prior):
     return info,None
 
 
-def granted_container(info,container,cfg,area):
+def granted_container(info,container,cfg,owner_area):
     """The container is the worker image and mounts exactly this receipt's grant read-only."""
     return (info["Id"]==container and info["Image"]==cfg["workerImage"] and any(
-        m["Destination"]=="/run/process-grant" and Path(m["Source"]).resolve()==(area/"grant").resolve() and not m["RW"]
+        m["Destination"]=="/run/process-grant" and Path(m["Source"]).resolve()==(owner_area/"grant").resolve() and not m["RW"]
         for m in info["Mounts"]))
 
 
-def observe_runs(docker,container,info,seen,prior,receipt):
+def observe_runs(docker,container,info,seen,prior,receipt,commands):
     """running when any recorded run is a live approved command, exited when the prior run is gone, else unknown."""
     exited=False
     for ident,pid in seen.items():
-        result=docker("exec",container,"node","-e",INSPECTOR,str(pid),ident,receipt).strip() if info["State"]["Running"] else "gone"
+        result=docker("exec",container,"node","-e",INSPECTOR,commands,str(pid),ident,receipt).strip() if info["State"]["Running"] else "gone"
         if result=="live":
             return dict(state="running",run=ident,pid=pid,container=container)
         if prior and ident==prior["run"] and result=="gone":
@@ -78,14 +78,16 @@ def observe_runs(docker,container,info,seen,prior,receipt):
     return dict(state="exited",**prior) if exited else dict(state="unknown")
 
 
-def command_state(cfg,receipt,prior=None,*,run=subprocess.run):
+def command_state(cfg,receipt,prior=None,*,lead=None,run=subprocess.run):
     area=action_area(cfg,receipt)
     reports=list(reported_tests(area,receipt))
     if not reports and prior is None:
         return dict(state="unknown")
     def docker(*arguments):
         return run(["docker",*arguments],timeout=12,capture_output=True,text=True,check=True).stdout
-    selection=("ps","-aq","--no-trunc","--filter","label=process.worker="+receipt,"--filter",
+    owner_area=action_area(cfg,lead) if lead else area
+    commands="/run/process-grant/"+("team-stages/"+receipt+"/grant/" if lead else "")+"qa-commands.json"
+    selection=("ps","-aq","--no-trunc","--filter","label=process.worker="+(lead or receipt),"--filter",
                "label=process.worker.project="+cfg["project"])
     container,early=find_container(docker,selection,prior)
     if early:
@@ -93,14 +95,14 @@ def command_state(cfg,receipt,prior=None,*,run=subprocess.run):
     info,early=inspect_container(docker,selection,container,prior)
     if early:
         return early
-    if not granted_container(info,container,cfg,area):
+    if not granted_container(info,container,cfg,owner_area):
         return dict(state="unknown")
     seen={row["run"]:row["pid"] for row in reports}
     if prior:
         if prior["container"]!=container:
             return dict(state="unknown")
         seen[prior["run"]]=prior["pid"]
-    return observe_runs(docker,container,info,seen,prior,receipt)
+    return observe_runs(docker,container,info,seen,prior,receipt,commands)
 
 
 def still_owned(live,state,receipt,subject,enabled):
@@ -129,6 +131,8 @@ def stop_worker(cfg,store,receipt,identity,owned):
 def release_stalled_qa(cfg,store,receipt,enabled):
     _,state=store.read()
     row=state["actions"][receipt]
+    if row.get("architectRequest",{}).get("selfStage")=="qa":
+        return
     subject=(row.get("missingVerdict") or {}).get("exitedTest")
     def owned(live):
         return still_owned(live,state,receipt,subject,enabled)

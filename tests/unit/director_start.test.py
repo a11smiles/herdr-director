@@ -50,7 +50,7 @@ class StartPromptTests(unittest.TestCase):
         with patch.dict(os.environ,env,clear=True), patch.object(sys,"stdin",io.StringIO(event)), \
              patch.object(sys,"argv",[str(helper),"--claude-prompt"]), \
              patch.object(Path,"is_dir",lambda path:str(path) in mounts), \
-             patch.dict(main.__globals__,route=route), \
+             patch.dict(main.__globals__,submit_start=route), \
              contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(main(),0)
             if route.called:
@@ -68,6 +68,27 @@ class StartPromptTests(unittest.TestCase):
         for mount in ("/run/process-requests", "/run/process-grant"):
             with self.subTest(mount=mount):
                 self.prompt("start", {"HC_TERMINAL_ID":"t2"}, [mount]).assert_not_called()
+
+
+class StartSubmissionTests(unittest.TestCase):
+    def test_slow_start_does_not_hold_the_prompt_or_spawn_a_second_request(self):
+        helper=Path(__file__).resolve().parents[2]/"director/bin/director-start"
+        submit=runpy.run_path(str(helper))["submit_start"]
+        with tempfile.TemporaryDirectory() as scratch, patch.object(Path,"home",return_value=Path(scratch)), \
+                patch.object(subprocess,"Popen") as spawn:
+            # Keep the child's inherited lock live until the second prompt has returned.
+            held=[]
+            def inherit(*args,pass_fds,**kwargs):
+                held.append(os.dup(pass_fds[0]))
+            spawn.side_effect=inherit
+            try:
+                self.assertIn("submitted",submit(scratch,"t7"))
+                self.assertIn("already pending",submit(scratch,"t7"))
+                self.assertEqual(spawn.call_count,1)
+                self.assertTrue(spawn.call_args.kwargs["start_new_session"])
+            finally:
+                for fd in held:
+                    os.close(fd)
 
 
 class StartRoutingTests(unittest.TestCase):
@@ -111,7 +132,10 @@ class StartRoutingTests(unittest.TestCase):
         box = self.root/"box"
         self.enter(patch("runtime.director_channel.mailbox", return_value=box))
         invoke = self.enter(patch("subprocess.run"))
-        self.assertEqual(self.route(self.root,"t2"), "Started org/test in t2.")
+        invoke.return_value.stdout=json.dumps({"bootstrap":{"action":{"next":"route-owner-decision",
+            "issue":413,"reason":"stage limit reached"}}})
+        self.assertEqual(self.route(self.root,"t2"),
+                         "Director org/test in t2. Task #413 requires an owner decision (stage limit reached).")
         invoke.assert_called_once()
         self.assertEqual(invoke.call_args.args[0],[self.root/".process/bin/process-director","start"])
         self.assertEqual(invoke.call_args.kwargs["env"]["PROCESS_DIRECTOR_REQUESTS"],str(box/"requests"))

@@ -63,6 +63,9 @@ def launch_pending(channel,area,owner,epoch,key,row):
     issue=row["issue"]
     if under_review(live,issue):
         return True
+    lead=live["actions"].get(live.get("issueTeams",{}).get(key),{})
+    if lead.get("epoch")==epoch and lead["status"] in {"launched","acknowledged"}:
+        return False
     try:
         require_capacity(live,channel.broker.capacity,issue)
         if row["next"]=="recover-development":
@@ -136,7 +139,7 @@ def director_area(channel,state,locate=None):
 
 def track_assignments(state,now,deadline):
     """Refresh the journaled recovery entries; return the unfinished Tasks and whether anything changed."""
-    owner=state["owner"]
+    owner,epoch=state["owner"],state["epoch"]
     entries=state.setdefault("taskRecovery",{})
     changes=False
     pending={}
@@ -145,7 +148,9 @@ def track_assignments(state,now,deadline):
             current=assignment(state,key,task)
             recorded=entries.get(key,{})
             if current["source"]!=recorded.get("source"):
-                entries[key]=dict(current,due=now+deadline,escalationOwner=owner["terminal"])
+                team=state["actions"].get(state.get("issueTeams",{}).get(key),{})
+                target=team.get("terminal") if team.get("epoch")==epoch and team.get("status")=="acknowledged" else None
+                entries[key]=dict(current,due=now+deadline,escalationOwner=target or owner["terminal"])
                 changes=True
             pending[key]=entries[key]
     for key in set(entries)-set(pending):
@@ -194,9 +199,14 @@ def send_reminder(channel,key,row,owner,epoch,now,send=None):
             or assignment(current,key,current["tasks"][key])["source"]!=row["source"]):
         return
     record["escalation"]=dict(state="claimed",at=now)
+    lead=current["actions"].get(current.get("issueTeams",{}).get(key),{})
+    record["escalationOwner"]=(lead["terminal"] if lead.get("epoch")==epoch and
+                               lead.get("status")=="acknowledged" else owner["terminal"])
     channel.store.append(tip,current)
     try:
-        delivered=(send or subprocess.run)(["hc","send",owner["terminal"],"start"],capture_output=True,timeout=15)
+        target=record["escalationOwner"]
+        delivered=(send or subprocess.run)(["hc","send",target,"start" if target==owner["terminal"] else "resume"],
+                                           capture_output=True,timeout=15)
         outcome="sent" if delivered.returncode==0 else "send-failed"
     except (OSError,subprocess.SubprocessError):
         outcome="delivery-unconfirmed"

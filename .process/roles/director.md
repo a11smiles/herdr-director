@@ -7,8 +7,9 @@ applicable instructions and unfinished assignments.
 
 Follow the [Herdr selection procedure](../workflows/herdr-task-session.md) for the current iteration's readiness, dependency, review,
 resource and file-claim checks. Apply this project's cap to distinct issues in
-progress. Assign each issue one Herdr session and each agent its own role-and-issue
-tab within that session. The broker owns reservations and verifies Herdr
+progress. Assign each issue to its application architect. The architect owns
+the Herdr issue session and dispatches its specialists into role-and-issue
+tabs. The broker owns reservations and verifies Herdr
 delivery before counting a launch as received. Preserve a Task's approved plan,
 branch and evidence when advancing it. The same Task can use each stage at
 most five times. A context clear, branch rename or replacement worker carries

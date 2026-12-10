@@ -118,6 +118,12 @@ def write_qa(binding,issue,raw):
             raise Refused(f"QA ledger update needs readback (exit {result.returncode})")
 
 
+class DeliveryCheckFailed(Refused):
+    def __init__(self,gaps):
+        self.gaps=gaps
+        super().__init__("project delivery check refused this PR head")
+
+
 def fetch_verified_head(root,pr,head):
     git(root,"fetch","--no-tags","origin",f"refs/pull/{pr}/head")
     if git(root,"rev-parse","FETCH_HEAD^{commit}")!=head:
@@ -138,7 +144,13 @@ def run_status_writer(root,command,issue,status,head,fence):
             git(root,"worktree","remove","--force",worktree)
 
 
-def confirm_status_reply(reply,issue,status):
+def confirm_status_reply(reply,issue,status,pr=None):
+    lines=reply.stderr.decode(errors="replace").splitlines()
+    prefix=f"- PR #{pr}: "
+    if (reply.returncode==2 and len(lines)>1 and
+            lines[0]==f"Refused: #{issue} can't be {status} until delivery-check passes on its PR at the pushed head:"
+            and all(line.startswith(prefix) for line in lines[1:])):
+        raise DeliveryCheckFailed([line[len(prefix):] for line in lines[1:]])
     if reply.returncode or f"#{issue} Status: {status}" not in reply.stdout.decode().splitlines():
         raise Refused(f"project Complete writer needs readback (exit {reply.returncode})")
 
@@ -148,7 +160,7 @@ def write_status(binding,issue,status,pr,head,fence):
     root = Path(binding["root"]).resolve(strict=True)
     command = registered_program(binding, "setStatus")
     fetch_verified_head(root,pr,head)
-    confirm_status_reply(run_status_writer(root,command,issue,status,head,fence),issue,status)
+    confirm_status_reply(run_status_writer(root,command,issue,status,head,fence),issue,status,pr)
 
 
 def failed_completion_gates(packet):
@@ -205,6 +217,9 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
     status = binding["project"]["tracker"]["completion"]["status"]
     starting = current_status(binding,issue)
     pull = inspect(binding,pr,head,include_body=True)
+    self_checked = signed.get("verificationKind")=="architect-self-check"
+    if self_checked and (pull.get("checkRollup") in (None,"PENDING") or pull["pendingChecks"]):
+        return dict(next="await-task-checks",checks=pull["pendingChecks"],head=head,rollup=pull.get("checkRollup"))
     if not handoff_unchanged(pull,binding,qa):
         raise Refused("PR changed after the architect handoff")
     already_written = starting in binding["project"]["tracker"]["completion"]["finished"]
@@ -213,6 +228,17 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
     task_source = evidence(binding,issue,pr,head)
     if [r["text"] for r in task_source["criteria"]]!=[r["criterion"] for r in qa["criteria"]]:
         return dict(next="reconcile-task-criteria",head=head)
+    parent=task_source.get("parent")
+    if parent and f"Refs #{parent}" not in (line.strip() for line in pull["body"].splitlines()):
+        from .task_publication import update_description
+        amended=pull["body"].rstrip("\n")+f"\n\nRefs #{parent}\n"
+        fence()
+        if inspect(binding,pr,head,include_body=True)!=pull:
+            raise Refused("PR changed before adding the Task parent reference")
+        update_description(binding,pr,amended)
+        if inspect(binding,pr,head,include_body=True)["body"]!=amended:
+            raise Refused("Task parent reference requires hosted readback")
+        return dict(next="await-task-checks",pr=pr,head=head,checks=["pr-metadata"])
     with checkout(binding) as trusted:
         if qa_ledger_stale(task_source,qa,head):
             fence()
@@ -237,6 +263,11 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
             return metadata_finding(issue,pr,head,pull["body"],initial,sticky,storage)
         if initial.get("malformed"):
             return correction()
+        if pull.get("checkRollup")=="FAILURE" and initial.get("valid"):
+            from .metadata_correction import recheck_corrected_metadata
+            retry=recheck_corrected_metadata(trusted,pr,head,fence)
+            if retry:
+                return dict(next="await-task-checks",checks=["pr-metadata"],head=head,metadataRun=retry)
         review = initial["evidence"]["risk"]["intermediate"]
         recorded = task.get("securityReview") or {}
         current_review = recorded.get("head")==head and bool(recorded.get("base")) and recorded["base"]==pull.get("baseOid")
@@ -247,6 +278,15 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
         if (needs_review and review["verdict"]!="passed") or ((needs_review or followup) and
                 (not current_review or recorded.get("verdict")!="pass")):
             return dict(next="review-task-security",head=head,pr=pr)
+        if (current_review and recorded.get("verdict")=="pass" and review["verdict"]=="passed"
+                and initial["evidence"]["risk"].get("securityReview")=="completed"
+                and "needs a completed security review" in initial.get("validationReport","")):
+            fence()
+            refresh(trusted,pr,head,derived_security=True)
+            pull=inspect(trusted,pr,head,include_body=True)
+            if pull["state"]!="OPEN" or pull["base"]!=binding["branch"] or qa["report"] not in pull["body"]:
+                raise Refused("PR changed during security metadata refresh")
+            initial=metadata(trusted,pr,head)
         if followup and pull["unresolved"]:
             action=state["actions"][recorded["action"]]
             packet=json.loads(read_plan(storage,action["evidence"]))
@@ -256,12 +296,23 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
             resolve_verified(trusted,action,packet,report,pull["unresolved"],fence)
         if initial.get("valid") is False:
             return correction()
+        if self_checked and pull.get("checkRollup") not in {"SUCCESS","FAILURE","ERROR"}:
+            return dict(next="await-task-checks",checks=pull["pendingChecks"],head=head,rollup=pull.get("checkRollup"))
         try:
             packet = measure(trusted,issue,pr,head)
         except ReviewChecksPending as pending:
             return dict(next="await-task-checks",checks=pending.names,head=head)
         pull = packet["pull"]
         failed = failed_completion_gates(packet)
+        if self_checked and pull.get("checkRollup") not in {"SUCCESS","FAILURE"} and "checks" not in failed:
+            failed.append("checks")
+        if "provenance" in failed:
+            claims=[row for row in packet["provenance"]["claims"] if row["verdict"]=="FAILED"]
+            start=pull["body"].find(qa["report"])
+            if claims and start>=0 and any(start<=row["start"]<row["end"]<=start+len(qa["report"]) for row in claims):
+                finding=dict(issue=issue,pr=pr,head=head,gate="provenance",claims=claims,report=qa["report"])
+                return dict(next="correct-provenance-report",head=head,reportOwner="qa",
+                            digest=save_bytes(storage,canonical(finding)))
         if failed:
             return dict(next="resolve-task-gates",head=head,failed=failed,evidence=save_bytes(storage,canonical(packet)))
         fence()
@@ -269,7 +320,10 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
             raise Refused("task PR changed before its Complete write")
         if already_written:
             return dict(next="complete",pr=pr,head=head,status=starting)
-        write(trusted,issue,status,pr,head,fence)
+        try:
+            write(trusted,issue,status,pr,head,fence)
+        except DeliveryCheckFailed as refusal:
+            return dict(next="resolve-task-gates",pr=pr,head=head,failed=["delivery-check"],problems=refusal.gaps)
     if current_status(binding,issue)!=status or inspect(binding,pr,head)["head"]!=head:
         raise Refused("Complete was not confirmed on the verified task head")
     return dict(next="complete",pr=pr,head=head,status=status)

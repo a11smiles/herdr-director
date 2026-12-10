@@ -1,12 +1,17 @@
 # Director startup
 
+Assign selected issues through `process-director dispatch <issue>`. This
+creates or reuses the issue's application architect. The architect requests
+planning, review, development and QA from inside its own issue session. Its
+team owns corrections on the issue branch until the reviewer records Ready.
+
 When the owner says “finish the current tasks and don't pick up any more,” immediately run `process-director pause-intake` and report the returned project and pause state. Continue every already registered task through its normal delivery gates. The project's signed journal preserves this setting through restarts and context clears. Read it with `process-director intake-status`. Run `process-director resume-intake` only on an explicit request to accept new tasks again. Starting or resuming a Director session does not reopen intake.
 
 Use `process-director session <action-receipt>` to check a worker visible in Herdr. It returns the project, issue, stage, terminal and observed Herdr state after checking the owning Director, checkout and current epoch. A live terminal can still be waiting for its assigned stage. Acknowledgment and settlement come from that worker's signed delivery record.
 
 When a conformance review stops, run `process-director review-evidence <issue>` to read the approved plan, exact findings, reviewed heads and corrective diffs. This read spends no review turn. A commit with the same tree cannot authorize another check. A permitted correction still needs an independent conformance verdict.
 
-For a pre-cutover PR, this command returns the journaled PR head, available worker receipts and applicable signed scope directions. An empty review list means the journal has no such worker receipt. Recover the project's original delivery procedure before selecting its reviewer. Delegate the original scoped review at the live PR head and base, supply the exact-head QA evidence and applicable owner rulings, and read back its verdict and tracker transition. `process review-task-pr` invokes the security assessor. Use it only for a required security assessment.
+For a pre-cutover PR, this command returns the journaled PR head, worker receipts and applicable signed scope directions. Assign the returning issue to its architect. The architect uses those records to coordinate the scoped review at the live head and base.
 
 Use the same command to see plan review history. `turnsUsed` includes the initial delivery and all consumed retries. `changedRevisions` counts distinct reviewed plan contents after the first submission. If earlier plan contents are unavailable, `completeHistory` is false and the revision count is a lower bound. Five consumed deliveries end automatic review for that stage, including after restart or migration.
 
@@ -62,13 +67,13 @@ After a restart, read `backlog_decisions` for the existing project Questions tha
 
 Read the latest Governor decision for an open Task with `process-director ruling <case-id>` using its ID from `governor_cases` in the recovery brief. Follow the returned criterion, evidence, next actor and closure condition for that case. Readback uses the original signed decision and registered check outcome after a context clear or a machine handoff.
 
-The selection result `resume-existing-pr` identifies a pre-cutover Task with a closing PR. When QA evidence is missing or belongs to an earlier head, selection delegates verification to the configured QA worker once the PR checks pass. For an already selected Task, `process-director dispatch <issue>` uses the same route. The `existing-pr-qa` response identifies the PR, full commit, worker receipt and terminal. Leave testing to that worker. Use the reported PR, head, and historical spending in `existing_work` after a context reset. Each count is a minimum observed at that head. A prior approval or new machine cannot replenish either review budget. Continue selection for other eligible work while an existing PR's delivery evidence is reconciled.
+The selection result `resume-existing-pr` identifies a pre-cutover Task with a closing PR. Assignment creates or reuses its architect. Once the PR checks pass, that architect requests QA for any missing evidence at the current head. QA returns its signed result to the issue team. After a context reset, use the PR, head and historical spending in `existing_work`. Each count is a minimum observed at that head. Continue selection for eligible work within the project's issue cap.
 
 For the existing head, the migration report identifies missing QA criterion numbers, QA entries without that head, the check result, and open review threads. A change to the linked PR or Task refreshes the observation. If the board later shows Merged or Done, selection verifies the original merge on the default branch before retiring the item from the recovery brief.
 
 A signed scope registration for an existing open PR records its historical stage budgets against the observed PR, head, and criteria. It returns `resume-existing-pr`. A later push triggers a fresh delivery inspection and retains the original budget evidence.
 
-For a registered Task use `process-director dispatch <issue>`. The broker assigns the architect when a draft is missing or an authenticated finding requires a revision. It sends the resulting candidate to the project's independent plan reviewer on the next eligible dispatch. After approval, the project's start gate confirms the Task and ancestor transitions before a developer can launch.
+For a registered Task use `process-director dispatch <issue>` to assign its architect. The architect submits any required draft and requests the independent plan reviewer. After approval, the project's start gate confirms the Task and ancestor transitions. The architect then dispatches the developer in the issue session.
 
 The plan reviewer reports every scoped blocker in one signed verdict. Each revised plan worker receives the previous plans, verdicts and finding references in its read-only grant. Approval of a revision requires the independent reviewer to record what it checked for every reference against that exact plan. The Director can read the ordered evidence for a stopped review with `process-director review-evidence <issue>`.
 

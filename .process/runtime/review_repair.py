@@ -71,11 +71,12 @@ def rejection_for_assignment(state, observation):
 
 
 def admit_repair(state, issue, rejection, epoch):
+    from .issue_team import intake_blocks_member
     from .dispatch import reserve
     check_epoch(state, epoch)
     observed = state.get("migrationInventory", {}).get(str(issue), {})
     current = rejection_for_assignment(state, dict(observed, issue=issue))
-    if (not rejection or state.get("taskIntakePaused") or str(issue) in state.get("tasks", {})
+    if (not rejection or intake_blocks_member(state,issue) or str(issue) in state.get("tasks", {})
             or not current or str(issue) in state.get("landedTasks", {})):
         raise Refused("train repair requires the current issue and rejected PR revision")
     history = state["stages"].get(f"{issue}/development", [])
@@ -88,13 +89,17 @@ def admit_repair(state, issue, rejection, epoch):
     if current != rejection:
         raise Refused("train repair requires the current rejection")
     cause = "train-repair/" + hashlib.sha256(canonical([issue, observed["pr"], observed["head"], rejection])).hexdigest()
-    for receipt in state["stages"].get(f"{issue}/development", []):
-        previous = state["actions"][receipt]
-        if previous["cause"] == cause and previous.get("disposition") in {"interrupted", "revision-required"}:
-            cause = "repair-recovery/" + receipt
-    action = reserve(state, issue, "development", cause, epoch, train_repair=True)
+    action = reserve(state, issue, "development", repair_cause(state,issue,cause), epoch, train_repair=True)
     action.update(trainRejection=rejection, repairPr=observed["pr"], inputHead=observed["head"])
     return action
+
+
+def repair_cause(state,issue,cause):
+    for receipt in state["stages"].get(f"{issue}/development", []):
+        previous = state["actions"][receipt]
+        if previous["cause"] == cause and previous.get("disposition") in {"interrupted", "revision-required", "not-delivered"}:
+            cause = "repair-recovery/" + receipt
+    return cause
 
 
 def conflict_reference(storage, rejection):
@@ -133,12 +138,15 @@ def prepare_repair_checkout(cfg, action):
             or pulls[0]["head"]!=action["inputHead"] or pulls[0]["base"]!=binding["branch"]
             or (pulls[0]["headRepository"] or "").casefold()!=cfg["project"].casefold()):
         raise Refused("repair checkout requires the registered task's current PR head")
-    task = task_evidence(binding, action["issue"], action["repairPr"], action["inputHead"])
+    criterion_repair = bool(action.get("qaRejection") or action.get("deliveryRejection") or action.get("conformanceRejection"))
+    task = task_evidence(binding, action["issue"], action["repairPr"], action["inputHead"], require_ticked=not criterion_repair)
     if task["criterionProblems"] or not task["criteria"]:
         raise RepairCriteriaMissing("repair requires the linked Task's written acceptance criteria")
     pinned = materialize_source(cfg, dict(ref=f"refs/pull/{action['repairPr']}/head", revision=action["inputHead"]))
+    if criterion_repair:
+        return dict(root=pinned["repository"],branch=pulls[0]["branch"],criteria=[row["text"] for row in task["criteria"]])
     reference = conflict_reference(Path(cfg["witness"]).with_suffix(".build-evidence"), action["trainRejection"])
-    return dict(root=pinned["repository"], repairReference=materialize_source(cfg,reference),
+    return dict(root=pinned["repository"],branch=pulls[0]["branch"], repairReference=materialize_source(cfg,reference),
                 criteria=[row["text"] for row in task["criteria"]])
 
 
@@ -154,6 +162,109 @@ def delegate_repair(channel, issue, rejection):
         return deliver_repair(channel, issue, rejection)
     except BudgetExhausted as error:
         return dict(issue=issue, next="route-owner-decision", stage="development", reason=str(error))
+
+
+def verified_repair_source(cfg,action,*,load=prepare_repair_checkout):
+    import subprocess
+    from .effects import NotDelivered
+    try:
+        source=load(cfg,action)
+    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+        raise NotDelivered("repair checkout preparation failed before developer launch") from error
+    if source["criteria"]!=action["criteria"]:
+        raise NotDelivered("the rejected criteria changed before developer assignment")
+    return source
+
+
+def delegate_criterion_repair(channel,issue,verdict):
+    from .admission import check_files,resource_scope
+    from .broker import require_capacity
+    from .config import project_binding
+    from .dispatch import reserve
+    from .effects import deliver
+    from .harness import launch_argv
+    from .issue_team import rejected_criterion
+    from .migration import existing_plan_gate,inspect_plan_records
+    from .reviewer_launch import send_reviewer,verify_existing_qa
+    cfg,store=channel.cfg,channel.store
+    binding=project_binding(cfg["worktree"])
+    _,state=store.read()
+    pull=state["migrationInventory"][str(issue)]
+    delivery=verdict["stage"]=="delivery-review"
+    native=verdict["stage"]=="native-review"
+    storage=Path(cfg["witness"]).with_suffix({ "delivery-review":".review-evidence",
+                "native-review":".native-reviews","qa":".qa-evidence"}[verdict["stage"]])
+    report=json.loads(read_plan(storage,verdict["assessment"]))
+    if native:
+        from .native_review_worker import verify_verdict
+        from .native_review_permits import stopped_native
+        from .pull_review import task_evidence
+        packet=json.loads(read_plan(storage,verdict["evidence"]))
+        verify_verdict(packet,verdict,report,"revision-required")
+        if (verdict["ordinal"]>=5 or stopped_native(state,f"{issue}/conformance")):
+            return dict(next="route-owner-decision",stage="conformance",issue=issue,receipt=verdict["id"],
+                        reason="The signed conformance history has reached its review stop.")
+        task=task_evidence(binding,issue,pull["pr"],pull["head"])
+        if packet["publication"]!=verdict["adoptedConformance"] or task["base"]!=packet["publication"]["base"]:
+            raise Refused("conformance correction requires the measured publication and base")
+        criteria=[r["text"] for r in task["criteria"]]
+    elif delivery:
+        from .delivery_review import verify_assessment
+        packet=json.loads(read_plan(storage,verdict["evidence"]))
+        verify_assessment(packet,verdict,report,"revision-required")
+        criteria=[row["text"] for row in packet["task"]["criteria"]]
+    else:
+        if verify_existing_qa(verdict,report,"revision-required")=="recheck":
+            # Older receipts predate the stored distinction between a failed and an unverified criterion.
+            tip,current=store.read()
+            prior=current["actions"].get(verdict["id"])
+            if (not channel.enabled() or current["epoch"]!=state["epoch"] or current["owner"]!=state["owner"]
+                    or prior!=verdict or rejected_criterion(current,issue,current["migrationInventory"][str(issue)])!=verdict):
+                raise Refused("QA recheck lost its signed finding or project owner")
+            prior["qaFollowup"]="recheck"
+            store.append(tip,current)
+            return dict(next="dispatch-role",issue=issue,role=cfg["targets"]["qa"]["role"],head=pull["head"])
+        criteria=verdict["criteria"]
+    live_pulls=[p for p in linked_pull_inventory(binding,issue)["pulls"] if p["state"]=="OPEN"]
+    if len(live_pulls)!=1 or (live_pulls[0]["pr"],live_pulls[0]["head"])!=(pull["pr"],pull["head"]):
+        raise Refused("QA correction requires the rejected PR head")
+    observed=live_pulls[0]
+    gate=pull.get("planGate") or {}
+    if not (gate.get("approved") and gate.get("files")):
+        from .pull_review import task_evidence
+        observed["planRecords"]=inspect_plan_records(binding,observed,issue)
+        observed["delivery"]={"base":task_evidence(binding,issue,pull["pr"],pull["head"])["base"]}
+        gate=existing_plan_gate(binding,issue,observed)
+    if not gate.get("approved") or not gate.get("files"):
+        raise Refused("QA correction requires the approved plan's file scope")
+    paths=resource_scope(dict(files=gate["files"],sql=False,heavy=False))["files"]
+    from .scope_intake import commit_instructions,delivery_lane
+    lane=delivery_lane(cfg,pull)
+    kind="conformance" if native else "delivery" if delivery else "qa"
+    cause=repair_cause(state,issue,kind+"-correction/"+verdict["id"])
+    def admit(live,number,stage,reason,epoch):
+        prior=live["migrationInventory"][str(number)]
+        if (not channel.enabled() or live["owner"]!=state["owner"] or rejected_criterion(live,number,prior)!=verdict):
+            raise Refused("QA correction lost its owning issue or revision")
+        require_capacity(live,channel.broker.capacity,number)
+        claims,_=check_files(binding,live,number,paths)
+        action=reserve(live,number,stage,reason,epoch,qa_repair=True)
+        action[kind+"Rejection"]=verdict["id"]
+        action.update(repairPr=prior["pr"],inputHead=prior["head"],
+                      criteria=criteria,approvedRepairFiles=paths,repairFiles=claims,deliveryLane=lane)
+        return action
+    def send(action):
+        source=verified_repair_source(cfg,action)
+        spec=cfg["targets"]["development"]
+        brief=("Acknowledge your assignment with process-worker ack. Read packet.json in the grant. "
+               "Correct the failed criteria on the assigned PR branch within the approved file scope. "
+               "Run the affected tests and submit the corrected commit with process-worker settle approved.")
+        brief+=commit_instructions(action.get("deliveryLane"),issue)
+        command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
+        return send_reviewer(cfg,store,channel.enabled,source,action["inputHead"],spec,command,
+                             {"packet.json":canonical({"deliveryReview" if delivery else kind:report,
+                                                       "files":paths,"plan":gate["plan"]})},action,writable=True)
+    return deliver(store,issue,"development",cause,state["epoch"],send,admit=admit)
 
 
 def repair_decision(action, rejection):

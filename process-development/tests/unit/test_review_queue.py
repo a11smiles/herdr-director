@@ -409,7 +409,7 @@ class ListingTests(GhTests):
         self.assertEqual((issues, total, read), ([1], 7, 4))
         self.assertEqual(len(hub.calls), 2)
         self.assertEqual([c[1].get("first") for c in hub.calls], [100, 50])
-        self.assertEqual(hub.calls[0][1]["filter"], '"Status":"Complete"')
+        self.assertEqual(hub.calls[0][1]["filter"], 'status:"Complete"')
         self.assertNotIn("after", hub.calls[0][1])
         self.assertEqual(hub.calls[1][1]["after"], "2")
 

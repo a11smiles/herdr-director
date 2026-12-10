@@ -60,7 +60,8 @@ class SendReviewerTests(unittest.TestCase):
         grant = self.target.parent / "grant"
         self.assertEqual((grant / "a.json").read_bytes(), b"1")
         self.assertEqual((grant / "b.patch").stat().st_mode & 0o777, 0o444)
-        self.m["checkout"].assert_called_once_with("/co", "/src", "o/r", self.action["id"], HEAD, writable=False)
+        self.m["checkout"].assert_called_once_with("/co", "/src", "o/r", self.action["id"], HEAD, writable=False,
+                                                     branch=None)
         helper = self.m["helper"].call_args
         self.assertEqual(helper.args[0], "director")
         self.assertEqual(helper.args[1], "review-" + self.action["id"][:20])
@@ -75,11 +76,11 @@ class SendReviewerTests(unittest.TestCase):
     def test_repair_and_prior_work_reviews_fetch_their_references_into_the_checkout(self):
         fetch = patch("kit.runtime.train_source.git").start()
         self.addCleanup(patch.stopall)
-        repair = dict(self.action, repairPr=4)
+        repair = dict(self.action, repairPr=4, trainRejection=True)
         self.send(action=repair, source=dict(root="/src", repairReference=dict(repository="/ref", revision="rev")))
         self.assertEqual(fetch.call_args.args[0], self.target)
         self.assertEqual(fetch.call_args.args[-1], "rev:refs/process/repair-target")
-        self.assertEqual(self.m["issue_grant"].call_args.kwargs, dict(base=HEAD, criteria=["c"]))
+        self.assertEqual(self.m["issue_grant"].call_args.kwargs, dict(base=HEAD, criteria=["c"], lane=None))
         fetch.reset_mock()
         prior = dict(self.action, stage="prior-work-review")
         self.send(action=prior, source=dict(root="/src", priorWorkRefs=["refs/a", "refs/b"]))

@@ -30,6 +30,12 @@ class Store:
 
 class RepairWorkerReturnTests(unittest.TestCase):
     def test_signed_repair_publishes_to_the_existing_issue_branch(self):
+        self.verify_repair(qa_rejection=False)
+
+    def test_rejected_qa_returns_a_corrected_commit_on_the_same_branch_to_independent_qa(self):
+        self.verify_repair(qa_rejection=True)
+
+    def verify_repair(self,qa_rejection):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo = root / "work"
@@ -53,7 +59,20 @@ class RepairWorkerReturnTests(unittest.TestCase):
             state.update(epoch=1,owner=dict(machine="m",terminal="director"),
                          migrationInventory={"413":dict(pr=440,head=base,next="resume-existing-pr")},
                          repairQueue=dict(epoch=1,routes=[dict(issue=413,next="verify-existing-pr",trainRejection=rejection)]))
-            action = admit_repair(state,413,rejection,1)
+            if qa_rejection:
+                from kit.runtime.dispatch import reserve
+                from kit.runtime.issue_team import team_status
+                from types import SimpleNamespace
+                state.pop("repairQueue")
+                qa=reserve(state,413,"qa","existing-pr-qa/original",1,existing_qa=base)
+                qa.update(status="settled",disposition="revision-required",assessment="c"*64,
+                          existingPr=440,inputHead=base,terminal="qa")
+                channel=SimpleNamespace(cfg={"targets":{"development":{"role":"developer"},"qa":{"role":"qa-analyst"}}})
+                self.assertEqual(team_status(channel,state,413)["role"],"developer")
+                action=reserve(state,413,"development","qa-correction/"+qa["id"],1,qa_repair=True)
+                action.update(qaRejection=qa["id"],repairPr=440,inputHead=base,approvedRepairFiles=["model.md"])
+            else:
+                action = admit_repair(state,413,rejection,1)
             record_launch(state,action["id"],1,"worker")
             area = action_area(cfg,action["id"])
             area.mkdir(parents=True)
@@ -103,6 +122,22 @@ class RepairWorkerReturnTests(unittest.TestCase):
                 self.assertEqual(git(remote,"ls-remote","--refs",remote,"refs/notes/agent"),"")
                 receive(cfg,store,action["id"],enabled=lambda:True)
             self.assertEqual((receipt["status"],git(remote,"rev-parse","task-413")),("settled",head))
+            refreshed=store.state["migrationInventory"]["413"]
+            self.assertEqual((refreshed["pr"],refreshed["head"]),(440,head))
+            from kit.runtime.review_repair import rejection_for_assignment
+            self.assertIsNone(rejection_for_assignment(store.state,dict(refreshed,issue=413)))
             self.assertEqual(git(remote,"rev-parse","main"),base)
             self.assertEqual(json.loads(git(remote,"notes","--ref=agent","show",head)), json.loads(note))
             retire(store.read()[1],"m","replacement","another-machine")
+            if qa_rejection:
+                from kit.runtime.reviewer_launch import verify_existing_qa
+                self.assertEqual(team_status(channel,store.state,413)["role"],"qa-analyst")
+                recheck=reserve(store.state,413,"qa","existing-pr-qa/corrected",store.state["epoch"],existing_qa=head)
+                self.assertNotEqual(recheck["id"],qa["id"])
+                recheck.update(existingPr=440,inputHead=head,criteria=["model.md contains corrected"])
+                observed=git(remote,"show","task-413:model.md")
+                report=dict(issue=413,pr=440,head=head,criteria=[dict(criterion=recheck["criteria"][0],
+                            result="passed" if observed=="corrected" else "failed",evidence=observed)])
+                verify_existing_qa(recheck,report,"approved")
+                with self.assertRaises(Refused):
+                    verify_existing_qa(recheck,dict(report,head=base),"approved")

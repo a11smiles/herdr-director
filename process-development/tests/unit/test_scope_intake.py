@@ -10,6 +10,22 @@ from test_effects import MemoryStore,intake_context
 
 
 class ScopeIntakeTests(unittest.TestCase):
+    def test_start_rechecks_a_not_ready_pull_with_stale_qa_before_the_inventory_timer(self):
+        store=MemoryStore()
+        row=dict(issue=7,status="Not Ready",parent=9)
+        head="a"*40
+        prior=dict(pr=81,head=head,row=row,observedAt=59,
+                   delivery=dict(checks="SUCCESS",draft=False,missingQa=[],qaWithoutExactHead=[1]))
+        store.state.update(owner=dict(machine="m"),scopeIntake=dict(issue=15,since="2026-12-01T00:00:00+00:00"),
+                           migrationInventory={"7":prior})
+        task=dict(id="I",state="OPEN",createdAt="2026-11-29T00:00:00Z",closedByPullRequestsReferences=dict(totalCount=1))
+        inventory=dict(next="resume-existing-pr",node="I",state="OPEN",pulls=[dict(state="OPEN",pr=81,head=head)])
+        with tempfile.TemporaryDirectory() as tmp:
+            result=register_selected(dict(witness=tmp+"/head",machine="m"),store,dict(slug="r"),
+                dict(issues=[row],iteration="week"),[],1,lambda:True,origin="startup",
+                observe=lambda *_:(task,["AC1"]),inspect=lambda *_:inventory,clock=lambda:60)
+        self.assertEqual(result["next"],"resume-existing-pr")
+
     def test_targeted_repair_refreshes_the_existing_pr_even_with_an_unchanged_tracker_row(self):
         store=MemoryStore()
         row=dict(issue=7,status="Not Ready",parent=9)
@@ -28,6 +44,12 @@ class ScopeIntakeTests(unittest.TestCase):
             self.assertEqual(first["next"],"resume-existing-pr")
             idle,ctx=consider()
             self.assertEqual((idle,ctx.legacy,inspect.call_count),(None,[7],1))
+            from kit.runtime.journal import Conflict
+            append=store.append
+            def busy_once(tip,state):
+                store.append=append
+                raise Conflict("another issue published a receipt")
+            store.append=busy_once
             result,_=consider(repair_issue=7)
             self.assertEqual((result["next"],result["issue"],result["pr"]),("resume-existing-pr",7,81))
             self.assertEqual(inspect.call_count,2)

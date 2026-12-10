@@ -75,31 +75,23 @@ class QueueContinuationTests(BootstrapFixture):
     def test_settled_existing_pr_qa_is_handed_off_or_recorded_finished_and_new_work_is_woken(self):
         state = self.store.state
         state["epoch"] = 1
-        state["actions"] = {k: dict(id=k, existingPr=True, stage="qa", status="settled", epoch=1, issue=i)
-                            for k, i in (("done", 1), ("seen", 2), ("open", 3), ("gone", 4))}
-        state["directorHandoffs"] = {"1": {"seen": "already-finished"}}
-        binding = dict(project=dict(tracker=dict(completion=dict(finished=["Done"]))))
-        statuses = {1: "Done", 3: "In Progress", 4: None}
+        state["actions"] = {"done": dict(id="done", existingPr=True, stage="qa", status="settled", epoch=1, issue=1)}
         sent = []
-        with patch("kit.runtime.config.project_binding", return_value=binding), \
-                patch("kit.runtime.task_completion.task_status", side_effect=lambda b, issue: statuses[issue]), \
-                patch.object(bootstrap, "deliver_handoff", side_effect=lambda *a: sent.append(a[3])), \
-                patch.object(bootstrap, "first_action", return_value=dict(action=dict(next="existing-pr-qa", status="launched",
-                                                                                  receipt="r1"))):
-            continue_queue(self.channel, self.root, self.owner, 1)
-            self.assertEqual(self.store.state["directorHandoffs"]["1"]["done"], "already-finished")
-            self.assertEqual(sent, ["open", "launch/r1"])
-            sent.clear()
-            for route in ("resume-existing-pr", "reconcile-existing-task-history"):
+        with patch.object(bootstrap, "deliver_handoff", side_effect=lambda *a: sent.append(a[3])):
+            for route in ("existing-pr-qa", "resume-existing-pr"):
+                with patch.object(bootstrap, "first_action", return_value=dict(action=dict(
+                        next=route, status="launched", receipt="r1", issues=[7], head="h"))):
+                    continue_queue(self.channel, self.root, self.owner, 1)
+            self.assertEqual(sent, [])
+            for route in ("reconcile-existing-task-history", "resolve-inconsistent-plan-history"):
                 with patch.object(bootstrap, "first_action", return_value=dict(action=dict(
                         next=route, issues=[7, 8], head="h"))):
                     continue_queue(self.channel, self.root, self.owner, 1)
-            self.assertIn("resume-existing-pr/[7, 8]/h", sent)
-            self.assertIn("reconcile-existing-task-history/[7, 8]/h", sent)
-            with patch.object(bootstrap, "first_action", return_value=dict(action=dict(
-                    next="resolve-inconsistent-plan-history", issue=9))):
-                continue_queue(self.channel, self.root, self.owner, 1)
-            self.assertIn("resolve-inconsistent-plan-history/[9]/", sent)
+            self.assertEqual(sent, ["reconcile-existing-task-history/[7, 8]/h",
+                                    "resolve-inconsistent-plan-history/[7, 8]/h"])
+        self.assertEqual(self.store.state["directorHandoffs"] if "directorHandoffs" in self.store.state else {}, {})
+        self.assertEqual(bootstrap.launched_issue(dict(next="existing-pr-qa", status="launched", terminal="t")), True)
+        self.assertEqual(bootstrap.launched_issue(dict(next="existing-pr-qa", status="launched")), False)
 
 
 class RecordAndStartGroupTests(BootstrapFixture):
@@ -178,7 +170,7 @@ class FirstActionRouteTests(BootstrapFixture):
                                                  terminal=None)}
         self.channel.recover_delivery = Mock(side_effect=lambda row: dict(row, transport="sent"))
         with patch.object(bootstrap, "find_launch", return_value=None), \
-                patch.object(bootstrap, "worker_launch_parent", return_value=None):
+                patch.object(bootstrap, "terminal_identity", return_value=("x", None)):
             action = self.start()["action"]
         self.channel.recover_delivery.assert_called_once()
         self.assertEqual((action["next"], action["receipt"], action["observed"]), ("reconcile-existing-action", "x", False))

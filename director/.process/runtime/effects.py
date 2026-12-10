@@ -2,9 +2,12 @@
 
 import time
 import subprocess
+from contextvars import ContextVar
 from .dispatch import Refused, check_epoch,record_launch, reserve
 from .journal import Conflict
 from .herdr import launched,name_desktop_worker,worker_launch_parent
+
+team_request=ContextVar("team_request",default=None)
 
 
 class NotDelivered(Refused):
@@ -19,6 +22,24 @@ def send_herdr(argv):
     terminal = launched(reply.stdout)
     name_desktop_worker(argv,terminal)
     return terminal
+
+
+def bind_architect(state,action):
+    request=team_request.get()
+    if request:
+        lead=state["actions"].get(request["lead"],{})
+        if (lead.get("issue")!=action["issue"] or lead.get("epoch")!=action["epoch"] or lead.get("status")!="acknowledged"
+                or state.get("issueTeams",{}).get(str(action["issue"]))!=lead["id"]):
+            raise Refused("issue architect assignment changed before dispatch")
+        action["architectRequest"]=request
+        if request.get("selfStage"):
+            if "assignedAgent" in lead:
+                action["assignedAgent"]=dict(lead["assignedAgent"])
+            else:
+                action.pop("assignedAgent",None)
+        if request.get("selfStage")=="qa":
+            action["verificationKind"]="architect-self-check"
+        state.setdefault("workerLaunchParents",{})[action["id"]]=lead["terminal"]
 
 
 def deliver(store, issue, stage, cause, epoch, send, *, admit=reserve,before_admit=None):
@@ -39,6 +60,7 @@ def deliver(store, issue, stage, cause, epoch, send, *, admit=reserve,before_adm
         action = admit(state, issue, stage, cause, epoch)
         if action["id"] in existing_ids:
             break
+        bind_architect(state,action)
         action.update(transport="not-sent",reservedAt=int(time.time()))
         try:
             store.append(revision, state)
@@ -83,6 +105,8 @@ def send_reserved(store,action_id,epoch,send):
             task=state.get("tasks",{}).get(str(failed["issue"]),{})
             if task.get("active")==action_id:
                 task["active"]=None
+                if failed.get("qaRecheckAuthorization"):
+                    task.setdefault("rechecks",{}).setdefault("qa",failed["qaRecheckAuthorization"])
                 if "reviewAuthorization" in failed:
                     authorization=failed["reviewAuthorization"]
                     task.update(reviewStop=authorization["stop"],reviewPermit=authorization["permit"])

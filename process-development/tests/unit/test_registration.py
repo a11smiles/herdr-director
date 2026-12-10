@@ -34,6 +34,19 @@ class RegistrationTests(unittest.TestCase):
         project = {"stageTargets": {"security": {"model": "project-model"}}}
         self.assertEqual(worker_targets(profile, project)["security"]["model"], "project-model")
 
+    def test_default_issue_team_authors_have_the_december_2_model_at_launch(self):
+        profile={"harnesses":{"claude":{},"codex":{},"copilot":{}}}
+        stages=("refinement","development","completion")
+        targets=worker_targets(profile,{})
+        self.assertEqual([targets[s].get("model") for s in stages],["claude-opus-5-5"]*3)
+        targets=worker_targets(profile,{"stageTargets":{"development":{"harness":"copilot"}}})
+        self.assertNotIn("model",targets["development"])
+        profile["harnesses"]["claude"]={"localInference":{}}
+        self.assertNotIn("model",worker_targets(profile,{})["development"])
+        profile["harnesses"]["claude"]={"model":"machine-selected"}
+        targets=worker_targets(profile,{"stageTargets":{"development":{"model":"project-selected"}}})
+        self.assertEqual([targets[s]["model"] for s in stages],["machine-selected","project-selected","machine-selected"])
+
     def test_sharing_endpoints_alone_never_creates_a_broker_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
             home=Path(tmp)

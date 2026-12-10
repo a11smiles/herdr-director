@@ -41,22 +41,24 @@ class ChannelCase(unittest.TestCase):
 
 class DispatchTests(ChannelCase):
     def test_adopted_pull_requests_delegate_repair_or_qa_and_only_to_the_matching_role(self):
-        channel, state = self.channel, dict(tasks={}, migrationInventory={"5": dict(next="resume-existing-pr", pr=9)})
+        channel, state = self.channel, dict(tasks={}, actions={}, migrationInventory={"5": dict(next="resume-existing-pr", pr=9)})
         area = Path(self.scratch)
+        self.enterContext(patch("kit.runtime.issue_team.rejected_criterion", return_value=None))
+        self.enterContext(patch("kit.runtime.issue_team.team_status", return_value=dict(stage="qa", nextAction=None)))
         with patch("kit.runtime.review_repair.rejection_for_assignment", return_value="rej") as rejection, \
                 patch("kit.runtime.review_repair.delegate_repair", return_value="repaired") as repair:
-            self.assertEqual(channel.dispatch(area, dict(issue=5, nonce="n"), state), "repaired")
+            self.assertEqual(channel.dispatch_member(area, dict(issue=5, nonce="n"), state), "repaired")
             self.assertEqual(rejection.call_args.args[1], dict(next="resume-existing-pr", pr=9, issue=5))
             repair.assert_called_once_with(channel, 5, "rej")
-            self.assertEqual(channel.dispatch(area, dict(issue=5, nonce="n", role="dev"), state), "repaired")
+            self.assertEqual(channel.dispatch_member(area, dict(issue=5, nonce="n", role="dev"), state), "repaired")
             with self.assertRaisesRegex(Refused, "delegated to the issue developer"):
-                channel.dispatch(area, dict(issue=5, nonce="n", role="qa"), state)
+                channel.dispatch_member(area, dict(issue=5, nonce="n", role="qa"), state)
         with patch("kit.runtime.review_repair.rejection_for_assignment", return_value=None), \
                 patch("kit.runtime.reviewer_launch.delegate_existing_qa", return_value="qa-started") as qa:
-            self.assertEqual(channel.dispatch(area, dict(issue=5, nonce="n", role="qa"), state), "qa-started")
+            self.assertEqual(channel.dispatch_member(area, dict(issue=5, nonce="n", role="qa"), state), "qa-started")
             qa.assert_called_once_with(channel, 5)
             with self.assertRaisesRegex(Refused, "delegated to QA"):
-                channel.dispatch(area, dict(issue=5, nonce="n", role="dev"), state)
+                channel.dispatch_member(area, dict(issue=5, nonce="n", role="dev"), state)
 
     def test_a_registered_stage_is_dispatched_with_a_signed_event_and_stops_are_honoured(self):
         channel, broker = self.channel, self.broker
@@ -78,22 +80,22 @@ class DispatchTests(ChannelCase):
                     patch.object(channel, "recover_delivery", return_value="recovered") as recovered:
                 broker.apply.reset_mock()
                 if outcome == "event":
-                    self.assertEqual(channel.dispatch(area, packet, state), {"dispatched": 1})
+                    self.assertEqual(channel.dispatch_member(area, packet, state), {"dispatched": 1})
                     event, signature = broker.apply.call_args.args
                     self.assertEqual((event["operation"], event["stage"], event["cause"], event["epoch"]),
                                      ("dispatch", "development", "director/" + packet["nonce"], 3))
                     self.assertEqual(signature, "sig")
                 elif outcome == "correct":
-                    channel.dispatch(area, packet, state)
+                    channel.dispatch_member(area, packet, state)
                     event = broker.apply.call_args.args[0]
                     self.assertEqual((event["operation"], event["receipt"]), ("correct-finding", "rcpt"))
                 elif outcome == "recovered":
-                    self.assertEqual(channel.dispatch(area, packet, state), "recovered")
+                    self.assertEqual(channel.dispatch_member(area, packet, state), "recovered")
                     broker.apply.assert_not_called()
                 else:
                     error = ReviewStopped if outcome == "recorded stop" else Refused
                     with self.assertRaisesRegex(error, outcome):
-                        channel.dispatch(area, packet, state)
+                        channel.dispatch_member(area, packet, state)
                     broker.apply.assert_not_called()
 
 
@@ -303,19 +305,17 @@ class SelectionTests(ChannelCase):
             self.assertNotIn("capacity", register.call_args.kwargs)
         with patch(MODULE + "project_binding", return_value=binding), patch(MODULE + "selected_iteration"), \
                 patch(MODULE + "selection_queue", return_value=queue), \
-                patch("kit.runtime.review_repair.delegate_repair", return_value="repaired") as repair, \
-                patch("kit.runtime.reviewer_launch.delegate_existing_qa", return_value="qa") as qa, \
-                patch("kit.runtime.review_repair.rejection_for_assignment") as rejection:
-            for registered, rejected, expected in (
-                    (dict(next="dispatch", issue=9), "rej", "repaired"),
-                    (dict(next="resume-existing-pr", issue=9, delivery=dict(missingQa=True)), None, "qa"),
-                    (dict(next="resume-existing-pr", issue=9, delivery=dict(qaWithoutExactHead=True)), None, "qa"),
-                    (dict(next="resume-existing-pr", issue=9, delivery=dict()), None, "plain"),
-                    (dict(next="dispatch", issue=9), None, "plain")):
+                patch.object(channel, "assign_team", return_value=dict(id="r1", terminal="t1", stage="issue-team")) as team:
+            assigned = dict(next="dispatched", issue=9, receipt="r1", terminal="t1", stage="issue-team")
+            for registered, expected in (
+                    (dict(next="resume-existing-pr", issue=9, delivery=dict(missingQa=True)), assigned),
+                    (dict(next="resume-existing-pr", issue=9, delivery=dict(qaWithoutExactHead=True)), assigned),
+                    (dict(next="resume-existing-pr", issue=9, delivery=dict()), assigned),
+                    (dict(next="dispatch", issue=9), dict(next="dispatch", issue=9))):
                 with self.subTest(registered=registered), patch(MODULE + "register_selected", return_value=registered):
-                    rejection.return_value = rejected
-                    outcome = channel.select([], set(), set(), 3)
-                    self.assertEqual(outcome, registered if expected == "plain" else expected)
+                    team.reset_mock()
+                    self.assertEqual(channel.select([], set(), set(), 3), expected)
+                    self.assertEqual(team.call_count, int(registered["next"] == "resume-existing-pr"))
 
     def test_a_split_review_registers_only_the_new_task_before_routing_its_children(self):
         channel, store, broker = make_channel(self.scratch, automaticSources=True)

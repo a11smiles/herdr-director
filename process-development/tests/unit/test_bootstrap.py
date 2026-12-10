@@ -104,6 +104,16 @@ class DirectorBootstrapTests(unittest.TestCase):
         self.assertEqual(self.start()["action"]["issue"],12)
         self.assertIn(11,self.channel.select.call_args.args[1])
 
+    def test_pending_backlog_filing_does_not_claim_the_delivery_slot_of_its_source_issue(self):
+        self.store.state["actions"]["filing"]=dict(id="filing",issue=11,status="reserved",
+            transport="send-claimed",stage="backlog-filing")
+        self.channel.select.return_value=dict(next="existing-pr-qa",issue=11,receipt="qa",
+            terminal="t2",status="launched")
+        cycle=self.start(clock=lambda:1)
+        self.assertNotIn(11,self.channel.select.call_args.args[1])
+        self.assertEqual(cycle["action"]["terminal"],"t2")
+        self.assertEqual(cycle["wakeAt"],1)
+
     def test_registered_project_without_tracker_waits_for_work_after_start(self):
         subprocess.run(["git","init","-q",self.root],check=True)
         (self.root/".process").mkdir()
@@ -163,7 +173,7 @@ class DirectorBootstrapTests(unittest.TestCase):
             self.channel.scheduled_bootstrap(124)
             self.assertEqual(self.channel.select.call_count,3)
 
-    def test_settled_worker_wakes_director_once_even_at_capacity(self):
+    def test_settled_qa_never_sends_an_issue_handoff_to_the_director(self):
         from kit.runtime.bootstrap import continue_queue
         self.store.state["actions"]["a"]=dict(id="a",existingPr=22,issue=11,stage="qa",status="settled",
                                                epoch=1,disposition="approved",inputHead="a"*40)
@@ -173,8 +183,7 @@ class DirectorBootstrapTests(unittest.TestCase):
             send.return_value.returncode=0
             for _ in range(2):
                 continue_queue(self.channel,self.root,self.owner,1)
-        send.assert_called_once()
-        self.assertEqual(send.call_args.args[0][-1],"start")
+        send.assert_not_called()
         self.channel.dispatch.assert_not_called()
 
     def test_empty_queue_restores_one_due_check_in_a_fresh_broker_and_repeated_start_reuses_it(self):
@@ -215,6 +224,9 @@ class DirectorBootstrapTests(unittest.TestCase):
         self.channel.select.assert_not_called()
         self.channel.dispatch.assert_not_called()
         self.assertEqual(self.store.state["directorBootstrap"]["wakeAt"],180)
+        with patch("kit.runtime.director_channel.find_director",return_value="t1"):
+            self.channel.scheduled_bootstrap(180)
+            self.assertIsNone(self.channel.boot_future,"An occupied issue must not race a no-op scheduler journal write")
         self.store.state["actions"]["work"]["status"]="settled"
         self.broker.capacity.return_value=(3,["t1"])
         self.channel.select.return_value=dict(next="dispatch",issue=12)
@@ -239,7 +251,8 @@ class DirectorBootstrapTests(unittest.TestCase):
         self.channel.dispatch.assert_called_once()
 
     def test_start_records_the_original_architect_when_recovery_already_advanced_its_task(self):
-        from kit.runtime.dispatch import reserve,record_launch
+        from kit.runtime.dispatch import record_launch
+        from kit.runtime.issue_team import admit_team
         from kit.runtime.migration import history_baseline
         def registered(streams,claimed,active,epoch,*,origin,start_group):
             self.assertTrue(start_group)
@@ -247,12 +260,12 @@ class DirectorBootstrapTests(unittest.TestCase):
             begin_task(state,8,["Deliver the file"])
             state["tasks"]["8"].update(registrationOrigin=origin,scope_evidence="scope",
                                        historyBaseline=history_baseline({"newTask":True}))
-            action = reserve(state,8,"refinement","initial",epoch)
+            action = admit_team(self.channel,state,8,epoch)
             record_launch(state,action["id"],epoch,"t7")
             raise ConnectionError("lost selection reply")
         self.channel.select.side_effect=registered
         with self.assertRaises(ConnectionError):
             self.start()
-        receipt=self.store.state["stages"]["8/refinement"][0]
-        self.assertEqual(self.start()["action"],dict(issue=8,next="dispatched",stage="refinement",receipt=receipt))
+        receipt=self.store.state["issueTeams"]["8"]
+        self.assertEqual(self.start()["action"],dict(issue=8,next="dispatched",stage="issue-team",receipt=receipt))
         self.channel.dispatch.assert_not_called()

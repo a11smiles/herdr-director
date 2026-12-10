@@ -97,6 +97,15 @@ class TaskCompletionTests(unittest.TestCase):
             pull = dict(base="main",baseOid="b"*40,state="OPEN",body=qa["report"],head=head,unresolved=[],pendingChecks=[],
                         reviewedHead=True,mergeable="MERGEABLE")
             source = dict(criteria=[dict(number=1,text="Met")],criterionProblems=[],qaRecords={})
+            parent_source=dict(source,parent=6)
+            with patch("kit.runtime.task_publication.update_description") as edit:
+                changed=dict(pull,body=pull["body"]+"\n\nRefs #6\n")
+                result=complete_task(binding,state,7,storage,storage,Mock(),
+                    inspect=Mock(side_effect=[pull,pull,changed]), evidence=Mock(return_value=parent_source),
+                    checkout=nullcontext,current_status=Mock(return_value="In Progress"),
+                    ledger=Mock(side_effect=AssertionError("validate the corrected description on the next observation")))
+                edit.assert_called_once_with(binding,77,changed["body"])
+                self.assertEqual(result["next"],"await-task-checks")
             packet = dict(pull=pull,task=source,metadata=dict(current=True,valid=True),qaGate=dict(required=True,passed=True),
                           exemptions=dict(required=False),trunk=dict(required=False),provenance=dict(exit=0))
             ledger,write = Mock(),Mock()
@@ -110,12 +119,41 @@ class TaskCompletionTests(unittest.TestCase):
             def tick(*_):
                 source["qaRecords"]={"1":dict(evidence=head+" 2 tests passed")}
             ledger.side_effect=tick
+            state["actions"]["approval"]["verificationKind"]="architect-self-check"
+            for rollup in (None,"PENDING"):
+                pull["checkRollup"]=rollup
+                self.assertEqual(advance()["next"],"await-task-checks")
+                write.assert_not_called()
+            pull["checkRollup"]="FAILURE"
+            self.assertEqual(advance()["next"],"review-task-security")
+            write.assert_not_called()
+            # The hosted metadata check cannot turn green until the architect can fix its report.
+            invalid=dict(current=False,valid=False,malformed=True,evidence={"head":head},validationReport="invalid metadata block")
+            result=complete_task(binding,state,7,storage,storage,Mock(),inspect=Mock(return_value=pull),
+                    evidence=Mock(return_value=source),ledger=ledger,metadata=Mock(return_value=invalid),
+                    comment=Mock(return_value="hosted failure"),checkout=nullcontext,current_status=status,write=write)
+            self.assertEqual(result["next"],"correct-task-metadata")
+            write.assert_not_called()
+            pull["checkRollup"]="SUCCESS"
             self.assertEqual(advance()["next"],"review-task-security")
             security["verdict"]="passed"
             self.assertEqual(advance()["next"],"review-task-security")
             state["tasks"]["7"]["securityReview"]=dict(head=head,base="c"*40,verdict="fail",review=4)
             self.assertEqual(advance()["next"],"review-task-security")
             state["tasks"]["7"]["securityReview"]=dict(head=head,base=pull["baseOid"],verdict="pass")
+            pull["checkRollup"]="FAILURE"
+            self.assertEqual(advance()["failed"],["checks"])
+            write.assert_not_called()
+            pull.update(verifiedBillingChecks=["verified"],unresolved=["thread"])
+            self.assertEqual(advance()["failed"],["threads"])
+            pull.pop("verifiedBillingChecks")
+            pull["unresolved"]=[]
+            pull["checkRollup"]="SUCCESS"
+            packet["provenance"]=dict(exit=2,claims=[dict(verdict="FAILED",text=qa["report"],start=0,
+                                                          end=len(qa["report"]),reason="not a commit")])
+            finding=advance()
+            self.assertEqual((finding["next"],finding["reportOwner"]),("correct-provenance-report","qa"))
+            packet["provenance"]=dict(exit=0)
             pull["unresolved"]=["thread"]
             self.assertEqual(advance()["failed"],["threads"])
             write.assert_not_called()
@@ -131,6 +169,14 @@ class TaskCompletionTests(unittest.TestCase):
                     current_status=Mock(side_effect=["In Progress","In Progress","Complete"]),write=Mock())
             self.assertEqual(result["next"],"complete")
             refresh.assert_called_once_with(binding,77,head,derived_domains=True)
+            stale=dict(measured,evidence=dict(risk=dict(intermediate=security,securityReview="completed")),
+                       validationReport="- the High lane needs a completed security review; securityReview is not-performed")
+            result=complete_task(binding,state,7,storage,storage,Mock(),inspect=Mock(return_value=pull),
+                    evidence=Mock(return_value=source),measure=Mock(return_value=packet),ledger=ledger,
+                    metadata=Mock(side_effect=[stale,fixed]),refresh=refresh,checkout=nullcontext,
+                    current_status=Mock(side_effect=["In Progress","In Progress","Complete"]),write=Mock(),comment=Mock())
+            self.assertEqual(result["next"],"complete")
+            refresh.assert_called_with(binding,77,head,derived_security=True)
             write.side_effect=lambda *_:setattr(status,"return_value","Complete")
             pull["updatedAt"]="later observation"
             for changed in (dict(body="changed"),dict(head="b"*40)):

@@ -50,6 +50,8 @@ class PublishFlow(unittest.TestCase):
                 ref = args[3]
                 return f"{self.remote[ref]}\t{ref}" if ref in self.remote else ""
             return "x\trefs/notes/agent" if self.notes else ""
+        if args[:1] == ("rev-parse",) and args[1].startswith("refs/remotes/origin/"):
+            return self.remote.get(REF, "")
         if args[:1] == ("push",):
             self.remote[REF] = HEAD
         return ""

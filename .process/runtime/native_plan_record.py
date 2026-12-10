@@ -81,6 +81,17 @@ def check_record_blob(request,tree):
     return path
 
 
+def conformance_prompt(native,request,record,body,version,diff,result):
+    """Attach the conformance review prompt and turn state for a requested review."""
+    number = request["issue"]
+    plan = record["versions"][version-1]["text"]
+    criteria = native["parse_criteria"](number,body)
+    result["prompt"] = native["CONFORM_PROMPT"] % dict(version=version,plan=plan,
+        criteria="\n".join("%d. %s" % pair for pair in criteria),diff=diff.text())
+    result["turns"] = native["review_count"](record,"conform")
+    result["stopped"] = native["conformance_stopped"](record,version)
+
+
 def measure_gates(native,request,tree,record,body,result):
     """Run the approval, scope and conformance gates in order, recording how far the Task got."""
     number = request["issue"]
@@ -93,11 +104,15 @@ def measure_gates(native,request,tree,record,body,result):
     native["check_plan"](number,record["versions"][version-1]["text"],body,record)
     native["require_findings"](number,record)
     result.update(approved=True,version=version,plan=record["approved"]["sha256"])
+    if "scope_paths" in native:
+        result["files"]=sorted(native["scope_paths"](record["versions"][version-1]["text"]))
     diff = native["task_diff"](str(tree),request["record"])
     result["diff"] = diff.digest
     if not diff.empty():
         native["require_scope"](record,diff)
         result["scope"] = True
+        if request.get("review"):
+            conformance_prompt(native,request,record,body,version,diff,result)
         native["require_conformance"](number,record,diff)
     result.update(scope=True,conforms=True)
 

@@ -1,12 +1,38 @@
 """Constrain an architect's metadata repair to the existing, independently verified PR."""
 import json
 import re
+import subprocess
 
 from .dispatch import Refused
 from .plans import read_plan
 
 
 BLOCK=re.compile(r"<!-- pr-metadata:[ \t]*\r?\n(.*?)\r?\n[ \t]*-->",re.DOTALL)
+
+
+def superseded_metadata_run(runs,pr,head):
+    matching=[row for row in runs if row["path"]==".github/workflows/pr-metadata.yml"
+              and row["event"] in {"pull_request","pull_request_target"} and row["head_sha"]==head
+              and [item["number"] for item in row["pull_requests"]]==[pr]]
+    if not matching or any(row["status"]!="completed" for row in matching):
+        return None
+    newest=max(matching,key=lambda row:row["id"])
+    if newest["conclusion"]=="success":
+        return max((row["id"] for row in matching if row["conclusion"] in {"failure","cancelled"}
+                    and row["run_attempt"]==1 and row["id"]<newest["id"]),default=None)
+
+
+def recheck_corrected_metadata(binding,pr,head,fence):
+    from .tracker import query
+    endpoint="repos/"+binding["slug"]+"/actions"
+    pages=query(["api","--paginate","--slurp","--method","GET",endpoint+"/runs",
+                 "-f","head_sha="+head,"-F","per_page=100"])
+    run=superseded_metadata_run([r for page in pages for r in page["workflow_runs"]],pr,head)
+    if run:
+        fence()
+        subprocess.run(["gh","api","--method","POST",endpoint+"/runs/"+str(run)+"/rerun"],
+                       check=True,capture_output=True,timeout=60)
+    return run
 
 
 def architect_identity(target):
@@ -47,6 +73,20 @@ def editable_finding(details,identity):
     return False
 
 
+def assessor_entry(entry,identity,receipt):
+    if not isinstance(entry,dict) or any(entry.get(k)!=v for k,v in identity.items()):
+        return False
+    facts=dict(commits=0,lines={"added":0,"removed":0},wallSeconds=None,activeSeconds=None,tokens=None)
+    for key,value in entry.items():
+        if key in identity:
+            continue
+        if key=="sessions" and (value==[] or (receipt and value==[receipt])):
+            continue
+        if key not in facts or json.dumps(value,sort_keys=True)!=json.dumps(facts[key],sort_keys=True):
+            return False
+    return True
+
+
 def verify_correction(storage,action,original,proposed):
     details=json.loads(read_plan(storage,action["metadataEvidence"]))
     if (details["issue"],details["head"])!=(action["issue"],action["inputHead"]):
@@ -63,7 +103,9 @@ def verify_correction(storage,action,original,proposed):
     identity=action["metadataArchitect"]
     architect_ids={row["id"] for row in previous.get("agents",[]) if isinstance(row,dict) and
                    all(row.get(key)==value for key,value in identity.items() if key!="id")}
-    if not architect_ids and revised.get("agents")==previous.get("agents",[])+[identity]:
+    agents=revised.get("agents")
+    if (not architect_ids and isinstance(agents,list) and agents and agents[:-1]==previous.get("agents",[])
+            and assessor_entry(agents[-1],identity,action.get("id"))):
         if any(row.get("id")==identity["id"] for row in previous.get("agents",[]) if isinstance(row,dict)):
             raise Refused("the architect metadata identity conflicts with an existing participant")
         architect_ids.add(identity["id"])
@@ -83,7 +125,7 @@ def verify_correction(storage,action,original,proposed):
                 path="assessments."+name+"."+field
                 if not any(line.startswith(("- "+path+" ","- the key "+path+" is missing"))
                            for line in details["validator"].splitlines()):
-                    raise Refused("assessment change must address the measured validator finding")
+                    raise Refused("Preserve "+path+" from the measured PR body. The validator did not request changing it.")
             old_section.pop(field,None)
             new_section.pop(field,None)
     if revised!=previous:
@@ -101,3 +143,16 @@ def merge_correction(current,original,proposed):
         raise Refused("another writer changed the measured PR metadata")
     match=BLOCK.search(current)
     return current[:match.start(1)]+revised+current[match.end(1):]
+
+
+def return_invalid_submission(state,action,digest,reason):
+    from .workflow import finish_stage
+    task=state["tasks"][str(action["issue"])]
+    finish_stage(state,action["issue"],action["id"],action["epoch"],"revision-required")
+    action.update(rejectedAssessment=digest,refusal=reason)
+    if action["disposition"]=="exhausted":
+        task.update(stage="adjudicate-delivery-gate",gateDecision=dict(gate="metadata",head=task["publication"]["head"],
+                    digest=action["metadataEvidence"],receipt=action["id"],exhausted=["completion"],reason="stage limit"))
+        return
+    task["metadataCorrection"]=dict(task["completionCheck"],actor=action["metadataArchitect"],refusal=reason)
+    task.setdefault("rechecks",{})["completion"]=action["metadataEvidence"]

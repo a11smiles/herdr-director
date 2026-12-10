@@ -119,6 +119,26 @@ class MonitorTests(unittest.TestCase):
 
     def test_ack_deadline_reconciles_only_a_provably_unsent_assignment(self):
         cfg=dict(project="r",machine="m",worktree="/fixture",acknowledgmentDeadlineSeconds=10)
+        from kit.runtime.worker_receipts import action_area
+        with tempfile.TemporaryDirectory() as tmp:
+            settings=dict(cfg,checkoutRoot=tmp)
+            store=MemoryStore()
+            store.state["owner"]=dict(machine="m",terminal="director")
+            row=reserve(store.state,7,"refinement","draft",1)
+            key=row["id"]
+            row.update(reservedAt=100,transport="send-claimed",architectRequest=dict(lead="lead",selfStage="refinement"))
+            store.state["actions"]["lead"]=dict(id="lead",epoch=1,issue=7,status="acknowledged",terminal="architect")
+            locate=Mock(return_value="architect")
+            def observe_lead():
+                reconcile_ack(settings,store,key,lambda:True,{},now=lambda:112,find=locate)
+                return store.state["actions"][key]["status"]
+            self.assertEqual(observe_lead(),"reserved")
+            locate.assert_not_called()
+            area=action_area(settings,key)
+            area.mkdir()
+            (area/"attached-in-lead").touch()
+            self.assertEqual(observe_lead(),"launched")
+            locate.assert_called_once_with("lead","director","/fixture")
         for initial in ("not-sent","send-claimed","legacy"):
             with self.subTest(transport=initial):
                 store=MemoryStore()

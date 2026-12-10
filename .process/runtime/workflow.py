@@ -89,6 +89,8 @@ def stage_cause(state,task,stage,history,recheck,gate):
         cause="successor/"+successor
     if recheck:
         cause="recheck/"+recheck
+        if history and state["actions"][history[-1]].get("rejectedAssessment"):
+            cause="resubmit/"+history[-1]
     if gate:
         if gate["head"]!=state["actions"][task["artifact"]]["head"] or gate["digest"]!=task["correction"]:
             raise Refused("delivery gate correction belongs to another task head")
@@ -130,6 +132,8 @@ def consume_metadata_correction(state,task,action,recheck):
     action["metadataEvidence"]=repair["digest"]
     action["metadataFinding"]=repair["finding"]
     action["metadataArchitect"]=repair["actor"]
+    if repair.get("refusal"):
+        action["metadataRefusal"]=repair["refusal"]
     del task["metadataCorrection"]
 
 
@@ -150,9 +154,14 @@ def authorize_stage(state,issue,stage,epoch):
         carry_failed_turn(task,failed,action)
     if gate:
         action["gateEvidence"]=gate["digest"]
+    finding=task.get("completionCheck") or {}
+    if stage=="qa" and finding.get("next")=="correct-provenance-report" and recheck==finding["digest"]:
+        action["gateEvidence"]=recheck
     if stage=="completion" and task.get("metadataCorrection"):
         consume_metadata_correction(state,task,action,recheck)
     if recheck:
+        if stage=="qa":
+            action["qaRecheckAuthorization"]=recheck
         del task["rechecks"][stage]
     task["active"]=action["id"]
     return action

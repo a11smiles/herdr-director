@@ -13,7 +13,7 @@ from .delivery_review import admit_review
 from .dispatch import BudgetExhausted, Refused, check_epoch
 from .effects import deliver
 from .harness import launch_argv
-from .herdr import helper,name_desktop_worker,launched
+from .herdr import helper,name_desktop_worker,launched,worker_launch_parent
 from .inference import provision, release
 from .plans import read_plan,save_bytes
 from .pull_review import refresh_attribution,review_checkout,review_inputs,stale_domains,task_evidence,inspect_pull,ReviewTargetChanged,ReviewEvidenceChanged
@@ -139,6 +139,8 @@ def verify_existing_qa(action, report, outcome):
     passed=all(row["result"]=="passed" for row in rows)
     if outcome!=("approved" if passed else "revision-required"):
         raise Refused("QA disposition differs from its criterion results")
+    if not passed:
+        return "repair" if any(row["result"]=="failed" for row in rows) else "recheck"
 
 
 def publish_existing_qa(cfg,action):
@@ -149,12 +151,31 @@ def publish_existing_qa(cfg,action):
     except ReviewTargetChanged:
         return  # The signed result remains evidence for its original commit only.
     if [row["text"] for row in measured["criteria"]]==action["criteria"]:
-        raw=read_plan(Path(cfg["witness"]).with_suffix(".qa-evidence"),action["assessment"])
-        write_qa(binding,action["issue"],raw)
+        if action.get("disposition")!="revision-required":
+            raw=read_plan(Path(cfg["witness"]).with_suffix(".qa-evidence"),action["assessment"])
+            write_qa(binding,action["issue"],raw)
+        return binding
+
+
+def refresh_adopted_qa(cfg,store,binding,action,enabled):
+    from .scope_intake import register_selected
+    from .task_completion import task_status
+    issue=action["issue"]
+    expected=(issue,action["existingPr"],action["inputHead"])
+    _,state=store.read()
+    prior=state.get("migrationInventory",{}).get(str(issue),{})
+    if state["epoch"]!=action["epoch"] or prior.get("pr")!=action["existingPr"]:
+        return
+    if action.get("disposition")=="revision-required" and prior.get("head")==action["inputHead"]:
+        return
+    row=dict(prior["row"],status=task_status(binding,issue))
+    result=register_selected(cfg,store,binding,{"issues":[row]},set(),action["epoch"],enabled,refresh_pr=expected)
+    if result.get("next")=="refresh-selection":
+        raise Refused("QA ledger changed during migration readback")
 
 
 def delegate_existing_qa(channel,issue,*,expected=None):
-    from .director import occupied_issues
+    from .issue_team import intake_blocks_member
     from .dispatch import reserve
     from .iteration import check_iteration
     from .migration import linked_pull_inventory
@@ -162,9 +183,7 @@ def delegate_existing_qa(channel,issue,*,expected=None):
     binding=project_binding(cfg["worktree"])
     _,state=store.read()
     prior=state.get("migrationInventory",{}).get(str(issue),{})
-    def intake_held(current):
-        return current.get("taskIntakePaused") and issue not in occupied_issues(current,set())
-    if (prior.get("next")!="resume-existing-pr" or not channel.enabled() or intake_held(state)
+    if (prior.get("next")!="resume-existing-pr" or not channel.enabled() or intake_blocks_member(state,issue)
             or binding["slug"]!=cfg["project"] or state["owner"]["machine"]!=cfg["machine"]):
         raise Refused("existing PR QA requires an active registered migration")
     check_iteration(binding,issue)
@@ -180,16 +199,23 @@ def delegate_existing_qa(channel,issue,*,expected=None):
     if not criteria:
         raise Refused("existing QA needs written acceptance criteria")
     identity=dict(issue=issue,pr=pr,head=head)
+    from .issue_team import adopted_qa_recheck
+    recheck=adopted_qa_recheck(state,issue,identity)
     cause="existing-pr-qa/"+hashlib.sha256(canonical(dict(**identity,criteria=criteria))).hexdigest()
+    if recheck:
+        cause+="/recheck/"+recheck
     if expected is not None and expected["cause"]!=cause:
         raise Refused("reserved QA candidate changed before recovery")
     def handoff(action):
+        if action.get("disposition")=="exhausted":
+            return dict(next="route-owner-decision",stage="qa",reason="QA turn budget exhausted",
+                        receipt=action["id"],**identity)
         return dict(next="existing-pr-qa",**identity,receipt=action["id"],status=action["status"],
                     terminal=action.get("terminal"),disposition=action.get("disposition"))
     existing=next((a for a in state["actions"].values() if a["cause"]==cause),None)
     if existing and existing.get("transport")!="not-sent":
         return handoff(existing)
-    if all(row["ticked"] and task["qaRecords"].get(str(row["number"]),{}).get("evidence","").startswith(head+" ")
+    if not recheck and all(row["ticked"] and task["qaRecords"].get(str(row["number"]),{}).get("evidence","").startswith(head+" ")
            for row in task["criteria"]) and not task["criterionProblems"]:
         return dict(next="resume-existing-pr",**identity,qa="verified")
     checks=inspect_pull(binding,pr,head)
@@ -205,13 +231,16 @@ def delegate_existing_qa(channel,issue,*,expected=None):
            "with the JSON file only when all pass. Otherwise settle revision-required with that file. "
            "Use the process-worker executable under /run/process-grant. The broker records the result.")
     def admit(current,*args):
-        if (current["owner"]!=state["owner"] or not channel.enabled() or intake_held(current)
-                or current.get("migrationInventory",{}).get(str(issue),{}).get("pr")!=pr):
+        if (current["owner"]!=state["owner"] or not channel.enabled() or intake_blocks_member(current,issue)
+                or current.get("migrationInventory",{}).get(str(issue),{}).get("pr")!=pr
+                or adopted_qa_recheck(current,issue,identity)!=recheck):
             raise Refused("existing PR QA admission changed")
         if not any(a["cause"]==cause for a in current["actions"].values()):
             require_capacity(current,channel.broker.capacity,issue)
-        action=reserve(current,*args,existing_qa=True)
+        action=reserve(current,*args,existing_qa=head)
         action.update(existingPr=pr,inputHead=head,criteria=criteria)
+        if recheck:
+            action["recheckVerdict"]=recheck
         return action
     with review_checkout(binding) as source:
         git=["git","-c","core.hooksPath=/dev/null","-C",source["root"]]
@@ -235,8 +264,9 @@ def send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,*,writ
     if (not enabled() or live["owner"]["machine"] != cfg["machine"]
             or live["actions"][action["id"]]["status"] != "reserved"):
         raise Refused("delivery reservation no longer owns the review")
-    target = checkout(cfg["checkoutRoot"],source["root"],cfg["project"],action["id"],head,writable=writable)
-    if action.get("repairPr"):
+    target = checkout(cfg["checkoutRoot"],source["root"],cfg["project"],action["id"],head,writable=writable,
+                      branch=source.get("branch") if writable else None)
+    if action.get("trainRejection"):
         from .train_source import git
         reference = source["repairReference"]
         git(target, "fetch", "--no-tags", "--depth=1", Path(reference["repository"]).resolve().as_uri(),
@@ -251,13 +281,14 @@ def send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,*,writ
               if "localInference" in spec else worker_argv(cfg["workerImage"],command,terminal=True))
     try:
         worker = mount_checkout(worker,cfg["workerImage"],target,writable=writable)
-        worker = issue_grant(cfg,action,worker,base=head,criteria=action["criteria"]) if action.get("repairPr") else issue_grant(cfg,action,worker)
+        worker = (issue_grant(cfg,action,worker,base=head,criteria=action["criteria"],lane=action.get("deliveryLane"))
+                  if action.get("repairPr") else issue_grant(cfg,action,worker))
         for name,data in files.items():
             file = target.parent/"grant"/name
             file.write_bytes(data)
             file.chmod(0o444)
         worker = governed_command(spec,worker,cfg["workerImage"],target.parent/"grant")
-        call = helper(live["owner"]["terminal"],"review-"+action["id"][:20],cfg["worktree"],action["id"],worker,
+        call = helper(worker_launch_parent(live,action["id"]),"review-"+action["id"][:20],cfg["worktree"],action["id"],worker,
                       project=cfg["project"],issue=action["issue"],role=spec["role"])
     except Exception:
         release(target.parent,cfg["project"],action["id"])
@@ -357,6 +388,12 @@ The broker applies the project's risk thresholds to your findings and publishes 
     return deliver_train_review(cfg,store,capacity,enabled,binding,args,admit,spec,brief,files,head,fresh)
 
 
+def security_launch_allowed(state,issue):
+    from .effects import team_request
+    lead=state.get("issueTeams",{}).get(str(issue))
+    return bool(lead and (team_request.get() or {}).get("lead")==lead)
+
+
 def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fence,*,coaching_slot=None):
     from .task_security import admit_coaching_security
     publication = (state["tasks"][str(issue)]["publication"] if coaching_slot is None
@@ -404,6 +441,8 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
         review = publish_security(binding,existing,report,model,fresh,harness=spec["harness"])
         return dict(securityReview=dict(action=existing["id"],head=head,base=reviewed_base,issue=issue,verdict=report["verdict"],review=review,
                                         assessor=spec["harness"]+":"+model))
+    if coaching_slot is None and not security_launch_allowed(state,issue):
+        return {}
     with review_checkout(binding) as source:
         base = git(source["root"],"rev-parse","HEAD")
         if base != reviewed_base:

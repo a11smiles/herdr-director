@@ -36,7 +36,7 @@ def existing_delivery(binding, issue, pr, *, read=query):
                 pendingChecks=pull["pendingChecks"],unresolved=pull["unresolved"])
 
 
-def existing_plan_gate(binding, issue, pr):
+def existing_plan_gate(binding, issue, pr, *, review=False):
     records = pr["planRecords"]
     if len(records) != 1:
         return dict(approved=False, scope=False, conforms=False, reason="no-unique-record")
@@ -56,7 +56,7 @@ def existing_plan_gate(binding, issue, pr):
         tree = Path(scratch)/"task"
         source_git(root,"worktree","add","-b",pr["branch"],tree,pr["head"])
         request = dict(operation="verify-existing",root=str(root),tree=str(tree),program=str(program),issue=issue,
-                       record=record["path"],sha256=record["sha256"])
+                       record=record["path"],sha256=record["sha256"],review=review)
         result = subprocess.run([sys.executable,"-I","-B",Path(__file__).with_name("native_plan_record.py")],
                                 input=json.dumps(request),text=True,capture_output=True,timeout=300)
         if result.returncode:
@@ -112,7 +112,7 @@ def legacy_plan(record,issue,branch):
 
 
 def inspect_plan_records(binding,pr,issue):
-    roots=binding["project"].get("legacyPlanDirectories",[])
+    roots=binding["project"].get("legacyPlanDirectories",[".process-records/plans"])
     if not roots:
         return []
     if not isinstance(roots,list) or not all(isinstance(p,str) and p and not p.startswith(("/","-",":"))
@@ -224,7 +224,9 @@ def inspect_existing_task(binding,issue,*,read=query):
         route="resume-existing-pr"
     elif len(merged)==1 and not open_prs and local(merged[0]):
         route="verify-landed-task"
-    if route=="resume-existing-pr" and binding.get("project",{}).get("legacyPlanDirectories"):
+    project=binding.get("project",{})
+    managed_plan=project.get("scripts",{}).get("planRecord")=="@process"
+    if route=="resume-existing-pr" and project.get("legacyPlanDirectories",managed_plan):
         open_prs[0]["planRecords"]=inspect_plan_records(binding,open_prs[0],issue)
     elif not open_prs and not merged and binding.get("project",{}).get("legacyPlanDirectories"):
         from urllib.parse import quote

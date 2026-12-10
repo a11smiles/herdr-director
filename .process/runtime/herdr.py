@@ -232,6 +232,12 @@ def worker_launch_parent(state,receipt):
     return state.get("workerLaunchParents",{}).get(receipt,state["owner"]["terminal"])
 
 
+def terminal_identity(state,receipt):
+    request=state["actions"].get(receipt,{}).get("architectRequest",{})
+    identity=request["lead"] if request.get("selfStage") else receipt
+    return identity,worker_launch_parent(state,identity)
+
+
 def owned_session(cfg,state,owner,receipt,run=subprocess.run):
     """Return a bounded observation of one worker owned by the live project Director."""
     action=state["actions"].get(receipt)
@@ -239,7 +245,7 @@ def owned_session(cfg,state,owner,receipt,run=subprocess.run):
             or owner["machine"]!=cfg["machine"] or state.get("retirement") or not action
             or action["epoch"]!=state["epoch"]):
         raise Refused("worker observation requires a current project receipt")
-    observed=launch_info(receipt,worker_launch_parent(state,receipt),cfg["worktree"],run)
+    observed=launch_info(*terminal_identity(state,receipt),cfg["worktree"],run)
     terminal=observed["address"] if observed else None
     if terminal and action.get("terminal") not in (None,terminal):
         raise Refused("worker terminal differs from its delivery receipt")
@@ -252,6 +258,8 @@ def archive_session(cfg,store,owner,receipt,run=subprocess.run):
     from .journal import Conflict
     for _ in range(8):
         tip,state=store.read()
+        if state["actions"].get(receipt,{}).get("architectRequest",{}).get("selfStage"):
+            raise Refused("this stage shares the architect's active issue terminal")
         row=owned_session(cfg,state,owner,receipt,run)
         if row["delivery"]!="settled" or row["herdr"] not in {"finished","absent"}:
             raise Refused("archiving requires a settled action and a finished terminal")

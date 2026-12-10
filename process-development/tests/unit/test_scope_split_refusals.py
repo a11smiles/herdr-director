@@ -143,7 +143,7 @@ class SplitRoutingRefusalTests(unittest.TestCase):
     def test_the_next_split_step_skips_stopped_landed_and_active_recipients(self):
         route = dict(receipt="r", targets=[81, 82, 83])
         state = dict(tasks={"81": dict(reviewStop=dict(stage="plan")), "82": dict(active="w")},
-                     splitReviewStops={}, landedTasks={})
+                     splitReviewStops={}, landedTasks={}, actions={}, epoch=1)
         ready = Mock(return_value=True)
         self.assertEqual(split_next(state, route, dict(root="x"), ready),
                          dict(next="register-split-task", issue=83, sourceReview="r", targets=[81, 82, 83]))

@@ -9,6 +9,7 @@ from kit.runtime.qa_progress import (find_container, granted_container, inspect_
                                      still_owned, stop_worker, worker_containers)
 
 CONTAINER = "b" * 64
+COMMANDS = "/run/process-grant/qa-commands.json"
 PRIOR = dict(container=CONTAINER, pid=413, run="12345678-1234-1234-1234-123456789abc")
 SELECTION = ("ps",)
 
@@ -59,7 +60,7 @@ class QaProgressHelperTests(unittest.TestCase):
     def test_observe_runs_reports_the_first_live_run_or_the_exit_of_the_prior_run(self):
         running = dict(State=dict(Running=True))
         live = Mock(side_effect=["gone\n", "live\n"])
-        self.assertEqual(observe_runs(live, CONTAINER, running, {"old": 1, "new": 2}, None, "r"),
+        self.assertEqual(observe_runs(live, CONTAINER, running, {"old": 1, "new": 2}, None, "r", COMMANDS),
                          dict(state="running", run="new", pid=2, container=CONTAINER))
         self.assertEqual(live.call_args.args[:3], ("exec", CONTAINER, "node"))
         for label, info, answer, prior, expected in (
@@ -71,7 +72,7 @@ class QaProgressHelperTests(unittest.TestCase):
             with self.subTest(label):
                 docker = Mock(return_value=answer)
                 seen = {PRIOR["run"]: PRIOR["pid"]} if prior else {"other": 9}
-                self.assertEqual(observe_runs(docker, CONTAINER, info, seen, prior, "r"), expected)
+                self.assertEqual(observe_runs(docker, CONTAINER, info, seen, prior, "r", COMMANDS), expected)
                 self.assertEqual(docker.called, info["State"]["Running"])
 
     def test_still_owned_requires_the_same_epoch_owner_and_an_unreleased_settled_action(self):

@@ -72,7 +72,7 @@ class MetadataRefusalTests(CorrectionFixture):
             ("only the hosted metadata block", dict(corrected=owned, original=owned)),
             ("must be an object", dict(corrected=[], original=owned)),
             ("another assessor's judgment", dict(corrected=change(level="R1", assessor="human:@qa"), original=owned)),
-            ("measured validator finding", dict(corrected=change(level="R2"), original=owned, validator="- unrelated")),
+            ("Preserve assessments.risk.level from the measured PR body", dict(corrected=change(level="R2"), original=owned, validator="- unrelated")),
             ("outside the architect assessment", dict(corrected=dict(change(level="R1"), extra=1), original=owned)),
         )
         for message, args in cases:

@@ -77,7 +77,7 @@ def require_owned_project(state,machine,project,subject,enabled):
         raise Refused("review exception requires the enabled owning project")
 
 
-def replay_reservation(state,key,phase,charge,worker,row,stage_key):
+def replay_reservation(state,key,phase,charge,worker,row,stage_key,adopted=None):
     """The earlier answer for this exact charge when a native reviewer is already reserved, else None."""
     active=state.get("nativeReviewWorkers",{}).get(stage_key)
     if not active:
@@ -88,7 +88,7 @@ def replay_reservation(state,key,phase,charge,worker,row,stage_key):
         return dict(id=key,status="eligible" if phase=="inspect" else "checked",action=active)
     if (worker is not None and action["cause"]==charge and action["epoch"]==state["epoch"]
             and action["evidence"]==worker["evidence"] and action["assignedAgent"]==
-            {k:worker[k] for k in ("harness","model")}):
+            {k:worker[k] for k in ("harness","model")} and action.get("adoptedConformance")==adopted):
         return dict(id=key,status="reserved",action=active)
     if action["status"]!="settled":
         raise Refused("prior native reviewer needs reconciliation")
@@ -127,7 +127,7 @@ def stage_position(state,subject,stage,stage_key,observed_turns):
     return prior,central
 
 
-def reserve_worker(state,subject,worker,capacity,project,charge,prior,stage,stage_key,phase,clock):
+def reserve_worker(state,subject,worker,capacity,project,charge,prior,stage,stage_key,phase,clock,adopted=None):
     from .broker import require_capacity
     require_capacity(state,capacity,subject["issue"])
     receipt=hashlib.sha256(canonical([project,"native-review",charge,prior+1])).hexdigest()
@@ -136,13 +136,17 @@ def reserve_worker(state,subject,worker,capacity,project,charge,prior,stage,stag
                 reviewStage=stage,subject=subject,evidence=worker["evidence"],exception=phase=="launch",
                 assignedAgent={k:worker[k] for k in ("harness","model")})
     state["actions"][receipt]=action
+    from .effects import bind_architect
+    bind_architect(state,action)
+    if adopted:
+        action["adoptedConformance"]=adopted
     state["stages"].setdefault("native/"+stage_key,[]).append(receipt)
     state.setdefault("nativeReviewWorkers",{})[stage_key]=receipt
     return receipt
 
 
 def consume(store,machine,project,subject,phase,clock,enabled,observed_turns,*,worker=None,capacity=None,
-            verify_assignment=None):
+            verify_assignment=None, adopted=None):
     key=require_request(subject,phase,observed_turns,worker)
     for _ in range(8):
         tip,state=store.read()
@@ -153,7 +157,7 @@ def consume(store,machine,project,subject,phase,clock,enabled,observed_turns,*,w
         stage="conformance" if subject["operation"]=="conform" else "plan"
         stage_key=f"{subject['issue']}/{stage}"
         charge=key+"/"+str(observed_turns)
-        replay=replay_reservation(state,key,phase,charge,worker,row,stage_key)
+        replay=replay_reservation(state,key,phase,charge,worker,row,stage_key,adopted)
         if replay:
             return replay
         require_admission(state,subject,phase,row,stage,stage_key,charge,clock)
@@ -171,7 +175,7 @@ def consume(store,machine,project,subject,phase,clock,enabled,observed_turns,*,w
             row["status"]=status
         result=dict(id=key,status=status)
         if worker is not None:
-            receipt=reserve_worker(state,subject,worker,capacity,project,charge,prior,stage,stage_key,phase,clock)
+            receipt=reserve_worker(state,subject,worker,capacity,project,charge,prior,stage,stage_key,phase,clock,adopted)
             result.update(status="reserved",action=receipt)
         try:
             store.append(tip,state)
