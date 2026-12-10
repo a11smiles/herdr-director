@@ -105,6 +105,7 @@ jobs:
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       pull-requests: write
       statuses: write
     steps:
@@ -117,7 +118,7 @@ jobs:
           REPORT: ${{ needs.validate.outputs.report }}
           RESULT: ${{ needs.validate.result }}
         run: |
-          import base64, hashlib, html, json, os, subprocess
+          import base64, hashlib, html, json, os, re, subprocess
           from pathlib import Path
           event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
           slug,default=event["repository"]["full_name"],event["repository"]["default_branch"]
@@ -166,5 +167,28 @@ jobs:
           if not current(): raise SystemExit("superseded PR event")
           if prior: api(f"issues/comments/{prior}","PATCH",{"body":body})
           elif not passed: api(f"issues/{number}/comments","POST",{"body":body})
+          def legacy_failures():
+              prefix=f'{os.environ["GITHUB_SERVER_URL"]}/{slug}/actions/runs/'
+              seen=set()
+              for page in api(f"commits/{head}/statuses?per_page=100",pages=True):
+                  for status in page:
+                      context=status["context"]
+                      if context in seen: continue
+                      seen.add(context)
+                      if not re.fullmatch(rf"pr-metadata/{number}/[a-f0-9]{{64}}",context): continue
+                      if (status["state"],status.get("description"),(status.get("creator") or {}).get("login"))!=(
+                              "failure","Metadata review required","github-actions[bot]"): continue
+                      url=status.get("target_url") or ""
+                      if not url.startswith(prefix) or not url[len(prefix):].isdecimal(): continue
+                      run=api("actions/runs/"+url[len(prefix):])
+                      if (run["path"]==".github/workflows/pr-metadata.yml" and run["event"]=="pull_request_target"
+                              and run["head_sha"]==head and [p["number"] for p in run["pull_requests"]]==[number]):
+                          yield context
+          if passed:
+              for context in legacy_failures():
+                  if not current(): raise SystemExit("superseded PR event")
+                  api("statuses/"+head,"POST",{"state":"success","context":context,
+                      "description":"Superseded by validated PR metadata at "+revision[:16],
+                      "target_url":f'{os.environ["GITHUB_SERVER_URL"]}/{slug}/actions/runs/{os.environ["GITHUB_RUN_ID"]}'})
           success=passed or (pull["draft"] and code!="infrastructure")
           if not success: raise SystemExit("metadata validation failed")

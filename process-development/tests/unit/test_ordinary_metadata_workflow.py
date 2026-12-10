@@ -13,6 +13,31 @@ from kit.runtime.config import Refused
 
 
 class OrdinaryMetadataWorkflowTests(unittest.TestCase):
+    def test_success_supersedes_only_a_verified_legacy_metadata_failure_for_the_same_pr_head(self):
+        import os
+        kit=Path(__file__).resolve().parents[2]/"kit"
+        template=(kit/"templates/ordinary-pr-metadata.yml").read_text()
+        script=textwrap.dedent(template.split("  publish:\n",1)[1].split("        run: |\n",1)[1])
+        functions=[node for node in ast.parse(script).body if isinstance(node,ast.FunctionDef) and node.name=="legacy_failures"]
+        self.assertEqual(len(functions),1)
+        prefix="pr-metadata/7/"
+        url="https://github.com/o/r/actions/runs/"
+        row=dict(context=prefix+"a"*64,state="failure",description="Metadata review required",
+                 creator=dict(login="github-actions[bot]"),target_url=url+"17")
+        rows=[[dict(row,context=prefix+"c"*64,state="success"),row],
+              [dict(row,context=prefix+"c"*64),dict(row,context="tests"),dict(row,context=prefix+"d"*64,target_url=url+"18")]]
+        def api(path,*,pages=False):
+            if pages:
+                self.assertEqual(path,"commits/head/statuses?per_page=100")
+                return rows
+            self.assertIn(path,("actions/runs/17","actions/runs/18"))
+            return dict(path=".github/workflows/pr-metadata.yml",event="pull_request_target",head_sha="head",
+                        pull_requests=[{"number":7 if path.endswith("/17") else 8}])
+        context=dict(os=os,api=api,head="head",number=7,slug="o/r",re=__import__("re"))
+        exec(compile(ast.Module(body=functions,type_ignores=[]),"<publisher>","exec"),context)
+        with patch.dict(os.environ,GITHUB_SERVER_URL="https://github.com"):
+            self.assertEqual(list(context["legacy_failures"]()),[row["context"]])
+
     def test_rerun_accepts_only_the_description_just_measured_on_the_original_target(self):
         import hashlib
         import json

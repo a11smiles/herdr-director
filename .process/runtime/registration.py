@@ -152,7 +152,10 @@ def previous_validator(root, path):
     if name==".github/workflows/pr-metadata.yml":
         normalized=re.sub(rb'(?m)^(          KIT_TAG: ")process-kit-[a-f0-9]{8,64}("$)',rb'\1\2',data)
         normalized=re.sub(rb'(?m)^(          KIT_SHA256: ")[a-f0-9]{64}("$)',rb'\1\2',normalized)
-        return hashlib.sha256(normalized).hexdigest()=="e00c9a1b922dfe03425f2a0176ea422cbc403c40f7345a88be264112c4e4979e"
+        return hashlib.sha256(normalized).hexdigest() in {
+            "e00c9a1b922dfe03425f2a0176ea422cbc403c40f7345a88be264112c4e4979e",
+            "3614e911591ec0cad8193e86294a89c942db1061867e4316527d62adb67355de",
+        }
     return False
 
 
