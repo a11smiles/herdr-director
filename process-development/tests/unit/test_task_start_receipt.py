@@ -78,6 +78,24 @@ class TaskStartReceiptTests(unittest.TestCase):
         self.fence.assert_not_called()
         status.assert_not_called()
 
+        # a record preparation without a readable refusal is saved for readback, and the Task's scope decision is passed on
+        self.task.update(scopeDecision="d1", scopeDecisions=dict(d1=dict(ruling="keep")))
+        sent = []
+        for code, out in ((2, "not json"), (2, json.dumps({"other": 1})), (2, json.dumps({"refusal": ""})), (1, "oops")):
+            failure = subprocess.CompletedProcess([], code, out, "trace")
+            def record(args, **kwargs):
+                sent.append(json.loads(kwargs["input"]))
+                return failure
+            with self.subTest(code=code, out=out), \
+                 patch("kit.runtime.task_start.review_checkout", return_value=contextlib.nullcontext(self.binding)), \
+                 patch("kit.runtime.task_start.git"), patch("kit.runtime.task_start.registered_program", return_value="/kit/test"), \
+                 patch("kit.runtime.task_start.subprocess.run", side_effect=record):
+                with self.assertRaisesRegex(Refused, rf"requires readback \(exit {code}, log [0-9a-f]{{64}}"):
+                    self.start(status)
+        self.assertEqual([row["scopeDecision"] for row in sent], [dict(ruling="keep")] * 4)
+        self.fence.assert_not_called()
+        del self.task["scopeDecision"]
+
         # Criteria 2783/1-3: a refused start leaves the status unchanged and names the Task; once corrected it starts.
         def attempt(exit_code, status):
             def run(args, **kwargs):

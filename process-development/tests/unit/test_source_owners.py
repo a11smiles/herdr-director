@@ -68,3 +68,43 @@ class SourceOwnerTests(unittest.TestCase):
             with self.assertRaisesRegex(Refused, "inventory is incomplete"):
                 list(landed_source_owners(dict(slug="o/r"), ".", dict(revision=head),
                                           dict(criteria=criteria), read=Mock(return_value=[])))
+
+    def test_only_merged_prs_whose_commit_is_on_the_measured_revision_are_owners_and_gaps_refuse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", root, *args], text=True).strip()
+            def commit(name):
+                (root / name).write_text(name)
+                git("add", ".")
+                git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", name)
+                return git("rev-parse", "HEAD")
+            git("init", "-qb", "main")
+            base = commit("base")
+            git("checkout", "-qb", "side")
+            side = commit("side")
+            git("checkout", "-q", "main")
+            head = commit("head")
+            ref = dict(path="base", blob="c" * 40, quote="base")
+            report = dict(criteria=[dict(criterion=1, implementation=[ref], verification=[])])
+            def pull(number, sha):
+                return dict(number=number, merged_at="2026-12-01", base=dict(repo=dict(full_name="O/R")), merge_commit_sha=sha)
+            def owners(pulls, revision=head):
+                with patch("kit.runtime.source_owners.source_commits", return_value=[head]), \
+                        patch("kit.runtime.scope_reconciliation.contribution_owners", return_value=[9]):
+                    return list(landed_source_owners(dict(slug="o/r"), root, dict(revision=revision), report,
+                                                     read=Mock(return_value=[pulls])))
+            # a commit this checkout lacks, or one off the measured revision, owns nothing; an ancestor does
+            self.assertEqual(owners([pull(1, "f" * 40), pull(2, side)]), [])
+            self.assertEqual(owners([pull(3, base)]), [dict(criterion=1, pulls=[dict(pr=3, merge=base, tasks=[9])])])
+            for name, pulls, revision, message in (
+                    ("repeated number", [pull(3, base), pull(3, base)], head, "inconsistent merged PR"),
+                    ("zero number", [pull(0, base)], head, "inconsistent merged PR"),
+                    ("not a commit id", [pull(3, "xyz")], head, "inconsistent merged PR"),
+                    ("revision unreadable", [pull(3, base)], "0" * 40, "could not verify the landed commit")):
+                with self.subTest(name), self.assertRaisesRegex(Refused, message):
+                    owners(pulls, revision)
+            blob = git("rev-parse", "HEAD:base")
+            with patch("kit.runtime.source_owners.verify_source"), \
+                    self.assertRaisesRegex(Refused, "could not locate the cited source"):
+                source_commits(root, head, dict(path="base", blob=blob, quote="absent text"))

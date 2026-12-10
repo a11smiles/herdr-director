@@ -2,7 +2,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from kit.runtime.journal import Journal,SignedJournal
+from kit.runtime.journal import Conflict,Journal,SignedJournal
 from kit.runtime.authority import Authority
 
 
@@ -41,3 +41,11 @@ class SignedJournalTests(unittest.TestCase):
     def test_unsigned_parent_never_gets_signed_by_upgrade(self):
         h=self.raw.append(None,{"project":"fixture"})
         with self.assertRaises(ValueError):self.store.append(h,{"project":"fixture"})
+
+    def test_signing_needs_authority_for_this_project_and_the_current_parent(self):
+        keyless=SignedJournal(self.raw,"fixture",self.store.authority)
+        with self.assertRaisesRegex(ValueError,"signing authority required"):keyless.append(None,{"project":"fixture"})
+        with self.assertRaisesRegex(ValueError,"signing authority required"):self.store.append(None,{"project":"other"})
+        head=self.store.append(None,{"project":"fixture"})
+        with self.assertRaisesRegex(Conflict,"parent changed"):self.store.append(None,{"project":"fixture","n":2})
+        self.assertEqual(self.store.read(),(head,{"project":"fixture"}))

@@ -55,6 +55,18 @@ class SkillTests(unittest.TestCase):
             self.assertTrue(specialist.is_file())
             self.assertEqual(specialist.stat().st_mode & 0o222,0)
             self.assertFalse((folder/"skill-database-migrations.md").exists())
+            for role,stage in (("reviewer","plan"),("worker","unknown-stage")):
+                with self.assertRaisesRegex(Refused,"invalid Herdr guidance role"):
+                    herdr_guidance(Path(temp)/"refused",role,stage)
+            self.assertFalse((Path(temp)/"refused").exists())
+            from unittest.mock import patch
+            import subprocess
+            for name,reply in (("failed",subprocess.CompletedProcess([],1,b"# x",b"")),
+                               ("not markdown",subprocess.CompletedProcess([],0,b"plain",b"")),
+                               ("oversized",subprocess.CompletedProcess([],0,b"# "+b"x"*262144,b""))):
+                with self.subTest(name),patch("kit.runtime.skills.subprocess.run",return_value=reply), \
+                        self.assertRaisesRegex(Refused,"unable to read the installed hc capabilities"):
+                    herdr_guidance(Path(temp)/("guidance-"+name),"worker","plan")
 
     def test_selected_guides_only_and_project_binding(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -69,3 +81,20 @@ class SkillTests(unittest.TestCase):
             with self.assertRaises(Refused):get(["../outside"])
             g=release/"skills/pr-metadata/SKILL.md";g.unlink();g.symlink_to(project/".process/project.json")
             with self.assertRaises(Refused):get(["pr-metadata"])
+
+    def test_assignment_inputs_are_refused_before_any_guide_is_read(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);release=root/"kit";project=root/"repo"
+            (project/".process").mkdir(parents=True);(project/".process/project.json").write_text("{}")
+            for p in ["guide/herdr.md","guide/worker.md","skills/pr-metadata/SKILL.md"]:
+                dest=release/p;dest.parent.mkdir(parents=True,exist_ok=True);dest.write_text("guide")
+            valid=dict(role="worker",skills=["pr-metadata"],criterion="AC1")
+            for name,change in (("blank criterion",dict(criterion="  ")),("non-text criterion",dict(criterion=None)),
+                                ("unknown role",dict(role="reviewer")),("too many skills",dict(skills=["pr-metadata"]*9)),
+                                ("uppercase skill",dict(skills=["PR"])),("skills not a list",dict(skills="pr-metadata")),
+                                ("missing guide",dict(skills=["absent"]))):
+                args=dict(valid,**change)
+                with self.subTest(name),self.assertRaises((Refused,FileNotFoundError)):
+                    assigned_context(release,project,args["role"],args["skills"],args["criterion"])
+            context=assigned_context(release,project,"worker",valid["skills"],valid["criterion"])
+            self.assertEqual(context["writtenRequirement"],"AC1")

@@ -41,6 +41,9 @@ class JournalProtectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             journal = Journal(Path(directory)/"path with spaces", "https://github.com/org/project.git")
             self.assertEqual(journal.writer_transport(), (journal.remote, None))
+            local = Journal(Path(directory)/"local cache", directory)
+            with self.assertRaisesRegex(ValueError, "requires a GitHub repository"):
+                local.writer_transport(commissioning=True)
             with patch.object(journal, "_run") as probe:
                 allowed = install_journal_writer(journal, "org/project", [], api)
                 self.assertEqual(install_journal_writer(journal, "org/project", allowed, api), allowed)

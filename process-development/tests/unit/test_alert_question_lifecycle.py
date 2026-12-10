@@ -217,3 +217,32 @@ class PlacementReadbackTests(AlertHarness):
             refresh_placement(self.cfg, self.store, key, measure=Mock(), binding=dict(slug="z"))
         # a re-referral after the readback gets a fresh key chained from the earlier one
         self.assertNotEqual(self.queue("parent-capacity", evidence=evidence), key)
+
+    def test_placement_readback_needs_current_ownership_and_survives_only_bounded_write_races(self):
+        evidence = json.dumps(dict(placement=dict(parent=7), iteration="i1"))
+        key = self.queue("parent-capacity", evidence=evidence)
+        clear = dict(requirement=7, placementDecision=None, overLimit=False, otherIteration=False, iteration="i1")
+        measure = lambda *a, **k: clear
+        binding = dict(slug="r")
+        self.store.state["owner"] = dict(machine="other", terminal="director")
+        with self.assertRaisesRegex(Refused, "current ownership"):
+            refresh_placement(self.cfg, self.store, key, measure=measure, binding=binding)
+        self.store.state["owner"] = dict(machine="m", terminal="director")
+        append = self.store.append
+        raced = []
+
+        def lose_once(base, state):
+            if not raced:
+                raced.append(base)
+                raise Conflict()
+            return append(base, state)
+
+        self.store.append = lose_once
+        self.assertEqual(refresh_placement(self.cfg, self.store, key, measure=measure, binding=binding)["state"],
+                         "superseded")
+        self.assertEqual(len(raced), 1)
+        self.row(key).update(state="pending", released=False)
+        self.store.append = Mock(side_effect=Conflict())
+        with self.assertRaisesRegex(Conflict, "changed during recovery"):
+            refresh_placement(self.cfg, self.store, key, measure=measure, binding=binding)
+        self.assertEqual(self.store.append.call_count, 8)
