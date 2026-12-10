@@ -207,6 +207,28 @@ def send_reminder(channel,key,row,owner,epoch,now,send=None):
         channel.store.append(tip,current)
 
 
+def recover_task(channel,area,owner,epoch,key,row,now,deadline,attempted,send=None):
+    """Advance one unfinished Task by its next accountable action; False means ownership changed and the pass must stop."""
+    tip,live=channel.store.read()
+    if not owned(channel,live) or live["epoch"]!=epoch or live["owner"]!=owner:
+        return False
+    task=live["tasks"].get(key)
+    if not task or assignment(live,key,task)["source"]!=row["source"] or under_review(live,row["issue"]):
+        return True
+    if not attempted and row["next"] in {"dispatch","recover-development"}:
+        if launch_pending(channel,area,owner,epoch,key,row):
+            return True
+    if row["next"]=="observe-owner-release" or qa_deferred(live,task,now) or row["due"]>now:
+        return True
+    if row.get("escalation"):
+        # A sent reminder keeps its original deadline. If the accountable
+        # Director never responds, the owner sees the exact unresolved decision.
+        escalate_fallback(channel,live,key,row,task,owner,epoch,now,deadline)
+    else:
+        send_reminder(channel,key,row,owner,epoch,now,send)
+    return True
+
+
 def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
     tip,state=channel.store.read()
     if not owned(channel,state):
@@ -225,23 +247,8 @@ def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
     for key,row in sorted(pending.items(),key=lambda item:(item[1]["due"],int(item[0]))):
         if launched.get(key):
             continue
-        tip,live=channel.store.read()
-        if not owned(channel,live) or live["epoch"]!=epoch or live["owner"]!=owner:
+        if not recover_task(channel,area,owner,epoch,key,row,now,deadline,key in launched,send):
             return
-        task=live["tasks"].get(key)
-        if not task or assignment(live,key,task)["source"]!=row["source"] or under_review(live,row["issue"]):
-            continue
-        if key not in launched and row["next"] in {"dispatch","recover-development"}:
-            if launch_pending(channel,area,owner,epoch,key,row):
-                continue
-        if row["next"]=="observe-owner-release" or qa_deferred(live,task,now) or row["due"]>now:
-            continue
-        if row.get("escalation"):
-            # A sent reminder keeps its original deadline. If the accountable
-            # Director never responds, the owner sees the exact unresolved decision.
-            escalate_fallback(channel,live,key,row,task,owner,epoch,now,deadline)
-            continue
-        send_reminder(channel,key,row,owner,epoch,now,send)
 
 
 def stage_name(row):
