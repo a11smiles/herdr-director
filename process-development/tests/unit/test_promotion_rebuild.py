@@ -80,6 +80,9 @@ class RebuildStepTests(unittest.TestCase):
                 self.assertEqual(done["bundle"], pr.file_digest(self.storage / done["bundle"]))
                 saved = json.loads(read_plan(self.storage, done["assembly"]))
                 self.assertEqual(saved["record"]["dropped"], [dict(pr=9)])
+                undropped = dict(held, promotionDrops=[])
+                _, done = self.step(undropped, assemble=assemble)
+                self.assertEqual(json.loads(read_plan(self.storage, done["assembly"]))["record"]["dropped"], [])
 
     def test_the_isolate_step_maps_build_failure_routes_and_the_report_step_records_its_receipt(self):
         for found, expected in (("assemble-train", "refresh-train-assembly"),
@@ -180,3 +183,27 @@ class PublishDropsTests(unittest.TestCase):
         other = dict(self.candidate, failedMembers={"5": dict(self.candidate["failedMembers"]["5"], head="a" * 40)})
         with self.assertRaisesRegex(Refused, "belongs to another member"):
             self.publish(candidate=other)
+
+    def test_a_matrix_or_principal_drop_that_does_not_match_its_measured_evidence_is_refused(self):
+        def stored(value):
+            return save_bytes(self.storage, json.dumps(value).encode())
+        report = save_bytes(self.storage, b"Matrix\n## schema\n- Head: " + MEMBER.encode() + b"\n- Command: x\n- Output: o\n")
+        failing = dict(pr=7, base=BASE, head=MEMBER, rows={"schema": "FAIL"}, files={"evidence.md": report, "o": report})
+        drop = dict(pr=5, issue=50, head=MEMBER, test="t", row="schema", failing=stored(failing))
+        matrix = lambda **changes: dict(next="drop-matrix-failure", matrixDrop=dict(drop, **changes))
+        security = lambda **changes: dict(dropped=True, findings=[dict(level="R3", summary="bad")], **changes)
+        def principal(rows, drops):
+            return dict(next="drop-principal-findings", principalReport=dict(metadata=stored(dict(prs=rows)), drops=drops))
+        cases = (("matrix other head", matrix(head="a" * 40), "different included PR"),
+                 ("matrix other issue", matrix(issue=51), "different included PR"),
+                 ("matrix passing row", matrix(failing=stored(dict(failing, rows={"schema": "PASS"}))), "measured failing evidence"),
+                 ("matrix other train", matrix(failing=stored(dict(failing, pr=8))), "measured failing evidence"),
+                 ("principal kept", principal([dict(pr=5, head=MEMBER, security=dict(security(), dropped=False))], [5]),
+                  "does not match its included PR"),
+                 ("principal other head", principal([dict(pr=5, head="a" * 40, security=security())], [5]),
+                  "does not match its included PR"),
+                 ("principal unlisted", principal([dict(pr=6, head=MEMBER, security=security())], [5]), "missing measured principal drop"),
+                 ("principal none", principal([], []), "missing measured principal drop"))
+        for name, candidate, text in cases:
+            with self.subTest(name), self.assertRaisesRegex(Refused, text):
+                self.publish(candidate=candidate)
