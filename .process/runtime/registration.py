@@ -117,6 +117,7 @@ def registered_remote(binding,profile):
 
 def previous_validator(root, path):
     previous = {
+        ".github/workflows/trusted-train.yml": {"17cc2f63eb90eafac6b88392a8a1c736b574c0138a4a78b8928ae91981e19583"},
         ".github/workflows/pr-metadata.yml": {"3191d579892f472be37335efe1a33dad573a1f0dd518289a660c39972027248f",
                                              "a82da9252f9309f2d2e5ba12c80e3cc9e9caac0c54a9bd96b13e6898e943a7a9",
                                              "9e34ff883eec9c8a1ca68f7d7849cd36d557847aa1f8c32d297392f045962792",
