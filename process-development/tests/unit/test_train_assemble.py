@@ -23,6 +23,7 @@ PROJECT = {"repository": {"slug": "o/n", "defaultBranch": "main"},
                      "generatedFiles": [{"path": "docs/matrix.md", "keepBothRows": "## Matrix"},
                                         {"path": "gen.md", "command": ["sh", "-c", "echo '| regenerated |' > gen.md"]}],
                      "allowDeliveryExemptions": False}}
+URL = "https://github.com/o/n/pull/1#issuecomment-1"
 NOW = "2026-03-02T10:00:00Z"
 TRAIN = "train/2026-03-02-1800"
 EXEMPTIONS = '''import re
@@ -110,7 +111,7 @@ class TrainAssembleTests(unittest.TestCase):
         raw = {"number": number, "state": "OPEN", "createdAt": created or "2026-03-01T00:%02d:00Z" % number,
                "isDraft": False, "baseRefName": "main", "headRefName": "b%d" % number, "headRefOid": head,
                "commits": {"nodes": [{"commit": {"committedDate": "2026-03-01T08:00:00Z"}}]},
-               "comments": {"nodes": [{"url": "u%d" % n, "body": body, "author": {"login": login}}
+               "comments": {"nodes": [{"url": "https://github.com/o/n/pull/%d#issuecomment-%d" % (number, n + 1), "body": body, "author": {"login": login}}
                                       for n, (login, body) in enumerate(comments)]},
                "closingIssuesReferences": {"nodes": [{"number": 100 + number, "comments": {"nodes": [{"body": verdict}]},
                                                       "projectItems": {"nodes": [item]}}]}}
@@ -381,3 +382,134 @@ class TrainAssembleTests(unittest.TestCase):
     @property
     def origin_path(self):
         return self.dir / "origin.git"
+
+    def with_exemptions(self, **train):
+        project = copy.deepcopy(PROJECT)
+        project["train"].pop("allowDeliveryExemptions")
+        project["train"]["exemptionCheck"] = ".process/exemptions.py"
+        project["train"].update(train)
+        self.project(project)
+        self.write(self.dir / "root", ".process/exemptions.py", EXEMPTIONS)
+
+    def test_exemption_claims_are_accepted_or_the_pr_is_dropped_with_the_failed_rule(self):
+        self.with_exemptions()
+        head = self.pr(1, {"a.txt": "a\n"})
+        self.prs[1]["comments"]["nodes"] = [{"url": URL, "body": "EXEMPT\n%s ok" % head[:8], "author": {"login": "boss"}}]
+        self.pr(2, {"b.txt": "b\n"}, comments=[("someone", "EXEMPT\n%s ok" % head[:8])])
+        self.pr(3, {"c.txt": "c\n"}, comments=[("boss", "EXEMPT\nnolabel")])
+        self.pr(4, {"d.txt": "d\n"}, comments=[("boss", "EXEMPT\nbad entry")])
+        self.pr(5, {"e.txt": "e\n"}, comments=[("boss", "EXEMPT\nffffffff ok")])
+        self.pr(6, {"f.txt": "f\n"}, comments=[("boss", "just words")])
+        code, out = self.assemble("--json")
+        self.assertEqual(code, 2, out)
+        detail = json.loads(out)
+        self.assertEqual([(item["pr"], item["exemption"]) for item in detail["included"]], [(1, URL), (6, None)])
+        self.assertEqual({item["pr"]: item["reason"] for item in detail["dropped"]}, {n: "exemption" for n in (2, 3, 4, 5)})
+        lines = json.loads((Path(detail["folder"]) / "detail.json").read_text())["lines"]
+        text = "\n".join(lines)
+        self.assertIn("exemption #1 " + URL, text)
+        self.assertIn("exemption: https://github.com/o/n/pull/2#issuecomment-1 is not posted by boss", text)
+        self.assertIn("exemption: https://github.com/o/n/pull/3#issuecomment-1 has no label", text)
+        self.assertIn("exemption: https://github.com/o/n/pull/4#issuecomment-1 has a malformed entry", text)
+        self.assertIn("exemption: https://github.com/o/n/pull/5#issuecomment-1 entry names no commit of the PR", text)
+        self.assertEqual(head, detail["included"][0]["head"])
+
+    def test_exemption_checks_refuse_a_missing_owner_a_bad_module_and_a_project_that_denies_them(self):
+        self.with_exemptions()
+        self.pr(1, {"a.txt": "a\n"}, comments=[("boss", "EXEMPT\nxx ok")])
+        git(self.seed, "checkout", "-q", "main")
+        self.write(self.seed, ".process/project.json", "{}")  # the default branch names no owner
+        git(self.seed, "commit", "-qam", "owner gone")
+        git(self.seed, "push", "-q", "origin", "main")
+        code, out = self.assemble("--json")
+        self.assertEqual(code, 2)
+        self.assertIn("names no productOwnerLogin", (Path(json.loads(out)["folder"]) / "detail.json").read_text())
+        self.write(self.seed, ".process/project.json", "{bad")
+        git(self.seed, "commit", "-qam", "bad json")
+        git(self.seed, "push", "-q", "origin", "main")
+        code, out = self.assemble()
+        self.assertEqual(code, 3)
+        self.assertIn("the default branch's project.json", out)
+        for module, want in (("def parse_exemption(b): return None\n", "has no parse_exemption and ENTRY"),
+                             ("raise RuntimeError('boom')\n", "can't load train.exemptionCheck")):
+            self.write(self.dir / "root", ".process/exemptions.py", module)
+            code, out = self.assemble()
+            self.assertIn(want, out)
+            self.assertEqual(code, 1 if "has no" in want else 3)
+        (self.dir / "root/.process/exemptions.py").unlink()
+        code, out = self.assemble()
+        self.assertEqual(code, 1)
+        self.assertIn("isn't a file", out)
+        self.with_exemptions(exemptionCheck="@process/scripts/nowhere.py")
+        self.assertEqual(self.assemble()[0], 1)
+        # a project that grants none drops a PR claiming one
+        project = copy.deepcopy(PROJECT)
+        self.project(project)
+        self.prs.clear()
+        self.pr(2, {"b.txt": "b\n"}, comments=[("boss", "## Product-owner delivery exemption\nanything")])
+        code, out = self.assemble("--json")
+        detail = json.loads(out)
+        self.assertEqual(code, 2)
+        self.assertEqual([(item["pr"], item["reason"]) for item in detail["dropped"]], [(2, "exemption")])
+        self.assertIn("project does not grant delivery exemptions",
+                      (Path(detail["folder"]) / "detail.json").read_text())
+
+    def test_conflict_resolvers_are_pure_text_transformations(self):
+        tool = self.tool
+        hunk = "pre\n<<<<<<< HEAD\n| a |\n=======\n| b |\n>>>>>>> pr\npost\n"
+        self.assertEqual(tool["resolve_hunks"](hunk, lambda first, close, ours, theirs: ours + theirs),
+                         ("pre\n| a |\n| b |\npost\n", 1))
+        self.assertEqual(tool["resolve_hunks"]("no hunk\n", lambda *a: None), ("no hunk\n", 0))
+        for broken in ("<<<<<<< x\na\n", "<<<<<<< x\na\n=======\nb\n", "<<<<<<< x\n<<<<<<< y\n=======\n>>>>>>> z\n"):
+            self.assertIsNone(tool["resolve_hunks"](broken, lambda *a: []))
+        self.assertIsNone(tool["resolve_hunks"](hunk, lambda *a: None))
+        self.assertEqual(tool["ours_table_lines"](hunk), "pre\n| a |\npost\n")
+        self.assertIsNone(tool["ours_table_lines"]("<<<<<<< x\ntext\n=======\n| b |\n>>>>>>> y\n"))
+        self.assertEqual(tool["ours_table_lines"]("none\n"), "none\n")
+        table = "## Matrix\n\n| id |\n| --- |\n<<<<<<< HEAD\n| x |\n| y |\n=======\n| y |\n| z |\n>>>>>>> pr\n\n## Other\n"
+        self.assertEqual(tool["keep_both_rows"](table, "## Matrix"),
+                         "## Matrix\n\n| id |\n| --- |\n| x |\n| y |\n| z |\n\n## Other\n")
+        for text, heading in ((table, "## Absent"), (table, "## Other"), ("## Matrix\n| id |\n", "## Matrix"),
+                              (table.replace("| z |", "prose"), "## Matrix")):
+            self.assertIsNone(tool["keep_both_rows"](text, heading))
+        self.assertTrue(tool["has_marker"]("a\n<<<<<<< x\n"))
+        self.assertFalse(tool["has_marker"]("a <<<<<<< x\n"))
+        self.assertEqual(tool["reasons_text"]([{"reason": "conflict"}, {"reason": "build"}, {"reason": "conflict"}]),
+                         "build 1, conflict 2")
+        self.assertEqual(tool["reasons_text"]([]), "none")
+
+    def test_runs_report_clone_failures_interrupts_and_overlong_output(self):
+        self.pr(1, {"a.txt": "a\n"})
+        git(self.dir / "root", "remote", "remove", "origin")
+        code, out = self.assemble()
+        self.assertEqual((code, "the repository has no origin remote" in out), (3, True))
+        git(self.dir / "root", "remote", "add", "origin", str(self.origin_path))
+        with patch.object(subprocess, "run", side_effect=OSError("no git")):
+            code, out = self.assemble()
+        self.assertEqual(code, 3)
+        self.assertIn("failed: no git", out)
+        self.assertEqual(git(self.dir / "root", "remote", "get-url", "origin"), str(self.origin_path))
+        # more than 38 report lines are cut with a pointer to detail.json
+        for number in range(2, 42):
+            self.prs[number] = dict(copy.deepcopy(self.prs[1]), number=number, createdAt="2026-03-01T01:%02d:00Z" % number,
+                                    headRefOid="e" * 40)
+        code, out = self.assemble()
+        lines = out.splitlines()
+        self.assertEqual((code, len(lines)), (2, 40))
+        self.assertRegex(lines[-2], r"train-assemble: \d+ more lines in ")
+        # the interrupt handler removes the run folder and exits with 128 plus the signal
+        folder = self.dir / "doomed"
+        folder.mkdir()
+        self.g["RUN_DIR"] = str(folder)
+        err = io.StringIO()
+        with patch.object(sys, "stderr", err), self.assertRaises(SystemExit) as stop:
+            self.tool["interrupt"](signal.SIGINT, None)
+        self.assertEqual((stop.exception.code, folder.exists(), err.getvalue()), (130, False, "train-assemble: interrupted\n"))
+        real = runpy.run_path(str(Path(settings.__file__).resolve().parents[1] / "scripts/train-assemble.py"))
+        with patch.object(real["signal"], "signal") as install:
+            real["install_interrupt"]()
+        self.assertEqual(install.call_count, 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
