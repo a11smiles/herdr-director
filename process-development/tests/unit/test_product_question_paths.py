@@ -53,7 +53,7 @@ class PlacementCheckTests(unittest.TestCase):
         self.assertEqual(command[:2], ["/w/new-issue", "--check-question-placement"])
         self.assertEqual(command[command.index("--parent") + 1], "20")
         self.assertEqual([command[i + 1] for i, v in enumerate(command) if v == "--label"], ["a", "b"])
-        self.assertEqual((kw["cwd"], kw["check"], body), (root, True, REPORT["body"]))
+        self.assertEqual((kw["cwd"], kw["check"], body), (Path(root), True, REPORT["body"]))
 
 
 class OpenQuestionTests(unittest.TestCase):
