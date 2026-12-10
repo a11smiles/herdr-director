@@ -1,19 +1,35 @@
 """The no-scripted-replace hook core: in-place edits, filters moved back over their input and hidden exit codes."""
+import contextlib
+import io
 import json
 from pathlib import Path
-import signal
-import subprocess
+import runpy
 import sys
 import unittest
+from unittest.mock import patch
 
 CORE = Path(__file__).resolve().parents[2] / "kit/adapters/claude/hooks/no-scripted-replace.py"
 
 
-def run_core(stdin, timeout=20):
+class Reply:
+    def __init__(self, returncode, stderr):
+        self.returncode, self.stderr = returncode, stderr
+
+
+def run_core(stdin):
+    """Run the hook core in-process on stdin (text, bytes or an event), as its launcher does: (exit code, stderr)."""
     text = stdin if isinstance(stdin, (str, bytes)) else json.dumps(stdin)
-    return subprocess.run([sys.executable, "-B", str(CORE)], input=text.encode() if isinstance(text, str) else text,
-                          capture_output=True, timeout=timeout,
-                          preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+    raw = text.encode() if isinstance(text, str) else text
+    err = io.StringIO()
+    code = 0
+    stdin_stream = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8", errors="replace")
+    with patch.object(sys, "stdin", stdin_stream), patch.object(sys, "dont_write_bytecode", True), \
+            contextlib.redirect_stderr(err):
+        try:
+            runpy.run_path(str(CORE), run_name="no_scripted_replace_under_test")
+        except SystemExit as stop:
+            code = stop.code
+    return Reply(code, err.getvalue().encode())
 
 
 def verdict(command):

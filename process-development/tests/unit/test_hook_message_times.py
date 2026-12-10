@@ -1,24 +1,40 @@
 """The message-times hook core: 'about HH:MM' refusals and the 'received by' check against the session transcript."""
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
 import runpy
-import signal
-import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 CORE = Path(__file__).resolve().parents[2] / "kit/adapters/claude/hooks/message-times.py"
 DATE = "date '+%H:%M:%S %Z'"
 RECEIVED = "received by 12:34:56 EST"
 
 
+class Reply:
+    def __init__(self, returncode, stderr):
+        self.returncode, self.stderr = returncode, stderr
+
+
 def run_core(event, environment=None):
-    stdin = event if isinstance(event, bytes) else json.dumps(event).encode()
-    return subprocess.run([sys.executable, "-B", str(CORE)], input=stdin, capture_output=True, timeout=20,
-                          env=dict(os.environ, **(environment or {})),
-                          preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+    """Run the hook core in-process on the event (bytes or an object) as its launcher does."""
+    raw = event if isinstance(event, bytes) else json.dumps(event).encode()
+    stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8")
+    err = io.StringIO()
+    code = 0
+    with patch.object(sys, "stdin", stdin), patch.object(sys, "dont_write_bytecode", True), \
+            patch.dict(os.environ, environment or {}), contextlib.redirect_stderr(err):
+        if "MESSAGE_TIMES_DEADLINE_SECONDS" not in (environment or {}):
+            os.environ.pop("MESSAGE_TIMES_DEADLINE_SECONDS", None)
+        try:
+            runpy.run_path(str(CORE), run_name="__main__")
+        except SystemExit as stop:
+            code = stop.code
+    return Reply(code, err.getvalue().encode())
 
 
 def date_call(message, call):

@@ -4,8 +4,6 @@ import io
 import json
 from pathlib import Path
 import runpy
-import signal
-import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -13,10 +11,24 @@ from unittest.mock import patch
 HOOKS = Path(__file__).resolve().parents[2] / "kit/adapters/claude/hooks"
 
 
+class Reply:
+    def __init__(self, returncode, stderr, stdout):
+        self.returncode, self.stderr, self.stdout = returncode, stderr, stdout
+
+
 def run_brief(event):
-    stdin = event if isinstance(event, bytes) else json.dumps(event).encode()
-    return subprocess.run([sys.executable, "-B", str(HOOKS / "brief-checked.py")], input=stdin, capture_output=True,
-                          timeout=20, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+    """Run the brief-checked core in-process on the event (bytes or an object) as its launcher does."""
+    raw = event if isinstance(event, bytes) else json.dumps(event).encode()
+    stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8")
+    out, err = io.StringIO(), io.StringIO()
+    code = 0
+    with patch.object(sys, "stdin", stdin), patch.object(sys, "dont_write_bytecode", True), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            runpy.run_path(str(HOOKS / "brief-checked.py"), run_name="__main__")
+        except SystemExit as stop:
+            code = stop.code
+    return Reply(code, err.getvalue().encode(), out.getvalue().encode())
 
 
 class BriefCheckedTests(unittest.TestCase):
