@@ -111,6 +111,16 @@ class TrainSourceTests(unittest.TestCase):
         with self.assertRaises(Refused):
             train_source(self.cache, self.binding, self.train)
         self.assertEqual(list(self.cache.iterdir()), [])
+        for name, train in (("pr", dict(self.train, pr=0)), ("bool pr", dict(self.train, pr=True)),
+                            ("short base", dict(self.train, base="abc")), ("long head", dict(self.train, head="f" * 41))):
+            with self.subTest(name), self.assertRaisesRegex(Refused, "exact PR and commit identities"):
+                train_source(self.cache, self.binding, train)
+        self.cache.chmod(0o755)
+        with self.assertRaisesRegex(Refused, "private storage"):
+            train_source(self.cache, self.binding, self.train)
+        self.cache.chmod(0o700)
+        with self.assertRaisesRegex(Refused, "unable to verify promotion Git source"):
+            train_source(self.cache, dict(self.binding, branch="bad..branch"), self.train)
 
     def test_offline_matrix_reads_its_base_and_head_from_the_pinned_repository(self):
         source = train_source(self.cache, self.binding, self.train)
