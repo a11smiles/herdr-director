@@ -13,6 +13,10 @@ class InflightIssueCapacity(unittest.TestCase):
         self.assertEqual(occupied_issues(state,{"t4"}),set())
         state["tasks"]["7"]["stage"]="complete"
         self.assertEqual(occupied_issues(state,{"t4"}),{7})
+        state["issueTeams"]={"7":"lead"}
+        state["actions"]["lead"].update(status="settled",readyReceipt="hourly-verdict")
+        state["actions"]["filing"]=dict(issue=7,stage="backlog-filing",status="acknowledged",epoch=1,terminal="t5")
+        self.assertEqual(occupied_issues(state,{"t4","t5"}),set())
 
     def test_visible_worker_and_its_pending_launch_share_one_issue_slot(self):
         receipt = "a" * 64
