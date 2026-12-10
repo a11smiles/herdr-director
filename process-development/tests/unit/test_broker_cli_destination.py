@@ -207,5 +207,44 @@ class DestinationTests(unittest.TestCase):
             fixture.mocks["release"].assert_not_called()
 
 
+class OpenDirectorTests(unittest.TestCase):
+    def test_a_director_launch_mounts_its_mailbox_under_the_governed_hosted_command(self):
+        cfg = dict(machine="m", worktree="/wt", installedHerdr="/herdr", workerImage="img",
+                   director=dict(harness="claude", name="Director", model="mod"))
+        store = Mock()
+        seen = {}
+        def session(store_, machine, launch, find, finished):
+            seen.update(launch=launch, find=find, finished=finished)
+            return "session"
+        run = Mock(return_value=Mock(stdout="reply"))
+        with patch.object(broker_cli, "open_session", side_effect=session) as opened, \
+                patch.object(broker_cli, "launch_argv", return_value=["cmd"]) as argv, \
+                patch.object(broker_cli, "worker_argv", return_value=["worker"]) as worker, \
+                patch.object(broker_cli, "mount_mailbox", return_value=["mounted"]) as mount, \
+                patch("kit.runtime.director_channel.mailbox", return_value=Path("/area")), \
+                patch.object(broker_cli, "governed_command", return_value=["governed"]) as governed, \
+                patch.object(broker_cli, "start_director", return_value=["start"]) as start, \
+                patch.object(broker_cli, "launched", return_value="terminal-1") as parse, \
+                patch.object(broker_cli.subprocess, "run", run), \
+                patch.object(broker_cli, "find_director", return_value="found") as find, \
+                patch.object(broker_cli, "finished_local_launch", return_value="done") as finished:
+            self.assertEqual(broker_cli.open_director(cfg, store), "session")
+            self.assertEqual(opened.call_args.args[:2], (store, "m"))
+            self.assertEqual(seen["launch"]("r" * 64), "terminal-1")
+            self.assertEqual(seen["find"]("receipt"), "found")
+            find.assert_called_once_with("receipt", "/wt")
+            self.assertEqual(seen["finished"]({"id": 1}), "done")
+            finished.assert_called_once_with(cfg, {"id": 1})
+        argv.assert_called_once_with("claude", "director", "start", "mod")
+        worker.assert_called_once_with("img", ["cmd"], terminal=True)
+        mount.assert_called_once_with(cfg, "r" * 64, ["worker"])
+        self.assertEqual(governed.call_args.args[:3], (cfg["director"], ["mounted"], "img"))
+        self.assertEqual((governed.call_args.args[3], governed.call_args.kwargs), (Path("/area/guidance"), dict(director=True)))
+        start.assert_called_once_with("/herdr", "/wt", "Director", ["governed"], receipt="r" * 64)
+        self.assertEqual(run.call_args.args[0], ["start"])
+        self.assertEqual((run.call_args.kwargs["check"], run.call_args.kwargs["timeout"]), (True, 30))
+        parse.assert_called_once_with("reply")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -301,6 +301,17 @@ class MainPacketTests(unittest.TestCase):
             self.assertEqual(str(save_plan.call_args.args[0]), "/w/head.plans")
             self.assertEqual(captured["load_finding"]("act"), "rev")
             load_review.assert_called_once_with(cfg, "act")
+        with h.live(), patch.object(broker_cli, "project_binding", return_value=dict(slug="p", project={})), \
+                patch.object(broker_cli, "live_terminals", return_value=["t"]), \
+                patch("kit.runtime.settings.shared_settings", return_value={"director": {"settings": {"sessionCap": 3}}}):
+            self.assertEqual(captured["capacity"](), (3, ["t"]))
+            h.cfg = dict(cfg, dispatchEnabled=False)
+            with self.assertRaisesRegex(Refused, "dispatch is paused"):
+                captured["capacity"]()
+            h.cfg = dict(cfg, machine="elsewhere")
+            with self.assertRaisesRegex(Refused, "broker registration changed"):
+                captured["capacity"]()
+            h.cfg = cfg
         with patch("kit.runtime.analyst.require_task_review") as require, h.live(), \
                 patch.object(broker_cli, "check_iteration") as check, \
                 patch.object(broker_cli, "project_binding", return_value=binding):

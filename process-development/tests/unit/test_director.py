@@ -30,6 +30,40 @@ class DirectorTests(unittest.TestCase):
                 attach_director(dict(machine="mac",worktree="/project"),store,"t5")
         self.assertEqual(store.tip,0)
         self.assertFalse(store.state.get("directorLaunch"))
+        cfg=dict(machine="mac",worktree="/project")
+        live=dict(created_ms=1,status=dict(app="codex"),foreground=dict(pid=10),labels={})
+        def refused(name,message,info=live,terminal="t5",environ="t5",edit=None):
+            fresh=MemoryStore()
+            if edit:
+                edit(fresh.state)
+            with self.subTest(name), patch.dict("os.environ",HC_TERMINAL_ID=environ), \
+                    patch("kit.runtime.broker_cli.verify_director_session",return_value=info), \
+                    patch("kit.runtime.broker_cli.caller_identity",return_value=info.get("identity","agent")), \
+                    patch("kit.runtime.broker_cli.finished_local_launch",return_value=False):
+                with self.assertRaisesRegex(Refused,message):
+                    attach_director(cfg,fresh,terminal)
+            self.assertEqual(fresh.tip,0)
+        refused("another terminal","requires the calling Herdr terminal",environ="t9")
+        refused("uncommissioned","commission project",edit=lambda st:st.clear())
+        refused("another handoff owner","another machine owns the handoff",edit=lambda st:st.update(
+            owner=None,retirement=dict(successor="other")))
+        refused("no agent","live project agent",info=dict(live,identity=None))
+        refused("foreign director","belongs to another Director",info=dict(live,labels={"process.director":"b"*64}))
+        refused("pending elsewhere","another Director attachment is pending",
+                info=dict(live,labels={"process.director":"c"*64}),edit=lambda st:st.update(
+                    owner=None,directorLaunch=dict(id="c"*64,machine="mac",state="attaching",terminal="t7",caller="agent")))
+        # a launch already recorded for another machine's start is returned instead of attached to
+        recorded=dict(id="d"*64,machine="other",state="launched",terminal="t7",caller="agent")
+        fresh=MemoryStore()
+        fresh.state.update(owner=None,directorLaunch=recorded)
+        with patch.dict("os.environ",HC_TERMINAL_ID="t5"), patch("kit.runtime.broker_cli.finished_local_launch",return_value=False):
+            self.assertEqual(attach_director(cfg,fresh,"t5"),recorded)
+        # a reserved launch is opened through the launch path rather than attached
+        reserved=MemoryStore()
+        reserved.state.update(owner=None,directorLaunch=dict(id="e"*64,machine="mac",state="reserved"))
+        with patch.dict("os.environ",HC_TERMINAL_ID="t5"), patch("kit.runtime.broker_cli.open_director",return_value="opened") as opened:
+            self.assertEqual(attach_director(cfg,reserved,"t5"),"opened")
+        opened.assert_called_once_with(cfg,reserved)
 
     def test_attach_starts_in_calling_session_and_reuses_it_at_capacity(self):
         from kit.runtime.broker_cli import attach_director
@@ -51,6 +85,29 @@ class DirectorTests(unittest.TestCase):
                 with patch("kit.runtime.broker_cli.finished_local_launch",return_value=False):
                     self.assertEqual(attach_director(cfg,store,"t1"),record)
                 run.assert_called_once()
+            # a replacement session takes over the label of a finished launch, and a lost race is retried a bounded number of times
+            from kit.runtime.journal import Conflict
+            replaced=MemoryStore()
+            replaced.state.update(owner=None,directorLaunch=dict(record,terminal="t1",caller="gone",state="attaching"))
+            relabel=dict(info,labels={"process.director":record["id"]})
+            with patch.dict("os.environ",HC_TERMINAL_ID="t1"), patch("kit.runtime.broker_cli.verify_director_session",return_value=relabel), \
+                    patch("kit.runtime.broker_cli.caller_identity",return_value="agent-2"), \
+                    patch("kit.runtime.broker_cli.finished_local_launch",return_value=True), \
+                    patch("kit.runtime.broker_cli.subprocess.run",side_effect=lambda args,**kw:relabel["labels"].update(
+                        {"process.director":args[3].split("=",1)[1]})):
+                fresh=attach_director(cfg,replaced,"t1")
+            self.assertEqual((fresh["state"],fresh["caller"],fresh["replaced"]),("launched","agent-2",record["id"]))
+            self.assertNotEqual(fresh["id"],record["id"])
+            racing=Mock()
+            racing.read.side_effect=lambda:(0,dict(new_state("r"),epoch=1,owner=None))
+            racing.append.side_effect=Conflict()
+            with patch.dict("os.environ",HC_TERMINAL_ID="t1"), patch("kit.runtime.broker_cli.verify_director_session",return_value=dict(info,labels={})), \
+                    patch("kit.runtime.broker_cli.caller_identity",return_value="agent-3"), \
+                    patch("kit.runtime.broker_cli.subprocess.run") as never:
+                with self.assertRaises(Conflict):
+                    attach_director(cfg,racing,"t1")
+            self.assertEqual(racing.append.call_count,8)
+            never.assert_not_called()
 
     def test_recoverable_terminal_counts_only_while_its_managed_program_is_running(self):
         from kit.runtime.director import active_director_program
