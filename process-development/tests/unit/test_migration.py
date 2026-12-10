@@ -1,10 +1,38 @@
 import unittest
 from unittest.mock import Mock,patch
 import hashlib
+import json
+from pathlib import Path
+import tempfile
 from kit.runtime.migration import recover_remaining, inspect_existing_task, legacy_plan, existing_delivery, Refused
 
 
 class MigrationTests(unittest.TestCase):
+    def test_returning_repair_reads_its_committed_native_plan_without_legacy_migration(self):
+        from kit.runtime.migration import inspect_plan_records
+        from kit.runtime.train_source import git
+        with tempfile.TemporaryDirectory() as folder:
+            repo=Path(folder)
+            git(repo,"init","-qb","work")
+            path=repo/".process-records/plans/issue-7-task.json"
+            path.parent.mkdir(parents=True)
+            text="Change model.md"
+            digest=hashlib.sha256(text.encode()).hexdigest()
+            reviewer=dict(at="date",reviewer="codex",reviewerVersion="v1")
+            record=dict(schema=1,issue=7,branch="work",approved=dict(reviewer,version=1,sha256=digest),
+                        versions=[dict(version=1,text=text,sha256=digest,reviews=[dict(reviewer,result="approved")])])
+            path.write_text(json.dumps(record))
+            legacy=repo/".process/plans"/path.name
+            legacy.parent.mkdir(parents=True)
+            legacy.write_text("Unrelated legacy data")
+            git(repo,"add",".")
+            git(repo,"-c","user.name=Test","-c","user.email=test@localhost","commit","-qm","Approved native plan")
+            pull=dict(head=git(repo,"rev-parse","HEAD"),branch="work")
+            path.write_text("Uncommitted replacement")
+            records=inspect_plan_records(dict(root=folder,project={}),pull,7)
+            self.assertEqual([(r["path"],r["storedApproval"]) for r in records],
+                             [(path.relative_to(repo).as_posix(),dict(version=1,sha256=digest))])
+
     def test_existing_draft_reports_each_missing_piece_of_qa_without_assuming_a_development_gap(self):
         head = "a"*40
         criteria = [dict(number=i,ticked=i!=3) for i in range(1,4)]

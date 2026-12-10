@@ -112,7 +112,7 @@ def legacy_plan(record,issue,branch):
 
 
 def inspect_plan_records(binding,pr,issue):
-    roots=binding["project"].get("legacyPlanDirectories",[])
+    roots=binding["project"].get("legacyPlanDirectories",[".process-records/plans"])
     if not roots:
         return []
     if not isinstance(roots,list) or not all(isinstance(p,str) and p and not p.startswith(("/","-",":"))
