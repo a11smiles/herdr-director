@@ -80,7 +80,7 @@ def worker_targets(profile,project):
             spec["hostedWorker"] = True
         model = selected.get("model",spec.get("model"))
         fallback = stage_defaults.get(stage, {})
-        if model is None and fallback.get("harness") == harness:
+        if model is None and fallback.get("harness") == harness and (not fallback.get("hostedOnly") or spec.get("hostedWorker")):
             model = fallback.get("model")
         if stage=="governor":
             model=chosen.get("model","gpt-6.2-astra" if harness=="codex" else model)
@@ -117,6 +117,7 @@ def registered_remote(binding,profile):
 
 def previous_validator(root, path):
     previous = {
+        ".github/process-validator/config.json": {"c2f6b390559a407754caedf75f0864bd4b7f801c6c5563199d14ee3ead15d66e"},
         ".github/workflows/trusted-train.yml": {"17cc2f63eb90eafac6b88392a8a1c736b574c0138a4a78b8928ae91981e19583"},
         ".github/workflows/pr-metadata.yml": {"3191d579892f472be37335efe1a33dad573a1f0dd518289a660c39972027248f",
                                              "a82da9252f9309f2d2e5ba12c80e3cc9e9caac0c54a9bd96b13e6898e943a7a9",

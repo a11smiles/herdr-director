@@ -197,7 +197,8 @@ def delegate_security(channel,state,issue):
 def performs_in_lead(targets,stage,lane):
     if stage=="qa":
         return lane=="Trivial"
-    return stage in {"refinement","completion"} and targets[stage]["role"]==targets["refinement"]["role"]
+    return stage in {"refinement","completion"} and all(
+        targets[stage].get(field)==targets["refinement"].get(field) for field in ("role","harness","model"))
 
 
 def stage_packet(receipt):

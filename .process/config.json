@@ -1,6 +1,11 @@
 {
   "sandbox": {"writeProtected": ["./.claude/scripts", "./.claude/settings.json", "./.claude/settings.local.json", "./.process/project.json"]},
-  "stageDefaults": {"security": {"harness": "codex", "model": "gpt-6.2-sol"}},
+  "stageDefaults": {
+    "refinement": {"harness": "claude", "model": "claude-opus-5-5", "hostedOnly": true},
+    "development": {"harness": "claude", "model": "claude-opus-5-5", "hostedOnly": true},
+    "completion": {"harness": "claude", "model": "claude-opus-5-5", "hostedOnly": true},
+    "security": {"harness": "codex", "model": "gpt-6.2-sol"}
+  },
   "state": {"file": ".plans/STATE.md"},
   "legacyPlanDirectories": [".process-records/plans", ".process/plans"],
   "loops": [{"scheduler": "Director Automations", "cwd": "\\.worktrees/auto-(?P<loop>[a-z0-9-]+)-\\d{8}t\\d{6}"}],

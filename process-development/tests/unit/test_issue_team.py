@@ -364,6 +364,12 @@ class ArchitectStageTests(unittest.TestCase):
         for lane in ("Standard","High",None):
             self.assertFalse(performs_in_lead(targets,"qa",lane))
         self.assertFalse(performs_in_lead(targets,"completion","Standard"))
+        targets["refinement"].update(harness="claude",model="architect-model")
+        targets["completion"]=dict(targets["refinement"])
+        self.assertTrue(performs_in_lead(targets,"completion","High"))
+        for change in (dict(harness="copilot"),dict(model="other-model")):
+            targets["completion"]=dict(targets["refinement"],**change)
+            self.assertFalse(performs_in_lead(targets,"completion","High"))
 
     def test_self_assignment_exposes_only_its_workspace_grant_and_private_outbox(self):
         from kit.runtime.issue_team import attach_stage
