@@ -308,6 +308,16 @@ class ArchitectStageTests(unittest.TestCase):
         row=admitted_stage(s,7,"qa","architect",1,require_plan=True)
         self.assertEqual((row["cause"],row["inputHead"]),("recheck/review",head))
         self.assertNotIn("qa",s["tasks"]["7"]["rechecks"])
+        from kit.runtime.effects import NotDelivered,send_reserved
+        from test_effects import MemoryStore
+        store=MemoryStore()
+        row["transport"]="not-sent"
+        store.append(0,s)
+        with self.assertRaises(NotDelivered):
+            send_reserved(store,row["id"],1,Mock(side_effect=NotDelivered("exec refused")))
+        retry=admitted_stage(store.state,7,"qa","retry",1,require_plan=True)
+        self.assertEqual((retry["inputHead"],retry["plan"],retry["cause"]),(head,"plan","transport-retry/"+row["id"]))
+        self.assertNotIn("qa",store.state["tasks"]["7"]["rechecks"])
 
     def test_failed_delivery_criterion_returns_same_pr_to_development_and_rechecks_qa(self):
         import tempfile

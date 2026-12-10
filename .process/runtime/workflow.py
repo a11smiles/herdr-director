@@ -142,6 +142,8 @@ def authorize_stage(state,issue,stage,epoch):
             action["metadataRefusal"]=repair["refusal"]
         del task["metadataCorrection"]
     if recheck:
+        if stage=="qa":
+            action["qaRecheckAuthorization"]=recheck
         del task["rechecks"][stage]
     task["active"]=action["id"]
     return action

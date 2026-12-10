@@ -96,6 +96,8 @@ def send_reserved(store,action_id,epoch,send):
             task=state.get("tasks",{}).get(str(failed["issue"]),{})
             if task.get("active")==action_id:
                 task["active"]=None
+                if failed.get("qaRecheckAuthorization"):
+                    task.setdefault("rechecks",{}).setdefault("qa",failed["qaRecheckAuthorization"])
                 if "reviewAuthorization" in failed:
                     authorization=failed["reviewAuthorization"]
                     task.update(reviewStop=authorization["stop"],reviewPermit=authorization["permit"])
