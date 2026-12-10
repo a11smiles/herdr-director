@@ -142,7 +142,12 @@ def member_request(channel,area,state,lead,packet):
             context["selfStage"]=status["stage"]
     token=team_request.set(context)
     try:
-        result=channel.dispatch_member(area,packet,state)
+        if str(issue) in state.get("tasks",{}) and status["stage"]=="security":
+            if packet.get("role")!=status["role"]:
+                raise Refused("published security review requires the configured security role")
+            result=delegate_security(channel,state,issue)
+        else:
+            result=channel.dispatch_member(area,packet,state)
         if result.get("next")=="await-existing-pr-ci":
             from .worker_receipts import publish_grant_reply
             publish_grant_reply(area/"waiting-ci",dict(pr=result["pr"],head=result["head"],nonce=packet["nonce"]))
@@ -153,6 +158,21 @@ def member_request(channel,area,state,lead,packet):
         return result
     finally:
         team_request.reset(token)
+
+
+def delegate_security(channel,state,issue):
+    from .config import project_binding
+    from .reviewer_launch import run_task_security
+    cfg=channel.cfg
+    task=state["tasks"][str(issue)]
+    def fence():
+        _,current=channel.store.read()
+        if (not channel.enabled() or current["owner"]!=state["owner"] or current["epoch"]!=state["epoch"]
+                or current["tasks"].get(str(issue))!=task):
+            raise Refused("published security assignment changed")
+    run_task_security(cfg,channel.store,channel.broker.capacity,channel.enabled,project_binding(cfg["worktree"]),
+                      state,issue,Path(cfg["witness"]).with_suffix(".pr-evidence"),fence)
+    return dict(issue=issue,stage="security",head=task["publication"]["head"])
 
 
 def performs_in_lead(targets,stage,lane):
@@ -196,6 +216,8 @@ def team_status(channel,state,issue):
     prior=state.get("migrationInventory",{}).get(str(issue),{})
     rows=[a for a in state["actions"].values() if a["issue"]==issue and a["stage"]!="issue-team"]
     stage=task.get("stage")
+    if stage=="verify-task-completion" and (task.get("completionCheck") or {}).get("next")=="review-task-security":
+        stage="security"
     if task and draft_cause(state,issue):
         stage="refinement"
     elif task and (stage=="recover-development" or (not task.get("active") and correction_for_head(state,issue,task))):
@@ -301,7 +323,7 @@ def wake_architect(channel,area,state,lead):
         return
     task=state.get("tasks",{}).get(str(lead["issue"]),{})
     started=(task.get("started") or {}).get("plan")
-    wake=[receipts,lead.get("reviewVerdict"),started,task.get("stage")]
+    wake=[receipts,lead.get("reviewVerdict"),started,task.get("stage"),(task.get("completionCheck") or {}).get("next")]
     if ci:
         wake.append(ci)
     path=area/("wake-"+hashlib.sha256(canonical(wake)).hexdigest())

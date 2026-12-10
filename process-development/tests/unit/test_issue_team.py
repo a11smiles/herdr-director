@@ -7,6 +7,32 @@ from kit.runtime.issue_team import admit_team,member_request
 
 
 class IssueTeamTests(unittest.TestCase):
+    def test_only_the_architect_can_release_a_team_security_assignment(self):
+        from kit.runtime.issue_team import team_status
+        from kit.runtime.reviewer_launch import security_launch_allowed
+        from kit.runtime.effects import team_request
+        lead=admit_team(self.channel,self.state,413,2)
+        lead.update(status="acknowledged",terminal="architect")
+        self.state.setdefault("tasks",{})["413"]=dict(stage="verify-task-completion",publication=dict(pr=440,head="a"*40),
+                                       completionCheck=dict(next="review-task-security",pr=440,head="a"*40))
+        self.channel.cfg.update(targets=dict(security=dict(role="security-analyst")),witness="/work/head",worktree="/work")
+        self.channel.store=Mock()
+        self.channel.store.read.return_value=("tip",self.state)
+        seen=[]
+        def security(cfg,store,capacity,enabled,binding,state,issue,storage,fence):
+            fence()
+            self.assertTrue(security_launch_allowed(state,issue))
+            seen.append(team_request.get()["lead"])
+            return {}
+        self.assertFalse(security_launch_allowed(self.state,413))
+        self.assertEqual(team_status(self.channel,self.state,413)["role"],"security-analyst")
+        with patch("kit.runtime.config.project_binding",return_value={}),patch("kit.runtime.reviewer_launch.run_task_security",security):
+            packet=dict(issue=413,operation="dispatch-role",nonce="security-request",role="security-analyst")
+            with self.assertRaises(Refused):
+                member_request(self.channel,None,self.state,lead,dict(packet,role="qa-analyst"))
+            reply=member_request(self.channel,None,self.state,lead,packet)
+        self.assertEqual((reply["stage"],seen),("security",[lead["id"]]))
+
     def test_status_request_cannot_replace_a_pending_specialist_handoff(self):
         import json
         import tempfile

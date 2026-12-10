@@ -346,6 +346,12 @@ The broker applies the project's risk thresholds to your findings and publishes 
     return deliver_train_review(cfg,store,capacity,enabled,binding,args,admit,spec,brief,files,head,fresh)
 
 
+def security_launch_allowed(state,issue):
+    from .effects import team_request
+    lead=state.get("issueTeams",{}).get(str(issue))
+    return bool(lead and (team_request.get() or {}).get("lead")==lead)
+
+
 def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fence,*,coaching_slot=None):
     from .task_security import admit_coaching_security
     publication = (state["tasks"][str(issue)]["publication"] if coaching_slot is None
@@ -393,6 +399,8 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
         review = publish_security(binding,existing,report,model,fresh,harness=spec["harness"])
         return dict(securityReview=dict(action=existing["id"],head=head,base=reviewed_base,issue=issue,verdict=report["verdict"],review=review,
                                         assessor=spec["harness"]+":"+model))
+    if coaching_slot is None and not security_launch_allowed(state,issue):
+        return {}
     with review_checkout(binding) as source:
         base = git(source["root"],"rev-parse","HEAD")
         if base != reviewed_base:
