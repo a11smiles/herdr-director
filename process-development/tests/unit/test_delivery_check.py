@@ -27,6 +27,7 @@ class DeliveryCheckCase(unittest.TestCase):
         (project / "project.json").write_text(json.dumps({"repository": {"slug": SLUG}}))
         with patch.dict(os.environ, PROCESS_PROJECT_ROOT=str(self.tmp / "project")), \
                 patch.object(sys, "path", sys.path.copy()), patch.dict(sys.modules):
+            sys.modules.pop("set_status", None)  # an earlier test's import would carry another project
             self.delivery = runpy.run_path(str(SCRIPTS / "delivery_check.py"))
         self.status = self.delivery["set_status"]
         self.addCleanup(self.status.ISSUES.clear)
@@ -64,8 +65,8 @@ class DeliveryCheckCase(unittest.TestCase):
         self.git("merge", "-q", "--no-ff", "-m", "Merge branch 'main' into pr", "main")
         self.head = self.git("rev-parse", "HEAD")
         self.merge = self.head
-        os.chdir(self.repo)
         self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
 
 
 class DeliveryTextTests(DeliveryCheckCase):
