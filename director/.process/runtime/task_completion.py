@@ -168,6 +168,17 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
     task_source = evidence(binding,issue,pr,head)
     if [r["text"] for r in task_source["criteria"]]!=[r["criterion"] for r in qa["criteria"]]:
         return dict(next="reconcile-task-criteria",head=head)
+    parent=task_source.get("parent")
+    if parent and f"Refs #{parent}" not in (line.strip() for line in pull["body"].splitlines()):
+        from .task_publication import update_description
+        amended=pull["body"].rstrip("\n")+f"\n\nRefs #{parent}\n"
+        fence()
+        if inspect(binding,pr,head,include_body=True)!=pull:
+            raise Refused("PR changed before adding the Task parent reference")
+        update_description(binding,pr,amended)
+        if inspect(binding,pr,head,include_body=True)["body"]!=amended:
+            raise Refused("Task parent reference requires hosted readback")
+        return dict(next="await-task-checks",pr=pr,head=head,checks=["pr-metadata"])
     with checkout(binding) as trusted:
         if task_source["criterionProblems"] or any(
                 task_source["qaRecords"].get(str(r["number"]),{}).get("evidence")!=head+" "+signed_row["evidence"].strip()
@@ -251,7 +262,10 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
             raise Refused("task PR changed before its Complete write")
         if already_written:
             return dict(next="complete",pr=pr,head=head,status=starting)
-        write(trusted,issue,status,pr,head,fence)
+        try:
+            write(trusted,issue,status,pr,head,fence)
+        except DeliveryCheckFailed as refusal:
+            return dict(next="resolve-task-gates",pr=pr,head=head,failed=["delivery-check"],problems=refusal.gaps)
     if current_status(binding,issue)!=status or inspect(binding,pr,head)["head"]!=head:
         raise Refused("Complete was not confirmed on the verified task head")
     return dict(next="complete",pr=pr,head=head,status=status)

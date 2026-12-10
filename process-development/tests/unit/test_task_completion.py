@@ -94,6 +94,15 @@ class TaskCompletionTests(unittest.TestCase):
             pull = dict(base="main",baseOid="b"*40,state="OPEN",body=qa["report"],head=head,unresolved=[],pendingChecks=[],
                         reviewedHead=True,mergeable="MERGEABLE")
             source = dict(criteria=[dict(number=1,text="Met")],criterionProblems=[],qaRecords={})
+            parent_source=dict(source,parent=6)
+            with patch("kit.runtime.task_publication.update_description") as edit:
+                changed=dict(pull,body=pull["body"]+"\n\nRefs #6\n")
+                result=complete_task(binding,state,7,storage,storage,Mock(),
+                    inspect=Mock(side_effect=[pull,pull,changed]), evidence=Mock(return_value=parent_source),
+                    checkout=nullcontext,current_status=Mock(return_value="In Progress"),
+                    ledger=Mock(side_effect=AssertionError("validate the corrected description on the next observation")))
+                edit.assert_called_once_with(binding,77,changed["body"])
+                self.assertEqual(result["next"],"await-task-checks")
             packet = dict(pull=pull,task=source,metadata=dict(current=True,valid=True),qaGate=dict(required=True,passed=True),
                           exemptions=dict(required=False),trunk=dict(required=False),provenance=dict(exit=0))
             ledger,write = Mock(),Mock()

@@ -336,7 +336,7 @@ query($owner:String!, $repo:String!, $number:Int!, $reviewer:String!, $after:Str
 
 TASK = """query($owner:String!,$repo:String!,$issue:Int!) {
   repository(owner:$owner,name:$repo) {nameWithOwner issue(number:$issue) {
-    id number body issueType {name}
+    id number body issueType {name} parent {number repository {nameWithOwner}}
     closedByPullRequestsReferences(first:2,includeClosedPrs:false) {
       totalCount nodes {number headRefOid baseRefOid baseRef {target {oid}} repository {nameWithOwner}}
     }
@@ -372,7 +372,12 @@ def task_evidence(binding,issue,pr,head,read=query,*,require_ticked=True):
         raise ReviewTargetChanged("Task points to another repository, PR or head")
     parser = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/criteria.py"))
     body = task["body"]
+    parent=task.get("parent")
+    if parent and (parent["repository"]["nameWithOwner"].casefold()!=slug.casefold()
+                   or type(parent["number"]) is not int or parent["number"]<1):
+        raise Refused("Task parent is outside the registered repository or has an invalid number")
     return dict(issue=issue,node=task["id"],base=target,pullBase=link["baseRefOid"],criteria=parser["parse"](body),
+                **({"parent":parent["number"]} if parent else {}),
                 qaRecords=parser["ledger"](body),criterionProblems=parser["problems"](body,require_ticked=require_ticked))
 
 
