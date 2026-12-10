@@ -3,6 +3,17 @@
 import hashlib
 import json
 
+
+def exhausted_stages(state,task,issue,stages):
+    remaining=task.get("historyBaseline",{}).get("remaining",{})
+    closed=[]
+    for stage in stages:
+        key=f"{issue}/{stage}"
+        used=len(state.get("stages",{}).get(key,[]))+state.get("nativeReviewCharges",{}).get(key,0)
+        if used>=remaining.get(stage,5):
+            closed.append(stage)
+    return closed
+
 STAGES = frozenset(
     (
         "refinement",

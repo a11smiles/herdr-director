@@ -138,7 +138,7 @@ def prepare_repair_checkout(cfg, action):
             or pulls[0]["head"]!=action["inputHead"] or pulls[0]["base"]!=binding["branch"]
             or (pulls[0]["headRepository"] or "").casefold()!=cfg["project"].casefold()):
         raise Refused("repair checkout requires the registered task's current PR head")
-    criterion_repair = bool(action.get("qaRejection") or action.get("deliveryRejection"))
+    criterion_repair = bool(action.get("qaRejection") or action.get("deliveryRejection") or action.get("conformanceRejection"))
     task = task_evidence(binding, action["issue"], action["repairPr"], action["inputHead"], require_ticked=not criterion_repair)
     if task["criterionProblems"] or not task["criteria"]:
         raise RepairCriteriaMissing("repair requires the linked Task's written acceptance criteria")
@@ -191,9 +191,24 @@ def delegate_criterion_repair(channel,issue,verdict):
     _,state=store.read()
     pull=state["migrationInventory"][str(issue)]
     delivery=verdict["stage"]=="delivery-review"
-    storage=Path(cfg["witness"]).with_suffix(".review-evidence" if delivery else ".qa-evidence")
+    native=verdict["stage"]=="native-review"
+    storage=Path(cfg["witness"]).with_suffix({ "delivery-review":".review-evidence",
+                "native-review":".native-reviews","qa":".qa-evidence"}[verdict["stage"]])
     report=json.loads(read_plan(storage,verdict["assessment"]))
-    if delivery:
+    if native:
+        from .native_review_worker import verify_verdict
+        from .native_review_permits import stopped_native
+        from .pull_review import task_evidence
+        packet=json.loads(read_plan(storage,verdict["evidence"]))
+        verify_verdict(packet,verdict,report,"revision-required")
+        if (verdict["ordinal"]>=5 or stopped_native(state,f"{issue}/conformance")):
+            return dict(next="route-owner-decision",stage="conformance",issue=issue,receipt=verdict["id"],
+                        reason="The signed conformance history has reached its review stop.")
+        task=task_evidence(binding,issue,pull["pr"],pull["head"])
+        if packet["publication"]!=verdict["adoptedConformance"] or task["base"]!=packet["publication"]["base"]:
+            raise Refused("conformance correction requires the measured publication and base")
+        criteria=[r["text"] for r in task["criteria"]]
+    elif delivery:
         from .delivery_review import verify_assessment
         packet=json.loads(read_plan(storage,verdict["evidence"]))
         verify_assessment(packet,verdict,report,"revision-required")
@@ -214,7 +229,8 @@ def delegate_criterion_repair(channel,issue,verdict):
     if not gate.get("approved") or not gate.get("files"):
         raise Refused("QA correction requires the approved plan's file scope")
     paths=resource_scope(dict(files=gate["files"],sql=False,heavy=False))["files"]
-    cause=repair_cause(state,issue,("delivery-correction/" if delivery else "qa-correction/")+verdict["id"])
+    kind="conformance" if native else "delivery" if delivery else "qa"
+    cause=repair_cause(state,issue,kind+"-correction/"+verdict["id"])
     def admit(live,number,stage,reason,epoch):
         prior=live["migrationInventory"][str(number)]
         if (not channel.enabled() or live["owner"]!=state["owner"] or rejected_criterion(live,number,prior)!=verdict):
@@ -222,7 +238,7 @@ def delegate_criterion_repair(channel,issue,verdict):
         require_capacity(live,channel.broker.capacity,number)
         claims,_=check_files(binding,live,number,paths)
         action=reserve(live,number,stage,reason,epoch,qa_repair=True)
-        action["deliveryRejection" if delivery else "qaRejection"]=verdict["id"]
+        action[kind+"Rejection"]=verdict["id"]
         action.update(repairPr=prior["pr"],inputHead=prior["head"],
                       criteria=criteria,approvedRepairFiles=paths,repairFiles=claims)
         return action
@@ -234,7 +250,7 @@ def delegate_criterion_repair(channel,issue,verdict):
                "Run the affected tests and submit the corrected commit with process-worker settle approved.")
         command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         return send_reviewer(cfg,store,channel.enabled,source,action["inputHead"],spec,command,
-                             {"packet.json":canonical({"deliveryReview" if delivery else "qa":report,
+                             {"packet.json":canonical({"deliveryReview" if delivery else kind:report,
                                                        "files":paths,"plan":gate["plan"]})},action,writable=True)
     return deliver(store,issue,"development",cause,state["epoch"],send,admit=admit)
 

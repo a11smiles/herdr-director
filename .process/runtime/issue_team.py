@@ -293,6 +293,8 @@ def team_feedback(cfg,rows):
     latest=max(failures,key=lambda row:(row.get("settledAt",0),row.get("reservedAt",0)))
     if latest.get("finding"):
         return load_review(cfg,latest)
+    if latest.get("adoptedConformance") and latest.get("assessment"):
+        return json.loads(read_plan(Path(cfg["witness"]).with_suffix(".native-reviews"),latest["assessment"]))
     if latest.get("existingPr") and latest.get("assessment"):
         return json.loads(read_plan(Path(cfg["witness"]).with_suffix(".qa-evidence"),latest["assessment"]))
 
@@ -316,6 +318,15 @@ def rejected_qa(state,issue,pull):
 
 
 def rejected_criterion(state,issue,pull):
+    native_id=state.get("nativeReviewWorkers",{}).get(f"{issue}/conformance")
+    native=state["actions"].get(native_id,{})
+    pinned=native.get("adoptedConformance") or {}
+    gate=pull.get("planGate") or {}
+    if (pinned and native.get("epoch")==state["epoch"] and native.get("status")=="settled"
+            and native.get("disposition") in {"revision-required","exhausted"} and native.get("assessment")
+            and (pinned["pr"],pinned["head"],pinned["plan"],pinned["candidate"])==
+                (pull["pr"],pull["head"],gate.get("plan"),gate.get("diff"))):
+        return native
     lead=state["actions"].get(state.get("issueTeams",{}).get(str(issue)),{})
     verdict=lead.get("reviewVerdict",{})
     if (lead.get("criterionRejection") and lead["criterionRejection"]==verdict.get("action")

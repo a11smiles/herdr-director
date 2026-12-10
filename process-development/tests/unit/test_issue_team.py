@@ -333,6 +333,10 @@ class ArchitectStageTests(unittest.TestCase):
         s["migrationInventory"]["7"]["planGate"]=dict(approved=True,scope=True,conforms=False,plan="p",diff="d")
         channel.cfg["targets"]["conformance"]=dict(role="reviewer")
         self.assertEqual(team_status(channel,s,7)["role"],"reviewer")
+        s["nativeReviewWorkers"]={"7/conformance":"rejected"}
+        s["actions"]["rejected"]=dict(id="rejected",issue=7,stage="native-review",status="settled",epoch=1,
+            disposition="revision-required",assessment="signed",adoptedConformance=dict(pr=8,head=head,plan="p",candidate="d"))
+        self.assertEqual(team_status(channel,s,7)["role"],"developer")
         self.assertEqual(reserve(s,7,"qa",retry["cause"],1,existing_qa=head)["id"],retry["id"])
         route_rejected_delivery(s,receipt,dict(criteria=[dict(number=1,result="failed",evidence="wrong bytes")]),None)
         self.assertEqual(team_status(channel,s,7)["role"],"developer")
@@ -340,6 +344,11 @@ class ArchitectStageTests(unittest.TestCase):
         self.assertEqual(team_status(channel,s,7)["stage"],"qa")
 
     def test_unverified_delivery_authorizes_one_qa_recheck_at_the_same_head(self):
+        from kit.runtime.task_publication import provenance_handoff
+        provenance=provenance_handoff(dict(stages={"7/completion":["final"]},actions={}),
+            dict(qaReceipt="qa",historyBaseline=dict(remaining={"completion":1})),7,dict(digest="p",head="h"))
+        self.assertEqual((provenance["stage"],provenance["gateDecision"]["exhausted"]),
+                         ("adjudicate-delivery-gate",["completion"]))
         from kit.runtime.broker import admitted_stage
         from kit.runtime.delivery_publish import route_rejected_delivery
         head="a"*40

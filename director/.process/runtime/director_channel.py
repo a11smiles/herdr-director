@@ -365,7 +365,7 @@ class DirectorChannel:
             observed=reconcile_launch(self.store,receipt,self.cfg["machine"],
                         lambda key,parent:find_launch(key,parent,self.cfg["worktree"]))
             if observed["status"]=="reserved" and observed.get("transport")=="not-sent" and self.enabled():
-                finding=current.get("qaRejection") or current.get("deliveryRejection")
+                finding=current.get("qaRejection") or current.get("deliveryRejection") or current.get("conformanceRejection")
                 if finding:
                     from .review_repair import delegate_criterion_repair
                     delegate_criterion_repair(self,current["issue"],state["actions"][finding])

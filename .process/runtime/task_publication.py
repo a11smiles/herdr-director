@@ -198,6 +198,19 @@ def publish_task(binding,state,issue,source,storage,qa_storage,fence,*,lookup=br
         return result
 
 
+def provenance_handoff(state,task,issue,result):
+    from .dispatch import exhausted_stages
+    digest=result["digest"]
+    history=state["stages"].get(f"{issue}/qa",[])
+    repeated=any(state["actions"][entry].get("gateEvidence")==digest for entry in history)
+    closed=exhausted_stages(state,task,issue,("qa","completion"))
+    if repeated or closed:
+        return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
+            gate="provenance",head=result["head"],digest=digest,receipt=task["qaReceipt"],exhausted=closed,
+            reason="stage limit" if closed else "unchanged provenance finding"))
+    return dict(stage="qa",rechecks=dict(task.get("rechecks",{}),qa=digest,completion=digest))
+
+
 class TaskPublication:
     def __init__(self,cfg,store,enabled,security=None,admission=None,check_start=None):
         self.cfg,self.store,self.enabled = cfg,store,enabled
@@ -257,17 +270,7 @@ class TaskPublication:
                                           witness.with_suffix(".qa-evidence"),fence)
                         changes = dict(completionCheck=result)
                         if result["next"]=="correct-provenance-report":
-                            digest=result["digest"]
-                            history=state["stages"].get(f"{issue}/qa",[])
-                            limit=task.get("historyBaseline",{}).get("remaining",{}).get("qa",5)
-                            repeated=any(state["actions"][entry].get("gateEvidence")==digest for entry in history)
-                            if repeated or len(history)>=limit:
-                                changes.update(stage="adjudicate-delivery-gate",gateDecision=dict(
-                                    gate="provenance",head=result["head"],digest=digest,receipt=task["qaReceipt"],
-                                    exhausted=["qa"] if len(history)>=limit else [],
-                                    reason="unchanged provenance finding" if repeated else "stage limit"))
-                            else:
-                                changes.update(stage="qa",rechecks=dict(task.get("rechecks",{}),qa=digest,completion=digest))
+                            changes.update(provenance_handoff(state,task,issue,result))
                         if result["next"]=="correct-task-metadata":
                             digest=result["digest"]
                             history=state["stages"].get(f"{issue}/completion",[])

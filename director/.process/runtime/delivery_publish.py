@@ -39,12 +39,8 @@ def route_rejected_delivery(state,receipt,assessment,storage):
         if failed and task.get("securityReview"):
             stages.append("security")
         stages.append("delivery-review")
-        remaining=task.get("historyBaseline",{}).get("remaining",{})
-        def exhausted(stage):
-            key=f'{receipt["issue"]}/{stage}'
-            return (len(state.get("stages",{}).get(key,[]))+state.get("nativeReviewCharges",{}).get(key,0)
-                    >=remaining.get(stage,5))
-        closed=[stage for stage in stages if exhausted(stage)]
+        from .dispatch import exhausted_stages
+        closed=exhausted_stages(state,task,receipt["issue"],stages)
         if closed:
             digest=save_bytes(storage,canonical(dict(gate="delivery-review",receipt=receipt,assessment=assessment)))
             task.update(stage="adjudicate-delivery-gate",gateDecision=dict(gate="delivery-review",head=receipt["head"],
