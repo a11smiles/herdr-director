@@ -89,6 +89,11 @@ class DeveloperArtifactTests(unittest.TestCase):
         path.write_bytes(original[:20])
         with self.assertRaises(Refused):
             import_head(self.root,self.source,head,scope=[])
+        path.unlink()
+        os.mkfifo(path)
+        with self.assertRaisesRegex(Refused,"must be a regular file"):
+            import_head(self.root,self.source,head,scope=[])
+        path.unlink()
         dest = self.root/("verified-"+head+".git")
         self.assertFalse(dest.exists())
         path.write_bytes(original)
@@ -104,6 +109,14 @@ class DeveloperArtifactTests(unittest.TestCase):
         with self.assertRaises(Refused):
             import_head(self.root,self.source,head,scope=[])
         self.assertFalse((self.root/("verified-"+head+".git")).exists())
+        for invalid in ("short","A"*40,None):
+            with self.assertRaisesRegex(Refused,"invalid developer head"):
+                import_head(self.root,self.source,invalid,scope=[])
+        blob = self.git("hash-object","-w","--stdin",stdin=b"not a commit").decode().strip()
+        packet = self.git("pack-objects","--stdout",stdin=(blob+"\n").encode())
+        (self.root/"outbox"/(blob+".pack")).write_bytes(packet)
+        with self.assertRaisesRegex(Refused,"must name a commit"):
+            import_head(self.root,self.source,blob,scope=[])
 
     def test_valid_commit_with_an_unapproved_file_is_refused(self):
         (self.repo/"extra").write_text("change")
@@ -137,3 +150,14 @@ class DeveloperArtifactTests(unittest.TestCase):
         self.assertEqual(subprocess.check_output(["git","-C",dest,"notes","--ref=agent","show",head],text=True).strip(),note)
         with self.assertRaisesRegex(Refused,"different attribution"):
             import_head(self.root,self.source,head,scope=[],attribution=None)
+        self.git("commit","--allow-empty","-qm","second")
+        second,_ = self.pack()
+        for value,message in ((7,"invalid developer commit note"),("x"*16385,"invalid developer commit note"),
+                              (json.dumps(dict(schemaVersion=2,agent={},session={},lines={})),"invalid attribution note format"),
+                              (json.dumps(dict(schemaVersion=1,agent={},session={})),"invalid attribution note format")):
+            data=json.dumps({second:value}).encode()
+            digest=hashlib.sha256(data).hexdigest()
+            (self.root/"outbox"/(digest+".notes")).write_bytes(data)
+            with self.subTest(message=message,value=str(value)[:20]),self.assertRaisesRegex(Refused,message):
+                import_head(self.root,self.source,second,scope=[],attribution=digest)
+        self.assertFalse((self.root/("verified-"+second+".git")).exists())
