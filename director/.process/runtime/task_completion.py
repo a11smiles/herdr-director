@@ -145,8 +145,8 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
     status = binding["project"]["tracker"]["completion"]["status"]
     starting = current_status(binding,issue)
     pull = inspect(binding,pr,head,include_body=True)
-    if signed.get("verificationKind")=="architect-self-check" and (
-            pull.get("checkRollup")!="SUCCESS" or pull["pendingChecks"]):
+    self_checked = signed.get("verificationKind")=="architect-self-check"
+    if self_checked and (pull.get("checkRollup") in (None,"PENDING") or pull["pendingChecks"]):
         return dict(next="await-task-checks",checks=pull["pendingChecks"],head=head,rollup=pull.get("checkRollup"))
     if qa["report"] not in pull["body"] or pull["state"]!="OPEN" or pull["base"]!=binding["branch"]:
         raise Refused("PR changed after the architect handoff")
@@ -182,6 +182,10 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
             return metadata_finding(issue,pr,head,pull["body"],initial,sticky,storage)
         if initial.get("malformed"):
             return correction()
+        if self_checked and pull.get("checkRollup")!="SUCCESS":
+            if initial.get("valid") is False:
+                return correction()
+            return dict(next="await-task-checks",checks=pull["pendingChecks"],head=head,rollup=pull.get("checkRollup"))
         review = initial["evidence"]["risk"]["intermediate"]
         recorded = task.get("securityReview") or {}
         current_review = recorded.get("head")==head and bool(recorded.get("base")) and recorded["base"]==pull.get("baseOid")

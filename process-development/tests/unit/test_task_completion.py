@@ -112,6 +112,13 @@ class TaskCompletionTests(unittest.TestCase):
                 pull["checkRollup"]=rollup
                 self.assertEqual(advance()["next"],"await-task-checks")
                 write.assert_not_called()
+            # The hosted metadata check cannot turn green until the architect can fix its report.
+            invalid=dict(current=False,valid=False,malformed=True,evidence={"head":head},validationReport="invalid metadata block")
+            result=complete_task(binding,state,7,storage,storage,Mock(),inspect=Mock(return_value=pull),
+                    evidence=Mock(return_value=source),ledger=ledger,metadata=Mock(return_value=invalid),
+                    comment=Mock(return_value="hosted failure"),checkout=nullcontext,current_status=status,write=write)
+            self.assertEqual(result["next"],"correct-task-metadata")
+            write.assert_not_called()
             pull["checkRollup"]="SUCCESS"
             self.assertEqual(advance()["next"],"review-task-security")
             security["verdict"]="passed"
