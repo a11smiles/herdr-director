@@ -64,10 +64,12 @@ def group_admission_inputs(state, issue, grant):
     architect_stages = {f"{n}/refinement" for n in siblings}
     inputs = dict(state, tasks=tasks,
                   actions={k:v for k,v in state["actions"].items() if k not in receipts},
+                  workerLaunchParents={k:v for k,v in state.get("workerLaunchParents",{}).items() if k not in receipts},
                   requests={k:v for k,v in state.get("requests", {}).items() if v not in receipts},
                   stages={k:v for k,v in state["stages"].items() if k not in architect_stages})
     # Recovery deadlines are updated independently of task scope, ownership and grants.
     inputs.pop("taskRecovery", None)
+    inputs.pop("directorBootstrap",None)
     return inputs
 
 
