@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from kit.runtime.dispatch import Refused
-from kit.runtime.prior_work import compare_task,prime_sources,review_task
+from kit.runtime.prior_work import compare_task,observe_search,prime_sources,review_task
 from kit.runtime.worker_receipts import action_area,issue_grant,receive
 from kit.runtime.handoff import required_members
 from kit.runtime.feature_review import review_feature
@@ -101,6 +101,53 @@ class PriorWorkTests(unittest.TestCase):
         self.row.update(inFlight=[self.pr],implementation=[],verification=[],
                         reason="PR 7 returns a different value from the recorded implementation.")
         self.assertEqual(self.evaluate()["status"],"unresolved")
+        good = dict(self.row)
+        merged = dict(pr=5,merge=self.context["revision"],source=self.code)
+        context_criteria = self.context["criteria"]
+        self.context["criteria"] = [dict(number=2,text="Skipped one.")]
+        with self.assertRaisesRegex(Refused,"numbered written criteria"):
+            self.evaluate()
+        self.context["criteria"] = context_criteria
+        for label,change,message in (
+                ("unknown status",dict(status="done"),"invalid prior-work assessment"),
+                ("scalar evidence",dict(searches="none"),"invalid prior-work assessment"),
+                ("unmeasured merge",dict(merged=[dict(merged,pr=6)]),"measured merged PR"),
+                ("short merge revision",dict(merged=[dict(merged,merge="abc")]),"measured merged PR"),
+                ("no remaining result",dict(status="partial",remaining=None),"outstanding result or decision"),
+                ("outstanding with evidence",dict(status="outstanding",remaining="Do it.",searches=[]),"reproducible default-branch search")):
+            with self.subTest(label):
+                self.row.clear()
+                self.row.update(good,**change)
+                with self.assertRaisesRegex(Refused,message):
+                    self.evaluate()
+
+    def test_search_observations_and_pr_refs_refuse_malformed_or_moved_evidence(self):
+        root,revision = self.root,self.context["revision"]
+        observe_search(root,revision,dict(path=".",text="return 3",found=True))
+        observe_search(root,revision,dict(path="value.py",text="never written",found=False))
+        for label,search in (("not a mapping","value.py"),("extra key",dict(path=".",text="x",found=False,more=1)),
+                             ("absolute path",dict(path="/etc",text="x",found=False)),
+                             ("parent path",dict(path="../x",text="x",found=False)),
+                             ("noncanonical path",dict(path="a//b",text="x",found=False)),
+                             ("empty path",dict(path="",text="x",found=False)),
+                             ("multiline text",dict(path=".",text="a\nb",found=False)),
+                             ("non-boolean found",dict(path=".",text="x",found=0)),
+                             ("observation differs",dict(path="value.py",text="return 3",found=False)),
+                             ("git failure",dict(path="value.py",text="x",found=False))):
+            with self.subTest(label):
+                target = "nonexistent-revision" if label=="git failure" else revision
+                with self.assertRaises(Refused):
+                    observe_search(root,target,search)
+        with self.assertRaisesRegex(Refused,"default branch moved"):
+            prime_sources(root,dict(self.context,revision="1"*40))
+        moved = dict(self.context,openPulls=[dict(self.context["openPulls"][0],headRefOid="2"*40)])
+        with self.assertRaisesRegex(Refused,"PR evidence moved"):
+            prime_sources(root,moved)
+        # a base revision that the checkout lacks is fetched from the origin
+        base = self.context["openPulls"][0]["baseRefOid"]
+        subprocess.run(["git","-C",root,"gc","-q","--prune=now"],check=True)
+        refs = prime_sources(root,self.context)
+        self.assertIn("refs/process/prior/base/7",refs)
 
     def test_signed_prior_work_assessment_is_reused_after_restarting_the_planner(self):
         root=self.root.parent
@@ -184,3 +231,31 @@ class PriorWorkTests(unittest.TestCase):
         self.assertIn("requirement-evidence/"+signed["assessment"],required_members(db.state))
         self.assertTrue(inspect_iteration()["ready"])
         self.assertEqual(len(calls),7)
+
+    def test_unsent_reservation_is_resumed_or_superseded_when_the_packet_changes(self):
+        root=self.root.parent
+        db=MemoryStore()
+        db.state.update(owner=dict(machine="m",terminal="t1"))
+        cfg=dict(project="r",machine="m",checkoutRoot=str(root/"workers"),witness=str(root/"head"),workerImage="fixture",
+                 targets={"prior-work-review":dict(harness="codex",role="business-analyst",model="fixture-model")})
+        binding=dict(root=str(self.root),slug="r")
+        sent=[]
+        def send(cfg,store,enabled,source,head,spec,argv,files,action,*,writable):
+            sent.append(json.loads(files["packet.json"])["digest"])
+            return "t2"
+        def review():
+            return review_task(cfg,db,binding,self.context,lambda:True,lambda:(3,["t1"]),
+                               checkout=lambda _:nullcontext(binding),send=send)
+        first=review()
+        self.assertEqual((first["next"],sent),("await-prior-work-review",["f"*64]))
+        action=db.state["actions"][first["receipt"]]
+        action.pop("terminal",None)
+        action.update(status="reserved",transport="not-sent")
+        self.assertEqual(review()["receipt"],first["receipt"])
+        self.assertEqual(sent,["f"*64,"f"*64])
+        db.state["actions"][first["receipt"]].update(status="reserved",transport="not-sent")
+        self.context["digest"]="a"*64
+        refreshed=review()
+        self.assertEqual(refreshed["next"],"refresh-prior-work")
+        self.assertEqual(db.state["actions"][first["receipt"]]["disposition"],"superseded-before-delivery")
+        self.assertEqual(len(sent),2)

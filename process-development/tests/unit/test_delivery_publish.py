@@ -8,7 +8,8 @@ import unittest
 from unittest.mock import Mock,patch
 
 from kit.runtime.config import project_binding
-from kit.runtime.delivery_publish import publish,write_verdict
+from kit.runtime.delivery_publish import publish,publish_locked,verdict_name,write_verdict
+from kit.runtime.journal import Conflict
 from kit.runtime.dispatch import Refused
 from kit.runtime.plans import save_bytes
 from test_effects import MemoryStore
@@ -90,3 +91,116 @@ class DeliveryPublishTests(unittest.TestCase):
         with self.assertRaises(Refused):
             send(dict(self.packet,pull=dict(self.packet["pull"],body="changed")))
         writer.assert_not_called()
+
+    def test_verdict_name_selects_the_reviewer_status_or_refuses_unowned_projects(self):
+        self.assertEqual(verdict_name(self.binding,True),"Ready")
+        self.assertEqual(verdict_name(self.binding,False),"Not Ready")
+        for label,change in (("no reviewer statuses",lambda p:p["codex"].update(reviewer="nobody")),
+                             ("negative not owned",lambda p:p["review"]["queue"].update(notReadyStatus="Elsewhere")),
+                             ("ready status differs",lambda p:p["train"].update(readyStatus="Other"))):
+            with self.subTest(label):
+                project = json.loads(json.dumps(self.binding["project"]))
+                change(project)
+                with self.assertRaises(Refused):
+                    verdict_name(dict(self.binding,project=project),True)
+
+    def test_write_verdict_reports_negative_comment_and_refuses_unconfirmed_results(self):
+        def run(stdout=None,code=0,approved=False,verdict="Not Ready",**override):
+            record = dict(issue=self.action["issue"],verdict=verdict,head=self.action["head"],
+                          pr=[dict(number=50,head=self.action["head"])],result="done",read_back=verdict)
+            record.update(override)
+            seen = {}
+            real_run = subprocess.run
+            def fake(args,**kw):
+                if Path(str(args[0])).name!="set-verdict":
+                    return real_run(args,**kw)
+                seen["args"] = args
+                if "--comment-file" in args:
+                    seen["comment"] = Path(args[args.index("--comment-file")+1]).read_text()
+                return subprocess.CompletedProcess(args,code,stdout=json.dumps(record) if stdout is None else stdout,stderr="")
+            answer = dict(self.answer,findings=["finding one"],checks=["check one"])
+            with patch("kit.runtime.delivery_publish.subprocess.run",fake):
+                return write_verdict(self.binding,self.action,answer,verdict,approved),seen
+        receipt,seen = run()
+        self.assertEqual(receipt,dict(status="Not Ready",head=self.action["head"],pr=50,issue=self.action["issue"]))
+        self.assertEqual(seen["comment"],"finding one\n\ncheck one\n")
+        receipt,seen = run(approved=True,verdict="Ready",result="already set",status_before="Ready",read_back=None)
+        self.assertNotIn("comment",seen)
+        for label,kwargs in (("exit",dict(stdout="",code=3)),("wrong head",dict(head="f"*40)),
+                             ("wrong pr",dict(pr=[])),("unread",dict(read_back="Ready")),
+                             ("already set elsewhere",dict(result="already set",status_before="Ready")),
+                             ("ownership changed",dict(approved=True,verdict="Not Ready"))):
+            with self.subTest(label), self.assertRaises(Refused):
+                run(**kwargs)
+
+    def test_publish_locked_declines_or_refuses_and_retries_the_receipt_append(self):
+        key = str(self.row["issue"])
+        original = json.loads(json.dumps(self.action))
+        self.db.state["actions"][self.action["id"]] = dict(original)
+        good = dict(status="Ready",head=self.row["head"],pr=50,issue=self.row["issue"])
+        def call(**kw):
+            return publish_locked(self.cfg,self.db,kw.get("enabled",lambda:True),self.slot,self.row,
+                                  self.action["id"],kw.get("measure",Mock(return_value=self.packet)),
+                                  kw.get("write",Mock(return_value=good)))
+        self.assertFalse(call(enabled=lambda:False))
+        self.db.state["owner"]["machine"] = "other"
+        self.assertFalse(call())
+        self.db.state["owner"]["machine"] = "host"
+        for label,change in (("not settled",lambda a:a.update(status="open")),("future epoch",lambda a:a.update(epoch=9)),
+                             ("no verdict authorized",lambda a:a.update(disposition="approved-ish")),
+                             ("other project",None)):
+            with self.subTest(label):
+                saved = json.loads(json.dumps(self.db.state))
+                if change:
+                    change(self.db.state["actions"][self.action["id"]])
+                    with self.assertRaises(Refused):
+                        call()
+                else:
+                    with patch("kit.runtime.delivery_publish.project_binding",return_value=dict(self.binding,slug="elsewhere")), self.assertRaises(Refused):
+                        call()
+                self.db.state = saved
+        def drift(*a):
+            self.db.state["actions"][self.action["id"]] = dict(original,note="drift")
+            return self.packet
+        writer = Mock()
+        self.assertFalse(call(measure=drift,write=writer))
+        writer.assert_not_called()
+        self.db.state["actions"][self.action["id"]] = dict(original)
+        real = self.db.append
+        raced = []
+        def append(base,state):
+            if not raced:
+                raced.append(base)
+                raise Conflict()
+            return real(base,state)
+        self.db.append = append
+        self.assertTrue(call())
+        self.assertEqual(len(raced),1)
+        self.assertEqual(self.db.state["jobs"][self.slot]["verdicts"][key]["status"],"Ready")
+        self.db.append = real
+        self.db.state["jobs"][self.slot].pop("verdicts")
+        def conflicting(*a):
+            self.db.state["jobs"][self.slot]["verdicts"] = {key:dict(status="Other")}
+            return good
+        with self.assertRaises(Refused):
+            call(write=conflicting)
+        def same(*a):
+            self.db.state["jobs"][self.slot]["verdicts"] = {key:dict(good,action=self.action["id"],assessment=self.action["assessment"])}
+            return good
+        self.db.state["jobs"][self.slot].pop("verdicts")
+        self.assertTrue(call(write=same))
+        self.db.state["jobs"][self.slot].pop("verdicts")
+        self.db.append = Mock(side_effect=Conflict())
+        with self.assertRaises(Conflict):
+            call()
+        self.assertEqual(self.db.append.call_count,8)
+        self.db.append = real
+        def moved(*a):
+            self.db.state["jobs"][self.slot]["preparations"][key]["head"] = "e"*40
+            return good
+        with self.assertRaises(Refused):
+            call(write=moved)
+
+    def test_publish_returns_false_while_another_publisher_holds_the_verdict_lock(self):
+        with patch("kit.runtime.delivery_publish.fcntl.flock",side_effect=BlockingIOError):
+            self.assertFalse(publish(self.cfg,self.db,lambda:True,self.slot,self.row,self.action["id"]))
