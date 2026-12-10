@@ -1,4 +1,5 @@
 """Broker-owned action grants and readback from a worker's private outbox."""
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -184,6 +185,16 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
 def release_worker_grant(area, project, action_id):
     release(area, project, action_id)
     (area/"grant/key").unlink(missing_ok=True)
+
+
+@contextmanager
+def granted_launch(area, project, action_id):
+    from .effects import NotDelivered
+    try:
+        yield
+    except NotDelivered:
+        release_worker_grant(area,project,action_id)
+        raise
 
 
 def receive(cfg, store, action_id, *, enabled=None):

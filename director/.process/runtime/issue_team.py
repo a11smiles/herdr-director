@@ -15,7 +15,7 @@ from .herdr import helper,launch_info,worker_launch_parent
 from .hosted_worker import governed_command
 from .inference import provision
 from .worker import worker_argv
-from .worker_receipts import action_area,issue_grant
+from .worker_receipts import action_area,granted_launch,issue_grant
 
 
 def intake_blocks_member(state,issue):
@@ -135,8 +135,9 @@ def assign(channel,issue,state):
                          "--env=PROCESS_ISSUE_TEAM_MAILBOX=1",
                          "--env=PROCESS_DIRECTOR_REPLIES=/run/process-grant/team-replies"]
         worker=governed_command(spec,worker,image,area/"grant")
-        return send_herdr(helper(live["owner"]["terminal"],"architect-"+action["id"][:20],
-                         cfg["worktree"],action["id"],worker,project=cfg["project"],issue=issue,role=spec["role"]))
+        with granted_launch(area,cfg["project"],action["id"]):
+            return send_herdr(helper(live["owner"]["terminal"],"architect-"+action["id"][:20],
+                             cfg["worktree"],action["id"],worker,project=cfg["project"],issue=issue,role=spec["role"]))
     return deliver(channel.store,issue,"issue-team","issue-assignment",state["epoch"],channel.team_transport or send,
                    admit=lambda current,n,stage,cause,epoch:admit_team(channel,current,n,epoch))
 
@@ -357,7 +358,7 @@ def wake_architect(channel,area,state,lead):
                     if row.get("architectRequest",{}).get("lead")==lead["id"] and
                     (row["status"]=="settled" or (row["status"]=="launched" and
                      row["architectRequest"].get("selfStage") and row.get("terminal")==lead["terminal"])))
-    ci=ci_wakeup(channel,area) if channel.enabled() else None
+    ci=ci_wakeup(channel,area) if (area/"waiting-ci").is_file() and channel.enabled() else None
     if not receipts and not ci and not lead.get("reviewVerdict"):
         return
     task=state.get("tasks",{}).get(str(lead["issue"]),{})

@@ -44,7 +44,7 @@ from .receipts import ObservedHead
 from .worker import worker_argv
 from .hosted_worker import governed_command
 from .workspace import checkout, mount_checkout
-from .worker_receipts import ReceiptCollector, issue_grant, receive, source_for, load_review
+from .worker_receipts import ReceiptCollector, granted_launch, issue_grant, receive, source_for, load_review
 from .inference import provision, release
 from .plans import read_plan, save_plan, save_bytes
 from .transport import AgentChannel
@@ -239,12 +239,8 @@ def destination(config,store,stage):
             release(target.parent, config["project"], action["id"])
             (target.parent/"grant/key").unlink(missing_ok=True)
             raise
-        try:
+        with granted_launch(target.parent,config["project"],action["id"]):
             return send_herdr(call)
-        except NotDelivered:
-            release(target.parent,config["project"],action["id"])
-            (target.parent/"grant/key").unlink(missing_ok=True)
-            raise
     return send
 
 

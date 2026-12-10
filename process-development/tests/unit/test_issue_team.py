@@ -128,8 +128,10 @@ class IssueTeamTests(unittest.TestCase):
         self.channel.store.state=self.state
         self.channel.cfg["worktree"]="/project"
         with tempfile.TemporaryDirectory() as tmp,patch("kit.runtime.herdr.find_launch",return_value="t2"),patch("kit.runtime.issue_team.subprocess.run") as send:
-            for _ in range(2):
-                wake_architect(self.channel,Path(tmp),self.state,lead)
+            wake_architect(self.channel,Path(tmp),self.state,lead)
+            self.channel.enabled=Mock(return_value=True)
+            wake_architect(self.channel,Path(tmp),self.state,lead)
+            self.channel.enabled.assert_not_called()
             send.assert_called_once()
             self.assertEqual(send.call_args.args[0],["hc","send","t2","resume"])
             from kit.runtime.issue_team import team_status
