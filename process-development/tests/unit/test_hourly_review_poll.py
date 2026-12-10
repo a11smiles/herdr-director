@@ -39,3 +39,16 @@ class HourlyReviewPollTests(unittest.TestCase):
             clock.return_value = 70
             self.job.poll()
         self.pool.submit.assert_called_once_with(self.job.advance)
+
+    def test_a_failed_hourly_review_is_reported_without_its_message_and_retried_after_a_pause(self):
+        self.job.future = Future()
+        self.job.future.set_exception(RuntimeError("private detail"))
+        with patch("kit.runtime.scheduled_review.time.monotonic", return_value=10), \
+                patch("sys.stderr") as err:
+            self.job.poll()
+        self.assertEqual(self.job.next_at,70)
+        self.assertIsNone(self.job.future)
+        written = "".join(call.args[0] for call in err.write.call_args_list)
+        self.assertIn("RuntimeError",written)
+        self.assertNotIn("private detail",written)
+        self.pool.submit.assert_not_called()
