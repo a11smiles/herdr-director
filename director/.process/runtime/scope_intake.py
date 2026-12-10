@@ -131,208 +131,284 @@ def observe_scope(binding,row,*,read=query):
     return task,[item["text"] for item in criteria]
 
 
-def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_scope,ready=ready_in_checkout,
-                      inspect=inspect_existing_task,import_merge=import_landed_task,clock=time.time,origin=None,coverage=None,
-                      repair_issue=None,capacity=None):
-    cutoff=intake_start(store,cfg["machine"],epoch,enabled)
-    legacy=[]
-    pending=[]
-    _,initial=store.read()
-    receipts=initial.get("migrationInventory",{})
-    for issue in queue.get("finished",[]):
-        if issue in claimed or str(issue) not in receipts:
+class _Intake:
+    """One registration pass: the project, the queue, the cutover and the collaborators the pass may call."""
+    def __init__(self,**fields):
+        self.__dict__.update(fields)
+
+
+def import_finished_merge(ctx):
+    """Import the first finished task whose merged PR the journal can verify; None when there is none."""
+    for issue in ctx.queue.get("finished",[]):
+        if issue in ctx.claimed or str(issue) not in ctx.receipts:
             continue
-        inventory = inspect(binding,issue)
+        inventory = ctx.inspect(ctx.binding,issue)
         if inventory["next"] != "verify-landed-task":
             continue
         merged = next(p for p in inventory["pulls"] if p["state"] == "MERGED")
-        _, state = store.read()
-        check_epoch(state,epoch)
-        if not enabled() or state["owner"]["machine"] != cfg["machine"]:
+        _, state = ctx.store.read()
+        check_epoch(state,ctx.epoch)
+        if not ctx.enabled() or state["owner"]["machine"] != ctx.cfg["machine"]:
             raise Refused("merge import lost its current project owner")
         try:
-            receipt = import_merge(store,cfg["machine"],binding,issue,merged["pr"],merged["head"])
+            receipt = ctx.import_merge(ctx.store,ctx.cfg["machine"],ctx.binding,issue,merged["pr"],merged["head"])
         except Refused:
             continue
         return dict(next="imported-merge",issue=issue,pr=merged["pr"],head=merged["head"],status=receipt["status"])
-    def reconcile(row,task,criteria):
-        issue=row["issue"]
-        inventory=inspect(binding,issue)
-        if (inventory["node"]!=task["id"] or inventory["state"]!=task["state"]
-                or len(inventory["pulls"])!=task["closedByPullRequestsReferences"]["totalCount"] or observe(binding,row)!=(task,criteria)):
-            return dict(next="refresh-selection",issue=issue)
-        report=save_bytes(Path(cfg["witness"]).with_suffix(".scope-evidence"),canonical(dict(row=row,scope=task,inventory=inventory)))
-        receipt=dict(row=row,next=inventory["next"],evidence=report,observedAt=int(clock()),
-                     criteriaDigest=hashlib.sha256(canonical(criteria)).hexdigest())
-        if inventory["next"]=="resume-existing-pr":
-            pull=next(p for p in inventory["pulls"] if p["state"]=="OPEN")
-            receipt.update(pr=pull["pr"],head=pull["head"],minimumSpent={
-                stage:max((r["minimumSpent"][stage] for r in pull.get("planRecords",[])),default=0) for stage in ("plan","conformance")})
-            if "delivery" in pull:
-                delivery = pull["delivery"]
-                if eligible(pull) and task.get("createdAt") and pull.get("createdAt"):
-                    cutoff_time = datetime.fromisoformat(cutoff["since"])
-                    receipt["verifyCompletion"] = (issue<=cutoff["issue"] and all(
-                        datetime.fromisoformat(at.replace("Z","+00:00"))<=cutoff_time
-                        for at in (task["createdAt"],pull["createdAt"])))
-                if pull.get("planGate"):
-                    receipt["planGate"] = pull["planGate"]
-                receipt["delivery"] = dict(missingQa=delivery["missingQa"], qaWithoutExactHead=delivery["qaWithoutExactHead"],
-                                           openThreads=len(delivery["unresolved"]), checks=delivery["checkRollup"],
-                                           reviewedHead=delivery["reviewedHead"], draft=delivery["draft"])
-        tip,state=store.read()
-        check_epoch(state,epoch)
-        if not enabled() or state["owner"]["machine"]!=cfg["machine"] or binding["slug"]!=state["project"]:
-            raise Refused("migration lost its current project owner")
-        previous=state.get("migrationInventory",{}).get(str(issue),{})
-        from .scope_reconciliation import pending_scope
-        if pending_scope(state,issue):
-            return dict(next="reconcile-task-scope",issue=issue)
-        if (previous!=receipts.get(str(issue),{}) or str(issue) in state.get("tasks",{})
-                or str(issue) in state.get("landedTasks",{})):
-            return dict(next="refresh-selection",issue=issue)
-        if inventory.get("planRecords"):
-            receipt["minimumSpent"]={stage:max(r["minimumSpent"][stage] for r in inventory["planRecords"])
-                                     for stage in ("plan","conformance")}
-        if previous.get("minimumSpent"):
-            measured=receipt.get("minimumSpent",{})
-            receipt["minimumSpent"]={stage:max(previous["minimumSpent"].get(stage,0),measured.get(stage,0))
-                                     for stage in previous["minimumSpent"].keys() | measured.keys()}
-        if "registration" in previous:
-            receipt["registration"]=previous["registration"]
-        if inventory["next"]=="resume-existing-pr":
-            from .review_repair import rejection_for_assignment
-            rejection = rejection_for_assignment(state, dict(receipt, issue=issue))
-            if rejection:
-                receipt["trainRejection"] = rejection
-            from .plan_history import include_native
-            include_native(state,issue,pull.get("planRecords",[]))
-        elif inventory.get("planRecords"):
-            from .plan_history import include_native
-            include_native(state,issue,inventory["planRecords"])
-        records=pull.get("planRecords",[]) if inventory["next"]=="resume-existing-pr" else inventory.get("planRecords",[])
-        conflicts=[dict(row["scopeRecovery"],blob=row["blob"],path=row["path"]) for row in records if row.get("scopeRecovery")]
-        if conflicts:
-            receipt.update(scopeRecovery=conflicts,decisionOwner=state["owner"])
-            if any(row["history"] not in state.get("planHistoryDecisions",{}) for row in conflicts):
-                receipt["next"]="resolve-inconsistent-plan-history"
-        state.setdefault("migrationInventory",{})[str(issue)]=receipt
-        store.append(tip,state)
-        return dict(issue=issue,**{k:v for k,v in receipt.items() if k!="row"})
-    for row in queue.get("existing",[]):
-        issue=row["issue"]
-        if issue not in claimed and receipts.get(str(issue),{}).get("row")!=row:
-            return reconcile(row,*observe(binding,row))
-    for row in queue["issues"]:
-        issue=row["issue"]
-        if issue in claimed:
-            continue
-        task,criteria=observe(binding,row)
-        created=datetime.fromisoformat(task["createdAt"].replace("Z","+00:00"))
-        if (issue<=cutoff["issue"] or created<=datetime.fromisoformat(cutoff["since"]) or row["status"]!="Planned"
-                or task["closedByPullRequestsReferences"]["totalCount"]!=0):
-            if task["closedByPullRequestsReferences"]["totalCount"] and (
-                    receipts.get(str(issue),{}).get("row")!=row or (issue==repair_issue and row["status"]=="Not Ready")):
-                return reconcile(row,task,criteria)
-            legacy.append(issue)
-            continue
-        if not coverage and not ready(binding["root"],issue):
-            continue
-        if coverage:
-            review=coverage(issue)
-            if not review["ready"]:
-                pending.append(review)
-                continue
-        if observe(binding,row)!=(task,criteria):
-            return dict(next="refresh-selection",issue=issue)
-        candidates=[(row,task,criteria)]
-        if capacity and origin:
-            slots=free_slots(store.read()[1],capacity)
-            position=queue["issues"].index(row)
-            previously_waiting={review["issue"] for review in pending if review.get("next")=="await-requirement-review"}
-            earlier=[]
-            for previous in reversed(queue["issues"][:position]):
-                if previous.get("parent")!=row.get("parent") or previous["status"]!="Planned":
-                    break
-                if previous["issue"] in previously_waiting:
-                    earlier.append(previous)
-            candidates=[]
-            for sibling in [*reversed(earlier),*queue["issues"][position:]]:
-                if len(candidates)>=slots or sibling.get("parent")!=row.get("parent") or sibling["status"]!="Planned":
-                    break
-                if sibling==row:
-                    candidates.append((row,task,criteria))
-                    continue
-                number=sibling["issue"]
-                if number in claimed:
-                    continue
-                if number<=cutoff["issue"]:
-                    break
-                try:
-                    body,written=observe(binding,sibling)
-                except RepairCriteriaMissing:
-                    break
-                if (datetime.fromisoformat(body["createdAt"].replace("Z","+00:00"))<=datetime.fromisoformat(cutoff["since"])
-                        or body["closedByPullRequestsReferences"]["totalCount"]):
-                    break
-                if not (coverage(number)["ready"] if coverage else ready(binding["root"],number)):
-                    continue
-                try:
-                    confirmed=observe(binding,sibling)
-                except RepairCriteriaMissing:
-                    break
-                if confirmed!=(body,written):
-                    break
-                candidates.append((sibling,body,written))
-            if len(candidates)<slots and not any(selected==row for selected,_,_ in candidates):
-                candidates.append((row,task,criteria))
-        tip,state=store.read()
-        check_epoch(state,epoch)
-        if (not enabled() or state.get("scopeIntake")!=cutoff or state["owner"]["machine"]!=cfg["machine"]
-                or binding["slug"]!=state["project"]):
-            raise Refused("scope registration lost its cutover or project owner")
-        if origin and any(t.get("registrationOrigin")==origin for t in state.get("tasks",{}).values()):
-            return dict(next="refresh-selection",issue=issue)
-        limit=free_slots(state,capacity) if capacity else 1
-        registered=[]
-        for selected,body,written in candidates[:limit]:
-            number=selected["issue"]
-            if str(number) in state.get("tasks",{}) or str(number) in state.get("landedTasks",{}):
-                return dict(next="refresh-selection",issue=number)
-            paths=declared_files(body.get("body",""))
-            try:
-                if paths:
-                    check_files(binding,state,number,paths)
-            except LaunchHeld:
-                continue
-            observation=dict(project=binding["slug"],iteration=queue["iteration"],row=selected,scope=body)
-            evidence=save_bytes(Path(cfg["witness"]).with_suffix(".scope-evidence"),canonical(observation))
-            begin_task(state,number,written)
-            entry=state["tasks"][str(number)]
+    return None
+
+
+def delivery_fields(cutoff,receipt,pull,task,issue):
+    """Record how far an existing PR's delivery got, and whether it predates the cutover and may be verified."""
+    delivery = pull["delivery"]
+    if eligible(pull) and task.get("createdAt") and pull.get("createdAt"):
+        cutoff_time = datetime.fromisoformat(cutoff["since"])
+        receipt["verifyCompletion"] = (issue<=cutoff["issue"] and all(
+            datetime.fromisoformat(at.replace("Z","+00:00"))<=cutoff_time
+            for at in (task["createdAt"],pull["createdAt"])))
+    if pull.get("planGate"):
+        receipt["planGate"] = pull["planGate"]
+    receipt["delivery"] = dict(missingQa=delivery["missingQa"], qaWithoutExactHead=delivery["qaWithoutExactHead"],
+                               openThreads=len(delivery["unresolved"]), checks=delivery["checkRollup"],
+                               reviewedHead=delivery["reviewedHead"], draft=delivery["draft"])
+
+
+def inventory_receipt(ctx,row,task,criteria,inventory,report):
+    """The migration receipt for one observed Task, and its open PR when it resumes one."""
+    issue=row["issue"]
+    receipt=dict(row=row,next=inventory["next"],evidence=report,observedAt=int(ctx.clock()),
+                 criteriaDigest=hashlib.sha256(canonical(criteria)).hexdigest())
+    pull=None
+    if inventory["next"]=="resume-existing-pr":
+        pull=next(p for p in inventory["pulls"] if p["state"]=="OPEN")
+        receipt.update(pr=pull["pr"],head=pull["head"],minimumSpent={
+            stage:max((r["minimumSpent"][stage] for r in pull.get("planRecords",[])),default=0) for stage in ("plan","conformance")})
+        if "delivery" in pull:
+            delivery_fields(ctx.cutoff,receipt,pull,task,issue)
+    return receipt,pull
+
+
+def carry_history(receipt,previous,inventory,pull,state,issue):
+    """Fold the previous receipt's spent reviews and registration into the new one and record native plan history."""
+    if inventory.get("planRecords"):
+        receipt["minimumSpent"]={stage:max(r["minimumSpent"][stage] for r in inventory["planRecords"])
+                                 for stage in ("plan","conformance")}
+    if previous.get("minimumSpent"):
+        measured=receipt.get("minimumSpent",{})
+        receipt["minimumSpent"]={stage:max(previous["minimumSpent"].get(stage,0),measured.get(stage,0))
+                                 for stage in previous["minimumSpent"].keys() | measured.keys()}
+    if "registration" in previous:
+        receipt["registration"]=previous["registration"]
+    if inventory["next"]=="resume-existing-pr":
+        from .review_repair import rejection_for_assignment
+        rejection = rejection_for_assignment(state, dict(receipt, issue=issue))
+        if rejection:
+            receipt["trainRejection"] = rejection
+        from .plan_history import include_native
+        include_native(state,issue,pull.get("planRecords",[]))
+    elif inventory.get("planRecords"):
+        from .plan_history import include_native
+        include_native(state,issue,inventory["planRecords"])
+
+
+def record_scope_conflicts(receipt,state,records):
+    conflicts=[dict(row["scopeRecovery"],blob=row["blob"],path=row["path"]) for row in records if row.get("scopeRecovery")]
+    if conflicts:
+        receipt.update(scopeRecovery=conflicts,decisionOwner=state["owner"])
+        if any(row["history"] not in state.get("planHistoryDecisions",{}) for row in conflicts):
+            receipt["next"]="resolve-inconsistent-plan-history"
+
+
+def reconcile_scope(ctx,row,task,criteria):
+    """Record the migration receipt for a Task that already has delivery work, or ask for a fresh selection."""
+    issue=row["issue"]
+    inventory=ctx.inspect(ctx.binding,issue)
+    if (inventory["node"]!=task["id"] or inventory["state"]!=task["state"]
+            or len(inventory["pulls"])!=task["closedByPullRequestsReferences"]["totalCount"] or ctx.observe(ctx.binding,row)!=(task,criteria)):
+        return dict(next="refresh-selection",issue=issue)
+    report=save_bytes(Path(ctx.cfg["witness"]).with_suffix(".scope-evidence"),canonical(dict(row=row,scope=task,inventory=inventory)))
+    receipt,pull=inventory_receipt(ctx,row,task,criteria,inventory,report)
+    tip,state=ctx.store.read()
+    check_epoch(state,ctx.epoch)
+    if not ctx.enabled() or state["owner"]["machine"]!=ctx.cfg["machine"] or ctx.binding["slug"]!=state["project"]:
+        raise Refused("migration lost its current project owner")
+    previous=state.get("migrationInventory",{}).get(str(issue),{})
+    from .scope_reconciliation import pending_scope
+    if pending_scope(state,issue):
+        return dict(next="reconcile-task-scope",issue=issue)
+    if (previous!=ctx.receipts.get(str(issue),{}) or str(issue) in state.get("tasks",{})
+            or str(issue) in state.get("landedTasks",{})):
+        return dict(next="refresh-selection",issue=issue)
+    carry_history(receipt,previous,inventory,pull,state,issue)
+    records=pull.get("planRecords",[]) if inventory["next"]=="resume-existing-pr" else inventory.get("planRecords",[])
+    record_scope_conflicts(receipt,state,records)
+    state.setdefault("migrationInventory",{})[str(issue)]=receipt
+    ctx.store.append(tip,state)
+    return dict(issue=issue,**{k:v for k,v in receipt.items() if k!="row"})
+
+
+_SKIP,_STOP = object(),object()
+
+
+def admit_sibling(ctx,row,task,criteria,sibling):
+    """A later sibling Task that can join this start group: (sibling, task, criteria), or _SKIP or _STOP."""
+    if sibling==row:
+        return (row,task,criteria)
+    number=sibling["issue"]
+    if number in ctx.claimed:
+        return _SKIP
+    if number<=ctx.cutoff["issue"]:
+        return _STOP
+    try:
+        body,written=ctx.observe(ctx.binding,sibling)
+    except RepairCriteriaMissing:
+        return _STOP
+    if (datetime.fromisoformat(body["createdAt"].replace("Z","+00:00"))<=datetime.fromisoformat(ctx.cutoff["since"])
+            or body["closedByPullRequestsReferences"]["totalCount"]):
+        return _STOP
+    if not (ctx.coverage(number)["ready"] if ctx.coverage else ctx.ready(ctx.binding["root"],number)):
+        return _SKIP
+    try:
+        confirmed=ctx.observe(ctx.binding,sibling)
+    except RepairCriteriaMissing:
+        return _STOP
+    if confirmed!=(body,written):
+        return _STOP
+    return (sibling,body,written)
+
+
+def start_group(ctx,row,task,criteria):
+    """The Tasks to register together: the selected one, plus same-parent siblings while capacity allows."""
+    issues=ctx.queue["issues"]
+    slots=free_slots(ctx.store.read()[1],ctx.capacity)
+    position=issues.index(row)
+    previously_waiting={review["issue"] for review in ctx.pending if review.get("next")=="await-requirement-review"}
+    earlier=[]
+    for previous in reversed(issues[:position]):
+        if previous.get("parent")!=row.get("parent") or previous["status"]!="Planned":
+            break
+        if previous["issue"] in previously_waiting:
+            earlier.append(previous)
+    candidates=[]
+    for sibling in [*reversed(earlier),*issues[position:]]:
+        if len(candidates)>=slots or sibling.get("parent")!=row.get("parent") or sibling["status"]!="Planned":
+            break
+        found=admit_sibling(ctx,row,task,criteria,sibling)
+        if found is _STOP:
+            break
+        if found is not _SKIP:
+            candidates.append(found)
+    if len(candidates)<slots and not any(selected==row for selected,_,_ in candidates):
+        candidates.append((row,task,criteria))
+    return candidates
+
+
+def register_candidates(ctx,issue,candidates):
+    """Begin each candidate Task in the journal under the cutover and ownership checks; the first receipt or None."""
+    cfg,binding,epoch,origin,capacity = ctx.cfg,ctx.binding,ctx.epoch,ctx.origin,ctx.capacity
+    tip,state=ctx.store.read()
+    check_epoch(state,epoch)
+    if (not ctx.enabled() or state.get("scopeIntake")!=ctx.cutoff or state["owner"]["machine"]!=cfg["machine"]
+            or binding["slug"]!=state["project"]):
+        raise Refused("scope registration lost its cutover or project owner")
+    if origin and any(t.get("registrationOrigin")==origin for t in state.get("tasks",{}).values()):
+        return dict(next="refresh-selection",issue=issue)
+    limit=free_slots(state,capacity) if capacity else 1
+    registered=[]
+    for selected,body,written in candidates[:limit]:
+        number=selected["issue"]
+        if str(number) in state.get("tasks",{}) or str(number) in state.get("landedTasks",{}):
+            return dict(next="refresh-selection",issue=number)
+        paths=declared_files(body.get("body",""))
+        try:
             if paths:
-                entry["declaredFiles"]=paths
-            if origin:
-                entry["registrationOrigin"]=str(uuid.uuid5(uuid.NAMESPACE_URL,f"{origin}/{number}")) if registered else origin
-            if capacity:
-                entry["slotEpoch"]=epoch
-                entry["startGroup"]=origin
-            entry.update(scope_evidence=evidence,historyBaseline=history_baseline({"newTask":True}),
-                         resourceAssessment="await-draft",resources=dict(files=paths,sql=False,heavy=False))
-            registered.append(dict(next="dispatch",issue=number,iteration=queue["iteration"],scope=evidence))
-        if registered:
-            store.append(tip,state)
-            return registered[0]
+                check_files(binding,state,number,paths)
+        except LaunchHeld:
+            continue
+        observation=dict(project=binding["slug"],iteration=ctx.queue["iteration"],row=selected,scope=body)
+        evidence=save_bytes(Path(cfg["witness"]).with_suffix(".scope-evidence"),canonical(observation))
+        begin_task(state,number,written)
+        entry=state["tasks"][str(number)]
+        if paths:
+            entry["declaredFiles"]=paths
+        if origin:
+            entry["registrationOrigin"]=str(uuid.uuid5(uuid.NAMESPACE_URL,f"{origin}/{number}")) if registered else origin
+        if capacity:
+            entry["slotEpoch"]=epoch
+            entry["startGroup"]=origin
+        entry.update(scope_evidence=evidence,historyBaseline=history_baseline({"newTask":True}),
+                     resourceAssessment="await-draft",resources=dict(files=paths,sql=False,heavy=False))
+        registered.append(dict(next="dispatch",issue=number,iteration=ctx.queue["iteration"],scope=evidence))
+    if registered:
+        ctx.store.append(tip,state)
+        return registered[0]
+    return None
+
+
+def consider_row(ctx,row):
+    """Decide one queued Task: a result to return, or None to move on to the next row."""
+    issue=row["issue"]
+    task,criteria=ctx.observe(ctx.binding,row)
+    created=datetime.fromisoformat(task["createdAt"].replace("Z","+00:00"))
+    if (issue<=ctx.cutoff["issue"] or created<=datetime.fromisoformat(ctx.cutoff["since"]) or row["status"]!="Planned"
+            or task["closedByPullRequestsReferences"]["totalCount"]!=0):
+        if task["closedByPullRequestsReferences"]["totalCount"] and (
+                ctx.receipts.get(str(issue),{}).get("row")!=row or (issue==ctx.repair_issue and row["status"]=="Not Ready")):
+            return reconcile_scope(ctx,row,task,criteria)
+        ctx.legacy.append(issue)
+        return None
+    if not ctx.coverage and not ctx.ready(ctx.binding["root"],issue):
+        return None
+    if ctx.coverage:
+        review=ctx.coverage(issue)
+        if not review["ready"]:
+            ctx.pending.append(review)
+            return None
+    if ctx.observe(ctx.binding,row)!=(task,criteria):
+        return dict(next="refresh-selection",issue=issue)
+    candidates=start_group(ctx,row,task,criteria) if ctx.capacity and ctx.origin else [(row,task,criteria)]
+    return register_candidates(ctx,issue,candidates)
+
+
+def settle_scan(ctx):
+    """What to report once no queued Task registered: a stale receipt refresh, legacy history, pending reviews or idle."""
+    queue,claimed,receipts = ctx.queue,ctx.claimed,ctx.receipts
     refreshable=[row for row in [*queue.get("existing",[]),*queue["issues"]]
                  if row["issue"] not in claimed and receipts.get(str(row["issue"]),{}).get("pr")]
     if refreshable:
         row=min(refreshable,key=lambda item:receipts[str(item["issue"])].get("observedAt",0))
-        if clock()-receipts[str(row["issue"])].get("observedAt",0)>=300:
-            return reconcile(row,*observe(binding,row))
-    if legacy:
-        return dict(next="reconcile-existing-task-history",iteration=queue["iteration"],count=len(legacy),issues=legacy[:5])
-    if pending:
-        return dict(next="await-requirement-review",iteration=queue["iteration"],count=len(pending),items=pending[:5])
+        if ctx.clock()-receipts[str(row["issue"])].get("observedAt",0)>=300:
+            return reconcile_scope(ctx,row,*ctx.observe(ctx.binding,row))
+    if ctx.legacy:
+        return dict(next="reconcile-existing-task-history",iteration=queue["iteration"],count=len(ctx.legacy),issues=ctx.legacy[:5])
+    if ctx.pending:
+        return dict(next="await-requirement-review",iteration=queue["iteration"],count=len(ctx.pending),items=ctx.pending[:5])
     return dict(next="no-eligible-task",iteration=queue["iteration"])
+
+
+def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_scope,ready=ready_in_checkout,
+                      inspect=inspect_existing_task,import_merge=import_landed_task,clock=time.time,origin=None,coverage=None,
+                      repair_issue=None,capacity=None):
+    cutoff=intake_start(store,cfg["machine"],epoch,enabled)
+    _,initial=store.read()
+    ctx=_Intake(cfg=cfg,store=store,binding=binding,queue=queue,claimed=claimed,epoch=epoch,enabled=enabled,observe=observe,
+                ready=ready,inspect=inspect,import_merge=import_merge,clock=clock,origin=origin,coverage=coverage,
+                repair_issue=repair_issue,capacity=capacity,cutoff=cutoff,legacy=[],pending=[],
+                receipts=initial.get("migrationInventory",{}))
+    imported=import_finished_merge(ctx)
+    if imported:
+        return imported
+    for row in queue.get("existing",[]):
+        issue=row["issue"]
+        if issue not in claimed and ctx.receipts.get(str(issue),{}).get("row")!=row:
+            return reconcile_scope(ctx,row,*observe(binding,row))
+    for row in queue["issues"]:
+        if row["issue"] in claimed:
+            continue
+        result=consider_row(ctx,row)
+        if result:
+            return result
+    return settle_scan(ctx)
 
 
 def free_slots(state,capacity):

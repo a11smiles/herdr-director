@@ -58,6 +58,36 @@ def merged_parent(children, current):
     return "Merged"
 
 
+def siblings_merged(tracker, issue, child_issue, child_kind):
+    """True when every sibling of the verified child, of the child's kind, is Merged or Done."""
+    children = tracker.read_children(issue)
+    if child_issue not in children:
+        raise Refused("parent and child links disagree")
+    for sibling in children:
+        actual_kind, actual_status = tracker.read(sibling)
+        if not actual_kind or (sibling == child_issue and actual_kind != child_kind):
+            raise Refused("incomplete child type")
+        if actual_kind != child_kind:
+            continue
+        if not actual_status:
+            raise Refused("incomplete child status")
+        if actual_status not in {"Merged", "Done"}:
+            return False
+    return True
+
+
+def settle_merged(tracker, issue, status):
+    """Record Merged without overwriting a concurrent Done, then release the dependents and verify both."""
+    if status not in {"Merged", "Done"}:
+        tracker.set_merged(issue, expected=status)
+    if tracker.read(issue)[1] not in {"Merged", "Done"}:
+        raise Refused("merged status write has not been verified")
+    for dependent in tracker.dependents(issue):
+        tracker.remove_block(issue, dependent)
+    if tracker.dependents(issue):
+        raise Refused("outgoing dependency removal has not been verified")
+
+
 def reconcile_verified_merge(tracker, issue, *, verified):
     """Tracker reads must paginate fully or raise. Writes must preserve concurrent owner-set Done."""
     if verified is not True:
@@ -69,29 +99,11 @@ def reconcile_verified_merge(tracker, issue, *, verified):
         if kind not in allowed_kinds or not status:
             raise Refused("incomplete or inconsistent tracker hierarchy")
         if child_kind:
-            children = tracker.read_children(issue)
-            if child_issue not in children:
-                raise Refused("parent and child links disagree")
-            for sibling in children:
-                actual_kind, actual_status = tracker.read(sibling)
-                if not actual_kind or (sibling == child_issue and actual_kind != child_kind):
-                    raise Refused("incomplete child type")
-                if actual_kind != child_kind:
-                    continue
-                if not actual_status:
-                    raise Refused("incomplete child status")
-                if actual_status not in {"Merged", "Done"}:
-                    return
+            if not siblings_merged(tracker, issue, child_issue, child_kind):
+                return
         elif status not in {"Ready", "Merged", "Done"}:
             return
-        if status not in {"Merged", "Done"}:
-            tracker.set_merged(issue, expected=status)
-        if tracker.read(issue)[1] not in {"Merged", "Done"}:
-            raise Refused("merged status write has not been verified")
-        for dependent in tracker.dependents(issue):
-            tracker.remove_block(issue, dependent)
-        if tracker.dependents(issue):
-            raise Refused("outgoing dependency removal has not been verified")
+        settle_merged(tracker, issue, status)
         if kind in {"Feature", "Bug"}:
             return
         child_issue, child_kind = issue, kind
