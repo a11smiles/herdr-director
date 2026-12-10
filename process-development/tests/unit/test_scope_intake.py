@@ -5,8 +5,8 @@ import unittest
 from unittest.mock import Mock
 
 from kit.runtime.dispatch import Refused
-from kit.runtime.scope_intake import intake_start,observe_scope,register_selected
-from test_effects import MemoryStore
+from kit.runtime.scope_intake import consider_row,import_finished_merge,intake_start,observe_scope,register_selected
+from test_effects import MemoryStore,intake_context
 
 
 class ScopeIntakeTests(unittest.TestCase):
@@ -18,10 +18,17 @@ class ScopeIntakeTests(unittest.TestCase):
         pull=dict(state="OPEN",pr=81,head="a"*40)
         inspect=Mock(return_value=dict(next="resume-existing-pr",node="I",state="OPEN",pulls=[pull]))
         with tempfile.TemporaryDirectory() as tmp:
-            args=(dict(witness=tmp+"/head",machine="m"),store,dict(slug="r"),dict(issues=[row],iteration="week"),[],1,lambda:True)
-            options=dict(observe=lambda *_:(task,["AC1"]),inspect=inspect,clock=lambda:60)
-            register_selected(*args,**options)
-            result=register_selected(*args,**options,repair_issue=7)
+            queue=dict(issues=[row],iteration="week")
+            observe=lambda *_:(task,["AC1"])
+            def consider(**options):
+                ctx=intake_context(dict(witness=tmp+"/head",machine="m"),store,dict(slug="r"),queue,[],1,lambda:True,
+                                   observe=observe,inspect=inspect,clock=lambda:60,**options)
+                return consider_row(ctx,row),ctx
+            first,_=consider()
+            self.assertEqual(first["next"],"resume-existing-pr")
+            idle,ctx=consider()
+            self.assertEqual((idle,ctx.legacy,inspect.call_count),(None,[7],1))
+            result,_=consider(repair_issue=7)
             self.assertEqual((result["next"],result["issue"],result["pr"]),("resume-existing-pr",7,81))
             self.assertEqual(inspect.call_count,2)
 
@@ -57,10 +64,12 @@ class ScopeIntakeTests(unittest.TestCase):
             state.setdefault("landedTasks",{})["7"]=dict(status="Done")
             db.append(tip,state)
             return dict(status="Done")
-        args=(dict(machine="m"),store,dict(slug="r"),queue)
-        first=register_selected(*args,[],1,lambda:True,inspect=inspect,import_merge=imported)
+        def imports(claimed=(),**options):
+            return import_finished_merge(intake_context(dict(machine="m"),store,dict(slug="r"),queue,claimed,1,lambda:True,
+                                                        inspect=inspect,**options))
+        first=imports(import_merge=imported)
         self.assertEqual((first["next"],first["status"]),("imported-merge","Done"))
-        self.assertEqual(register_selected(*args,[7],1,lambda:True,inspect=inspect)["next"],"no-eligible-task")
+        self.assertIsNone(imports([7]))
         self.assertEqual(recovery_brief(store.state)["existing_work"],[])
         self.assertFalse(store.state["actions"])
         inspect.assert_called_once()
