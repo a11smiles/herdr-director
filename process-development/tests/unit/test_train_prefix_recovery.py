@@ -38,14 +38,13 @@ class TrainPrefixRecoveryTests(unittest.TestCase):
                                                    passing="first-pass", failing="published-failure"))
         self.measure.assert_not_called()
 
-    def test_a_failure_shared_with_the_default_branch_has_no_member_to_drop(self):
+    def test_a_failure_shared_with_the_default_or_a_changed_train_head_has_no_member_to_drop(self):
         rows = [{"id": "schema", "verdict": "BASELINE", "tests": ["schema.test"]}]
         result = self.isolate(rows)
         self.assertEqual(result["next"], "reconcile-matrix-evidence")
         self.assertEqual(result["unsettled"], rows)
         self.assertNotIn("matrixDrop", result)
-
-    def test_a_changed_train_head_refuses_to_attribute_the_previous_build_to_a_member(self):
+        # a changed train head refuses to attribute the previous build to a member
         self.record["head"] = "d"*40
         with self.assertRaisesRegex(Refused, "differs from the published train"):
             self.isolate([{"id": "schema", "verdict": "TRAIN-ONLY", "tests": ["schema.test"]}])
