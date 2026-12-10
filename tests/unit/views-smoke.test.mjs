@@ -37,7 +37,25 @@ function fixture(mode = "full") {
   if (mode === "bare") bare(); else if (mode === "alt") alt(); else if (mode === "plain") plain();
 }
 
+/** What `gh` and the machine's shell answer while a view's clicks run: repositories, projects, a clone's remote. */
+function answerExec(_cmd, args) {
+  const text = Array.isArray(args) ? args.join(" ") : "";
+  const gh = (data) => ({ code: 0, stdout: JSON.stringify({ data }), stderr: "" });
+  if (/viewer \{ repositories/.test(text)) return gh({ viewer: { repositories: { nodes: [{ nameWithOwner: "o/app", description: "d", isPrivate: false, isArchived: false, pushedAt: "2026-01-01T00:00:00Z" }, { nameWithOwner: "o/new", description: null, isPrivate: true, isArchived: true, pushedAt: "2026-02-01T00:00:00Z" }] } } });
+  if (/repository\(owner: \$owner, name: \$name\) \{ nameWithOwner/.test(text)) return gh({ repository: { nameWithOwner: "o/typed", isPrivate: false, pushedAt: "2026-01-01T00:00:00Z" } });
+  if (/projectsV2\(first: 20/.test(text) && /repository\(/.test(text)) return gh({ repository: { projectsV2: { nodes: [{ number: 1, title: "Plan", url: "u", closed: false, updatedAt: "2026-01-01T00:00:00Z", owner: { login: "o" } }, { number: 2, title: "Old", url: "u", closed: true, updatedAt: "2025-01-01T00:00:00Z", owner: null }] } } });
+  if (_cmd === "git" && /rev-parse/.test(text)) return { code: 0, stdout: "/c/app\n", stderr: "" };
+  if (/printf "d/.test(text)) return { code: 0, stdout: "d\tsrc\nf\tREADME.md\nf\ta.js\nd\tdocs\n", stderr: "" };
+  if (/inspect/.test(text)) return { code: 0, stdout: "git git@github.com:o/app.git\n", stderr: "" };
+  if (/director-project/.test(text)) return { code: 0, stdout: JSON.stringify({ installed: [], created: true }), stderr: "" };
+  if (/instruction|director:sessions/.test(text)) return { code: 0, stdout: "claude|yes\ncodex|no\ncopilot|none\n", stderr: "" };
+  return { code: 0, stdout: "", stderr: "" };
+}
+
 function fixtureFull() {
+  globalThis.__exec = answerExec;
+  globalThis.__agents = [{ key: "claude", name: "Claude Code", installed: true }, { key: "codex", name: "Codex", installed: true }, { key: "pi", name: "Pi", installed: false }];
+  globalThis.__picked = "/picked/folder";
   const proj = { owner: "o", number: 1 };
   store.S.config = { repos: [{ repo: "o/app", machines: { "": { clone: "/c/app", worktrees: "/c/app/.wt" } } }], projects: [{ repo: "o/app", project: proj }],
     types: { question: "Question", bug: "Bug", feature: "Feature", requirement: "Requirement", task: "Task" },
@@ -95,26 +113,34 @@ function fixtureFull() {
     { ...base, id: "a6", name: "Paused", active: false, repo: "o/other" }];
   A.state = { once: { a5: now - 3600e3 }, directors: {} };
   A.seen = {}; A.sched = { installed: true };
+  // The files the app would hold, so a click that reloads the list sees the same automations.
+  const DIR = "/Users/x/.config/herdr-app/director";
+  const disk = new Map();
+  globalThis.__read = async (p) => disk.get(p) ?? null;
+  globalThis.__write = async (p, text) => { disk.set(p, text); return null; };
+  A.text = `${JSON.stringify({ items: A.items })}\n`; disk.set(`${DIR}/automations.json`, A.text);
+  disk.set(`${DIR}/automations/state.json`, JSON.stringify(A.state));
   A.runs = {
     a1: [{ id: "r1", state: "live", started: now - 60000, address: "t1", space: "s1", session: "abc", agent: "claude", repo: "o/app", branch: "b", worktree: "/w" }],
     a2: [{ id: "r2", state: "failed", started: now - 7200e3, ended: now - 7000e3, exit: 2, error: "boom", agent: "codex", kind: "agent", screen: "oops" }, { id: "r3", state: "done", started: now - 9000e3, ended: now - 8900e3, exit: 0, manual: true, kept: true, clone: "/c" }],
     a3: [{ id: "r4", state: "skipped", started: now - 1000 }, { id: "r5", state: "failed", schedulerRecovered: true, started: now - 5000, ended: now - 4000 }],
   };
+  for (const [id, runs] of Object.entries(A.runs)) disk.set(`${DIR}/automations/runs/${id}.json`, JSON.stringify({ runs }));
 }
 
 const ALLOWED = { newSession: ['div.child("")'], pm: ['div.child("")'], automationsView: ['div.child("")'] };
 // Known defects, kept as expected failures: the app rejects an empty child (see tests/render/README.md).
-test("new-session dialog draws no empty child when no agent is installed", { todo: "views/dialogs.js:165 child(\"\") when no agent is known" }, () => {
+test("new-session dialog draws no empty child when no agent is installed", { todo: "views/dialogs.js:165 child(\"\") when no agent is known" }, async () => {
   fixture();
-  assert.deepEqual(drawAll("newSession", views.newSession, {}, {}, 1).problems, []);
+  assert.deepEqual((await drawAll("newSession", views.newSession, {}, {}, 1)).problems, []);
 });
-test("an automation's run list draws no empty child for a run that has not ended", { todo: "views/automations.js:294 child(\"\") when a run has no ended time" }, () => {
+test("an automation's run list draws no empty child for a run that has not ended", { todo: "views/automations.js:294 child(\"\") when a run has no ended time" }, async () => {
   fixture();
-  assert.deepEqual(drawAll("automationsView", views.automationsView, {}, { "auto.sel": "a1" }, 1).problems, []);
+  assert.deepEqual((await drawAll("automationsView", views.automationsView, {}, { "auto.sel": "a1" }, 1)).problems, []);
 });
-test("roadmap bars narrower than 80px draw no empty child", { todo: "views/pm.js:467 child(\"\") for a narrow bar" }, () => {
+test("roadmap bars narrower than 80px draw no empty child", { todo: "views/pm.js:467 child(\"\") for a narrow bar" }, async () => {
   fixture();
-  assert.deepEqual(drawAll("pm", views.pm, {}, { "pm.tab": "roadmap" }, 1).problems, []);
+  assert.deepEqual((await drawAll("pm", views.pm, {}, { "pm.tab": "roadmap" }, 1)).problems, []);
 });
 const SHARED_KEYS = ["view", "mode", "query", "nav.filter", "nav.terms", "alert", "auto.sel", "auto.run", "machine", "history", "q.filter", "q.project", "q.sel",
   "board.project", "board.iter", "board.type", "board.card", "board.menu", "pm.project", "pm.tab", "pm.metric", "pm.drill", "pm.burndown", "pm.menu", "dep.sel", "dep.linked", "dep.lane", "rm.zoom", "rm.tasks", "rm.done"];
@@ -122,7 +148,7 @@ const SHARED_KEYS = ["view", "mode", "query", "nav.filter", "nav.terms", "alert"
 const textOf = (tree) => { const out = []; walk(tree, (st) => { for (const k of st.kids) if (typeof k === "string") out.push(k); }); return out.join(" | "); };
 
 /** Draws a view, lets the model builder run, draws again, then fires every click handler. Returns what a person could see. */
-function drawAll(name, v, P = {}, sh = {}, rounds = 2) {
+async function drawAll(name, v, P = {}, sh = {}, rounds = 2) {
   for (const k of SHARED_KEYS) H.setShared(`director.${k}`, undefined);
   for (const [k, val] of Object.entries(sh)) H.setShared(`director.${k}`, val);
   reset(); H.setProps({ view: name, ...P });
@@ -145,6 +171,7 @@ function drawAll(name, v, P = {}, sh = {}, rounds = 2) {
     walk(tree, (st) => { for (const [n, a] of st.calls) if (n === "on_click") handlers.push([st.id, a[0]]); });
     for (const [id, fn] of handlers) { clicks++; try { const r = fn({}, mkcx(name + " click " + id)); if (r?.catch) r.catch(() => {}); } catch (e) { problems.push(`click ${id}: ${e.message}`); } }
     models.buildWanted(10);
+    await new Promise((res) => setTimeout(res, 2));
   }
   dead = false; tree = v.render.call(self, cx);
   return { tree, first, clicks, self, problems: [...new Set(problems)] };
@@ -184,7 +211,7 @@ for (const mode of MODES) for (const [label, name, P = {}, sh = {}, text] of SCE
     fixture(mode);
     const v = views[name];
     assert.ok(v, `no view ${name}`);
-    const r = drawAll(name, v, P, sh);
+    const r = await drawAll(name, v, P, sh);
     await new Promise((res) => setTimeout(res, 5));
     assert.deepEqual(r.problems.filter((p) => !(ALLOWED[name] ?? []).includes(p)), []);
     if (text && mode === "full") assert.ok(r.first.toLowerCase().includes(text.toLowerCase()), `expected "${text}" in: ${r.first.slice(0, 300)}`);
@@ -193,7 +220,7 @@ for (const mode of MODES) for (const [label, name, P = {}, sh = {}, text] of SCE
 
 /** Nothing known yet: no sessions, no config, no usage, no machine stats. */
 function bare() {
-  delete globalThis.__machines;
+  delete globalThis.__machines; globalThis.__agents = [];
   store.S.config = null; store.S.configText = null; store.S.configError = "missing";
   store.S.projects = {}; store.S.deps = {}; store.S.mergedPRs = {}; store.S.history = []; store.S.prs = {}; store.S.specs = {}; store.S.ctx = {};
   store.S.usage = []; store.S.machineStats = {}; store.S.snapshots = {}; store.S.reqScreen = {}; store.S.last = {};
