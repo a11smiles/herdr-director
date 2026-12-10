@@ -31,7 +31,7 @@ class MergeStepTests(unittest.TestCase):
             with self.subTest(children=children),self.assertRaisesRegex(Refused,message):
                 siblings_merged(Tracker(rows,{9:children}),9,1,"Task")
         with self.assertRaisesRegex(Refused,"incomplete child type"):
-            siblings_merged(Tracker(dict(rows,**{1:("Bug","Done")}),{9:[1]}),9,1,"Task")
+            siblings_merged(Tracker({**rows,1:("Bug","Done")},{9:[1]}),9,1,"Task")
 
     def test_settle_merged_writes_once_releases_dependents_and_verifies_both_reads(self):
         for status,writes in (("Ready",1),("Merged",0),("Done",0)):
