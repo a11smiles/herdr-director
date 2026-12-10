@@ -240,14 +240,25 @@ def team_status(channel,state,issue):
     from .context import stop_guidance
     publication=task.get("publication") or prior
     artifact=state["actions"].get(task.get("artifact"),{})
-    return dict(issue=issue,stage=stage,role=channel.cfg["targets"].get(target,{}).get("role"),
-                nextAction=stop_guidance(state,issue),
+    role=channel.cfg["targets"].get(target,{}).get("role")
+    next_action=stop_guidance(state,issue)
+    if not next_action and stage=="development" and not task.get("active") and (task.get("launchAdmission") or {}).get("requiresStart"):
+        next_action=development_handoff(task,issue,role)
+    return dict(issue=issue,stage=stage,role=role,
+                nextAction=next_action,
                 selfStage=local,assignment=own,reviewVerdict=(state["actions"].get(
                     state.get("issueTeams",{}).get(str(issue)),{})).get("reviewVerdict"),
                 pr=publication.get("pr"),head=publication.get("head") or artifact.get("head"),
                 criteria=task.get("criteria",[]),
                 actions=[{k:a[k] for k in ("id","stage","status","disposition","terminal","inputHead","head","finding")
                           if k in a} for a in rows])
+
+
+def development_handoff(task,issue,role):
+    plan=task.get("approvedPlan")
+    if plan and (task.get("started") or {}).get("plan")==plan:
+        return dict(next="dispatch-role",issue=issue,role=role,approvedPlan=plan)
+    return dict(next="await-task-start",issue=issue,approvedPlan=plan)
 
 
 def team_feedback(cfg,rows):
@@ -332,7 +343,7 @@ def wake_architect(channel,area,state,lead):
     if not receipts and not ci and not lead.get("reviewVerdict"):
         return
     task=state.get("tasks",{}).get(str(lead["issue"]),{})
-    started=(task.get("started") or {}).get("plan")
+    started=task.get("started") or {}
     wake=[receipts,lead.get("reviewVerdict"),started,task.get("stage"),(task.get("completionCheck") or {}).get("next")]
     if ci:
         wake.append(ci)
