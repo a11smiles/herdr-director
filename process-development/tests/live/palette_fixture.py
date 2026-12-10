@@ -12,7 +12,7 @@ class PaletteFixture:
     def __init__(self, settings, case):
         self.repo=settings["project"]
         self.owner=self.repo.split("/")[0]
-        self.case=case
+        self.created=[]
         self.run=uuid.uuid4().hex[:12]
         self.expected={}
         self.board=settings["board"]
@@ -28,11 +28,17 @@ class PaletteFixture:
     def issue(self, kind, title, body, parent=None):
         url=gh("issue","create","-R",self.repo,"--type",kind,"--title",title+" ("+self.run+")","--body",body)
         number=int(url.rsplit("/",1)[1])
-        self.case.addCleanup(gh,"issue","close",str(number),"-R",self.repo)
+        self.created.append(number)
+        print(f"Fixture {self.run} created {url}",flush=True)
         if parent:
             identity=gh("api",f"repos/{self.repo}/issues/{number}","--jq",".id")
             gh("api","-X","POST",f"repos/{self.repo}/issues/{parent}/sub_issues","-F","sub_issue_id="+identity)
         return number,url
+
+    def release(self):
+        while self.created:
+            gh("issue","close",str(self.created[-1]),"-R",self.repo)
+            self.created.pop()
 
     def assign_iteration(self, url):
         try:

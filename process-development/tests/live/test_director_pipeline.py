@@ -232,6 +232,8 @@ class DirectorPipeline(unittest.TestCase):
                         and work.get("ready")==work["development"] for work in progress.values())>=3:
                     self.assertTrue(start_confirmed, "The ordinary Claude session must show the successful broker start to its user")
                     print(json.dumps(dict(epoch=epoch,peakConcurrentIssues=peak,issues=progress,sessions=spaces,tabs=tabs),sort_keys=True))
+                    if fixture:
+                        fixture.release()
                     return
             if time.monotonic()>=deadline:
                 self.fail(json.dumps(dict(owner=owner,epoch=epoch,

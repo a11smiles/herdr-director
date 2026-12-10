@@ -12,6 +12,20 @@ spec.loader.exec_module(fixture)
 
 
 class PaletteMembershipTests(unittest.TestCase):
+    def test_interrupted_observation_preserves_issue_until_verified_release(self):
+        case=unittest.TestCase()
+        with patch.object(fixture,"gh",side_effect=[
+            '{"id":"board","title":"Disposable Director test","public":false}',
+            "true","https://github.com/test/issues/42",""
+        ]) as github:
+            project=fixture.PaletteFixture(dict(project="test/herdr-process-vetting-private",
+                board=1,iteration={},status={}),case)
+            project.issue("Task","Test","Verification")
+            case.doCleanups()
+            self.assertEqual(github.call_count,3)
+            project.release()
+            github.assert_called_with("issue","close","42","-R",project.repo)
+
     def test_project_auto_add_before_fixture_assignment_reuses_membership_of_the_right_board(self):
         f=fixture.PaletteFixture.__new__(fixture.PaletteFixture)
         f.board,f.owner,f.project=68,"owner","board-node"
