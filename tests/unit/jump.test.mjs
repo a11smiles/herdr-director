@@ -53,3 +53,36 @@ test("jump to a task on another board selects its project and clears filters tha
   assert.equal(pick("board.type"), "all");
   assert.equal(pick("board.card"), "org/glory#413");
 });
+
+const { fuzzyScore } = await import("../../mods/director/lib/jump.js");
+
+test("fuzzyScore ranks a word-start substring over a mid-word one, scattered letters lowest, and 0 for no match", () => {
+  const wordStart = fuzzyScore("col", "Pick a color");
+  const midWord = fuzzyScore("lor", "Pick a color");
+  const scattered = fuzzyScore("pcr", "Pick a color");
+  assert.ok(wordStart > midWord && midWord > scattered && scattered > 0);
+  assert.equal(fuzzyScore("zzz", "Pick a color"), 0);
+  assert.equal(fuzzyScore("pickz", "Pick a color"), 0, "letters must all be found in order");
+});
+
+test("a query shorter than the minimum finds nothing", () => {
+  S.projects = { glory: { items: [{ repo: "org/glory", number: 1, title: "Color", type: "Task" }] } };
+  assert.deepEqual(jumpResults("co"), []);
+});
+
+test("machines are found by name, an unavailable one says so, and issues rank before machines", () => {
+  globalThis.__machines = [{ name: "alpha-box", layout: "unavailable" }, { name: "beta-box", layout: "ready" }];
+  try {
+    S.projects = { glory: { items: [{ repo: "org/glory", number: 9, title: "box", type: "Task", status: "Todo", iteration: { title: "It 1" } }] } };
+    const hits = jumpResults("box");
+    const found = hits.filter((h) => h.kind === "Machine");
+    assert.equal(found.length, 2);
+    assert.equal(found.find((h) => h.key === "m:alpha-box").sub, "unavailable");
+    assert.ok(hits.findIndex((h) => h.kind === "Issue") < hits.findIndex((h) => h.kind === "Machine"));
+    assert.match(hits.find((h) => h.kind === "Issue").sub, /Todo · It 1/);
+    found[0].open();
+    assert.equal(currentView(), "machines");
+  } finally {
+    delete globalThis.__machines;
+  }
+});

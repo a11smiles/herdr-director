@@ -4,8 +4,8 @@ export const setShared = (key, value) => (T.shared ??= new Map()).set(key, value
 export const run = (command, args) => (T.commands ??= []).push([command, args]);
 export const openOverlay = (options) => { T.overlay = options; };
 export const readTextFile = async (p, o) => (T.read ? T.read(p, o) : T.files[p] ?? null);
-export const writeTextFile = async (p, text) => { T.files[p] = text; T.writes.push(p); return null; };
-export const machines = () => [{ name: null, layout: "ready" }];
+export const writeTextFile = async (p, text) => { if (T.writeError) throw T.writeError; T.files[p] = text; T.writes.push(p); return null; };
+export const machines = () => T.machines ?? [{ name: null, layout: "ready" }];
 export const terminals = () => T.terminals ?? [];
 export const home = () => "/home/test";
 export const appHome = () => "/home/test/.config/herdr-app";

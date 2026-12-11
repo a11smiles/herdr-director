@@ -2,7 +2,8 @@
 import { el } from "../el.mjs";
 export const h_flex = () => el("h_flex");
 export const v_flex = () => el("v_flex");
-const state = (o = {}) => { let v = o.value ?? ""; return { value: () => v, set_value: (x) => { v = x; }, on: () => {}, focus: () => {} }; };
+// on() keeps its handlers so a test can fire them with emit(event, ...args).
+const state = (o = {}) => { let v = o.value ?? ""; const hs = {}; return { value: () => v, set_value: (x) => { v = x; }, on: (ev, f) => { hs[ev] = f; }, emit: (ev, ...a) => hs[ev]?.(...a), focus: () => {} }; };
 export const InputState = { new: state };
 export const TextareaState = { new: state };
 export const Input = { new: () => el("input") };

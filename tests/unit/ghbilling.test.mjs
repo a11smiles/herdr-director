@@ -1,6 +1,6 @@
 // Tests for lib/ghbilling.js: GitHub's billed usage per organization. Run: node tests/unit/ghbilling.test.mjs
 import assert from "node:assert/strict";
-import { createBilling, githubCost, monthsUpTo, MONTHS_BACK, CURRENT_EVERY } from "../../mods/director/lib/ghbilling.js";
+import { createBilling, compactItem, githubCost, monthsUpTo, MONTHS_BACK, CURRENT_EVERY } from "../../mods/director/lib/ghbilling.js";
 
 let pass = 0, fail = 0;
 async function test(name, f) { try { await f(); pass++; console.log(`ok   ${name}`); } catch (e) { fail++; console.log(`FAIL ${name}\n     ${e.stack.split("\n").slice(0, 3).join("\n     ")}`); } }
@@ -100,6 +100,42 @@ await test("monthsUpTo: 13 months ending this one, across a year boundary", () =
   const m = monthsUpTo(Date.parse("2026-02-10T00:00:00Z"));
   assert.equal(m.length, 13);
   assert.equal(m[0].key, "2025-02"); assert.equal(m[12].key, "2026-02");
+});
+
+await test("compactItem fills missing fields; githubCost skips zero-cost lines, tolerates no items and unknown products", () => {
+  assert.deepEqual(compactItem({}), { at: 0, product: "", sku: "", repo: "", qty: 0, unit: "", net: 0, gross: 0 });
+  const items = [{ at: 5, product: "mystery", repo: "", net: 2 }, { at: 6, product: "actions", repo: "", net: 0 }];
+  assert.deepEqual(githubCost(items, [], 0, 10), { total: 2, byProduct: { mystery: 2 } });
+  assert.deepEqual(githubCost(undefined, [], 0, 10), { total: 0, byProduct: {} });
+  assert.equal(githubCost(items, [], 10, 20).total, 0, "the period end is exclusive");
+});
+
+await test("a saved report of another schema or owner is ignored, an unreadable file starts empty, a write failure is tolerated", async () => {
+  const mk = (read, write = async () => null) => createBilling({ gh: async () => JSON.stringify({ type: "User" }), readTextFile: read, writeTextFile: write, dir: () => "/c" });
+  const wrongOwner = mk(async () => JSON.stringify({ schemaVersion: 1, owner: "someone-else", kind: "org", months: {}, syncedAt: 1 }));
+  assert.equal((await wrongOwner.load("acme")).kind, null);
+  const broken = mk(async () => { throw new Error("EIO"); });
+  assert.equal((await broken.load("acme")).syncedAt, 0);
+  const failing = mk(async () => null, async () => { throw new Error("disk full"); });
+  assert.equal((await failing.syncAll(["acme"], NOW)).acme.kind, "user", "the sync result stands though saving failed");
+});
+
+await test("months that fell out of the window are dropped, overlapping runs are refused, and a throwing listener does not stop the others", async () => {
+  const { B, files } = fake(orgResponses);
+  await B.syncAll(["acme"], NOW);
+  const doc = B.owner("acme");
+  doc.months["2020-01"] = { at: 1, final: true, items: [] };
+  const heard = [];
+  B.onChanged(() => { throw new Error("listener bug"); });
+  const off = B.onChanged((o) => heard.push(o));
+  const running = B.syncAll(["acme"], NOW + CURRENT_EVERY);
+  assert.equal(await B.syncAll(["acme"], NOW + CURRENT_EVERY), null, "a second run while busy is refused");
+  await running;
+  assert.equal(doc.months["2020-01"], undefined);
+  assert.deepEqual(heard, ["acme"]);
+  off();
+  assert.equal(B.items(["nobody"]).length, 0);
+  assert.ok(files["/c/acme.json"]);
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);

@@ -55,3 +55,40 @@ test("one absent inference helper leaves another machine's fresh status visible"
   assert.match(I.status.mini.error, /Set up helpers/);
   assert.deepEqual(I.status[""].servers, [{ id: "local" }]);
 });
+
+test("setting up helpers copies each helper that exists here, skips the missing ones, and reports a copy that fails", async () => {
+  const { setUpHelpers } = await import("../../mods/director/lib/inference.js");
+  globalThis.__read = async (p) => (p.endsWith("/inference-server") || p.endsWith("/gpu-usage") ? "#!/bin/sh\n" : null);
+  const copied = [];
+  globalThis.__exec = async (_cmd, args) => {
+    if (args[0] === "-c" && args[2] === "copy") { copied.push(args[4]); return { code: 0, stdout: "", stderr: "" }; }
+    return { code: 0, stdout: '{"tailscaleIp":"100.0.0.1"}', stderr: "" };
+  };
+  try {
+    assert.deepEqual(await setUpHelpers("mini"), ["inference-server", "gpu-usage"]);
+    assert.deepEqual(copied, ["inference-server", "gpu-usage"]);
+    globalThis.__exec = async () => ({ code: 1, stdout: "", stderr: "no space" });
+    await assert.rejects(setUpHelpers("mini"), /couldn't copy inference-server: no space/);
+  } finally { delete globalThis.__read; }
+});
+
+test("sharing endpoints writes each reachable machine's file for the servers whose address and key are known", async () => {
+  const { shareEndpoints } = await import("../../mods/director/lib/inference.js");
+  S.config = { inference: { servers: [{ id: "up", port: 9000 }, { id: "nokey" }, { id: "down", machine: "mini" }] } };
+  globalThis.__machines = [{ name: null, layout: "ready" }, { name: "mini", layout: "unavailable" }];
+  const shared = [];
+  globalThis.__exec = async (_cmd, args) => {
+    if (args.includes("doctor")) return { code: 0, stdout: '{"tailscaleIp":"100.0.0.7"}', stderr: "" };
+    if (args.includes("key")) return args.at(-1) === "up" ? { code: 0, stdout: "k1\n", stderr: "" } : { code: 1, stdout: "", stderr: "none" };
+    shared.push(args);
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const out = await shareEndpoints();
+  assert.equal(out.endpoints, 1);
+  assert.deepEqual(out.done, [""]);
+  assert.deepEqual(out.failed, []);
+  assert.match(shared[0][3], /"url": "http:\/\/100\.0\.0\.7:9000"/);
+  globalThis.__exec = async (_cmd, args) => (args.includes("doctor") ? { code: 0, stdout: '{"tailscaleIp":"1.1.1.1"}', stderr: "" } : args.includes("key") ? { code: 0, stdout: "k", stderr: "" } : Promise.reject(new Error("offline")));
+  assert.deepEqual((await shareEndpoints()).failed, [""]);
+  assert.equal(I.busy.share, false);
+});

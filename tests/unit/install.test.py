@@ -107,6 +107,26 @@ class SignedBundle(unittest.TestCase):
                 open(os.path.join(REPO, "mods", "director", "lib", "ghsync.js"), "rb") as b:
             self.assertEqual(a.read(), b.read(), "no mod file was installed either")
 
+    def test_reinstalling_the_same_release_is_a_no_op_that_still_saves_store_js_last(self):
+        first = run(self.home, self.script)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        r = run(self.home, self.script)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = r.stdout.strip().splitlines()
+        self.assertIn("director/.process is already this release (verified)", lines)
+        self.assertEqual([l for l in lines if l.startswith("installed ")], [], "nothing is copied again")
+        self.assertTrue(lines[-1].startswith("saved mods/director/lib/store.js last"), lines[-1])
+
+    def test_a_tampered_bundle_installs_nothing_at_all_into_a_fresh_home(self):
+        target = os.path.join(self.copy, "director", ".process", "bin", "process")
+        with open(target, "a") as f:
+            f.write("\n# tampered\n")
+        r = run(self.home, self.script)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("nothing installed", r.stderr)
+        self.assertEqual(os.listdir(self.home), [], "neither the mod nor the director folder was written")
+        self.assertNotIn("saved mods/director/lib/store.js", r.stdout)
+
     def test_a_changed_bundle_file_is_refused(self):
         target = os.path.join(self.copy, "director", ".process", "bin", "process")
         with open(target, "a") as f:

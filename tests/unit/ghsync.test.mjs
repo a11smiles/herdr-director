@@ -197,6 +197,33 @@ await test("memory: an unchanged snapshot is still saved now and then, so a rest
   assert.equal(JSON.parse(gh.files["/cache/o__r.json"]).syncedAt, NOW + 31 * 60000);
 });
 
+await test("memory: many sync cycles over unchanged data retain exactly what the first one did (no growth in the module's own state)", async () => {
+  const gh = fakeGitHub({ prs: [pr(1), pr(2, { state: "OPEN", mergedAt: null })], issues: [issue(3), issue(4), issue(5)] });
+  const s = createSync(gh.deps);
+  let heard = 0;
+  s.onSynced(() => heard++);
+  const footprint = () => {
+    const snap = s.G.repos["o/r"];
+    return JSON.stringify({
+      repos: Object.keys(s.G.repos), savedAt: Object.keys(s.G.savedAt), listeners: s.G.listeners.size, gKeys: Object.keys(s.G).sort(),
+      snapKeys: Object.keys(snap).sort(), prs: Object.keys(snap.prs), issues: Object.keys(snap.issues), types: snap.types, reverts: snap.reverts.length,
+      bytes: JSON.stringify({ ...snap, syncedAt: 0, fullAt: 0, typesAt: 0, revertsAt: 0, since: 0 }).length,
+    });
+  };
+  await s.syncAll(["o/r"], NOW);
+  const first = footprint(), held = s.G.repos["o/r"];
+  const afterFirst = heard;
+  for (let i = 1; i <= 120; i++) await s.syncAll(["o/r"], NOW + i * 2 * 60000);             // four hours of two-minute syncs
+  assert.equal(footprint(), first, "after 120 incremental syncs");
+  const wideStep = 8 * 3600000;
+  for (let i = 1; i <= 30; i++) await s.syncAll(["o/r"], NOW + 4 * 3600000 + i * wideStep);     // ten days, so the weekly full re-read runs too
+  assert.equal(footprint(), first, "after a weekly full re-read as well");
+  assert.equal(s.G.repos["o/r"], held, "the same snapshot object is updated in place, never copied alongside");
+  assert.equal(s.G.busy, false);
+  assert.ok(heard > afterFirst, "the weekly full re-read told the listeners again");
+  assert.equal(s.G.repos["o/r"].lastError ?? null, null);
+});
+
 await test("a snapshot that can't be saved is an error for that repository, not silence", async () => {
   const gh = fakeGitHub({ prs: [pr(1)] });
   gh.deps.writeTextFile = async () => { throw new Error("out of memory"); };
