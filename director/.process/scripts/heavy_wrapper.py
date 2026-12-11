@@ -19,6 +19,4 @@ def project_with_wrapper(project, *, resolve_matrix=False):
     runs = project.get("heavyRuns")
     if not isinstance(runs, dict) or runs.get("wrapper") != "@process":
         return project
-    # The shipped wrapper is the one heavy-*.sh next to this resolver; kit text does not name project terms.
-    wrapper, = sorted(Path(scripts).glob("heavy-*.sh"))
-    return {**project, "heavyRuns": {**runs, "wrapper": str(wrapper)}}
+    return {**project, "heavyRuns": {**runs, "wrapper": str(scripts / "heavy-lane.sh")}}
