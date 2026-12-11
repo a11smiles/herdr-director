@@ -162,6 +162,22 @@ class SmallPieceTests(CleanupCase):
                          (True, False, False))
 
 
+    def test_a_group_whose_members_are_zombies_is_gone_at_once(self):
+        # The grandchild exits unreaped by this process, as under a PID 1 that never reaps: a zombie keeps the group visible
+        # to killpg, yet nothing in it runs.
+        marker = self.root / "child.pid"
+        proc = subprocess.Popen(["sh", "-c", "sleep 30 & echo $! > %s; wait" % marker], start_new_session=True)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        deadline = time.monotonic() + 5
+        while not (marker.exists() and marker.read_text().strip()) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(self.tool["group_alive"](proc.pid))
+        started = time.monotonic()
+        self.tool["stop_group"](proc)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertFalse(self.tool["group_alive"](proc.pid))
+
+
 class ConfigurationTests(CleanupCase):
     def read(self, cleanup=None, **more):
         self.cleanup = cleanup if cleanup is not None else self.cleanup
