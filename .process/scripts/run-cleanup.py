@@ -336,9 +336,31 @@ def parse_time(text):
     return seconds, int((match.group(7) or "0").ljust(9, "0"))
 
 
+def group_alive(pgid):
+    """True while a member of the process group still runs. A zombie is gone: where nothing reaps orphans (a PID namespace's
+    init) it keeps the group visible to killpg for good. The group is ours, so a PermissionError can only be macOS answering
+    for a group of zombies awaiting their reaper. Linux's /proc tells the zombies from the living; elsewhere killpg decides."""
+    try:
+        os.killpg(pgid, 0)
+    except (ProcessLookupError, PermissionError):
+        return False
+    try:
+        names = [name for name in os.listdir("/proc") if name.isdigit()]
+    except OSError:
+        return True
+    for name in names:
+        try:
+            with open("/proc/%s/stat" % name, encoding="utf-8", errors="replace") as stat:
+                fields = stat.read().rpartition(")")[2].split()
+        except OSError:
+            continue  # it ended while we looked
+        if len(fields) > 2 and fields[2] == str(pgid) and fields[0] != "Z":
+            return True
+    return False
+
+
 def stop_group(proc):
-    """Kill the command's whole process group and wait until the command and its descendants are gone. The group is ours, so
-    a PermissionError can only be macOS answering for a group of zombies awaiting their reaper: nothing alive is left."""
+    """Kill the command's whole process group and wait until the command and its descendants are gone (a zombie is gone)."""
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
@@ -346,9 +368,7 @@ def stop_group(proc):
     proc.wait()
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
-        try:
-            os.killpg(proc.pid, 0)
-        except (ProcessLookupError, PermissionError):
+        if not group_alive(proc.pid):
             return
         time.sleep(0.01)
 
