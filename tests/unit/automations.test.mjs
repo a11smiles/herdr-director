@@ -149,3 +149,122 @@ test("acknowledging one automation alert survives refresh and leaves other unsee
   await loadAutomations();
   assert.deepEqual(failures().map(({ r }) => r.id), ["second"]);
 });
+
+const ROOT = "/home/test/.config/herdr-app/director";
+const { automation, automationOfTerminal, refreshAutomations, setActive, terminalInSpace } = await import("../../mods/director/lib/automations.js");
+const { T: StoreT } = await import("./stubs/stub-store.mjs");
+
+test("an unreadable list or run file loads as empty, and an unchanged list file is not parsed again", async () => {
+  A.text = null; A.items = null;
+  T.read = async (p) => { if (p.endsWith("/automations.json")) throw new Error("EIO"); return null; };
+  await loadAutomations();
+  assert.deepEqual(A.items, []);
+  T.read = null;
+  T.files = { [ROOT + "/automations.json"]: "{not json", [ROOT + "/automations/seen.json"]: "{" };
+  A.text = null; A.seenText = null;
+  await loadAutomations();
+  assert.deepEqual(A.items, []);
+  const same = A.items;
+  await loadAutomations();
+  assert.equal(A.items, same);
+  T.files = { [ROOT + "/automations.json"]: JSON.stringify({ items: [{ id: "x" }] }), [ROOT + "/automations/runs/x.json"]: "{" };
+  await loadAutomations();
+  assert.deepEqual(A.runs, { x: [] });
+  assert.equal(automation("missing"), null);
+});
+
+test("the runner is tried on python3, then python, then py; a missing interpreter is skipped but other launch errors are not", async () => {
+  T.files = { [ROOT + "/automations.json"]: JSON.stringify({ items: [{ id: "t", active: true }] }) };
+  const tried = [];
+  T.exec = async (py) => {
+    tried.push(py);
+    if (py === "python3") throw Object.assign(new Error("spawn python3 ENOENT"), { code: "ENOENT" });
+    if (py === "python") return { code: 127, stderr: "python: command not found" };
+    return { code: 0, stdout: "ran" };
+  };
+  await runNow("t");
+  assert.deepEqual(tried, ["python3", "python", "py"]);
+  T.exec = async () => { throw Object.assign(new Error("spawn python3 ENOENT"), { code: "ENOENT" }); };
+  await assert.rejects(runNow("t"), /Python 3 isn't on PATH \(spawn python3 ENOENT\)/);
+  T.exec = async () => { throw Object.assign(new Error("denied"), { code: "EACCES" }); };
+  await assert.rejects(runNow("t"), { message: "denied" });
+  T.exec = async () => ({ code: 2, stderr: "", stdout: "" });
+  await assert.rejects(runNow("t"), { message: "director-automation run failed" });
+});
+
+test("a scheduler status that cannot be read is recorded as an error, and a forced check installs it", async () => {
+  A.sched = null; A.items = [{ id: "t", active: true }];
+  T.exec = async () => ({ code: 1, stderr: "boom", stdout: "" });
+  assert.deepEqual(await ensureScheduler(true), { installed: false, error: "boom" });
+  const ops = [];
+  T.exec = async (_p, args) => { ops.push(args.at(-1)); return { code: 0, stdout: '{"installed":true}' }; };
+  assert.equal((await ensureScheduler(true)).installed, true);
+  assert.deepEqual(ops, ["status", "install"]);
+});
+
+test("changing an active schedule restarts its activation time, and turning an unknown automation on does nothing", async () => {
+  T.files = { [ROOT + "/automations.json"]: JSON.stringify({ items: [{ id: "t", active: true, activeSince: 5, schedule: { once: 1 } }] }) };
+  T.exec = async () => ({ code: 0, stdout: '{"installed":true}' });
+  assert.equal((await saveAutomation({ id: "t", schedule: { once: 1 } })).activeSince, 5);
+  assert.ok((await saveAutomation({ id: "t", schedule: { once: 2 } })).activeSince > 5);
+  const before = T.files[ROOT + "/automations.json"];
+  await setActive("nope", true);
+  assert.equal(T.files[ROOT + "/automations.json"], before);
+});
+
+test("deleting an automation tolerates a failing uninstall, and spaces match terminals on the same machine only", async () => {
+  T.files = { [ROOT + "/automations.json"]: JSON.stringify({ items: [{ id: "t" }] }) };
+  T.exec = async () => { throw new Error("no scheduler"); };
+  await deleteAutomation("t");
+  assert.deepEqual(A.items, []);
+  const term = { machine: "m1", labels: { "herdr.space": "s1", "director.automation": "t" } };
+  assert.equal(automationOfTerminal({}), null);
+  assert.equal(terminalInSpace(term, "m1/s1", "m1"), true);
+  assert.equal(terminalInSpace(term, "s1", "m2"), false);
+  assert.equal(terminalInSpace({ labels: {} }, "s1", null), false);
+  T.terminals = [term];
+  assert.equal(automationOfSpace("m1/s1", "m1"), "t");
+  assert.equal(automationOfSpace("other", "m1"), null);
+  T.terminals = [];
+  assert.equal(lastFailed("none"), false);
+});
+
+test("marking seen ignores already-seen runs, forgets runs the runner pruned, and tells the user when saving fails", async () => {
+  T.files = {
+    [ROOT + "/automations.json"]: JSON.stringify({ items: [{ id: "t" }] }),
+    [ROOT + "/automations/runs/t.json"]: JSON.stringify({ runs: [{ id: "r1", state: "failed" }, { id: "r2", state: "failed" }] }),
+    [ROOT + "/automations/seen.json"]: JSON.stringify({ old: 1, r1: 2 }),
+  };
+  A.text = null; A.seenText = null;
+  await loadAutomations();
+  const writes = T.writes.length;
+  await markSeen([]);
+  await markSeen(["r1"]);
+  assert.equal(T.writes.length, writes, "nothing new to save");
+  await markSeen(["r2"]);
+  assert.deepEqual(Object.keys(JSON.parse(T.files[ROOT + "/automations/seen.json"])).sort(), ["r1", "r2"], "the run no longer on file is forgotten");
+  T.writeError = new Error("read-only");
+  try {
+    await markSeen(["r3"]);
+  } finally { T.writeError = null; }
+  assert.ok(StoreT.lastError, "the failure was shown");
+  assert.equal(A.seen.r3, undefined);
+});
+
+test("refreshing archives a run whose terminal ended once, leaves a failing archive for the next tick, and installs a missing job", async () => {
+  T.files = {
+    [ROOT + "/automations.json"]: JSON.stringify({ items: [{ id: "t", active: true }] }),
+    [ROOT + "/automations/runs/t.json"]: JSON.stringify({ runs: [{ id: "r", state: "live", address: "gone", started: Date.now() - 60000 }] }),
+  };
+  T.terminals = [{ address: "other", state: "live" }];
+  A.sched = null; A.busy = false;
+  const ops = [];
+  T.exec = async (_p, args) => { ops.push(args.at(-1)); if (args.at(-1) === "archive") throw new Error("busy"); return { code: 0, stdout: '{"installed":true}' }; };
+  await refreshAutomations();
+  assert.deepEqual(ops, ["archive", "status"]);
+  assert.equal(A.busy, false);
+  A.busy = true; ops.length = 0;
+  await refreshAutomations();
+  assert.deepEqual(ops, [], "an archive already under way is not started twice, and the job is known");
+  A.busy = false; T.terminals = [];
+});

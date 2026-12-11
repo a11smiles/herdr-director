@@ -19,4 +19,4 @@ export const spaces = () => sessionData.spaces;
 export const agents = () => sessionData.agents;
 export const terminals = () => sessionData.terminals;
 export const knownAgents = async () => globalThis.__agents ?? []; export const settings = () => ({}); export const pickFolder = async () => globalThis.__picked ?? null;
-export const window = () => ({}); export const focused = () => globalThis.__focused ?? null;
+export const window = () => globalThis.__window ?? {}; export const focused = () => globalThis.__focused ?? null;

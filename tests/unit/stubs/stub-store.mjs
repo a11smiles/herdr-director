@@ -1,13 +1,13 @@
 import { createSync } from "../../../mods/director/lib/ghsync.js";
 export const T = { graphql: null, items: [], requests: [], files: {} };
 export const S = { config: { repos: [{ repo: "o/r" }] }, configText: "{}" };
-export const cfg = () => ({ repos: [{ repo: "o/r" }], types: { bug: "Bug", question: "Question" }, statuses: { work: ["Complete"], done: ["Done"] }, roi: {} });
+export const cfg = () => T.cfg ?? ({ repos: [{ repo: "o/r" }], types: { bug: "Bug", question: "Question" }, statuses: { work: ["Complete"], done: ["Done"] }, roi: {} });
 export const bump = () => {};
 export const toastError = (...args) => { T.lastError = args; };
-export const snapshotsOf = () => null;
+export const snapshotsOf = () => T.snaps ?? null;
 export const graphql = (q) => T.graphql(q);
-export const expandPath = async (_m, p) => p.replace(/^~/, "/home/test");
-export const editConfig = async () => {};
+export const expandPath = async (_m, p) => T.noHome ? null : p.replace(/^~/, "/home/test");
+export const editConfig = async (f) => { if (T.editTarget) f(T.editTarget); };
 export const allItems = () => T.items;
 export const requests = () => T.requests;
 // The real shared-snapshot engine, over the test's fake GitHub and an in-memory disk.
