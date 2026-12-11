@@ -47,6 +47,9 @@ class HeavyWrapperTests(unittest.TestCase):
             project = {"matrix": [{"command": ["@process/scripts/state.sh"]}], "heavyRuns": {"wrapper": "@process"}}
             resolved = resolve(project, resolve_matrix=True)
             self.assertEqual(resolved["matrix"], project["matrix"])  # no config.json beside it: nothing is resolved
+            self.assertEqual(resolved["heavyRuns"], {"wrapper": "@process"}, "no wrapper beside it: nothing to resolve")
+            (scripts / "heavy-lane.sh").write_text("#!/bin/sh\n")
+            resolved = resolve(project, resolve_matrix=True)
             self.assertEqual(resolved["heavyRuns"], {"wrapper": str(scripts.resolve() / "heavy-lane.sh")})
 
 
