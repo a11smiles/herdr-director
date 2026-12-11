@@ -74,7 +74,7 @@ USAGE = "usage: delivery-check.sh <pr-number> [--red <red-sha> -- <test-command>
 # #2340: PRs are opened only against issues of the type Task. TASK_ONLY_RULE names the one rule's place (the other
 # documents point to it), and TASK_PATHS the Task path for each other type (any other type: a Task under it).
 TASK_TYPE = "Task"
-TASK_ONLY_RULE = '.process/workflows/branching-and-queue.md, rule 10, "One PR, one task"'
+TASK_ONLY_RULE = '.process/workflows/branching-and-queue.md, rule 7, "One PR, one task"'
 TASK_PATHS = {"Feature": "a Task under the Requirement", "Requirement": "a Task under the Requirement",
               "Bug": "a Task under the Bug", "Question": "the Task the Question belongs to"}
 CONTROL = re.compile("[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]")  # a control character or line separator

@@ -253,7 +253,7 @@ issue-creation script. This file names none of them.
    estimated minutes using measured row wall time. Supply `--evidence <evidence.md>`
    for an offline preview when the train record lacks its row timings. With an
    active promotion the command can read its archived evidence. Dry-run exits
-   after the estimate. Scheduled promotion records the same estimate before probing.
+   after the estimate. Promotion records the same estimate before probing.
    For each failing row, rerun it with the project's
    qa-matrix command (`baselineCompare.qaMatrix`) in its
    `--ref <train head> --rows <id>` form, then run

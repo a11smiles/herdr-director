@@ -7,7 +7,7 @@ What a task needs before it starts is in
 [risk lanes](../definitions/risk-lanes.md); budgets are in this
 repository's team-orchestration skill, "Planning", item (b); branch names
 and bases are in branching and queue (`.process/workflows/branching-and-queue.md`).
-PRs are opened only against Tasks, as rule 10 there says: this template is for
+PRs are opened only against Tasks, as rule 7 there says: this template is for
 a Task, and a Feature, Requirement, Bug or Question never gets a PR.
 
 Required sections: Outcome; Acceptance criteria; Area; Context
