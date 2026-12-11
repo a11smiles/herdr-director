@@ -620,6 +620,9 @@ class WholeRun(Fixture):
             env = {"PROCESS_PROJECT_ROOT": self.root}
             with self.patches(**extra), patch.object(signal, "signal"), patch.dict(os.environ, env), \
                     patch.object(sys, "stdout", out), patch.object(sys, "stderr", err), \
+                    patch.object(self.m["main"].__globals__["select"], "kevent", create=True), \
+                    patch.object(self.m["main"].__globals__["select"], "KQ_FILTER_SIGNAL", -6, create=True), \
+                    patch.object(self.m["main"].__globals__["select"], "KQ_EV_ADD", 1, create=True), \
                     patch.object(self.m["main"].__globals__["select"], "kqueue", create=True, side_effect=None) as kq:
                 kq.return_value.control.return_value = []
                 return self.m["main"](["5", "--no-delivery-check"]), out.getvalue(), err.getvalue()

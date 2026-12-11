@@ -12,6 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from tests import process_is_gone
 from kit.runtime import settings
 
 
@@ -421,9 +422,7 @@ class RunTests(StateCase):
         with self.assertRaisesRegex(self.state["Failure"], "timed out after 0.3 seconds"):
             bounded(["sh", "-c", "sleep 30 & echo $! > %s; wait" % marker], 0.3)
         self.assertLess(time.monotonic() - started, 10)
-        time.sleep(0.2)
-        with self.assertRaises(ProcessLookupError):
-            os.kill(int(marker.read_text()), 0)
+        self.assertTrue(process_is_gone(int(marker.read_text())))
         with self.assertRaisesRegex(self.state["Failure"], "can't be decoded"):
             bounded(["printf", "\\377"], 5)
 

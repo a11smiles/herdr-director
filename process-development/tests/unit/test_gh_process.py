@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from tests import process_is_gone
 from kit.runtime import settings
 
 SCRIPTS = Path(settings.__file__).resolve().parents[1] / "scripts"
@@ -81,12 +82,8 @@ class GhProcessTests(unittest.TestCase):
         self.assertFalse(self.alive(int(stubborn.read_text())))
 
     def alive(self, pid):
-        for _ in range(50):
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                return False
-            subprocess.run(["sleep", "0.05"])
+        if process_is_gone(pid):
+            return False
         os.kill(pid, signal.SIGKILL)
         return True
 

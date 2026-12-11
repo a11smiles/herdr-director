@@ -39,7 +39,8 @@ class AgentNoteBase(unittest.TestCase):
         clean = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX_", "COPILOT_", "CLAUDE", "AGENT_NOTE"))
                  and k not in ("HC_TERMINAL_ID", "PROCESS_ROLE", "PROCESS_PROJECT_ROOT")}
         clean.update(HOME=str(self.root / "home"), PROCESS_STATE_DIR=str(self.root / "state"),
-                     PATH="%s:%s" % (self.root / "bin", os.environ["PATH"]))
+                     PATH="%s:%s" % (self.root / "bin", os.environ["PATH"]),
+                     GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
         p = patch.dict(os.environ, clean, clear=True)
         p.start()
         self.addCleanup(p.stop)

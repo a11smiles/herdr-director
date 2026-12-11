@@ -181,11 +181,16 @@ class LegacyDrainTests(InstallerFixture):
     def test_lsof_listing_and_process_table_decide_whether_the_legacy_tree_is_idle(self):
         releases = self.user / "releases"
         releases.mkdir(parents=True)
-        with self.assertRaisesRegex(ValueError, "cannot verify legacy working directories"):
-            self.run_with(releases, lsof=b"")
-        self.run_with(releases, ps="python3 /elsewhere/tool.py\n")
-        with self.assertRaisesRegex(ValueError, "drain the host process"):
-            self.run_with(releases, ps="/bin/sh " + str(self.user / "bin/process-broker") + " serve\n")
+        # a /proc without self/cwd (as on macOS) sends the check to lsof, whatever platform runs the test
+        nothing = self.root / "no-proc"
+        nothing.mkdir()
+        real = update.Path
+        with patch.object(update, "Path", side_effect=lambda *a: real(nothing) if a == ("/proc",) else real(*a)):
+            with self.assertRaisesRegex(ValueError, "cannot verify legacy working directories"):
+                self.run_with(releases, lsof=b"")
+            self.run_with(releases, ps="python3 /elsewhere/tool.py\n")
+            with self.assertRaisesRegex(ValueError, "drain the host process"):
+                self.run_with(releases, ps="/bin/sh " + str(self.user / "bin/process-broker") + " serve\n")
 
     def test_proc_filesystem_lists_working_directories_of_the_users_processes(self):
         releases = self.user / "releases"

@@ -10,6 +10,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests import process_is_gone
 from test_heavy_lane_ledger import RunCase
 
 
@@ -58,7 +59,7 @@ class HeavyLaneRunTests(RunCase):
 
     def test_an_interrupted_wait_kills_the_whole_group_and_reaps_it(self):
         lane, held = self.api, self.held()
-        pids = []
+        marker = self.lock / "member.pid"
         real_wait = subprocess.Popen.wait
         calls = []
 
@@ -72,11 +73,9 @@ class HeavyLaneRunTests(RunCase):
                 raise KeyboardInterrupt
             return real_wait(process, *args, **kwargs)
         with patch.object(subprocess.Popen, "wait", interrupted), self.assertRaises(KeyboardInterrupt):
-            lane["run_group"](["/bin/sh", "-c", "sleep 60 & wait"], [held], ["x"])
-        group = calls[0]
-        time.sleep(0.2)
-        with self.assertRaises(ProcessLookupError):
-            os.killpg(group, 0)
+            lane["run_group"](["/bin/sh", "-c", "sleep 60 & echo $! > '%s'; wait" % marker], [held], ["x"])
+        # the group leader is reaped; its member may linger as an unreaped zombie where nothing adopts orphans
+        self.assertTrue(process_is_gone(int(marker.read_text())))
         process = Mock(pid=2 ** 22 - 7)
         lane["cancel_group"](process, False)
         process.wait.assert_called_once_with()

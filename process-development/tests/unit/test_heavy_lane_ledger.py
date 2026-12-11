@@ -193,18 +193,22 @@ class HeavyLaneLedgerTests(RunCase):
         self.assertEqual(lane["members"](77), [])
         with patch("os.listdir", side_effect=OSError):
             self.assertIsNone(lane["members"](55))
-        self.g["PROC"] = str(self.root / "nowhere")
         child, entry = self.spawn()
+        # the platform actually running: Linux reads the real /proc, Darwin has no /proc and asks libproc
+        self.g["PROC"] = "/proc" if sys.platform != "darwin" else str(self.root / "nowhere")
         found = dict(lane["members"](child.pid))
         self.assertEqual(found.get(child.pid), True)
         self.assertEqual(lane["members"](2 ** 22 - 3), [])
+        self.g["PROC"] = str(self.root / "nowhere")
         with patch("sys.platform", "linux"):
             self.assertIsNone(lane["members"](child.pid))
         with patch.dict(lane["members"].__globals__, lock_module=lambda: None):
             self.assertIsNone(lane["members"](child.pid))
+        self.g["PROC"] = "/proc" if sys.platform != "darwin" else str(self.root / "nowhere")
         os.killpg(child.pid, signal.SIGKILL)
         child.wait()
-        self.assertEqual(lane["members"](child.pid), [])
+        # a killed member this process doesn't reap (its parent is gone) stays a zombie: listed, but not live
+        self.assertEqual([member for member in lane["members"](child.pid) if member[1]], [])
 
 
 class HeavyLaneStopTests(RunCase):

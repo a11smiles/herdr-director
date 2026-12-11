@@ -13,6 +13,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from tests import process_is_gone
 from kit.runtime import settings
 
 SCRIPTS = Path(settings.__file__).resolve().parents[1] / "scripts"
@@ -304,13 +305,8 @@ class RunnerSupervisionTests(TestSlotBase):
             with self.globals(GROUP_GRACE=0.2):
                 self.assertEqual(run(self.folder, 1, ["sh", "-c", script, "sh", str(pid_file)], dict(os.environ), self.info), 0)
             sleeper = int(pid_file.read_text())
-            for _ in range(100):
-                try:
-                    os.kill(sleeper, 0)
-                except ProcessLookupError:
-                    sleeper = None
-                    break
-                time.sleep(0.05)
+            if process_is_gone(sleeper, 5):
+                sleeper = None
             self.assertIsNone(sleeper, "the escaped member of the runner's group was not ended")
         finally:
             if sleeper:

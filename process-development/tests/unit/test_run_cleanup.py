@@ -12,6 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from tests import process_is_gone
 from kit.runtime import settings
 
 KIT = Path(settings.__file__).resolve().parents[1]
@@ -143,9 +144,10 @@ class SmallPieceTests(CleanupCase):
             started = time.monotonic()
             with self.assertRaises(subprocess.TimeoutExpired):
                 run(["sh", "-c", "sleep 30 & echo $! > %s; wait" % marker], out, err, dict(os.environ), 0.3)
-            self.assertLess(time.monotonic() - started, 10)
-            with self.assertRaises(ProcessLookupError):
-                os.kill(int(marker.read_text()), 0)
+            # Shorter than the grandchild's 30 s sleep, so it was killed; where nothing reaps orphans (a PID namespace's init)
+            # its zombie keeps the group visible and stop_group waits out its own 10 s bound.
+            self.assertLess(time.monotonic() - started, 20)
+            self.assertTrue(process_is_gone(int(marker.read_text())))
             with self.assertRaises(KeyboardInterrupt), patch.object(subprocess.Popen, "wait", side_effect=[KeyboardInterrupt, 0]):
                 run(["sh", "-c", "sleep 30"], out, err, dict(os.environ), 5)
         refused = patch.object(os, "killpg", side_effect=PermissionError)
