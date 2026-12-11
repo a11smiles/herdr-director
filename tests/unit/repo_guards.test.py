@@ -49,6 +49,15 @@ class CleanHomeTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("throwaway home", result.stderr)
 
+    def test_start_and_finish_report_a_stray_file_and_remove_the_throwaway_home(self):
+        guard = runpy.run_path(str(HOME_GUARD))
+        with tempfile.TemporaryDirectory() as real:
+            state = guard["start"]([real])
+            self.assertTrue(state["env"]["HOME"].startswith(state["throwaway"]))
+            Path(state["env"]["XDG_STATE_HOME"], "stray").write_text("x")
+            self.assertEqual(len(guard["finish"](state)), 1)
+            self.assertFalse(os.path.exists(state["throwaway"]))
+
 
 if __name__ == "__main__":
     unittest.main()

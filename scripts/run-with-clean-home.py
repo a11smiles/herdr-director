@@ -6,7 +6,7 @@ import argparse, os, pwd, shutil, subprocess, sys, tempfile
 
 sys.dont_write_bytecode = True
 
-SKIP = {"Library", ".Trash", ".git", "node_modules", ".cache", ".npm", ".docker", "Applications"}
+SKIP = {"Library", ".Trash", ".git", "node_modules", ".cache", ".npm", ".docker", "Applications", "actions-runner"}
 XDG = {"XDG_CONFIG_HOME": ".config", "XDG_CACHE_HOME": ".cache", "XDG_DATA_HOME": ".local/share",
        "XDG_STATE_HOME": ".local/state"}
 
@@ -52,6 +52,36 @@ def leftovers(home):
     return sorted(found)
 
 
+def start(real_homes=(), depth=5):
+    """Create the throwaway home and snapshot the real ones. Returns a state dict with the child's environment."""
+    candidates = list(real_homes) or [os.environ.get("HOME", ""), pwd.getpwuid(os.getuid()).pw_dir]
+    real = {os.path.realpath(h) for h in candidates if h and os.path.isdir(h)}
+    throwaway = tempfile.mkdtemp(prefix="clean-home-")
+    home = os.path.join(throwaway, "home")
+    env = dict(os.environ, HOME=home)
+    for variable, rel in XDG.items():
+        env[variable] = os.path.join(home, rel)
+        os.makedirs(env[variable], mode=0o700)
+    return {"throwaway": throwaway, "home": home, "env": env, "depth": depth,
+            "before": {h: snapshot(h, depth) for h in real}}
+
+
+def finish(state):
+    """Compare the homes after the run, remove the throwaway one and return the problems found."""
+    try:
+        problems = []
+        for h, snap in state["before"].items():
+            changed = changes(snap, snapshot(h, state["depth"]))
+            if changed:
+                problems.append(f"the command changed the real home {h}: {changed[:10]}")
+        left = leftovers(state["home"])
+        if left:
+            problems.append(f"the command left files in the throwaway home: {left[:10]}")
+        return problems
+    finally:
+        shutil.rmtree(state["throwaway"], ignore_errors=True)
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--real-home", action="append", default=[],
@@ -62,30 +92,12 @@ def main(argv):
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("a command is required after --")
-    candidates = args.real_home or [os.environ.get("HOME", ""), pwd.getpwuid(os.getuid()).pw_dir]
-    real = {os.path.realpath(h) for h in candidates if h and os.path.isdir(h)}
-    throwaway = tempfile.mkdtemp(prefix="clean-home-")
-    try:
-        home = os.path.join(throwaway, "home")
-        env = dict(os.environ, HOME=home)
-        for variable, rel in XDG.items():
-            env[variable] = os.path.join(home, rel)
-            os.makedirs(env[variable], mode=0o700)
-        before = {h: snapshot(h, args.depth) for h in real}
-        status = subprocess.run(command, env=env).returncode
-        problems = []
-        for h, snap in before.items():
-            changed = changes(snap, snapshot(h, args.depth))
-            if changed:
-                problems.append(f"the command changed the real home {h}: {changed[:10]}")
-        left = leftovers(home)
-        if left:
-            problems.append(f"the command left files in the throwaway home: {left[:10]}")
-        for problem in problems:
-            print("home guard: " + problem, file=sys.stderr)
-        return status or (1 if problems else 0)
-    finally:
-        shutil.rmtree(throwaway, ignore_errors=True)
+    state = start(args.real_home, args.depth)
+    status = subprocess.run(command, env=state["env"]).returncode
+    problems = finish(state)
+    for problem in problems:
+        print("home guard: " + problem, file=sys.stderr)
+    return status or (1 if problems else 0)
 
 
 if __name__ == "__main__":

@@ -83,6 +83,6 @@ jobs:
               xvfb-run -a herdr-app check mods/director
               ;;
             retained-*) python3 -B process-development/run-tests.py --suite retained --shard "${LANE#retained-}/4" ;;
-            unit) isolated python3 -B scripts/run-with-clean-home.py -- python3 -B process-development/run-tests.py --suite unit ;;
+            unit) isolated python3 -B process-development/run-tests.py --suite unit --clean-home ;;
             integration) python3 -B process-development/run-tests.py --suite integration ;;
           esac
