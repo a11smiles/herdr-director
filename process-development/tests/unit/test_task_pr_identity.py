@@ -40,3 +40,16 @@ class TaskPullIdentityTests(unittest.TestCase):
             confirm_issue_target(self.binding,7,{"pr":45},read=read)
         with self.assertRaisesRegex(Refused,"another closing PR"):
             confirm_issue_target(self.binding,7,None,read=read)
+
+    def test_missing_or_inaccessible_task_is_refused_before_publishing_a_pr(self):
+        for reply in ({"errors": [{"message": "access denied"}]},
+                      {"data": {"repository": None}},
+                      {"data": {"repository": {"nameWithOwner": "org/project", "issue": None}}}):
+            with self.subTest(reply=reply), self.assertRaisesRegex(Refused, "cannot confirm the target Task"):
+                confirm_issue_target(self.binding, 7, None, read=Mock(return_value=reply))
+
+    def test_requirement_with_the_same_number_cannot_receive_a_task_pr(self):
+        issue = {"number": 7, "issueType": {"name": "Requirement"}}
+        reply = {"data": {"repository": {"nameWithOwner": "org/project", "issue": issue}}}
+        with self.assertRaisesRegex(Refused, "cannot confirm the target Task"):
+            confirm_issue_target(self.binding, 7, None, read=Mock(return_value=reply))

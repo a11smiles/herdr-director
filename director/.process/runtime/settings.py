@@ -20,6 +20,8 @@ def merge(defaults, overrides):
 
 
 def project_settings(project):
+    if not isinstance(project, dict):
+        raise ValueError("project.json must be a JSON object")
     project = expand_qa(project)
     train = project.get("train")
     if isinstance(train, dict) and "buildRows" in train:

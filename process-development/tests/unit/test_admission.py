@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 from pathlib import Path
 import subprocess
 import tempfile
@@ -9,10 +10,30 @@ from kit.runtime.admission import LaunchHeld, Refused, check_files, declared_fil
 
 
 class AdmissionTests(unittest.TestCase):
+    def test_claim_release_is_atomic_when_one_file_is_unowned_or_the_worker_is_active(self):
+        for active, files in ((None, ["a.py", "other.py"]), ("receipt", ["a.py"])):
+            with self.subTest(active=active, files=files):
+                task = dict(active=active, launchAdmission=dict(hotFiles=["a.py"], writeFiles=["a.py"]))
+                before = deepcopy(task)
+                with self.assertRaises(Refused):
+                    release_claims(task, files, "reassigned", "ruling")
+                self.assertEqual(task, before)
+
+    def test_replaying_a_claim_release_preserves_the_other_grants_and_the_original_evidence(self):
+        task = dict(launchAdmission=dict(hotFiles=["a.py"], writeFiles=["a.py", "b.py"]))
+        self.assertTrue(release_claims(task, ["a.py"], "rescoped", "ruling"))
+        after = deepcopy(task)
+        self.assertFalse(release_claims(task, ["a.py"], "rescoped", "ruling"))
+        self.assertEqual(task, after)
+        self.assertEqual(task["launchAdmission"], {"hotFiles": [], "writeFiles": ["b.py"]})
+        self.assertEqual(list(task["claimReleases"].values()), [dict(files=["a.py"], reason="rescoped", evidence="ruling")])
+        self.assertTrue(task["recheckClaims"])
+
     def test_only_explicit_scope_entries_reserve_files_for_the_task(self):
         body = """## Context
 - `read-only.md`
 ## Write scope
+Free text is not a path.
 - `src/current.py`
 - `src/current.py`
 ## Acceptance criteria
@@ -99,3 +120,58 @@ class AdmissionTests(unittest.TestCase):
                 resource_scope(dict(files=[path],sql=False,heavy=False))
         with self.assertRaises(Refused):
             resource_scope(dict(files=[],sql=0,heavy=True))
+        with self.assertRaisesRegex(Refused, "duplicate launch path"):
+            resource_scope(dict(files=["a.py", "a.py"], sql=False, heavy=False))
+
+    def test_scope_conflicts_with_repairs_and_declared_scope_hold_the_launch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            binding = {"root": str(root), "project": {}}
+            with self.assertRaisesRegex(Refused, "escapes the project checkout"):
+                check_files(binding, {}, 1, ["../outside.py"])
+            repair = {"repairPr": 9, "status": "open", "issue": 7,
+                      "trainRejection": {"drop": {"files": ["src/../a.py"]}}}
+            state = {"actions": {"r": repair}}
+            with self.assertRaisesRegex(LaunchHeld, "overlaps repair for task #7"):
+                check_files(binding, state, 1, ["a.py"])
+            repair["repairFiles"] = ["b.py"]
+            self.assertEqual(check_files(binding, state, 1, ["a.py"]), (["a.py"], []))
+            state["tasks"] = {"5": {"declaredFiles": ["a.py"]}}
+            with self.assertRaisesRegex(LaunchHeld, "reserved by task #5"):
+                check_files(binding, state, 1, ["a.py"])
+            state["landedTasks"] = {"5": True}
+            self.assertEqual(check_files(binding, state, 1, ["a.py"]), (["a.py"], []))
+
+    def test_admission_refuses_another_projects_checkout_and_unmeasured_launches(self):
+        binding = {"slug": "o/p", "root": "/", "project": {}}
+        cfg = {"worktree": "/"}
+        with patch("kit.runtime.admission.project_binding", return_value=binding):
+            with self.assertRaisesRegex(Refused, "another project"):
+                project_admission(cfg, {"project": "o/other", "tasks": {"1": {}}}, 1)
+            state = {"project": "o/p", "tasks": {"1": {}}}
+            self.assertEqual(project_admission(cfg, state, 1), dict(hotFiles=[], policy="project-without-director-rules"))
+            state["tasks"]["1"]["resources"] = dict(files=["x.py"], sql=False, heavy=False)
+            self.assertEqual(project_admission(cfg, state, 1), dict(hotFiles=[], policy="project-without-director-rules",
+                                                                    writeFiles=["x.py"]))
+            binding["project"] = {"director": {}}
+            del state["tasks"]["1"]["resources"]
+            with self.assertRaisesRegex(LaunchHeld, "scope registrar"):
+                project_admission(cfg, state, 1)
+            state["tasks"]["1"]["resources"] = dict(files=[], sql=False, heavy=True)
+            with patch("kit.runtime.admission.ready_in_checkout", return_value=True), \
+                    patch("kit.runtime.admission.subprocess.run") as run:
+                run.return_value = Mock(returncode=0, stdout="hold\n", stderr="")
+                with self.assertRaisesRegex(LaunchHeld, "measurement incomplete"):
+                    project_admission(cfg, state, 1)
+                self.assertIn("--heavy", run.call_args.args[0])
+                run.return_value = Mock(returncode=1, stderr="unrelated noise\n")
+                with self.assertRaisesRegex(LaunchHeld, "launch resource unavailable"):
+                    project_admission(cfg, state, 1)
+                run.return_value = Mock(returncode=3, stdout="launch\n", stderr="")
+                with self.assertRaisesRegex(LaunchHeld, "measurement incomplete"):
+                    project_admission(cfg, state, 1)
+
+    def test_claim_release_needs_files_and_a_known_reason(self):
+        for files, reason in (([], "merged"), (["a.py"], "other")):
+            with self.subTest(files=files, reason=reason), self.assertRaisesRegex(Refused, "invalid claim release"):
+                release_claims(dict(launchAdmission=dict(hotFiles=["a.py"])), files, reason, "ruling")

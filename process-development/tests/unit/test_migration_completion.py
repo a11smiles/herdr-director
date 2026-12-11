@@ -102,3 +102,61 @@ class MigrationCompletionTests(unittest.TestCase):
         self.assertNotIn("completionCheck",results["7"])
         self.assertEqual(results["8"]["completionCheck"],dict(next="complete"))
         self.assertEqual([c.args[1] for c in complete.call_args_list],[8])
+
+    def test_delivery_check_refusal_or_unconfirmed_readback_never_reports_complete(self):
+        from kit.runtime.task_completion import DeliveryCheckFailed
+        self.writer.side_effect = DeliveryCheckFailed(["lint"])
+        result = self.advance()
+        self.assertEqual((result["next"], result["failed"], result["problems"]), ("resolve-existing-pr-gates", ["delivery-check"], ["lint"]))
+        self.assertEqual(self.current, "In Progress")
+        self.writer.side_effect = lambda *_: None
+        with self.assertRaisesRegex(Refused, "readback"):
+            self.advance()
+
+    def _adopt(self, qa_actions, tracker_conflicts=0):
+        store = MemoryStore()
+        store.state["owner"] = dict(machine="m", terminal="director")
+        witness = self.root / "head"
+        digest = save_bytes(witness.with_suffix(".scope-evidence"), canonical(dict(inventory=dict(issue=7, pulls=[self.pull]))))
+        store.state["migrationInventory"] = {"7": dict(pr=8, head=self.head, verifyCompletion=True, evidence=digest)}
+        store.state["stages"]["7/qa"] = list(qa_actions)
+        store.state["actions"] = {k: v for k, v in qa_actions.items()}
+        seen = []
+        complete = Mock(side_effect=lambda b, i, pull, a, fence: (seen.append(dict(pull)), dict(next="complete"))[1])
+        advance_migrations(dict(machine="m", witness=str(witness)), store, self.config, store.read()[1], lambda: True, complete=complete)
+        return store, seen[0]
+
+    def test_only_the_latest_settled_approved_qa_for_the_same_head_is_carried_into_completion(self):
+        approved = dict(id="q1", existingPr=8, inputHead=self.head, status="settled", disposition="approved",
+                        assessment="a", criteria=["one"])
+        other = dict(approved, id="q2", inputHead="c"*40, disposition="revision-required")
+        _, pull = self._adopt({"q1": approved, "q2": other})
+        self.assertEqual(pull["signedQa"], dict(issue=7, pr=8, head=self.head, criteria=["one"], receipt="q1", assessment="a"))
+        _, pull = self._adopt({"q1": dict(approved, disposition="revision-required")})
+        self.assertNotIn("signedQa", pull)
+
+    def test_a_completion_receipt_is_retried_after_a_journal_conflict_but_abandoned_when_ownership_is_lost(self):
+        from kit.runtime.journal import Conflict
+        store = MemoryStore()
+        store.state["owner"] = dict(machine="m", terminal="director")
+        witness = self.root / "head"
+        digest = save_bytes(witness.with_suffix(".scope-evidence"), canonical(dict(inventory=dict(issue=7, pulls=[self.pull]))))
+        store.state["migrationInventory"] = {"7": dict(pr=8, head=self.head, verifyCompletion=True, evidence=digest)}
+        real = store.append
+        calls = []
+        def flaky(base, state):
+            calls.append(base)
+            if len(calls) == 1:
+                raise Conflict()
+            return real(store.tip, state)
+        store.append = flaky
+        run = lambda enabled: advance_migrations(dict(machine="m", witness=str(witness)), store, self.config,
+                                                  store.read()[1], enabled, complete=Mock(return_value=dict(next="complete")))
+        run(lambda: True)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(store.state["migrationInventory"]["7"]["completionCheck"], dict(next="complete"))
+        del store.state["migrationInventory"]["7"]["completionCheck"]
+        del store.state["migrationInventory"]["7"]["completionSource"]
+        flips = iter([True, False])
+        run(lambda: next(flips))
+        self.assertNotIn("completionCheck", store.state["migrationInventory"]["7"])

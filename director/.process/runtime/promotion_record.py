@@ -110,6 +110,7 @@ def final_description(binding,observation,prepared,storage,record,*,read=query):
     rendering["refuse_kept_block"](kept,train["pr"])
     final,body = rendering["fit"](updated,rendering["preamble_of"](kept))
     body = body.rstrip("\n")+"\n\n"+mark.group()+"\n"
+    # fit() bounds only the rendered record; the verified metadata block is appended afterwards and can exceed the host limit.
     if len(body)>65536:
         raise Refused("final train description exceeds the hosted size limit")
     number,branch,head = train["pr"],observation["branch"],train["head"]
@@ -237,25 +238,45 @@ def member_failures(binding,members,*,check=current_train_checks,refs=git,requir
     return failed
 
 
-def promote_verified(binding,observation,prepared,storage,lock,*,run=subprocess.run):
-    train = observation["train"]
+def require_verified_provenance(train,prepared,storage):
     packet = json.loads(read_plan(storage,prepared["verifiedProvenance"]))
     if ((packet["pr"],packet["head"],packet["body"])!=(train["pr"],train["head"],train["body"])
             or packet["report"]["exit"]!=0 or train["body"]!=prepared["provenanceReport"]["body"]):
         raise Refused("the final provenance evidence differs from the train at merge time")
+
+
+def inspect_open_train(binding,branch,train):
+    """The hosted train exactly as reviewed: open, on its branch, unedited, with no open threads or conflicts."""
+    pull = inspect_pull(binding,train["pr"],train["head"],include_body=True,promotion=True)
+    if (pull["state"]!="OPEN" or pull["base"]!=binding["branch"] or pull["headBranch"]!=branch
+            or hashlib.sha256(pull["body"].encode()).hexdigest()!=train["body"]):
+        raise ReviewEvidenceChanged("the hosted train changed after provenance review")
+    if pull["unresolved"]:
+        raise TrainRejected("train has unresolved review threads")
+    if pull.get("mergeable")=="CONFLICTING" or pull["mergeState"]=="DIRTY":
+        raise TrainRejected("train conflicts with the default branch")
+    return pull
+
+
+def confirm_merge(reply,storage,train,observation):
+    if reply.returncode:
+        log = save_bytes(storage,(reply.stdout+"\n"+reply.stderr).encode())
+        raise Refused(f"promotion requires hosted reconciliation (exit {reply.returncode}, log {log})")
+    result = json.loads(reply.stdout)
+    if result["pr"]!=train["pr"] or result["train"]!=observation["branch"] or result["exit"]!=0 or not result["verified_merge"]:
+        raise Refused("promotion writer did not confirm the merged train")
+    return result
+
+
+def promote_verified(binding,observation,prepared,storage,lock,*,run=subprocess.run):
+    train = observation["train"]
+    require_verified_provenance(train,prepared,storage)
     program = Path(__file__).resolve().parents[1]/"scripts/train-promote"
     with review_checkout(binding) as source:
         if git(source["root"],"rev-parse","HEAD")!=train["base"]:
             raise ReviewEvidenceChanged("default branch advanced before the merge")
         branch = observation["branch"]
-        pull = inspect_pull(binding,train["pr"],train["head"],include_body=True,promotion=True)
-        if (pull["state"]!="OPEN" or pull["base"]!=binding["branch"] or pull["headBranch"]!=branch
-                or hashlib.sha256(pull["body"].encode()).hexdigest()!=train["body"]):
-            raise ReviewEvidenceChanged("the hosted train changed after provenance review")
-        if pull["unresolved"]:
-            raise TrainRejected("train has unresolved review threads")
-        if pull.get("mergeable")=="CONFLICTING" or pull["mergeState"]=="DIRTY":
-            raise TrainRejected("train conflicts with the default branch")
+        pull = inspect_open_train(binding,branch,train)
         if pull["draft"]:
             run(["gh","pr","ready",str(train["pr"]),"--repo",binding["slug"]],check=True,cwd=source["root"],
                 pass_fds=(lock,),text=True,capture_output=True,timeout=90)
@@ -268,10 +289,4 @@ def promote_verified(binding,observation,prepared,storage,lock,*,run=subprocess.
         reply = run([program,str(train["pr"]),"--json","--verified-body="+train["body"]],cwd=source["root"],
                     env=dict(os.environ,PROCESS_PROJECT_ROOT=source["root"]),pass_fds=(lock,),stdin=subprocess.DEVNULL,
                     text=True,capture_output=True,timeout=900)
-    if reply.returncode:
-        log = save_bytes(storage,(reply.stdout+"\n"+reply.stderr).encode())
-        raise Refused(f"promotion requires hosted reconciliation (exit {reply.returncode}, log {log})")
-    result = json.loads(reply.stdout)
-    if result["pr"]!=train["pr"] or result["train"]!=observation["branch"] or result["exit"]!=0 or not result["verified_merge"]:
-        raise Refused("promotion writer did not confirm the merged train")
-    return result
+    return confirm_merge(reply,storage,train,observation)

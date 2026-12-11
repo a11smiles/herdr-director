@@ -114,40 +114,40 @@ def collect_due(cfg, store, now, read_queue=train_inventory, read_reviews=None, 
     for job,slot in work:
         if director_window(cfg,store.read()[1]) != window:
             break
-        if job == "coaching":
-            from .coaching import prepare_window
-            results.append(prepare_window(cfg,store,state["epoch"],slot))
-            continue
-        if job == "review-repair":
-            from .review_repair import collect
-            results.append(collect(cfg,store,state["epoch"],slot,binding,now.date()))
-            continue
-        if job == "stall-watchdog":
-            from .stall_watch import policy, tick
-            results.append(tick(cfg,store,state["epoch"],int(now.timestamp()),*policy(binding),watchdog_slot=slot))
-            continue
-        if job == "progress":
-            results.append(collect_progress(store,cfg["machine"],state["epoch"],slot,int(now.timestamp()),
-                                            lambda:read_progress(binding)))
-            continue
-        if job == "train-promotion":
-            _, record = start_slot(store,state["epoch"],job,slot,{"train-promotion"})
-            if record["state"] != "complete":
-                observation = observe(binding,slot)
-                record = stamp_promotion(store,cfg["machine"],state["epoch"],slot,observation,None)
-            results.append(record)
-            continue
-        def load():
-            if job=="question-sweep":
-                return read_questions(binding) if read_questions else status_queue(binding,"Answered")
-            if job == "completed-work-review":
-                if read_reviews is not None:
-                    return read_reviews(binding)
-                return review_inventory(binding,Path(cfg["witness"]).with_suffix(".review-evidence"))
-            return read_queue(binding, binding["project"]["train"]["readyStatus"])
-        results.append(collect_delivery_queue(store,cfg["machine"],state["epoch"],job,slot,
-                                              load))
+        results.append(collect_job(cfg,store,state,binding,job,slot,now,read_queue=read_queue,read_reviews=read_reviews,
+                                   read_questions=read_questions,read_progress=read_progress,observe=observe))
     return results
+
+
+def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,read_questions,read_progress,observe):
+    """Record one due slot of one managed job and return its journal record."""
+    if job == "coaching":
+        from .coaching import prepare_window
+        return prepare_window(cfg,store,state["epoch"],slot)
+    if job == "review-repair":
+        from .review_repair import collect
+        return collect(cfg,store,state["epoch"],slot,binding,now.date())
+    if job == "stall-watchdog":
+        from .stall_watch import policy, tick
+        return tick(cfg,store,state["epoch"],int(now.timestamp()),*policy(binding),watchdog_slot=slot)
+    if job == "progress":
+        return collect_progress(store,cfg["machine"],state["epoch"],slot,int(now.timestamp()),
+                                lambda:read_progress(binding))
+    if job == "train-promotion":
+        _, record = start_slot(store,state["epoch"],job,slot,{"train-promotion"})
+        if record["state"] != "complete":
+            observation = observe(binding,slot)
+            record = stamp_promotion(store,cfg["machine"],state["epoch"],slot,observation,None)
+        return record
+    def load():
+        if job=="question-sweep":
+            return read_questions(binding) if read_questions else status_queue(binding,"Answered")
+        if job == "completed-work-review":
+            if read_reviews is not None:
+                return read_reviews(binding)
+            return review_inventory(binding,Path(cfg["witness"]).with_suffix(".review-evidence"))
+        return read_queue(binding, binding["project"]["train"]["readyStatus"])
+    return collect_delivery_queue(store,cfg["machine"],state["epoch"],job,slot,load)
 
 
 def schedules(project):
@@ -162,7 +162,7 @@ def schedules(project):
     return json.loads(file.read_text())
 
 
-def main(argv=None):
+def build_parser():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation",choices=["due","queue","review","review-packet","metadata","inspect-merge","verify-build","verify-matrix"])
     parser.add_argument("--issue",type=int)
@@ -178,78 +178,113 @@ def main(argv=None):
     parser.add_argument("--head")
     parser.add_argument("--train-enabled",action="store_true")
     parser.add_argument("--session-timers",action="store_true")
+    return parser
+
+
+def register_matrix_executor(project,image):
+    """A registered native matrix pins the verification image and supplies the executor."""
+    registered = broker_config(project["slug"])
+    if os.path.lexists(registered):
+        config = private_configuration(registered)
+        if config["project"] != project["slug"]:
+            raise Refused("registered matrix belongs to another project")
+        if "matrixExecutor" in config:
+            if matrix_image(config) != image:
+                raise Refused("verification requires the registered native matrix image")
+            project["matrixExecutor"] = config["matrixExecutor"]
+
+
+def verify_matrix_command(parser,args,project):
+    if (not all((args.pr,args.base,args.head,args.image,args.evidence_dir)) or
+            any((args.issue,args.previous_head,args.at,args.since,args.job,args.train_enabled,args.session_timers))):
+        parser.error("verify-matrix requires project, PR, base, head, image and evidence directory")
+    register_matrix_executor(project,args.image)
+    train = dict(pr=args.pr,base=args.base,head=args.head)
+    with tempfile.TemporaryDirectory(prefix="train-source-") as tmp:
+        source = train_source(Path(tmp),project,train)
+        policy = json.loads(subprocess.check_output(["git","--no-replace-objects","-C",source,
+                            "show",args.base+":.process/project.json"],timeout=30))
+        rows = [row["id"] for row in policy["matrix"]]
+        result = snapshot_matrix(project,source,train,args.image,rows,lambda data:save_bytes(args.evidence_dir,data))
+        confirm_train_refs(project,train)
+    print(json.dumps(result))
+    parser.exit(result["exit"])
+
+
+def verify_build_command(parser,args,project):
+    if (not all((args.base,args.head,args.image,args.evidence_dir)) or any((args.pr,args.issue,args.previous_head,
+            args.at,args.since,args.job,args.train_enabled,args.session_timers))):
+        parser.error("verify-build requires project, default-branch base, train head, image and evidence directory")
+    result = verify_build(project,args.base,args.head,args.image,archive=lambda log:save_bytes(args.evidence_dir,log))
+    print(json.dumps(result))
+    if not result["passed"]:
+        parser.exit(1)
+
+
+def review_packet_command(parser,args,project):
+    if not all((args.issue,args.pr,args.head)) or any((args.at,args.since,args.job,args.train_enabled,args.session_timers)):
+        parser.error("review-packet requires project, Task, PR and expected head")
+    archive = (lambda data:save_bytes(args.evidence_dir,data)) if args.evidence_dir else None
+    print(json.dumps(review_packet(project,args.issue,args.pr,args.head,args.previous_head,archive)))
+
+
+def inspect_command(parser,args,project):
+    if not args.pr or not args.head or args.job or args.at or args.train_enabled or args.session_timers:
+        parser.error("review requires project, PR and expected head")
+    inspect = {"review":inspect_pull,"metadata":review_metadata,"inspect-merge":inspect_manual_merge}[args.operation]
+    print(json.dumps(inspect(project,args.pr,args.head)))
+
+
+def queue_command(parser,args,project):
+    if not args.job or args.at or args.train_enabled or args.session_timers:
+        parser.error("queue requires a job and project")
+    if args.job == "completed-work-review":
+        inventory = review_inventory(project)
+    else:
+        inventory = train_inventory(project, project["project"]["train"]["readyStatus"])
+    print(json.dumps(inventory))
+
+
+def due_command(parser,args,project):
+    if not args.at or args.job:
+        parser.error("due requires a timestamp and project")
+    plan=schedules(project)
+    end = datetime.datetime.fromisoformat(args.at)
+    options = dict(schedules=plan,train_enabled=args.train_enabled,session_timers=args.session_timers)
+    if args.since:
+        jobs = latest_due(project["slug"],datetime.datetime.fromisoformat(args.since),end,**options)
+    else:
+        jobs = due(project["slug"],end,**options)
+    print(json.dumps([{"job":n,"slot":s} for n,s in jobs]))
+
+
+def reject_misplaced_options(parser,args):
+    """Options that belong to another operation are refused, in the order the operations claim them."""
+    if args.base or args.image or (args.evidence_dir and args.operation != "review-packet"):
+        parser.error("unexpected verification options for this operation")
+
+
+def main(argv=None):
+    parser=build_parser()
     args=parser.parse_args(argv)
     try:
         project=project_binding(args.project)
         if args.operation == "verify-matrix":
-            if (not all((args.pr,args.base,args.head,args.image,args.evidence_dir)) or
-                    any((args.issue,args.previous_head,args.at,args.since,args.job,args.train_enabled,args.session_timers))):
-                parser.error("verify-matrix requires project, PR, base, head, image and evidence directory")
-            registered = broker_config(project["slug"])
-            if os.path.lexists(registered):
-                config = private_configuration(registered)
-                if config["project"] != project["slug"]:
-                    raise Refused("registered matrix belongs to another project")
-                if "matrixExecutor" in config:
-                    if matrix_image(config) != args.image:
-                        raise Refused("verification requires the registered native matrix image")
-                    project["matrixExecutor"] = config["matrixExecutor"]
-            train = dict(pr=args.pr,base=args.base,head=args.head)
-            with tempfile.TemporaryDirectory(prefix="train-source-") as tmp:
-                source = train_source(Path(tmp),project,train)
-                policy = json.loads(subprocess.check_output(["git","--no-replace-objects","-C",source,
-                                    "show",args.base+":.process/project.json"],timeout=30))
-                rows = [row["id"] for row in policy["matrix"]]
-                result = snapshot_matrix(project,source,train,args.image,rows,lambda data:save_bytes(args.evidence_dir,data))
-                confirm_train_refs(project,train)
-            print(json.dumps(result))
-            parser.exit(result["exit"])
+            return verify_matrix_command(parser,args,project)
         if args.operation == "verify-build":
-            if (not all((args.base,args.head,args.image,args.evidence_dir)) or any((args.pr,args.issue,args.previous_head,
-                    args.at,args.since,args.job,args.train_enabled,args.session_timers))):
-                parser.error("verify-build requires project, default-branch base, train head, image and evidence directory")
-            result = verify_build(project,args.base,args.head,args.image,archive=lambda log:save_bytes(args.evidence_dir,log))
-            print(json.dumps(result))
-            if not result["passed"]:
-                parser.exit(1)
-            return
-        if args.base or args.image or (args.evidence_dir and args.operation != "review-packet"):
-            parser.error("unexpected verification options for this operation")
+            return verify_build_command(parser,args,project)
+        reject_misplaced_options(parser,args)
         if args.operation == "review-packet":
-            if not all((args.issue,args.pr,args.head)) or any((args.at,args.since,args.job,args.train_enabled,args.session_timers)):
-                parser.error("review-packet requires project, Task, PR and expected head")
-            archive = (lambda data:save_bytes(args.evidence_dir,data)) if args.evidence_dir else None
-            print(json.dumps(review_packet(project,args.issue,args.pr,args.head,args.previous_head,archive)))
-            return
+            return review_packet_command(parser,args,project)
         if args.issue is not None or args.previous_head is not None:
             parser.error("issue and previous-head belong to review-packet")
         if args.since and args.operation != "due":
             parser.error("--since belongs to due")
         if args.operation in {"review","metadata","inspect-merge"}:
-            if not args.pr or not args.head or args.job or args.at or args.train_enabled or args.session_timers:
-                parser.error("review requires project, PR and expected head")
-            inspect = {"review":inspect_pull,"metadata":review_metadata,"inspect-merge":inspect_manual_merge}[args.operation]
-            print(json.dumps(inspect(project,args.pr,args.head)))
-            return
+            return inspect_command(parser,args,project)
         if args.pr is not None or args.head is not None:
             parser.error("PR and head belong to review")
         if args.operation == "queue":
-            if not args.job or args.at or args.train_enabled or args.session_timers:
-                parser.error("queue requires a job and project")
-            if args.job == "completed-work-review":
-                inventory = review_inventory(project)
-            else:
-                inventory = train_inventory(project, project["project"]["train"]["readyStatus"])
-            print(json.dumps(inventory))
-            return
-        if not args.at or args.job:
-            parser.error("due requires a timestamp and project")
-        plan=schedules(project)
-        end = datetime.datetime.fromisoformat(args.at)
-        options = dict(schedules=plan,train_enabled=args.train_enabled,session_timers=args.session_timers)
-        if args.since:
-            jobs = latest_due(project["slug"],datetime.datetime.fromisoformat(args.since),end,**options)
-        else:
-            jobs = due(project["slug"],end,**options)
-        print(json.dumps([{"job":n,"slot":s} for n,s in jobs]))
+            return queue_command(parser,args,project)
+        due_command(parser,args,project)
     except (OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError) as error:parser.exit(2,str(error)+"\n")

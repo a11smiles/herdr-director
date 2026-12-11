@@ -1,5 +1,6 @@
 # Tests for director/bin/inference-server's model-download progress. Run: python3 -I tests/unit/inference_server.test.py
 import importlib.machinery, importlib.util, os, tempfile, unittest
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PATH = os.path.join(HERE, "..", "..", "director", "bin", "inference-server")
@@ -9,6 +10,42 @@ spec.loader.exec_module(M)
 
 OID = "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597"
 SPEC = {"id": "mini-fast", "model": {"hf": "unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M"}}
+
+
+class OperatingHours(unittest.TestCase):
+    def test_an_expired_override_returns_control_to_the_schedule(self):
+        server = {"id": "local", "hours": {"start": "09:00", "end": "17:00"}}
+        state = {"local": {"want": False, "until": 100}}
+        with patch.object(M.time, "time", return_value=100), patch.object(M, "in_hours", return_value=True), \
+                patch.object(M, "loaded", return_value=(False, None)), patch.object(M, "start_job") as start:
+            self.assertEqual(M.reconcile_one(server, state), "running")
+        start.assert_called_once_with(server)
+        self.assertNotIn("local", state)
+
+    def test_busy_server_stops_at_the_end_of_its_configured_grace_period(self):
+        server = {"id": "local", "idleGraceMinutes": 5}
+        state = {}
+        with patch.object(M, "in_hours", return_value=False), patch.object(M, "loaded", return_value=(True, None)), \
+                patch.object(M, "server_status", return_value={"busy": True}), patch.object(M, "stop_job") as stop:
+            with patch.object(M.time, "time", return_value=100):
+                self.assertEqual(M.reconcile_one(server, state), "kept (busy)")
+                stop.assert_not_called()
+            with patch.object(M.time, "time", return_value=400):
+                self.assertEqual(M.reconcile_one(server, state), "stopped")
+            stop.assert_called_once_with("local")
+
+    def test_overnight_service_opens_at_start_and_closes_at_end(self):
+        hours = {"start": "22:00", "end": "06:00", "timeZone": "UTC"}
+        for hour, minute, expected in ((21, 59, False), (22, 0, True), (5, 59, True), (6, 0, False)):
+            with self.subTest(hour=hour, minute=minute):
+                instant = M.datetime(2026, 12, 9, hour, minute, tzinfo=M.zone(hours))
+                self.assertEqual(M.in_hours(hours, instant), expected)
+
+    def test_next_change_after_overnight_start_is_tomorrows_close(self):
+        hours = {"start": "22:00", "end": "06:00", "timeZone": "UTC"}
+        instant = M.datetime(2026, 12, 9, 22, tzinfo=M.zone(hours))
+        close = M.datetime(2026, 12, 10, 6, tzinfo=M.zone(hours))
+        self.assertEqual(M.next_boundary(hours, instant), close.timestamp())
 
 
 class Download(unittest.TestCase):

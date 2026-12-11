@@ -5,8 +5,11 @@ import tempfile
 import unittest
 from unittest.mock import Mock,patch
 from contextlib import nullcontext
+from types import SimpleNamespace
 
-from kit.runtime.promotion import observe_train, stamp_promotion, prepare_open_train, promotion_screen,PromotionService, Refused
+from kit.runtime.promotion import (observe_train, stamp_promotion, prepare_open_train, promotion_screen, PromotionService, Refused,
+                                   reconcile_train, train_source, snapshot_matrix, compare_baseline, baseline_bugs,
+                                   file_baseline_bugs, principal_packet, publish_principal)
 from kit.runtime.plans import read_plan,save_bytes
 from test_effects import MemoryStore
 
@@ -64,6 +67,16 @@ class PromotionTests(unittest.TestCase):
         self.store = MemoryStore()
         self.store.state.update(project="example/repo",owner=dict(machine="local",terminal="t1"),
                                 jobs={self.slot:dict(job="train-promotion",slot=self.slot,state="reserved")})
+
+    def advance_slot(self, service, **seams):
+        """Run one pending slot through the service with the named seams replaced."""
+        names = dict(observe=observe_train, reconcile=reconcile_train, prepare=prepare_open_train, source=train_source,
+                     measure=snapshot_matrix, compare=compare_baseline, bugs=baseline_bugs, file_bugs=file_baseline_bugs,
+                     screen=promotion_screen, principal_source=principal_packet, principal_write=publish_principal)
+        names.update(seams)
+        _, state = self.store.read()
+        return service.advance_slot(SimpleNamespace(seam=SimpleNamespace(**names), binding=self.binding, slot=self.slot,
+                                                    lock=Mock(), state=state))
 
     def test_baseline_filing_finishes_children_before_a_new_bug_lookup_can_release_the_train(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -205,10 +218,10 @@ class PromotionTests(unittest.TestCase):
                      patch("kit.runtime.promotion_rebuild.rebuild",return_value=(updated,dict(next="reload-rebuilt-record",metadata="b"*64))) as rebuild:
                     if "head" in changes:
                         with self.assertRaisesRegex(Refused,"restart preparation"):
-                            service.advance(observe=lambda *_:updated,prepare=prepare)
+                            self.advance_slot(service,observe=lambda *_:updated,prepare=prepare)
                         rebuild.assert_not_called()
                     else:
-                        service.advance(observe=lambda *_:updated,prepare=prepare)
+                        self.advance_slot(service,observe=lambda *_:updated,prepare=prepare)
                         self.assertEqual(rebuild.call_args.args[3]["publication"],published)
                         prepare.assert_not_called()
 
@@ -254,17 +267,17 @@ class PromotionTests(unittest.TestCase):
             self.addCleanup(service.close)
             source = Mock(return_value=root/"immutable-source")
             with self.assertRaises(Refused):
-                service.advance(observe=Mock(side_effect=[found,dict(branch=self.branch,train=None)]),
+                self.advance_slot(service,observe=Mock(side_effect=[found,dict(branch=self.branch,train=None)]),
                                 prepare=Mock(return_value=prep),source=source)
             self.assertNotIn("preparation",self.store.state["jobs"][self.slot])
-            service.advance(observe=Mock(return_value=found),prepare=Mock(return_value=prep),source=source)
+            self.advance_slot(service,observe=Mock(return_value=found),prepare=Mock(return_value=prep),source=source)
             saved = self.store.state["jobs"][self.slot]
             self.assertEqual(saved["preparation"]["source"], "immutable-source")
             self.assertEqual(saved["next"], "verify-train-matrix")
             paused = Mock(side_effect=AssertionError("accepted metadata should survive restart"))
             missing = Mock(side_effect=Refused("local source unavailable"))
             with self.assertRaises(Refused):
-                service.advance(observe=Mock(return_value=found),prepare=paused,source=missing)
+                self.advance_slot(service,observe=Mock(return_value=found),prepare=paused,source=missing)
 
     def test_matrix_cache_cannot_reuse_a_container_result_for_a_native_worker(self):
         train = dict(pr=17, head=self.head, base="b"*40)

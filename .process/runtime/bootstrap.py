@@ -26,18 +26,25 @@ def deliver_handoff(channel,owner,epoch,key):
         return
     if isinstance(entry,dict) and entry["until"]>time.time():
         return
-    state.setdefault("directorHandoffs",{}).setdefault(str(epoch),{})[key]=dict(until=int(time.time())+60)
+    claim = dict(until=int(time.time())+60)
+    state.setdefault("directorHandoffs",{}).setdefault(str(epoch),{})[key]=claim
     channel.store.append(tip,state)
     sent=subprocess.run(["hc","send",owner["terminal"],"start"],capture_output=True,timeout=15)
+    finish_handoff(channel.store, owner, epoch, key, claim, sent.returncode == 0)
+
+
+def finish_handoff(store, owner, epoch, key, claim, delivered):
     for _ in range(8):
-        tip,state=channel.store.read()
-        entries=state["directorHandoffs"][str(epoch)]
-        if sent and sent.returncode:
+        tip,state=store.read()
+        entries = state.get("directorHandoffs", {}).get(str(epoch), {})
+        if state["epoch"] != epoch or state["owner"] != owner or entries.get(key) != claim:
+            return
+        if not delivered:
             entries.pop(key,None)
         else:
             entries[key]="delivered"
         try:
-            channel.store.append(tip,state)
+            store.append(tip,state)
             break
         except Conflict:
             continue

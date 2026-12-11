@@ -1,0 +1,193 @@
+"""Task readiness holds, delivery transfers and the Requirement assessment recovery branches."""
+from contextlib import nullcontext
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from kit.runtime import analyst
+from kit.runtime.admission import LaunchHeld
+from kit.runtime.authority import canonical
+from kit.runtime.broker import CapacityFull
+from kit.runtime.dispatch import BudgetExhausted, Refused
+from kit.runtime.journal import Conflict
+from kit.runtime.plans import save_bytes
+from test_effects import MemoryStore
+
+
+class TaskReviewHoldTests(unittest.TestCase):
+    def setUp(self):
+        self.store = MemoryStore()
+        self.store.state.update(project="o/r", owner=dict(machine="m"))
+        self.cfg = dict(machine="m")
+        self.binding = dict(slug="o/r", root=".", project=dict(tracker=dict(requirementCoverage=True)))
+
+    def require(self, ready=None, review=None):
+        ready = ready or Mock(return_value=dict(ready=True, size=dict(requirement=2), gaps=[]))
+        return analyst.require_task_review(self.cfg, self.store, self.binding, 7, lambda: True, None, ready=ready, review=review)
+
+    def held(self, message, **kwargs):
+        with self.assertRaisesRegex(LaunchHeld, message):
+            self.require(**kwargs)
+
+    def test_task_readiness_holds_name_the_next_action_and_cited_gaps(self):
+        self.assertEqual(self.require(ready=Mock(return_value=dict(ready=True, size=None))),
+                         dict(issue=7, ready=True, next="bug-task-ready"))
+        self.held("restore-readiness-evidence \\(#7 cannot verify current readiness evidence: OSError\\)",
+                  ready=Mock(side_effect=OSError("gone")))
+        self.held("correct-task-readiness \\(#7 no criteria \\(first / second\\)\\)",
+                  ready=Mock(return_value=dict(ready=False, gaps=[dict(issue=7, reason="no criteria", outcomes=["first", "second"])])))
+        self.held("restore-readiness-evidence .*Refused|cannot verify current readiness evidence: needs repair",
+                  review=Mock(side_effect=Refused("needs repair")))
+        with self.assertRaises(CapacityFull):
+            self.require(review=Mock(side_effect=CapacityFull("full")))
+        self.held("under Requirement #2 requires resolve-requirement-review",
+                  review=Mock(return_value=dict(requirement=2, ready=False, next="resolve-requirement-review")))
+        self.store.state["aggregateDeliveries"] = {"7": dict(targets=[8, 9])}
+        self.held("use-split-delivery-tasks", ready=self.fail)
+        del self.store.state["aggregateDeliveries"]
+        self.store.state["scopeReconciliations"] = {"k": dict(task=7, status="pending")}
+        self.held("reconcile-task-scope")
+        self.store.state["requirementSplits"] = {"2": dict(status="running", tasks=[7], receipt="r")}
+        self.held("reconcile-sibling-hierarchy")
+
+    def test_ready_assessment_must_cover_the_task_and_match_its_registered_scope(self):
+        digest = hashlib.sha256(canonical(["Do it."])).hexdigest()
+        review = Mock(return_value=dict(ready=True, taskCriteria={"7": digest}))
+        self.assertTrue(self.require(review=review)["ready"])
+        review.return_value = dict(ready=True, taskCriteria={})
+        with self.assertRaisesRegex(Refused, "absent from the measured Requirement coverage"):
+            self.require(review=review)
+        self.store.state["tasks"] = {"7": dict(criteria=["Changed."])}
+        review.return_value = dict(ready=True, taskCriteria={"7": digest})
+        self.held("record-scope-decision \\(#7 current written criteria differ", review=review)
+        self.store.state["tasks"] = {"7": dict(criteria=["Do it."])}
+        self.assertTrue(self.require(review=review)["ready"])
+        def transfers(*_):
+            self.store.state["aggregateDeliveries"] = {"7": dict(targets=[1])}
+            return dict(ready=True, taskCriteria={"7": digest})
+        self.held("use-split-delivery-tasks", review=transfers)
+
+
+class TransferTests(unittest.TestCase):
+    def setUp(self):
+        self.store = MemoryStore()
+        self.store.state.update(project="o/r", owner=dict(machine="m"))
+        self.store.state["stages"]["5/requirement-review"] = ["assessment"]
+        self.binding = dict(slug="o/r")
+
+    def record(self, transfers, review="assessment"):
+        analyst.record_transfers(dict(machine="m"), self.store, self.binding, lambda: True, 5, dict(id=review), transfers)
+
+    def test_each_transfer_is_recorded_once_and_conflicting_or_unsafe_transfers_are_refused(self):
+        with self.assertRaisesRegex(Refused, "changed before delivery transfer"):
+            self.record({1: [2, 3]}, review="superseded")
+        self.store.state["tasks"] = {"1": dict(active=True)}
+        with self.assertRaisesRegex(Refused, "still has an active assignment"):
+            self.record({1: [2, 3]})
+        self.store.state["tasks"] = {}
+        with self.assertRaisesRegex(Refused, "independently dispatchable delivery owners"):
+            self.record({1: [2], 2: [3]})
+        self.record({1: [2, 3]})
+        self.assertEqual(self.store.state["aggregateDeliveries"]["1"], dict(targets=[2, 3], requirement=5, assessment="assessment"))
+        with self.assertRaisesRegex(Refused, "already transferred delivery to different Tasks"):
+            self.record({1: [4]})
+        tip = self.store.tip
+        self.record({1: [2, 3]})
+        self.assertEqual(self.store.tip, tip)
+        append = self.store.append
+        calls = []
+        def busy(base, state):
+            calls.append(base)
+            if len(calls) == 1:
+                raise Conflict()
+            return append(base, state)
+        with patch.object(self.store, "append", side_effect=busy):
+            self.record({9: [10, 11]})
+        self.assertEqual(len(calls), 2)
+        with patch.object(self.store, "append", side_effect=Conflict()), \
+                self.assertRaisesRegex(Conflict, "changed during delivery transfer"):
+            self.record({20: [21, 22]})
+
+
+class AssessRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        subprocess.run(["git", "-C", self.root, "-c", "user.name=F", "-c", "user.email=f@example.invalid",
+                        "commit", "--allow-empty", "-qm", "fixture"], check=True)
+        self.store = MemoryStore()
+        self.store.state.update(project="r", owner=dict(machine="m", terminal="t1"))
+        self.cfg = dict(witness=str(self.root / "head"), project="r", machine="m",
+                        targets={"requirement-review": dict(harness="codex", role="business-analyst", model="fixture-model")})
+        self.binding = dict(slug="r", root=str(self.root))
+        self.context = dict(repository="r", requirement=dict(number=2, criteria=["Return the result."]), feature=dict(number=1),
+                            tasks=[dict(number=3, state="open", criteria=["Implement."], dependencies=[])], questions=[],
+                            size=dict(ready=True, proposedCount=1, otherIteration=[]))
+        self.archive = self.root / "head.requirement-evidence"
+
+    def observe(self, *_):
+        return dict(deepcopy(self.context), digest=hashlib.sha256(canonical(self.context)).hexdigest())
+
+    def assess(self, **kwargs):
+        return analyst.assess(self.cfg, self.store, self.binding, 2, lambda: True, lambda: (3, []), observe=self.observe,
+                              checkout=lambda _: nullcontext(dict(root=str(self.root))), send=Mock(), **kwargs)
+
+    def seed(self, **row):
+        packet = save_bytes(self.archive, canonical(dict(context=self.observe(), head="h")))
+        action = dict(dict(id="a1", status="settled", epoch=1, ordinal=1, cause="c", evidence=packet,
+                           contextDigest=self.observe()["digest"]), **row)
+        self.store.state["actions"]["a1"] = action
+        self.store.state["stages"]["2/requirement-review"] = ["a1"]
+        return action
+
+    def test_an_undelivered_review_of_changed_scope_is_superseded_and_asked_to_refresh(self):
+        self.seed(status="reserved", transport="not-sent", contextDigest="stale")
+        result = self.assess()
+        self.assertEqual((result["next"], result["receipt"]), ("refresh-requirement-review", "a1"))
+        saved = self.store.state["actions"]["a1"]
+        self.assertEqual((saved["status"], saved["disposition"]), ("settled", "superseded-before-delivery"))
+        self.seed(status="reserved", transport="not-sent", contextDigest="stale")
+        self.store.state["epoch"] = 1
+        original = self.store.read
+        reads = []
+        def departed():
+            reads.append(1)
+            result = original()
+            if len(reads) == 1:
+                self.store.state["owner"] = dict(machine="m", terminal="other")
+            return result
+        with patch.object(self.store, "read", side_effect=departed):
+            self.assertEqual(self.assess()["next"], "await-requirement-review")
+
+    def test_changed_source_evidence_requests_a_fresh_review_and_a_spent_budget_holds_it(self):
+        report = dict(outcomes=[], criteria=[dict(existing=dict(implementation=[dict(path="a", blob="b", quote="q")], verification=[]))])
+        action = self.seed(assessment=save_bytes(self.archive, canonical(report)), disposition="approved")
+        from kit.runtime.requirement_review import SourceChanged
+        with patch.object(analyst, "evaluate", side_effect=SourceChanged()), \
+                patch.object(analyst, "deliver", return_value=dict(id="a2")) as deliver:
+            result = self.assess()
+        self.assertEqual((result["next"], result["receipt"]), ("await-requirement-review", "a2"))
+        admit = deliver.call_args.kwargs["admit"]
+        live = deepcopy(self.store.state)
+        live["owner"] = dict(machine="other")
+        with self.assertRaisesRegex(Refused, "lost its owning Director"):
+            admit(live)
+        live = deepcopy(self.store.state)
+        live["stages"]["2/requirement-review"] = ["a1", "elsewhere"]
+        live["actions"]["elsewhere"] = dict(cause="different")
+        with self.assertRaisesRegex(Refused, "changed before dispatch"):
+            admit(live)
+        action.pop("assessment")
+        self.context["tasks"][0]["criteria"] = ["Changed."]
+        with patch.object(analyst, "deliver", side_effect=BudgetExhausted("spent")):
+            self.assertEqual(self.assess()["next"], "resolve-requirement-review")
+            del self.store.state["actions"]["a1"], self.store.state["stages"]["2/requirement-review"]
+            with self.assertRaises(BudgetExhausted):
+                self.assess()

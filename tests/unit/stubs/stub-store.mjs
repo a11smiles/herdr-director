@@ -1,7 +1,7 @@
 import { createSync } from "../../../mods/director/lib/ghsync.js";
 export const T = { graphql: null, items: [], requests: [], files: {} };
 export const S = { config: { repos: [{ repo: "o/r" }] }, configText: "{}" };
-export const cfg = () => ({ repos: [{ repo: "o/r" }], types: { bug: "Bug", question: "Question" }, statuses: { work: ["Complete"] }, roi: {} });
+export const cfg = () => ({ repos: [{ repo: "o/r" }], types: { bug: "Bug", question: "Question" }, statuses: { work: ["Complete"], done: ["Done"] }, roi: {} });
 export const bump = () => {};
 export const toastError = (...args) => { T.lastError = args; };
 export const snapshotsOf = () => null;

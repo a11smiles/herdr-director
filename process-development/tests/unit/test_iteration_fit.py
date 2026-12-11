@@ -35,6 +35,8 @@ class IterationFitTests(unittest.TestCase):
         self.assertEqual(task_budget(["- Budget: 90 minutes (writing 50, QA 25, delivery 15)"])["minutes"],90)
         self.assertEqual(task_budget(["- Budget: Unmeasured (implementation, QA, delivery)."])["status"],"unmeasured")
         self.assertNotIn("minutes",task_budget(["- Budget: 30 minutes implementation plus unmeasured delivery"]))
+        self.assertEqual(task_budget(["- Budget: about an hour"]),dict(status="described",observation="about an hour"))
+        self.assertEqual(task_budget(["- Budget: 0 minutes"])["status"],"described")
         self.assertEqual(task_budget(["- Iteration: MVP1"])["status"],"missing")
         self.assertEqual(task_budget(["- Budget: 30 minutes\n- Budget: 90 minutes"])["status"],"ambiguous")
 
@@ -52,3 +54,39 @@ class IterationFitTests(unittest.TestCase):
         self.assertEqual((partial["unknown"],partial["longestKnownMinutes"],partial["totalMinutes"]),([3],60,None))
         tasks[0]["dependencies"]=task(3,30,[4])["dependencies"]
         self.assertEqual(set(dependency_fit("o/r",tasks)["cycle"]),{3,4})
+
+    def test_capacity_refuses_an_unverifiable_cap_inventory_duration_or_member(self):
+        def binding(cap=3):
+            return dict(slug="o/r",project=dict(tracker=dict(owner="o",number=2,iterationField="Sprint",iterationTaskCap=cap)))
+        def task(i,item_id=None,repo="o/r"):
+            return dict(id=item_id or f"I{i}",iteration=dict(iterationId="a"),
+                        content=dict(__typename="Issue",number=i,repository=dict(nameWithOwner=repo),issueType=dict(name="Task")))
+        def reader(pages=None,duration=2,errors=None,node_id="P",iterations=None):
+            pages=pages or [[task(1)]]
+            def read(args):
+                if args[0]=="project":
+                    return dict(id="P")
+                cursor=next((a[6:] for a in args if a.startswith("after=")),None)
+                n=int(cursor or 0)
+                schedule=dict(configuration=dict(iterations=iterations if iterations is not None else
+                                                 [dict(id="a",duration=duration+n)],completedIterations=[]))
+                last=n==len(pages)-1
+                nodes=sum(pages,[])
+                return dict(data=dict(node=dict(id=node_id,schedule=schedule,items=dict(
+                    totalCount=len(nodes),nodes=pages[n],pageInfo=dict(hasNextPage=not last,endCursor=None if last else str(n+1))))),
+                    errors=errors)
+            return read
+        for name,cap,read,message in (
+                ("cap zero",0,reader(),"invalid registered iteration Task cap"),
+                ("cap text","3",reader(),"invalid registered iteration Task cap"),
+                ("graphql errors",3,reader(errors=[{}]),"incomplete iteration capacity"),
+                ("other project node",3,reader(node_id="Q"),"incomplete iteration capacity"),
+                ("unknown iteration",3,reader(iterations=[]),"cannot verify the duration"),
+                ("zero duration",3,reader(duration=0),"cannot verify the duration"),
+                ("duration changes",3,reader(pages=[[task(1)],[task(2)]]),"duration changed"),
+                ("unreadable item",3,reader(pages=[[dict(id="I1",iteration=dict(iterationId="a"),content=None)]]),"unreadable item"),
+                ("task listed twice",3,reader(pages=[[task(1),task(1,"I1b")]]),"duplicate Task")):
+            with self.subTest(name),self.assertRaisesRegex(Refused,message):
+                iteration_capacity(binding(cap),"a",[1],read)
+        other=iteration_capacity(binding(),"a",[1],reader(pages=[[task(1,repo="other/repo")]]))
+        self.assertEqual((other["assigned"],other["additionalTasks"]),(1,[1]))

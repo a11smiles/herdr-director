@@ -20,59 +20,90 @@ def matching_source(first,second):
     return first.get("branch")==second.get("branch") and all(left.get(k)==right.get(k) for k in ("pr","head","base","merge"))
 
 
+class _Stage:
+    """The durable state and collaborators one final-promotion stage reads."""
+    def __init__(self,**fields):
+        self.__dict__.update(fields)
+
+
+def confirm_body(stage,digest):
+    found = stage.observe(stage.binding,stage.slot)
+    if not matching_source(stage.observation,found) or found["train"]["body"]!=digest:
+        raise ReviewEvidenceChanged("promotion description differs from its writer's readback")
+    return found
+
+
+def describe_stage(stage):
+    original = stage.read_record(stage.binding,stage.observation["train"])
+    intent = stage.describe(stage.binding,stage.observation,stage.candidate,stage.storage,original)
+    return stage.observation,dict(stage.candidate,next="publish-final-description",descriptionIntent=intent),None
+
+
+def publish_stage(stage):
+    intent = stage.candidate["descriptionIntent"]
+    stage.fence()
+    digest = stage.write(stage.binding,intent,stage.storage,stage.lock)
+    found = confirm_body(stage,digest)
+    changes = dict(next="review-train-provenance",publication=intent["publication"],metadata=intent["metadata"])
+    return found,dict(stage.candidate,**changes),None
+
+
+def reject_stage(stage):
+    candidate = stage.candidate
+    changes = dict(next="reject-train",rejection=candidate.get("assessment") or candidate["provenance"])
+    return stage.observation,dict(candidate,**changes),None
+
+
+def provenance_stage(stage):
+    candidate,observation = stage.candidate,stage.observation
+    latest = stage.measure(stage.binding,candidate["publication"],candidate["metadata"],stage.storage)
+    digest = save_bytes(stage.storage,canonical(latest))
+    if latest["body"]!=observation["train"]["body"]:
+        raise ReviewEvidenceChanged("promotion body changed during its provenance check")
+    if script_verdict(latest):
+        changes = dict(next="merge-verified-train",verifiedProvenance=digest,provenanceReport=dict(body=latest["body"]))
+    else:
+        changes = dict(next="reject-train",rejection=digest)
+    return observation,dict(candidate,**changes),None
+
+
+def merge_stage(stage):
+    binding,observation,candidate,storage = stage.binding,stage.observation,stage.candidate,stage.storage
+    failed = stage.member_checks(binding,stage.read_record(binding,observation["train"])["included"],require_passing=True)
+    if failed is None:
+        return observation,candidate,None
+    if failed:
+        return observation,dict(candidate,next="drop-failed-member-checks",failedMembers=failed),None
+    stage.fence()
+    try:
+        result = stage.merge(binding,observation,candidate,storage,stage.lock)
+    except TrainRejected as error:
+        rejection = save_bytes(storage,canonical(dict(train=observation,reason=str(error))))
+        return observation,dict(candidate,next="reject-train",rejection=rejection),None
+    if result is None:
+        return observation,candidate,None
+    landed = stage.observe(binding,stage.slot)
+    train = landed["train"] or {}
+    if (landed["branch"]!=observation["branch"] or train.get("pr")!=observation["train"]["pr"]
+            or train.get("head")!=observation["train"]["head"] or train.get("merge")!=result["verified_merge"]
+            or result["left"] or not isinstance(result["verified_tasks"],list)):
+        raise Refused("hosted train merge or tracker readback is incomplete")
+    return landed,None,result
+
+
+STAGES = {"verify-promotion-provenance":describe_stage,"publish-final-description":publish_stage,
+          "reconcile-promotion-provenance-limit":reject_stage,"correct-train-description":reject_stage,
+          "merge-verified-train":merge_stage,**{step:provenance_stage for step in SCRIPTED_PROVENANCE_STEPS
+                                                 if step not in {"reconcile-promotion-provenance-limit",
+                                                                 "correct-train-description"}}}
+
+
 def finish(binding,observation,slot,candidate,state,storage,lock,read_record,observe,fence,assess,*,
            describe=final_description,write=publish_final_description,measure=draft_provenance,report=publish_report,
            merge=promote_verified, member_checks=member_failures):
-    step = candidate["next"]
-    new_observation = observation
-    def confirm_body(digest):
-        found = observe(binding,slot)
-        if not matching_source(observation,found) or found["train"]["body"]!=digest:
-            raise ReviewEvidenceChanged("promotion description differs from its writer's readback")
-        return found
-    if step=="verify-promotion-provenance":
-        original = read_record(binding,observation["train"])
-        intent = describe(binding,observation,candidate,storage,original)
-        changes = dict(next="publish-final-description",descriptionIntent=intent)
-    elif step=="publish-final-description":
-        intent = candidate["descriptionIntent"]
-        fence()
-        digest = write(binding,intent,storage,lock)
-        new_observation = confirm_body(digest)
-        changes = dict(next="review-train-provenance",publication=intent["publication"],metadata=intent["metadata"])
-    elif step in {"reconcile-promotion-provenance-limit","correct-train-description"}:
-        changes = dict(next="reject-train",rejection=candidate.get("assessment") or candidate["provenance"])
-    elif step in SCRIPTED_PROVENANCE_STEPS:
-        latest = measure(binding,candidate["publication"],candidate["metadata"],storage)
-        digest = save_bytes(storage,canonical(latest))
-        if latest["body"]!=observation["train"]["body"]:
-            raise ReviewEvidenceChanged("promotion body changed during its provenance check")
-        if script_verdict(latest):
-            changes = dict(next="merge-verified-train",verifiedProvenance=digest,
-                           provenanceReport=dict(body=latest["body"]))
-        else:
-            changes = dict(next="reject-train",rejection=digest)
-    elif step=="merge-verified-train":
-        failed=member_checks(binding,read_record(binding,observation["train"])["included"],require_passing=True)
-        if failed is None:
-            return observation,candidate,None
-        if failed:
-            return observation,dict(candidate,next="drop-failed-member-checks",failedMembers=failed),None
-        fence()
-        try:
-            result = merge(binding,observation,candidate,storage,lock)
-        except TrainRejected as error:
-            rejection = save_bytes(storage,canonical(dict(train=observation,reason=str(error))))
-            return observation,dict(candidate,next="reject-train",rejection=rejection),None
-        if result is None:
-            return observation,candidate,None
-        landed = observe(binding,slot)
-        train = landed["train"] or {}
-        if (landed["branch"]!=observation["branch"] or train.get("pr")!=observation["train"]["pr"]
-                or train.get("head")!=observation["train"]["head"] or train.get("merge")!=result["verified_merge"]
-                or result["left"] or not isinstance(result["verified_tasks"],list)):
-            raise Refused("hosted train merge or tracker readback is incomplete")
-        return landed,None,result
-    else:
+    handler = STAGES.get(candidate["next"])
+    if handler is None:
         raise Refused("unknown final promotion stage")
-    return new_observation,dict(candidate,**changes),None
+    return handler(_Stage(binding=binding,observation=observation,slot=slot,candidate=candidate,storage=storage,lock=lock,
+                          read_record=read_record,observe=observe,fence=fence,describe=describe,write=write,
+                          measure=measure,merge=merge,member_checks=member_checks))

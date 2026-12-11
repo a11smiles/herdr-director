@@ -59,8 +59,8 @@ def issue_permit(store,machine,project,request,clock):
     raise Conflict("review exception issuance needs journal reconciliation")
 
 
-def consume(store,machine,project,subject,phase,clock,enabled,observed_turns,*,worker=None,capacity=None,
-            verify_assignment=None, adopted=None):
+def require_request(subject,phase,observed_turns,worker):
+    """The exact boundary and reviewer a consumption may name; returns the permit identity."""
     key=identity(subject)
     if phase not in {"inspect","hook","launch","ordinary"} or type(observed_turns)!=int or observed_turns<0:
         raise Refused("unknown review exception boundary")
@@ -68,54 +68,102 @@ def consume(store,machine,project,subject,phase,clock,enabled,observed_turns,*,w
             or worker["harness"] not in {"claude","codex","copilot"}
             or not re.fullmatch("[0-9a-f]{64}",worker["evidence"])):
         raise Refused("native reviewer needs a registered actor and exact review evidence")
+    return key
+
+
+def require_owned_project(state,machine,project,subject,enabled):
+    if (not state or not enabled() or state["project"]!=project or
+            (state.get("owner") or {}).get("machine")!=machine or str(subject["issue"]) in state.get("landedTasks",{})):
+        raise Refused("review exception requires the enabled owning project")
+
+
+def replay_reservation(state,key,phase,charge,worker,row,stage_key,adopted=None):
+    """The earlier answer for this exact charge when a native reviewer is already reserved, else None."""
+    active=state.get("nativeReviewWorkers",{}).get(stage_key)
+    if not active:
+        return None
+    action=state["actions"][active]
+    if (phase in {"inspect","hook"} and action["cause"]==charge and action["epoch"]==state["epoch"]
+            and row.get("status")=="spent"):
+        return dict(id=key,status="eligible" if phase=="inspect" else "checked",action=active)
+    if (worker is not None and action["cause"]==charge and action["epoch"]==state["epoch"]
+            and action["evidence"]==worker["evidence"] and action["assignedAgent"]==
+            {k:worker[k] for k in ("harness","model")} and action.get("adoptedConformance")==adopted):
+        return dict(id=key,status="reserved",action=active)
+    if action["status"]!="settled":
+        raise Refused("prior native reviewer needs reconciliation")
+    return None
+
+
+def require_admission(state,subject,phase,row,stage,stage_key,charge,clock):
+    """Refuse unless an ordinary review is not stopped or charged, or an exception permit is unspent and current."""
+    if phase=="ordinary":
+        if (stopped_native(state,stage_key) or
+                (state.get("tasks",{}).get(str(subject["issue"]),{}).get("reviewStop") or {}).get("stage")==stage):
+            raise Refused("review is stopped and requires the exact corrected candidate authorization")
+        if charge in state.get("nativeReviewAttempts",{}):
+            raise Refused("native review attempt already charged for this unchanged record")
+        check_epoch(state,state["epoch"])
+        return
+    allowed=("issued",) if phase=="hook" else ("issued","checked")
+    if row.get("status") not in allowed or row["subject"]!=subject or row["expires"]<=clock():
+        raise Refused("no unspent review exception matches the measured material")
+    check_epoch(state,row["epoch"])
+
+
+def stage_position(state,subject,stage,stage_key,observed_turns):
+    """(reviews already used, central deliveries) for the stage; refuses at the limit or with an unsettled delivery."""
+    task=state.get("tasks",{}).get(str(subject["issue"]),{})
+    observed=state.get("migrationInventory",{}).get(str(subject["issue"]),{})
+    history=task.get("historyBaseline") or observed.get("registration",{}).get("historyBaseline",{})
+    baseline=max(5-history["remaining"].get(stage,0) if history else 0,observed.get("minimumSpent",{}).get(stage,0))
+    receipts=state["stages"].get(stage_key,[])
+    if receipts and state["actions"][receipts[-1]]["status"]!="settled":
+        raise Refused("prior delivery needs reconciliation")
+    central=baseline+len(receipts)
+    prior=max(central+state.get("nativeReviewCharges",{}).get(stage_key,0),observed_turns)
+    if prior>=5:
+        raise Refused("stage limit reached")
+    return prior,central
+
+
+def reserve_worker(state,subject,worker,capacity,project,charge,prior,stage,stage_key,phase,clock,adopted=None):
+    from .broker import require_capacity
+    require_capacity(state,capacity,subject["issue"])
+    receipt=hashlib.sha256(canonical([project,"native-review",charge,prior+1])).hexdigest()
+    action=dict(id=receipt,epoch=state["epoch"],issue=subject["issue"],stage="native-review",cause=charge,
+                ordinal=prior+1,status="reserved",transport="not-sent",reservedAt=int(clock()),
+                reviewStage=stage,subject=subject,evidence=worker["evidence"],exception=phase=="launch",
+                assignedAgent={k:worker[k] for k in ("harness","model")})
+    state["actions"][receipt]=action
+    from .effects import bind_architect
+    bind_architect(state,action)
+    if adopted:
+        action["adoptedConformance"]=adopted
+    state["stages"].setdefault("native/"+stage_key,[]).append(receipt)
+    state.setdefault("nativeReviewWorkers",{})[stage_key]=receipt
+    return receipt
+
+
+def consume(store,machine,project,subject,phase,clock,enabled,observed_turns,*,worker=None,capacity=None,
+            verify_assignment=None, adopted=None):
+    key=require_request(subject,phase,observed_turns,worker)
     for _ in range(8):
         tip,state=store.read()
-        if (not state or not enabled() or state["project"]!=project or
-                (state.get("owner") or {}).get("machine")!=machine or str(subject["issue"]) in state.get("landedTasks",{})):
-            raise Refused("review exception requires the enabled owning project")
+        require_owned_project(state,machine,project,subject,enabled)
         if verify_assignment is not None:
             verify_assignment(state)
         row=state.get("nativeReviewPermits",{}).get(key,{})
         stage="conformance" if subject["operation"]=="conform" else "plan"
         stage_key=f"{subject['issue']}/{stage}"
         charge=key+"/"+str(observed_turns)
-        active=state.get("nativeReviewWorkers",{}).get(stage_key)
-        if active:
-            action=state["actions"][active]
-            if (phase in {"inspect","hook"} and action["cause"]==charge and action["epoch"]==state["epoch"]
-                    and row.get("status")=="spent"):
-                return dict(id=key,status="eligible" if phase=="inspect" else "checked",action=active)
-            if (worker is not None and action["cause"]==charge and action["epoch"]==state["epoch"]
-                    and action["evidence"]==worker["evidence"] and action["assignedAgent"]==
-                    {k:worker[k] for k in ("harness","model")} and action.get("adoptedConformance")==adopted):
-                return dict(id=key,status="reserved",action=active)
-            if action["status"]!="settled":
-                raise Refused("prior native reviewer needs reconciliation")
-        allowed=("issued",) if phase=="hook" else ("issued","checked")
-        if phase=="ordinary":
-            if (stopped_native(state,stage_key) or
-                    (state.get("tasks",{}).get(str(subject["issue"]),{}).get("reviewStop") or {}).get("stage")==stage):
-                raise Refused("review is stopped and requires the exact corrected candidate authorization")
-            if charge in state.get("nativeReviewAttempts",{}):
-                raise Refused("native review attempt already charged for this unchanged record")
-            check_epoch(state,state["epoch"])
-        else:
-            if row.get("status") not in allowed or row["subject"]!=subject or row["expires"]<=clock():
-                raise Refused("no unspent review exception matches the measured material")
-            check_epoch(state,row["epoch"])
+        replay=replay_reservation(state,key,phase,charge,worker,row,stage_key,adopted)
+        if replay:
+            return replay
+        require_admission(state,subject,phase,row,stage,stage_key,charge,clock)
         from .directions import require_released
         require_released(state,subject["issue"],stage)
-        task=state.get("tasks",{}).get(str(subject["issue"]),{})
-        observed=state.get("migrationInventory",{}).get(str(subject["issue"]),{})
-        history=task.get("historyBaseline") or observed.get("registration",{}).get("historyBaseline",{})
-        baseline=max(5-history["remaining"].get(stage,0) if history else 0,observed.get("minimumSpent",{}).get(stage,0))
-        receipts=state["stages"].get(stage_key,[])
-        if receipts and state["actions"][receipts[-1]]["status"]!="settled":
-            raise Refused("prior delivery needs reconciliation")
-        central=baseline+len(receipts)
-        prior=max(central+state.get("nativeReviewCharges",{}).get(stage_key,0),observed_turns)
-        if prior>=5:
-            raise Refused("stage limit reached")
+        prior,central=stage_position(state,subject,stage,stage_key,observed_turns)
         if phase=="inspect":
             return dict(id=key,status="eligible")
         if phase!="hook":
@@ -127,20 +175,7 @@ def consume(store,machine,project,subject,phase,clock,enabled,observed_turns,*,w
             row["status"]=status
         result=dict(id=key,status=status)
         if worker is not None:
-            from .broker import require_capacity
-            require_capacity(state,capacity,subject["issue"])
-            receipt=hashlib.sha256(canonical([project,"native-review",charge,prior+1])).hexdigest()
-            action=dict(id=receipt,epoch=state["epoch"],issue=subject["issue"],stage="native-review",cause=charge,
-                        ordinal=prior+1,status="reserved",transport="not-sent",reservedAt=int(clock()),
-                        reviewStage=stage,subject=subject,evidence=worker["evidence"],exception=phase=="launch",
-                        assignedAgent={k:worker[k] for k in ("harness","model")})
-            state["actions"][receipt]=action
-            from .effects import bind_architect
-            bind_architect(state,action)
-            if adopted:
-                action["adoptedConformance"]=adopted
-            state["stages"].setdefault("native/"+stage_key,[]).append(receipt)
-            state.setdefault("nativeReviewWorkers",{})[stage_key]=receipt
+            receipt=reserve_worker(state,subject,worker,capacity,project,charge,prior,stage,stage_key,phase,clock,adopted)
             result.update(status="reserved",action=receipt)
         try:
             store.append(tip,state)

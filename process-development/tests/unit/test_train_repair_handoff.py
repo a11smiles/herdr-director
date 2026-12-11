@@ -12,6 +12,22 @@ from test_effects import MemoryStore
 
 
 class TrainRepairHandoffTests(unittest.TestCase):
+    def test_a_repeated_rejection_of_the_same_head_reuses_the_recorded_final_repair_decision(self):
+        from kit.runtime.review_repair import delegate_repair
+        rejection = {"drop": {"pr": 440, "head": self.head}}
+        channel = SimpleNamespace(store=self.store)
+        for disposition in ("exhausted", "referred-to-owner"):
+            with self.subTest(disposition=disposition):
+                self.store.state["stages"]["413/development"] = ["prior-repair"]
+                self.store.state["actions"]["prior-repair"] = {
+                    "id": "prior-repair", "issue": 413, "repairPr": 440,
+                    "inputHead": self.head, "disposition": disposition}
+                with patch("kit.runtime.review_repair.deliver_repair") as launch:
+                    decision = delegate_repair(channel, 413, rejection)
+                launch.assert_not_called()
+                self.assertEqual(decision, {"next": "route-owner-decision", "issue": 413, "stage": "development",
+                                            "receipt": "prior-repair", "reason": disposition})
+
     def test_qa_repair_retry_follows_only_proven_interrupted_attempts(self):
         from kit.runtime.effects import NotDelivered
         from kit.runtime.review_repair import verified_repair_source

@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime
 
-from kit.runtime.scheduler import due
+from kit.runtime.scheduler import due, latest_due
 from kit.runtime.settings import schedule_settings
 
 
@@ -29,3 +29,26 @@ class SchedulerTests(unittest.TestCase):
             with self.subTest(stamp=stamp):
                 self.assertEqual(due("owner/project", datetime.fromisoformat(stamp),
                                      schedules=policy, train_enabled=True), expected)
+
+    def test_malformed_schedules_instants_and_windows_are_refused(self):
+        aware = datetime.fromisoformat("2026-12-02T18:00:00+00:00")
+        naive = datetime.fromisoformat("2026-12-02T18:00:00")
+        zone = {"timezone": "UTC"}
+        for name, call, message in (
+            ("naive instant", lambda: due("p", naive, schedules=schedule_settings({}), train_enabled=True),
+             "timezone-aware instant"),
+            ("unknown group", lambda: due("p", aware, schedules=dict(zone, jobs={"x": {"group": "other", "times": []}}),
+                                          train_enabled=True), "invalid job group"),
+            ("bad minute", lambda: due("p", aware, schedules=dict(zone, jobs={"x": {"group": "train", "minutes": [60]}}),
+                                       train_enabled=True), "invalid job schedule"),
+            ("empty hours", lambda: due("p", aware, schedules=dict(zone, jobs={
+                "x": {"group": "train", "minutes": [0], "hours": []}}), train_enabled=True), "invalid job schedule"),
+            ("naive window", lambda: latest_due("p", naive, aware, schedules=schedule_settings({}), train_enabled=True),
+             "timezone-aware schedule window"),
+            ("reversed window", lambda: latest_due("p", aware, aware.replace(hour=17), schedules=schedule_settings({}),
+                                                   train_enabled=True), "invalid schedule window"),
+        ):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, message):
+                call()
+        hourly = dict(zone, jobs={"x": {"group": "train", "minutes": [0], "hours": [18]}})
+        self.assertEqual(due("p", aware, schedules=hourly, train_enabled=True), [("x", "p/x/2026-12-02T18:00:00+00:00")])

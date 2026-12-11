@@ -3,10 +3,37 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
-from kit.runtime.governor_check import measure, interpret, TARGET
+from kit.runtime.governor_check import measure, interpret, mac_interpreters, TARGET
+
+
+class GovernorInterpreterDiscoveryTests(unittest.TestCase):
+    def test_other_platforms_do_not_offer_mac_evidence(self):
+        with patch.object(sys, "platform", "linux"), patch("shutil.which") as lookup:
+            self.assertEqual(mac_interpreters(), [])
+        lookup.assert_not_called()
+
+    def test_two_paths_to_the_same_interpreter_do_not_qualify_as_two_environments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp)
+            (prefix / "bin").mkdir()
+            (prefix / "bin/python3").symlink_to(sys.executable)
+            with patch.object(sys, "platform", "darwin"), patch("shutil.which", side_effect=["brew", sys.executable]), \
+                    patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout=tmp)):
+                self.assertEqual(mac_interpreters(), [])
+
+    def test_distinct_brewed_and_system_interpreters_are_both_selected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp)
+            (prefix / "bin").mkdir()
+            brewed = prefix / "bin/python3"
+            brewed.touch()
+            with patch.object(sys, "platform", "darwin"), patch("shutil.which", side_effect=["brew", sys.executable]), \
+                    patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout=tmp)):
+                self.assertEqual(mac_interpreters(), [str(brewed), sys.executable])
 
 
 class GovernorCheckTests(unittest.TestCase):

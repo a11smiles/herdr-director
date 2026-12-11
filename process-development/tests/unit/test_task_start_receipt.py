@@ -61,3 +61,56 @@ class TaskStartReceiptTests(unittest.TestCase):
         status.assert_called_once_with(self.binding,3)
         self.assertEqual((result["receipt"],result["status"]),("signed-history","In Progress"))
         self.assertEqual((self.logs/result["log"]).read_bytes(),b"status applied\n")
+
+    def test_every_refusal_reaches_director_before_tracker_status_changes_and_a_corrected_retry_starts(self):
+        self.state["stages"]["3/plan"] = ["plan-review"]
+        self.state["actions"]["plan-review"] = dict(id="plan-review", issue=3, stage="plan",
+            status="settled", disposition="approved", plan=self.digest)
+        reason = "Approved file list differs from the recorded scope"
+        response = subprocess.CompletedProcess([], 2, json.dumps({"refusal": reason}), "")
+        status = Mock()
+        with patch("kit.runtime.task_start.review_checkout", return_value=contextlib.nullcontext(self.binding)), \
+             patch("kit.runtime.task_start.git"), patch("kit.runtime.task_start.registered_program", return_value="/kit/test"), \
+             patch("kit.runtime.task_start.subprocess.run", return_value=response) as native:
+            with self.assertRaisesRegex(Refused, reason):
+                self.start(status)
+        native.assert_called_once()
+        self.fence.assert_not_called()
+        status.assert_not_called()
+
+        # a record preparation without a readable refusal is saved for readback, and the Task's scope decision is passed on
+        self.task.update(scopeDecision="d1", scopeDecisions=dict(d1=dict(ruling="keep")))
+        sent = []
+        for code, out in ((2, "not json"), (2, json.dumps({"other": 1})), (2, json.dumps({"refusal": ""})), (1, "oops")):
+            failure = subprocess.CompletedProcess([], code, out, "trace")
+            def record(args, **kwargs):
+                sent.append(json.loads(kwargs["input"]))
+                return failure
+            with self.subTest(code=code, out=out), \
+                 patch("kit.runtime.task_start.review_checkout", return_value=contextlib.nullcontext(self.binding)), \
+                 patch("kit.runtime.task_start.git"), patch("kit.runtime.task_start.registered_program", return_value="/kit/test"), \
+                 patch("kit.runtime.task_start.subprocess.run", side_effect=record):
+                with self.assertRaisesRegex(Refused, rf"requires readback \(exit {code}, log [0-9a-f]{{64}}"):
+                    self.start(status)
+        self.assertEqual([row["scopeDecision"] for row in sent], [dict(ruling="keep")] * 4)
+        self.fence.assert_not_called()
+        del self.task["scopeDecision"]
+
+        # Criteria 2783/1-3: a refused start leaves the status unchanged and names the Task; once corrected it starts.
+        def attempt(exit_code, status):
+            def run(args, **kwargs):
+                if "input" in kwargs:
+                    return subprocess.CompletedProcess(args, 0, json.dumps(dict(branch="issue-3-record")), "")
+                return subprocess.CompletedProcess(args, exit_code, b"", b"correct-requirement")
+            with patch("kit.runtime.task_start.review_checkout", return_value=contextlib.nullcontext(self.binding)), \
+                 patch("kit.runtime.task_start.git"), patch("kit.runtime.task_start.registered_program", return_value="/kit/start"), \
+                 patch("kit.runtime.task_start.subprocess.run", side_effect=run):
+                return self.start(status)
+        unread = Mock(return_value="Planned")
+        with self.assertRaisesRegex(Refused, r"refused Task 3 \(exit 1"):
+            attempt(1, unread)
+        unread.assert_not_called()  # the tracker status is never read as success after a refusal
+        with self.assertRaisesRegex(Refused, "does not permit development"):
+            attempt(0, Mock(return_value="Planned"))
+        started = attempt(0, Mock(return_value="In Progress"))
+        self.assertEqual((started["status"], started["branch"], started["plan"]), ("In Progress", "issue-3-record", self.digest))

@@ -76,11 +76,11 @@ def worker_task(state, issue, receipt):
     return {}
 
 
-def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new_governor_measurement=False,
-            verified_delivery_head=False,iteration_key=None,existing_qa=False,train_repair=False,repair_worker=None,qa_repair=False):
-    check_epoch(state, epoch)
-    finding=state.get("incidentalFindings",{}).get(cause) if stage=="backlog-filing" and isinstance(cause,str) else None
-    backlog=bool(finding and finding["issue"]==issue and finding["status"]=="awaiting-architect")
+REOPENING_REVIEWS = frozenset(("security","delivery-review","train-provenance","promotion-provenance","principal-review",
+                               "question-sweep","requirement-review","prior-work-review","iteration-conflict-review"))
+
+
+def check_request(state, issue, stage, cause, backlog):
     if not backlog and stage!="iteration-conflict-review" and str(issue) in state.get("landedTasks",{}):
         raise Refused("task already landed")
     if stage in PROJECT_STAGES:
@@ -89,7 +89,9 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
         raise Refused("invalid issue or canonical stage")
     if not isinstance(cause, str) or not 0 < len(cause) <= 256:
         raise Refused("invalid operation identity")
-    stage_key=f"{issue}/{stage}"
+
+
+def check_native_review(state, stage_key):
     native=state.get("nativeReviewWorkers",{}).get(stage_key)
     if native and state["actions"][native]["status"]!="settled":
         raise Refused("prior native reviewer needs reconciliation")
@@ -97,22 +99,115 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
         from .native_review_permits import stopped_native
         if stopped_native(state,stage_key):
             raise Refused("native review stopped and requires the exact corrected candidate authorization")
+
+
+def backlog_prior(state, stage_key, cause):
+    """The finished backlog-filing action for this cause, else the identity fields a retry adds after an interruption."""
+    prior = next((key for key in reversed(state["stages"].get(stage_key, []))
+                  if state["actions"][key]["cause"] == cause), None)
+    if not prior:
+        return None, []
+    previous = state["actions"][prior]
+    if previous.get("disposition") != "interrupted":
+        return previous, []
+    return None, [prior]
+
+
+def iteration_scope(stage, stage_key, iteration_key, verified_delivery_head):
+    """The stage key and identity fields of a project-scope iteration review."""
+    if stage!="iteration-conflict-review":
+        if iteration_key is not None:
+            raise Refused("iteration identity belongs only to iteration conflict review")
+        return stage_key, []
+    if not verified_delivery_head or not isinstance(iteration_key,str) or len(iteration_key)!=64 or any(c not in "0123456789abcdef" for c in iteration_key):
+        raise Refused("iteration review needs its registered project and iteration identity")
+    return f"iteration/{iteration_key}/{stage}", [iteration_key]
+
+
+def adopted_qa_reopens(state, issue, cause, previous, existing_qa):
+    """Whether an adopted PR's approved QA reopens for a new head or a new recheck verdict."""
+    observed=state.get("migrationInventory",{}).get(str(issue),{})
+    from .issue_team import adopted_qa_recheck
+    recheck=adopted_qa_recheck(state,issue,observed)
+    return bool(observed.get("pr")==previous["existingPr"] and isinstance(existing_qa,str)
+                and (previous.get("inputHead")!=existing_qa or (recheck and observed.get("head")==existing_qa
+                     and cause.endswith("/recheck/"+recheck) and previous.get("recheckVerdict")!=recheck)))
+
+
+def reopens(state, issue, stage, cause, previous, *, backlog, approved_correction, new_governor_measurement,
+            verified_delivery_head, existing_qa, train_repair, qa_repair=False):
+    """Whether a closed stage may take one more reservation for this cause."""
+    approved = previous["disposition"] == "approved"
+    reopen = (
+        approved_correction is True
+        and ((stage == "development" and cause.startswith("correction/"))
+             or (stage=="refinement" and cause.startswith(("after/","governor/")))
+             or (stage in {"conformance", "qa", "completion"} and cause.startswith("recheck/")))
+        and approved
+    )
+    if (stage == "governor" and new_governor_measurement is True and
+            previous["disposition"] in {"approved", "referred-to-owner"}):
+        reopen = True
+    if backlog and approved:
+        reopen=True
+    if existing_qa and stage=="qa" and previous.get("existingPr") and approved:
+        reopen = adopted_qa_reopens(state, issue, cause, previous, existing_qa)
+    if (train_repair or qa_repair) and stage=="development" and previous.get("repairPr") and approved:
+        observed = state.get("migrationInventory", {}).get(str(issue), {})
+        reopen = (previous["repairPr"] == observed.get("pr") and previous.get("head") == observed.get("head")
+                  and previous["inputHead"] != observed.get("head"))
+    task=state.get("tasks",{}).get(str(issue),{})
+    decision=task.get("scopeDecision")
+    if (decision and decision in task.get("scopeDecisions",{}) and cause=="successor/"+decision
+            and stage in {"refinement","plan","development","conformance","qa","completion"}
+            and approved):
+        reopen=True
+    if stage in REOPENING_REVIEWS and verified_delivery_head and approved:
+        reopen = True
+    return reopen
+
+
+def reservation_task(state, issue, stage, *, backlog, project_scope, existing_qa, train_repair, repair_worker, qa_repair=False):
+    """The registered task whose frozen history bounds this reservation."""
+    task = {} if backlog or project_scope else state.get("tasks", {}).get(str(issue), {})
+    migrated=state.get("migrationInventory",{}).get(str(issue))
+    if not backlog and not project_scope and not task and migrated:
+        task=migrated.get("registration",{})
+        repair_choice = stage == "governor" and repair_worker and worker_task(state, issue, repair_worker).get("active") == repair_worker
+        standalone = (existing_qa and stage=="qa") or ((train_repair or qa_repair) and stage=="development") or repair_choice
+        if not standalone and (stage!="delivery-review" or "historyBaseline" not in task):
+            raise Refused("existing PR requires its original delivery history")
+    return task
+
+
+def stage_turns(state, stage, stage_key, task, *, existing_qa, train_repair, repair_worker):
+    """Turns still available in the stage: the frozen baseline, one for an unfrozen existing PR, else five."""
+    if task.get("scope_evidence") and "historyBaseline" not in task:
+        raise BudgetExhausted("historical stage evidence required")
+    available = task["historyBaseline"]["remaining"].get(stage,0) if "historyBaseline" in task else 5
+    if (train_repair or repair_worker) and "historyBaseline" not in task:
+        available = 1
+    if type(available)==int:
+        available-=state.get("nativeReviewCharges",{}).get(stage_key,0)
+    return available
+
+
+def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new_governor_measurement=False,
+            verified_delivery_head=False,iteration_key=None,existing_qa=False,train_repair=False,repair_worker=None,qa_repair=False):
+    check_epoch(state, epoch)
+    finding=state.get("incidentalFindings",{}).get(cause) if stage=="backlog-filing" and isinstance(cause,str) else None
+    backlog=bool(finding and finding["issue"]==issue and finding["status"]=="awaiting-architect")
+    check_request(state, issue, stage, cause, backlog)
+    stage_key=f"{issue}/{stage}"
+    check_native_review(state, stage_key)
     identity_fields=[state["project"],issue,stage,cause]
     if backlog:
-        prior = next((key for key in reversed(state["stages"].get(stage_key, []))
-                      if state["actions"][key]["cause"] == cause), None)
-        if prior:
-            previous = state["actions"][prior]
-            if previous.get("disposition") != "interrupted":
-                return previous
-            identity_fields.append(prior)
-    if stage=="iteration-conflict-review":
-        if not verified_delivery_head or not isinstance(iteration_key,str) or len(iteration_key)!=64 or any(c not in "0123456789abcdef" for c in iteration_key):
-            raise Refused("iteration review needs its registered project and iteration identity")
-        stage_key=f"iteration/{iteration_key}/{stage}"
-        identity_fields.append(iteration_key)
-    elif iteration_key is not None:
-        raise Refused("iteration identity belongs only to iteration conflict review")
+        previous, extra = backlog_prior(state, stage_key, cause)
+        if previous:
+            return previous
+        identity_fields += extra
+    stage_key, extra = iteration_scope(stage, stage_key, iteration_key, verified_delivery_head)
+    identity_fields += extra
     identity=json.dumps(identity_fields,separators=(",",":"))
     action_id = hashlib.sha256(identity.encode()).hexdigest()
     if action_id in state["actions"]:
@@ -126,55 +221,15 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
             raise Refused("prior delivery needs reconciliation")
         if previous["disposition"] == "exhausted":
             raise BudgetExhausted("stage limit reached")
-        reopen = (
-            approved_correction is True
-            and ((stage == "development" and cause.startswith("correction/"))
-                 or (stage=="refinement" and cause.startswith(("after/","governor/")))
-                 or (stage in {"conformance", "qa", "completion"} and cause.startswith("recheck/")))
-            and previous["disposition"] == "approved"
-        )
-        if (stage == "governor" and new_governor_measurement is True and
-                previous["disposition"] in {"approved", "referred-to-owner"}):
-            reopen = True
-        if backlog and previous["disposition"]=="approved":
-            reopen=True
-        if existing_qa and stage=="qa" and previous.get("existingPr") and previous["disposition"]=="approved":
-            observed=state.get("migrationInventory",{}).get(str(issue),{})
-            from .issue_team import adopted_qa_recheck
-            recheck=adopted_qa_recheck(state,issue,observed)
-            reopen=(observed.get("pr")==previous["existingPr"] and isinstance(existing_qa,str)
-                    and (previous.get("inputHead")!=existing_qa or (recheck and observed.get("head")==existing_qa
-                         and cause.endswith("/recheck/"+recheck) and previous.get("recheckVerdict")!=recheck)))
-        if (train_repair or qa_repair) and stage=="development" and previous.get("repairPr") and previous["disposition"]=="approved":
-            observed = state.get("migrationInventory", {}).get(str(issue), {})
-            reopen = (previous["repairPr"] == observed.get("pr") and previous.get("head") == observed.get("head")
-                      and previous["inputHead"] != observed.get("head"))
-        task=state.get("tasks",{}).get(str(issue),{})
-        decision=task.get("scopeDecision")
-        if (decision and decision in task.get("scopeDecisions",{}) and cause=="successor/"+decision
-                and stage in {"refinement","plan","development","conformance","qa","completion"}
-                and previous["disposition"]=="approved"):
-            reopen=True
-        if stage in {"security","delivery-review","train-provenance","promotion-provenance","principal-review","question-sweep","requirement-review","prior-work-review","iteration-conflict-review"} and verified_delivery_head and previous["disposition"] == "approved":
-            reopen = True
+        reopen = reopens(state, issue, stage, cause, previous, backlog=backlog, approved_correction=approved_correction,
+                         new_governor_measurement=new_governor_measurement, verified_delivery_head=verified_delivery_head,
+                         existing_qa=existing_qa, train_repair=train_repair, qa_repair=qa_repair)
         if previous["disposition"] in TERMINAL and not reopen:
             raise Refused("stage is closed")
-    project_scope=stage=="iteration-conflict-review"
-    task = {} if backlog or project_scope else state.get("tasks", {}).get(str(issue), {})
-    migrated=state.get("migrationInventory",{}).get(str(issue))
-    if not backlog and not project_scope and not task and migrated:
-        task=migrated.get("registration",{})
-        repair_choice = stage == "governor" and repair_worker and worker_task(state, issue, repair_worker).get("active") == repair_worker
-        standalone = (existing_qa and stage=="qa") or ((train_repair or qa_repair) and stage=="development") or repair_choice
-        if not standalone and (stage!="delivery-review" or "historyBaseline" not in task):
-            raise Refused("existing PR requires its original delivery history")
-    if task.get("scope_evidence") and "historyBaseline" not in task:
-        raise BudgetExhausted("historical stage evidence required")
-    available = task["historyBaseline"]["remaining"].get(stage,0) if "historyBaseline" in task else 5
-    if (train_repair or repair_worker) and "historyBaseline" not in task:
-        available = 1
-    if type(available)==int:
-        available-=state.get("nativeReviewCharges",{}).get(stage_key,0)
+    task = reservation_task(state, issue, stage, backlog=backlog, project_scope=stage=="iteration-conflict-review",
+                            existing_qa=existing_qa, train_repair=train_repair, repair_worker=repair_worker, qa_repair=qa_repair)
+    available = stage_turns(state, stage, stage_key, task, existing_qa=existing_qa, train_repair=train_repair,
+                            repair_worker=repair_worker)
     if type(available)!=int or not 0<=available<=5 or len(history)>=available:
         raise BudgetExhausted("stage limit reached")
     action = {

@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 from kit.runtime.authority import canonical
 from kit.runtime.dispatch import Refused
 from kit.runtime.plans import save_bytes,read_plan
-from kit.runtime.promotion_finish import finish
+from kit.runtime.promotion_finish import finish,STAGES,_Stage
 from kit.runtime.promotion_record import final_description,promote_verified,publish_final_description
 
 
@@ -69,9 +69,10 @@ class PromotionFinishTests(unittest.TestCase):
                 for code,manual,expected in [(0,[],"merge-verified-train"),(0,[1],"reject-train"),(2,[],"reject-train")]:
                     with self.subTest(step=step,code=code,manual=manual):
                         packet=dict(body="body",report=dict(exit=code,manual=manual))
-                        _,result,_=finish({},dict(train=dict(body="body")),"slot",
-                            dict(next=step,publication={},metadata={},provenance="prior"),{},Path(tmp),None,None,None,None,
-                            Mock(side_effect=AssertionError("unexpected agent dispatch")),measure=Mock(return_value=packet))
+                        stage=_Stage(binding={},observation=dict(train=dict(body="body")),slot="slot",
+                                     candidate=dict(next=step,publication={},metadata={},provenance="prior"),
+                                     storage=Path(tmp),measure=Mock(return_value=packet))
+                        _,result,_=STAGES[step](stage)
                         if step in {"reconcile-promotion-provenance-limit","correct-train-description"}:
                             self.assertEqual((result["next"],result["rejection"]),("reject-train","prior"))
                         else:
@@ -215,6 +216,61 @@ class PromotionFinishTests(unittest.TestCase):
             send.assert_called_once()
             assess.assert_not_called()
             self.assertEqual(fence.call_count,2)
+
+    def test_each_unfinished_merge_or_unverified_readback_keeps_the_train_from_being_reported_merged(self):
+        from kit.runtime.promotion_record import TrainRejected
+        from kit.runtime.pull_review import ReviewEvidenceChanged
+        head,base = "a"*40,"b"*40
+        train = dict(pr=17,head=head,base=base,body="1"*64,merge=None)
+        hosted = dict(branch="train/x",train=train)
+        landed = dict(branch="train/x",train=dict(train,merge="d"*40))
+        done = dict(verified_merge="d"*40,left=[],verified_tasks=[])
+        record = Mock(return_value=dict(included=[dict(pr=3)]))
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = Path(tmp)
+            def step(next_step,*,observe=None,**injected):
+                return finish({},copy.deepcopy(hosted),"slot",dict(next=next_step,publication={},metadata="m",provenance="p"*64,descriptionIntent=dict(publication={},metadata="m")),
+                              {},storage,3,record,observe or Mock(return_value=copy.deepcopy(landed)),Mock(),Mock(),**injected)
+            merge = lambda binding,obs,prep,storage,lock:done
+            _,pending,result = step("merge-verified-train",member_checks=Mock(return_value=None),merge=Mock())
+            self.assertEqual((pending["next"],result),("merge-verified-train",None))
+            failed = {"3":dict(pr=3)}
+            _,dropped,_ = step("merge-verified-train",member_checks=Mock(return_value=failed),merge=Mock())
+            self.assertEqual((dropped["next"],dropped["failedMembers"]),("drop-failed-member-checks",failed))
+            _,rejected,_ = step("merge-verified-train",member_checks=Mock(return_value={}),
+                                merge=Mock(side_effect=TrainRejected("train conflicts")))
+            self.assertEqual(rejected["next"],"reject-train")
+            self.assertEqual(json.loads(read_plan(storage,rejected["rejection"]))["reason"],"train conflicts")
+            _,waiting,result = step("merge-verified-train",member_checks=Mock(return_value={}),merge=Mock(return_value=None))
+            self.assertEqual((waiting["next"],result),("merge-verified-train",None))
+            observation,candidate,result = step("merge-verified-train",member_checks=Mock(return_value={}),merge=merge)
+            self.assertEqual((candidate,result,observation["train"]["merge"]),(None,done,"d"*40))
+            for name,change in (("branch",dict(branch="other")),("head",dict(train=dict(landed["train"],head="c"*40))),
+                                ("merge",dict(train=dict(landed["train"],merge="e"*40))),("left",None),("tasks",None),
+                                ("no train",dict(train=None))):
+                outcome = dict(done,left=[1]) if name=="left" else dict(done,verified_tasks=None) if name=="tasks" else done
+                with self.subTest(name),self.assertRaisesRegex(Refused,"readback is incomplete"):
+                    step("merge-verified-train",member_checks=Mock(return_value={}),merge=Mock(return_value=outcome),
+                         observe=Mock(return_value=dict(landed,**(change or {}))))
+            for name in ("reconcile-promotion-provenance-limit","correct-train-description"):
+                with self.subTest(name):
+                    _,rejection,_ = step(name)
+                    self.assertEqual((rejection["next"],rejection["rejection"]),("reject-train","p"*64))
+            with self.assertRaisesRegex(Refused,"unknown final promotion stage"):
+                step("mystery")
+            for name,stage in STAGES.items():
+                with self.subTest(name),patch.dict(STAGES,{name:Mock(return_value="done")}):
+                    self.assertEqual(step(name),"done")
+            packet = dict(body="2"*64,report=dict(exit=0,manual=[]))
+            with self.assertRaisesRegex(ReviewEvidenceChanged,"body changed during its provenance check"):
+                step("review-train-provenance",measure=Mock(return_value=packet))
+            _,verified,_ = step("review-train-provenance",measure=Mock(return_value=dict(packet,body=train["body"])))
+            self.assertEqual((verified["next"],verified["provenanceReport"]),("merge-verified-train",dict(body=train["body"])))
+            _,bad,_ = step("review-train-provenance",measure=Mock(return_value=dict(packet,body=train["body"],report=dict(exit=2,manual=[]))))
+            self.assertEqual(bad["next"],"reject-train")
+            with self.assertRaisesRegex(ReviewEvidenceChanged,"differs from its writer's readback"):
+                step("publish-final-description",write=Mock(return_value="x"*64),
+                     observe=Mock(return_value=dict(landed,train=dict(train,body="y"*64))))
 
     def test_final_record_uses_measured_timing_and_named_baseline_bugs(self):
         with tempfile.TemporaryDirectory() as tmp:

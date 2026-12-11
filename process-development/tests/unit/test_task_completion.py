@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from kit.runtime.plans import save_bytes
 from kit.runtime.task_completion import complete_task
-from kit.runtime.task_publication import TaskPublication,amend_description
+from kit.runtime.task_publication import TaskPublication,_Turn,amend_description
 from kit.runtime.dispatch import Refused
 from kit.runtime.workflow import authorize_stage
 from test_effects import MemoryStore
@@ -34,8 +34,11 @@ class TaskCompletionTests(unittest.TestCase):
                     job=TaskPublication(dict(machine="m",witness=tmp+"/head",worktree=tmp,
                                         targets=dict(completion=dict(role="application-architect",harness="claude"))),store,lambda:True)
                     try:
-                        with patch("kit.runtime.task_publication.project_binding",return_value=dict(slug="r")):
-                            job.advance(complete=Mock(return_value=result))
+                        state=store.read()[1]
+                        task=state["tasks"]["7"]
+                        turn=_Turn(binding=dict(slug="r"),state=state,key="7",task=task,issue=7,witness=Path(tmp)/"head",
+                                   starting=False,funcs={},measured_tip=None,fence=job._fence(state,"7",task))
+                        job._record(turn,job._metadata_changes(turn,result))
                     finally:
                         job.close()
                     task=store.state["tasks"]["7"]

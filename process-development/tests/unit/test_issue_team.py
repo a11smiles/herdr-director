@@ -491,3 +491,355 @@ class ArchitectStageTests(unittest.TestCase):
             (lead/"stage-out"/("a"*64)/"ack.json").write_text("ack")
             self.assertEqual((stage/"outbox"/"ack.json").read_text(),"ack")
             self.assertIn("a"*64,packet["workspace"])
+
+
+class ArchitectLaunchTests(unittest.TestCase):
+    """The architect's terminal is launched with only its own grant, mailbox and read-only checkout."""
+
+    def setUp(self):
+        self.state=new_state("org/repo")
+        self.state.update(epoch=2,owner=dict(machine="local",terminal="director"),
+                          tasks={"7":dict(criteria=["works"],scope_evidence="e")})
+        self.cfg=dict(machine="local",project="org/repo",worktree="/work",checkoutRoot="/co",workerImage="img",
+                      targets=dict(refinement=dict(harness="claude",role="architect",model="m")))
+        self.store=Mock()
+        self.store.read.return_value=("tip",self.state)
+        self.channel=SimpleNamespace(cfg=self.cfg,enabled=lambda:True,store=self.store,team_transport=None,
+                                     broker=SimpleNamespace(capacity=None))
+
+    def launch(self,action,patches=()):
+        """Run the transport that assign() hands to deliver() and return the herdr helper call."""
+        import tempfile
+        from pathlib import Path
+        from contextlib import ExitStack
+        from kit.runtime.issue_team import assign
+        seen={}
+        def deliver(store,issue,stage,cause,epoch,transport,admit):
+            seen["admit"]=admit
+            return transport(action)
+        with tempfile.TemporaryDirectory() as tmp,ExitStack() as stack:
+            target=Path(tmp)/"area"/"checkout"
+            (target.parent/"grant").mkdir(parents=True)
+            enter=stack.enter_context
+            enter(patch("kit.runtime.issue_team.deliver",deliver))
+            enter(patch("kit.runtime.config.project_binding",return_value={}))
+            enter(patch("kit.runtime.workspace.checkout",return_value=target))
+            enter(patch("kit.runtime.workspace.mount_checkout",side_effect=lambda w,i,t,writable:w))
+            enter(patch("kit.runtime.issue_team.launch_argv",return_value=["agent"]))
+            enter(patch("kit.runtime.issue_team.worker_argv",return_value=["run","img","agent"]))
+            enter(patch("kit.runtime.issue_team.provision",return_value=["run","img","local"]))
+            enter(patch("kit.runtime.issue_team.issue_grant",side_effect=lambda cfg,a,w,criteria:w))
+            enter(patch("kit.runtime.issue_team.governed_command",side_effect=lambda spec,w,image,grant:w))
+            enter(patch("kit.runtime.issue_team.granted_launch"))
+            helper=enter(patch("kit.runtime.issue_team.helper",return_value="cmd"))
+            enter(patch("kit.runtime.issue_team.send_herdr",side_effect=lambda value:value))
+            for item in patches:
+                enter(item)
+            result=assign(self.channel,7,self.state)
+            self.assertIn("admit",seen)
+            self.mailbox=(target.parent/"grant"/"team-replies").is_dir()
+        return result,helper,target.parent
+
+    def test_fresh_issue_gets_a_governed_architect_with_a_private_mailbox(self):
+        action=dict(id="a"*40,epoch=2)
+        result,helper,area=self.launch(action,[patch("kit.runtime.worker_receipts.source_for",
+                                                     return_value=dict(repository="/r",revision="r"))])
+        self.assertEqual(result,"cmd")
+        command=helper.call_args.args[4]
+        self.assertIn("--env=PROCESS_ISSUE_TEAM_MAILBOX=1",command)
+        self.assertIn(f"type=bind,source={area/'stage-out'},target=/run/team-stage-out",command)
+        self.assertLess(command.index("--env=PROCESS_ISSUE_TEAM_MAILBOX=1"),command.index("img"))
+        self.assertEqual(helper.call_args.args[:2],("director","architect-"+"a"*20))
+        self.assertTrue(self.mailbox)
+
+    def test_automatic_sources_and_local_inference_pin_the_prepared_revision(self):
+        self.cfg.update(automaticSources=True)
+        self.cfg["targets"]["refinement"]["localInference"]=True
+        action=dict(id="b"*40,epoch=2,assignedAgent=dict(model="override"))
+        prepare=patch("kit.runtime.task_source.prepare_source",return_value=dict(revision="pin"))
+        materialize=patch("kit.runtime.task_source.materialize_source",return_value=dict(repository="/r",revision="pin"))
+        with prepare as prepared,materialize:
+            _,helper,_=self.launch(action)
+        prepared.assert_called_once()
+        self.assertIn("local",helper.call_args.args[4])
+
+    def test_returning_pr_launches_from_its_pull_head_and_a_lost_owner_refuses(self):
+        self.state["migrationInventory"]={"7":dict(pr=8,head="h"*40)}
+        evidence=patch("kit.runtime.pull_review.task_evidence",return_value=dict(criteria=[dict(text="c")]))
+        materialize=patch("kit.runtime.task_source.materialize_source",return_value=dict(repository="/r",revision="h"))
+        with evidence as found,materialize as pinned:
+            self.launch(dict(id="c"*40,epoch=2))
+        self.assertEqual(pinned.call_args.args[1],dict(revision="h"*40,ref="refs/pull/8/head"))
+        found.assert_called_once()
+        self.state["owner"]={"machine":"local","terminal":"other"}
+        stale=dict(self.state,owner=dict(machine="local",terminal="director"))
+        self.store.read.return_value=("tip",stale)
+        with self.assertRaises(Refused):
+            self.launch(dict(id="c"*40,epoch=2))
+
+
+class TeamAdmissionTests(unittest.TestCase):
+    def setUp(self):
+        self.state=new_state("org/repo")
+        self.state.update(epoch=2,owner=dict(machine="local",terminal="director"),
+                          tasks={"7":dict(scope_evidence="e",stage="plan")})
+        self.channel=SimpleNamespace(cfg=dict(machine="local"),enabled=lambda:True,broker=SimpleNamespace(capacity=None))
+
+    def test_a_team_is_refused_without_its_director_a_selected_issue_or_after_delivery(self):
+        self.channel.enabled=lambda:False
+        with self.assertRaisesRegex(Refused,"lost its project Director"):
+            admit_team(self.channel,self.state,7,2)
+        self.channel.enabled=lambda:True
+        with self.assertRaisesRegex(Refused,"requires a selected issue"):
+            admit_team(self.channel,self.state,8,2)
+        self.state["tasks"]["7"]["stage"]="done"
+        with self.assertRaisesRegex(Refused,"already finished"):
+            admit_team(self.channel,self.state,7,2)
+        self.state["tasks"]["7"]["stage"]="plan"
+        self.state["taskIntakePaused"]=True
+        with self.assertRaisesRegex(Refused,"paused"):
+            admit_team(self.channel,self.state,7,2)
+
+    def test_a_new_team_waits_for_project_capacity_the_iteration_and_owner_release(self):
+        from kit.runtime.admission import LaunchHeld
+        from kit.runtime.broker import CapacityFull
+        self.state["tasks"]["6"]=dict(slotEpoch=2,stage="development")
+        self.channel.broker=SimpleNamespace(capacity=lambda:(1,set()),check_iteration=Mock(side_effect=Refused("outside iteration")))
+        with self.assertRaises(CapacityFull):
+            admit_team(self.channel,self.state,7,2)
+        self.channel.broker.capacity=lambda:(2,set())
+        with self.assertRaisesRegex(Refused,"outside iteration"):
+            admit_team(self.channel,self.state,7,2)
+        self.channel.broker.check_iteration=Mock()
+        self.state["instructionConflicts"]={"c":dict(scope="project",topic="scope",current="a",proposed="b")}
+        with self.assertRaises(LaunchHeld):
+            admit_team(self.channel,self.state,7,2)
+        self.assertEqual(self.state["actions"],{})
+        del self.state["instructionConflicts"]
+        self.assertEqual(admit_team(self.channel,self.state,7,2)["stage"],"issue-team")
+        self.channel.broker.check_iteration.assert_called_with(7)
+
+    def test_a_ready_pr_keeps_its_team_unless_the_train_rejected_its_head(self):
+        from kit.runtime.issue_team import record_team_verdict
+        self.state["migrationInventory"]={"7":dict(next="resume-existing-pr",pr=8,head="b"*40)}
+        old=admit_team(self.channel,self.state,7,2)
+        record_team_verdict(self.state,7,dict(action="review",status="Ready"),approved=True)
+        self.assertEqual(admit_team(self.channel,self.state,7,2)["id"],old["id"])
+
+
+class TeamMailboxTests(unittest.TestCase):
+    def setUp(self):
+        self.state=new_state("org/repo")
+        self.state.update(epoch=2,owner=dict(machine="local",terminal="director"),
+                          migrationInventory={"7":dict(next="resume-existing-pr",pr=8,head="a"*40)})
+        self.cfg=dict(machine="local",targets=dict(refinement=dict(role="architect")),witness="/w/head",
+                      project="org/repo",worktree="/work")
+        self.channel=SimpleNamespace(cfg=self.cfg,enabled=lambda:True,broker=SimpleNamespace(capacity=None),
+                                     store=Mock())
+        self.lead=admit_team(self.channel,self.state,7,2)
+        self.lead.update(status="acknowledged",terminal="lead")
+
+    def test_resume_reports_status_and_the_latest_failed_review(self):
+        from kit.runtime.issue_team import team_feedback
+        reply=member_request(self.channel,None,self.state,self.lead,dict(operation="resume",nonce="n"))
+        self.assertEqual((reply["issue"],reply["stage"],reply["feedback"]),(7,"qa",None))
+        with patch("kit.runtime.worker_receipts.load_review",return_value="finding") as load:
+            rows=[dict(id="old",status="settled",disposition="exhausted",finding="x",settledAt=1),
+                  dict(id="new",status="settled",disposition="revision-required",finding="y",settledAt=2),
+                  dict(id="ok",status="settled",disposition="approved",settledAt=3)]
+            self.assertEqual(team_feedback(self.cfg,rows),"finding")
+            self.assertEqual(load.call_args.args[1]["id"],"new")
+
+    def test_feedback_falls_back_to_the_signed_conformance_and_qa_assessments(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from kit.runtime.issue_team import team_feedback
+        from kit.runtime.plans import save_bytes
+        with tempfile.TemporaryDirectory() as tmp:
+            self.cfg["witness"]=str(Path(tmp)/"head")
+            native=Path(self.cfg["witness"]).with_suffix(".native-reviews")
+            qa=Path(self.cfg["witness"]).with_suffix(".qa-evidence")
+            ids={name:save_bytes(root,json.dumps(dict(verdict=name)).encode())
+                 for name,root in (("conformance",native),("qa",qa))}
+            base=dict(status="settled",disposition="revision-required")
+            self.assertEqual(team_feedback(self.cfg,[dict(base,adoptedConformance={"pr":8},assessment=ids["conformance"])]),
+                             dict(verdict="conformance"))
+            self.assertEqual(team_feedback(self.cfg,[dict(base,existingPr=8,assessment=ids["qa"])]),dict(verdict="qa"))
+            self.assertIsNone(team_feedback(self.cfg,[dict(base)]))
+
+    def test_a_local_stage_reply_carries_the_architect_assignment_and_clears_ci_wait(self):
+        import tempfile
+        from pathlib import Path
+        self.state["migrationInventory"]={}
+        self.state["tasks"]={"7":dict(stage="plan",criteria=["c"])}
+        self.channel.dispatch_member=Mock(return_value=dict(id="a"*64,architectRequest=dict(selfStage="refinement")))
+        with tempfile.TemporaryDirectory() as tmp:
+            area=Path(tmp)
+            (area/"waiting-ci").write_text("{}")
+            reply=member_request(self.channel,area,self.state,self.lead,dict(operation="dispatch-role",issue=7,
+                                                                           role="architect",nonce="n"))
+            self.assertFalse((area/"waiting-ci").exists())
+        self.assertEqual(reply["assignment"]["outbox"],"/run/team-stage-out/"+"a"*64)
+
+    def test_a_published_security_review_is_fenced_against_a_changed_assignment(self):
+        from kit.runtime.issue_team import delegate_security
+        self.state["tasks"]={"7":dict(publication=dict(head="h"))}
+        live=dict(self.state,tasks={"7":dict(publication=dict(head="other"))})
+        self.channel.store.read.return_value=(0,live)
+        def security(cfg,store,capacity,enabled,binding,state,issue,storage,fence):
+            fence()
+        with patch("kit.runtime.config.project_binding",return_value={}),patch("kit.runtime.reviewer_launch.run_task_security",security):
+            with self.assertRaisesRegex(Refused,"assignment changed"):
+                delegate_security(self.channel,self.state,7)
+
+    def test_a_returning_pr_awaiting_gates_hands_the_architect_its_completion_check(self):
+        from kit.runtime.issue_team import team_status
+        self.state["migrationInventory"]["7"]["completionCheck"]=dict(next="resolve-existing-pr-gates",pr=8)
+        self.state["actions"]["qa"]=dict(issue=7,stage="qa",existingPr=8,inputHead="a"*40,status="settled",
+                                         disposition="approved")
+        self.assertEqual(team_status(self.channel,self.state,7)["nextAction"]["next"],"resolve-existing-pr-gates")
+
+    def test_a_criterion_rejection_published_by_the_architect_returns_that_review(self):
+        from kit.runtime.issue_team import rejected_criterion
+        self.state["actions"]["review"]=dict(id="review",issue=7)
+        self.lead.update(criterionRejection="review",reviewVerdict=dict(action="review",pr=8,head="a"*40))
+        pull=self.state["migrationInventory"]["7"]
+        self.assertEqual(rejected_criterion(self.state,7,pull)["id"],"review")
+        self.lead["reviewVerdict"]["head"]="b"*40
+        self.assertIsNone(rejected_criterion(self.state,7,pull))
+
+
+class TeamWatchTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.area=Path(self.tmp.name)
+        self.state=new_state("org/repo")
+        self.state.update(epoch=2,owner=dict(machine="local",terminal="director"),
+                          migrationInventory={"7":dict(next="resume-existing-pr",pr=8,head="a"*40)})
+        self.cfg=dict(machine="local",project="org/repo",worktree="/work",checkoutRoot=self.tmp.name)
+        self.channel=SimpleNamespace(cfg=self.cfg,enabled=lambda:True,broker=SimpleNamespace(capacity=None),
+                                     store=Mock(),mailbox_jobs={},assign_team=Mock(),mailboxes=Mock())
+        self.lead=admit_team(self.channel,self.state,7,2)
+        self.lead.update(status="acknowledged",terminal="lead",reviewVerdict=dict(action="v"))
+        self.channel.store.read.return_value=("tip",self.state)
+
+    def test_ci_is_rechecked_once_a_minute_and_wakes_the_architect_on_green_or_a_moved_head(self):
+        import json
+        import time
+        from kit.runtime.issue_team import ci_wakeup
+        from kit.runtime.pull_review import ReviewTargetChanged
+        self.assertIsNone(ci_wakeup(self.channel,self.area))
+        wait=self.area/"waiting-ci"
+        def arm(**extra):
+            wait.unlink(missing_ok=True)
+            wait.write_text(json.dumps(dict(pr=8,head="a"*40,nonce="n",**extra)))
+        arm(checkAt=int(time.time())+100)
+        self.assertIsNone(ci_wakeup(self.channel,self.area))
+        with patch("kit.runtime.config.project_binding"),patch("kit.runtime.pull_review.inspect_pull") as inspect:
+            inspect.return_value=dict(draft=False,checkRollup="PENDING",pendingChecks=["x"])
+            arm()
+            self.assertIsNone(ci_wakeup(self.channel,self.area))
+            self.assertGreater(json.loads(wait.read_text())["checkAt"],time.time())
+            inspect.side_effect=ReviewTargetChanged("moved")
+            arm()
+            self.assertEqual(ci_wakeup(self.channel,self.area),"n")
+
+    def test_the_architect_is_only_woken_by_its_own_live_terminal_and_a_plan_gate_wakes_it_again(self):
+        from kit.runtime.issue_team import wake_architect
+        import copy
+        self.state["migrationInventory"]["7"]["planGate"]=dict(approved=True)
+        with patch("kit.runtime.herdr.find_launch",return_value="elsewhere"),patch("kit.runtime.issue_team.subprocess.run") as send:
+            wake_architect(self.channel,self.area,self.state,self.lead)
+            live=copy.deepcopy(self.state)
+            live["actions"][self.lead["id"]]["status"]="settled"
+            self.channel.store.read.return_value=("tip",live)
+            wake_architect(self.channel,self.area,self.state,self.lead)
+            send.assert_not_called()
+            self.assertEqual(list(self.area.glob("wake-*")),[])
+            live["actions"][self.lead["id"]]["status"]="acknowledged"
+            with patch("kit.runtime.herdr.find_launch",return_value="lead"):
+                wake_architect(self.channel,self.area,self.state,self.lead)
+            send.assert_called_once()
+
+    def test_service_collects_failed_mailbox_jobs_and_submits_one_watcher_per_live_lead(self):
+        from kit.runtime.issue_team import service
+        failed=Mock(done=Mock(return_value=True),exception=Mock(return_value=RuntimeError("x")))
+        self.channel.mailbox_jobs={"old":failed,"busy":Mock(done=Mock(return_value=False))}
+        self.channel.mailboxes.submit.return_value=Mock(done=Mock(return_value=False))
+        self.state["issueTeams"]={"7":self.lead["id"]}
+        with patch("builtins.print") as report:
+            service(self.channel)
+            service(self.channel)
+        self.assertEqual(report.call_args_list[0].args[:3],("Issue architect mailbox","old","RuntimeError"))
+        self.assertNotIn("old",self.channel.mailbox_jobs)
+        self.channel.mailboxes.submit.assert_called_once()
+        self.lead["status"]="settled"
+        self.channel.mailbox_jobs.pop(self.lead["id"],None)
+        self.lead["disposition"]="interrupted"
+        service(self.channel)
+        self.assertEqual(self.channel.mailboxes.submit.call_count,2)
+
+    def test_a_watcher_replaces_an_interrupted_lead_and_serves_only_an_acknowledged_one(self):
+        from kit.runtime.issue_team import service_lead
+        with patch("kit.runtime.issue_team.service_request") as request,patch("kit.runtime.issue_team.wake_architect") as wake:
+            self.lead.update(status="settled",disposition="interrupted")
+            service_lead(self.channel,self.state,self.lead)
+            self.channel.assign_team.assert_called_once_with(7,self.state)
+            self.lead.update(status="launched",disposition=None)
+            self.state["tasks"]={"7":dict(active="busy")}
+            service_lead(self.channel,self.state,self.lead)
+            request.assert_not_called()
+            self.lead["status"]="acknowledged"
+            service_lead(self.channel,self.state,self.lead)
+            request.assert_called_once()
+            wake.assert_called_once()
+
+    def test_a_lead_exit_is_settled_only_while_the_project_still_belongs_to_this_director(self):
+        from kit.runtime.issue_team import reconcile_lead_exit
+        gone=Mock(return_value=None)
+        self.channel.enabled=lambda:False
+        self.assertTrue(reconcile_lead_exit(self.channel,self.state,self.lead,observe=gone))
+        self.channel.enabled=lambda:True
+        self.assertFalse(reconcile_lead_exit(self.channel,self.state,self.lead,observe=Mock(return_value=dict(address="other",state="finished"))))
+        moved=dict(self.state,epoch=3)
+        self.channel.store.read.return_value=("tip",moved)
+        self.assertTrue(reconcile_lead_exit(self.channel,self.state,self.lead,observe=gone))
+        self.assertEqual(self.lead["status"],"acknowledged")
+        self.channel.assign_team.assert_not_called()
+
+    def test_a_refused_architect_request_is_answered_with_the_stop_guidance_and_removed(self):
+        import json
+        from uuid import uuid4
+        from kit.runtime.issue_team import service_request
+        (self.area/"outbox").mkdir()
+        (self.area/"grant/team-replies").mkdir(parents=True)
+        first,second=str(uuid4()),str(uuid4())
+        (self.area/"outbox"/("request-"+first)).write_text(json.dumps(dict(operation="resume",nonce=first)))
+        (self.area/"outbox"/"request-wrong").write_text(json.dumps(dict(operation="resume",nonce=second)))
+        with patch("kit.runtime.issue_team.member_request",side_effect=Refused("not yours")):
+            service_request(self.channel,self.area,self.state,self.lead)
+        reply=json.loads((self.area/"grant/team-replies"/first).read_text())
+        self.assertEqual((reply["accepted"],reply["stop"]),(False,dict(reason="not yours")))
+        self.assertFalse((self.area/"outbox"/("request-"+first)).exists())
+        self.assertTrue((self.area/"outbox/request-wrong").exists())
+
+    def test_only_the_current_acknowledged_architect_is_served_and_unpaused_intake_never_blocks(self):
+        import json
+        from uuid import uuid4
+        from kit.runtime.issue_team import intake_blocks_member,service_request
+        self.assertFalse(intake_blocks_member(self.state,7))
+        packet=dict(operation="resume",issue=7,nonce="n")
+        with self.assertRaisesRegex(Refused,"current issue architect"):
+            member_request(self.channel,self.area,self.state,dict(self.lead,epoch=1),packet)
+        (self.area/"outbox").mkdir()
+        (self.area/"grant/team-replies").mkdir(parents=True)
+        stale,fresh=str(uuid4()),str(uuid4())
+        (self.area/"outbox"/"request-wrong").write_text(json.dumps(dict(operation="resume",nonce=stale)))
+        (self.area/"outbox"/("request-"+fresh)).write_text(json.dumps(dict(operation="resume",nonce=fresh)))
+        with patch("kit.runtime.issue_team.member_request",return_value={}):
+            service_request(self.channel,self.area,self.state,self.lead)
+        self.assertEqual(sorted(path.name for path in (self.area/"grant/team-replies").iterdir()),[fresh])

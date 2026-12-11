@@ -3,8 +3,8 @@ import unittest
 
 from kit.runtime.director import occupied_issues
 from kit.runtime.review_repair import RepairCriteriaMissing
-from kit.runtime.scope_intake import register_selected
-from test_effects import MemoryStore
+from kit.runtime.scope_intake import register_selected, start_group
+from test_effects import MemoryStore, intake_context
 
 
 class ProjectSlotReservationTests(unittest.TestCase):
@@ -22,11 +22,12 @@ class ProjectSlotReservationTests(unittest.TestCase):
                         if sibling_reads == invalid_read:
                             raise RepairCriteriaMissing("missing numbered criterion")
                     return dict(createdAt="2026-12-02T00:00:00Z",closedByPullRequestsReferences=dict(totalCount=0)), ["One result"]
-                result = register_selected(dict(machine="host", witness=root+"/head"), store, dict(slug="r",root=root),
+                ctx = intake_context(dict(machine="host", witness=root+"/head"), store, dict(slug="r",root=root),
                     dict(issues=rows,iteration="week"), [], 1, lambda:True, observe=observe, ready=lambda *_:True,
                     origin="start", capacity=lambda:(3,set()))
-                self.assertEqual(result["issue"], 41)
-                self.assertEqual(occupied_issues(store.state, set()), {41})
+                row = rows[0]
+                candidates = start_group(ctx, row, *observe(ctx.binding, row))
+                self.assertEqual([selected["issue"] for selected, _, _ in candidates], [41])
 
     def test_parent_approval_arriving_mid_selection_releases_earlier_waiting_siblings_in_priority_order(self):
         store=MemoryStore()
@@ -41,11 +42,14 @@ class ProjectSlotReservationTests(unittest.TestCase):
         def observe(binding,row):
             return dict(createdAt="2026-12-02T00:00:00Z",closedByPullRequestsReferences=dict(totalCount=0)),["One result"]
         with tempfile.TemporaryDirectory() as root:
-            selected=register_selected(dict(machine="host",witness=root+"/head"),store,dict(slug="r",root=root),
+            waiting=[dict(issue=n,ready=False,next="await-requirement-review") for n in (41,42)]
+            ctx=intake_context(dict(machine="host",witness=root+"/head"),store,dict(slug="r",root=root),
                 dict(issues=rows,iteration="week"),[],1,lambda:True,observe=observe,coverage=coverage,
-                origin="start",capacity=lambda:(3,set()))
-        self.assertEqual(selected["issue"],41)
-        self.assertEqual(occupied_issues(store.state,set()),{41,42,43})
+                origin="start",capacity=lambda:(3,set()),pending=waiting)
+            row=rows[2]
+            approved=True
+            group=start_group(ctx,row,*observe(ctx.binding,row))
+        self.assertEqual([selected["issue"] for selected,_,_ in group],[41,42,43])
 
     def test_start_reserves_only_available_planned_siblings_before_the_first_architect_launch(self):
         store = MemoryStore()

@@ -36,7 +36,7 @@ class CompletionStatusWriterTests(unittest.TestCase):
             write_status(self.binding,413,"Complete",440,"f"*40,fence)
         fence.assert_not_called()
 
-    def test_writer_at_verified_revision_must_confirm_the_requested_issue_and_status(self):
+    def test_writer_at_verified_revision_must_confirm_the_requested_issue_and_status_and_a_registered_writer_completes(self):
         self.writer.write_text('#!/bin/sh\ngit rev-parse HEAD > "$PROCESS_PROJECT_ROOT/observed"\necho "#414 Status: Complete"\n')
         self.writer.chmod(0o755)
         fence=Mock()
@@ -50,10 +50,7 @@ class CompletionStatusWriterTests(unittest.TestCase):
         self.assertEqual(error.exception.gaps,["missing Head line"])
         fence.assert_called_once_with()
         self.assertEqual(self.git("worktree","list","--porcelain").count("worktree "),1)
-
-    def test_registered_writer_confirms_completion_for_the_assigned_issue(self):
         self.writer.write_text('#!/bin/sh\nprintf "#%s Status: %s\\n" "$1" "$2"\n')
-        self.writer.chmod(0o755)
         fence=Mock()
         write_status(self.binding,413,"Complete",440,self.head,fence)
         fence.assert_called_once_with()

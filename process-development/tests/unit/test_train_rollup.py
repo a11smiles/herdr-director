@@ -123,6 +123,33 @@ class TrainRollupTests(unittest.TestCase):
         reconcile_verified_merge(tracker, 1, verified=True)
         self.assertEqual(tracker.writes, [1])
         self.assertEqual(tracker.links, {(2, 10), (3, 10), (99, 10)})
+        # inconsistent hierarchy or unremoved edges refuse; unready tasks wait
+        def broken(name):
+            tracker = TrackerFixture()
+            if name == "task is not a task":
+                tracker.kinds[1] = "Bug"
+            elif name == "parent lost the child":
+                tracker.children[2] = [4]
+            elif name == "child type unreadable":
+                tracker.kinds[4] = None
+            else:
+                tracker.remove_block = lambda source, target: None
+            return tracker
+        for name, message in (("task is not a task", "inconsistent tracker hierarchy"),
+                              ("parent lost the child", "links disagree"),
+                              ("child type unreadable", "incomplete child type"),
+                              ("edges stay", "dependency removal has not been verified")):
+            with self.subTest(name), self.assertRaisesRegex(Refused, message):
+                reconcile_verified_merge(broken(name), 1, verified=True)
+        waiting = TrackerFixture()
+        waiting.status[1] = "In Progress"
+        reconcile_verified_merge(waiting, 1, verified=True)
+        self.assertEqual((waiting.writes, waiting.status[2]), ([], "In Progress"))
+        orphan = TrackerFixture()
+        orphan.parent.pop(2)
+        orphan.status[2] = "Merged"
+        reconcile_verified_merge(orphan, 1, verified=True)
+        self.assertEqual(orphan.writes, [1])
 
     def test_retry_after_partial_edge_removal(self):
         tracker = TrackerFixture()

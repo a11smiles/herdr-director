@@ -131,39 +131,106 @@ def native_planned(source,n):
         raise Refused(f"conditional status writer refused #{n} (exit {run.returncode})")
 
 
-def recheck_scope(binding,scope,plan,state,read):
+def require_digest(plan,state,n,stage,packet):
+    reference=plan["receipts"][f"{n}/{stage}"]
+    if state["actions"][reference].get("contextDigest")!=packet["digest"]:
+        raise Refused(f"current scope differs from signed {stage} for #{n}")
+
+
+def recheck_requirements(binding,plan,state,work,read):
     from .feature_review import feature_packet
-    from .iteration_conflicts import iteration_packet
-    from .preparation import open_work,preparation_task
     from .requirement_context import requirement_context
-    from .tracker import task_readiness
-    work=open_work(binding,read)
-    tasks=[]
-    def require_digest(n,stage,packet):
-        reference=plan["receipts"][f"{n}/{stage}"]
-        if state["actions"][reference].get("contextDigest")!=packet["digest"]:
-            raise Refused(f"current scope differs from signed {stage} for #{n}")
-    for key,receipt in plan["receipts"].items():
+    for receipt in plan["receipts"].values():
         action=state["actions"][receipt]
         if action["stage"]=="requirement-review":
             n=action["issue"]
             packet=(feature_packet(binding,n,work[0],read=read) if action.get("planningSubject")=="feature"
                     else requirement_context(binding,n,read=read))
-            require_digest(n,"requirement-review",packet)
+            require_digest(plan,state,n,"requirement-review",packet)
+
+
+def recheck_tasks(binding,scope,plan,state,work,read):
+    """Re-measure every observed Task against its signed prior-work review; the packets of the iteration's own Tasks."""
+    from .preparation import preparation_task
+    from .tracker import task_readiness
+    tasks=[]
     for n in plan["observed"]:
         if n in plan["tasks"]:
             measured=task_readiness(binding["root"],n)
             if measured["issue"]!=n or measured["ready"] is not True:
                 raise Refused(f"current Definition of Ready failed for #{n}")
         packet=preparation_task(binding,scope,n,read=read,work=work)
-        require_digest(n,"prior-work-review",packet)
+        require_digest(plan,state,n,"prior-work-review",packet)
         if n in plan["tasks"]:
             tasks.append(packet)
+    return tasks
+
+
+def recheck_scope(binding,scope,plan,state,read):
+    from .iteration_conflicts import iteration_packet
+    from .preparation import open_work
+    work=open_work(binding,read)
+    recheck_requirements(binding,plan,state,work,read)
+    tasks=recheck_tasks(binding,scope,plan,state,work,read)
     if len(tasks)>1:
         cross=iteration_packet(binding,scope,tasks,work[0],read=read)
         action=state["actions"][plan["receipts"]["iteration/"+plan["iterationKey"]+"/iteration-conflict-review"]]
         if action["contextDigest"]!=cross["digest"]:
             raise Refused("native dependencies changed after iteration conflict review")
+
+
+def live_publication(cfg,store,binding,enabled,epoch,plan):
+    """The owned journal state while the Director that planned this publication still owns it with its evidence."""
+    tip,state=owned_state(cfg,store,binding,enabled)
+    if state["epoch"]!=epoch or state.get("retirement"):
+        raise Refused("iteration publication lost the owning Director")
+    for stage,receipt in plan["receipts"].items():
+        action=state["actions"].get(receipt,{})
+        if (state["stages"].get(stage,[])[-1:]!=[receipt] or action.get("status")!="settled"
+                or action.get("disposition")!="approved" or not action.get("assessment")):
+            raise Refused("preparation evidence changed before publishing "+stage)
+    return tip,state
+
+
+def record_publication(store,live,key,plan,n,result):
+    for _ in range(8):
+        tip,state=live()
+        ledger=state.setdefault("iterationPublications",{}).setdefault(key,{})
+        entry=ledger.setdefault(plan["digest"],{})
+        if entry.get(str(n))==result:
+            return
+        entry[str(n)]=result
+        try:
+            store.append(tip,state)
+            return
+        except Conflict:
+            continue
+    raise Conflict("iteration publication needs journal reconciliation")
+
+
+def membership(scope):
+    return sorted((r["issue"],r["kind"],r["parent"],r["iteration"],r["state"],r["item"]) for r in scope["items"])
+
+
+def publish_target(cfg,store,binding,plan,key,n,missing,live,source,read,status,write,signoff):
+    """Move one Todo target to Planned through the status writer; the status it ends with."""
+    _,state=live()
+    before=status(binding,n)
+    if before is None:
+        raise Refused(f"issue #{n} is missing from its project during publication")
+    if before!="Todo":
+        record_publication(store,live,key,plan,n,before)
+        return before
+    if missing and not signoff(cfg,state,binding,plan,read):
+        raise Refused("iteration plan sign-off changed before publication")
+    record_publication(store,live,key,plan,n,"pending")
+    live()
+    write(source,n)
+    after=status(binding,n)
+    if after in {None,"Todo"}:
+        raise Refused(f"missing Planned status readback for #{n}")
+    record_publication(store,live,key,plan,n,after)
+    return after
 
 
 def publish_iteration(cfg,store,binding,scope,report,packets,enabled,*,read=query,checkout=review_checkout,
@@ -180,59 +247,20 @@ def publish_iteration(cfg,store,binding,scope,report,packets,enabled,*,read=quer
         _,initial=owned_state(cfg,store,binding,enabled)
         epoch=initial["epoch"]
         def live():
-            tip,state=owned_state(cfg,store,binding,enabled)
-            if state["epoch"]!=epoch or state.get("retirement"):
-                raise Refused("iteration publication lost the owning Director")
-            for stage,receipt in plan["receipts"].items():
-                action=state["actions"].get(receipt,{})
-                if (state["stages"].get(stage,[])[-1:]!=[receipt] or action.get("status")!="settled"
-                        or action.get("disposition")!="approved" or not action.get("assessment")):
-                    raise Refused("preparation evidence changed before publishing "+stage)
-            return tip,state
+            return live_publication(cfg,store,binding,enabled,epoch,plan)
         _,state=live()
         missing=signed_plans(cfg,state,plan,set(plan["targets"]).intersection(plan["tasks"]))
         if missing and not signoff(cfg,state,binding,plan,read):
             return dict(ready=False,next="await-plan-signoff",issues=sorted(missing),digest=plan["digest"],anchor=plan["anchor"])
         fresh=(observe or iteration_scope)(binding,scope["iteration"],read=read)
-        def measured(s):
-            return sorted((r["issue"],r["kind"],r["parent"],r["iteration"],r["state"],r["item"]) for r in s["items"])
-        if fresh["gaps"] or measured(fresh)!=measured(scope):
+        if fresh["gaps"] or membership(fresh)!=membership(scope):
             raise Refused("iteration membership changed before Planned publication")
         confirm(binding,fresh,plan,state,read)
-        def record(n,result):
-            for _ in range(8):
-                tip,state=live()
-                ledger=state.setdefault("iterationPublications",{}).setdefault(key,{})
-                entry=ledger.setdefault(plan["digest"],{})
-                if entry.get(str(n))==result:
-                    return
-                entry[str(n)]=result
-                try:
-                    store.append(tip,state)
-                    return
-                except Conflict:
-                    continue
-            raise Conflict("iteration publication needs journal reconciliation")
         planned=[]
         preserved=[]
         with checkout(binding) as source:
             for n in plan["targets"]:
-                _,state=live()
-                before=status(binding,n)
-                if before is None:
-                    raise Refused(f"issue #{n} is missing from its project during publication")
-                if before=="Todo":
-                    if missing and not signoff(cfg,state,binding,plan,read):
-                        raise Refused("iteration plan sign-off changed before publication")
-                    record(n,"pending")
-                    live()
-                    write(source,n)
-                    after=status(binding,n)
-                    if after in {None,"Todo"}:
-                        raise Refused(f"missing Planned status readback for #{n}")
-                else:
-                    after=before
-                record(n,after)
+                after=publish_target(cfg,store,binding,plan,key,n,missing,live,source,read,status,write,signoff)
                 if after=="Planned":
                     planned.append(n)
                 else:

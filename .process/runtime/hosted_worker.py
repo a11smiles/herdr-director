@@ -229,6 +229,97 @@ def wait_for_assignment(child, area):
     return 0
 
 
+def start_worker(docker, cid, holder):
+    """Wait for the holder's container id and for its workspace tool; return the container id."""
+    deadline = time.monotonic()+20
+    while time.monotonic()<deadline:
+        ident = cid.read_text().strip() if cid.exists() else ""
+        if re.fullmatch(r"[0-9a-f]{64}",ident):
+            break
+        if holder.poll() is not None:
+            raise RuntimeError("assigned worker exited during startup")
+        time.sleep(0.05)
+    else:
+        raise RuntimeError("assigned worker did not start")
+    await_worker_tool(docker,ident,holder,deadline)
+    return ident
+
+
+def base_environment(harness):
+    env = dict(os.environ)
+    owner=pwd.getpwuid(os.getuid())
+    env.setdefault("USER",owner.pw_name)
+    env.setdefault("SHELL",owner.pw_shell)
+    if harness=="claude":
+        env["DISABLE_AUTOUPDATER"]="1"
+        env["DISABLE_INSTALLATION_CHECKS"]="1"
+    return env
+
+
+def trust_controller_home(harness, env, tmp, cwd, interactive):
+    """Copilot and Claude trust only the freshly-created, private controller session folder."""
+    if harness=="copilot":
+        env["COPILOT_HOME"]=str(Path(tmp)/".copilot")
+        if interactive:
+            # Only the freshly-created empty controller directory is trusted.
+            home=Path(env["COPILOT_HOME"])
+            home.mkdir(mode=0o700)
+            (home/"config.json").write_text(json.dumps({"trusted_folders":[str(cwd.resolve())]}))
+    if harness=="claude":
+        # Keep native credential lookup in the operator's existing scope. Trust and
+        # onboarding belong to the private controller home, never the user's settings.
+        env.setdefault("CLAUDE_SECURESTORAGE_CONFIG_DIR",env.get("CLAUDE_CONFIG_DIR",""))
+        home=Path(tmp)/".claude"
+        home.mkdir(mode=0o700)
+        env["CLAUDE_CONFIG_DIR"]=str(home)
+        (home/".claude.json").write_text(json.dumps({"hasCompletedOnboarding":True,
+            "projects":{str(cwd.resolve()):{"hasTrustDialogAccepted":True}}}))
+
+
+def install_director_instructions(harness, cwd, grant):
+    instructions={"codex":"AGENTS.md","claude":"CLAUDE.md","copilot":".github/copilot-instructions.md"}
+    target=cwd/instructions[harness]
+    target.parent.mkdir(exist_ok=True)
+    shutil.copyfile(Path(grant)/"director.md",target)
+
+
+def run_interactive(cmd, harness, director, grant, tmp, cwd, env):
+    if harness=="codex":
+        state=Path(tmp)/"state"
+        state.mkdir(mode=0o700)
+        cmd[2:2]=["-c","sqlite_home="+json.dumps(str(state))]
+        cmd=restrict_interactive_codex(cmd,cwd,env,director=director)
+    if director:
+        return subprocess.run(cmd,cwd=cwd,env=env).returncode
+    (Path(grant)/"hosted-interactive").touch()
+    stopped=threading.Event()
+    observer=threading.Thread(target=interactive_metrics,args=(grant,Path(tmp),harness,cwd,env,stopped))
+    observer.start()
+    try:
+        with subprocess.Popen(cmd,cwd=cwd,env=env) as child:
+            return wait_for_assignment(child, Path(grant).parent)
+    finally:
+        stopped.set()
+        observer.join()
+
+
+def run_headless(cmd, grant, harness, cwd, env):
+    monitor=Path(__file__).resolve().parents[1]/"scripts/coaching-events.js"
+    with subprocess.Popen(["node",monitor,grant,harness],stdin=subprocess.PIPE) as metrics:
+        status=subprocess.run(cmd,cwd=cwd,env=env,stdin=subprocess.DEVNULL,stdout=metrics.stdin).returncode
+        metrics.stdin.close()
+        return status or metrics.wait()
+
+
+def release_holder(holder):
+    holder.stdin.close()
+    try:
+        holder.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        holder.terminate()
+        holder.wait(timeout=10)
+
+
 def supervise(mode, harness, model, grant, image, options):
     docker = shutil.which("docker")
     if not docker or not re.fullmatch(r"sha256:[a-f0-9]{64}",image):
@@ -241,82 +332,23 @@ def supervise(mode, harness, model, grant, image, options):
         holder = subprocess.Popen([docker,"run","--cidfile",str(cid),*options,image,"/bin/cat"],
                                   stdin=subprocess.PIPE,stdout=subprocess.DEVNULL)
         try:
-            deadline = time.monotonic()+20
-            while time.monotonic()<deadline:
-                ident = cid.read_text().strip() if cid.exists() else ""
-                if re.fullmatch(r"[0-9a-f]{64}",ident):
-                    break
-                if holder.poll() is not None:
-                    raise RuntimeError("assigned worker exited during startup")
-                time.sleep(0.05)
-            else:
-                raise RuntimeError("assigned worker did not start")
-            await_worker_tool(docker,ident,holder,deadline)
-            env = dict(os.environ)
-            owner=pwd.getpwuid(os.getuid())
-            env.setdefault("USER",owner.pw_name)
-            env.setdefault("SHELL",owner.pw_shell)
-            if harness=="claude":
-                env["DISABLE_AUTOUPDATER"]="1"
-                env["DISABLE_INSTALLATION_CHECKS"]="1"
+            ident = start_worker(docker,cid,holder)
+            env = base_environment(harness)
             with (codex_endpoint(docker,ident) if harness=="codex" else nullcontext((None,None))) as (url,token):
                 if token:
                     env.update(CODEX_EXEC_SERVER_URL="none",PROCESS_WORKER_MCP_TOKEN=token)
-                if harness=="copilot":
-                    env["COPILOT_HOME"]=str(Path(tmp)/".copilot")
-                    if mode=="director" or sys.stdin.isatty():
-                        # Only the freshly-created empty controller directory is trusted.
-                        home=Path(env["COPILOT_HOME"])
-                        home.mkdir(mode=0o700)
-                        (home/"config.json").write_text(json.dumps({"trusted_folders":[str(cwd.resolve())]}))
                 director = mode=="director"
                 interactive = director or sys.stdin.isatty()
-                if harness=="claude":
-                    # Keep native credential lookup in the operator's existing scope. Trust and
-                    # onboarding belong to the private controller home, never the user's settings.
-                    env.setdefault("CLAUDE_SECURESTORAGE_CONFIG_DIR",env.get("CLAUDE_CONFIG_DIR",""))
-                    home=Path(tmp)/".claude"
-                    home.mkdir(mode=0o700)
-                    env["CLAUDE_CONFIG_DIR"]=str(home)
-                    (home/".claude.json").write_text(json.dumps({"hasCompletedOnboarding":True,
-                        "projects":{str(cwd.resolve()):{"hasTrustDialogAccepted":True}}}))
+                trust_controller_home(harness,env,tmp,cwd,interactive)
                 if director:
-                    instructions={"codex":"AGENTS.md","claude":"CLAUDE.md","copilot":".github/copilot-instructions.md"}
-                    target=cwd/instructions[harness]
-                    target.parent.mkdir(exist_ok=True)
-                    shutil.copyfile(Path(grant)/"director.md",target)
+                    install_director_instructions(harness,cwd,grant)
                 prompt="Read /run/process-grant/hosted-brief.txt inside your worker and carry out that assignment."
                 cmd = provider_command(harness,model,prompt,docker,ident,endpoint=url,interactive=interactive,director=director)
                 if interactive:
-                    if harness=="codex":
-                        state=Path(tmp)/"state"
-                        state.mkdir(mode=0o700)
-                        cmd[2:2]=["-c","sqlite_home="+json.dumps(str(state))]
-                        cmd=restrict_interactive_codex(cmd,cwd,env,director=director)
-                    if director:
-                        return subprocess.run(cmd,cwd=cwd,env=env).returncode
-                    (Path(grant)/"hosted-interactive").touch()
-                    stopped=threading.Event()
-                    observer=threading.Thread(target=interactive_metrics,args=(grant,Path(tmp),harness,cwd,env,stopped))
-                    observer.start()
-                    try:
-                        with subprocess.Popen(cmd,cwd=cwd,env=env) as child:
-                            return wait_for_assignment(child, Path(grant).parent)
-                    finally:
-                        stopped.set()
-                        observer.join()
-                monitor=Path(__file__).resolve().parents[1]/"scripts/coaching-events.js"
-                with subprocess.Popen(["node",monitor,grant,harness],stdin=subprocess.PIPE) as metrics:
-                    status=subprocess.run(cmd,cwd=cwd,env=env,stdin=subprocess.DEVNULL,stdout=metrics.stdin).returncode
-                    metrics.stdin.close()
-                    return status or metrics.wait()
+                    return run_interactive(cmd,harness,director,grant,tmp,cwd,env)
+                return run_headless(cmd,grant,harness,cwd,env)
         finally:
-            holder.stdin.close()
-            try:
-                holder.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                holder.terminate()
-                holder.wait(timeout=10)
+            release_holder(holder)
 
 
 if __name__ == "__main__":

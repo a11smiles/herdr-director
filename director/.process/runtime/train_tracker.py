@@ -61,9 +61,9 @@ class TrainTracker:
     def item(self, issue):
         matched = []
         kind = None
-        for node, rows in self.pages(issue,"projectItems",STATUS,field=self.field["name"]):
+        for page_index, (node, rows) in enumerate(self.pages(issue,"projectItems",STATUS,field=self.field["name"])):
             observed = (node["issueType"] or {}).get("name")
-            if kind is not None and kind != observed:
+            if page_index and kind != observed:
                 raise Refused("issue type changed during rollup")
             kind = observed
             matched.extend(row for row in rows if row["project"]["id"] == self.project and row["isArchived"] is False)

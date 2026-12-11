@@ -57,7 +57,11 @@ def direction_page(state,after):
     return dict(instructions=remaining[:5],nextAfter=remaining[4]["order"] if len(remaining)>5 else None)
 
 
-def record_direction(cfg,store,payload):
+RETRY=object()
+
+
+def validate_direction(payload):
+    """The checked (topic, scope, superseded id) of an owner direction, or Refused."""
     if not isinstance(payload,dict) or set(payload)-{"effect","topic"}!={"instruction","source","scope","supersedes"}:
         raise Refused("owner direction requires instruction, source, scope and supersedes")
     topic=payload.get("topic")
@@ -78,6 +82,59 @@ def record_direction(cfg,store,payload):
     old=payload["supersedes"]
     if old is not None and (not isinstance(old,str) or not re.fullmatch("[a-f0-9]{64}",old)):
         raise Refused("invalid superseded direction")
+    return topic,scope,old
+
+
+def topic_conflict(cfg,store,tip,state,key,payload,topic,scope):
+    """Repeat of the current topic ruling, a journaled conflict with it, RETRY on a busy journal, or None."""
+    rows=state["directions"]
+    retired={row["supersedes"] for row in rows.values()}
+    current=next((r for k,r in rows.items() if k not in retired and r.get("topic")==topic and r["scope"]==scope),None)
+    if not current:
+        return None
+    prior=direction_text(cfg,current)
+    if (prior["instruction"],prior.get("effect"))==(payload["instruction"],payload.get("effect")):
+        return prior
+    record=dict(topic=topic,scope=scope,current=current["id"],proposed=key,owner="product-owner",
+                next="record-sourced-supersession")
+    state.setdefault("instructionConflicts",{})[key]=record
+    try:
+        store.append(tip,state)
+    except Conflict:
+        return RETRY
+    return store.read()[1]["instructionConflicts"][key]
+
+
+def add_direction(state,key,payload,topic,scope,old):
+    """Insert the direction, resolving any recorded conflict on its topic, and release spent review permits."""
+    rows=state["directions"]
+    conflicts=state.get("instructionConflicts",{})
+    if old is not None and (old not in rows or rows[old]["scope"]!=scope or
+                            any(row["supersedes"]==old for row in rows.values())):
+        raise Refused("the superseded direction must be current and have the same scope")
+    rows[key]=dict(id=key,scope=scope,order=len(rows)+1,supersedes=old)
+    if topic:
+        rows[key]["topic"]=topic
+    for record in conflicts.values():
+        if old and record["current"]==old and not record.get("resolution"):
+            if topic!=record["topic"]:
+                raise Refused("resolve the recorded conflict with a sourced disposition on the same topic")
+            record["resolution"]=key
+    if "effect" in payload:
+        rows[key]["effect"]=payload["effect"]
+    # A permit already consumed has removed its stop. Preserve every spent turn.
+    for number,task in state.get("tasks",{}).items():
+        stop=task.get("reviewStop")
+        candidate=task.get("adjudicatedCandidate") or (task.get("reviewPermit") or {}).get("candidate")
+        if stop and candidate:
+            operation=f"review/{stop['stage']}/{stop['receipt']}/{candidate}"
+            if scope=="project" or scope==dict(issue=int(number),action=operation):
+                for field in ("reviewPermit","adjudicatedCandidate","reviewRoute","reviewRouteReason","currentMeasurement"):
+                    task.pop(field,None)
+
+
+def record_direction(cfg,store,payload):
+    topic,scope,old=validate_direction(payload)
     raw=canonical(dict(payload,project=cfg["project"]))
     for _ in range(8):
         tip,state=store.read()
@@ -92,42 +149,12 @@ def record_direction(cfg,store,payload):
         if key in conflicts:
             return conflicts[key]
         if topic and old is None:
-            retired={row["supersedes"] for row in rows.values()}
-            current=next((r for k,r in rows.items() if k not in retired and r.get("topic")==topic and r["scope"]==scope),None)
-            if current:
-                prior=direction_text(cfg,current)
-                if (prior["instruction"],prior.get("effect"))==(payload["instruction"],payload.get("effect")):
-                    return prior
-                record=dict(topic=topic,scope=scope,current=current["id"],proposed=key,owner="product-owner",
-                            next="record-sourced-supersession")
-                state.setdefault("instructionConflicts",{})[key]=record
-                try:
-                    store.append(tip,state)
-                except Conflict:
-                    continue
-                return store.read()[1]["instructionConflicts"][key]
-        if old is not None and (old not in rows or rows[old]["scope"]!=scope or
-                                any(row["supersedes"]==old for row in rows.values())):
-            raise Refused("the superseded direction must be current and have the same scope")
-        rows[key]=dict(id=key,scope=scope,order=len(rows)+1,supersedes=old)
-        if topic:
-            rows[key]["topic"]=topic
-        for record in conflicts.values():
-            if old and record["current"]==old and not record.get("resolution"):
-                if topic!=record["topic"]:
-                    raise Refused("resolve the recorded conflict with a sourced disposition on the same topic")
-                record["resolution"]=key
-        if "effect" in payload:
-            rows[key]["effect"]=payload["effect"]
-        # A permit already consumed has removed its stop. Preserve every spent turn.
-        for number,task in state.get("tasks",{}).items():
-            stop=task.get("reviewStop")
-            candidate=task.get("adjudicatedCandidate") or (task.get("reviewPermit") or {}).get("candidate")
-            if stop and candidate:
-                operation=f"review/{stop['stage']}/{stop['receipt']}/{candidate}"
-                if scope=="project" or scope==dict(issue=int(number),action=operation):
-                    for field in ("reviewPermit","adjudicatedCandidate","reviewRoute","reviewRouteReason","currentMeasurement"):
-                        task.pop(field,None)
+            outcome=topic_conflict(cfg,store,tip,state,key,payload,topic,scope)
+            if outcome is RETRY:
+                continue
+            if outcome is not None:
+                return outcome
+        add_direction(state,key,payload,topic,scope,old)
         try:
             store.append(tip,state)
         except Conflict:

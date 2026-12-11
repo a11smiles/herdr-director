@@ -41,3 +41,9 @@ class AuthorityTests(unittest.TestCase):
         ]:
             with self.assertRaises(InvalidSignature):
                 self.authority.verify(event, sig, actor)
+
+    def test_signature_size_and_encoding_are_refused_before_verification(self):
+        for signature, message in [(None, "size"), (b"bytes", "size"), ("x" * 16385, "size"), ("caf\u00e9", "encoding")]:
+            with self.subTest(signature=repr(signature)[:12]):
+                with self.assertRaisesRegex(InvalidSignature, message):
+                    self.authority.verify(self.event, signature, "owner")

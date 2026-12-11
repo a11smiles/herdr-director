@@ -59,7 +59,10 @@ def editable_finding(details,identity):
         return False
     if not isinstance(metadata,dict) or not isinstance(metadata.get("assessments"),dict):
         return False
-    actors={row.get("id") for row in metadata.get("agents",[]) if isinstance(row,dict) and
+    agents=metadata.get("agents",[])
+    if not isinstance(agents,list) or any(not isinstance(row,dict) or not isinstance(row.get("id"),str) for row in agents):
+        return False
+    actors={row["id"] for row in agents if
             all(row.get(key)==value for key,value in identity.items() if key!="id")}
     for line in details["validator"].splitlines():
         match=re.match(r"^- (?:the key )?assessments\.(risk|confidence)\.(level|assessor|rationale) ",line)

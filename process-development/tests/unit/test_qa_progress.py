@@ -32,6 +32,22 @@ class QaCommandStateTests(unittest.TestCase):
         run = Mock(side_effect=[Mock(stdout=self.container), Mock(stdout=json.dumps([info])), Mock(stdout="live")])
         self.assertEqual(command_state(self.cfg, self.receipt, run=run), dict(state="running", **self.subject))
         self.assertEqual(run.call_args.args[0][-3:], ["413", report["run"], self.receipt])
+        with self.subTest("a container with another image or without the read-only grant is not trusted"):
+            for changed in (dict(Image="other"), dict(Mounts=[dict(info["Mounts"][0], RW=True)]),
+                            dict(Mounts=[dict(info["Mounts"][0], Source=str(self.area / "elsewhere"))])):
+                run = Mock(side_effect=[Mock(stdout=self.container), Mock(stdout=json.dumps([dict(info, **changed)]))])
+                self.assertEqual(command_state(self.cfg, self.receipt, run=run), dict(state="unknown"))
+        with self.subTest("a prior observation is only trusted for the same container"):
+            run = Mock(side_effect=[Mock(stdout=self.container), Mock(stdout=json.dumps([info]))])
+            self.assertEqual(command_state(self.cfg, self.receipt, dict(self.subject, container="d" * 64), run=run),
+                             dict(state="unknown"))
+        with self.subTest("a stopped container reports the previously observed command as exited"):
+            stopped = dict(info, State=dict(Running=False))
+            run = Mock(side_effect=[Mock(stdout=self.container), Mock(stdout=json.dumps([stopped]))])
+            self.assertEqual(command_state(self.cfg, self.receipt, self.subject, run=run),
+                             dict(state="exited", **self.subject))
+            run = Mock(side_effect=[Mock(stdout=self.container), Mock(stdout=json.dumps([stopped]))])
+            self.assertEqual(command_state(self.cfg, self.receipt, run=run), dict(state="unknown"))
         lead="c"*64
         space=action_area(self.cfg,lead)/"grant"
         info["Mounts"][0]["Source"]=str(space)
@@ -47,6 +63,15 @@ class QaCommandStateTests(unittest.TestCase):
                                         Mock(stdout=readback)])
                 self.assertEqual(command_state(self.cfg, self.receipt, self.subject, run=run), expected)
                 self.assertEqual(run.call_args_list[0], run.call_args_list[-1])
+        with self.subTest("an inspection failure for a container that is still listed is not hidden"):
+            run = Mock(side_effect=[Mock(stdout=self.container), subprocess.CalledProcessError(1, "docker inspect"),
+                                    Mock(stdout=self.container)])
+            with self.assertRaises(subprocess.CalledProcessError):
+                command_state(self.cfg, self.receipt, self.subject, run=run)
+        with self.subTest("no or several containers: the prior command is exited only when none remain"):
+            for listing, prior, expected in [("", self.subject, dict(state="exited", **self.subject)), ("", None, dict(state="unknown")),
+                                             (self.container + "\n" + "c" * 64, self.subject, dict(state="unknown"))]:
+                self.assertEqual(command_state(self.cfg, self.receipt, prior, run=Mock(return_value=Mock(stdout=listing))), expected)
 
 
 class QaWorkerRetirementTests(unittest.TestCase):
@@ -71,7 +96,22 @@ class QaWorkerRetirementTests(unittest.TestCase):
         self.assertEqual(docker.call_args_list[1].args[0], ["docker", "stop", "--time", "5", container])
         self.assertEqual(self.store.state["actions"][self.receipt]["capacityReleased"], dict(container=container, grantRetained=True))
         self.assertEqual(self.store.tip, 1)
-        self.store.state["actions"][self.receipt].pop("capacityReleased")
+        with self.subTest("a container that is already gone is not stopped but still releases capacity"):
+            del self.store.state["actions"][self.receipt]["capacityReleased"]
+            gone = Mock(side_effect=[Mock(stdout=""), Mock(stdout="")])
+            self.release(lambda: True, inspect, gone)
+            self.assertEqual(gone.call_count, 2)
+            self.assertIn("capacityReleased", self.store.state["actions"][self.receipt])
+        with self.subTest("a container that survives its stop keeps its capacity"):
+            del self.store.state["actions"][self.receipt]["capacityReleased"]
+            survives = Mock(side_effect=[Mock(stdout=container), Mock(), Mock(stdout=container)])
+            self.release(lambda: True, inspect, survives)
+            self.assertNotIn("capacityReleased", self.store.state["actions"][self.receipt])
+        with self.subTest("ownership lost after the stop leaves the action untouched"):
+            owned = iter([True, True, False])
+            self.release(lambda: next(owned), inspect, Mock(side_effect=[Mock(stdout=container), Mock(), Mock(stdout="")]))
+            self.assertNotIn("capacityReleased", self.store.state["actions"][self.receipt])
+        self.store.state["actions"][self.receipt].pop("capacityReleased",None)
         self.store.state["actions"][self.receipt]["architectRequest"]=dict(lead="lead",selfStage="qa")
         docker.reset_mock()
         self.release(lambda:True,inspect,docker)

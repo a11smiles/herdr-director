@@ -55,3 +55,30 @@ class JournalTests(unittest.TestCase):
             self.first.append("-bad", {})
         with self.assertRaises(RuntimeError):
             Journal(self.dir / "third", str(self.dir / "absent")).read()
+
+    def test_unsupported_locations_and_refused_pushes_are_reported_without_replacing_state(self):
+        for remote in ("relative/path", "https://example.com/org/project.git", "ssh://git@github.com/only-owner"):
+            with self.subTest(remote=remote), self.assertRaisesRegex(ValueError, "unsupported journal location"):
+                Journal(self.dir / "refused", remote)
+        for remote in ("https://github.com/org/project.git", "git@github.com:org/project", "ssh://git@github.com/org/project.git"):
+            self.assertEqual(Journal(self.dir / "accepted", remote).remote, remote)
+        with self.assertRaisesRegex(RuntimeError, "journal Git operation failed: show"):
+            self.first._run("show", "refs/heads/absent")
+        initial = self.first.append(None, {"count": 0})
+        real = self.first._run
+        def lost_acknowledgement(*args, **kwargs):
+            result = real(*args, **kwargs)
+            if args[0] == "push":
+                result.returncode = 1
+            return result
+        # a push reported as failed after the remote took it is still the winning write
+        with patch.object(self.first, "_run", lost_acknowledgement):
+            applied = self.first.append(initial, {"count": 1})
+        self.assertEqual(self.second.read()[1], {"count": 1})
+        self.assertEqual(self.second.head(), applied)
+        # a push that changed nothing is refused rather than treated as a conflict
+        with patch.object(self.first, "_run", lambda *a, **k: type("R", (), dict(returncode=1, stdout=""))()
+                          if a[0] == "push" else real(*a, **k)):
+            with self.assertRaisesRegex(RuntimeError, "journal write refused"):
+                self.first.append(applied, {"count": 2})
+        self.assertEqual(self.first.read()[1], {"count": 1})

@@ -97,71 +97,112 @@ def publish_drops(binding,record,train,candidate,storage,at,lock):
         return entries,log
 
 
+class _Run:
+    """Everything one rebuild step may need: bindings, storage and the injected collaborators."""
+    def __init__(self,**fields):
+        self.__dict__.update(fields)
+
+
+def _drop_step(run):
+    original = run.record(run.binding,run.train)
+    run.fence()
+    entries,log = run.drop(run.binding,original,run.train,run.candidate,run.storage,run.at,run.lock)
+    changes = dict(next="refresh-train-assembly",
+                   promotionDrops=[*run.candidate.get("promotionDrops",[]),*entries],dropReceipt=log)
+    return run.observation,dict(run.candidate,**changes)
+
+
+def _refresh_step(run):
+    candidate,storage = run.candidate,run.storage
+    run.fence()
+    screened = run.screen(run.binding,run.observation["branch"],[],run.lock,storage)
+    checked = json.loads(read_plan(storage,screened["evidence"]))
+    allowed = {(r["pr"],r["head"]) for r in checked["screen"]["joined"]}
+    drops = candidate.get("buildDrops",{})
+    rows = [r for r in checked["ready"]["candidates"] if (r["pr"],r["head"]) in allowed and
+            drops.get(str(r["pr"]),{}).get("head")!=r["head"]]
+    packet = run.capture(run.binding,run.slot,rows,promotion=run.observation)
+    if packet["prs"]!=[dict(pr=r["pr"],head=r["head"]) for r in rows]:
+        raise Refused("promotion Ready inventory changed during capture")
+    changes = dict(next="assemble-promotion",rebuildInput=save_bytes(storage,canonical(packet)),
+                   screening=screened["evidence"])
+    return run.observation,dict(candidate,**changes)
+
+
+def _assemble_step(run):
+    candidate,storage = run.candidate,run.storage
+    packet = json.loads(read_plan(storage,candidate["rebuildInput"]))
+    with tempfile.TemporaryDirectory(dir=storage) as tmp:
+        product = Path(tmp)/"train.bundle"
+        result = run.assemble(run.binding,packet,run.at,run.image,product)
+        digest = file_digest(product)
+        os.replace(product,storage/digest)
+    if candidate.get("promotionDrops"):
+        result["record"]["dropped"].extend(candidate["promotionDrops"])
+    changes = dict(assembly=save_bytes(storage,canonical(result)),bundle=digest,
+                   next="check-promotion-build" if result["record"]["included"] else "report-empty-promotion")
+    return run.observation,dict(candidate,**changes)
+
+
+def _check_step(run):
+    candidate,storage = run.candidate,run.storage
+    result = run.build(run.binding,storage,candidate,run.image)
+    record = json.loads(read_plan(storage,candidate["assembly"]))["record"]
+    if (result["project"],result["base"],result["head"],result["image"])!=(run.binding["slug"],record["base"],record["head"],run.image):
+        raise Refused("promotion build returned a different project, source or image")
+    changes = dict(build=save_bytes(storage,canonical(result)),
+                   next="publish-promotion-build" if result["passed"] else "isolate-promotion-build")
+    return run.observation,dict(candidate,**changes)
+
+
+def _isolate_step(run):
+    changes = run.isolate(run.binding,run.storage,run.candidate,run.image)
+    changes["next"] = {"assemble-train":"refresh-train-assembly","identify-build-failure":"isolate-promotion-build"
+                       }.get(changes["next"],changes["next"])
+    return run.observation,dict(run.candidate,**changes)
+
+
+def _empty_step(run):
+    run.fence()
+    receipt = run.empty(run.binding,run.candidate,run.storage,run.at,run.lock)
+    return run.observation,dict(run.candidate,next="empty-promotion",emptyEvidence=receipt)
+
+
+def _publish_step(run):
+    candidate,train,observation = run.candidate,run.train,run.observation
+    packet = json.loads(read_plan(run.storage,candidate["rebuildInput"]))
+    run.fence()
+    result = run.publish(run.binding,packet,run.storage,candidate,run.slot,run.lock)
+    updated = run.observe(run.binding,run.slot)
+    if (updated["branch"]!=observation["branch"] or not updated["train"] or updated["train"]["pr"]!=train["pr"]
+            or updated["train"]["head"]!=result["head"] or updated["train"]["merge"]):
+        raise Refused("rebuilt promotion PR differs from its publication")
+    changes = dict(next="read-promotion-metadata",publication=dict(result,promotion=True))
+    return updated,dict(candidate,**changes)
+
+
+def _metadata_step(run):
+    train = run.train
+    run.fence()
+    digest = run.metadata(run.binding,run.candidate["publication"],run.storage,run.lock)
+    updated = run.observe(run.binding,run.slot)
+    if not updated["train"] or any(updated["train"][k]!=train[k] for k in ("pr","head","base","merge")):
+        raise Refused("promotion refs changed while publishing rebuilt metadata")
+    return updated,dict(next="reload-rebuilt-record",metadata=digest)
+
+
+_STEP_HANDLERS = {"drop-principal-findings":_drop_step,"drop-matrix-failure":_drop_step,
+                  "drop-failed-member-checks":_drop_step,"refresh-train-assembly":_refresh_step,
+                  "assemble-promotion":_assemble_step,"check-promotion-build":_check_step,
+                  "isolate-promotion-build":_isolate_step,"report-empty-promotion":_empty_step,
+                  "publish-promotion-build":_publish_step}
+
+
 def rebuild(binding,slot,observation,candidate,storage,image,lock,screen,observe,fence,*,capture=assembly_inputs,
             assemble=assemble_snapshot,build=build_bundle,isolate=isolate_build_failure,publish=publish_build,
             metadata=train_metadata,empty=publish_empty,record=None,drop=publish_drops):
-    step = candidate["next"]
-    at = slot.rsplit("/",1)[-1]
-    train = observation["train"]
-    if step in {"drop-principal-findings","drop-matrix-failure","drop-failed-member-checks"}:
-        original = record(binding,train)
-        fence()
-        entries,log = drop(binding,original,train,candidate,storage,at,lock)
-        changes = dict(next="refresh-train-assembly",promotionDrops=[*candidate.get("promotionDrops",[]),*entries],dropReceipt=log)
-    elif step=="refresh-train-assembly":
-        fence()
-        screened = screen(binding,observation["branch"],[],lock,storage)
-        checked = json.loads(read_plan(storage,screened["evidence"]))
-        allowed = {(r["pr"],r["head"]) for r in checked["screen"]["joined"]}
-        drops = candidate.get("buildDrops",{})
-        rows = [r for r in checked["ready"]["candidates"] if (r["pr"],r["head"]) in allowed and
-                drops.get(str(r["pr"]),{}).get("head")!=r["head"]]
-        packet = capture(binding,slot,rows,promotion=observation)
-        if packet["prs"]!=[dict(pr=r["pr"],head=r["head"]) for r in rows]:
-            raise Refused("promotion Ready inventory changed during capture")
-        changes = dict(next="assemble-promotion",rebuildInput=save_bytes(storage,canonical(packet)),
-                       screening=screened["evidence"])
-    elif step=="assemble-promotion":
-        packet = json.loads(read_plan(storage,candidate["rebuildInput"]))
-        with tempfile.TemporaryDirectory(dir=storage) as tmp:
-            product = Path(tmp)/"train.bundle"
-            result = assemble(binding,packet,at,image,product)
-            digest = file_digest(product)
-            os.replace(product,storage/digest)
-        if candidate.get("promotionDrops"):
-            result["record"]["dropped"].extend(candidate["promotionDrops"])
-        changes = dict(assembly=save_bytes(storage,canonical(result)),bundle=digest,
-                       next="check-promotion-build" if result["record"]["included"] else "report-empty-promotion")
-    elif step=="check-promotion-build":
-        result = build(binding,storage,candidate,image)
-        record = json.loads(read_plan(storage,candidate["assembly"]))["record"]
-        if (result["project"],result["base"],result["head"],result["image"])!=(binding["slug"],record["base"],record["head"],image):
-            raise Refused("promotion build returned a different project, source or image")
-        changes = dict(build=save_bytes(storage,canonical(result)),
-                       next="publish-promotion-build" if result["passed"] else "isolate-promotion-build")
-    elif step=="isolate-promotion-build":
-        changes = isolate(binding,storage,candidate,image)
-        changes["next"] = {"assemble-train":"refresh-train-assembly","identify-build-failure":"isolate-promotion-build"
-                           }.get(changes["next"],changes["next"])
-    elif step=="report-empty-promotion":
-        fence()
-        receipt = empty(binding,candidate,storage,at,lock)
-        changes = dict(next="empty-promotion",emptyEvidence=receipt)
-    elif step=="publish-promotion-build":
-        packet = json.loads(read_plan(storage,candidate["rebuildInput"]))
-        fence()
-        result = publish(binding,packet,storage,candidate,slot,lock)
-        updated = observe(binding,slot)
-        if (updated["branch"]!=observation["branch"] or not updated["train"] or updated["train"]["pr"]!=train["pr"]
-                or updated["train"]["head"]!=result["head"] or updated["train"]["merge"]):
-            raise Refused("rebuilt promotion PR differs from its publication")
-        observation = updated
-        changes = dict(next="read-promotion-metadata",publication=dict(result,promotion=True))
-    else:
-        fence()
-        digest = metadata(binding,candidate["publication"],storage,lock)
-        updated = observe(binding,slot)
-        if not updated["train"] or any(updated["train"][k]!=train[k] for k in ("pr","head","base","merge")):
-            raise Refused("promotion refs changed while publishing rebuilt metadata")
-        return updated,dict(next="reload-rebuilt-record",metadata=digest)
-    return observation,dict(candidate,**changes)
+    run = _Run(binding=binding,slot=slot,observation=observation,candidate=candidate,storage=storage,image=image,
+               lock=lock,screen=screen,observe=observe,fence=fence,capture=capture,assemble=assemble,build=build,
+               isolate=isolate,publish=publish,metadata=metadata,empty=empty,record=record,drop=drop,
+               at=slot.rsplit("/",1)[-1],train=observation["train"])
+    return _STEP_HANDLERS.get(candidate["next"],_metadata_step)(run)

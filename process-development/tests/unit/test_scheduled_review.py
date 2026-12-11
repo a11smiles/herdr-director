@@ -1,3 +1,4 @@
+import copy
 import json
 from pathlib import Path
 import subprocess
@@ -12,7 +13,8 @@ from kit.runtime.plans import save_bytes, read_plan
 from kit.runtime.delivery_review import review_cause
 from kit.runtime.dispatch import BudgetExhausted
 from kit.runtime.pull_review import ReviewChecksPending,ReviewEvidenceChanged,ReviewTargetChanged,review_inputs
-from kit.runtime.scheduled_review import ScheduledReview,Refused
+from kit.runtime.journal import Conflict
+from kit.runtime.scheduled_review import ScheduledReview,Refused,record_preparation
 from test_effects import MemoryStore
 
 
@@ -54,14 +56,8 @@ class ScheduledReviewTests(unittest.TestCase):
         self.assertNotIn("fixture finding",json.dumps(self.db.state))
         self.assertEqual((self.db.state["actions"],record["state"]),({},"reserved"))
         self.assertEqual(record["preparations"]["21"]["next"],"inspect-pr-link")
-
-    def test_failed_read_leaves_other_candidates_eligible(self):
-        measure = Mock(side_effect=Refused("evidence unavailable"))
-        with self.assertRaisesRegex(Refused,"unavailable"):
-            self.job.advance(measure)
-        self.job.advance(measure)
-        self.assertEqual(set(self.db.state["jobs"][self.slot]["preparations"]),{"21"})
-        measure.assert_called_once()
+        self.db.state["owner"] = dict(machine="elsewhere")
+        self.assertIsNone(self.job.advance(measure))
 
     def test_missing_link_finishes_slot_and_resumes_from_fresh_closing_link(self):
         def collect(suffix,rows,left=0):
@@ -106,67 +102,251 @@ class ScheduledReviewTests(unittest.TestCase):
         self.job.advance(measure)
         self.job.launch.assert_called_once()
 
-    def test_two_hourly_slots_record_one_incident_without_retrying_the_exhausted_stage(self):
-        measure = Mock(return_value={"pull":{"checkRollup":"SUCCESS"}})
+    def test_record_preparation_checks_ownership_inventory_and_retries_a_busy_journal(self):
+        inventory = self.db.state["jobs"][self.slot]["inventory"]
+        receipt = dict(next="review-evidence",pr=31,head=self.row["head"],evidence="e"*64)
+        record = lambda *a,**k:record_preparation(self.db,"host",1,self.slot,inventory,19,*a,**k)
+        for label,args,change in (("other epoch",(receipt,),lambda:self.db.state.update(epoch=2)),
+                                  ("other owner",(receipt,),lambda:self.db.state.update(owner=dict(machine="x"))),
+                                  ("other inventory",(receipt,),lambda:self.db.state["jobs"][self.slot].update(inventory="new"))):
+            with self.subTest(label):
+                saved = copy.deepcopy(self.db.state)
+                change()
+                with self.assertRaises(Refused):
+                    record(*args)
+                self.db.state = saved
+        real = self.db.append
+        calls = []
+        def flaky(base,state):
+            calls.append(base)
+            if len(calls)==1:
+                raise Conflict()
+            return real(base,state)
+        self.db.append = flaky
+        record(receipt)
+        self.assertEqual(len(calls),2)
+        self.assertEqual(self.db.state["jobs"][self.slot]["preparations"]["19"],receipt)
+        self.db.append = Mock(side_effect=Conflict())
+        with self.assertRaisesRegex(Conflict,"journal busy"):
+            record(None,previous=receipt)
+        self.assertEqual(self.db.append.call_count,8)
+        self.db.append = real
+        record(dict(next="other"),previous="not the saved value")
+        self.assertEqual(self.db.state["jobs"][self.slot]["preparations"]["19"],receipt)
+        record(dict(next="review-limit",pr=31,head=self.row["head"],evidence="e"*64,last="l"),previous=receipt)
+        self.assertEqual(self.db.state["deliveryReviewStops"]["19"]["next"],"reconcile-final-review")
+
+    def test_prepare_rebuilds_missing_history_and_refuses_mismatched_evidence(self):
+        measure = Mock(return_value={"pull":{}})
+        binding = dict(slug="o/r")
+        row = dict(self.row,historyEvidence="0"*64)
+        fresh = dict(self.row)
+        inventory = Mock(return_value=dict(items=[fresh]))
+        self.assertEqual(self.job.prepare(binding,row,measure,inventory)["next"],"review-evidence")
+        inventory.assert_called_once()
+        bad = save_bytes(self.archive,canonical(dict(issue=19,pr=31,head="c"*40,last="b"*40)))
+        with self.assertRaisesRegex(Refused,"another task or head"):
+            self.job.prepare(binding,dict(self.row,historyEvidence=bad),measure,inventory)
+
+    # prepare_row, launch_review, publish_verdict and continue_prepared are driven directly with the journal's rows.
+    def ctx(self,issue=19,slot=None):
+        slot = slot or self.slot
+        _,state = self.db.read()
+        job = state["jobs"][slot]
+        row = next(r for r in job["candidates"] if r["issue"]==issue)
+        return state,slot,job,row,job.get("preparations",{}).get(str(issue)),(slot,issue)
+
+    def prepare_row(self,observe,issue=19,inventory=None,slot=None):
+        return self.job.prepare_row(*self.ctx(issue,slot),observe,inventory or Mock())
+
+    def prepared(self,slot=None):
+        return self.db.state["jobs"][slot or self.slot]["preparations"].get("19")
+
+    def prepared_review(self):
+        self.assertTrue(self.prepare_row(Mock(return_value={"pull":{"checkRollup":"SUCCESS"}})))
+        return review_cause(self.prepared())
+
+    def test_prepare_row_refusals_and_failed_reads_leave_other_candidates_eligible(self):
+        base = copy.deepcopy(self.db.state)
+        measure = Mock(side_effect=Refused("evidence unavailable"))
+        with self.assertRaisesRegex(Refused,"unavailable"):
+            self.prepare_row(measure)
+        self.assertGreater(self.job.retry[(self.slot,19)],0)
+        self.assertNotIn("preparations",self.db.state["jobs"][self.slot])
+        self.assertTrue(self.prepare_row(measure,issue=21))
+        self.assertEqual(set(self.db.state["jobs"][self.slot]["preparations"]),{"21"})
+        measure.assert_called_once()
+        def transfer(*args):
+            self.db.state.update(owner=dict(machine="next"),epoch=2)
+            return {}
+        for label,observe,change,pattern in (("handoff during measurement",transfer,lambda:None,"invalid owner epoch"),
+                                             ("foreign project",Mock(),lambda:self.db.state.update(project="other/project"),"another project")):
+            with self.subTest(label):
+                self.db.state = copy.deepcopy(base)
+                change()
+                with self.assertRaisesRegex(Refused,pattern):
+                    self.prepare_row(observe)
+                self.assertNotIn("preparations",self.db.state["jobs"][self.slot])
+        self.db.state = copy.deepcopy(base)
+        self.job.retry[(self.slot,21)] = 1
+        self.enabled = False
+        self.assertTrue(self.prepare_row(Mock(),issue=21))
+        self.assertNotIn("preparations",self.db.state["jobs"][self.slot])
+        self.assertNotIn((self.slot,21),self.job.retry)
+
+    def test_prepare_row_supersedes_moved_heads_and_reports_missing_links(self):
+        measure = Mock(side_effect=ReviewTargetChanged("PR head changed"))
+        self.assertTrue(self.prepare_row(measure))
+        self.assertEqual(self.prepared(),dict(next="superseded",pr=31,head=self.row["head"]))
+        measure.assert_called_once()
+        self.assertEqual(self.db.state["actions"],{})
+        self.db.state["jobs"][self.slot].pop("preparations")
+        del self.db.state["jobs"][self.slot]["candidates"][0]["historyEvidence"]
+        measure = Mock()
+        self.assertTrue(self.prepare_row(measure,inventory=lambda *args:dict(items=[dict(issue=19,pr=31,head="c"*40)])))
+        measure.assert_not_called()
+        self.assertEqual(self.prepared()["next"],"superseded")
+        self.assertTrue(self.prepare_row(measure,issue=21))
+        self.assertEqual(self.db.state["jobs"][self.slot]["preparations"]["21"],dict(next="inspect-pr-link",reason="no-open-pr"))
+
+    def test_prepare_row_records_pending_checks_once_and_proceeds_when_they_pass(self):
+        pending = ReviewChecksPending(["CodeQL / analyze"])
+        measure = Mock(side_effect=[pending,pending,{"pull":{"checkRollup":"SUCCESS"}}])
+        real = self.db.append
+        self.db.append = Mock(wraps=real)
+        self.assertFalse(self.prepare_row(measure))
+        saved = self.prepared()
+        self.assertEqual((saved["next"],saved["count"]),("await-ci",1))
+        self.assertEqual(json.loads(read_plan(self.archive,saved["checks"])),pending.names)
+        self.assertGreater(self.job.retry[(self.slot,19)],0)
+        self.assertFalse(self.prepare_row(measure))
+        self.assertEqual(self.db.append.call_count,1)
+        self.assertTrue(self.prepare_row(measure))
+        self.assertEqual(self.prepared()["next"],"review-evidence")
+        self.assertNotIn((self.slot,19),self.job.retry)
+
+    def test_launch_review_records_the_matching_outcome_of_each_launch_result(self):
+        self.prepared_review()
+        base = copy.deepcopy(self.db.state)
+        ids = ["0","1"]
+        cases = (
+            ("target moved",ReviewTargetChanged("moved"),None,lambda:self.assertEqual(self.prepared()["next"],"superseded")),
+            ("evidence changed",ReviewEvidenceChanged("changed"),None,lambda:self.assertIsNone(self.prepared())),
+            ("budget exhausted",BudgetExhausted("limit"),None,lambda:(self.assertEqual(self.prepared()["next"],"review-limit"),
+                                                                       self.assertEqual(self.prepared()["last"],"1"))),
+            ("unreadable",OSError("down"),OSError,None),
+            ("declined",False,None,None),
+        )
+        for label,outcome,raises,check in cases:
+            with self.subTest(label):
+                self.db.state = copy.deepcopy(base)
+                self.db.state["stages"]["19/delivery-review"] = ids
+                self.db.state["actions"].update({i:dict(id=i,status="settled",cause="previous/"+i) for i in ids})
+                self.job.retry.clear()
+                self.job.launch = Mock(side_effect=outcome) if isinstance(outcome,Exception) else Mock(return_value=outcome)
+                state,slot,job,row,prepared,key = self.ctx()
+                args = (state,slot,job,row,prepared,key,review_cause(prepared),ids)
+                if raises:
+                    with self.assertRaises(raises):
+                        self.job.launch_review(*args)
+                    self.assertIn(key,self.job.retry)
+                else:
+                    self.assertEqual(self.job.launch_review(*args),label!="declined")
+                if check:
+                    check()
+                self.job.launch.assert_called_once_with(self.slot,row,prepared,review_cause(prepared))
+
+    def test_launch_review_reuses_the_recorded_incident_for_a_later_hourly_slot(self):
+        self.prepared_review()
         ids = [str(i) for i in range(5)]
         self.db.state["stages"]["19/delivery-review"] = ids
         self.db.state["actions"].update({i:dict(id=i,status="settled",cause="previous/"+i) for i in ids})
         self.job.launch = Mock(side_effect=BudgetExhausted("stage limit reached"))
-        self.job.advance(measure)
-        self.job.advance(measure)
+        state,slot,job,row,prepared,key = self.ctx()
+        self.assertTrue(self.job.launch_review(state,slot,job,row,prepared,key,review_cause(prepared),ids))
         first = self.db.state["deliveryReviewStops"].copy()
+        self.assertEqual(first["19"]["last"],"4")
         second = self.slot+"-later"
         collect_delivery_queue(self.db,"host",1,"completed-work-review",second,lambda:dict(scanned=1,items=[self.row]))
-        for _ in range(6):
-            self.job.advance(measure)
+        self.assertTrue(self.prepare_row(Mock(return_value={"pull":{"checkRollup":"SUCCESS"}}),slot=second))
+        state,slot,job,row,prepared,key = self.ctx(slot=second)
+        self.assertTrue(self.job.launch_review(state,slot,job,row,prepared,key,review_cause(prepared),ids))
         self.job.launch.assert_called_once()
         self.assertEqual(self.db.state["deliveryReviewStops"],first)
-        self.assertEqual(first["19"]["last"],"4")
-        self.assertEqual(self.db.state["jobs"][second]["state"],"complete")
+        self.assertEqual(self.db.state["jobs"][second]["preparations"]["19"]["next"],"review-limit")
         self.assertEqual(len(self.db.state["actions"]),5)
 
-    def test_changed_checks_on_same_head_get_a_fresh_review_after_settlement(self):
-        packet = {"pull":{"checkRollup":"FAILURE","updatedAt":"first"}}
-        measure = Mock(return_value=packet)
-        self.job.advance(measure)
-        def prepared():
-            return self.db.state["jobs"][self.slot]["preparations"]["19"]
-        first = review_cause(prepared())
+    def test_publish_verdict_records_the_matching_outcome_of_each_publish_result(self):
+        self.prepared_review()
+        base = copy.deepcopy(self.db.state)
+        cases = (
+            ("checks pending",ReviewChecksPending(["ci"]),None,True,lambda:self.assertEqual(self.prepared()["next"],"await-ci"),60),
+            ("evidence changed",ReviewEvidenceChanged("changed"),None,True,lambda:self.assertIsNone(self.prepared()),None),
+            ("target moved",ReviewTargetChanged("moved"),None,True,lambda:self.assertEqual(self.prepared()["next"],"superseded"),None),
+            ("unreadable",RuntimeError("down"),RuntimeError,None,None,300),
+            ("declined",False,None,False,None,300),
+            ("published",True,None,True,None,None),
+        )
+        for label,outcome,raises,expected,check,delay in cases:
+            with self.subTest(label):
+                self.db.state = copy.deepcopy(base)
+                self.job.retry.clear()
+                self.job.publish = Mock(side_effect=outcome) if isinstance(outcome,Exception) else Mock(return_value=outcome)
+                state,slot,job,row,prepared,key = self.ctx()
+                admitted = dict(id="act",status="settled")
+                if raises:
+                    with self.assertRaises(raises):
+                        self.job.publish_verdict(state,slot,job,row,prepared,key,admitted)
+                else:
+                    self.assertEqual(self.job.publish_verdict(state,slot,job,row,prepared,key,admitted),expected)
+                if check:
+                    check()
+                self.job.publish.assert_called_once_with(self.slot,row,"act")
+                self.assertEqual(key in self.job.retry,delay is not None)
+
+    def test_continue_prepared_gives_a_changed_check_set_a_fresh_review_after_settlement(self):
+        measure = Mock(return_value={"pull":{"checkRollup":"FAILURE","updatedAt":"first"}})
+        self.assertTrue(self.prepare_row(measure))
+        first = review_cause(self.prepared())
         self.db.state["stages"]["19/delivery-review"] = ["old"]
         self.db.state["actions"]["old"] = dict(cause=first,status="settled",id="old")
         self.job.launch = Mock(return_value=True)
         self.job.publish = Mock(side_effect=ReviewEvidenceChanged("checks changed"))
-        self.job.advance(measure)
+        state,slot,job,row,prepared,key = self.ctx()
+        self.assertTrue(self.job.continue_prepared(state,slot,job,row,prepared,key))
+        self.job.launch.assert_not_called()
         self.assertNotIn("19",self.db.state["jobs"][self.slot]["preparations"])
         measure.return_value = {"pull":{"checkRollup":"SUCCESS","updatedAt":"second"}}
-        self.job.advance(measure)
-        self.job.advance(measure)
-        second = review_cause(prepared())
+        self.assertTrue(self.prepare_row(measure))
+        second = review_cause(self.prepared())
         self.assertNotEqual(first,second)
-        self.job.launch.assert_called_once_with(self.slot,self.row,prepared(),second)
+        state,slot,job,row,prepared,key = self.ctx()
+        self.assertTrue(self.job.continue_prepared(state,slot,job,row,prepared,key))
+        self.job.launch.assert_called_once_with(self.slot,self.row,self.prepared(),second)
         self.assertEqual(review_inputs(measure.return_value),review_inputs({"pull":{"checkRollup":"SUCCESS","updatedAt":"third"}}))
 
-    def test_archived_candidate_is_superseded_when_its_live_pr_head_moves(self):
-        measure = Mock(side_effect=ReviewTargetChanged("PR head changed"))
-        self.job.advance(measure)
-        self.job.advance(measure)
-        record = self.db.state["jobs"][self.slot]["preparations"]["19"]
-        self.assertEqual(record,dict(next="superseded",pr=31,head=self.row["head"]))
-        measure.assert_called_once()
-        self.assertEqual(self.db.state["actions"],{})
-
-    def test_legacy_slot_rechecks_queue_before_measuring_a_superseded_head(self):
-        row = self.db.state["jobs"][self.slot]["candidates"][0]
-        del row["historyEvidence"]
-        measure = Mock()
-        self.job.advance(measure,inventory=lambda *args:dict(items=[dict(issue=19,pr=31,head="c"*40)]))
-        measure.assert_not_called()
-        self.assertEqual(self.db.state["jobs"][self.slot]["preparations"]["19"]["next"],"superseded")
-
-    def test_handoff_during_measurement_cannot_publish_in_old_epoch(self):
-        def transfer(*args):
-            self.db.state.update(owner=dict(machine="next"),epoch=2)
-            return {}
-        with self.assertRaises(Refused):
-            self.job.advance(transfer)
-        self.assertNotIn("preparations",self.db.state["jobs"][self.slot])
+    def test_continue_prepared_publishes_only_a_settled_review_without_a_verdict(self):
+        cause = self.prepared_review()
+        ids = ["act"]
+        base = copy.deepcopy(self.db.state)
+        for label,launch,status,verdict,next_step,published in (
+                ("no launcher",False,"settled",False,None,False),
+                ("not review evidence",True,"settled",False,"await-ci",False),
+                ("review still running",True,"running",False,None,False),
+                ("verdict already published",True,"settled",True,None,False),
+                ("settled without a verdict",True,"settled",False,None,True)):
+            with self.subTest(label):
+                self.db.state = copy.deepcopy(base)
+                self.db.state["stages"]["19/delivery-review"] = ids
+                self.db.state["actions"]["act"] = dict(id="act",cause=cause,status=status)
+                if verdict:
+                    self.db.state["jobs"][self.slot]["verdicts"] = {"19":"posted"}
+                if next_step:
+                    self.db.state["jobs"][self.slot]["preparations"]["19"]["next"] = next_step
+                self.job.launch = Mock(return_value=True) if launch else None
+                self.job.publish = Mock(return_value=True)
+                state,slot,job,row,prepared,key = self.ctx()
+                self.assertEqual(self.job.continue_prepared(state,slot,job,row,prepared,key),published)
+                self.assertEqual(self.job.publish.called,published)
+                if launch:
+                    self.job.launch.assert_not_called()

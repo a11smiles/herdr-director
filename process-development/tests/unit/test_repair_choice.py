@@ -12,28 +12,40 @@ from test_effects import MemoryStore
 
 
 class RepairChoiceTests(unittest.TestCase):
-    def test_owner_answer_applies_only_to_the_active_repair_that_asked(self):
+    def answered_repair(self, direction):
         from kit.runtime.alerts import queue_question
         from kit.runtime.plans import save_bytes
         import hashlib
         store = MemoryStore()
-        store.state["owner"] = dict(machine="m",terminal="t1")
-        action = reserve(store.state,7,"development","repair-source",1)
+        store.state["owner"] = dict(machine="m", terminal="t1")
+        action = reserve(store.state, 7, "development", "repair-source", 1)
         action.update(repairPr=11, inputHead="a"*40, criteria=["Preserve both records."])
         receipt = action["id"]
-        acknowledge(store.state,receipt,1,"t2")
+        acknowledge(store.state, receipt, 1, "t2")
         with tempfile.TemporaryDirectory() as tmp:
-            cfg = dict(project="r",machine="m",witness=tmp+"/head",targets={"development":{"role":"developer"}})
-            packet = dict(project="r",issue=7,action="implementation/"+receipt,category="implementation",risk="high",
-                criteria=action["criteria"],options=["combine","defer"],evidence="Recorded conflict.",
-                measurement=hashlib.sha256(b"Recorded conflict.").hexdigest())
-            key = queue_question(cfg,store,1,packet,dict(route="owner"))
-            answer = save_bytes(Path(tmp)/"head.alerts",b"combine")
-            store.state["questions"][key].update(state="answered",answer=answer)
-            reply = dict(question=key,issue=7,receipt=receipt,action=packet["action"])
-            self.assertEqual(owner_readback(cfg,store.state,reply)["choice"],"combine")
+            cfg = dict(project="r", machine="m", witness=tmp+"/head", targets={"development":{"role":"developer"}})
+            packet = dict(project="r", issue=7, action="implementation/"+receipt,
+                          category="implementation", risk="high", criteria=action["criteria"],
+                          options=["combine", "defer"], evidence="Recorded conflict.",
+                          measurement=hashlib.sha256(b"Recorded conflict.").hexdigest())
+            key = queue_question(cfg, store, 1, packet, dict(route="owner"))
+            answer = save_bytes(Path(tmp)/"head.alerts", direction.encode())
+            store.state["questions"][key].update(state="answered", answer=answer)
+            reply = dict(question=key, issue=7, receipt=receipt, action=packet["action"])
+            result = owner_readback(cfg, store.state, reply)
             settle(store.state,receipt,1,"approved")
             self.assertIsNone(owner_readback(cfg,store.state,reply))
+            return result
+
+    def test_freeform_owner_answer_returns_as_direction_for_the_original_criterion(self):
+        direction = "Keep both records as separate entries."
+        result = self.answered_repair(direction)
+        self.assertEqual((result["route"], result["direction"], result["criteria"]),
+                         ("owner-direction", direction, ["Preserve both records."]))
+        self.assertNotIn("choice", result)
+
+    def test_owner_answer_applies_only_to_the_active_repair_that_asked(self):
+        self.assertEqual(self.answered_repair("combine")["choice"], "combine")
 
     def test_standalone_repair_receives_a_governor_ruling_on_its_written_criterion(self):
         store = MemoryStore()

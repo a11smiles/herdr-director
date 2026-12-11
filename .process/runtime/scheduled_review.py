@@ -84,6 +84,9 @@ class ScheduledReview:
         digest = save_bytes(archive,canonical(error.names))
         return dict(next="await-ci",pr=row["pr"],head=row["head"],checks=digest,count=len(error.names))
 
+    def record(self,state,slot,job,issue,receipt,previous):
+        record_preparation(self.store,self.cfg["machine"],state["epoch"],slot,job["inventory"],issue,receipt,previous=previous)
+
     def advance(self,observe=review_packet,inventory=review_inventory):
         if not self.enabled():
             return
@@ -94,93 +97,103 @@ class ScheduledReview:
             if job["job"] != "completed-work-review" or job["state"] == "complete" or "inventory" not in job:
                 continue
             for row in job["candidates"]:
-                issue = row["issue"]
-                key = (slot,issue)
+                key = (slot,row["issue"])
                 if self.retry.get(key,0) > time.monotonic():
                     continue
-                prepared = job.get("preparations",{}).get(str(issue))
+                prepared = job.get("preparations",{}).get(str(row["issue"]))
                 if prepared and prepared["next"]!="await-ci":
-                    if self.launch and prepared["next"] == "review-evidence":
-                        cause = review_cause(prepared)
-                        history = state["stages"].get(f"{issue}/delivery-review",[])
-                        admitted = next((state["actions"][act] for act in history if state["actions"][act]["cause"]==cause),None)
-                        if not admitted:
-                            prior_stop = state.get("deliveryReviewStops",{}).get(str(issue))
-                            if prior_stop:
-                                record_preparation(self.store,self.cfg["machine"],state["epoch"],slot,job["inventory"],
-                                                   issue,dict(next="review-limit",pr=row["pr"],head=row["head"],
-                                                   evidence=prior_stop["evidence"],last=prior_stop["last"]),previous=prepared)
-                                return True
-                            try:
-                                if self.launch(slot,row,prepared,cause):
-                                    return True
-                            except BudgetExhausted:
-                                # Preserve the fifth delivery and assign a single durable incident across hourly slots.
-                                record_preparation(self.store,self.cfg["machine"],state["epoch"],slot,job["inventory"],
-                                                   issue,dict(next="review-limit",pr=row["pr"],head=row["head"],
-                                                   evidence=prepared["evidence"],last=history[-1] if history else None),
-                                                   previous=prepared)
-                                return True
-                            except (ReviewEvidenceChanged,ReviewTargetChanged) as error:
-                                fresh = (dict(next="superseded",pr=row["pr"],head=row["head"])
-                                         if isinstance(error,ReviewTargetChanged) else None)
-                                record_preparation(self.store,self.cfg["machine"],state["epoch"],slot,
-                                                   job["inventory"],issue,fresh,previous=prepared)
-                                return True
-                            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
-                                self.retry[key] = time.monotonic()+300
-                                raise
-                        elif (self.publish and admitted["status"]=="settled" and
-                              str(issue) not in job.get("verdicts",{})):
-                            try:
-                                if self.publish(slot,row,admitted["id"]):
-                                    return True
-                            except ReviewChecksPending as error:
-                                record_preparation(self.store,self.cfg["machine"],state["epoch"],slot,job["inventory"],
-                                                   issue,self.waiting_checks(row,error),previous=prepared)
-                                self.retry[key] = time.monotonic()+60
-                                return True
-                            except ReviewEvidenceChanged:
-                                record_preparation(self.store,self.cfg["machine"],state["epoch"],slot,
-                                                   job["inventory"],issue,None,previous=prepared)
-                                return True
-                            except ReviewTargetChanged:
-                                record_preparation(self.store,self.cfg["machine"],state["epoch"],slot,
-                                                   job["inventory"],issue,dict(next="superseded",pr=row["pr"],
-                                                   head=row["head"]),previous=prepared)
-                                return True
-                            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
-                                self.retry[key] = time.monotonic()+300
-                                raise
-                            self.retry[key] = time.monotonic()+300
+                    if self.continue_prepared(state,slot,job,row,prepared,key):
+                        return True
                     continue
-                if row["pr"] is None:
-                    result = dict(next="inspect-pr-link",reason=row["reason"])
-                else:
-                    binding = project_binding(self.cfg["worktree"])
-                    if binding["slug"] != state["project"]:
-                        raise Refused("scheduled reviewer checkout belongs to another project")
-                    try:
-                        result = self.prepare(binding,row,observe,inventory)
-                    except ReviewChecksPending as error:
-                        result = self.waiting_checks(row,error)
-                        self.retry[key] = time.monotonic()+60
-                        if result!=prepared:
-                            record_preparation(self.store,self.cfg["machine"],state["epoch"],slot,job["inventory"],
-                                               issue,result,previous=prepared)
-                        continue
-                    except ReviewTargetChanged:
-                        result = dict(next="superseded",pr=row["pr"],head=row["head"])
-                    except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
-                        self.retry[key] = time.monotonic()+300
-                        raise
-                if self.enabled():
-                    record_preparation(self.store,self.cfg["machine"],state["epoch"],slot,job["inventory"],issue,result,previous=prepared)
-                self.retry.pop(key,None)
+                if self.prepare_row(state,slot,job,row,prepared,key,observe,inventory):
+                    return True
+
+    def continue_prepared(self,state,slot,job,row,prepared,key):
+        """Launch or publish the review for evidence already prepared; True when the journal progressed."""
+        if not (self.launch and prepared["next"] == "review-evidence"):
+            return False
+        issue = row["issue"]
+        cause = review_cause(prepared)
+        history = state["stages"].get(f"{issue}/delivery-review",[])
+        admitted = next((state["actions"][act] for act in history if state["actions"][act]["cause"]==cause),None)
+        if not admitted:
+            return self.launch_review(state,slot,job,row,prepared,key,cause,history)
+        if self.publish and admitted["status"]=="settled" and str(issue) not in job.get("verdicts",{}):
+            return self.publish_verdict(state,slot,job,row,prepared,key,admitted)
+        return False
+
+    def launch_review(self,state,slot,job,row,prepared,key,cause,history):
+        issue = row["issue"]
+        prior_stop = state.get("deliveryReviewStops",{}).get(str(issue))
+        if prior_stop:
+            self.record(state,slot,job,issue,dict(next="review-limit",pr=row["pr"],head=row["head"],
+                                                  evidence=prior_stop["evidence"],last=prior_stop["last"]),prepared)
+            return True
+        try:
+            return bool(self.launch(slot,row,prepared,cause))
+        except BudgetExhausted:
+            # Preserve the fifth delivery and assign a single durable incident across hourly slots.
+            self.record(state,slot,job,issue,dict(next="review-limit",pr=row["pr"],head=row["head"],
+                                                  evidence=prepared["evidence"],last=history[-1] if history else None),prepared)
+            return True
+        except (ReviewEvidenceChanged,ReviewTargetChanged) as error:
+            fresh = (dict(next="superseded",pr=row["pr"],head=row["head"])
+                     if isinstance(error,ReviewTargetChanged) else None)
+            self.record(state,slot,job,issue,fresh,prepared)
+            return True
+        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+            self.retry[key] = time.monotonic()+300
+            raise
+
+    def publish_verdict(self,state,slot,job,row,prepared,key,admitted):
+        issue = row["issue"]
+        try:
+            if self.publish(slot,row,admitted["id"]):
                 return True
+        except ReviewChecksPending as error:
+            self.record(state,slot,job,issue,self.waiting_checks(row,error),prepared)
+            self.retry[key] = time.monotonic()+60
+            return True
+        except ReviewEvidenceChanged:
+            self.record(state,slot,job,issue,None,prepared)
+            return True
+        except ReviewTargetChanged:
+            self.record(state,slot,job,issue,dict(next="superseded",pr=row["pr"],head=row["head"]),prepared)
+            return True
+        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+            self.retry[key] = time.monotonic()+300
+            raise
+        self.retry[key] = time.monotonic()+300
+        return False
+
+    def prepare_row(self,state,slot,job,row,prepared,key,observe,inventory):
+        """Record the first evidence receipt for a candidate; False when it only waits on checks."""
+        if row["pr"] is None:
+            result = dict(next="inspect-pr-link",reason=row["reason"])
+        else:
+            binding = project_binding(self.cfg["worktree"])
+            if binding["slug"] != state["project"]:
+                raise Refused("scheduled reviewer checkout belongs to another project")
+            try:
+                result = self.prepare(binding,row,observe,inventory)
+            except ReviewChecksPending as error:
+                result = self.waiting_checks(row,error)
+                self.retry[key] = time.monotonic()+60
+                if result!=prepared:
+                    self.record(state,slot,job,row["issue"],result,prepared)
+                return False
+            except ReviewTargetChanged:
+                result = dict(next="superseded",pr=row["pr"],head=row["head"])
+            except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+                self.retry[key] = time.monotonic()+300
+                raise
+        if self.enabled():
+            self.record(state,slot,job,row["issue"],result,prepared)
+        self.retry.pop(key,None)
+        return True
 
     def poll(self):
-        if time.monotonic() < self.next_at:
+        if not self.enabled() or time.monotonic() < self.next_at:
             return
         if self.future:
             if not self.future.done():

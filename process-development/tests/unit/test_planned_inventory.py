@@ -87,3 +87,34 @@ print(json.dumps(result))
         result=inspect_planned(binding,"id",[91],read=unavailable)
         self.assertFalse(result["complete"])
         self.assertIsNone(result["count"])
+
+    def test_a_changing_board_never_reports_a_final_issue_count(self):
+        from unittest.mock import patch
+        binding = dict(slug="org/repo", project=dict(tracker=dict(iterationField="Iteration")))
+        metadata = {"configuration": {"iterations": [{"id": "i"}], "completedIterations": []}}
+        def observation(number):
+            row = dict(content={"number": number}, status={"name": "Planned"}, iteration={"iterationId": "i"})
+            return "project", 1, [row], metadata
+        with patch("kit.runtime.planned_inventory.project_items", side_effect=map(observation, [1, 2, 3])):
+            result = inspect_planned(binding, "i", [1])
+        self.assertFalse(result["complete"])
+        self.assertIsNone(result["count"])
+        self.assertEqual(result["changes"], [{"added": [2], "removed": [1]}, {"added": [3], "removed": [2]}])
+        # unusable arguments are refused, and an unreliable observation is reported instead of a count
+        for iteration, search in (("", [1]), (None, [1]), ("i", (1,)), ("i", [0]), ("i", [True])):
+            with self.subTest(iteration=iteration, search=search), self.assertRaisesRegex(Refused, "positive repository issue"):
+                inspect_planned(binding, iteration, search)
+        row = lambda number: dict(content={"number": number}, status={"name": "Planned"}, iteration={"iterationId": "i"})
+        for name, observations, message in (
+                ("project changes", [("p1", 1, [row(1)], metadata), ("p2", 1, [row(1)], metadata)], "project identity changed"),
+                ("iteration unknown", [("p", 1, [row(1)], {"configuration": {"iterations": [], "completedIterations": []}})],
+                 "iteration ID missing or ambiguous"),
+                ("iteration ambiguous", [("p", 1, [row(1)], {"configuration": {"iterations": [{"id": "i"}],
+                                                                                "completedIterations": [{"id": "i"}]}})],
+                 "iteration ID missing or ambiguous"),
+                ("issue repeated", [("p", 2, [row(1), row(1)], metadata)], "duplicate or invalid"),
+                ("issue number invalid", [("p", 1, [row(0)], metadata)], "duplicate or invalid")):
+            with self.subTest(name), patch("kit.runtime.planned_inventory.project_items", side_effect=observations):
+                result = inspect_planned(binding, "i", [1])
+            self.assertFalse(result["complete"])
+            self.assertRegex(result["error"], message)

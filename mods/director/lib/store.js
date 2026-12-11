@@ -115,6 +115,8 @@ function normalize(obj) {
   return obj;
 }
 
+const HARNESS_ALIASES = { "claude-code":"claude", "github-copilot":"copilot" };
+
 export async function loadConfig() {
   let text = await readTextFile(`${dirHome()}/config.json`);
   if (text === null) {
@@ -132,7 +134,11 @@ export async function loadConfig() {
   if (text === null) { S.config = null; S.configError = "missing"; return; }
   if (text === S.configText && !S.configError) return;
   try {
-    const c = merge(DEFAULTS, normalize(JSON.parse(text.replaceAll("hq/bin/", "director/bin/"))));
+    const settings = normalize(JSON.parse(text.replaceAll("hq/bin/", "director/bin/")));
+    for (const [alias, harness] of Object.entries(HARNESS_ALIASES)) {
+      if (settings.resume?.[alias] && !Object.hasOwn(settings.resume, harness)) settings.resume[harness] = settings.resume[alias];
+    }
+    const c = merge(DEFAULTS, settings);
     // The GitHub projects to sync: one per repository that has one.
     c.projects = c.repos.filter((r) => r.repo && r.project?.owner && r.project?.number).map((r) => ({ repo: r.repo, project: r.project }));
     S.config = c;
@@ -451,7 +457,7 @@ export async function inspectFolder(machine, path, repo) {
 if git -C "$p" rev-parse --show-toplevel >/dev/null 2>&1; then echo "git $(git -C "$p" remote get-url origin 2>/dev/null)"; exit 0; fi
 if [ -z "$(ls -A "$p" 2>/dev/null)" ]; then echo empty; else echo other; fi`;
   const r = await exec("sh", ["-c", script, "inspect", path], { on: machine ?? undefined, timeout: 15000 });
-  const out = r.stdout.trim();
+  const out = hcOk(r).trim();
   if (out.startsWith("git")) {
     const remote = out.slice(4).trim();
     const m = /github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?$/.exec(remote);
@@ -784,9 +790,12 @@ export async function setStatus(item, name) {
   const proj = item.project;
   const opt = statusOption(proj, name);
   if (!proj?.status || !opt) throw new Error(`No "${name}" option on the Status field`);
-  await graphql(`mutation($p: ID!, $i: ID!, $f: ID!, $o: String!) {
+  const reply = await graphql(`mutation($p: ID!, $i: ID!, $f: ID!, $o: String!) {
     updateProjectV2ItemFieldValue(input: { projectId: $p, itemId: $i, fieldId: $f, value: { singleSelectOptionId: $o } }) { projectV2Item { id } } }`,
     { p: proj.id, i: item.itemId, f: proj.status.id, o: opt.id });
+  if (!item.itemId || reply?.updateProjectV2ItemFieldValue?.projectV2Item?.id !== item.itemId) {
+    throw new Error("GitHub did not confirm the selected project item");
+  }
   const it = proj.items.find((x) => x.itemId === item.itemId);
   if (it) it.status = name;
   proj.ver = (proj.ver ?? 0) + 1; // charts and the board rebuild
@@ -910,8 +919,10 @@ export const workSessions = () => sessionList().filter((s) => !isPlainTerminal(s
 export const sessionLabel = (s) => (s.issue ? `#${s.issue} ${s.title}` : s.title || s.space?.name || "Session");
 /** The line under a session's name in lists: "claude, codex · mac-mini · 3 agents". */
 export function sessionMeta(s) {
-  const n = s.agents.length + s.kids.length;
-  return `${[...new Set(s.agents.map((a) => a.program?.name))].join(", ") || "no agent"} · ${machineName(s.machine)} · ${n} agent${n === 1 ? "" : "s"}`;
+  const participants = [...s.agents, ...s.kids];
+  const harnesses = new Set(participants.map((agent) => agent.program?.name).filter(Boolean));
+  const n = participants.length;
+  return `${[...harnesses].join(", ") || "no agent"} · ${machineName(s.machine)} · ${n} agent${n === 1 ? "" : "s"}`;
 }
 
 export const activeSession = () => sessionList().find((s) => s.space.active) ?? null;
@@ -1033,7 +1044,10 @@ async function trackHistory() {
 export function historyList() {
   const own = S.history ?? [];
   const core = terminals().filter((x) => x.state && x.state !== "live" && (x.program?.agent || x.report) && !automationOfTerminal(x))
-    .filter((x) => !own.some((h) => h.address === x.address && Math.abs((h.ended ?? 0) - (x.finished_ms ?? 0)) < 120000))
+    .filter((x) => !own.some((h) => h.address === x.address
+      && (h.started == null || x.finished_ms == null || h.started <= x.finished_ms)
+      && (x.started_ms == null || h.ended == null || x.started_ms <= h.ended)
+      && Math.abs((h.ended ?? 0) - (x.finished_ms ?? 0)) < 120000))
     .map((x) => ({ id: `${x.address}-${x.started_ms ?? 0}`, address: x.address, name: x.name || x.program?.name || x.argv?.[0] || x.address,
       program: x.program?.name ?? null, key: x.program?.key ?? null, app: x.report?.app ?? null, argv: x.argv ?? null, cwd: x.cwd ?? null,
       machine: x.machine ?? null, space: x.labels?.["herdr.space"] ?? null, started: x.started_ms ?? null, ended: x.finished_ms ?? Date.now(),
@@ -1043,13 +1057,14 @@ export function historyList() {
 
 /** How to pick a past agent back up: its own session when we know it, else the config's resume line. */
 export function resumeArgv(h) {
-  const k = `${h.key ?? ""} ${h.app ?? ""} ${h.harness ?? ""} ${(h.argv ?? []).join(" ")}`.toLowerCase();
-  if (h.session) {
-    if (k.includes("claude")) return ["claude", "--resume", h.session];
-    if (k.includes("codex")) return ["codex", "resume", h.session];
-    if (k.includes("copilot")) return ["copilot", "--resume", h.session];
-  }
+  const sources = [h.harness, h.app, h.key, ...(h.argv ?? [])].filter(Boolean);
+  const command = sources.map(value => String(value).split("/").pop().toLowerCase())
+    .map(name => HARNESS_ALIASES[name] ?? name)
+    .find(name => ["claude", "codex", "copilot"].includes(name));
+  if (h.session && command) return [command, command === "codex" ? "resume" : "--resume", h.session];
   const r = cfg().resume ?? {};
+  if (command) return r[command] ?? DEFAULTS.resume[command];
+  const k = sources.join(" ").toLowerCase();
   const hit = Object.keys(r).find((name) => k.includes(name));
   return hit ? r[hit] : null;
 }
@@ -1336,9 +1351,10 @@ export async function loadPr(session, force) {
     const out = await gh(["pr", "view", session.branch, "-R", session.repo, "--json",
       "number,title,state,isDraft,url,mergeable,reviewDecision,statusCheckRollup,headRefName"]);
     const pr = JSON.parse(out);
-    let comments = [];
-    try { comments = JSON.parse(await gh(["api", `repos/${session.repo}/pulls/${pr.number}/comments`])); } catch { /* none */ }
-    S.prs[key] = { pr, comments, at: Date.now() };
+    let comments = [], commentsError = null;
+    try { comments = JSON.parse(await gh(["api", `repos/${session.repo}/pulls/${pr.number}/comments`])); }
+    catch (error) { commentsError = String(error?.message ?? error); }
+    S.prs[key] = { pr, comments, commentsError, at: Date.now() };
   } catch (e) {
     const msg = String(e?.message ?? e);
     S.prs[key] = { pr: null, none: /no pull requests found/i.test(msg), error: /no pull requests found/i.test(msg) ? null : msg, at: Date.now() };

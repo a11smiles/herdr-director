@@ -103,6 +103,15 @@ def isolate_build_failure(binding,storage,job,image,run=verify_build):
                     buildBoundary=decision)
 
 
+_STOP = object()
+
+
+class _Turn:
+    """One pending build job as seen by a step: where it lives and which collaborators the step may call."""
+    def __init__(self,**fields):
+        self.__dict__.update(fields)
+
+
 class AssemblyService:
     def __init__(self,cfg,store,enabled,assess=None):
         self.cfg,self.store,self.enabled = cfg,store,enabled
@@ -133,119 +142,164 @@ class AssemblyService:
             binding = project_binding(self.cfg["worktree"])
             if binding["slug"]!=state["project"]:
                 raise Refused("train builder belongs to another project")
+            fns = dict(capture=capture,assemble=assemble,build=build,screen=screen,publish=publish,metadata=metadata,
+                       provenance=provenance,isolate=isolate,empty=empty,member_checks=member_checks)
             for slot,job in pending:
-                step = job.get("next","screen-train")
-                if step in {"screen-train","assemble-train"}:
-                    drops = job.get("buildDrops",{})
-                    reported = {r["pr"] for r in job.get("reportedMemberDrops",[])}
-                    included = [r for r in job["candidates"] if str(r["pr"]) not in drops and r["pr"] not in reported]
-                    packet = capture(binding,slot,included)
-                    if "screened" in job:
-                        screening = json.loads(read_plan(storage,job["screened"]))
-                        eligible = {r["pr"]:r["head"] for r in screening["joined"]}
-                        packet["prs"] = [r for r in packet["prs"] if eligible.get(r["pr"])==r["head"]]
-                        for page in packet["pages"]:
-                            search = page["data"]["prs"]
-                            search["nodes"] = [p for p in search["nodes"] if eligible.get(p["number"])==p["headRefOid"]]
-                    if packet["prior"] and not packet["prior"]["draft"]:
-                        update = dict(state="complete",result="train-under-test",receipt=save_bytes(storage,canonical(packet["prior"])))
-                    elif not packet["prs"]:
-                        update = (dict(next="report-empty-assembly") if drops or reported else
-                                  dict(state="complete",result="empty-train",receipt=save_bytes(storage,canonical(packet))))
-                    elif step=="screen-train" and ({"exemptionCheck","exemptionVerifier"} & binding["project"].get("train",{}).keys()):
-                        with review_checkout(binding) as trusted:
-                            _,live = self.store.read()
-                            check_epoch(live,state["epoch"])
-                            if (not self.enabled() or live["owner"]["machine"]!=self.cfg["machine"]
-                                    or live["jobs"][slot]!=job):
-                                return
-                            checked = screen(trusted,packet["branch"],packet["prs"],lock.fileno())
-                        update = dict(next="assemble-train",screened=save_bytes(storage,canonical(checked)))
-                    else:
-                        at = slot.removeprefix(binding["slug"]+"/train-build/")
-                        with tempfile.TemporaryDirectory(dir=storage) as tmp:
-                            bundle = Path(tmp)/"train.bundle"
-                            result = assemble(binding,packet,at,self.cfg["workerImage"],bundle)
-                            digest = file_digest(bundle)
-                            os.replace(bundle,storage/digest)
-                        record = result["record"]
-                        if reported:
-                            record["dropped"].extend(job["reportedMemberDrops"])
-                        evidence = save_bytes(storage,canonical(result))
-                        update = dict(assembly=evidence,bundle=digest,head=record["head"],base=record["base"],
-                                      next="verify-build" if record["included"] else "report-empty-assembly")
-                        failed=member_checks(binding,record["included"])
-                        if failed:
-                            update.update(next="report-member-failures",failedMembers=failed)
-                elif step=="report-member-failures":
-                    from .promotion_rebuild import publish_drops
-                    _,live = self.store.read()
-                    check_epoch(live,state["epoch"])
-                    if not self.enabled() or live["owner"]["machine"]!=self.cfg["machine"] or live["jobs"][slot]!=job:
-                        return
-                    record=json.loads(read_plan(storage,job["assembly"]))["record"]
-                    entries,receipt=publish_drops(binding,record,dict(head=record["head"]),
-                        dict(next="drop-failed-member-checks",failedMembers=job["failedMembers"]),
-                        storage,slot.rsplit("/",1)[-1],lock.fileno())
-                    update=dict(next="assemble-train",reportedMemberDrops=[*job.get("reportedMemberDrops",[]),*entries],
-                                memberDropReceipts=[*job.get("memberDropReceipts",[]),receipt])
-                elif step=="verify-build":
-                    result = build(binding,storage,job,self.cfg["workerImage"])
-                    if (result["project"],result["base"],result["head"],result["image"])!=(
-                            binding["slug"],job["base"],job["head"],self.cfg["workerImage"]):
-                        raise Refused("build checks returned a different source or image")
-                    update = dict(build=save_bytes(storage,canonical(result)),
-                                  next="publish-train" if result["passed"] else "identify-build-failure")
-                elif step=="publish-train":
-                    packet = capture(binding,slot,job["candidates"])
-                    _,live = self.store.read()
-                    check_epoch(live,state["epoch"])
-                    if not self.enabled() or live["owner"]["machine"]!=self.cfg["machine"] or live["jobs"][slot]!=job:
-                        return
-                    published = publish(binding,packet,storage,job,slot,lock.fileno())
-                    update = dict(publication=published,next="verify-train-metadata")
-                elif step=="identify-build-failure":
-                    update = isolate(binding,storage,job,self.cfg["workerImage"])
-                elif step=="report-empty-assembly":
-                    _,live = self.store.read()
-                    check_epoch(live,state["epoch"])
-                    if not self.enabled() or live["owner"]["machine"]!=self.cfg["machine"] or live["jobs"][slot]!=job:
-                        return
-                    at = slot.removeprefix(binding["slug"]+"/train-build/")
-                    digest = empty(binding,job,storage,at,lock.fileno())
-                    update = dict(state="complete",result="empty-train",receipt=digest)
-                elif step=="verify-train-metadata":
-                    if not self.enabled():
-                        return
-                    result = metadata(binding,job["publication"],storage,lock.fileno())
-                    update = dict(metadata=result,next="review-train-provenance")
-                elif step in {"reconcile-train-provenance-limit","correct-train-description"}:
-                    update = dict(state="complete",next="reject-train",result="rejected-train",
-                                  receipt=job.get("assessment") or job["provenance"])
-                elif step in SCRIPTED_PROVENANCE_STEPS:
-                    result = provenance(binding,job["publication"],job["metadata"],storage)
-                    digest = save_bytes(storage,canonical(result))
-                    accepted = script_verdict(result)
-                    update = dict(state="complete",next="verified-draft" if accepted else "reject-train",
-                                  result="verified-draft" if accepted else "rejected-train",receipt=digest)
-                else:
+                turn = _Turn(binding=binding,storage=storage,slot=slot,job=job,state=state,lock=lock,fns=fns)
+                handler = self._handler(job.get("next","screen-train"))
+                if not handler:
                     continue
-                for _ in range(8):
-                    revision,current = self.store.read()
-                    check_epoch(current,state["epoch"])
-                    if (not self.enabled() or current["owner"]["machine"]!=self.cfg["machine"]
-                            or current["jobs"][slot]!=job):
-                        return
-                    current["jobs"][slot].update(update)
-                    try:
-                        self.store.append(revision,current)
-                        return True
-                    except Conflict:
-                        continue
-                raise Conflict("train build receipt needs reconciliation")
+                update = handler(turn)
+                if update is _STOP:
+                    return
+                return self._commit(turn,update)
+
+    def _handler(self,step):
+        """The method that performs one named build step, or None for a step this service does not own."""
+        if step in {"screen-train","assemble-train"}:
+            return self._step_select
+        if step in {"reconcile-train-provenance-limit","correct-train-description"}:
+            return self._step_reject
+        if step in SCRIPTED_PROVENANCE_STEPS:
+            return self._step_provenance
+        name = _STEP_METHODS.get(step)
+        return getattr(self,name) if name else None
+
+    def _still_owned(self,turn):
+        """True while this machine still owns the unchanged job; raises when the epoch has moved."""
+        _,live = self.store.read()
+        check_epoch(live,turn.state["epoch"])
+        return (self.enabled() and live["owner"]["machine"]==self.cfg["machine"]
+                and live["jobs"][turn.slot]==turn.job)
+
+    def _commit(self,turn,update):
+        for _ in range(8):
+            revision,current = self.store.read()
+            check_epoch(current,turn.state["epoch"])
+            if (not self.enabled() or current["owner"]["machine"]!=self.cfg["machine"]
+                    or current["jobs"][turn.slot]!=turn.job):
+                return
+            current["jobs"][turn.slot].update(update)
+            try:
+                self.store.append(revision,current)
+                return True
+            except Conflict:
+                continue
+        raise Conflict("train build receipt needs reconciliation")
+
+    def _screened_packet(self,turn,drops,reported):
+        """The captured inventory of PRs not yet dropped, narrowed to those a saved screening still allows."""
+        job,storage = turn.job,turn.storage
+        included = [r for r in job["candidates"] if str(r["pr"]) not in drops and r["pr"] not in reported]
+        packet = turn.fns["capture"](turn.binding,turn.slot,included)
+        if "screened" in job:
+            screening = json.loads(read_plan(storage,job["screened"]))
+            eligible = {r["pr"]:r["head"] for r in screening["joined"]}
+            packet["prs"] = [r for r in packet["prs"] if eligible.get(r["pr"])==r["head"]]
+            for page in packet["pages"]:
+                search = page["data"]["prs"]
+                search["nodes"] = [p for p in search["nodes"] if eligible.get(p["number"])==p["headRefOid"]]
+        return packet
+
+    def _step_select(self,turn):
+        job,storage,binding = turn.job,turn.storage,turn.binding
+        drops = job.get("buildDrops",{})
+        reported = {r["pr"] for r in job.get("reportedMemberDrops",[])}
+        packet = self._screened_packet(turn,drops,reported)
+        if packet["prior"] and not packet["prior"]["draft"]:
+            return dict(state="complete",result="train-under-test",receipt=save_bytes(storage,canonical(packet["prior"])))
+        if not packet["prs"]:
+            return (dict(next="report-empty-assembly") if drops or reported else
+                    dict(state="complete",result="empty-train",receipt=save_bytes(storage,canonical(packet))))
+        if (job.get("next","screen-train")=="screen-train"
+                and ({"exemptionCheck","exemptionVerifier"} & binding["project"].get("train",{}).keys())):
+            return self._screen(turn,packet)
+        return self._assemble(turn,packet,reported)
+
+    def _screen(self,turn,packet):
+        with review_checkout(turn.binding) as trusted:
+            if not self._still_owned(turn):
+                return _STOP
+            checked = turn.fns["screen"](trusted,packet["branch"],packet["prs"],turn.lock.fileno())
+        return dict(next="assemble-train",screened=save_bytes(turn.storage,canonical(checked)))
+
+    def _assemble(self,turn,packet,reported):
+        job,storage,binding = turn.job,turn.storage,turn.binding
+        at = turn.slot.removeprefix(binding["slug"]+"/train-build/")
+        with tempfile.TemporaryDirectory(dir=storage) as tmp:
+            bundle = Path(tmp)/"train.bundle"
+            result = turn.fns["assemble"](binding,packet,at,self.cfg["workerImage"],bundle)
+            digest = file_digest(bundle)
+            os.replace(bundle,storage/digest)
+        record = result["record"]
+        if reported:
+            record["dropped"].extend(job["reportedMemberDrops"])
+        evidence = save_bytes(storage,canonical(result))
+        update = dict(assembly=evidence,bundle=digest,head=record["head"],base=record["base"],
+                      next="verify-build" if record["included"] else "report-empty-assembly")
+        failed = turn.fns["member_checks"](binding,record["included"])
+        if failed:
+            update.update(next="report-member-failures",failedMembers=failed)
+        return update
+
+    def _step_report_members(self,turn):
+        from .promotion_rebuild import publish_drops
+        job,storage = turn.job,turn.storage
+        if not self._still_owned(turn):
+            return _STOP
+        record = json.loads(read_plan(storage,job["assembly"]))["record"]
+        entries,receipt = publish_drops(turn.binding,record,dict(head=record["head"]),
+            dict(next="drop-failed-member-checks",failedMembers=job["failedMembers"]),
+            storage,turn.slot.rsplit("/",1)[-1],turn.lock.fileno())
+        return dict(next="assemble-train",reportedMemberDrops=[*job.get("reportedMemberDrops",[]),*entries],
+                    memberDropReceipts=[*job.get("memberDropReceipts",[]),receipt])
+
+    def _step_verify_build(self,turn):
+        job,storage,binding = turn.job,turn.storage,turn.binding
+        result = turn.fns["build"](binding,storage,job,self.cfg["workerImage"])
+        if (result["project"],result["base"],result["head"],result["image"])!=(
+                binding["slug"],job["base"],job["head"],self.cfg["workerImage"]):
+            raise Refused("build checks returned a different source or image")
+        return dict(build=save_bytes(storage,canonical(result)),
+                    next="publish-train" if result["passed"] else "identify-build-failure")
+
+    def _step_publish(self,turn):
+        packet = turn.fns["capture"](turn.binding,turn.slot,turn.job["candidates"])
+        if not self._still_owned(turn):
+            return _STOP
+        published = turn.fns["publish"](turn.binding,packet,turn.storage,turn.job,turn.slot,turn.lock.fileno())
+        return dict(publication=published,next="verify-train-metadata")
+
+    def _step_identify(self,turn):
+        return turn.fns["isolate"](turn.binding,turn.storage,turn.job,self.cfg["workerImage"])
+
+    def _step_report_empty(self,turn):
+        if not self._still_owned(turn):
+            return _STOP
+        at = turn.slot.removeprefix(turn.binding["slug"]+"/train-build/")
+        digest = turn.fns["empty"](turn.binding,turn.job,turn.storage,at,turn.lock.fileno())
+        return dict(state="complete",result="empty-train",receipt=digest)
+
+    def _step_verify_metadata(self,turn):
+        if not self.enabled():
+            return _STOP
+        result = turn.fns["metadata"](turn.binding,turn.job["publication"],turn.storage,turn.lock.fileno())
+        return dict(metadata=result,next="review-train-provenance")
+
+    def _step_reject(self,turn):
+        return dict(state="complete",next="reject-train",result="rejected-train",
+                    receipt=turn.job.get("assessment") or turn.job["provenance"])
+
+    def _step_provenance(self,turn):
+        job = turn.job
+        result = turn.fns["provenance"](turn.binding,job["publication"],job["metadata"],turn.storage)
+        digest = save_bytes(turn.storage,canonical(result))
+        accepted = script_verdict(result)
+        return dict(state="complete",next="verified-draft" if accepted else "reject-train",
+                    result="verified-draft" if accepted else "rejected-train",receipt=digest)
 
     def poll(self):
-        if time.monotonic()<self.next_at:
+        if not self.enabled() or time.monotonic()<self.next_at:
             return
         if self.future:
             if not self.future.done():
@@ -263,3 +317,8 @@ class AssemblyService:
 
     def close(self):
         self.pool.shutdown(wait=True)
+
+
+_STEP_METHODS = {"report-member-failures":"_step_report_members","verify-build":"_step_verify_build",
+                 "publish-train":"_step_publish","identify-build-failure":"_step_identify",
+                 "report-empty-assembly":"_step_report_empty","verify-train-metadata":"_step_verify_metadata"}

@@ -1,7 +1,7 @@
 import unittest
 
 from kit.runtime.pull_review import inspect_pull, hosted_checks_failed
-from kit.runtime.task_completion import completion_evidence
+from kit.runtime.task_completion import check_validation
 from test_pull_review import BINDING, HEAD, page
 
 
@@ -28,11 +28,10 @@ class HostedBillingCompletionTests(unittest.TestCase):
 
     def test_verified_billing_refusal_is_reported_without_losing_the_raw_hosted_result(self):
         observed = self.observation()
-        state = dict(tasks={"7": dict(publication=dict(pr=8,head=HEAD))})
-        result = completion_evidence({},state,7,status=lambda *_:"Complete",inspect=lambda *_:observed)
-        self.assertEqual(result["checkRollup"], "FAILURE")
-        self.assertEqual(result["validation"], "passed")
-        self.assertTrue(result["checksVerified"])
+        report = dict(issue=7)
+        self.assertIsNone(check_validation(report, observed, 8, HEAD))
+        self.assertEqual(report["checkRollup"], "FAILURE")
+        self.assertEqual(report["verifiedBillingChecks"], observed["verifiedBillingChecks"])
         self.assertFalse(hosted_checks_failed(observed))
 
     def test_a_genuine_failed_status_context_with_the_same_name_still_blocks_completion(self):

@@ -1,18 +1,37 @@
 import threading
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from kit.runtime.task_recovery import assignment, launch_admitted
+from kit.runtime.task_recovery import assignment, launch_admitted, recovery_capacity
 from kit.runtime.workflow import begin_task
 from test_effects import MemoryStore
 
 
 class AdmittedWorkerLaunchTests(unittest.TestCase):
+    def test_parallel_recovery_dispatches_only_issues_already_admitted_to_this_project(self):
+        channel = Mock()
+        channel.broker.capacity.return_value = (3, {41, 42, 44})
+        state = {"epoch": 1, "owner": {"machine": "host", "terminal": "director"}}
+        pending = {"41": {"issue": 41, "next": "dispatch"},
+                   "42": {"issue": 42, "next": "recover-development"},
+                   "43": {"issue": 43, "next": "dispatch"},
+                   "44": {"issue": 44, "next": "observe-owner-release"}}
+        with patch("kit.runtime.task_recovery.launch_pending", return_value=True) as launch:
+            self.assertEqual(launch_admitted(channel, "/requests", state, pending), {"41": True, "42": True})
+        self.assertCountEqual([call.args[-1]["issue"] for call in launch.call_args_list], [41, 42])
+
+    def test_a_project_configured_for_one_issue_does_not_launch_parallel_recovery_workers(self):
+        channel = Mock()
+        channel.broker.capacity.return_value = (1, {41, 42})
+        pending = {str(issue): {"issue": issue, "next": "dispatch"} for issue in (41, 42)}
+        with patch("kit.runtime.task_recovery.launch_pending") as launch:
+            self.assertEqual(launch_admitted(channel, "/requests", {"epoch": 1}, pending), {})
+        launch.assert_not_called()
+
     def test_capacity_observation_failure_leaves_each_issue_for_individual_recovery(self):
         channel = Mock()
         channel.broker.capacity.side_effect = OSError("Herdr temporarily unavailable")
-        pending = {str(n): {"issue": n, "next": "recover-development"} for n in (41, 42)}
-        self.assertEqual(launch_admitted(channel, "/journal/requests", {}, pending), {})
+        self.assertEqual(recovery_capacity(channel, {}), (0, set()))
         channel.dispatch.assert_not_called()
 
     def test_slow_worker_startup_does_not_serialize_other_admitted_issues(self):

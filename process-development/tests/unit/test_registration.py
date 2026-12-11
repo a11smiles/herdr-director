@@ -92,6 +92,13 @@ class RegistrationTests(unittest.TestCase):
         profile["stageTargets"]["plan"] = {"harness":"claude"}
         with self.assertRaises(Refused):
             worker_targets(profile,{})
+        profile["stageTargets"].pop("plan")
+        with self.assertRaisesRegex(Refused,"unknown stage"):
+            worker_targets(dict(profile,stageTargets={"bogus":{}}),{})
+        with self.assertRaisesRegex(Refused,"Governor needs a registered model"):
+            worker_targets(profile,{"stageTargets":{"governor":{"harness":"claude"}}})
+        reviewed = worker_targets(dict(profile,stageTargets={"principal-review":{"alternateModels":["alt-a"]}}),{})
+        self.assertEqual(reviewed["principal-review"]["alternateModels"],["alt-a"])
 
     def test_register_from_two_clones_reuses_one_paused_project_with_existing_signer(self):
         cli = Path(__file__).resolve().parents[2]/"kit/bin/process"

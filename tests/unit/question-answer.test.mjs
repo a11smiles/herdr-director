@@ -19,7 +19,7 @@ test("external question selection preserves separate drafts without allocating t
   const repos = ["example/one", "example/two"];
   S.config = { ...cfg(), projects: repos.map((repo) => ({ repo })) };
   S.projects = Object.fromEntries(repos.map((repo) => [repo, { items: [
-    { repo, number: 7, type: "Question", status: "Asked", title: repo, state: "OPEN", createdAt: Date.now() },
+    { repo, number: 7, itemId: "item-7", type: "Question", status: "Asked", title: repo, state: "OPEN", createdAt: Date.now() },
   ] }]));
   const view = Object.create(questions);
   view.init();
@@ -57,7 +57,7 @@ test("external question selection preserves separate drafts without allocating t
     const pending = Promise.withResolvers();
     globalThis.__exec = async (_cmd, args) => {
       if (args[0] === "issue") await pending.promise;
-      return {code:0, stdout:'{"data":{}}'};
+      return {code:0, stdout:JSON.stringify({data:{updateProjectV2ItemFieldValue:{projectV2Item:{id:"item-7"}}}})};
     };
     let sent;
     const cx = {spawn: job => { sent = job(cx); }, notify() {}};

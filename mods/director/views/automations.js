@@ -19,8 +19,8 @@ const directorStopped = (a) => A.state.directors?.[a.repo] === null;
 /** Active, Paused, Done (a once-automation that ran) or Last run failed: [text, GitHub color]. */
 export function autoStatus(a) {
   if (a.active && !onceDone(a) && directorStopped(a)) return ["Director stopped", "GRAY"];
-  if (lastFailed(a.id)) return ["Last run failed", "RED"];
   if (liveRun(a.id)) return ["Running", "GREEN"];
+  if (lastFailed(a.id)) return ["Last run failed", "RED"];
   if (onceDone(a)) return ["Done", "GRAY"];
   return a.active ? ["Active", "BLUE"] : ["Paused", "GRAY"];
 }

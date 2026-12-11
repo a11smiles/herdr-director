@@ -1361,7 +1361,9 @@ def broker_question(spec,identity):
     if result.returncode:
         raise set_status.Failure(result.stderr.strip() or "Question creation needs readback")
     record=json.loads(result.stdout)
-    if type(record.get("number"))!=int or record["number"]<1 or not re.fullmatch(r"[a-f0-9]{48}",record.get("token","")):
+    token = record.get("token")
+    if (type(record.get("number")) != int or record["number"] < 1
+            or not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{48}", token)):
         raise set_status.Failure("missing Question creation receipt")
     return record
 

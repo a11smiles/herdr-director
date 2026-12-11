@@ -14,6 +14,28 @@ PROGRAM = Path(__file__).resolve().parents[2] / "director/bin/director-automatio
 
 
 class ManagedRegistrationTests(unittest.TestCase):
+    def test_stopped_director_refuses_manual_automation_before_launch(self):
+        run_now = runpy.run_path(str(PROGRAM))["run_now"]
+        job = dict(id="nightly", repo="owner/project", active=True)
+        launch = Mock()
+        with patch.dict(run_now.__globals__, automations=lambda: [job],
+                        director_window=lambda repo: None, start=launch):
+            with self.assertRaisesRegex(SystemExit, "project Director is stopped"):
+                run_now(job["id"])
+        launch.assert_not_called()
+
+    def test_unattended_model_and_effort_are_passed_to_the_selected_harness(self):
+        model_args = runpy.run_path(str(PROGRAM))["model_args"]
+        settings = {"model": "chosen-model", "reasoning": "high"}
+        expected = {
+            "claude": ["--model", "chosen-model", "--effort", "high"],
+            "copilot": ["--model", "chosen-model", "--reasoning-effort", "high"],
+            "codex": ["-m", "chosen-model", "-c", 'model_reasoning_effort="high"'],
+        }
+        for harness, flags in expected.items():
+            with self.subTest(harness=harness):
+                self.assertEqual(model_args(harness, settings), flags)
+
     def test_scheduler_only_records_receipts_for_its_own_project_and_job(self):
         helper = runpy.run_path(str(PROGRAM))
         dispatch = helper["process_tick"]
@@ -91,6 +113,27 @@ class ManagedRegistrationTests(unittest.TestCase):
                                   *[["herdr-app","do","tab.rename","--id",tab["id"],"--name",role+"-413"]
                                     for role,tab in zip(roles,tabs)]])
 
+    def test_tab_naming_leaves_a_stopped_project_and_another_issues_tab_alone(self):
+        name_tabs = runpy.run_path(str(PROGRAM))["name_issue_tabs"]
+        active, stopped = "org/glory", "org/multipli"
+        def space(repo):
+            prefix = hashlib.sha256(repo.encode()).hexdigest()[:32]
+            return {"id": f"issue-{prefix}-413", "name": repo.split("/")[-1] + " #413",
+                    "tabs": [{"id": "agent-developer-414-" + "a"*64, "name": "personal"}]}
+        own, other = space(active), space(stopped)
+        other["name"] = "owner-selected"
+        desktop = Mock(return_value=(0, json.dumps({"spaces": [own, other]}), ""))
+        with patch.dict(name_tabs.__globals__, which=lambda _: "herdr-app", sh=desktop):
+            name_tabs({active: {"terminal": "t1"}, stopped: None})
+        desktop.assert_called_once_with(["herdr-app", "ls"], timeout=5)
+
+    def test_without_an_active_director_tab_naming_never_contacts_the_desktop(self):
+        name_tabs = runpy.run_path(str(PROGRAM))["name_issue_tabs"]
+        desktop = Mock()
+        with patch.dict(name_tabs.__globals__, which=lambda _: "herdr-app", sh=desktop):
+            name_tabs({"org/glory": None})
+        desktop.assert_not_called()
+
     def test_stopped_project_cancels_only_its_recorded_legacy_terminal(self):
         archive=runpy.run_path(str(PROGRAM))["archive_one"]
         job=dict(id="run-1",repo="owner/project",address="t9",state="live",started=1)
@@ -117,6 +160,30 @@ class ManagedRegistrationTests(unittest.TestCase):
                 self.assertFalse(due(a,{}))
         with patch.dict(due.__globals__,now_ms=lambda:now):
             self.assertTrue(due(a,{}))
+
+    def test_finished_script_keeps_its_exit_status_and_last_screen_before_removing_its_terminal(self):
+        archive = runpy.run_path(str(PROGRAM))["archive_finished_run"]
+        row = dict(id="run", address="t8", state="live", kind="script")
+        info = dict(address="t8", state="finished", exit_code=1, finished_ms=55,
+                    labels={"director.automation":"job","director.run":"run"})
+        screen = "\n".join(str(i) for i in range(305))
+        hc = Mock(side_effect=[(0,screen,""), (0,"","")])
+        with patch.dict(archive.__globals__, hc=hc):
+            archive(row,info)
+        self.assertEqual((row["state"],row["exit"],row["ended"]), ("failed",1,55))
+        self.assertEqual(row["screen"].splitlines(),screen.splitlines()[-300:])
+        self.assertEqual([entry.args for entry in hc.call_args_list],
+                         [("read","t8"),("rm","t8")])
+
+    def test_a_missing_terminal_preserves_the_run_checkout_for_recovery(self):
+        archive = runpy.run_path(str(PROGRAM))["archive_one"]
+        row = dict(id="run",address="t8",state="live",worktree="/private/checkout")
+        error = {"error":{"kind":"not_found","message":'no terminal "t8"'}}
+        hc = Mock(return_value=(3,"",json.dumps(error)))
+        with patch.dict(archive.__globals__,hc=hc,sh=Mock(side_effect=AssertionError("unexpected git cleanup"))):
+            self.assertTrue(archive("job",[row]))
+        self.assertEqual((row["state"],row["kept"],row["exit"]), ("failed",True,None))
+        hc.assert_called_once_with("get","t8","--json")
 
     def test_tick_displays_the_progress_report_without_repeating_the_slot(self):
         with tempfile.TemporaryDirectory() as directory:
