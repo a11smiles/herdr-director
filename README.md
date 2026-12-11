@@ -153,6 +153,11 @@ New sessions and resumed Claude sessions for a repository with an identity run `
 | New session | `git worktree add` on the chosen machine, then `space.new` with the agent and first message |
 | Machines | `hc` machines, with stats read over `exec … { on }` |
 
+## Releasing and testing
+
+- [docs/release.md](docs/release.md): the release checklist and runbook (manifest, signing, verification, smoke install, rollback, key rotation and recovery, adopting the shared process in a project).
+- [docs/testing.md](docs/testing.md): the test suites, measuring coverage, hosted-lane constraints and the test-count rule.
+
 ## Testing done here
 
 - Every view was rendered against stubs of gpui-kit, gpui-base and herdr. The stubs reject element methods gpui-kit doesn't have, empty children, `.on_click` or `.tooltip` without `.id()`, NaN sizes and malformed paths.
