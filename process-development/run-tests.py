@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import signal
 import subprocess
@@ -28,6 +29,9 @@ def arguments():
     parser.add_argument("--shard", metavar="INDEX/TOTAL", help="run one balanced, one-based retained shard")
     parser.add_argument("--timeout-seconds", type=int, default=MAX_SECONDS,
                         help="wall-clock budget for the entire invocation (maximum 3300 seconds)")
+    parser.add_argument("--clean-home", action="store_true",
+                        help="run under a throwaway HOME and XDG folders and fail if the real home changes "
+                             "or the throwaway one keeps files (uses scripts/run-with-clean-home.py)")
     args = parser.parse_args()
     source = Path(__file__).resolve().parent
     if not 1 <= args.timeout_seconds <= MAX_SECONDS:
@@ -203,22 +207,33 @@ def supervise():
     # The signal handler lets a POSIX worker clean its test home while the supervisor retains its hard deadline.
     entry = ("import runpy,signal,sys; path=sys.argv.pop(1); sys.argv[0]=path; "
              "signal.signal(signal.SIGTERM, lambda *_: sys.exit(124)); runpy.run_path(path)['main']()")
+    guard = state = None
+    if args.clean_home:
+        guard = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/run-with-clean-home.py"))
+        state = guard["start"]()
+        setup["env"] = state["env"]
     worker = subprocess.Popen([sys.executable, "-B", "-c", entry, str(Path(__file__).resolve()), *sys.argv[1:]], **setup)
     def interrupted(signum, frame):
         raise KeyboardInterrupt
     old_term = signal.signal(signal.SIGTERM, interrupted)
     try:
         reserve = min(5, args.timeout_seconds/10)
-        return worker.wait(timeout=max(0, deadline-time.monotonic()-reserve))
+        status = worker.wait(timeout=max(0, deadline-time.monotonic()-reserve))
     except subprocess.TimeoutExpired:
         stop_worker(worker, deadline)
         print(f"Test run exceeded its {args.timeout_seconds}-second budget.", file=sys.stderr)
-        return 124
+        status = 124
     except KeyboardInterrupt:
         stop_worker(worker, min(deadline, time.monotonic()+5))
-        return 130
+        status = 130
     finally:
         signal.signal(signal.SIGTERM, old_term)
+    if guard:
+        problems = guard["finish"](state)
+        for problem in problems:
+            print("home guard: " + problem, file=sys.stderr)
+        status = status or (1 if problems else 0)
+    return status
 
 
 if __name__=="__main__":

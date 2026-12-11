@@ -1,0 +1,39 @@
+name: Repository guards
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repo-guards-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tracked-junk:
+    name: tracked-junk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fail on tracked build or editor junk
+        run: python3 -B scripts/check-tracked-junk.py
+
+  process-bundle:
+    name: process-bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify the signed process bundle
+        run: python3 -B scripts/verify-process-bundle.py director
+      - name: Tracked process files equal the manifest entries
+        run: python3 -B scripts/check-process-tracked.py
