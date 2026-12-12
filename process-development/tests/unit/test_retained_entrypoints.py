@@ -22,7 +22,7 @@ class WrapperTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("48 verified entry-point cases", result.stdout)
 
-    def test_row_runner_executes_offline_script_and_compact_rows_preserve_argv(self):
+    def test_row_runner_executes_offline_script_through_the_offline_store(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             checkout = root/"project"
@@ -44,24 +44,6 @@ class WrapperTests(unittest.TestCase):
                                   cwd=checkout,env=env,capture_output=True,text=True,timeout=30)
             self.assertEqual(result.returncode,0,(result.stdout,result.stderr))
             self.assertEqual(seen.read_text().splitlines(),["install","run"])
-            from kit.runtime.settings import project_settings
-            self.assertEqual(project_settings(project)["matrix"][0]["command"],
-                             ["@process/scripts/pnpm-offline-check","typecheck"])
-
-        # compact rows preserve ordered argv and explicit admission
-        from kit.runtime.settings import project_settings
-        project = {"streamTests": {"command": ["bash", "tools/stream"]}, "offlinePnpmStore": "/offline",
-                   "matrix": [{"id": "one", "stream": "unit"}, {"id": "pkg", "offlineScript": "check"},
-                              {"id": "inspect", "command": ["inspect"]}],
-                   "heavyRuns": {"additionalStreamCommands": ["task"], "commands": [["native"]]}}
-        effective = project_settings(project)
-        self.assertEqual([r["command"] for r in effective["matrix"]], [
-            ["bash", "tools/stream", "unit"], ["@process/scripts/pnpm-offline-check", "check", "/offline"], ["inspect"]])
-        self.assertEqual(effective["heavyRuns"]["commands"], [
-            ["bash", "tools/stream", "unit"], ["bash", "tools/stream", "task"], ["native"]])
-        self.assertEqual(project_settings(effective)["matrix"], effective["matrix"])
-        with self.assertRaisesRegex(ValueError, "argv list"):
-            project_settings({**project, "heavyRuns": {"additionalStreamCommands": [], "commands": None}})
 
     def test_constant_load_ceiling_and_machine_overrides_use_the_same_slots(self):
         from datetime import datetime

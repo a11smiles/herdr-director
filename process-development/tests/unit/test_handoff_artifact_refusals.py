@@ -11,10 +11,6 @@ from kit.runtime.train_source import git
 from kit.runtime.worker_receipts import action_area
 
 
-def _area_of(cfg, action):
-    return action_area(cfg, action)
-
-
 class ArtifactFixture(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -29,7 +25,7 @@ class ArtifactFixture(unittest.TestCase):
         self.head = git(self.source, "rev-parse", "HEAD")
         self.cfg = dict(project="o/r", checkoutRoot=str(self.root / "a/workers"), witness=str(self.root / "witness"))
         self.action = dict(id="a" * 64, head=self.head)
-        self.area = _area_of(self.cfg, self.action["id"])
+        self.area = action_area(self.cfg, self.action["id"])
         self.area.mkdir(parents=True)
         self.artifact = self.area / ("verified-" + self.head + ".git")
         git(self.root, "clone", "--bare", "--quiet", self.source.as_uri(), self.artifact)
@@ -87,7 +83,7 @@ class ArtifactRestoreTests(ArtifactFixture):
         write_pack(self.artifact, self.pack, [self.head])
         cfg = self.restore_cfg()
         restore_artifact(cfg, self.action, self.meta(), self.pack)
-        restored = _area_of(cfg, self.action["id"]) / self.artifact.name
+        restored = action_area(cfg, self.action["id"]) / self.artifact.name
         self.assertEqual(git(restored, "show", self.head + ":work"), "change")
         git(restored, "update-ref", "-d", "refs/heads/result")
         git(restored, "update-ref", "refs/heads/result", git(restored, "rev-parse", self.head + "~0"))
@@ -100,7 +96,7 @@ class ArtifactRestoreTests(ArtifactFixture):
             restore_artifact(cfg, self.action, self.meta(), self.pack)
         stale = self.restore_cfg()
         stale["checkoutRoot"] = str(self.root / "c/workers")
-        area = _area_of(stale, self.action["id"])
+        area = action_area(stale, self.action["id"])
         area.parent.mkdir(parents=True)
         area.symlink_to(self.root)
         with self.assertRaisesRegex(Refused, "invalid handoff artifact directory"):
@@ -116,7 +112,7 @@ class ArtifactRestoreTests(ArtifactFixture):
         self.assertEqual((meta["notes"], meta["attribution"]), (notes, "d" * 64))
         cfg = self.restore_cfg()
         restore_artifact(cfg, action, meta, self.pack)
-        restored = _area_of(cfg, action["id"]) / self.artifact.name
+        restored = action_area(cfg, action["id"]) / self.artifact.name
         self.assertEqual(git(restored, "notes", "--ref=agent", "show", self.head), "note")
         self.assertEqual((restored / "process-attribution").read_text(), "d" * 64)
 

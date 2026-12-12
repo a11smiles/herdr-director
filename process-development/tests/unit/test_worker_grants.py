@@ -15,10 +15,6 @@ from kit.runtime.worker_receipts import (ReceiptCollector, action_area, issue_gr
 from test_effects import MemoryStore
 
 
-def _area_of(cfg, action):
-    return action_area(cfg, action)
-
-
 PLAN = b"## Scope\n\n- `a.py`\n\n## Criterion 1\n\n> Do the one thing.\n\nEdit a.py to do it.\n"
 CRITERIA = ["Do the one thing."]
 
@@ -34,7 +30,7 @@ class GrantFixture(unittest.TestCase):
     def grant(self, stage, argv=("docker", "run", "image"), cfg=None, **options):
         self.counter += 1
         action = dict(dict(id=("%064x" % self.counter), epoch=1, issue=7, stage=stage), **options.pop("action", {}))
-        area = _area_of(cfg or self.cfg, action["id"])
+        area = action_area(cfg or self.cfg, action["id"])
         area.mkdir()
         command = issue_grant(cfg or self.cfg, action, list(argv), **options)
         return area / "grant", command
@@ -102,7 +98,7 @@ class IssueGrantTests(GrantFixture):
 
 class ReceiptGuardTests(GrantFixture):
     def test_stored_findings_and_task_sources_are_trusted_only_when_they_match_their_receipts(self):
-        area = _area_of(self.cfg, "a" * 64)
+        area = action_area(self.cfg, "a" * 64)
         area.mkdir()
         raw = json.dumps(dict(kind="extra-step")).encode()
         import hashlib
@@ -203,7 +199,7 @@ class ReceiveBoundaryTests(GrantFixture):
         self.store = Racing()
         self.store.state.update(project="r", owner={"machine": "m"})
         self.store.state["actions"][self.id] = dict(id=self.id, issue=7, epoch=1, stage="qa", status="launched")
-        self.area = _area_of(self.cfg, self.id)
+        self.area = action_area(self.cfg, self.id)
         (self.area / "outbox").mkdir(parents=True)
         (self.area / "allowed").write_text("")
 
@@ -238,7 +234,7 @@ class RepairPublicationTests(GrantFixture):
         self.action = dict(id=self.id, issue=7, epoch=1, stage="development", status="settled", disposition="approved",
                            repairPr=81, head="b" * 40, inputHead="a" * 40)
         self.store.state["actions"][self.id] = self.action
-        self.area = _area_of(self.cfg, self.id)
+        self.area = action_area(self.cfg, self.id)
         self.area.mkdir()
         (self.area / "allowed").write_text("")
         self.cfg.update(worktree=str(self.root), remote="origin-url")
@@ -336,7 +332,7 @@ class RepairPublicationTests(GrantFixture):
 
 class CollectorTests(GrantFixture):
     def area(self, action_id="a" * 64):
-        area = _area_of(self.cfg, action_id)
+        area = action_area(self.cfg, action_id)
         (area / "outbox").mkdir(parents=True)
         return area
 
@@ -440,7 +436,7 @@ class RefinementAssessmentTests(unittest.TestCase):
         store.append(0, state)
         with tempfile.TemporaryDirectory() as tmp:
             cfg = dict(project="r", machine="host", checkoutRoot=tmp, workerImage="image", witness=tmp + "/witness")
-            area = _area_of(cfg, action["id"])
+            area = action_area(cfg, action["id"])
             area.mkdir()
             issue_grant(cfg, action, ["docker", "run", "image", "harness"], criteria=["one"])
             env = dict(os.environ, PROCESS_WORKER_GRANT=str(area / "grant"), PROCESS_WORKER_OUTBOX=str(area / "outbox"),

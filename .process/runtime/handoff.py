@@ -98,12 +98,23 @@ def active_sources(state):
     return sources
 
 
-def required_members(state):
-    required={"directions/"+key for key in state.get("directions",{})}
+def direction_members(state):
+    required=set()
+    required.update("directions/"+key for key in state.get("directions",{}))
     required.update("directions/"+key for key in state.get("instructionConflicts",{}))
+    return required
+
+
+def native_governor_members(state):
+    required=set()
     for revisions in state.get("nativeGovernorHistory",{}).values():
         required.update("native-governor/"+digest for digest in revisions)
     required.update("native-governor/"+digest for digest in state.get("nativeGovernorOutcomes",{}).values())
+    return required
+
+
+def job_evidence_members(state):
+    required=set()
     for job in state.get("jobs",{}).values():
         if job.get("job") == "coaching":
             required.update("coaching-evidence/"+job[key] for key in
@@ -111,12 +122,22 @@ def required_members(state):
             required.update("coaching-evidence/"+row["id"].split("/",1)[0] for row in job.get("securityRechecks",[]))
         if job.get("job") == "review-repair" and job.get("receipt"):
             required.add("repair-evidence/"+job["receipt"])
+    return required
+
+
+def question_members(state):
+    required=set()
     for question in state.get("questions",{}).values():
         required.add("alerts/"+question["details"])
         if question["state"]=="answered":
             required.add("alerts/"+question["answer"])
     for question in state.get("productQuestions",{}).values():
         required.add("incidental-evidence/"+question["digest"])
+    return required
+
+
+def case_evidence_members(state):
+    required=set()
     for case,receipt in state.get("governorCases",{}).items():
         if state["actions"][receipt].get("evidence"):
             required.add("governor/"+case)
@@ -124,6 +145,11 @@ def required_members(state):
         required.add("incidental-evidence/"+item["digest"])
         if item.get("assessment"):
             required.add("incidental-evidence/"+item["assessment"])
+    return required
+
+
+def action_evidence_members(state):
+    required=set()
     for action in state["actions"].values():
         required.update("coaching-evidence/"+digest for digest in action.get("coachingSnapshots",{}).values())
         if action.get("stage") in {"coaching","coaching-qa","coaching-metadata"} and action.get("evidence"):
@@ -162,8 +188,18 @@ def required_members(state):
             required.add("prior-work-evidence/"+action["evidence"])
             if action.get("assessment"):
                 required.add("prior-work-evidence/"+action["assessment"])
+    return required
+
+
+def scope_reconciliation_members(state):
+    required=set()
     for receipt,row in state.get("scopeReconciliations",{}).items():
         required.update("prior-work-evidence/"+row[k] for k in ("before","after"))
+    return required
+
+
+def task_evidence_members(state):
+    required=set()
     for issue,task in state.get("tasks",{}).items():
         if issue in state.get("landedTasks",{}):
             continue
@@ -185,11 +221,24 @@ def required_members(state):
         for receipt in (task.get("active"),task.get("prReceipt")):
             if receipt and state["actions"][receipt].get("metadataEvidence"):
                 required.add("pr-evidence/"+state["actions"][receipt]["metadataEvidence"])
+    return required
+
+
+def migration_members(state):
+    required=set()
     for issue,item in state.get("migrationInventory",{}).items():
         if issue not in state.get("landedTasks",{}) and item.get("evidence"):
             required.add("scope-evidence/"+item["evidence"])
             if item.get("registration"):
                 required.add("scope-evidence/"+item["registration"]["scope"])
+    return required
+
+
+def required_members(state):
+    required=set()
+    for collect in (direction_members,native_governor_members,job_evidence_members,question_members,case_evidence_members,
+                    action_evidence_members,scope_reconciliation_members,task_evidence_members,migration_members):
+        required|=collect(state)
     required.update("artifacts/"+action["id"] for action in active_artifacts(state))
     required.update("sources/"+head for head in active_sources(state))
     return required

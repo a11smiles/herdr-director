@@ -163,18 +163,3 @@ class MachineCapacityTests(unittest.TestCase):
             second.append(revision,state)
         self.live.remove("t2")
         second.append(revision,state)
-
-
-class PendingPublicationCapacityTests(unittest.TestCase):
-    def test_repaired_issue_retains_its_slot_until_publication_is_settled(self):
-        from kit.runtime.director import occupied_issues
-        repair = dict(id="repair", epoch=1, issue=413, repairPr=440, status="settled",
-                      terminal="qa-repair", repairPublication="pending")
-        actions = {str(n): dict(epoch=1, issue=n, status="acknowledged") for n in (412,415)}
-        state = dict(epoch=1, actions=dict(actions,repair=repair))
-        for terminals in (set(), {"qa-repair"}):
-            self.assertEqual(occupied_issues(state,terminals), {412,413,415})
-        for final in ("published","superseded"):
-            repair["repairPublication"] = final
-            self.assertEqual(occupied_issues(state,{"qa-repair"}), {412,415})
-

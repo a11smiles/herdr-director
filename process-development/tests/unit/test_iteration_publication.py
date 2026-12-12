@@ -245,7 +245,7 @@ class IterationPublicationTests(unittest.TestCase):
                 self.assertEqual(ledger()["1"],"pending")
 
     def test_backlog_decision_survives_clear_then_disappears_after_verified_coverage(self):
-        from kit.runtime.context import recovery_brief
+        from kit.runtime.context import backlog_decision_summary
         from kit.runtime.planning_questions import record_routes
         role=dict(issue=71,parent=2,criteria=[1],role="product-owner",owner="owner",next="record-answer-on-backlog-question")
         # The simulated actions represent settled coverage. Recovery also displays other active stages.
@@ -255,15 +255,15 @@ class IterationPublicationTests(unittest.TestCase):
         before=self.store.tip
         record_routes(self.cfg,self.store,self.binding,lambda:True,2,"requirement",[role])
         self.assertEqual(before,self.store.tip)
-        row,=recovery_brief(self.store.read()[1])["backlog_decisions"]
+        row,=backlog_decision_summary(self.store.read()[1],5)["backlog_decisions"]
         self.assertEqual((row["issue"],row["owner"],row["subjects"]),(71,"owner",[2]))
         updated=dict(role,role="business-analyst",next="reconcile-owner-response",comments=[82])
         del updated["owner"]
         self.store.state["stages"]["2/requirement-review"].append("answered")
         self.store.state["actions"]["answered"]=dict(status="settled",disposition="approved",assessment="verified")
         record_routes(self.cfg,self.store,self.binding,lambda:True,2,"answered",[updated])
-        self.assertEqual(recovery_brief(self.store.read()[1])["backlog_decisions"][0]["role"],"business-analyst")
+        self.assertEqual(backlog_decision_summary(self.store.read()[1],5)["backlog_decisions"][0]["role"],"business-analyst")
         self.store.state["stages"]["2/requirement-review"].append("rechecked")
         self.store.state["actions"]["rechecked"]=dict(status="settled",disposition="approved",assessment="incorporated")
         record_routes(self.cfg,self.store,self.binding,lambda:True,2,"rechecked",[])
-        self.assertEqual(recovery_brief(self.store.read()[1])["backlog_decision_count"],0)
+        self.assertEqual(backlog_decision_summary(self.store.read()[1],5)["backlog_decision_count"],0)

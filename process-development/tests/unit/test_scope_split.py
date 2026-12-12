@@ -84,57 +84,7 @@ class ScopeSplitTests(unittest.TestCase):
             self.assertGreater(size,0)
             self.assertIn("-failed\n+fixed",diff)
             self.assertEqual(measured_diff(leaf,"f"*40,head,100000,alternate=prior),(None,0,b""))
-    def test_named_premise_must_change_before_an_inherited_finding_can_receive_one_review(self):
-        from kit.runtime.broker import admitted_stage
-        from kit.runtime.plans import save_plan
-        from kit.runtime.reviews import stopped_review_case,apply_review_ruling,verify_plan_resolutions
-        from kit.runtime.workflow import begin_task
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp)
-            store=MemoryStore()
-            state=store.state
-            state["owner"]=dict(machine="m",terminal="t1")
-            criteria=["Run the suite.","Observe the lock."]
-            begin_task(state,1945,criteria)
-            def plan(parts):
-                text="".join(f"## Criterion {i}\n{criterion}\n{work}\n" for i,(criterion,work) in enumerate(parts,1))
-                return save_plan(root/"head.plans",text+"## Scope\n- `probe`\n",[c for c,_ in parts])[0]
-            old=plan(list(zip(criteria,["Stop the suite.","Guess the result."])))
-            verdict=dict(kind="plan-findings",findings=[
-                        dict(kind="criterion-gap",criterion=c,expected="measured",observed=o)
-                        for c,o in zip(criteria,["unrelated runner result","lock never observed"])])
-            data=json.dumps(verdict).encode()
-            (root/"finding").write_bytes(data)
-            receipt="a"*64
-            digest=hashlib.sha256(data).hexdigest()
-            state["actions"][receipt]=dict(id=receipt,issue=1945,stage="plan",plan=old,finding=digest,disposition="revision-required")
-            state["stages"]["1945/plan"]=[receipt]
-            state["splitReviewStops"]={"42":dict(sourceIssue=1945,receipt=receipt,stage="plan",finding=digest,
-                                                 references=[receipt+"/2"])}
-            begin_task(state,42,criteria[1:])
-            task=state["tasks"]["42"]
-            cfg=dict(project="r",witness=str(root/"head"))
-            def packet(work):
-                task["candidatePlan"]=plan([(criteria[1],work)])
-                return stopped_review_case(cfg,state,42,lambda _:root/"finding",None)
-            same=packet("Guess the result.")
-            self.assertEqual(same["options"],["return-for-correction"])
-            self.assertNotIn("unrelated runner result",same["evidence"])
-            with self.assertRaises(Refused):
-                admitted_stage(state,42,"plan","new terminal",1)
-            changed=packet("Read the checkpoint while the probe holds the lock.")
-            facts=json.loads(changed["evidence"])
-            self.assertEqual(facts["sequence"][0]["references"],[receipt+"/2"])
-            self.assertEqual([r["reference"] for r in facts["sourceHistory"]],[receipt+"/2"])
-            self.assertEqual(facts["priorWork"],{criteria[1]:"Guess the result."})
-            ruling=dict(route="implement",choice="review-corrected-candidate",action=changed["action"],criterion=criteria[1])
-            apply_review_ruling(store,"m",1,changed,ruling)
-            action=admitted_stage(store.state,42,"plan","governed candidate",1)
-            self.assertEqual(action["inheritedPlanReferences"],[receipt+"/2"])
-            approved=dict(plan=action["plan"],resolutions=[dict(reference=receipt+"/2",evidence="Observed the held lock.")])
-            verify_plan_resolutions(action,approved,lambda _:verdict)
-            with self.assertRaises(Refused):
-                verify_plan_resolutions(action,dict(approved,resolutions=[]),lambda _:verdict)
+
 
     def test_shared_operation_change_counts_only_when_the_criterion_cites_it(self):
         from kit.runtime.reviews import criterion_work
@@ -190,33 +140,3 @@ class ScopeSplitTests(unittest.TestCase):
         store.state["tasks"]["81"]["active"]="working"
         self.assertEqual(route()["next"],"follow-split-delivery")
 
-    def test_earlier_unresolved_finding_follows_its_leaf_when_last_rejection_names_a_different_leaf(self):
-        from kit.runtime.broker import admitted_stage
-        from kit.runtime.reviews import ReviewStopped
-        store=MemoryStore()
-        owner=dict(machine="host",terminal="t1")
-        store.state.update(owner=owner,tasks={})
-        criteria=["Run the admitted stream.","Select the project source.","Write the inventory."]
-        first,last="a"*64,"b"*64
-        for receipt,criterion in ((first,criteria[0]),(last,criteria[1])):
-            store.state["actions"][receipt]=dict(issue=2794,finding=receipt,stage="plan",criterion=criterion)
-        store.state["stages"]["2794/plan"]=[first,last]
-        store.state["tasks"]["2794"]=dict(stage="adjudicate-review-scope",criteria=criteria,scope_evidence="proof",active=None,
-                                         scopeReview=dict(receipt=last,stage="plan",acceptedBy=owner))
-        from kit.runtime.workflow import begin_task
-        for child,criterion in enumerate(criteria,81):
-            begin_task(store.state,child,[criterion])
-            store.state["tasks"][str(child)].update(scope_evidence="registered",candidatePlan="c"*64,
-                                                    historyBaseline=dict(remaining={"plan":5},lastRejected=[]))
-        def finding(cfg,action):
-            return dict(kind="criterion-gap",criterion=action["criterion"],expected="verified",observed="missing")
-        route_split(dict(machine="host"),store,dict(slug="r",root="fixture"),owner,1,last,[81,82,83],
-                    size=lambda *_:dict(iteration="MVP1",requirement=7,tasks=[2794,81,82,83],otherIteration=[]),
-                    dependencies=lambda b,n:dict(repository=b["slug"],issue=n,relationships=[]),
-                    verify=lambda *_:None,ready=lambda *_:True,read_finding=finding)
-        _,state=store.read()
-        for child,receipt in ((81,first),(82,last)):
-            self.assertEqual(state["tasks"][str(child)]["reviewStop"]["references"],[receipt+"/1"])
-            with self.assertRaises(ReviewStopped):
-                admitted_stage(state,child,"plan","renamed-worker",1,require_plan=True)
-        self.assertEqual(admitted_stage(state,83,"plan","independent",1,require_plan=True)["stage"],"plan")

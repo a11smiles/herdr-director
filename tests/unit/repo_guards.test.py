@@ -99,6 +99,21 @@ class TestRuleTests(unittest.TestCase):
         stale = TEST_RULE["violations"](self.repository(self.case("one", "self.assertEqual(alpha(1), 1)"), "alpha\t4\tx\n"))
         self.assertIn("no longer needs", stale[1][0])
 
+    def test_renaming_or_wrapping_a_call_cannot_hide_it_but_setup_that_is_passed_on_is_not_a_subject(self):
+        header = "from m import alpha as renamed, beta\n\ndef passthrough(x):\n    return alpha(x)\n\ndef binds(self):\n    return alpha(1)\n\n"
+        def tests(body):
+            return "".join(self.case("t%d" % i, body % i) for i in range(4))
+        def run(body, extra=""):
+            repository = self.repository("")
+            Path(repository, "process-development/tests/unit/test_m.py").write_text(
+                header + extra + "import unittest\n\nclass T(unittest.TestCase):\n" + tests(body))
+            return {k: len(v) for k, v in TEST_RULE["violations"](repository)[0].items()}
+        self.assertEqual(run("self.assertEqual(renamed(%d), 1)"), {"alpha": 4})
+        self.assertEqual(run("self.assertEqual(passthrough(%d), 1)"), {"alpha": 4})
+        self.assertEqual(run("self.assertEqual(self.binds(), %d)"), {})
+        self.assertEqual(run("state = alpha(%d)\n        beta(state)\n        self.assertEqual(state, 1)"), {})
+        self.assertEqual(run("area = alpha(%d)\n        self.assertEqual((area / 'name').read_text(), 'y')"), {})
+
     def test_the_command_fails_over_the_limit_and_passes_on_this_repository(self):
         tests = "".join(self.case("a%d" % i, "self.assertEqual(alpha(%d), %d)" % (i, i)) for i in range(4))
         failing = subprocess.run([sys.executable, "-B", str(SCRIPTS / "check-test-rule.py"), self.repository(tests)],

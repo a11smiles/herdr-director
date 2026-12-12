@@ -10,6 +10,12 @@ from kit.runtime.dispatch import acknowledge, BudgetExhausted
 from kit.runtime.workflow import begin_task, finish_stage
 from kit.runtime.reviews import record_stop
 from test_effects import MemoryStore
+from unittest.mock import Mock
+from kit.runtime.worker_receipts import action_area
+from kit.runtime.adjudication import adjudicate_one
+from kit.runtime.directions import record_direction
+from kit.runtime.plans import save_plan
+from kit.runtime.scope_split import route_split
 
 
 class CorrectionTests(unittest.TestCase):
@@ -56,68 +62,211 @@ class CorrectionTests(unittest.TestCase):
                     submit(entries,stage)
                 self.assertFalse(list(root.glob("finding-*")))
             self.assertEqual(json.loads(submit([gap,extra],"plan"))["findings"],[gap,extra])
-    def test_first_new_rejection_after_a_migrated_rejection_stops_review(self):
-        from kit.runtime.migration import history_baseline
-        store = MemoryStore()
-        begin_task(store.state,1,["AC1"])
-        task = store.state["tasks"]["1"]
-        task.update(historyBaseline=history_baseline({"plan":dict(receipts=["initial"],complete=True,
-                                                                 stopped=False,lastRejected=True)}),
-                    candidatePlan="a"*64)
-        action = admitted_stage(store.state,1,"plan","after-migration",1,require_plan=True)
-        self.assertEqual(action["ordinal"],2)
-        acknowledge(store.state,action["id"],1,"t1")
-        action["finding"] = "f"*64
-        finish_stage(store.state,1,action["id"],1,"revision-required")
-        record_stop(store.state,task,action)
-        task["candidatePlan"] = "b"*64
-        with self.assertRaises(ReviewStopped):
-            admitted_stage(store.state,1,"plan","new-candidate",1,require_plan=True)
-
-    def test_rejection_of_one_governed_attempt_binds_scope_adjudication_across_restart(self):
-        store = MemoryStore()
-        store.state["owner"] = {"machine":"m","terminal":"t1"}
-        begin_task(store.state,1,["AC1"])
-        def task():
-            return store.state["tasks"]["1"]
-        def dispatch(ordinal):
-            return admitted_stage(store.state,1,"plan",str(ordinal),1,require_plan=True)
-        for n in range(1,4):
-            task()["candidatePlan"] = f"{n:064x}"
-            if n >= 3:
-                with self.assertRaises(ReviewStopped):
-                    dispatch(n)
-                stop = task()["reviewStop"]
-                action = f"review/plan/{stop['receipt']}/{task()['candidatePlan']}"
-                packet = dict(project="r",issue=1,action=action)
-                ruling = dict(route="implement",choice="review-corrected-candidate",criterion="AC1",action=action)
+    def test_review_stops_after_a_migrated_rejection_and_scope_adjudication_binds_across_restart(self):
+        with self.subTest('first new rejection after a migrated rejection stops review'):
+            from kit.runtime.migration import history_baseline
+            store = MemoryStore()
+            begin_task(store.state,1,["AC1"])
+            task = store.state["tasks"]["1"]
+            task.update(historyBaseline=history_baseline({"plan":dict(receipts=["initial"],complete=True,
+                                                                     stopped=False,lastRejected=True)}),
+                        candidatePlan="a"*64)
+            action = admitted_stage(store.state,1,"plan","after-migration",1,require_plan=True)
+            self.assertEqual(action["ordinal"],2)
+            acknowledge(store.state,action["id"],1,"t1")
+            action["finding"] = "f"*64
+            finish_stage(store.state,1,action["id"],1,"revision-required")
+            record_stop(store.state,task,action)
+            task["candidatePlan"] = "b"*64
+            with self.assertRaises(ReviewStopped):
+                admitted_stage(store.state,1,"plan","new-candidate",1,require_plan=True)
+        with self.subTest('rejection of one governed attempt binds scope adjudication across rest'):
+            self.setUp()
+            store = MemoryStore()
+            store.state["owner"] = {"machine":"m","terminal":"t1"}
+            begin_task(store.state,1,["AC1"])
+            def task():
+                return store.state["tasks"]["1"]
+            def dispatch(ordinal):
+                return admitted_stage(store.state,1,"plan",str(ordinal),1,require_plan=True)
+            for n in range(1,4):
+                task()["candidatePlan"] = f"{n:064x}"
+                if n >= 3:
+                    with self.assertRaises(ReviewStopped):
+                        dispatch(n)
+                    stop = task()["reviewStop"]
+                    action = f"review/plan/{stop['receipt']}/{task()['candidatePlan']}"
+                    packet = dict(project="r",issue=1,action=action)
+                    ruling = dict(route="implement",choice="review-corrected-candidate",criterion="AC1",action=action)
+                    with self.assertRaises(Refused):
+                        apply_review_ruling(store,"m",1,dict(packet,action="other"),ruling)
+                    apply_review_ruling(store,"m",1,packet,ruling)
+                rec = dispatch(n)
+                acknowledge(store.state,rec["id"],1,"t1")
+                rec["finding"] = "f"*64
+                finish_stage(store.state,1,rec["id"],1,"revision-required")
+                if rec["disposition"] == "revision-required":
+                    record_stop(store.state,task(),rec)
+                if n >= 3:
+                    apply_review_ruling(store,"m",1,packet,ruling)
+                    self.assertNotIn("reviewPermit",task())
+            self.assertEqual(task()["stage"],"adjudicate-review-scope")
+            restarted=MemoryStore()
+            restarted.tip,restarted.state=store.read()
+            for attempt in ("v8","renamed-branch","new-worker"):
                 with self.assertRaises(Refused):
-                    apply_review_ruling(store,"m",1,dict(packet,action="other"),ruling)
-                apply_review_ruling(store,"m",1,packet,ruling)
-            rec = dispatch(n)
-            acknowledge(store.state,rec["id"],1,"t1")
-            rec["finding"] = "f"*64
-            finish_stage(store.state,1,rec["id"],1,"revision-required")
-            if rec["disposition"] == "revision-required":
-                record_stop(store.state,task(),rec)
-            if n >= 3:
-                apply_review_ruling(store,"m",1,packet,ruling)
-                self.assertNotIn("reviewPermit",task())
-        self.assertEqual(task()["stage"],"adjudicate-review-scope")
-        restarted=MemoryStore()
-        restarted.tip,restarted.state=store.read()
-        for attempt in ("v8","renamed-branch","new-worker"):
+                    admitted_stage(restarted.state,1,"plan",attempt,1,require_plan=True)
+            self.assertEqual(len(restarted.state["stages"]["1/plan"]),3)
+            from kit.runtime.reviews import accept_scope_review
             with self.assertRaises(Refused):
-                admitted_stage(restarted.state,1,"plan",attempt,1,require_plan=True)
-        self.assertEqual(len(restarted.state["stages"]["1/plan"]),3)
-        from kit.runtime.reviews import accept_scope_review
-        with self.assertRaises(Refused):
-            accept_scope_review(restarted,{"machine":"m","terminal":"t2"},1,rec["id"])
-        accepted=accept_scope_review(restarted,{"machine":"m","terminal":"t1"},1,rec["id"])
-        rev=restarted.tip
-        self.assertEqual(accept_scope_review(restarted,{"machine":"m","terminal":"t1"},1,rec["id"]),accepted)
-        self.assertEqual(restarted.tip,rev)
-        self.assertEqual((accepted["stage"],accepted["receipt"]),("plan",rec["id"]))
+                accept_scope_review(restarted,{"machine":"m","terminal":"t2"},1,rec["id"])
+            accepted=accept_scope_review(restarted,{"machine":"m","terminal":"t1"},1,rec["id"])
+            rev=restarted.tip
+            self.assertEqual(accept_scope_review(restarted,{"machine":"m","terminal":"t1"},1,rec["id"]),accepted)
+            self.assertEqual(restarted.tip,rev)
+            self.assertEqual((accepted["stage"],accepted["receipt"]),("plan",rec["id"]))
+        with self.subTest('corrected plan is governed once and receives one permit'):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                store = MemoryStore()
+                store.state["owner"] = {"machine":"m","terminal":"t1"}
+                begin_task(store.state,1,["AC1"])
+                cfg = dict(machine="m",project="r",witness=str(root/"head"),checkoutRoot=tmp,
+                           taskSources={"1":{"implementationRisk":"low"}}, governorEvidence=str(root/"governor"))
+                for n in range(3):
+                    task = store.state["tasks"]["1"]
+                    text = f"## Criterion 1\nAC1\nImplement revision {n}.\n## Scope\n- `a`\n"
+                    task["candidatePlan"],_ = save_plan(root/"head.plans",text,task["criteria"])
+                    if n == 2:
+                        break
+                    action = admitted_stage(store.state,1,"plan",str(n),1,require_plan=True)
+                    acknowledge(store.state,action["id"],1,"t1")
+                    data = json.dumps(dict(kind="criterion-gap",criterion="AC1",expected="yes",observed=f"failure {n}")).encode()
+                    action["finding"] = hashlib.sha256(data).hexdigest()
+                    area = action_area(cfg,action["id"])
+                    area.mkdir()
+                    (area/("finding-"+action["finding"])).write_bytes(data)
+                    finish_stage(store.state,1,action["id"],1,"revision-required")
+                    record_stop(store.state,task,action)
+                def evaluate(case):
+                    self.assertIn("Implement revision 2.",case["evidence"])
+                    sequence=json.loads(case["evidence"])["sequence"]
+                    self.assertEqual([r["finding"]["observed"] for r in sequence],["failure 0","failure 1"])
+                    for index,entry in enumerate(sequence):
+                        self.assertIn(f"Implement revision {index}.",entry["reviewedPlan"])
+                        self.assertIn(entry["receipt"],store.state["actions"])
+                    return {"ruling":dict(case,actor="codex-governor",model="gpt-6.2-astra",
+                        choice="review-corrected-candidate",criterion="AC1",nextActor="reviewer",
+                        closure="The reviewer verifies AC1.", indeterminate=False), "signature":"fixture"}
+                model = Mock(side_effect=evaluate)
+                authority = Mock()
+                exhausted = MemoryStore()
+                exhausted.tip, exhausted.state = store.read()
+                exhausted.state["tasks"]["1"]["historyBaseline"] = {"remaining":{"governor":0}}
+                adjudicate_one(cfg,exhausted,authority,model)
+                tip = exhausted.tip
+                adjudicate_one(cfg,exhausted,authority,model)
+                model.assert_not_called()
+                self.assertEqual(exhausted.tip,tip)
+                self.assertEqual(exhausted.state["tasks"]["1"]["reviewRouteReason"],"governor-stage-exhausted")
+                adjudicate_one(cfg,store,authority,model)
+                adjudicate_one(cfg,store,authority,model)
+                model.assert_called_once()
+                task = store.state["tasks"]["1"]
+                self.assertEqual(task["reviewPermit"]["candidate"],task["candidatePlan"])
+                operation=f"review/plan/{task['reviewStop']['receipt']}/{task['candidatePlan']}"
+                entry=dict(source="owner decision",instruction="Verify the named criterion with the updated fixture.",
+                           scope=dict(issue=1,action=operation),supersedes=None)
+                record_direction(cfg,store,entry)
+                self.assertNotIn("reviewPermit",store.state["tasks"]["1"])
+                self.assertEqual(len(store.state["stages"]["1/plan"]),2)
+                adjudicate_one(cfg,store,authority,model)
+                self.assertIn(entry["instruction"],model.call_args.args[0]["evidence"])
+                self.assertEqual(model.call_count,2)
+                adjudicate_one(cfg,store,authority,model)
+                self.assertEqual(model.call_count,2)
+                task=store.state["tasks"]["1"]
+                reviewed = admitted_stage(store.state,1,"plan","corrected",1,require_plan=True)
+                self.assertEqual(reviewed["ordinal"],3)
+                self.assertNotIn("reviewPermit",task)
+        with self.subTest('inherited findings need a changed premise and follow their leaf'):
+            with self.subTest('named premise must change before an inherited finding can receive one '):
+                from kit.runtime.reviews import stopped_review_case,verify_plan_resolutions
+                with tempfile.TemporaryDirectory() as tmp:
+                    root=Path(tmp)
+                    store=MemoryStore()
+                    state=store.state
+                    state["owner"]=dict(machine="m",terminal="t1")
+                    criteria=["Run the suite.","Observe the lock."]
+                    begin_task(state,1945,criteria)
+                    def plan(parts):
+                        text="".join(f"## Criterion {i}\n{criterion}\n{work}\n" for i,(criterion,work) in enumerate(parts,1))
+                        return save_plan(root/"head.plans",text+"## Scope\n- `probe`\n",[c for c,_ in parts])[0]
+                    old=plan(list(zip(criteria,["Stop the suite.","Guess the result."])))
+                    verdict=dict(kind="plan-findings",findings=[
+                                dict(kind="criterion-gap",criterion=c,expected="measured",observed=o)
+                                for c,o in zip(criteria,["unrelated runner result","lock never observed"])])
+                    data=json.dumps(verdict).encode()
+                    (root/"finding").write_bytes(data)
+                    receipt="a"*64
+                    digest=hashlib.sha256(data).hexdigest()
+                    state["actions"][receipt]=dict(id=receipt,issue=1945,stage="plan",plan=old,finding=digest,disposition="revision-required")
+                    state["stages"]["1945/plan"]=[receipt]
+                    state["splitReviewStops"]={"42":dict(sourceIssue=1945,receipt=receipt,stage="plan",finding=digest,
+                                                         references=[receipt+"/2"])}
+                    begin_task(state,42,criteria[1:])
+                    task=state["tasks"]["42"]
+                    cfg=dict(project="r",witness=str(root/"head"))
+                    def packet(work):
+                        task["candidatePlan"]=plan([(criteria[1],work)])
+                        return stopped_review_case(cfg,state,42,lambda _:root/"finding",None)
+                    same=packet("Guess the result.")
+                    self.assertEqual(same["options"],["return-for-correction"])
+                    self.assertNotIn("unrelated runner result",same["evidence"])
+                    with self.assertRaises(Refused):
+                        admitted_stage(state,42,"plan","new terminal",1)
+                    changed=packet("Read the checkpoint while the probe holds the lock.")
+                    facts=json.loads(changed["evidence"])
+                    self.assertEqual(facts["sequence"][0]["references"],[receipt+"/2"])
+                    self.assertEqual([r["reference"] for r in facts["sourceHistory"]],[receipt+"/2"])
+                    self.assertEqual(facts["priorWork"],{criteria[1]:"Guess the result."})
+                    ruling=dict(route="implement",choice="review-corrected-candidate",action=changed["action"],criterion=criteria[1])
+                    apply_review_ruling(store,"m",1,changed,ruling)
+                    action=admitted_stage(store.state,42,"plan","governed candidate",1)
+                    self.assertEqual(action["inheritedPlanReferences"],[receipt+"/2"])
+                    approved=dict(plan=action["plan"],resolutions=[dict(reference=receipt+"/2",evidence="Observed the held lock.")])
+                    verify_plan_resolutions(action,approved,lambda _:verdict)
+                    with self.assertRaises(Refused):
+                        verify_plan_resolutions(action,dict(approved,resolutions=[]),lambda _:verdict)
+            with self.subTest('earlier unresolved finding follows its leaf when last rejection names '):
+                store=MemoryStore()
+                owner=dict(machine="host",terminal="t1")
+                store.state.update(owner=owner,tasks={})
+                criteria=["Run the admitted stream.","Select the project source.","Write the inventory."]
+                first,last="a"*64,"b"*64
+                for receipt,criterion in ((first,criteria[0]),(last,criteria[1])):
+                    store.state["actions"][receipt]=dict(issue=2794,finding=receipt,stage="plan",criterion=criterion)
+                store.state["stages"]["2794/plan"]=[first,last]
+                store.state["tasks"]["2794"]=dict(stage="adjudicate-review-scope",criteria=criteria,scope_evidence="proof",active=None,
+                                                 scopeReview=dict(receipt=last,stage="plan",acceptedBy=owner))
+                for child,criterion in enumerate(criteria,81):
+                    begin_task(store.state,child,[criterion])
+                    store.state["tasks"][str(child)].update(scope_evidence="registered",candidatePlan="c"*64,
+                                                            historyBaseline=dict(remaining={"plan":5},lastRejected=[]))
+                def finding(cfg,action):
+                    return dict(kind="criterion-gap",criterion=action["criterion"],expected="verified",observed="missing")
+                route_split(dict(machine="host"),store,dict(slug="r",root="fixture"),owner,1,last,[81,82,83],
+                            size=lambda *_:dict(iteration="MVP1",requirement=7,tasks=[2794,81,82,83],otherIteration=[]),
+                            dependencies=lambda b,n:dict(repository=b["slug"],issue=n,relationships=[]),
+                            verify=lambda *_:None,ready=lambda *_:True,read_finding=finding)
+                _,state=store.read()
+                for child,receipt in ((81,first),(82,last)):
+                    self.assertEqual(state["tasks"][str(child)]["reviewStop"]["references"],[receipt+"/1"])
+                    with self.assertRaises(ReviewStopped):
+                        admitted_stage(state,child,"plan","renamed-worker",1,require_plan=True)
+                self.assertEqual(admitted_stage(state,83,"plan","independent",1,require_plan=True)["stage"],"plan")
+
+
     def test_private_review_evidence_must_match_criterion_or_exact_extra_step(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

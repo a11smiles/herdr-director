@@ -108,6 +108,8 @@ def read_as_result(roots):
             names.add(node.id)
         elif isinstance(node, ast.Call):
             stack.append(node.func)
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            continue  # `folder / "name"` locates a file inside the result; the test observes the file, not the function
         else:
             stack.extend(ast.iter_child_nodes(node))
     return names
@@ -117,12 +119,14 @@ def stored(target):
     return {n.id for n in ast.walk(target) if isinstance(n, ast.Name)}
 
 
-def called_names(function):
+def called_names(function, resolve=lambda name: {name}):
     """Names this test calls as the subject of an assertion.
 
     A call is the subject when it sits inside an assertion (or inside a `with self.assertRaises(...)` body), or when
-    its result is assigned to a name that an assertion reads directly (no further propagation, which would count setup). A call that only prepares state (a
-    bare statement, or a result never asserted) does not count: that is setup, not a test of the function."""
+    its result is assigned to a name that an assertion reads directly. A result that is also passed on as an input
+    (an argument of, or the receiver of, another call outside the assertions) is a fixture, not a subject, and a call
+    that only prepares state (a bare statement, or a result never asserted) does not count. Names are resolved through
+    import aliases and test helpers by `resolve`, so renaming or wrapping a call does not hide it."""
     nodes = own_nodes(function)
     subjects, extra = [], set()
     for n in nodes:
@@ -139,6 +143,13 @@ def called_names(function):
             subjects.extend(n.body)
     inside = {id(x) for r in subjects for x in ast.walk(r)}
     asserted_reads = read_as_result(subjects)
+    inputs = set()
+    for n in nodes:
+        if isinstance(n, ast.Call) and id(n) not in inside and not is_assertion(n):
+            for a in list(n.args) + [k.value for k in n.keywords]:
+                inputs.update(m.id for m in ast.walk(a) if isinstance(m, ast.Name))
+            if isinstance(n.func, ast.Attribute):
+                inputs.update(m.id for m in ast.walk(n.func.value) if isinstance(m, ast.Name))
     bound = {}
     for n in nodes:
         if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and n.value is not None:
@@ -166,14 +177,15 @@ def called_names(function):
     result = set()
     for n in nodes:
         if isinstance(n, ast.Call) and call_name(n) and id(n) not in argument:
-            if id(n) in inside or tainted_by.get(id(n), set()) & asserted_reads:
-                result.add(call_name(n))
+            bound_names = tainted_by.get(id(n), set())
+            if id(n) in inside or (bound_names & asserted_reads and not bound_names & inputs):
+                result |= resolve(call_name(n))
     if not subjects and not any(is_assertion(n) for n in nodes) and function.body:
         # A test with no assertion at all is a "must not raise" test of the call it ends with.
         last = function.body[-1]
         if isinstance(last, ast.Expr) and isinstance(last.value, ast.Call) and call_name(last.value):
-            result.add(call_name(last.value))
-    return result | extra
+            result |= resolve(call_name(last.value))
+    return result | set().union(*map(resolve, extra)) if extra else result
 
 
 def tests_in(tree):
@@ -184,27 +196,92 @@ def tests_in(tree):
                     yield node.name, item
 
 
-def helper_names(repository):
-    """Every function name defined in the test folders; those are helpers or fakes, so calls to them are not attributed."""
-    names = set()
+def aliases_in(tree):
+    """Local name -> original name for `import X as Y` (anywhere in the file) and module-level `Y = X`."""
+    out = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for a in node.names:
+                if a.asname:
+                    out[a.asname] = a.name.split(".")[-1]
+        elif node in tree.body and isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            v = node.value
+            if isinstance(v, ast.Name):
+                out[node.targets[0].id] = v.id
+            elif isinstance(v, ast.Attribute):
+                out[node.targets[0].id] = v.attr
+    return out
+
+
+def direct_calls(function, aliases):
+    return {aliases.get(call_name(n), call_name(n)) for n in ast.walk(function) if isinstance(n, ast.Call) and call_name(n)}
+
+
+def test_context(repository):
+    """Parse every test file once; return (trees, helper definitions: name -> [(function node, file aliases)])."""
+    trees, helpers = {}, {}
     for root in TEST_ROOTS:
         for path in python_files(os.path.join(repository, root), False):
             tree = parse(path)
-            for node in ast.walk(tree) if tree else ():
+            if not tree:
+                continue
+            aliases = aliases_in(tree)
+            trees[path] = (tree, aliases)
+            for node in ast.walk(tree):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.name.startswith("test"):
-                    names.add(node.name)
-    return names
+                    helpers.setdefault(node.name, []).append((node, aliases))
+    return trees, helpers
+
+
+def thin_wrappers(helpers, unique):
+    """Helpers that only rename a shipped function: a single `return f(a, b)` whose arguments are the helper's own
+    parameters, passed through unchanged. Renaming a call this way must not hide it, so a call to the helper counts as
+    a call to that function. Helpers that bind fixtures or constants into the call are real test helpers and are not
+    resolved."""
+    out = {}
+    for name, definitions in helpers.items():
+        targets = set()
+        for node, aliases in definitions:
+            body = [b for b in node.body if not (isinstance(b, ast.Expr) and isinstance(b.value, ast.Constant))]
+            params = {a.arg for a in node.args.args + node.args.kwonlyargs}
+            if node.args.vararg:
+                params.add(node.args.vararg.arg)
+            if node.args.kwarg:
+                params.add(node.args.kwarg.arg)
+            call = body[0].value if len(body) == 1 and isinstance(body[0], (ast.Return, ast.Expr)) else None
+            passthrough = isinstance(call, ast.Call) and call_name(call) is not None and all(
+                (isinstance(x, ast.Name) and x.id in params) or (isinstance(x, ast.Starred) and isinstance(x.value, ast.Name))
+                for x in list(call.args) + [k.value for k in call.keywords])
+            if passthrough and aliases.get(call_name(call), call_name(call)) in unique:
+                targets.add(aliases.get(call_name(call), call_name(call)))
+            else:
+                targets = None
+                break
+        if targets:
+            out[name] = targets
+    return out
+
+
+def make_resolver(aliases, wrappers, unique):
+    def resolve(name):
+        name = aliases.get(name, name)
+        if name in wrappers:
+            return set(wrappers[name])
+        return {name} if name in unique else set()
+    return resolve
 
 
 def count_tests(repository, unique):
-    """Map name -> sorted list of 'file::Class.test' that call it directly."""
+    """Map name -> sorted list of 'file::Class.test' that call it directly (through aliases and wrappers too)."""
+    trees, helpers = test_context(repository)
+    shadowed = {n for n in helpers if n in unique}  # a test-folder fake that reuses a shipped name is not the shipped one
+    wrappers = thin_wrappers(helpers, unique - shadowed)
     found = {}
-    for root in TEST_ROOTS:
-        for path in python_files(os.path.join(repository, root), False):
-            tree = parse(path)
-            for cls, fn in tests_in(tree) if tree else ():
-                for name in called_names(fn) & unique:
-                    found.setdefault(name, []).append("%s::%s.%s" % (os.path.relpath(path, repository), cls, fn.name))
+    for path, (tree, aliases) in trees.items():
+        resolve = make_resolver(aliases, wrappers, unique - shadowed)
+        for cls, fn in tests_in(tree):
+            for name in called_names(fn, resolve):
+                found.setdefault(name, []).append("%s::%s.%s" % (os.path.relpath(path, repository), cls, fn.name))
     return {k: sorted(set(v)) for k, v in found.items()}
 
 
@@ -231,7 +308,7 @@ def violations(repository):
     counts, owned = definitions(repository)
     unique = {n for n, c in counts.items() if c == 1 and n in owned and n not in IGNORED and not (n.startswith("__") and n.endswith("__"))}
     allowed, problems = read_allowlist(repository)
-    found = count_tests(repository, unique - helper_names(repository))
+    found = count_tests(repository, unique)
     bad = {n: t for n, t in found.items() if len(t) > allowed.get(n, LIMIT)}
     stale = [n for n, limit in allowed.items() if len(found.get(n, ())) <= LIMIT]
     return bad, problems + ["%s: `%s` no longer needs an exception" % (ALLOWLIST, n) for n in sorted(stale)], found

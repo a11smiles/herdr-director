@@ -24,7 +24,7 @@ class BrokerTests(unittest.TestCase):
         from kit.runtime.coaching import admit_coach, director_report, prepare_window, verify_report
         from kit.runtime.authority import canonical
         from kit.runtime.dispatch import record_launch
-        from kit.runtime.context import recovery_brief
+        from kit.runtime.context import assessed_coaching_reports
         with tempfile.TemporaryDirectory() as tmp:
             owner = {"machine":"mine","terminal":"director"}
             cfg = {"project":"r","machine":"mine","witness":str(Path(tmp)/"head")}
@@ -49,7 +49,7 @@ class BrokerTests(unittest.TestCase):
             self.settle(event)
             for _ in range(2):
                 self.assertEqual(director_report(cfg,self.store,owner,receipt),result)
-                self.assertEqual(recovery_brief(self.store.state)["coaching_reports"][0]["action"],receipt)
+                self.assertEqual(assessed_coaching_reports(self.store.state,5)[0]["action"],receipt)
             with self.assertRaisesRegex(Refused,"owning Director"):
                 director_report(cfg,self.store,dict(owner,terminal="foreign"),receipt,acknowledge=True)
             published = dict(pr=12, head="b"*40, branch="performance-review-123")
@@ -58,7 +58,7 @@ class BrokerTests(unittest.TestCase):
             for _ in range(2):
                 self.assertEqual(director_report(cfg,self.store,owner,receipt,acknowledge=True),
                                  {"state":"complete","receipt":assessment})
-            self.assertEqual(recovery_brief(self.store.state)["coaching_reports"],[])
+            self.assertEqual(assessed_coaching_reports(self.store.state,5),[])
             self.assertEqual(list(self.store.state["actions"]),[receipt])
     def test_scope_authority_can_replace_only_materially_changed_scope_and_retains_the_fifth_turn_limit(self):
         from kit.runtime.plans import save_plan
@@ -101,18 +101,6 @@ class BrokerTests(unittest.TestCase):
             finish_stage(state,1,fifth["id"],1,"revision-required")
             self.assertNotIn("approvedPlan",state["tasks"]["1"])
             self.assertEqual(state["tasks"]["1"]["stage"],"owner-decision")
-
-    def test_development_spends_no_turn_until_the_native_start_gate_confirms_the_approved_plan(self):
-        state=self.store.state
-        task=state["tasks"]["1"]
-        task.update(stage="development",approvedPlan="p",launchAdmission=dict(requiresStart=True))
-        for record in ({},dict(plan="different")):
-            task["started"]=record
-            with self.assertRaisesRegex(Refused,"task-start"):
-                admitted_stage(state,1,"development","start",1)
-            self.assertNotIn("1/development",state["stages"])
-        task["started"]=dict(plan="p")
-        self.assertEqual(admitted_stage(state,1,"development","start",1)["ordinal"],1)
 
     def test_governor_return_needs_independent_current_evidence_before_one_new_correction(self):
         state = self.store.state

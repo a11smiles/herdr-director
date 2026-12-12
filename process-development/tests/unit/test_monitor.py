@@ -3,7 +3,7 @@ import tempfile
 from unittest.mock import Mock,patch
 from kit.runtime.monitor import observe,observe_missing_verdict,reconcile_ack,Refused
 from kit.runtime.dispatch import reserve,acknowledge
-from kit.runtime.context import recovery_brief
+from kit.runtime.context import current_review_assignments, open_action_rows, stalled_worker_rows
 from test_effects import MemoryStore
 
 
@@ -24,7 +24,7 @@ class MonitorTests(unittest.TestCase):
         run(1020)
         stale = run(1920)["stalls"]
         self.assertEqual([row["receipt"] for row in stale],[receipt])
-        self.assertEqual(recovery_brief(store.state)["stalled_workers"],stale)
+        self.assertEqual(stalled_worker_rows(store.state,5),stale)
         observation.side_effect = OSError("terminal unavailable")
         self.assertEqual(run(2820)["workers"][receipt]["status"],"unverified")
         observation.side_effect = None
@@ -110,7 +110,7 @@ class MonitorTests(unittest.TestCase):
                 self.assertIsNone(tick())
                 assignment=accept_scope_review(store,owner,1,receipt)
                 self.assertEqual(accept_scope_review(store,owner,1,receipt),assignment)
-                self.assertEqual(recovery_brief(store.state)["review_assignments"],[assignment])
+                self.assertEqual(current_review_assignments(store.state,5),[assignment])
                 self.assertEqual(store.state["actions"][receipt]["missingVerdict"]["exitCode"],1)
                 self.assertIsNotNone(overdue_review(cfg,store,receipt,clock=lambda:1900))
                 with self.assertRaises(Refused):
@@ -171,13 +171,13 @@ class MonitorTests(unittest.TestCase):
                 tip=store.tip
                 tick(121)
                 self.assertEqual(store.tip,tip)
-                self.assertIn("unconfirmed",recovery_brief(store.state)["open"][0])
+                self.assertIn("unconfirmed",open_action_rows(store.state)[0][2])
                 find.return_value="worker"
                 tick(122)
                 self.assertEqual(store.state["actions"][key]["status"],"launched")
                 acknowledge(store.state,key,1,"worker")
                 tick(123)
-                self.assertNotIn("unconfirmed",recovery_brief(store.state)["open"][0])
+                self.assertNotIn("unconfirmed",open_action_rows(store.state)[0][2])
                 self.assertEqual(len(store.state["stages"]["7/plan"]),1)
     def test_event_once_until_evidence_changes(self):
         import json

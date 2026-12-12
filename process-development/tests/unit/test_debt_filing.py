@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock,patch
 
 from kit.runtime.debt_filing import advance_filing,open_debt_requirement,verify_filing,DebtService
-from kit.runtime.context import recovery_brief
+from kit.runtime.context import waiting_task_pairs
 from kit.runtime.workflow import authorize_stage,begin_task
 from kit.runtime.dispatch import Refused
 from kit.runtime.plans import save_bytes
@@ -105,7 +105,7 @@ class DebtFilingTests(unittest.TestCase):
             try:
                 service.poll()
                 self.assertTrue(started.wait(5))
-                self.assertEqual(recovery_brief(self.store.read()[1])["waiting_tasks"],[dict(issue=7,stage="development")])
+                self.assertEqual(waiting_task_pairs(self.store.read()[1]),[(7,"development")])
                 receipt=authorize_stage(self.store.state,7,"development",1)
                 release.set()
                 service.future.result(timeout=5)

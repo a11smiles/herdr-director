@@ -9,11 +9,6 @@ from test_effects import MemoryStore
 from kit.runtime.dispatch import new_state, reserve, acknowledge, settle, Refused
 
 
-def fresh_state(project):
-    """A new dispatch state used as test setup (not the subject of the test)."""
-    return new_state(project)
-
-
 class DirectorTests(unittest.TestCase):
     def test_a_second_project_terminal_reuses_the_existing_director_without_a_new_launch(self):
         from kit.runtime.broker_cli import attach_director
@@ -237,7 +232,7 @@ class DirectorTests(unittest.TestCase):
         reserve(state, 1, "qa", "send", 3)
 
     def test_retirement_preserves_pending_job_and_worker(self):
-        state = fresh_state("p")
+        state = new_state("p")
         claim(state, "old", "t1")
         state["jobs"] = {"slot": {"state": "reserved"}}
         with self.assertRaises(Refused):

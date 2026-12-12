@@ -64,6 +64,24 @@ class ProjectSettingsTests(unittest.TestCase):
         self.assertEqual(effective["matrix"][1]["command"], ["@process/scripts/pnpm-offline-check", "build", "/store"])
         self.assertEqual(effective["cleanup"]["protected"], ["keep", "c-rp-k", "c-p1-k"])
 
+        # an offline script row resolves to the offline check command
+        self.assertEqual(project_settings({"matrix": [{"id": "offline", "offlineScript": "typecheck"}]})["matrix"][0]["command"],
+                         ["@process/scripts/pnpm-offline-check", "typecheck"])
+
+        # compact rows preserve ordered argv and explicit admission
+        project = {"streamTests": {"command": ["bash", "tools/stream"]}, "offlinePnpmStore": "/offline",
+                   "matrix": [{"id": "one", "stream": "unit"}, {"id": "pkg", "offlineScript": "check"},
+                              {"id": "inspect", "command": ["inspect"]}],
+                   "heavyRuns": {"additionalStreamCommands": ["task"], "commands": [["native"]]}}
+        effective = project_settings(project)
+        self.assertEqual([r["command"] for r in effective["matrix"]], [
+            ["bash", "tools/stream", "unit"], ["@process/scripts/pnpm-offline-check", "check", "/offline"], ["inspect"]])
+        self.assertEqual(effective["heavyRuns"]["commands"], [
+            ["bash", "tools/stream", "unit"], ["bash", "tools/stream", "task"], ["native"]])
+        self.assertEqual(project_settings(effective)["matrix"], effective["matrix"])
+        with self.assertRaisesRegex(ValueError, "argv list"):
+            project_settings({**project, "heavyRuns": {"additionalStreamCommands": [], "commands": None}})
+
 
 class ExpansionTests(unittest.TestCase):
     def test_stream_rows_and_extra_stream_commands_become_heavy_run_commands(self):

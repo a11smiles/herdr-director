@@ -4,7 +4,7 @@ import unittest
 
 from kit.runtime.authority import canonical
 from kit.runtime.dispatch import Refused
-from kit.runtime.handoff import required_members
+from kit.runtime.handoff import scope_reconciliation_members
 from kit.runtime.plans import save_bytes
 from kit.runtime.requirement_context import native
 from kit.runtime.scope_reconciliation import reconcile_task,link_existing_owners
@@ -54,7 +54,7 @@ class ScopeReconciliationTests(unittest.TestCase):
         self.reconcile()
         self.assertEqual(self.writes,[3])
         record=self.store.state["scopeReconciliations"][self.receipt]
-        self.assertTrue({"prior-work-evidence/"+record[k] for k in ("before","after")}<=required_members(self.store.state))
+        self.assertTrue({"prior-work-evidence/"+record[k] for k in ("before","after")}<=scope_reconciliation_members(self.store.state))
 
     def test_native_write_before_interruption_is_recovered_without_a_second_edit(self):
         def lost_reply(binding,n,body,head,fence):

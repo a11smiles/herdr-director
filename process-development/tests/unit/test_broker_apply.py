@@ -11,11 +11,12 @@ from kit.runtime.dispatch import new_state
 from kit.runtime.journal import Conflict
 from kit.runtime.workflow import begin_task
 from test_effects import MemoryStore
+from kit.runtime.authority import Authority
+from pathlib import Path
+from kit.runtime.plans import save_plan
+import subprocess
+import tempfile
 
-
-def fresh_state(project):
-    """A new dispatch state used as test setup (not the subject of the test)."""
-    return new_state(project)
 
 OWNER = dict(machine="m", terminal="t1")
 
@@ -276,8 +277,8 @@ class AdmissionTests(Case):
             self.assertNotIn("recheckClaims", state["tasks"]["2"])
             require_project_resources(state, 2, "plan", None, capacity)
 
-    def test_stage_admission_refuses_duplicate_reviews_missing_plans_and_unrecovered_work(self):
-        state = fresh_state("r")
+    def test_stage_admission_refuses_duplicate_reviews_missing_plans_unrecovered_work_and_an_unconfirmed_start(self):
+        state = new_state("r")
         state["epoch"] = 1
         begin_task(state, 1, ["AC1"])
         task = state["tasks"]["1"]
@@ -334,6 +335,87 @@ class AdmissionTests(Case):
         self.assertEqual((action["reviewAuthorization"], action["inheritedPlanReferences"], action["priorPlanReviews"]),
                          (dict(stop=state["tasks"]["4"]["reviewStop"], permit="perm"), ["r1"], ["rv"]))
         self.assertEqual((action["assignedAgent"], action["plan"]), (dict(harness="codex", model="m"), "px"))
+        # development spends no turn until the project's start gate confirms the approved plan
+        begin_task(state, 5, ["AC1"])
+        task5 = state["tasks"]["5"]
+        task5.update(stage="development", approvedPlan="p", launchAdmission=dict(requiresStart=True))
+        for record in ({}, dict(plan="different")):
+            task5["started"] = record
+            with self.assertRaisesRegex(Refused, "task-start"):
+                admitted_stage(state, 5, "development", "start", 1)
+            self.assertNotIn("5/development", state["stages"])
+        task5["started"] = dict(plan="p")
+        self.assertEqual(admitted_stage(state, 5, "development", "start", 1)["ordinal"], 1)
+        with self.subTest('unverified delivery authorizes one qa recheck at the same head'):
+            from kit.runtime.task_publication import provenance_handoff
+            provenance=provenance_handoff(dict(stages={"7/completion":["final"]},actions={}),
+                dict(qaReceipt="qa",historyBaseline=dict(remaining={"completion":1})),7,dict(digest="p",head="h"))
+            self.assertEqual((provenance["stage"],provenance["gateDecision"]["exhausted"]),
+                             ("adjudicate-delivery-gate",["completion"]))
+            from kit.runtime.delivery_publish import route_rejected_delivery
+            head="a"*40
+            s=new_state("test/project")
+            s.update(epoch=1,tasks={"7":dict(stage="complete",active=None,artifact="dev",approvedPlan="plan",
+                                           publication=dict(pr=8,head=head),criteria=["correct bytes"])})
+            s["actions"].update(dev=dict(head=head),previous=dict(status="settled",disposition="approved",
+                                inputHead=head,plan="plan",id="previous"))
+            s["stages"]["7/qa"]=["previous"]
+            route_rejected_delivery(s,dict(issue=7,head=head,pr=8,action="review"),
+                                    dict(criteria=[dict(result="unverified")]),None)
+            row=admitted_stage(s,7,"qa","architect",1,require_plan=True)
+            self.assertEqual((row["cause"],row["inputHead"]),("recheck/review",head))
+            self.assertNotIn("qa",s["tasks"]["7"]["rechecks"])
+            from kit.runtime.effects import NotDelivered,send_reserved
+            from test_effects import MemoryStore
+            store=MemoryStore()
+            row["transport"]="not-sent"
+            store.append(0,s)
+            with self.assertRaises(NotDelivered):
+                send_reserved(store,row["id"],1,Mock(side_effect=NotDelivered("exec refused")))
+            retry=admitted_stage(store.state,7,"qa","retry",1,require_plan=True)
+            self.assertEqual((retry["inputHead"],retry["plan"],retry["cause"]),(head,"plan","transport-retry/"+row["id"]))
+            self.assertNotIn("qa",store.state["tasks"]["7"]["rechecks"])
+        with self.subTest('2804 signed revision retains expected entries and checks each represen'):
+            criterion="Change the ready rule without losing the recorded status entries."
+            original=json.loads((Path(__file__).resolve().parents[1]/"fixtures/reviewer/rule-contract.json").read_text())
+            with tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                key=root/"scope-key"
+                subprocess.run(["ssh-keygen","-qt","ed25519","-N","","-f",key],check=True)
+                signers=root/"signers"
+                signers.write_text("process-scope "+key.with_suffix(".pub").read_text())
+                trust=Authority(signers)
+                store=MemoryStore()
+                store.state["owner"]=dict(machine="host",terminal="director")
+                begin_task(store.state,2804,[criterion])
+                broker=Broker("r",store,trust,{},clock=lambda:1,machine="host",archive_plan=lambda t,c:save_plan(root/"plans",t,c))
+                def submit(contract,previous):
+                    body=f"## Criterion 1\n> {criterion}\nCompare each status entry.\n"
+                    if contract is not None:
+                        body+="```process-review-contract\n"+json.dumps(contract)+"\n```\n"
+                    body+="## Scope\n- `rules.py`"
+                    request=dict(schema=1,operation="submit-plan",project="r",issue=2804,previous=previous,text=body,expires=10,epoch=1)
+                    return broker.apply(request,trust.sign(request,key))["plan"]
+                baseline=submit(original,None)
+                changed=copy.deepcopy(original)
+                for role in ("producer","rendered","consumer"):
+                    changed[role]["ready"]="daily"
+                for stale_role in ("producer","rendered","consumer"):
+                    bad=copy.deepcopy(changed)
+                    bad[stale_role]["ready"]="hourly"
+                    with self.subTest(stale_role=stale_role),self.assertRaises(Refused):
+                        submit(bad,baseline)
+                omitted=copy.deepcopy(changed)
+                omitted["expected"].remove("complete")
+                for role in ("producer","rendered","consumer"):
+                    del omitted[role]["complete"]
+                for bad in (omitted,None):
+                    with self.assertRaises(Refused):
+                        submit(bad,baseline)
+                self.assertEqual(store.state["tasks"]["2804"]["candidatePlan"],baseline)
+                self.assertEqual(store.state["actions"],{})
+                accepted=submit(changed,baseline)
+                self.assertEqual(admitted_stage(store.state,2804,"plan","review",1,require_plan=True)["plan"],accepted)
 
 
 if __name__ == "__main__":

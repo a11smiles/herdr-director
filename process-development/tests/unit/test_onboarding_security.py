@@ -13,11 +13,6 @@ from kit.runtime.dispatch import Refused,new_state
 from kit.runtime.machine_capacity import reservations
 
 
-def fresh_state(project):
-    """A new dispatch state used as test setup (not the subject of the test)."""
-    return new_state(project)
-
-
 class Store:
     def __init__(self):
         self.state=new_state("org/project")
@@ -228,7 +223,7 @@ class OnboardingSecurityTests(unittest.TestCase):
             security.target(binding,7,head["sha"],lambda _:dict(pull,base={**base,"ref":"other"}))
 
     def test_broker_limits_attempts_and_refuses_another_machine(self):
-        prior = fresh_state("org/project")
+        prior = new_state("org/project")
         prior["onboardingReviewAttempts"] = {}
         for index in range(3):
             key = str(index) * 64
@@ -240,7 +235,7 @@ class OnboardingSecurityTests(unittest.TestCase):
             prior["onboardingReviewAttempts"]["onboarding/7"]["running"]=False
         with self.assertRaisesRegex(Refused,"five-turn"):
             security.book(prior,"different-base","one",budget_key="onboarding/7")
-        state=fresh_state("org/project")
+        state=new_state("org/project")
         security.book(state,"key","one")
         with self.assertRaisesRegex(Refused,"another machine"):
             security.book(state,"key","two")

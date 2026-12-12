@@ -57,10 +57,8 @@ def stop_guidance(state, issue):
     return result
 
 
-def recovery_brief(state, *, attention=(), limit=5):
-    from .refill import dependency_waits
-    if type(limit) is not int or not 1 <= limit <= 20:
-        raise Refused("invalid brief limit")
+def open_action_rows(state):
+    """(issue, stage, row) for every action whose latest stage receipt is not settled, in issue then stage order."""
     pending = []
     for stage_key, history in state["stages"].items():
         action = state["actions"][history[-1]]
@@ -82,17 +80,71 @@ def recovery_brief(state, *, attention=(), limit=5):
             )
         )
     pending.sort(key=lambda entry: (entry[0] or 0, entry[1]))
-    # Only registered IDs belong here. User or worker prose stays in private evidence.
-    notices = sorted(set(attention))
-    waiting = sorted(
+    return pending
+
+
+def waiting_task_pairs(state):
+    """(issue, stage) of every unlanded, unfinished task with no dispatch in flight, sorted."""
+    return sorted(
         (int(issue), task["stage"])
         for issue, task in state.get("tasks", {}).items()
         if not task["active"] and task["stage"] not in {"complete","done"} and issue not in state.get("landedTasks",{})
     )
+
+
+def stalled_worker_rows(state, limit):
+    """The recorded stalls of the current epoch's stall watch."""
+    watch = state.get("stallWatch",{})
+    if watch.get("epoch") != state["epoch"]:
+        watch = {}
+    return watch.get("stalls",[])[:limit]
+
+
+def assessed_coaching_reports(state, limit):
+    return [{"slot":slot,"action":job["action"],"next":"read-coaching-report"}
+            for slot,job in sorted(state.get("jobs",{}).items())
+            if job.get("job")=="coaching" and job["state"]=="assessed"][:limit]
+
+
+def open_instruction_conflicts(state, limit):
+    return [row for row in state.get("instructionConflicts",{}).values() if not row.get("resolution")][:limit]
+
+
+def latest_direction_ids(state, limit):
+    return [row["id"] for row in applicable(state,None,None)[-limit:]]
+
+
+def backlog_decision_summary(state, limit):
+    from .planning_questions import queued_routes
+    routes = queued_routes(state)
+    return {"backlog_decision_count":len(routes), "backlog_decisions":routes[:limit]}
+
+
+def current_review_assignments(state, limit):
+    return [row for row in state.get("reviewAssignments",{}).values()
+            if current_assignment(state,row["receipt"])][:limit]
+
+
+def existing_work_rows(state, limit):
+    return [dict(issue=int(k),**{name:value for name,value in record.items() if name!="row"})
+            for k,record in sorted(state.get("migrationInventory",{}).items())
+            if k not in state.get("landedTasks",{})][:limit]
+
+
+def task_recovery_rows(state, limit):
+    return sorted(state.get("taskRecovery",{}).values(),key=lambda row:(row["due"],row["issue"]))[:limit]
+
+
+def recovery_brief(state, *, attention=(), limit=5):
+    from .refill import dependency_waits
+    if type(limit) is not int or not 1 <= limit <= 20:
+        raise Refused("invalid brief limit")
+    pending = open_action_rows(state)
+    # Only registered IDs belong here. User or worker prose stays in private evidence.
+    notices = sorted(set(attention))
+    waiting = waiting_task_pairs(state)
     slots = sorted(slot for slot, job in state.get("jobs", {}).items() if job["state"] != "complete")
     questions = sorted(state.get("questions",{}).items(),key=lambda item:(item[1]["state"]=="answered",item[0]))
-    from .planning_questions import queued_routes
-    planning_questions=queued_routes(state)
     watch = state.get("stallWatch",{})
     if watch.get("epoch") != state["epoch"]:
         watch = {}
@@ -100,10 +152,8 @@ def recovery_brief(state, *, attention=(), limit=5):
         "project": state["project"],
         "stall_check": {key:value for key,value in watch.items()
                        if key in {"lastRun","dueAt","epoch"}},
-        "stalled_workers": watch.get("stalls",[])[:limit],
-        "coaching_reports":[{"slot":slot,"action":job["action"],"next":"read-coaching-report"}
-                            for slot,job in sorted(state.get("jobs",{}).items())
-                            if job.get("job")=="coaching" and job["state"]=="assessed"][:limit],
+        "stalled_workers": stalled_worker_rows(state, limit),
+        "coaching_reports": assessed_coaching_reports(state, limit),
         "repair_routes": state.get("repairQueue",{}).get("routes",[])[:limit]
                          if state.get("repairQueue",{}).get("epoch")==state["epoch"] else [],
         "owner": state["owner"],
@@ -113,16 +163,14 @@ def recovery_brief(state, *, attention=(), limit=5):
            if state.get("directorBootstrap",{}).get("epoch")==state["epoch"] else {}),
         "project_direction_count":len(applicable(state,None,None)),
         "direction_history_count":len(state.get("directions",{})),
-        "instruction_conflicts":[row for row in state.get("instructionConflicts",{}).values() if not row.get("resolution")][:limit],
-        "backlog_decision_count":len(planning_questions),
-        "backlog_decisions":planning_questions[:limit],
-        "latest_project_directions":[row["id"] for row in applicable(state,None,None)[-limit:]],
+        "instruction_conflicts": open_instruction_conflicts(state, limit),
+        **backlog_decision_summary(state, limit),
+        "latest_project_directions": latest_direction_ids(state, limit),
         "task_intake_paused":state.get("taskIntakePaused",False),
         "open_count": len(pending),
         "open": [entry[2] for entry in pending[:limit]],
         "waiting_task_count": len(waiting),
-        "review_assignments":[row for row in state.get("reviewAssignments",{}).values()
-                              if current_assignment(state,row["receipt"])][:limit],
+        "review_assignments": current_review_assignments(state, limit),
         "pending_worker_refills":[dict(issue=row["issue"],source=key,next=row["next"]) for key,row in
                                   sorted(state.get("workerRefills",{}).items()) if row["next"]=="select-replacement"][:limit],
         "dependency_waits":[dict(issue=row["issue"],source=key,due=dep["due"],owner=dep["owner"],
@@ -131,9 +179,7 @@ def recovery_brief(state, *, attention=(), limit=5):
                             and (dep:=row.get("dependencies"))][:limit],
         "incidental_count":sum(item["status"]!="filed" for item in state.get("incidentalFindings",{}).values()),
         "migration_count":len(state.get("migrationInventory",{}).keys()-state.get("landedTasks",{}).keys()),
-        "existing_work":[dict(issue=int(k),**{name:value for name,value in record.items() if name!="row"})
-                         for k,record in sorted(state.get("migrationInventory",{}).items())
-                         if k not in state.get("landedTasks",{})][:limit],
+        "existing_work": existing_work_rows(state, limit),
         "waiting_tasks": [{"issue": i, "stage": s} for i, s in waiting[:limit]],
         "delivery_gate_decisions": [dict(issue=i,**state["tasks"][str(i)]["gateDecision"]) for i,_ in waiting
                                     if state["tasks"][str(i)].get("gateDecision")][:limit],
@@ -159,6 +205,6 @@ def recovery_brief(state, *, attention=(), limit=5):
                            if str(state["actions"][receipt]["issue"]) not in state.get("landedTasks",{})
                            and state["stages"][str(state["actions"][receipt]["issue"])+"/governor"][-1]==receipt][:limit],
         "attention_count": len(notices),
-        "task_recovery": sorted(state.get("taskRecovery",{}).values(),key=lambda row:(row["due"],row["issue"]))[:limit],
+        "task_recovery": task_recovery_rows(state, limit),
         "attention_ids": notices[:limit],
     }

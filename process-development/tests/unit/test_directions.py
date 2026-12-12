@@ -13,8 +13,8 @@ from test_effects import MemoryStore
 from kit.runtime.authority import Authority
 from kit.runtime.journal import Journal,SignedJournal
 from kit.runtime.receipts import ObservedHead
-from kit.runtime.context import recovery_brief
-from kit.runtime.handoff import required_members
+from kit.runtime.context import latest_direction_ids, open_instruction_conflicts
+from kit.runtime.handoff import direction_members
 
 
 class DirectionTests(unittest.TestCase):
@@ -36,16 +36,16 @@ class DirectionTests(unittest.TestCase):
             dispute=record_direction(cfg,store,change)
             self.assertEqual(record_direction(cfg,store,change),dispute)
             self.assertEqual(dispute["current"],prior["id"])
-            self.assertEqual(recovery_brief(store.state)["instruction_conflicts"],[dispute])
+            self.assertEqual(open_instruction_conflicts(store.state,5),[dispute])
             with self.assertRaisesRegex(Refused,"Owner disposition"):
                 require_released(store.state,7,"qa")
             require_released(store.state,8,"qa")
             require_released(store.state,7,"plan")
             corrected=record_direction(cfg,store,dict(change,supersedes=prior["id"],source="owner resolution"))
             require_released(store.state,7,"qa")
-            self.assertEqual(recovery_brief(store.state)["instruction_conflicts"],[])
+            self.assertEqual(open_instruction_conflicts(store.state,5),[])
             self.assertEqual(effective(cfg,store.state,7,"qa/"+("b"*64)),[corrected])
-            self.assertIn("directions/"+dispute["proposed"],required_members(store.state))
+            self.assertIn("directions/"+dispute["proposed"],direction_members(store.state))
 
     def supersede_only_the_named_scope(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -108,8 +108,8 @@ class DirectionTests(unittest.TestCase):
             first=run()
             self.assertEqual(run(),first)
             state=store.read()[1]
-            self.assertEqual(recovery_brief(state)["latest_project_directions"],[first["id"]])
-            self.assertIn("directions/"+first["id"],required_members(state))
+            self.assertEqual(latest_direction_ids(state,5),[first["id"]])
+            self.assertIn("directions/"+first["id"],direction_members(state))
 
 
 class DirectionRecordingEdgeTests(unittest.TestCase):

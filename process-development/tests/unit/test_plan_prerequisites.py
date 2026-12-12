@@ -21,47 +21,6 @@ from test_effects import MemoryStore
 
 
 class PlanPrerequisiteTests(unittest.TestCase):
-    def test_2804_signed_revision_retains_expected_entries_and_checks_each_representation_before_dispatch(self):
-        criterion="Change the ready rule without losing the recorded status entries."
-        original=json.loads((Path(__file__).resolve().parents[1]/"fixtures/reviewer/rule-contract.json").read_text())
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp)
-            key=root/"scope-key"
-            subprocess.run(["ssh-keygen","-qt","ed25519","-N","","-f",key],check=True)
-            signers=root/"signers"
-            signers.write_text("process-scope "+key.with_suffix(".pub").read_text())
-            trust=Authority(signers)
-            store=MemoryStore()
-            store.state["owner"]=dict(machine="host",terminal="director")
-            begin_task(store.state,2804,[criterion])
-            broker=Broker("r",store,trust,{},clock=lambda:1,machine="host",archive_plan=lambda t,c:save_plan(root/"plans",t,c))
-            def submit(contract,previous):
-                body=f"## Criterion 1\n> {criterion}\nCompare each status entry.\n"
-                if contract is not None:
-                    body+="```process-review-contract\n"+json.dumps(contract)+"\n```\n"
-                body+="## Scope\n- `rules.py`"
-                request=dict(schema=1,operation="submit-plan",project="r",issue=2804,previous=previous,text=body,expires=10,epoch=1)
-                return broker.apply(request,trust.sign(request,key))["plan"]
-            baseline=submit(original,None)
-            changed=copy.deepcopy(original)
-            for role in ("producer","rendered","consumer"):
-                changed[role]["ready"]="daily"
-            for stale_role in ("producer","rendered","consumer"):
-                bad=copy.deepcopy(changed)
-                bad[stale_role]["ready"]="hourly"
-                with self.subTest(stale_role=stale_role),self.assertRaises(Refused):
-                    submit(bad,baseline)
-            omitted=copy.deepcopy(changed)
-            omitted["expected"].remove("complete")
-            for role in ("producer","rendered","consumer"):
-                del omitted[role]["complete"]
-            for bad in (omitted,None):
-                with self.assertRaises(Refused):
-                    submit(bad,baseline)
-            self.assertEqual(store.state["tasks"]["2804"]["candidatePlan"],baseline)
-            self.assertEqual(store.state["actions"],{})
-            accepted=submit(changed,baseline)
-            self.assertEqual(admitted_stage(store.state,2804,"plan","review",1,require_plan=True)["plan"],accepted)
 
     def test_worker_and_broker_require_a_scoped_origin_for_each_revised_blocker(self):
         criterion="Return the recorded decision."

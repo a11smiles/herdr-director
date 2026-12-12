@@ -9,17 +9,13 @@ import unittest
 from kit.runtime.worker_receipts import action_area, issue_grant
 
 
-def _area_of(cfg, action):
-    return action_area(cfg, action)
-
-
 class BacklogSubmissionTests(unittest.TestCase):
     def test_hosted_settlement_collects_both_samples_for_an_implicit_ack(self):
         import hashlib
         with tempfile.TemporaryDirectory() as temp:
             cfg=dict(project="fixture/project",checkoutRoot=temp,workerImage="fixture")
             action=dict(issue=9,epoch=1,id="b"*64,stage="backlog-filing")
-            area=_area_of(cfg,action["id"])
+            area=action_area(cfg,action["id"])
             area.mkdir()
             issue_grant(cfg,action,["docker","run","fixture","claude"])
             grant,out=area/"grant",area/"outbox"
@@ -45,7 +41,7 @@ class BacklogSubmissionTests(unittest.TestCase):
                 with self.subTest(stage=stage):
                     cfg=dict(project="fixture/project",checkoutRoot=temp,workerImage="fixture")
                     action=dict(issue=9,epoch=1,id=("a" if stage=="refinement" else "b")*64,stage=stage)
-                    area=_area_of(cfg,action["id"])
+                    area=action_area(cfg,action["id"])
                     area.mkdir()
                     old=os.umask(0o077)
                     try:
@@ -58,7 +54,7 @@ class BacklogSubmissionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             cfg = dict(project="fixture/project",checkoutRoot=temp,workerImage="fixture")
             action = dict(issue=9,epoch=1,id="a"*64,stage="backlog-filing")
-            area = _area_of(cfg,action["id"])
+            area = action_area(cfg,action["id"])
             area.mkdir()
             issue_grant(cfg,action,["docker","run","fixture","worker"])
             grant, out = area/"grant", area/"outbox"

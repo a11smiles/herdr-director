@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from kit.runtime.admission import LaunchHeld
-from kit.runtime.context import recovery_brief
+from kit.runtime.context import task_recovery_rows
 import subprocess
 
 from kit.runtime.broker import CapacityFull
@@ -34,13 +34,13 @@ class WorkerAdmissionHoldTests(unittest.TestCase):
         channel.dispatch.side_effect=LaunchHeld("launch held by free memory")
         for _ in range(2):
             launch_pending(channel,"/journal",owner,1,"413",row)
-        recovered,=recovery_brief(store.state)["task_recovery"]
+        recovered,=task_recovery_rows(store.state,5)
         self.assertEqual(recovered["admissionHold"],"launch held by free memory")
         self.assertEqual(store.tip,1)
         self.assertEqual(store.state["actions"],{})
         channel.dispatch.side_effect=LaunchHeld("the task failed its readiness checks")
         launch_pending(channel,"/journal",owner,1,"413",row)
-        recovered,=recovery_brief(store.state)["task_recovery"]
+        recovered,=task_recovery_rows(store.state,5)
         self.assertEqual(recovered["admissionHold"],"the task failed its readiness checks")
         self.assertEqual(store.tip,2)
         self.assertEqual(store.state["actions"],{})

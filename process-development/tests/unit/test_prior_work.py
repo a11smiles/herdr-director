@@ -11,9 +11,7 @@ from kit.runtime.prior_work import compare_task,observe_search,prime_sources,rev
 from kit.runtime.worker_receipts import action_area,issue_grant,receive
 
 
-def _area_of(cfg, action):
-    return action_area(cfg, action)
-from kit.runtime.handoff import required_members
+from kit.runtime.handoff import action_evidence_members
 from kit.runtime.feature_review import review_feature
 from kit.runtime.iteration_conflicts import review_iteration
 from test_effects import MemoryStore
@@ -167,7 +165,7 @@ class PriorWorkTests(unittest.TestCase):
             expected=(self.context if action["stage"]=="prior-work-review" else
                       feature if action["stage"]=="requirement-review" else cross)
             self.assertEqual(json.loads(files["packet.json"]),expected)
-            area=_area_of(cfg,action["id"])
+            area=action_area(cfg,action["id"])
             area.mkdir(parents=True)
             (area/"checkout").symlink_to(self.root,target_is_directory=True)
             issue_grant(cfg,action,["docker","run","fixture"])
@@ -183,7 +181,7 @@ class PriorWorkTests(unittest.TestCase):
             result=review()
             self.assertEqual(review(),result)
             receipt=result["receipt"]
-            area=_area_of(cfg,receipt)
+            area=action_area(cfg,receipt)
             env=dict(os.environ,HC_TERMINAL_ID="t2",PROCESS_WORKER_GRANT=str(area/"grant"),PROCESS_WORKER_OUTBOX=str(area/"outbox"))
             if ordinal==1:
                 file.write_text(json.dumps(dict(self.report,digest="0"*64)))
@@ -195,7 +193,7 @@ class PriorWorkTests(unittest.TestCase):
             for args in (["ack"],["settle","approved",file]):
                 subprocess.run([area/"grant/process-worker",*args],check=True,env=env,capture_output=True)
             signed=receive(cfg,db,receipt)
-            self.assertIn("prior-work-evidence/"+signed["assessment"],required_members(db.state))
+            self.assertIn("prior-work-evidence/"+signed["assessment"],action_evidence_members(db.state))
             self.assertEqual(review()["criteria"],self.report["criteria"])
             self.assertEqual(len(calls),ordinal)
         self.context["digest"]="6"*64
@@ -209,14 +207,14 @@ class PriorWorkTests(unittest.TestCase):
                                   checkout=lambda _:nullcontext(binding),send=send)
         pending=inspect_feature()
         receipt=pending["receipt"]
-        area=_area_of(cfg,receipt)
+        area=action_area(cfg,receipt)
         mapping=dict(number=1,text="Return another value.",owners=[],missing="No native Requirement handles the additional value.")
         file.write_text(json.dumps(dict(feature=9,digest=feature["digest"],mappings=[mapping])))
         env.update(PROCESS_WORKER_GRANT=str(area/"grant"),PROCESS_WORKER_OUTBOX=str(area/"outbox"))
         for args in (["ack"],["settle","approved",file]):
             subprocess.run([area/"grant/process-worker",*args],check=True,env=env,capture_output=True)
         signed=receive(cfg,db,receipt)
-        self.assertIn("requirement-evidence/"+signed["assessment"],required_members(db.state))
+        self.assertIn("requirement-evidence/"+signed["assessment"],action_evidence_members(db.state))
         self.assertEqual(inspect_feature()["mappings"],[mapping])
         self.assertEqual(len(calls),6)
         cross=dict(anchor=9,iterationKey="4"*64,iteration="s1",revision=self.context["revision"],digest="5"*64,
@@ -226,13 +224,13 @@ class PriorWorkTests(unittest.TestCase):
         def inspect_iteration():
             return review_iteration(cfg,db,binding,cross,lambda:True,lambda:(3,["t1"]),checkout=lambda _:nullcontext(binding),send=send)
         receipt=inspect_iteration()["receipt"]
-        area=_area_of(cfg,receipt)
+        area=action_area(cfg,receipt)
         file.write_text(json.dumps(dict(digest=cross["digest"],conflicts=[])))
         env.update(PROCESS_WORKER_GRANT=str(area/"grant"),PROCESS_WORKER_OUTBOX=str(area/"outbox"))
         for args in (["ack"],["settle","approved",file]):
             subprocess.run([area/"grant/process-worker",*args],check=True,env=env,capture_output=True)
         signed=receive(cfg,db,receipt)
-        self.assertIn("requirement-evidence/"+signed["assessment"],required_members(db.state))
+        self.assertIn("requirement-evidence/"+signed["assessment"],action_evidence_members(db.state))
         self.assertTrue(inspect_iteration()["ready"])
         self.assertEqual(len(calls),7)
 

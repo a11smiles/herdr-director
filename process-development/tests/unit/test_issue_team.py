@@ -6,16 +6,6 @@ from kit.runtime.dispatch import Refused,new_state
 from kit.runtime.issue_team import admit_team,member_request
 
 
-def fresh_state(project):
-    """A new dispatch state used as test setup (not the subject of the test)."""
-    return new_state(project)
-
-
-def open_team(channel,state,issue,epoch):
-    """An admitted issue team used as test setup (not the subject of the test)."""
-    return admit_team(channel,state,issue,epoch)
-
-
 class IssueTeamTests(unittest.TestCase):
     def test_self_qa_records_the_identity_of_the_architect_who_actually_runs_it(self):
         from kit.runtime.effects import bind_architect,team_request
@@ -142,22 +132,12 @@ class IssueTeamTests(unittest.TestCase):
             DirectorChannel.dispatch(self.channel,None,dict(packet,role="qa-analyst"),self.state)
         self.channel.assign_team.assert_called_once_with(413,self.state)
 
-    def test_architect_receives_development_as_next_role_after_qa_rejects_the_delivered_head(self):
-        from kit.runtime.issue_team import team_status
-        head="a"*40
-        self.state["tasks"]={"413":dict(stage="qa",artifact="artifact",criteria=["works"])}
-        self.state["stages"]["413/qa"]=["verdict"]
-        self.state["actions"].update(artifact=dict(issue=413,stage="development",head=head),
-                                    verdict=dict(issue=413,stage="qa",inputHead=head,disposition="revision-required"))
-        self.channel.cfg["targets"]={"qa":{"role":"qa-analyst"},"development":{"role":"developer"}}
-        self.assertEqual(team_status(self.channel,self.state,413)["role"],"developer")
-
-    def test_signed_settlement_wakes_only_its_current_architect_once(self):
+    def test_signed_settlement_wakes_only_its_current_architect_once_and_a_qa_rejection_hands_development_to_the_developer(self):
         from kit.runtime.issue_team import wake_architect
         from test_effects import MemoryStore
         import tempfile
         from pathlib import Path
-        lead=open_team(self.channel,self.state,413,2)
+        lead=admit_team(self.channel,self.state,413,2)
         lead.update(status="acknowledged",terminal="t2")
         self.state["actions"]["qa"]=dict(issue=413,epoch=2,id="qa",stage="qa",status="settled",
                                          disposition="revision-required",architectRequest={"lead":lead["id"]})
@@ -187,6 +167,15 @@ class IssueTeamTests(unittest.TestCase):
             with patch("kit.runtime.herdr.find_launch",return_value="t2") as locate:
                 wake_architect(self.channel,Path(tmp),self.state,lead)
                 locate.assert_called_once_with(lead["id"],"director","/project")
+        with self.subTest("the architect receives development as the next role after QA rejects the delivered head"):
+            self.setUp()
+            head="a"*40
+            self.state["tasks"]={"413":dict(stage="qa",artifact="artifact",criteria=["works"])}
+            self.state["stages"]["413/qa"]=["verdict"]
+            self.state["actions"].update(artifact=dict(issue=413,stage="development",head=head),
+                                        verdict=dict(issue=413,stage="qa",inputHead=head,disposition="revision-required"))
+            self.channel.cfg["targets"]={"qa":{"role":"qa-analyst"},"development":{"role":"developer"}}
+            self.assertEqual(team_status(self.channel,self.state,413)["role"],"developer")
 
     def test_published_ready_releases_grant_before_marking_the_team_settled(self):
         import tempfile
@@ -194,9 +183,9 @@ class IssueTeamTests(unittest.TestCase):
         import sys
         from pathlib import Path
         from kit.runtime.issue_team import service
-        from kit.runtime.worker_receipts import ReceiptCollector,action_area as locate
+        from kit.runtime.worker_receipts import ReceiptCollector,action_area
         from kit.runtime.hosted_worker import wait_for_assignment
-        lead=open_team(self.channel,self.state,413,2)
+        lead=admit_team(self.channel,self.state,413,2)
         lead.update(status="settled",readyReceipt="ready")
         self.channel.store=Mock()
         self.channel.store.read.return_value=(None,self.state)
@@ -204,7 +193,7 @@ class IssueTeamTests(unittest.TestCase):
         self.channel.cfg["project"]="org/repo"
         with tempfile.TemporaryDirectory() as tmp,patch("kit.runtime.worker_receipts.release") as release:
             self.channel.cfg["checkoutRoot"]=tmp
-            area=locate(self.channel.cfg,lead["id"])
+            area=action_area(self.channel.cfg,lead["id"])
             (area/"grant").mkdir(parents=True)
             key=area/"grant/key"
             key.touch()
@@ -261,7 +250,7 @@ class IssueTeamTests(unittest.TestCase):
 
     def test_team_releases_only_after_its_own_ready_verdict_is_published(self):
         from kit.runtime.issue_team import record_team_verdict
-        lead=open_team(self.channel,self.state,413,2)
+        lead=admit_team(self.channel,self.state,413,2)
         lead.update(status="acknowledged",terminal="t2")
         receipt=dict(action="delivery",head="a"*40,status="Not Ready")
         record_team_verdict(self.state,413,receipt,approved=False)
@@ -324,7 +313,7 @@ class ArchitectStageTests(unittest.TestCase):
         state.update(owner=dict(machine="local",terminal="director"),migrationInventory={"7":dict(next="resume-existing-pr",pr=8,head="a"*40)})
         channel=SimpleNamespace(cfg=dict(machine="local",worktree="/project"),store=store,
                                 enabled=lambda:True,broker=SimpleNamespace(capacity=None))
-        lead=open_team(channel,state,7,state["epoch"])
+        lead=admit_team(channel,state,7,state["epoch"])
         lead.update(status="acknowledged",terminal="lead",reviewVerdict=dict(action="last",status="Not Ready"))
         def replace(issue,live):
             return admit_team(channel,live,issue,live["epoch"])
@@ -379,36 +368,6 @@ class ArchitectStageTests(unittest.TestCase):
         s["migrationInventory"]["7"]["head"]="b"*40
         self.assertEqual(team_status(channel,s,7)["stage"],"qa")
 
-    def test_unverified_delivery_authorizes_one_qa_recheck_at_the_same_head(self):
-        from kit.runtime.task_publication import provenance_handoff
-        provenance=provenance_handoff(dict(stages={"7/completion":["final"]},actions={}),
-            dict(qaReceipt="qa",historyBaseline=dict(remaining={"completion":1})),7,dict(digest="p",head="h"))
-        self.assertEqual((provenance["stage"],provenance["gateDecision"]["exhausted"]),
-                         ("adjudicate-delivery-gate",["completion"]))
-        from kit.runtime.broker import admitted_stage
-        from kit.runtime.delivery_publish import route_rejected_delivery
-        head="a"*40
-        s=fresh_state("test/project")
-        s.update(epoch=1,tasks={"7":dict(stage="complete",active=None,artifact="dev",approvedPlan="plan",
-                                       publication=dict(pr=8,head=head),criteria=["correct bytes"])})
-        s["actions"].update(dev=dict(head=head),previous=dict(status="settled",disposition="approved",
-                            inputHead=head,plan="plan",id="previous"))
-        s["stages"]["7/qa"]=["previous"]
-        route_rejected_delivery(s,dict(issue=7,head=head,pr=8,action="review"),
-                                dict(criteria=[dict(result="unverified")]),None)
-        row=admitted_stage(s,7,"qa","architect",1,require_plan=True)
-        self.assertEqual((row["cause"],row["inputHead"]),("recheck/review",head))
-        self.assertNotIn("qa",s["tasks"]["7"]["rechecks"])
-        from kit.runtime.effects import NotDelivered,send_reserved
-        from test_effects import MemoryStore
-        store=MemoryStore()
-        row["transport"]="not-sent"
-        store.append(0,s)
-        with self.assertRaises(NotDelivered):
-            send_reserved(store,row["id"],1,Mock(side_effect=NotDelivered("exec refused")))
-        retry=admitted_stage(store.state,7,"qa","retry",1,require_plan=True)
-        self.assertEqual((retry["inputHead"],retry["plan"],retry["cause"]),(head,"plan","transport-retry/"+row["id"]))
-        self.assertNotIn("qa",store.state["tasks"]["7"]["rechecks"])
 
     def test_failed_delivery_criterion_returns_same_pr_to_development_and_rechecks_qa(self):
         import tempfile

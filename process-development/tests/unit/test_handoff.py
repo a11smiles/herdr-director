@@ -171,20 +171,20 @@ class HandoffTests(unittest.TestCase):
         self.b["governorEvidence"]=str(self.root/"second-governor")
         self.a["checkoutRoot"]=str(self.root/"workers-a")
         self.b["checkoutRoot"]=str(self.root/"workers-b")
-        from kit.runtime.worker_receipts import action_area as locate
+        from kit.runtime.worker_receipts import action_area
         gov=Path(self.a["governorEvidence"])
         gov.mkdir(mode=0o700)
         (gov/case).write_bytes(ruling)
         self.state["governorCases"]={case:action}
         sha=hashlib.sha256(b"review finding").hexdigest()
         self.state["actions"][action]=dict(evidence=hashlib.sha256(ruling).hexdigest(),finding=sha)
-        area=locate(self.a,action)
+        area=action_area(self.a,action)
         area.mkdir(mode=0o700,parents=True)
         (area/("finding-"+sha)).write_bytes(b"review finding")
         record=package(self.a,self.state,"a"*40,"second")
         restore(self.b,self.state,record,self.root/"first.handoffs"/record["sha256"])
         self.assertEqual((Path(self.b["governorEvidence"])/case).read_bytes(),ruling)
-        self.assertEqual((locate(self.b,action)/("finding-"+sha)).read_bytes(),b"review finding")
+        self.assertEqual((action_area(self.b,action)/("finding-"+sha)).read_bytes(),b"review finding")
 
     def test_successor_requires_the_signed_resolution_for_an_approved_revision(self):
         sha=save_bytes(Path(self.a["witness"]).with_suffix(".review-evidence"),b"independent resolution proof")
