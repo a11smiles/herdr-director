@@ -7,8 +7,10 @@ reach the train's inventory. The broker, `director-start`, `director-session`, `
 are the real programs; only `gh`, `hc` and `herdr-app` are recording fakes and the workers' work is played by the test.
 """
 import datetime
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -45,7 +47,7 @@ def launches(rehearsal):
 
 class Journey(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir="/tmp")
+        self.temp = tempfile.TemporaryDirectory(dir="/tmp", ignore_cleanup_errors=True)
         self.addCleanup(self.temp.cleanup)
         self.rehearsal = Rehearsal(self.temp.name, SOURCE)
 
@@ -59,7 +61,7 @@ class Journey(unittest.TestCase):
         return rh.kit / "state/start-requests" / (key + ".log")
 
     def test_start_launches_three_architects_whose_teams_deliver_to_the_train(self):
-        rh = self.rehearsal.install(cutoff=CUTOFF)
+        rh = self.rehearsal.install(managed=True)
         rh.serve()
         self.addCleanup(rh.stop)
 
@@ -89,6 +91,7 @@ class Journey(unittest.TestCase):
         self.assertEqual(seen, [12, 11, 21])
         architects = launches(rh)
         self.assertEqual([row["role"] for row in architects], ["application-architect"] * 3)
+        # The first group is launched concurrently, so only the group is fixed; the next parent follows it.
         self.assertEqual({row["issue"] for row in architects[:2]}, {11, 12})
         self.assertEqual(architects[2]["issue"], 21)
         self.assertEqual({row["parent"] for row in architects}, {"t1"})
@@ -106,28 +109,26 @@ class Journey(unittest.TestCase):
         self.assertEqual(sorted(rh.journal()["tasks"]), ["11", "12", "21"])
 
         # (4) Each architect acknowledges, then asks for its specialists. Only the registered next role is accepted.
-        # The whole chain is played for the first issue; the others prove the architect can ask for its first specialist.
-        self.deliver(rh, 12)
-        for issue in (11, 21):
-            self.deliver(rh, issue, whole=False)
+        # The three architects work at the same time, as they do live.
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            for job in [pool.submit(self.deliver, rh, issue) for issue in (12, 11, 21)]:
+                job.result()
 
         # (5) The tabs, in the order they were launched for each issue, with the roles and receipts the broker registered.
         every = launches(rh)
         for issue in (12, 11, 21):
             mine = [row for row in every if row["issue"] == issue]
             roles = ["application-architect", "plan-reviewer", "developer", "plan-reviewer", "qa-analyst"]
-            if issue != 12:
-                roles = roles[:2]
             self.assertEqual([row["role"] for row in mine], roles)
             lead = state["actions"][mine[0]["action"]]
             final = rh.journal()
             stages = [final["actions"][row["action"]]["stage"] for row in mine]
-            self.assertEqual(stages, ["issue-team", "plan", "development", "conformance", "qa"][:len(roles)])
+            self.assertEqual(stages, ["issue-team", "plan", "development", "conformance", "qa"])
             self.assertEqual({row["parent"] for row in mine[1:]}, {rh.terminals_for(lead["id"])})
             for row in mine[1:]:
                 self.assertEqual(final["actions"][row["action"]]["architectRequest"]["lead"], lead["id"])
                 self.assertEqual(row["space"], SPACE + str(issue))
-        self.assertEqual(len(every), 9)
+        self.assertEqual(len(every), 15)
 
         # (6) Finished pull requests reach the train: the hourly build collects the Ready inventory in PR order.
         rh.set_ready({21: 101, 12: 102, 11: 103})
@@ -201,6 +202,16 @@ class Journey(unittest.TestCase):
             return
         self.assertEqual(rh.run([rh.kit / "bin/process-worker", "settle", "approved"], env).returncode, 0)
         rh.wait(lambda s: s["actions"][review["id"]]["status"] == "settled", "plan verdict")
+        # A managed board starts the Task (status In Progress, plan record published) before development may launch.
+        gate = rh.wait(lambda s: s["tasks"][str(issue)].get("started") or
+                       (s["tasks"][str(issue)].get("publicationError") and dict(error=s["tasks"][str(issue)]["publicationError"])),
+                       "the task-start gate", 150)
+        if "error" in gate:
+            evidence = rh.root / "head.pr-evidence" / gate["error"]["detail"]
+            text = evidence.read_text() if evidence.exists() else "(no evidence)"
+            for log in re.findall(r"log ([0-9a-f]{64})", text):
+                text += "\n--- %s\n" % log + "".join(p.read_text()[-2500:] for p in rh.root.rglob(log) if p.is_file())
+            self.fail("task start failed: %s %s" % (gate, text[-4000:]))
         developer, env = specialist("developer", "development")
         checkout = rh.area(developer["id"]) / "checkout"
         def commit(*args):
@@ -225,9 +236,9 @@ class Journey(unittest.TestCase):
         qa, _ = specialist("codex-qa-analyst", "qa")
         self.assertEqual(qa["inputHead"], head)
 
-    def test_a_backlog_that_predates_the_first_start_is_held_as_legacy_history(self):
-        """Current behavior, pinned: the cutover records the newest issue at first start, so every older Task needs a scope decision."""
-        rh = self.rehearsal.install()
+    def test_a_project_that_asks_to_hold_its_existing_backlog_gets_it_held(self):
+        """Opt-in safety setting: with holdExistingBacklog the cutover records the newest issue, so older Tasks need a scope decision."""
+        rh = self.rehearsal.install(hold=True)
         rh.serve()
         self.addCleanup(rh.stop)
         self.assertEqual(self.type_start().returncode, 0)

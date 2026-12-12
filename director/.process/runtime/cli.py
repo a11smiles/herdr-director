@@ -73,6 +73,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="process")
     commands = parser.add_subparsers(dest="operation", required=True)
     commands.add_parser("verify")
+    doctor = commands.add_parser("doctor", help="say in plain words whether typing start will work for this project on this machine")
+    doctor.add_argument("--project", type=Path, default=Path("."))
+    doctor.add_argument("--json", action="store_true")
     initialize = commands.add_parser("init-project", help="install project.json and the hosted train validator in a checkout")
     initialize.add_argument("--project", type=Path, required=True)
     initialize.add_argument("--repo", required=True)
@@ -234,6 +237,11 @@ def main(argv=None):
         if args.operation=="handoff-receive":
             receive_handoff(Path.home()/".process",args.project_id,args.sha256,args.size,sys.stdin.buffer)
             return 0
+        if args.operation == "doctor":
+            from .doctor import check, report
+            rows = check(args.project)
+            print(json.dumps(rows) if args.json else report(rows))
+            return 0 if all(row["ok"] for row in rows) else 1
         if args.operation == "verify":
             print(json.dumps(verify_current(Path.home()/".process",Authority),sort_keys=True))
             return 0

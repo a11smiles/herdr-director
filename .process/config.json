@@ -78,7 +78,8 @@
   "director": {"settings": {
     "openPrLimit": 3, "memoryFloorGiB": 8, "apiFloorPoints": 1000,
     "archiveOnFinish": true, "adapter": "herdr", "stallMinutes": 30,
-    "stallCheckMinutes": 15, "sessionCap": 3
+    "stallCheckMinutes": 15, "sessionCap": 3,
+    "holdExistingBacklog": false
   }},
   "review": {"codeReviewer": "copilot-pull-request-reviewer[bot]", "deliveryCheck": ["bash", "@process/scripts/delivery-check.sh", "<pr>"], "queue": {"needsReviewStatus": "Needs Review", "notReadyStatus": "Not Ready"}},
   "heavyRuns": {"wrapper": "@process", "slots": 3, "waitSeconds": 1800},
