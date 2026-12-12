@@ -6,6 +6,7 @@ from pathlib import Path
 import plistlib
 import runpy
 import unittest
+import unittest.mock
 from unittest.mock import MagicMock, patch
 
 
@@ -45,12 +46,24 @@ class GpuUsageTests(unittest.TestCase):
 
     def test_non_mac_host_reports_unavailable_without_loading_apple_libraries(self):
         output = io.StringIO()
-        with patch("sys.platform", "linux"), patch("ctypes.CDLL") as load, redirect_stdout(output):
+        with patch("sys.platform", "linux"), patch("shutil.which", return_value=None), \
+             patch("ctypes.CDLL") as load, redirect_stdout(output):
             with self.assertRaises(SystemExit) as stopped:
                 runpy.run_path(str(PROGRAM), run_name="__main__")
         self.assertEqual(stopped.exception.code, 1)
-        self.assertEqual(json.loads(output.getvalue()), {"error": "macOS only"})
+        self.assertEqual(json.loads(output.getvalue()), {"error": "no GPU sampler on this platform (needs macOS or nvidia-smi)"})
         load.assert_not_called()
+
+    def test_linux_host_with_nvidia_smi_reports_its_utilization(self):
+        output = io.StringIO()
+        done = MagicMock(stdout="37, 1200, 1800\n")
+        with patch("sys.platform", "linux"), patch("shutil.which", return_value="/x/nvidia-smi"), \
+             patch("subprocess.run", return_value=done), patch("ctypes.CDLL") as load, redirect_stdout(output):
+            with self.assertRaises(SystemExit) as stopped:
+                runpy.run_path(str(PROGRAM), run_name="__main__")
+        self.assertEqual(stopped.exception.code, 0)
+        self.assertEqual(json.loads(output.getvalue()), {"active": 37.0, "usage": 37.0, "mhz": 1200, "max_mhz": 1800})
+        self.assertNotIn(unittest.mock.call("/usr/lib/libIOReport.dylib"), load.call_args_list)
 
 
 if __name__ == "__main__":

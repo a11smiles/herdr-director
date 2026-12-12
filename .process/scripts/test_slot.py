@@ -8,8 +8,8 @@ per reason on stderr, `test-slot: waiting: <slots> of <slots> test suites runnin
 `test-slot: started after waiting <s> s`. Each caller, including the kit runner (run_checks.py:76–82) and configured wrapper (project.json:145, wrapper lines 3–14),
 starts it through this script, so one set of slots counts every suite on the machine.
 
-The lock folder is /tmp/claude/test-slot-<uid> (the folder heavyRuns.lockDir already uses: writable inside the agents'
-sandbox and outside it, the same path from every worktree), mode 0700, made when missing; a link, another user's folder
+The lock folder is test-slot-<uid> in the system temporary folder (tempfile.gettempdir(), TMPDIR when set; the same
+default folder heavy-lock and sql-lease use), or the folder TEST_SLOT_DIR names; its mode is 0700, made when missing; a link, another user's folder
 or one open to others is refused (exit 2). Each slot is the file slot-<k> in it. A slot is taken by an exclusive
 non-blocking flock, which the kernel grants to one process only, so however many callers start at once, at most `slots`
 hold one; and it is free only when its runner file slot-<k>.runner also names no live runner.
@@ -59,6 +59,7 @@ import re
 import signal
 import stat
 import sys
+import tempfile
 import time
 # G5: L8 -> L260-L275,L417-L432 run_checks.py:L76-L82 ../project.json:L145
 PROGRAM = "test-slot"
@@ -66,7 +67,7 @@ SLOTS = 3
 LOAD_CEILING = 30
 RETRY = 5  # seconds between tries while waiting
 GROUP_GRACE = 5  # seconds the runner's group has to end after SIGTERM before SIGKILL
-LOCK_DIR = "/tmp/claude/test-slot-<uid>"
+LOCK_DIR = os.path.join(tempfile.gettempdir(), "test-slot-<uid>")  # unless TEST_SLOT_DIR names a folder
 HELD = "TEST_SLOT_HELD"
 PAUSE = "TEST_SLOT_PAUSE"
 CALLER = {HELD: "TEST_SLOT_CALLER_HELD", PAUSE: "TEST_SLOT_CALLER_PAUSE"}  # where the command finds the caller's values

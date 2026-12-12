@@ -104,6 +104,13 @@ class SharedFilesTests(unittest.TestCase):
         for allowed in ALLOWED:
             self.assertTrue((KIT / allowed).is_dir(), "stale allowance " + allowed)
 
+    def test_shared_defaults_and_scripts_fix_no_temporary_folder_or_package_manager_prefix_in_a_default_setting(self):
+        self.assertNotIn("/tmp", (KIT / "config.json").read_text())
+        for folder in ("scripts", "runtime"):
+            for path in sorted((KIT / folder).glob("*.py")):
+                with self.subTest(file=path.name):
+                    self.assertNotIn("/tmp/claude", path.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

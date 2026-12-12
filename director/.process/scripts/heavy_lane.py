@@ -1253,7 +1253,8 @@ def run_offset():
 
 
 CLAUDE_VERSIONS = os.path.join(".local", "share", "claude", "versions")  # Claude Code's binaries, in the account home
-CODEX_ROOT = "/opt/homebrew/Caskroom/codex"  # Codex's binaries: <version>/bin/<file>
+CODEX_ROOT = None  # a caller's (or a test's) Codex install folder, a path or a list of them, replacing CODEX_ROOTS
+CODEX_ROOTS = {"darwin": ("/opt/homebrew/Caskroom/codex", "/usr/local/Caskroom/codex")}  # by sys.platform: <version>/bin/<file>
 WRAPPER_SCRIPT = os.path.basename(__file__)  # this file's name, which both shell scripts run as the wrapper
 TEST_SLOT_SCRIPT = "test_slot.py"  # test-slot's Python file, which forks this wrapper on a heavy run
 WRAPPER_FLAGS = ["-I", "-B", "-X"]  # the interpreter flags both run it with, before pycache_prefix=/nonexistent/...
@@ -1264,13 +1265,23 @@ def account_home():
     return pwd.getpwuid(os.getuid()).pw_dir
 
 
+def codex_roots():
+    """The real paths of the folders Codex is installed under on this platform: CODEX_ROOT when a caller set it, else
+    CODEX_ROOTS' entries for sys.platform (none elsewhere: a Codex install this module can't name is never trusted as a
+    session). Never taken from the environment, which an agent could set."""
+    chosen = globals()["CODEX_ROOT"]
+    if chosen is None:
+        chosen = CODEX_ROOTS.get(sys.platform, ())
+    return {os.path.realpath(path) for path in ([chosen] if isinstance(chosen, str) else chosen)}
+
+
 def session_binary(executable, home):
     """Whether the kernel executable `executable` is a session binary: a file directly in `home`'s CLAUDE_VERSIONS
-    (Claude Code) or in a <version>/bin folder of CODEX_ROOT (Codex), neither writable from the agent sandbox."""
+    (Claude Code) or in a <version>/bin folder of one of codex_roots() (Codex), neither writable from the agent sandbox."""
     folder = os.path.dirname(os.path.realpath(executable))
     if folder == os.path.realpath(os.path.join(home, CLAUDE_VERSIONS)):
         return True
-    return os.path.basename(folder) == "bin" and os.path.dirname(os.path.dirname(folder)) == os.path.realpath(CODEX_ROOT)
+    return os.path.basename(folder) == "bin" and os.path.dirname(os.path.dirname(folder)) in codex_roots()
 
 
 def runs_script(lock, process, name):

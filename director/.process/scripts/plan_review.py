@@ -809,15 +809,33 @@ def escalate(root, number, record):
                   % (number, count, status), ESCALATED)
 
 
+DISPOSITIONS_FILE = ".process/project/review-dispositions.json"  # unless project.json's review.dispositionsFile names one
+
+
+def dispositions_file(root, ref):
+    """The project's ruling file, a path inside the repository: review.dispositionsFile of project.json at `ref`, else
+    DISPOSITIONS_FILE. A value that is not a plain relative path inside the repository is refused."""
+    if not git_output(root, "--no-replace-objects", "ls-tree", ref, "--", PROJECT_FILE):
+        return DISPOSITIONS_FILE
+    try:
+        project = json.loads(git_output(root, "--no-replace-objects", "show", ref + ":" + PROJECT_FILE))
+    except (ValueError, UnicodeError):
+        return DISPOSITIONS_FILE
+    review = project.get("review") if isinstance(project, dict) else None
+    path = review.get("dispositionsFile", DISPOSITIONS_FILE) if isinstance(review, dict) else DISPOSITIONS_FILE
+    parts = path.split("/") if isinstance(path, str) else []
+    if not parts or path.startswith("/") or "\\" in path or any(part in ("", ".", "..", ".git") for part in parts):
+        raise Refused("plan-review: review.dispositionsFile must be a relative path inside the repository")
+    return path
+
+
 def review_dispositions(root):
     """Read the project ruling at the default-branch ref before contacting a reviewer."""
     ref = git_output(root, "--no-replace-objects", "rev-parse", "--verify",
                      default_ref(root)+"^{tree}").decode("ascii").strip()
-    for path in ("tools/review-dispositions.json", ".process/project/review-dispositions.json"):
-        entry = git_output(root, "--no-replace-objects", "ls-tree", ref, "--", path)
-        if entry:
-            break
-    else:
+    path = dispositions_file(root, ref)
+    entry = git_output(root, "--no-replace-objects", "ls-tree", ref, "--", path)
+    if not entry:
         return {}
     if not entry.startswith(b"100644 blob "):
         raise Refused("plan-review: recorded disposition must be a regular project file")
@@ -840,10 +858,18 @@ def review_subject(root,number,operation,version,digest):
                 head=git_output(root,"--no-replace-objects","rev-parse","HEAD^{commit}").decode().strip())
 
 
+TOOL_FOLDERS=("/usr/local/bin","/opt/homebrew/bin","/home/linuxbrew/.linuxbrew/bin")  # package-manager folders, each used only when present
+
+
+def protected_path():
+    """The protected process's PATH: the system default, then each TOOL_FOLDERS entry that exists on this machine. Never the caller's PATH."""
+    return os.pathsep.join([os.defpath,*(folder for folder in TOOL_FOLDERS if os.path.isdir(folder))])
+
+
 def protected_process(arguments,**kwargs):
     home=pwd.getpwuid(os.getuid()).pw_dir
     program=os.path.join(home,".process/bin/process")
-    env={"HOME":home,"PATH":os.defpath+os.pathsep+"/opt/homebrew/bin"+os.pathsep+"/usr/local/bin"}
+    env={"HOME":home,"PATH":protected_path()}
     if "SSH_AUTH_SOCK" in os.environ:
         env["SSH_AUTH_SOCK"]=os.environ["SSH_AUTH_SOCK"]
     return subprocess.run([sys.executable,"-IB",program,*arguments],env=env,capture_output=True,

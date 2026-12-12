@@ -28,7 +28,8 @@ A server without hours is a LaunchAgent that starts at login and restarts if it 
 hours keeps its job file outside LaunchAgents, so login doesn't start it; reconcile loads and unloads it.
 Outside its hours a busy server (a slot processing) is left running for up to idleGraceMinutes.
 
-Exit codes: 0 done; 1 bad arguments or spec; 2 the job couldn't be started or stopped; 3 llama-server missing.
+Exit codes: 0 done; 1 bad arguments or spec; 2 the job couldn't be started or stopped, or launchd is unavailable
+(not macOS: apply, remove, start, stop and reconcile refuse; status, key, sample and doctor still work); 3 llama-server missing.
 """
 import json, os, re, secrets, shutil, subprocess, sys, time, urllib.request
 from datetime import datetime, timedelta
@@ -54,6 +55,11 @@ RECONCILE = f"{PREFIX}-reconcile"
 EXTRA_PATH = ["/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin", "/usr/bin", "/bin"]
 ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 DOM = f"gui/{os.getuid()}"
+
+
+def launchd_available():
+    """Whether this machine runs launchd, which the apply, remove, start, stop and reconcile commands drive."""
+    return sys.platform == "darwin"
 
 
 def sh(argv, timeout=20):
@@ -602,6 +608,10 @@ def main(argv):
         print(__doc__)
         return 0 if argv else 1
     cmd, rest = argv[0], argv[1:]
+    if cmd in ("apply", "remove", "start", "stop", "reconcile") and not launchd_available():
+        print(f"inference-server: {cmd} runs llama-server as launchd jobs and needs macOS; on this machine run "
+              "llama-server under your own service manager (status, key, sample and doctor still work)", file=sys.stderr)
+        return 2
     if cmd == "apply" and len(rest) == 1:
         return cmd_apply(rest[0])
     if cmd in ("remove", "start", "stop", "key") and len(rest) == 1:

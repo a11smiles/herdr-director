@@ -39,6 +39,10 @@ class HeavyLaneOwnerTests(RunCase):
                                    (versions / "nested/x", False)):
                 with self.subTest(path=path.name):
                     self.assertEqual(lane["session_binary"](str(path), str(home)), expected)
+        for platform, expected in (("darwin", True), ("linux", False)):
+            with self.subTest(platform=platform), patch.dict(self.g, CODEX_ROOT=None, CODEX_ROOTS={"darwin": (str(self.root / "codex"),)}), \
+                    patch.object(lane["sys"], "platform", platform):
+                self.assertEqual(lane["session_binary"](str(codex / "codex"), str(home)), expected)
         scripts = lane["trusted_scripts"]()
         self.assertIn(os.path.realpath(str(self.kit / "scripts/heavy_lane.py")), scripts)
         self.assertIn(os.path.realpath(str(self.kit / "scripts/test_slot.py")), scripts)

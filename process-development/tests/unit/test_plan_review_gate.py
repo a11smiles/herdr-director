@@ -122,14 +122,34 @@ class PlanReviewGateTests(PlanReviewHarness):
         with self.assertRaisesRegex(self.p["Refused"], "can't read the untracked file nope"):
             self.p["untracked_bytes"](str(self.root), "nope")
 
+    def test_the_ruling_file_is_the_one_project_json_names_and_an_unsafe_name_is_refused(self):
+        rulings = self.p["review_dispositions"]
+        (self.root / "docs").mkdir(exist_ok=True)
+        (self.root / ".process/project").mkdir(parents=True, exist_ok=True)
+        (self.root / "docs/rulings.json").write_text('{"3": 2}')
+        (self.root / ".process/project/review-dispositions.json").write_text('{"3": 9}')
+        for name, expected in (("docs/rulings.json", {"3": 2}), (None, {"3": 9}), ("/abs.json", "relative path"),
+                               ("../up.json", "relative path"), ("a//b.json", "relative path"), (5, "relative path")):
+            with self.subTest(name=name):
+                review = {} if name is None else {"dispositionsFile": name}
+                (self.root / ".process/project.json").write_text(json.dumps({"review": review}))
+                self.git("add", "-A")
+                self.git("-c", "user.name=T", "-c", "user.email=t@e.test", "commit", "-qm", "name")
+                self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+                if isinstance(expected, dict):
+                    self.assertEqual(rulings(str(self.root)), expected)
+                else:
+                    with self.assertRaisesRegex(self.p["Refused"], expected):
+                        rulings(str(self.root))
+
     def test_every_project_ruling_must_be_a_regular_file_of_issue_to_version_numbers(self):
         rulings = self.p["review_dispositions"]
         self.assertEqual(rulings(str(self.root)), {})
         for text, expected in (('{"3": 2}', {"3": 2}), ('{"x": 2}', "cannot verify"), ('{"3": 0}', "cannot verify"),
                                ('[1]', "cannot verify"), ('{"3": true}', "cannot verify")):
             with self.subTest(text=text):
-                (self.root / "tools").mkdir(exist_ok=True)
-                (self.root / "tools/review-dispositions.json").write_text(text)
+                (self.root / ".process/project").mkdir(parents=True, exist_ok=True)
+                (self.root / ".process/project/review-dispositions.json").write_text(text)
                 self.git("add", "-A")
                 self.git("-c", "user.name=T", "-c", "user.email=t@e.test", "commit", "-qm", "ruling")
                 self.git("update-ref", "refs/remotes/origin/main", "HEAD")
@@ -138,7 +158,7 @@ class PlanReviewGateTests(PlanReviewHarness):
                 else:
                     with self.assertRaisesRegex(self.p["Refused"], expected):
                         rulings(str(self.root))
-        os.chmod(self.root / "tools/review-dispositions.json", 0o755)
+        os.chmod(self.root / ".process/project/review-dispositions.json", 0o755)
         self.git("add", "-A")
         self.git("-c", "user.name=T", "-c", "user.email=t@e.test", "commit", "-qm", "mode")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")

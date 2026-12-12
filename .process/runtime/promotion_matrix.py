@@ -123,6 +123,28 @@ def mount(path,target,readonly):
     return "type=bind,source="+path+",target="+target+(",readonly" if readonly else "")
 
 
+PACKAGE_PREFIXES = ("/opt/homebrew", "/usr/local")  # Homebrew's two macOS prefixes; each is used only where it exists
+DOTNET_ROOTS = ("/usr/local/share/dotnet", "/opt/homebrew/opt/dotnet/libexec", "/usr/share/dotnet")
+
+
+def package_prefixes():
+    """The package-manager prefixes present on this machine (those holding a Cellar), in PACKAGE_PREFIXES order."""
+    return [prefix for prefix in PACKAGE_PREFIXES if os.path.isdir(prefix + "/Cellar")]
+
+
+def dotnet_root():
+    """The .NET install folder: the first DOTNET_ROOTS entry that exists, else the first (where the installer puts it)."""
+    return next((root for root in DOTNET_ROOTS if os.path.isdir(root)), DOTNET_ROOTS[0])
+
+
+def tool_path(*front, dotnet=True):
+    """A PATH of `front`, each present package prefix's bin folder, the .NET folder when `dotnet`, then the system's."""
+    folders = [*front, *(prefix + "/bin" for prefix in package_prefixes())]
+    if dotnet:
+        folders.append(dotnet_root())
+    return ":".join([*folders, "/usr/bin", "/bin", "/usr/sbin"])
+
+
 MATRIX_SCRATCH_BYTES = 3 * 1024**3
 MATRIX_FILE_BYTES = 2 * 1024**3
 
@@ -135,12 +157,14 @@ def native_sandbox(job, slot_record, xcrun_cache, dependency_dirs):
     system = tuple(map(Path, (
         "/System", "/usr/bin", "/bin", "/usr/lib", "/usr/share", "/usr/libexec",
         "/private/etc", "/private/var/select", "/Library/Developer", "/Applications/Xcode.app/Contents",
-        "/opt/homebrew/Cellar", "/opt/homebrew/lib", "/opt/homebrew/share", "/opt/homebrew/opt",
-        "/opt/homebrew/bin", "/usr/local/share/dotnet", "/dev/fd",
+        *(prefix + "/" + folder for prefix in package_prefixes() for folder in ("Cellar", "lib", "share", "opt", "bin")),
+        dotnet_root(), "/dev/fd",
     )))
     readable = (*system, *dependency_dirs)
     parents = sorted({ancestor for entry in (*readable, job, slot_record, xcrun_cache)
                       for ancestor in entry.parents})
+    openssl = ['(allow file-read* (regex #"^/(%s)/etc/openssl(@[0-9]+)?/openssl[.]cnf$"))'
+               % "|".join(prefix.strip("/") for prefix in package_prefixes())] if package_prefixes() else []
     profile = [
         '(version 1)', '(deny default)', '(import "system.sb")',
         '(allow process-exec process-fork)', '(allow sysctl-read)',
@@ -151,7 +175,7 @@ def native_sandbox(job, slot_record, xcrun_cache, dependency_dirs):
         f'(allow file-read* {paths("literal", [slot_record.parent, slot_record, "/Library/Preferences/com.apple.dt.Xcode.plist"])})',
         f'(allow file-read* (require-all {paths("literal", [xcrun_cache])} '
         '(process-attribute is-platform-binary) (process-path-regex #"^/usr/bin/(git|xcrun)$")))',
-        '(allow file-read* (regex #"^/(opt/homebrew|usr/local)/etc/openssl(@[0-9]+)?/openssl[.]cnf$"))',
+        *openssl,
         f'(allow file-read* file-write* file-map-executable {paths("subpath", [job])})',
         f'(deny file-write* {paths("subpath", [job / "process"])} '
         f'{paths("literal", [job / "input.bundle", job / "process-scanning.json"])})',
@@ -190,13 +214,13 @@ def native_matrix_exec(job, executor, matrix_args):
     prefix = native_sandbox(job, folder / (slot + ".runner"), (Path(user_tmp) / "xcrun_db").resolve(), (nuget, wheels))
     command = [*prefix, "/bin/sh", "-c", START, "promotion", *matrix_args]
     env = {
-        "PATH": f"{job}/tools:/opt/homebrew/bin:/usr/local/share/dotnet:/usr/bin:/bin:/usr/sbin",
+        "PATH": tool_path(f"{job}/tools"),
         "HOME": str(job / "home"), "TMPDIR": str(job / "exectmp") + "/",
         "XDG_RUNTIME_DIR": str(job / "exectmp"),
         tools["HELD"]: slot, "PROCESS_MATRIX_JOB_ROOT": str(job),
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "PYTHONDONTWRITEBYTECODE": "1",
         "DEVELOPER_DIR": str(developer),
-        "DOTNET_ROOT": "/usr/local/share/dotnet", "DOTNET_CLI_HOME": str(job / "dotnet"),
+        "DOTNET_ROOT": dotnet_root(), "DOTNET_CLI_HOME": str(job / "dotnet"),
         "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1",
         "NUGET_PACKAGES": str(job / "packages"), "RestoreSources": str(nuget), "NuGetAudit": "false",
         "PIP_NO_INDEX": "1", "PIP_FIND_LINKS": str(wheels), "PNPM_CONFIG_OFFLINE": "true",
@@ -337,7 +361,7 @@ def run_native_matrix(job, executor, policy, args):
         "native_matrix_exec(job,sys.argv[2:4],sys.argv[4:])"
     )
     environment = dict(HOME=str(Path.home()), TMPDIR=str(job / "exectmp") + "/",
-                       PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin", PROCESS_PROJECT_ROOT=str(registration))
+                       PATH=tool_path("/usr/local/bin", dotnet=False), PROCESS_PROJECT_ROOT=str(registration))
     if os.environ.get("DOCKER_HOST"):
         environment["DOCKER_HOST"] = os.environ["DOCKER_HOST"]
     command = [kit / "scripts/test-slot", "--same-group", sys.executable, "-IB", "-c", bootstrap,

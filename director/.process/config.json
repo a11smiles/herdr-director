@@ -81,8 +81,7 @@
     "stallCheckMinutes": 15, "sessionCap": 3
   }},
   "review": {"codeReviewer": "copilot-pull-request-reviewer[bot]", "deliveryCheck": ["bash", "@process/scripts/delivery-check.sh", "<pr>"], "queue": {"needsReviewStatus": "Needs Review", "notReadyStatus": "Not Ready"}},
-  "heavyRuns": {"wrapper": "@process", "slots": 3, "waitSeconds": 1800, "lockDir": "/tmp/claude/heavy-lock-<uid>"},
-  "sqlPools": {"leaseDir": "/tmp/claude/sql-lease-<uid>"},
+  "heavyRuns": {"wrapper": "@process", "slots": 3, "waitSeconds": 1800},
   "labels": {"question": "question", "type": ["enhancement", "bug", "debt", "documentation", "question"]},
   "codex": {"reviewer": "codex-reviewer", "heavyRows": 2, "sets": ["Ready", "Not Ready"]},
   "testSwitches": {"pattern": "Enable*Tests", "argument": "-p:{name}=true"},

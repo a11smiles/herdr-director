@@ -1939,6 +1939,15 @@ def native_prefix():
     raise Failure("native admission broker is unavailable on this platform")
 
 
+TRUSTED_PYTHONS = {"darwin": ("/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"),
+                   "linux": ("/usr/bin/python3", "/usr/local/bin/python3")}  # fixed installations, each used only if present
+
+
+def trusted_python_paths():
+    """The fixed Python installations to consider on this platform: never a PATH or environment lookup."""
+    return TRUSTED_PYTHONS["darwin" if sys.platform == "darwin" else "linux"]
+
+
 @functools.lru_cache(maxsize=None)
 def trusted_interpreters(candidate=None):
     """Resolve the supported absolute installations, never an environment-selected path or claimed argv[0].
@@ -1946,8 +1955,7 @@ def trusted_interpreters(candidate=None):
     Resolve only until the candidate is verified, or the first available runtime for a new broker.
     Cache discovery in this process; every proof still rechecks the live child and broker in native_launch.
     """
-    paths = ("/opt/homebrew/bin/python3", "/usr/bin/python3") if sys.platform == "darwin" else (
-        "/usr/bin/python3", "/usr/local/bin/python3")
+    paths = trusted_python_paths()
     found = set()
     for path in paths:
         if not os.path.isfile(path):

@@ -115,6 +115,11 @@
               "description": "The container label that names its kind.",
               "type": "string",
               "minLength": 1
+            },
+            "sqlcmd": {
+              "description": "Optional: the SQL client's path or command name inside the container, used for the readiness probe. Default: sqlcmd on the container's PATH, else the newest /opt/mssql-tools*/bin/sqlcmd.",
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_./+-]+$"
             }
           }
         },
@@ -126,6 +131,18 @@
             "minLength": 1
           }
         }
+      }
+    },
+    "heavyRuns": {
+      "type": "object", "description": "Heavy-run admission settings. Only the keys documented here are described by this schema.",
+      "properties": {
+        "lockDir": {"type": "string", "pattern": "^/", "description": "The heavy-lock folder, an absolute path; \"<uid>\" stands for the user's numeric ID. The machine settings file's lockDir overrides it. Default, when neither file sets it: the system temporary folder (tempfile.gettempdir(), TMPDIR when set) joined with heavy-lock-<uid>."}
+      }
+    },
+    "review": {
+      "type": "object", "description": "Review settings. Only the keys documented here are described by this schema.",
+      "properties": {
+        "dispositionsFile": {"type": "string", "default": ".process/project/review-dispositions.json", "description": "The project's recorded review rulings (issue number to plan version), a relative path inside the repository read at the default branch. Default: .process/project/review-dispositions.json."}
       }
     },
     "commitCheck": {

@@ -75,6 +75,7 @@ class Base(unittest.TestCase):
         for p in (patch.object(self.m, "sh", self.fake),
                   patch.object(self.m, "find", lambda name, extra=(): "/opt/bin/" + name),
                   patch.object(self.m.time, "sleep"),
+                  patch.object(self.m, "launchd_available", lambda: True),
                   patch.object(self.m.urllib.request, "urlopen", side_effect=OSError("offline")),
                   patch.dict(os.environ, {"HOME": str(self.home)})):
             p.start()
@@ -417,6 +418,19 @@ class CommandTests(Base):
         self.assertEqual(self.run_main("key", "mini")[1].strip(), m.read_key("mini"))
         code, out, _ = self.run_main("status")
         self.assertEqual(json.loads(out)["servers"][0]["id"], "mini")
+
+    def test_job_commands_refuse_without_launchd_while_read_only_commands_still_work(self):
+        m = self.m
+        self.save(self.spec(host="127.0.0.1"))
+        with patch.object(m, "launchd_available", lambda: False), patch.object(m.sys, "platform", "linux"):
+            before = len(self.fake.calls)
+            for argv in (["apply", "{}"], ["remove", "mini"], ["start", "mini"], ["stop", "mini"], ["reconcile"]):
+                with self.subTest(argv=argv):
+                    code, _, err = self.run_main(*argv)
+                    self.assertEqual(code, 2)
+                    self.assertIn("needs macOS", err)
+            self.assertEqual(len(self.fake.calls), before)
+            self.assertEqual(self.run_main("doctor")[0], 0)
 
 
 if __name__ == "__main__":

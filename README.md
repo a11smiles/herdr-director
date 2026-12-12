@@ -156,6 +156,7 @@ New sessions and resumed Claude sessions for a repository with an identity run `
 ## Releasing and testing
 
 - [docs/release.md](docs/release.md): the release checklist and runbook (manifest, signing, verification, smoke install, rollback, key rotation and recovery, adopting the shared process in a project).
+- [docs/project-contract.md](docs/project-contract.md): which tracker and pull-request vocabulary the process fixes and which names and locations a project configures.
 - [docs/testing.md](docs/testing.md): the test suites, measuring coverage, hosted-lane constraints and the test-count rule.
 
 ## Testing done here
