@@ -1,0 +1,7 @@
+{
+  "entry": ".claude/scripts/mutant-workspace.sh",
+  "nativeSuite": "run_mutant_workspace.py",
+  "nativeCases": 47,
+  "invalidStatus": 2,
+  "usage": "usage: mutant-workspace.sh"
+}

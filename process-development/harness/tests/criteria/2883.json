@@ -1,0 +1,36 @@
+{
+  "issue": 2883,
+  "requirement": 2883,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a running Director with an active worker, an unacknowledged dispatch, a pending write request, a consumed review decision and a standing owner hold, when its context clears, then automatically run recovery before any side effect. Resolve the next action from durable decisions plus freshly reconciled tracker, worker, branch and PR state without a reminder.",
+      "receiptKey": "criterion/2883/1/142bc1bf973da397996c2e1db29f6709b88bfe857ea9acc9ee3b77542089aed9",
+      "scenarios": [
+        {
+          "case": "test_director_clear.ContextClearTests.test_1804_uninterrupted_and_cleared_directors_execute_one_dispatch_and_preserve_decisions",
+          "fixture": "tests/project_adoption/test_director_clear.py"
+        },
+        {
+          "case": "test_resume_sources.ResumeSourcesTests.test_live_sources_decide_recovery_for_each_assigned_task_independently",
+          "fixture": "tests/unit/test_resume_sources.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a clear between recording intent and receiving acknowledgment, when recovery replays, then independently verify whether the action happened and continue exactly once. Compare its observed actions with an uninterrupted run. A newer owner ruling supersedes a stale brief; repeated clears preserve the same outcome.",
+      "receiptKey": "criterion/2883/2/b78e2ad949e7a491608ef36b2ebe6b5bf13db3d08e969499f0c339672c0eafb5",
+      "scenarios": [
+        {
+          "case": "test_director_launch_recovery.DirectorLaunchRecoveryTests.test_resume_reconciles_before_and_after_transport_without_a_second_worker",
+          "fixture": "tests/integration/test_director_launch_recovery.py"
+        },
+        {
+          "case": "test_herdr_reconcile.HerdrReceiptTests.test_crashed_sender_recovers_exact_existing_terminal_without_worker_ack",
+          "fixture": "tests/integration/test_herdr_reconcile.py"
+        }
+      ]
+    }
+  ]
+}

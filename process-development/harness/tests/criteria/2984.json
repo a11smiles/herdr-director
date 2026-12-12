@@ -1,0 +1,36 @@
+{
+  "issue": 2984,
+  "requirement": 2982,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a mixed review containing one failed written criterion plus a proposed independent issue, when the Director chooses a next action, then only the criterion correction is assigned within the original task. Verify that no new or reused issue becomes a direct, indirect or informal prerequisite, including through delegated instructions.",
+      "receiptKey": "criterion/2984/1/dc3c14cbf608f84eb3f7a4100b93a1e4f4f001ea28457b31a9297b25d15d3876",
+      "scenarios": [
+        {
+          "case": "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly",
+          "fixture": "tests/integration/test_worker_checkout.py"
+        },
+        {
+          "case": "test_debt_filing.DebtFilingTests.test_architect_cannot_add_a_blocker_or_choose_an_iteration",
+          "fixture": "tests/unit/test_debt_filing.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a review containing only incidental feedback with backlog filing incomplete, when a fresh Director resumes the task, then it selects the next ordinary delivery step regardless of filing status. Exercise proposed Requirements, Tasks, Bugs and Questions through the same entry point. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2984/2/5e1034640ad5fa8692a92768ab231dd1a8a9d0124d4fd09d9eab800b839c20ea",
+      "scenarios": [
+        {
+          "case": "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly",
+          "fixture": "tests/integration/test_worker_checkout.py"
+        },
+        {
+          "case": "test_debt_filing.DebtFilingTests.test_delayed_failed_backlog_filing_leaves_development_available_across_director_recovery",
+          "fixture": "tests/unit/test_debt_filing.py"
+        }
+      ]
+    }
+  ]
+}

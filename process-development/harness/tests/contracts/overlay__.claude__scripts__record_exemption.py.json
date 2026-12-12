@@ -1,0 +1,7 @@
+{
+  "entry": ".claude/scripts/record_exemption.py",
+  "argv": [],
+  "status": 1,
+  "channel": "stdout",
+  "usage": "record-exemption: usage: record-exemption.sh"
+}

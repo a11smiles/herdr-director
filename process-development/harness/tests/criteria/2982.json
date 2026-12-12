@@ -1,0 +1,51 @@
+{
+  "issue": 2982,
+  "requirement": 2982,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given reviewer feedback proposing a Requirement, Task, Bug, Question or other issue, when the Director chooses the current task's next action, then the Director never creates, links, reuses or delegates that issue as a blocker. This includes indirect dependency chains, status holds and instructions to wait for filing, approval or completion.",
+      "receiptKey": "criterion/2982/1/2db2fcf384499d627081933ba6be2c11f1a1067cce5ff10eca1a0b31d78f06e5",
+      "scenarios": [
+        {
+          "case": "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly",
+          "fixture": "tests/integration/test_worker_checkout.py"
+        },
+        {
+          "case": "test_debt_filing.DebtFilingTests.test_architect_cannot_add_a_blocker_or_choose_an_iteration",
+          "fixture": "tests/unit/test_debt_filing.py"
+        },
+        {
+          "case": "test_debt_filing.HostedDebtTests.test_two_reports_leave_one_requirement_with_one_direct_task",
+          "fixture": "tests/hosted/test_debt_filing.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given feedback demonstrating a failure against a specific written acceptance criterion, when the Director routes the correction, then the next action is to satisfy that criterion within the original task. Mandatory delivery gates still apply.",
+      "receiptKey": "criterion/2982/2/c863fd21ed2d667c22df37316f42aa9cbe829cb7296683e781ede65d7106f5e0",
+      "scenarios": [
+        {
+          "case": "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly",
+          "fixture": "tests/integration/test_worker_checkout.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given incidental feedback, when backlog filing is pending, delayed or fails, then the current task proceeds to its next normal delivery step. The architect owns separate filing under #2933. A handoff or context reset preserves this decision.",
+      "receiptKey": "criterion/2982/3/41eaa4dde4091403d0ce712a52df1b405b8137bc6b4b437f621b2a77cdbadaa4",
+      "scenarios": [
+        {
+          "case": "test_debt_filing.DebtFilingTests.test_delayed_failed_backlog_filing_leaves_development_available_across_director_recovery",
+          "fixture": "tests/unit/test_debt_filing.py"
+        },
+        {
+          "case": "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly",
+          "fixture": "tests/integration/test_worker_checkout.py"
+        }
+      ]
+    }
+  ]
+}

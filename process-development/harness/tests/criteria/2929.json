@@ -1,0 +1,73 @@
+{
+  "issue": 2929,
+  "requirement": 2927,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a complete plan containing only changes needed for the written criteria, when submitted, then the verdict is APPROVED even when an unrelated improvement is apparent.",
+      "receiptKey": "criterion/2929/1/2089d4220a8fdf8144d174ffdd13daf4f409940d2cfcc2e3643d03a85a975403",
+      "scenarios": [
+        {
+          "case": "test_scoped_plan_review.ScopedPlanTests.test_exact_plan_missing_criterion_and_independent_deliverable_get_their_scoped_verdicts",
+          "fixture": "tests/provider/test_scoped_plan_review.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given an unmet criterion, when submitted, then the rejection names the criterion and the unmet expected result.",
+      "receiptKey": "criterion/2929/2/dab92d55cd0e7220d5ff0658d9f182708d3957d276bd3c2f72298edbe494a1e6",
+      "scenarios": [
+        {
+          "case": "test_scoped_plan_review.ScopedPlanTests.test_exact_plan_missing_criterion_and_independent_deliverable_get_their_scoped_verdicts",
+          "fixture": "tests/provider/test_scoped_plan_review.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given an independent deliverable in the plan, when submitted, then the rejection identifies the step to remove without requesting its implementation.",
+      "receiptKey": "criterion/2929/3/8c1ae11a2b8e4373c4dc072438bbd3aee2660fcfa7a347aeb6212d07443fa215",
+      "scenarios": [
+        {
+          "case": "test_scoped_plan_review.ScopedPlanTests.test_exact_plan_missing_criterion_and_independent_deliverable_get_their_scoped_verdicts",
+          "fixture": "tests/provider/test_scoped_plan_review.py"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "criterion": "Given a revised plan, when reviewed after a fresh session starts, then the same three cases produce the same verdicts. Exercise submit and revise with synthetic issues.",
+      "receiptKey": "criterion/2929/4/d05e4ad507bd79d285bb921ffc8294cc9de7be2a681c470b61de670a4e7bc7e9",
+      "scenarios": [
+        {
+          "case": "test_native_scoped_review.NativeScopeReviewTests.test_new_sessions_review_the_written_outcome_and_remove_only_extra_work",
+          "fixture": "tests/provider/test_native_scoped_review.py"
+        },
+        {
+          "case": "test_scoped_plan_review.ScopedPlanTests.test_exact_plan_missing_criterion_and_independent_deliverable_get_their_scoped_verdicts",
+          "fixture": "tests/provider/test_scoped_plan_review.py"
+        }
+      ]
+    },
+    {
+      "number": 5,
+      "criterion": "Given a verdict containing a criterion gap and an incidental suggestion, when revised, then only the gap requires correction. A suggestion alone causes no revision, blocker or current-iteration addition. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2929/5/1741beedb1eeac1e6dbc803fe961ec7519218ac606a7f52169c24c1c07b92ee3",
+      "scenarios": [
+        {
+          "case": "test_worker_receipts.WorkerReceiptTests.test_revised_plan_resolves_only_the_criterion_gap_while_the_incidental_report_waits",
+          "fixture": "tests/unit/test_worker_receipts.py"
+        },
+        {
+          "case": "test_worker_receipts.WorkerReceiptTests.test_signed_incidental_report_survives_settlement_without_changing_verdict_or_turns",
+          "fixture": "tests/unit/test_worker_receipts.py"
+        },
+        {
+          "case": "test_debt_placement.DebtPlacementTests.test_native_fields_for_debt_capacity_security_precedence_and_backlog",
+          "fixture": "tests/project_adoption/test_debt_placement.py"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+{
+  "issue": 2933,
+  "requirement": 2933,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given an incidental finding, when the architect files it, then the relevant Feature has a Todo Requirement labeled `debt` citing the source issue and an observable outcome. Repeated delivery reuses the matching issues.",
+      "receiptKey": "criterion/2933/1/68a6cb6f596c1bab4c94d9f82555569f7503697dccc8fef2d101f7c5fce85c4a",
+      "scenarios": [
+        {
+          "case": "test_debt_filing.HostedDebtTests.test_two_reports_leave_one_requirement_with_one_direct_task",
+          "fixture": "tests/hosted/test_debt_filing.py"
+        },
+        {
+          "case": "test_debt_filing.DebtFilingTests.test_architect_cannot_add_a_blocker_or_choose_an_iteration",
+          "fixture": "tests/unit/test_debt_filing.py"
+        },
+        {
+          "case": "test_debt_placement.DebtPlacementTests.test_native_fields_for_debt_capacity_security_precedence_and_backlog",
+          "fixture": "tests/project_adoption/test_debt_placement.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a debt Requirement, when scoped, then #2774 applies to it. Each independently verifiable outcome fits one iteration with at most ten direct Tasks. Count open and closed Tasks, exclude Questions, and refuse an eleventh Task on creation or linking. Split separable or oversized outcomes into sibling Requirements before planning or starting.",
+      "receiptKey": "criterion/2933/2/65cc352d258d0f0527aafb8a997ba3ec9fa6b930daeebb245aaca3a6cbdf46cd",
+      "scenarios": [
+        {
+          "case": "test_requirement_context.RequirementContextTests.test_split_of_existing_debt_preserves_native_debt_placement_classification",
+          "fixture": "tests/unit/test_requirement_context.py"
+        },
+        {
+          "case": "test_requirement_split.SiblingFilingTests.test_signed_debt_split_requires_the_parent_classification_before_sibling_creation",
+          "fixture": "tests/unit/test_requirement_split.py"
+        },
+        {
+          "case": "test_requirement_split.SiblingFilingTests.test_native_hierarchy_recovers_after_each_mutation_without_repeating_it",
+          "fixture": "tests/unit/test_requirement_split.py"
+        },
+        {
+          "case": "test_requirement_split.SiblingFilingTests.test_later_oversized_sibling_fails_the_shared_preparation_and_prestart_check",
+          "fixture": "tests/unit/test_requirement_split.py"
+        },
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_requirement_split_preserves_closed_tasks_criteria_and_native_prerequisites",
+          "fixture": "tests/unit/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_suggested_split_cannot_leave_the_retained_requirement_over_its_measured_duration",
+          "fixture": "tests/unit/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_size.RequirementSizeTests.test_eleventh_task_refused_while_question_and_repeated_link_do_not_use_a_slot",
+          "fixture": "tests/unit/test_requirement_size.py"
+        },
+        {
+          "case": "test_task_create.TaskCreationTests.test_creation_refusal_at_ten_leaves_no_issue_or_pending_write",
+          "fixture": "tests/unit/test_task_create.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given a new debt Requirement, when filed, then the normal new-issue rules place it outside the current iteration. Its atomic child Tasks inherit its placement. Verify the resulting project fields.",
+      "receiptKey": "criterion/2933/3/f54e28815ce3e9d8c658c1b95744c35fa328d25aef315cf62352c2abb08da676",
+      "scenarios": [
+        {
+          "case": "test_debt_placement.DebtPlacementTests.test_native_fields_for_debt_capacity_security_precedence_and_backlog",
+          "fixture": "tests/project_adoption/test_debt_placement.py"
+        },
+        {
+          "case": "test_requirement_links.ProjectLinkTests.test_native_debt_filing_keeps_first_placement_when_a_retry_crosses_capacity",
+          "fixture": "tests/unit/test_requirement_links.py"
+        }
+      ]
+    }
+  ]
+}

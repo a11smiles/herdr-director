@@ -1,0 +1,55 @@
+{
+  "issue": 2777,
+  "requirement": 2772,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a verified Task with dependents, when train-promote records Merged, then every downstream issue loses that Task from its native blocked-by list and keeps all other blockers.",
+      "receiptKey": "criterion/2777/1/e1a907faa3107a9dc2c14f5e2d5cf8b37e6f3362c7c4899987d3d2eab396ed87",
+      "scenarios": [
+        {
+          "case": "test_train_rollup.TrainRollupTests.test_cascade_preserves_other_dependencies_and_owner_done",
+          "fixture": "tests/unit/test_train_rollup.py"
+        },
+        {
+          "case": "retained.train-promote.Criteria1to6.test_train_rolls_up_all_merged_children_and_retries_partial_dependency_release",
+          "fixture": "tests/carried/scripts/tests/run_train_promote.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given an included Task whose merge has not been verified or whose Merged write failed, when the train processes it, then it preserves the outgoing blocks.",
+      "receiptKey": "criterion/2777/2/5fbe953aefeccdf88ee19f5ebeb079a69a7164f47f7edc0eaa3d767de6804535",
+      "scenarios": [
+        {
+          "case": "test_train_rollup.TrainRollupTests.test_unverified_merge_or_missing_sibling_never_promotes_ancestor",
+          "fixture": "tests/unit/test_train_rollup.py"
+        },
+        {
+          "case": "test_train_rollup.TrainRollupTests.test_failed_task_status_readback_preserves_every_dependency",
+          "fixture": "tests/unit/test_train_rollup.py"
+        },
+        {
+          "case": "test_train_rollup.TrainRollupTests.test_graphql_rollup_refuses_an_incomplete_dependency_read_before_removal",
+          "fixture": "tests/unit/test_train_rollup.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given an interruption after the status write or between dependency removals, when the verified train runs again, then it completes the outstanding removals, tolerates already-removed links and reports success only after verifying the result. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2777/3/93aa50440446360f021507df496c6a321286ee4d9b105835f3a07cf288eac7db",
+      "scenarios": [
+        {
+          "case": "test_train_rollup.TrainRollupTests.test_retry_after_partial_edge_removal",
+          "fixture": "tests/unit/test_train_rollup.py"
+        },
+        {
+          "case": "retained.train-promote.Criteria1to6.test_train_rolls_up_all_merged_children_and_retries_partial_dependency_release",
+          "fixture": "tests/carried/scripts/tests/run_train_promote.py"
+        }
+      ]
+    }
+  ]
+}

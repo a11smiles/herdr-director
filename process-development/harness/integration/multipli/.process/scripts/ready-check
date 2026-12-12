@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Check a task against the conditions of .process/definitions/definition-of-ready.md that a script can check.
+# Usage: ready-check <task> [--branch <name>] [--base <ref>]. Reads the repository and labels from ../project.json and
+# the task, its parent, their sub-issues and the task's blocked-by list through gh. Prints each checked condition's
+# result and each condition only a person can judge as "reported, not checked".
+# The logic is in ready-check.py; see its docstring for the exit codes.
+exec python3 -I -B "$(dirname "$0")/ready-check.py" "$@"

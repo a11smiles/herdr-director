@@ -1,0 +1,4 @@
+{
+  "entry": "adapters/claude/hooks/tests/run_stubs.py",
+  "tests": 14
+}

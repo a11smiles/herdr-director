@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Plan a task's work and get it approved by Codex before any code change; only this script writes the plan record.
+# Usage: plan-review path|check|submit|revise|store|gate <issue> [<plan.md>] [--timeout S]
+# The record's path and format, the commands and the exit codes are in plan_review.py; the workflow is
+# ../workflows/plan-approval.md.
+# -X pycache_prefix=<nowhere> makes Python ignore every __pycache__ in the checkout, since -B only stops writing one.
+exec python3 -I -B -X pycache_prefix=/nonexistent/no-bytecode "$(dirname "$0")/plan_review.py" "$@"

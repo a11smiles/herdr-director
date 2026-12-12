@@ -1,0 +1,9 @@
+{
+  "entry": ".claude/scripts/iteration-cascade.sh",
+  "argv": [
+    "--unknown"
+  ],
+  "status": 2,
+  "channel": "stderr",
+  "usage": "usage: iteration-cascade.sh"
+}

@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+"""Fake desktop command: it only serves its manual and refuses every desktop action, as a headless launch would."""
+import sys
+
+if sys.argv[1:] == ["--skill"]:
+    print("# herdr-app\nFake desktop command for the rehearsal.")
+    sys.exit(0)
+sys.exit(1)

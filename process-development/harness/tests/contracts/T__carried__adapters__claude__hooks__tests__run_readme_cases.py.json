@@ -1,0 +1,4 @@
+{
+  "entry": "adapters/claude/hooks/tests/run_readme_cases.py",
+  "tests": 15
+}

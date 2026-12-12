@@ -1,0 +1,4 @@
+{
+  "entry": "scripts/tests/run_train_assemble.py",
+  "tests": 106
+}

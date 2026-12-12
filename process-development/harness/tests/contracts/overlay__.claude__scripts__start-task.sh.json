@@ -1,0 +1,5 @@
+{
+  "entry": ".claude/scripts/start-task.sh",
+  "argv": [],
+  "usage": "usage: start-task.sh <task-number>"
+}

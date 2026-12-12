@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Recording fake of the Herdr Core `hc` command. State lives in REHEARSAL_HC (a JSON file); every call is appended to hc-calls.jsonl."""
+import fcntl
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+STATE = Path(os.environ["REHEARSAL_HC"])
+CALLS = STATE.parent / "hc-calls.jsonl"
+
+
+def labels_of(argv):
+    found = {}
+    for index, item in enumerate(argv):
+        if item == "--label":
+            key, _, value = argv[index + 1].partition("=")
+            found[key] = value
+    return found
+
+
+def main(argv):
+    with open(STATE.parent / "hc.lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        op = argv[0] if argv else ""
+        if op == "--skill":
+            print("# hc\nRecording fake of the Herdr Core terminal command.")
+            return 0
+        data = json.loads(STATE.read_text())
+        rows = data["terminals"]
+        with CALLS.open("a") as out:
+            print(json.dumps(dict(op=op, argv=argv, caller=os.environ.get("HC_TERMINAL_ID"), at=time.time())), file=out)
+        if op == "run":
+            if "--help" in argv:
+                print("hc run --bg --json --keep --name <name> --label k=v --parent <terminal> --outlive-parent --cwd <dir> -- command")
+                return 0
+            cut = argv.index("--")
+            options, command = argv[1:cut], argv[cut + 1:]
+            address = "t%d" % data["next"]
+            data["next"] += 1
+            flags = {}
+            skip = False
+            for index, option in enumerate(options):
+                if skip:
+                    skip = False
+                elif option in ("--parent", "--name", "--cwd", "--on"):
+                    flags[option] = options[index + 1]
+                    skip = True
+                elif option == "--label":
+                    skip = True
+            rows[address] = dict(address=address, state="live", cwd=flags.get("--cwd", os.getcwd()), parent=flags.get("--parent"),
+                                 name=flags.get("--name"), labels=labels_of(options), argv=command, keep="--keep" in options,
+                                 pid=7000 + data["next"], foreground=dict(pid=7000 + data["next"], argv=command),
+                                 created_ms=int(time.time() * 1000), status=dict(app="claude-code"))
+            STATE.write_text(json.dumps(data))
+            print(json.dumps(dict(address=address)))
+            return 0
+        if op == "get":
+            address = [a for a in argv[1:] if not a.startswith("--")][0]
+            if address not in rows:
+                print(json.dumps({"error": {"kind": "not_found", "message": 'no terminal "%s"' % address}}), file=sys.stderr)
+                return 3
+            print(json.dumps(rows[address]))
+            return 0
+        if op == "ls":
+            wanted = labels_of(argv)
+            matches = [r for r in rows.values() if all(r["labels"].get(k) == v for k, v in wanted.items())
+                       and (r["state"] == "live" or "--all" in argv)]
+            print(json.dumps(dict(terminals=matches, hidden_finished=0)))
+            return 0
+        if op == "label":
+            key, _, value = argv[2].partition("=")
+            rows[argv[1]]["labels"][key] = value
+            STATE.write_text(json.dumps(data))
+            return 0
+        if op in ("send", "kill", "read"):
+            if op == "send":
+                rows[argv[1]].setdefault("sent", []).append(" ".join(argv[2:]))
+                STATE.write_text(json.dumps(data))
+            return 0
+        if op == "rm":
+            rows.pop(argv[1], None)
+            STATE.write_text(json.dumps(data))
+            print("{}")
+            return 0
+        print("fake hc: unsupported " + " ".join(argv), file=sys.stderr)
+        return 42
+
+
+sys.exit(main(sys.argv[1:]))

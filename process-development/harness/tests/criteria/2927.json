@@ -1,0 +1,139 @@
+{
+  "issue": 2927,
+  "requirement": 2927,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a plan that meets exactly the written criteria, when Codex reviews it, then it approves even if an incidental improvement is apparent.",
+      "receiptKey": "criterion/2927/1/ad92793133287a14999892cd50c0d19d00aa17d5b4f061435e056e4dc9e869e3",
+      "scenarios": [
+        {
+          "case": "test_scoped_plan_review.ScopedPlanTests.test_exact_plan_missing_criterion_and_independent_deliverable_get_their_scoped_verdicts",
+          "fixture": "tests/provider/test_scoped_plan_review.py"
+        },
+        {
+          "case": "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly",
+          "fixture": "tests/integration/test_worker_checkout.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a plan that misses a written criterion, when Codex rejects it, then each objection quotes the criterion and identifies the expected result the plan cannot deliver.",
+      "receiptKey": "criterion/2927/2/33f8d5719caf8a0743aa86e67d9ad3439854983b12468d77988ec0ed2cdf050a",
+      "scenarios": [
+        {
+          "case": "test_scoped_plan_review.ScopedPlanTests.test_exact_plan_missing_criterion_and_independent_deliverable_get_their_scoped_verdicts",
+          "fixture": "tests/provider/test_scoped_plan_review.py"
+        },
+        {
+          "case": "test_reviews.CorrectionTests.test_private_review_evidence_must_match_criterion_or_exact_extra_step",
+          "fixture": "tests/unit/test_reviews.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given a plan containing an independent deliverable, when Codex reviews it, then it identifies the extra step for removal. Necessary implementation and verification steps count as in scope.",
+      "receiptKey": "criterion/2927/3/2823915f65d87474cfab29122aaf974af8e33187f7269ea08e5a330b60474c27",
+      "scenarios": [
+        {
+          "case": "test_scoped_plan_review.ScopedPlanTests.test_exact_plan_missing_criterion_and_independent_deliverable_get_their_scoped_verdicts",
+          "fixture": "tests/provider/test_scoped_plan_review.py"
+        },
+        {
+          "case": "test_reviews.CorrectionTests.test_private_review_evidence_must_match_criterion_or_exact_extra_step",
+          "fixture": "tests/unit/test_reviews.py"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "criterion": "Given an incidental finding at any handoff, when evaluating the original task, then the finding has no effect on its verdict, scope, dependencies or review count. #2933 owns separate debt filing.",
+      "receiptKey": "criterion/2927/4/bb778143c0d4296e9d9f5da9dc5e01caaad280e1498044582fe683c7855aba86",
+      "scenarios": [
+        {
+          "case": "test_worker_receipts.WorkerReceiptTests.test_signed_incidental_report_survives_settlement_without_changing_verdict_or_turns",
+          "fixture": "tests/unit/test_worker_receipts.py"
+        },
+        {
+          "case": "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly",
+          "fixture": "tests/integration/test_worker_checkout.py"
+        },
+        {
+          "case": "test_debt_filing.DebtFilingTests.test_architect_cannot_add_a_blocker_or_choose_an_iteration",
+          "fixture": "tests/unit/test_debt_filing.py"
+        }
+      ]
+    },
+    {
+      "number": 5,
+      "criterion": "Given a mixed review, when the developer revises, then only a demonstrated criterion gap or removal of proposed extra work can require a change. A reviewer suggestion absent from the plan cannot trigger revision. Apply the same rule to every subsequent handoff.",
+      "receiptKey": "criterion/2927/5/fa2602157d5767740185229951664c8839210aef81a777d777219d91d599f4ad",
+      "scenarios": [
+        {
+          "case": "test_worker_receipts.WorkerReceiptTests.test_revised_plan_resolves_only_the_criterion_gap_while_the_incidental_report_waits",
+          "fixture": "tests/unit/test_worker_receipts.py"
+        },
+        {
+          "case": "test_worker_receipts.WorkerReceiptTests.test_signed_incidental_report_survives_settlement_without_changing_verdict_or_turns",
+          "fixture": "tests/unit/test_worker_receipts.py"
+        },
+        {
+          "case": "test_native_scoped_review.NativeScopeReviewTests.test_new_sessions_review_the_written_outcome_and_remove_only_extra_work",
+          "fixture": "tests/provider/test_native_scoped_review.py"
+        }
+      ]
+    },
+    {
+      "number": 6,
+      "criterion": "Given a review proposes a new Requirement, including technical debt, when the verdict is issued, then approval cannot depend on adding it to the current iteration. All new Requirements follow standard placement outside the current iteration.",
+      "receiptKey": "criterion/2927/6/df87265081dc6adfb8e4655d1e64196f3d6f2e89b6e4fd35ebc79bfaa3579fe8",
+      "scenarios": [
+        {
+          "case": "test_worker_receipts.WorkerReceiptTests.test_signed_incidental_report_survives_settlement_without_changing_verdict_or_turns",
+          "fixture": "tests/unit/test_worker_receipts.py"
+        },
+        {
+          "case": "test_debt_filing.DebtFilingTests.test_delayed_failed_backlog_filing_leaves_development_available_across_director_recovery",
+          "fixture": "tests/unit/test_debt_filing.py"
+        },
+        {
+          "case": "test_debt_placement.DebtPlacementTests.test_native_fields_for_debt_capacity_security_precedence_and_backlog",
+          "fixture": "tests/project_adoption/test_debt_placement.py"
+        }
+      ]
+    },
+    {
+      "number": 7,
+      "criterion": "Given a proposed current-iteration Task, when assessing its scope, then it may inherit the current iteration only if it implements a written criterion of its direct parent Requirement already under work in that iteration. Debt Tasks inherit their debt Requirement's placement. #2933 verifies the filing and placement.",
+      "receiptKey": "criterion/2927/7/b96d4e6dab253215e90e49417fb8887dc1eb7b0b2462d52e70deee3a4154c4b0",
+      "scenarios": [
+        {
+          "case": "test_requirement_size.RequirementSizeTests.test_current_scope_comes_from_native_parent_only_within_the_hosted_iteration_window",
+          "fixture": "tests/unit/test_requirement_size.py"
+        },
+        {
+          "case": "test_planning_filing.PlanningFilingTests.test_current_iteration_accepts_only_the_direct_parents_live_signed_task_scope",
+          "fixture": "tests/unit/test_planning_filing.py"
+        },
+        {
+          "case": "test_task_create.TaskCreationTests.test_current_iteration_refuses_an_independent_outcome_before_issue_creation",
+          "fixture": "tests/unit/test_task_create.py"
+        },
+        {
+          "case": "test_task_create.TaskCreationTests.test_native_placement_rechecks_the_parent_iteration_before_reusing_the_created_task",
+          "fixture": "tests/unit/test_task_create.py"
+        },
+        {
+          "case": "test_requirement_links.ProjectLinkTests.test_native_task_filing_uses_the_original_parent_iteration_and_resumes_missing_blockers",
+          "fixture": "tests/unit/test_requirement_links.py"
+        },
+        {
+          "case": "test_debt_placement.DebtPlacementTests.test_native_fields_for_debt_capacity_security_precedence_and_backlog",
+          "fixture": "tests/project_adoption/test_debt_placement.py"
+        }
+      ]
+    }
+  ]
+}

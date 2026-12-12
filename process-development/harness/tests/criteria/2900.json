@@ -1,0 +1,28 @@
+{
+  "issue": 2900,
+  "requirement": 2900,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given an approved plan, when a corrected implementation receives a second conformance deviation in the same recovery sequence, then prevent another automatic review call. Route the diff, approval, exact reviewer findings, failing observations and attempted corrections to the Director. Preserve the approved plan and all verdicts.",
+      "receiptKey": "criterion/2900/1/5d3dde2d8fbd343acde6d97964bced9cc6bbcf2a731791fd158d257556e650da",
+      "scenarios": [
+        {
+          "case": "test_adjudication.AdjudicationTests.test_conformance_ruling_receives_both_original_findings_and_refuses_a_hash_only_change",
+          "fixture": "tests/unit/test_adjudication.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a Director adjudicating the sequence, when authorizing a new conformance check, then bind that authority to one specific corrective change and its evidence. A renamed finding, new commit hash alone, or restarted session cannot refresh the allowance. An independent reviewer still has to confirm conformance for the final diff; automatic approval is never a recovery path.",
+      "receiptKey": "criterion/2900/2/942e3fc27b8c745ddba5442e396223bac4e84ac3ce7c19ad2f4dafdc799cc13e",
+      "scenarios": [
+        {
+          "case": "test_adjudication.AdjudicationTests.test_conformance_ruling_receives_both_original_findings_and_refuses_a_hash_only_change",
+          "fixture": "tests/unit/test_adjudication.py"
+        }
+      ]
+    }
+  ]
+}

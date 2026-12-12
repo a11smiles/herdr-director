@@ -1,0 +1,31 @@
+{
+  "entry": ".process/adapters/claude/hooks/no-scripted-replace.sh",
+  "cases": [
+    {
+      "name": "read only filter",
+      "event": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "sed -n 1p file.txt"
+        }
+      },
+      "status": 0,
+      "stdout": "",
+      "stderr": "",
+      "argv": []
+    },
+    {
+      "name": "in place edit refused",
+      "event": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "sed -i s/x/y/ file.txt"
+        }
+      },
+      "status": 2,
+      "stdout": "",
+      "stderr": "CLAUDE.md: no scripted search-and-replace; use Edit\n",
+      "argv": []
+    }
+  ]
+}

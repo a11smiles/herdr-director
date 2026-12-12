@@ -1,0 +1,58 @@
+{
+  "issue": 2870,
+  "requirement": 2869,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a decision to approve, dispatch, resume or report completion, when a premise could change that decision, then require a citation to the applicable owner ruling, exact source revision, live read-back or reproducible observation that establishes it. Label missing evidence unknown and route the smallest verification to its owner. Independent proven work remains eligible.",
+      "receiptKey": "criterion/2870/1/35eb151f5d23bb4fa2805ced289a0d1d76a2eb06e23f7e2453b34531372a78bf",
+      "scenarios": [
+        {
+          "case": "test_exact_case.CaseDecisionTests.test_2141_reindex_pair_and_2804_runner_require_the_measured_case_before_qa_approval",
+          "fixture": "tests/integration/test_exact_case.py"
+        },
+        {
+          "case": "test_director_launch_recovery.DirectorLaunchRecoveryTests.test_resume_reconciles_before_and_after_transport_without_a_second_worker",
+          "fixture": "tests/integration/test_director_launch_recovery.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given evidence for a neighboring case, when validating the premise, then reject it until the cited evidence exercises the claimed case. Replay #2141 with two reindex fixtures versus an ordinary fixture, and #2804 with an intended runner versus a same-name decoy. Record the exact predicate and observed result.",
+      "receiptKey": "criterion/2870/2/8c35a683eca1628e360caa85e159a69bf575f65b06c60c7cfd0503a0cab18eb5",
+      "scenarios": [
+        {
+          "case": "test_exact_case.CaseDecisionTests.test_2141_reindex_pair_and_2804_runner_require_the_measured_case_before_qa_approval",
+          "fixture": "tests/integration/test_exact_case.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given the incident regression, when exercising the normal entry point, then capture the failing behavior before implementation and the passing result afterward. Use both incident fixtures at the real decision entry point. On the old behavior capture acceptance of the unsupported claim; on the candidate require an explicit unknown plus the assigned verification. A matching observation must pass on the first evaluation.",
+      "receiptKey": "criterion/2870/3/ddd70412b98f918f5d4cd5c110c3082fc0311365f6b1b458254520b466c6c896",
+      "scenarios": [
+        {
+          "case": "test_exact_case.CaseDecisionTests.test_2141_reindex_pair_and_2804_runner_require_the_measured_case_before_qa_approval",
+          "fixture": "tests/integration/test_exact_case.py"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "criterion": "Given a tracker item marked Complete while final-head PR validation is pending, when reporting verified completion, then report the observed tracker status with validation pending. For the same head and check, use the latest effective run after a rerun; an older failure cannot mask a later pass. A changed head invalidates the prior evidence. Test all three cases on a local fixture. Historical sources: #1852 and #2868. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2870/4/cd7744091b597afc323e492002a5cdf081f8475f80c5bd72f10d26179de79af8",
+      "scenarios": [
+        {
+          "case": "test_completion_evidence.CompletionEvidenceTests.test_live_director_reports_pending_passed_and_changed_heads_without_dispatch",
+          "fixture": "tests/integration/test_completion_evidence.py"
+        },
+        {
+          "case": "test_pull_review.PullReviewTests.test_complete_tracker_with_pending_rerun_passed_rerun_and_changed_head",
+          "fixture": "tests/unit/test_pull_review.py"
+        }
+      ]
+    }
+  ]
+}

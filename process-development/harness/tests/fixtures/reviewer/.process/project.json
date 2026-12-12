@@ -1,0 +1,112 @@
+{
+  "repository": {
+    "host": "github",
+    "slug": "example-org/example-repo",
+    "defaultBranch": "main"
+  },
+  "owners": {
+    "example-lead": [
+      "x"
+    ],
+    "codex-reviewer": [
+      "x"
+    ],
+    "example-boss": [
+      "x"
+    ]
+  },
+  "tracker": {
+    "kind": "github-project",
+    "owner": "example-owner",
+    "number": 3,
+    "title": "Example",
+    "statusField": "Status",
+    "statuses": [
+      {
+        "name": "Todo",
+        "setBy": [
+          "example-lead"
+        ]
+      },
+      {
+        "name": "Complete",
+        "setBy": [
+          "example-lead"
+        ]
+      },
+      {
+        "name": "Ready",
+        "setBy": [
+          "codex-reviewer"
+        ]
+      },
+      {
+        "name": "Not Ready",
+        "setBy": [
+          "codex-reviewer"
+        ]
+      },
+      {
+        "name": "Done",
+        "setBy": [
+          "example-boss"
+        ]
+      },
+      {
+        "name": "Asked",
+        "setBy": [
+          "example-lead"
+        ]
+      }
+    ],
+    "scriptSetBy": [
+      "example-lead"
+    ],
+    "completion": {
+      "status": "Complete",
+      "finished": [
+        "Complete",
+        "Ready",
+        "Done"
+      ]
+    },
+    "questions": {
+      "type": "Question",
+      "statuses": [
+        "Asked"
+      ]
+    }
+  },
+  "codex": {
+    "role": "reviews",
+    "reviewer": "codex-reviewer"
+  },
+  "portability": {
+    "terms": [
+      "multipli",
+      "DiscipledChurch",
+      "heavy-lane",
+      "heavy_lane",
+      "keychain",
+      "SQL Server",
+      "Cosmos",
+      "Stytch",
+      "Stripe",
+      "Azure",
+      "Dapper",
+      "MULTIPLI_SQL_POOL",
+      "MULTIPLI_HEAVY_LANE_POOL",
+      "codex-sql",
+      "54085",
+      "54086",
+      "54149",
+      "54150",
+      "54187",
+      "54188",
+      "54191",
+      "54192",
+      "54193",
+      "54194"
+    ]
+  }
+}

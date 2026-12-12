@@ -1,0 +1,9 @@
+{
+  "entry": ".claude/hooks/session-state.sh",
+  "argv": [],
+  "event": {},
+  "status": 0,
+  "stream": "stdout",
+  "contains": "existing assignment",
+  "missing": "wasn't loaded"
+}

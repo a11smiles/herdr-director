@@ -1,0 +1,63 @@
+{
+  "issue": 2811,
+  "requirement": 2811,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a proposed Requirement or Task, when its outcome can be described as “deliver A AND deliver B,” with either outcome independently demonstrable, then refuse Planned or dispatch. Name A and B. Split until each item has one outcome.",
+      "receiptKey": "criterion/2811/1/6149baed6ed9b870aacde96f0b5f81307644c1f348216b48979aaf574b496b3c",
+      "scenarios": [
+        {
+          "case": "test_requirement_review.LiveRequirementReviewTests.test_2808_outcomes_survive_rewording_and_positive_negative_cases_stay_together",
+          "fixture": "tests/provider/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_review.LiveRequirementReviewTests.test_signed_requirement_partition_keeps_the_existing_delivery_owners",
+          "fixture": "tests/provider/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_size.RequirementSizeTests.test_preparation_uses_the_same_signed_scope_assessment_as_task_start",
+          "fixture": "tests/unit/test_requirement_size.py"
+        },
+        {
+          "case": "test_preparation.PreparationInventoryTests.test_preparation_resumes_an_interrupted_native_hierarchy_before_requesting_another_review",
+          "fixture": "tests/unit/test_preparation.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given wording that hides a second deliverable in a comma, “plus,” a bullet or separate criteria, apply the same test. A passing case and a refusal case for one behavior remain verification of that single outcome.",
+      "receiptKey": "criterion/2811/2/28c33a88bf19b86ccded1620a5d23249f4d24d78dd913db395bc00d00c3006c8",
+      "scenarios": [
+        {
+          "case": "test_requirement_review.LiveRequirementReviewTests.test_2808_outcomes_survive_rewording_and_positive_negative_cases_stay_together",
+          "fixture": "tests/provider/test_requirement_review.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given an existing compound item, retain its original acceptance coverage, link each outcome to exactly one delivery item, and transfer only genuine prerequisites. The old aggregate cannot be dispatched as another implementation.",
+      "receiptKey": "criterion/2811/3/0d7002fcc5f1b58da842e6d3406885dcaf2fc9b325b566bfb962c4b39ebad599",
+      "scenarios": [
+        {
+          "case": "test_requirement_split.SiblingFilingTests.test_native_hierarchy_recovers_after_each_mutation_without_repeating_it",
+          "fixture": "tests/unit/test_requirement_split.py"
+        },
+        {
+          "case": "test_split_coverage.SplitCoverageTests.test_open_original_can_transfer_all_work_but_cannot_supply_any_parent_coverage",
+          "fixture": "tests/unit/test_split_coverage.py"
+        },
+        {
+          "case": "test_split_coverage.SplitCoverageTests.test_missing_or_fabricated_dependency_cannot_complete_the_assignment",
+          "fixture": "tests/unit/test_split_coverage.py"
+        },
+        {
+          "case": "test_requirement_review.LiveRequirementReviewTests.test_original_2808_delivery_criteria_are_assigned_to_the_correct_native_tasks_after_split",
+          "fixture": "tests/provider/test_requirement_review.py"
+        }
+      ]
+    }
+  ]
+}

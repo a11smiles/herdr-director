@@ -1,0 +1,6 @@
+{
+  "entry": ".claude/scripts/open-pr.sh",
+  "usageExit": 1,
+  "suite": ".claude/scripts/tests/run_open_pr.py",
+  "tests": 80
+}

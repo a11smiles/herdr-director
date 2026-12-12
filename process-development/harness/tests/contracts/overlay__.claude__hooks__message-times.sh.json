@@ -1,0 +1,14 @@
+{
+  "entry": ".claude/hooks/message-times.sh",
+  "argv": [],
+  "event": {
+    "tool_name": "SendMessage",
+    "tool_input": {
+      "message": "Ended about 12:34"
+    }
+  },
+  "status": 2,
+  "stream": "stderr",
+  "contains": "never",
+  "missing": "blocking"
+}

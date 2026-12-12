@@ -1,0 +1,7 @@
+{
+  "entry": ".claude/scripts/stage-hook-build.sh",
+  "nativeSuite": "run_stage_hook_build.py",
+  "nativeCases": 35,
+  "invalidStatus": 2,
+  "usage": "usage: stage-hook-build.sh"
+}

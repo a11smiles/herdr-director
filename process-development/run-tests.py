@@ -24,7 +24,7 @@ RETAINED_SECONDS = {"train-publish": 129, "train-promote": 128, "pr-metadata": 1
 
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite",choices=("unit","retained","integration","provider","offline","all"),default="offline")
+    parser.add_argument("--suite",choices=("unit","retained","integration","provider","adoption","offline","all"),default="offline")
     parser.add_argument("--case",action="append",default=[],metavar="MODULE.CLASS.METHOD",
                         help="run a named unit, integration, or provider case; may be repeated")
     parser.add_argument("--shard", metavar="INDEX/TOTAL", help="run one balanced, one-based retained shard")
@@ -38,8 +38,8 @@ def arguments():
     if not 1 <= args.timeout_seconds <= MAX_SECONDS:
         parser.error("--timeout-seconds must be between 1 and 3300")
     if args.shard is not None:
-        if args.suite != "retained" or not re.fullmatch(r"[1-9][0-9]*/[1-9][0-9]*", args.shard):
-            parser.error("--shard requires --suite retained and a one-based INDEX/TOTAL")
+        if args.suite not in ("retained", "adoption") or not re.fullmatch(r"[1-9][0-9]*/[1-9][0-9]*", args.shard):
+            parser.error("--shard requires --suite retained or adoption and a one-based INDEX/TOTAL")
         index, count = map(int, args.shard.split("/"))
         if index > count:
             parser.error("shard index exceeds its total")
@@ -76,7 +76,7 @@ def main():
         shutil.copytree(source.parent/".process",root/"kit")
         shutil.copytree(source/"tests",root/"tests",ignore=shutil.ignore_patterns("__pycache__","*.pyc"))
         shutil.copytree(source/"packaging",root/"packaging")
-        if args.suite in ("integration","offline","all"):
+        if args.suite in ("unit","integration","offline","all"):
             (root/"director/bin").mkdir(parents=True)
             for helper in ("director-start", "director-session", "director-ask"):
                 shutil.copy2(source.parent/"director/bin"/helper, root/"director/bin"/helper)
@@ -123,11 +123,60 @@ def main():
                 folder = carried / ("adapters/codex/scripts/tests" if name in codex_suites else "scripts/tests")
                 print(f"Retained suite {name}", flush=True)
                 run(sys.executable,"-IB",folder/("run_"+name.replace("-","_")+".py"),"-v")
+        if args.suite == "adoption":
+            adoption(source, root, env, args)
         if args.suite in ("provider","all"):
             native = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", DISABLE_AUTOUPDATER="1",
                           DISABLE_INSTALLATION_CHECKS="1")
             subprocess.run(case_command("provider"),
                            cwd=root,env=native,check=True)
+
+
+ADOPTION_SLOWEST = ("test_matrix_tools", "test_task_start", "test_orchestration_rules", "test_claude_hooks", "test_move_inventory")
+
+
+def adoption(source, root, env, args):
+    """The maintainer harness: project-adoption rehearsals and the harness's own unit tests, in a staged harness root.
+
+    Opt-in. It replays an adopting project's pinned revision, so PROCESS_VETTING_MULTIPLI_CLONE must name a checkout of it.
+    Reports go to PROCESS_VETTING_DIR (default: the git-ignored process-development/vetting of this checkout)."""
+    clone = os.environ.get("PROCESS_VETTING_MULTIPLI_CLONE")
+    if not clone or not Path(clone).is_dir():
+        sys.exit("--suite adoption needs PROCESS_VETTING_MULTIPLI_CLONE set to a checkout of the sample adopting project")
+    harness = runpy.run_path(str(source/"stage-harness.py"))["stage"](root/"harness-root")
+    # The rehearsals use the machine's real Docker, .NET and browser caches, so they keep the caller's environment
+    # (each test builds its own throwaway home where it needs one); this suite is not for --clean-home.
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PROCESS_VETTING_MULTIPLI_CLONE=clone)
+    env.pop("PROCESS_VETTING_DIR", None)  # unit tests that build their own roots must not inherit a reports folder
+    reports = dict(env, PROCESS_VETTING_DIR=os.environ.get("PROCESS_VETTING_DIR", str(source/"vetting")))
+    commands = [(name, [sys.executable, "-B", "-m", "unittest", name],
+                 dict(reports, PYTHONPATH=os.pathsep.join((".", "tests/project_adoption"))))
+                for name in sorted((path.stem for path in (harness/"tests/project_adoption").glob("test_*.py")),
+                           key=lambda n: (n not in ADOPTION_SLOWEST, n))]
+    commands.append(("harness unit tests", [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests/unit"],
+                     dict(env, PYTHONPATH=os.pathsep.join((".", "tests/unit")))))
+    if args.shard:  # slowest modules first, dealt round-robin
+        index, count = args.shard
+        commands = [command for position, command in enumerate(commands) if position % count == index - 1]
+    running, failed = [], []
+    def reap():
+        for name, process in list(running):
+            if process.poll() is None:
+                continue
+            running.remove((name, process))
+            print(("ok     " if process.returncode == 0 else "FAILED ") + name, flush=True)
+            if process.returncode:
+                failed.append(name)
+    for name, command, environment in commands:
+        while len(running) >= 4:
+            reap()
+            time.sleep(.5)
+        running.append((name, subprocess.Popen(command, cwd=harness, env=environment)))
+    while running:
+        reap()
+        time.sleep(.5)
+    if failed:
+        sys.exit("adoption failures: " + ", ".join(failed))
 
 
 def linux_worker_groups(pid):

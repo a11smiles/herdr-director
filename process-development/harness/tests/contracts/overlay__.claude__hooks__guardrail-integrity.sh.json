@@ -1,0 +1,11 @@
+{
+  "entry": ".claude/hooks/guardrail-integrity.sh",
+  "argv": [],
+  "event": {
+    "hook_event_name": "PreToolUse"
+  },
+  "status": 0,
+  "stream": "stdout",
+  "contains": "",
+  "missing": "permissionDecision"
+}

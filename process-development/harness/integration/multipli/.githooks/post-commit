@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Record the agent session that made this commit as a git note on refs/notes/agent (the attribution contract's
+# per-commit note). .process/scripts/agent-note finds the session; a commit made outside any agent session gets no
+# note. The hook never fails the commit, adds at most about 1 second and prints nothing on success.
+# Enable with: git config core.hooksPath .githooks
+set -u
+
+root=$(git rev-parse --show-toplevel) || exit 0
+script="$root/.process/scripts/agent-note"
+[[ -f $script ]] || exit 0
+bash "$script" record || printf 'post-commit: agent-note exited %d; no note written\n' "$?" >&2
+exit 0

@@ -1,0 +1,7 @@
+{
+  "entry": ".claude/scripts/timer_plan.py",
+  "nativeSuite": "run_timer_plan.py",
+  "nativeCases": 36,
+  "usage": "usage: timer-plan.sh",
+  "invalidStatus": 1
+}

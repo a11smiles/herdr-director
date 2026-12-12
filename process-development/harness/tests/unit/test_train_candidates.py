@@ -1,0 +1,66 @@
+import unittest
+from unittest.mock import Mock,patch
+from kit.runtime.train_candidates import train_inventory,Refused
+
+
+class TrainCandidateTests(unittest.TestCase):
+    binding = dict(slug="o/r",branch="main")
+
+    def pull(self,number,**changes):
+        return dict(dict(id=f"P{number}",number=number,headRefOid=f"{number:040x}",
+                         createdAt="2026-11-25T11:00:00Z",state="OPEN",isDraft=False,baseRefName="main",
+                         repository=dict(nameWithOwner="o/r")),**changes)
+
+    def task(self,issue,pulls,lines,*,older=False,kind="Task"):
+        return dict(id=f"I{issue}",number=issue,repository=dict(nameWithOwner="o/r"),issueType=dict(name=kind),
+                    comments=dict(nodes=[dict(id=f"C{n}",body=line) for n,line in enumerate(lines)],
+                                  pageInfo=dict(hasPreviousPage=older,startCursor="before")),
+                    closedByPullRequestsReferences=dict(nodes=pulls,totalCount=len(pulls),
+                                                        pageInfo=dict(hasNextPage=False,endCursor=None)))
+
+    def snapshot(self,nodes,more=(),**fields):
+        board = dict(items=[dict(issue=node["number"],node=node["id"],**fields) for node in nodes],project="P",status="Ready")
+        with patch("kit.runtime.train_candidates.status_queue",return_value=board):
+            return train_inventory(self.binding,"Ready",read=Mock(side_effect=[dict(data=dict(nodes=nodes)),*more]))
+
+    def test_requires_recorded_ready_head_sorts_and_keeps_exclusion_reasons(self):
+        a,b = self.pull(9),self.pull(3)
+        nodes = [self.task(1,[a],["Ready at "+a["headRefOid"]]),
+                 self.task(2,[b],["ordinary comment"],older=True),
+                 self.task(3,[a],["Ready at "+"b"*40]),
+                 self.task(4,[a],["Ready at "+a["headRefOid"],f"<!-- review-verdict head={a['headRefOid']} verdict=Not Ready at=now -->"]),
+                 self.task(5,[dict(a,isDraft=True)],[]),self.task(6,[],[],kind="Feature")]
+        older = dict(data=dict(node=dict(id="I2",comments=dict(nodes=[dict(id="older",body=
+            f"<!-- review-verdict head={b['headRefOid']} verdict=Ready at=now -->")],
+            pageInfo=dict(hasPreviousPage=False,startCursor=None)))))
+        result = self.snapshot(nodes,[older])
+        self.assertEqual([row["pr"] for row in result["candidates"]],[3,9])
+        self.assertEqual([row["reason"] for row in result["excluded"]],
+                         ["head-moved","missing-ready-head","no-open-nondraft-pr-against-default","not-task"])
+
+    def test_legacy_ready_uses_strictly_earlier_commit_time_only_without_a_verdict(self):
+        def candidate(number,at):
+            pr = self.pull(number)
+            pr["commits"] = dict(nodes=[dict(commit=dict(oid=pr["headRefOid"],committedDate=at))])
+            return pr
+        before = candidate(9,"2026-12-01T14:00:00Z")
+        same = candidate(10,"2026-12-01T14:00:01Z")
+        rejected = f'<!-- review-verdict head={before["headRefOid"]} verdict=Not Ready at=now -->'
+        result = self.snapshot([self.task(1,[before],[]),self.task(2,[same],[]),self.task(3,[before],[rejected])],
+                               statusUpdatedAt="2026-12-01T09:00:01-05:00")
+        self.assertEqual(result["candidates"],[dict(pr=9,head=before["headRefOid"],created=before["createdAt"],
+                                                  issues=[1],inferredIssues=[1])])
+        self.assertEqual([r["issue"] for r in result["excluded"]],[2,3])
+
+    def test_deduplicates_one_pr_closing_two_tasks_and_requires_every_link_page(self):
+        pr = self.pull(9)
+        issue = self.task(1,[],["Ready at "+pr["headRefOid"]])
+        links = issue["closedByPullRequestsReferences"]
+        links.update(totalCount=1,pageInfo=dict(hasNextPage=True,endCursor="next"))
+        second = self.task(2,[pr],["Ready at "+pr["headRefOid"]])
+        more = dict(data=dict(node=dict(id="I1",closedByPullRequestsReferences=second["closedByPullRequestsReferences"])))
+        result = self.snapshot([issue,second],[more])
+        self.assertEqual(result["candidates"][0]["issues"],[1,2])
+        more["data"]["node"]["id"] = "elsewhere"
+        with self.assertRaisesRegex(Refused,"pagination"):
+            self.snapshot([issue],[more])

@@ -1,0 +1,9 @@
+{
+  "entry": ".claude/scripts/issue_iteration.py",
+  "argv": [
+    "--unknown"
+  ],
+  "status": 2,
+  "channel": "stderr",
+  "usage": "usage: issue-iteration.sh"
+}

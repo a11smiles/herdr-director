@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Build the train branch from the Ready PRs in a fresh clone: load or rebuild it, merge each head in order, resolve
+# generated-text conflicts and record what it left out. Writes nothing but the clone and its run folder.
+# Usage: train-assemble [--train <name>] [--at <ISO 8601 UTC>] [--operator] [--json]
+# The logic is in train-assemble.py; see its docstring for the inputs, every output line and the exit codes.
+exec python3 -I -B "$(dirname "$0")/train-assemble.py" "$@"

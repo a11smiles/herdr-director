@@ -1,0 +1,4 @@
+{
+  "entry": "adapters/claude/hooks/tests/run_session_state.py",
+  "tests": 21
+}

@@ -1,0 +1,55 @@
+{
+  "issue": 2814,
+  "requirement": 2810,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given an unconfirmed risk beside a reproduced defect, when refining the #1945 fixture, then create independent delivery paths for the runner fix and fetch observation. In #2794, inventory can proceed before migration compatibility.",
+      "receiptKey": "criterion/2814/1/b3da16e76050ef4b2c22e6203db633d4f0e01a8cb5df54b6cc7c2609df00321c",
+      "scenarios": [
+        {
+          "case": "test_scope_split.ScopeSplitTests.test_fix_and_observation_have_independent_owners_and_retain_every_finding",
+          "fixture": "tests/unit/test_scope_split.py"
+        },
+        {
+          "case": "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+          "fixture": "tests/integration/test_director_split.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a split, when comparing original criteria and retained findings to delivery items, then identify any missing owner, copied aggregate scope, cycle or false prerequisite.",
+      "receiptKey": "criterion/2814/2/017cf68f8dfeab15fded4c6867c7c22cd46fea7430a8a8144b106fcf92aaecde",
+      "scenarios": [
+        {
+          "case": "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+          "fixture": "tests/integration/test_director_split.py"
+        },
+        {
+          "case": "test_scope_split.ScopeSplitTests.test_split_allows_a_verified_producer_input_and_detects_a_changed_source_or_missing_owner",
+          "fixture": "tests/unit/test_scope_split.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given repeated worker-stop events, when #2789 refills capacity, then dispatch the eligible independent item once and retain an accountable action on the originating issue. Preserve the evidence and stop the unsuccessful review attempt. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2814/3/0a0aeb7b9e42ad05b57e9655cd5a17bfdd96aad698f01bfee529a022a09927dc",
+      "scenarios": [
+        {
+          "case": "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+          "fixture": "tests/integration/test_director_split.py"
+        },
+        {
+          "case": "test_scope_split.ScopeSplitTests.test_earlier_unresolved_finding_follows_its_leaf_when_last_rejection_names_a_different_leaf",
+          "fixture": "tests/unit/test_scope_split.py"
+        },
+        {
+          "case": "test_scope_split.ScopeSplitTests.test_split_retains_every_original_owner_and_only_reopens_unresolved_lineages",
+          "fixture": "tests/unit/test_scope_split.py"
+        }
+      ]
+    }
+  ]
+}

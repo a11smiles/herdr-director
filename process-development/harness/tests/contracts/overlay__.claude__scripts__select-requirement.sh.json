@@ -1,0 +1,9 @@
+{
+  "entry": ".claude/scripts/select-requirement.sh",
+  "argv": [
+    "--unknown"
+  ],
+  "status": 1,
+  "channel": "stderr",
+  "usage": "usage: select-requirement.sh"
+}

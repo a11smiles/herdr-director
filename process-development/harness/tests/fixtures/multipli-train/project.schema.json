@@ -1,0 +1,133 @@
+{
+  "required": [
+    "name",
+    "owners",
+    "labels",
+    "matrix"
+  ],
+  "properties": {
+    "review": {"properties": {"queue": {"properties": {
+      "needsReviewStatus": {"description": "Status of items waiting for another review step."},
+      "notReadyStatus": {"description": "Status applied when a review finds problems."}
+    }}}},
+    "train": {
+      "description": "Opt-in: the train scripts' values; omit it (or, for train-publish, its messages or dropStatus) and the script prints that the capability is off and exits 0.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "generatedFiles": {
+          "description": "Legacy exact paths protected by trunk-check, or train-assemble resolver objects. Command resolver paths are protected fnmatch patterns; keepBothRows entries merge editable history rows and do not prohibit edits. Train assembly requires every entry to have a resolver.",
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "path"
+                ],
+                "oneOf": [
+                  {
+                    "required": [
+                      "command"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "keepBothRows"
+                    ]
+                  }
+                ],
+                "properties": {
+                  "path": {
+                    "description": "An fnmatch pattern matched against a repository-relative path.",
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "command": {
+                    "description": "An argv run from the train clone to regenerate the file; trunk-check never runs it.",
+                    "$ref": "#/definitions/argv"
+                  },
+                  "keepBothRows": {
+                    "description": "The section heading whose change-history table rows are combined from both sides; the file remains editable.",
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "promotions": {
+          "description": "Sorted, distinct times of day (HH:MM, in timeZone) used to name the next train promotion.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+          }
+        },
+        "timeZone": {
+          "description": "The IANA time zone of the train promotion times.",
+          "type": "string",
+          "minLength": 1
+        },
+        "exemptionCheck": {
+          "description": "The repository-relative Python module holding the delivery exemption parser parse_exemption and ENTRY.",
+          "type": "string",
+          "minLength": 1
+        },
+        "branchPrefix": {
+          "description": "The prefix every train branch name starts with (for example `train/`): the record's `train` and the train PR's head branch are checked against it.",
+          "type": "string",
+          "minLength": 1
+        },
+        "dropStatus": {
+          "description": "The Status train-publish sets on the closing issue of a PR the train dropped for a conflict or a build failure (for example `Not Ready`); one of the tracker's status names.",
+          "type": "string",
+          "minLength": 1
+        },
+        "messages": {
+          "description": "The texts train-publish comments on a dropped PR's closing issue. Placeholders: {train}, {files}, {against_pr}, {check} and {excerpt}; any other placeholder is bad config.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "conflict": {
+              "description": "The comment for a PR dropped for a conflict; may use {train}, {files} and {against_pr}.",
+              "type": "string",
+              "minLength": 1
+            },
+            "build": {
+              "description": "The comment for a PR dropped for a build failure; may use {train}, {check} and {excerpt}.",
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "readyStatus": {
+          "description": "Opt-in (scripts/train-promote): the Status a closing issue holds when its train is ready to merge; only such an issue is set to `mergedStatus`.",
+          "type": "string",
+          "minLength": 1
+        },
+        "mergedStatus": {
+          "description": "Opt-in (scripts/train-promote): the Status set on each such issue once its PR is verified on the default branch. It must not be `tracker.doneStatus`.",
+          "type": "string",
+          "minLength": 1
+        },
+        "mergeMethod": {
+          "description": "Opt-in (scripts/train-promote): the repository's merge method for the train PR, passed to `gh pr merge` as --merge, --squash or --rebase.",
+          "type": "string",
+          "enum": [
+            "merge",
+            "squash",
+            "rebase"
+          ]
+        }
+      }
+    }
+  }
+}
