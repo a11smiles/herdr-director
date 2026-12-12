@@ -1,0 +1,62 @@
+{
+  "issue": 2784,
+  "requirement": 2772,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given the affected Feature has a Requirement that has yet to merge, when the train reconciles the Feature, then it preserves its status and outgoing blocks.",
+      "receiptKey": "criterion/2784/1/373568355c1a699288b70450c6e56ac7e35d09daaee2ff57bb323c15fc09eaf1",
+      "scenarios": [
+        {
+          "case": "test_train_rollup.TrainRollupTests.test_feature_waits_for_its_last_requirement_and_resumes_after_partial_removal",
+          "fixture": "tests/unit/test_train_rollup.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a fixture where the last Requirement reaches Merged and all siblings are Merged or owner-set Done, when promotion evaluates their Feature, then that run sets the Feature to Merged, verifies the write, and removes the Feature’s outgoing blocks.",
+      "receiptKey": "criterion/2784/2/76ec3199d35a33590232273bda6b259f6a844f1a7d87a78ae43883e4e99529bc",
+      "scenarios": [
+        {
+          "case": "test_train_rollup.TrainRollupTests.test_feature_waits_for_its_last_requirement_and_resumes_after_partial_removal",
+          "fixture": "tests/unit/test_train_rollup.py"
+        },
+        {
+          "case": "retained.train-promote.Criteria1to6.test_train_rolls_up_all_merged_children_and_retries_partial_dependency_release",
+          "fixture": "tests/carried/scripts/tests/run_train_promote.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given interrupted or concurrent reconciliation, when the train resumes from a verified Task whose Requirement is already Merged, then it finishes eligible ancestor updates exactly once in effect, preserves Done and reports any unverifiable changes.",
+      "receiptKey": "criterion/2784/3/b9d759f3230c4252e1800ebfa75114a8e91b40f0c01c002109eb68947b46bcbf",
+      "scenarios": [
+        {
+          "case": "test_train_rollup.TrainRollupTests.test_cascade_preserves_other_dependencies_and_owner_done",
+          "fixture": "tests/unit/test_train_rollup.py"
+        },
+        {
+          "case": "test_train_rollup.TrainRollupTests.test_feature_waits_for_its_last_requirement_and_resumes_after_partial_removal",
+          "fixture": "tests/unit/test_train_rollup.py"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "criterion": "Given the documented merge-train procedure and a train fixture with multiple Tasks and Requirements, when the complete sequence runs, then the documented task-to-feature cascade matches the statuses and downstream dependency links read back at each level. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2784/4/7641670948c0b657c2da4df1928d5fc4afcf91a0bacd721671e95b1461c682ea",
+      "scenarios": [
+        {
+          "case": "retained.train-promote.Criteria1to6.test_train_rolls_up_all_merged_children_and_retries_partial_dependency_release",
+          "fixture": "tests/carried/scripts/tests/run_train_promote.py"
+        },
+        {
+          "case": "test_train_rollup.TrainRollupTests.test_feature_waits_for_its_last_requirement_and_resumes_after_partial_removal",
+          "fixture": "tests/unit/test_train_rollup.py"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,67 @@
+{
+  "issue": 2786,
+  "requirement": 2775,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a selected iteration, when the documented planner entry point runs, then it runs scope, prior-implementation, conflict, size and readiness checks and identifies unresolved issues before writing Planned to any item.",
+      "receiptKey": "criterion/2786/1/8307c1379f4a8db738d4a05613c910f9694c70d8620fe5561b0eaa713e9ed251",
+      "scenarios": [
+        {
+          "case": "test_iteration_preparation.IterationPreparationTests.test_project_entry_refuses_paused_preparation_and_preserves_finished_history_on_repeat",
+          "fixture": "tests/integration/test_iteration_preparation.py"
+        },
+        {
+          "case": "test_preparation.PreparationInventoryTests.test_full_preparation_names_cross_parent_conflicts_after_both_task_assessments",
+          "fixture": "tests/unit/test_preparation.py"
+        },
+        {
+          "case": "test_iteration_publication.IterationPublicationTests.test_missing_approval_or_any_unresolved_issue_prevents_the_first_write",
+          "fixture": "tests/unit/test_iteration_publication.py"
+        },
+        {
+          "case": "test_iteration_publication.IterationPublicationTests.test_a_new_requirement_observation_or_changed_native_dependency_prevents_every_transition",
+          "fixture": "tests/unit/test_iteration_publication.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given complete scope and applicable plan sign-off, when the planner publishes, then it sets covered tasks, their requirements and their features to Planned and verifies the tracker values. Shared and multi-iteration parents are visited once and later statuses are preserved.",
+      "receiptKey": "criterion/2786/2/1394fabd4e3b0666ab35ea4322339b06568ad1b41fcb9cf17dfbd1c91e012e40",
+      "scenarios": [
+        {
+          "case": "test_iteration_publication.IterationPublicationTests.test_existing_owner_identity_can_approve_measured_scope_and_revoke_it",
+          "fixture": "tests/unit/test_iteration_publication.py"
+        },
+        {
+          "case": "test_iteration_publication.IterationPublicationTests.test_full_signoff_publishes_tasks_then_shared_ancestors_once_and_recovers_the_last_lost_reply",
+          "fixture": "tests/unit/test_iteration_publication.py"
+        },
+        {
+          "case": "test_scope_amendment.NativeAmendmentTests.test_native_planner_writer_changes_only_open_todo_and_reads_back_current_status",
+          "fixture": "tests/project_adoption/test_scope_amendment.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given a repeated run or an interrupted tracker write, when the planner resumes, then it verifies current state and completes pending transitions without duplicating issues or regressing work. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2786/3/f522eac6849d5529d74a6b73528235c64ff5f97b748bd4e1e09b8b9293f5488e",
+      "scenarios": [
+        {
+          "case": "test_iteration_publication.IterationPublicationTests.test_full_signoff_publishes_tasks_then_shared_ancestors_once_and_recovers_the_last_lost_reply",
+          "fixture": "tests/unit/test_iteration_publication.py"
+        },
+        {
+          "case": "test_feature_filing.FeatureFilingTests.test_new_requirement_uses_native_future_placement_and_recovers_without_a_second_creation_or_review",
+          "fixture": "tests/unit/test_feature_filing.py"
+        },
+        {
+          "case": "test_scope_amendment.NativeAmendmentTests.test_native_planner_writer_changes_only_open_todo_and_reads_back_current_status",
+          "fixture": "tests/project_adoption/test_scope_amendment.py"
+        }
+      ]
+    }
+  ]
+}

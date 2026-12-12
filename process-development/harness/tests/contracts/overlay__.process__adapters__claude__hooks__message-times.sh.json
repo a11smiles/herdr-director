@@ -1,0 +1,31 @@
+{
+  "entry": ".process/adapters/claude/hooks/message-times.sh",
+  "cases": [
+    {
+      "name": "ordinary progress message",
+      "event": {
+        "tool_name": "SendMessage",
+        "tool_input": {
+          "message": "Tests passed."
+        }
+      },
+      "status": 0,
+      "stdout": "",
+      "stderr": "",
+      "argv": []
+    },
+    {
+      "name": "approximate timestamp rejected",
+      "event": {
+        "tool_name": "SendMessage",
+        "tool_input": {
+          "message": "Ended about 12:34"
+        }
+      },
+      "status": 2,
+      "stdout": "",
+      "stderr": "Write the time from a `date` call ('received by HH:MM:SS EST'), never 'about HH:MM'.\n",
+      "argv": []
+    }
+  ]
+}

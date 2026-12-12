@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+import json, os, pathlib, subprocess, sys
+if os.environ.get("GH_HOST") != "fake.invalid" or not os.environ.get("FAKE_GH_STATE"):
+    sys.exit("the issue fixture requires the disposable tracker")
+if sys.argv[1] == "assess-requirement":
+    number = int(sys.argv[sys.argv.index("--requirement") + 1])
+    state = json.loads(pathlib.Path(os.environ["FAKE_GH_STATE"]).read_text())
+    record = state["rest_issues"][str(number)]
+    assert record["type"]["name"] == "Requirement" and "--check" in sys.argv
+    print(json.dumps(dict(requirement=number, ready=True)))
+    sys.exit(0)
+data = json.load(sys.stdin)
+if sys.argv[1] == "create-debt":
+    spec = data["proposal"]
+    kind, prefix, parent = "Requirement", "debt", spec["feature"]
+    assert data["finding"] == "b" * 64
+else:
+    assert sys.argv[1] == "create-task"
+    kind, prefix, parent = "Task", "task", int(sys.argv[-1])
+    spec = data
+token = "a" * 48
+body = pathlib.Path("receipt.md")
+body.write_text("<!-- process-" + prefix + ":" + token + " -->\n\n" + spec["body"])
+args = ["gh", "issue", "create", "--repo", "DiscipledChurch/multipli", "--title", spec["title"],
+        "--body-file", str(body), "--type", kind, "--milestone", spec["milestone"]]
+for label in spec["labels"]:
+    args.extend(["--label", label])
+url = subprocess.check_output([*args, "--parent", str(parent)], text=True).strip()
+print(json.dumps(dict(number=int(url.rsplit("/", 1)[1]), token=token, parent=parent,
+                      reuse=False, iteration=spec.get("iteration"))))

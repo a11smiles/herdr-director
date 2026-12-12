@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Test double for the GitHub CLI, for run_provenance_check.py. It never touches the network: fake_gh.py answers from the
+# state file FAKE_GH_STATE and appends each call's arguments, one line per call, to FAKE_GH_LOG.
+exec python3 -I "$(dirname "$0")/fake_gh.py" "$@"

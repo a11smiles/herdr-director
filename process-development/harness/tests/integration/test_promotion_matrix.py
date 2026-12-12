@@ -1,0 +1,100 @@
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from kit.runtime.promotion_matrix import snapshot_matrix
+from kit.runtime.promotion_record import matrix_record
+from kit.runtime.promotion_baseline import compare_baseline,isolate_matrix_failure
+from kit.runtime.plans import save_bytes
+from kit.runtime.train_source import train_source
+
+
+class PromotionMatrixTests(unittest.TestCase):
+    def test_native_matrix_measures_base_policy_against_train_head(self):
+        image = subprocess.check_output(["docker","image","inspect","--format","{{.Id}}",
+                                         "process-vetting-native-director:disposable"],text=True).strip()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def git(*args):
+                return subprocess.check_output(["git","-C",root,*args],text=True).strip()
+            git("init","-qb","main","--template=")
+            git("config","user.name","fixture")
+            git("config","user.email","fixture@localhost")
+            git("remote","add","origin",root.as_uri())
+            config = root/".process/project.json"
+            config.parent.mkdir()
+            binding = dict(branch="main",root=str(root),slug="example/repo")
+            registration = dict(repository=dict(slug=binding["slug"],defaultBranch="main"),
+                                baselineCompare=dict(qaMatrix="qa-matrix.sh",bugLabel="bug"),labels=dict(type=["bug"]))
+            config.write_text(json.dumps(dict(registration,matrix=[dict(id="check",command=["bash","check.sh"],
+                                   failures=dict(parser="unittest",path="check.log"))])))
+            (root/"check.sh").write_text("echo measured-default-branch\n")
+            git("add",".")
+            git("commit","-qm","Base policy")
+            base = git("rev-parse","HEAD")
+            git("switch","-qc","train")
+            (root/"check.sh").write_text("echo measured-intermediate-prefix\n")
+            git("commit","-qam","First candidate")
+            prefix = git("rev-parse","HEAD")
+            config.write_text(json.dumps(dict(registration,matrix=[dict(id="replacement",command=["false"])])))
+            (root/"check.sh").write_text("echo measured-train\necho 'FAIL: test_label (ui.Label)'\nexit 17\n")
+            git("add",".")
+            git("commit","-qm","Train changes")
+            train = dict(pr=7,head=git("rev-parse","HEAD"),base=base)
+            git("update-ref","refs/pull/7/head",train["head"])
+            source = train_source(root/"cache",binding,train)
+            logs = {}
+            def archive(data):
+                digest = hashlib.sha256(data).hexdigest()
+                logs[digest] = data
+                return digest
+            result = snapshot_matrix(binding,source,train,image,["check"],archive)
+            self.assertEqual(result["exit"],1)
+            self.assertIn(b"measured-train",logs[result["files"]["check.log"]])
+            self.assertIn(b"- Exit: 17",logs[result["files"]["evidence.md"]])
+            comparison = snapshot_matrix(binding,source,train,image,["check"],archive,baseline=True)
+            self.assertEqual((comparison["head"],comparison["rows"]),(base,{"check":"PASS"}))
+            self.assertIn(b"measured-default-branch",logs[comparison["files"]["check.log"]])
+            probe = snapshot_matrix(binding,source,train,image,["check"],archive,prefix=prefix)
+            self.assertEqual((probe["head"],probe["rows"]),(prefix,{"check":"PASS"}))
+            self.assertIn(b"measured-intermediate-prefix",logs[probe["files"]["check.log"]])
+            self.assertEqual(subprocess.check_output(["git","-C",source,"rev-parse","refs/pull/7/head"],
+                                                     text=True).strip(),train["head"])
+            storage = root/"archived"
+            for data in logs.values():
+                save_bytes(storage,data)
+            record = dict(evidence=save_bytes(storage,json.dumps(result).encode()))
+            decision = compare_baseline(binding,source,train,image,record,storage)
+            self.assertEqual(decision["verdict"],"blocked")
+            self.assertEqual(decision["rows"][0]["verdict"],"TRAIN-ONLY")
+            self.assertEqual(decision["rows"][0]["tests"],["ui.Label.test_label"])
+            candidates = dict(base=base,head=train["head"],included=[
+                dict(head=prefix,pr=2,issue=20),dict(head=train["head"],pr=3,issue=30)])
+            prepared = dict(matrix=record,baseline=dict(evidence=save_bytes(storage,json.dumps(decision).encode())))
+            isolated = isolate_matrix_failure(binding,source,train,image,prepared,lambda *_:candidates,storage)
+            self.assertEqual(isolated["next"],"drop-matrix-failure")
+            self.assertEqual((isolated["matrixDrop"]["pr"],isolated["matrixDrop"]["test"]),(3,"ui.Label.test_label"))
+            (root/"check.sh").write_text("echo measured-again\n")
+            git("commit","-qam","Fix the train check")
+            head = git("rev-parse","HEAD")
+            git("update-ref","refs/pull/7/head",head)
+            cli = Path(__file__).resolve().parents[2]/"kit/bin/process-job"
+            delivered = subprocess.run([cli,"verify-matrix","--project",root,"--pr","7","--base",base,
+                                        "--head",head,"--image",image,"--evidence-dir",root/"reports"],
+                                       capture_output=True,text=True)
+            self.assertEqual(delivered.returncode,0,delivered.stderr)
+            verified = json.loads(delivered.stdout)
+            self.assertEqual(verified["rows"],{"check":"PASS"})
+            self.assertEqual(verified["head"],head)
+            archive = root/"reports"
+            receipt = dict(evidence=save_bytes(archive,json.dumps(verified).encode()),rows=verified["rows"])
+            prepared = dict(rows=["check"],matrix=receipt)
+            record = dict(head=head,base=base,runs=[])
+            measured = matrix_record(record,dict(train,head=head),prepared,archive)
+            self.assertEqual(measured["matrix"][0]["result"],"PASS")
+            self.assertGreaterEqual(measured["matrix"][0]["seconds"],0)
+            self.assertEqual(measured["runs"][0]["commands"][0]["exit"],0)
+            self.assertEqual(matrix_record(measured,dict(train,head=head),prepared,archive),measured)

@@ -1,0 +1,9 @@
+{
+  "entry": ".claude/scripts/select_next.py",
+  "argv": [
+    "--unknown"
+  ],
+  "status": 1,
+  "channel": "stderr",
+  "usage": "usage: select-next.sh"
+}

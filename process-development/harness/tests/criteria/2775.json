@@ -1,0 +1,83 @@
+{
+  "issue": 2775,
+  "requirement": 2775,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Inventory the iteration’s requirements, their features and tasks. Trace every required outcome to implementation work, record answers to scope questions and create any missing tasks under their requirements.",
+      "receiptKey": "criterion/2775/1/65e0d2a690f8cec1cb13ec0e898209eb86b0a2ff351497a4e03dfa29a7479409",
+      "scenarios": [
+        {
+          "case": "test_preparation.PreparationInventoryTests.test_selected_scope_includes_shared_ancestors_and_reports_unplaced_children_with_no_iteration_expansion",
+          "fixture": "tests/unit/test_preparation.py"
+        },
+        {
+          "case": "test_requirement_review.LiveRequirementReviewTests.test_closed_question_changes_readiness_only_after_its_answer_reaches_the_criterion",
+          "fixture": "tests/provider/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_filing_only_covers_missing_work_after_applicable_questions_are_resolved",
+          "fixture": "tests/unit/test_requirement_review.py"
+        },
+        {
+          "case": "test_scope_amendment.NativeAmendmentTests.test_planning_proposal_passes_native_task_template_before_writing",
+          "fixture": "tests/project_adoption/test_scope_amendment.py"
+        },
+        {
+          "case": "test_planning_filing.PlanningFilingTests.test_one_settled_review_recovers_partial_placement_and_files_three_tasks_once",
+          "fixture": "tests/unit/test_planning_filing.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Check every task against delivered work and work already in flight. Reconcile duplicated, partially implemented, contradictory or overlapping scope and dependency conflicts before declaring the iteration prepared.",
+      "receiptKey": "criterion/2775/2/2a1739996e59fed9acbac1bb706a127c75072fa813fc2f3d2db9ccd484c6aa08",
+      "scenarios": [
+        {
+          "case": "test_iteration_preparation.IterationPreparationTests.test_task_entry_verifies_the_report_against_a_fresh_default_branch_checkout",
+          "fixture": "tests/integration/test_iteration_preparation.py"
+        },
+        {
+          "case": "test_iteration_publication.IterationPublicationTests.test_delivered_work_stays_out_of_publication_while_other_tasks_move_forward",
+          "fixture": "tests/unit/test_iteration_publication.py"
+        },
+        {
+          "case": "test_scope_reconciliation.ScopeReconciliationTests.test_native_write_before_interruption_is_recovered_without_a_second_edit",
+          "fixture": "tests/unit/test_scope_reconciliation.py"
+        },
+        {
+          "case": "test_preparation.PreparationInventoryTests.test_full_preparation_names_cross_parent_conflicts_after_both_task_assessments",
+          "fixture": "tests/unit/test_preparation.py"
+        },
+        {
+          "case": "test_iteration_conflicts.IterationConflictTests.test_cycles_identify_overlapping_members_without_holding_an_independent_task",
+          "fixture": "tests/unit/test_iteration_conflicts.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Apply the shared readiness and requirement-size rules. Once the full scope passes preparation and the applicable plan sign-off is recorded, mark all eligible tasks and their parent requirements and features Planned. Identify unresolved issues and resume safely after interruptions without regressing work already underway.",
+      "receiptKey": "criterion/2775/3/e90e42aa12be02bd99c0f4fe1c35f11d15585cf775dda9a9abb0628b87484118",
+      "scenarios": [
+        {
+          "case": "test_requirement_size.RequirementSizeTests.test_preparation_uses_the_same_signed_scope_assessment_as_task_start",
+          "fixture": "tests/unit/test_requirement_size.py"
+        },
+        {
+          "case": "test_iteration_publication.IterationPublicationTests.test_a_new_requirement_observation_or_changed_native_dependency_prevents_every_transition",
+          "fixture": "tests/unit/test_iteration_publication.py"
+        },
+        {
+          "case": "test_iteration_publication.IterationPublicationTests.test_full_signoff_publishes_tasks_then_shared_ancestors_once_and_recovers_the_last_lost_reply",
+          "fixture": "tests/unit/test_iteration_publication.py"
+        },
+        {
+          "case": "test_scope_amendment.NativeAmendmentTests.test_native_planner_writer_changes_only_open_todo_and_reads_back_current_status",
+          "fixture": "tests/project_adoption/test_scope_amendment.py"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+{
+  "issue": 2816,
+  "requirement": 2815,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a missing hook, inherited hook override, wrong ready file or helper PID, when assessing evidence, then report the required observation missing. Verify test-specific identity and only permitted signal use, including in teardown.",
+      "receiptKey": "criterion/2816/1/d064dc5a18cf6fc90c1c12c2a69d63b4f42b1132f4fe709a7d7b379adedec34f",
+      "scenarios": [
+        {
+          "case": "test_public_probe.PublicProbeTests.test_unrelated_ready_pid_and_relocated_hook_are_refused_before_signalling",
+          "fixture": "tests/project_adoption/test_public_probe.py"
+        },
+        {
+          "case": "test_probe_evidence.ProbeEvidenceTests.test_substitutions_and_unverified_setup_leave_the_observation_inconclusive",
+          "fixture": "tests/unit/test_probe_evidence.py"
+        },
+        {
+          "case": "test_matrix_tools.MatrixAdoptionTests.test_pinned_qa_gate",
+          "fixture": "tests/project_adoption/test_matrix_tools.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given both fetch windows on both interpreters, when interpreting observations, then a surviving lock in either window requires action; missing observations with no leak stay inconclusive; all observed clean windows pass.",
+      "receiptKey": "criterion/2816/2/655fb73b19583e634cc642e84d6d937288ba2ba7ec9eed3422e4f6677a522683",
+      "scenarios": [
+        {
+          "case": "test_public_probe.PublicProbeTests.test_fetch_lock_matrix_uses_the_same_public_gate_before_and_after_the_fix",
+          "fixture": "tests/project_adoption/test_public_probe.py"
+        },
+        {
+          "case": "test_probe_evidence.ProbeEvidenceTests.test_any_measured_leak_dominates_missing_samples_in_both_windows",
+          "fixture": "tests/unit/test_probe_evidence.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given a public-gate failure, when verifying its fix, then require the same real operation and failing assertion to go green. Reject a fake that deletes its own lock. Document the rule in the canonical QA workflow. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2816/3/7008ce656d17f766b85c36e5ca25fb898caad1207600fce308897be665feb525",
+      "scenarios": [
+        {
+          "case": "test_probe_evidence.ProbeEvidenceTests.test_red_and_green_bind_the_same_public_assertion_and_fixture_on_each_required_runtime",
+          "fixture": "tests/unit/test_probe_evidence.py"
+        },
+        {
+          "case": "test_public_probe.PublicProbeTests.test_fetch_lock_matrix_uses_the_same_public_gate_before_and_after_the_fix",
+          "fixture": "tests/project_adoption/test_public_probe.py"
+        },
+        {
+          "case": "test_worker_receipts.WorkerReceiptTests.test_qa_approval_archives_criterion_evidence_at_the_verified_head_before_completion",
+          "fixture": "tests/unit/test_worker_receipts.py"
+        }
+      ]
+    }
+  ]
+}

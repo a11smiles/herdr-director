@@ -1,0 +1,51 @@
+{
+  "issue": 2780,
+  "requirement": 2772,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a verified Task under a Requirement with another unmerged Task, when the train checks the parent, then its status and outgoing blocks remain unchanged.",
+      "receiptKey": "criterion/2780/1/880864426bdaf9e547f82b6c344dbf329e725cd2ca1fe96fd762151bf8d63459",
+      "scenarios": [
+        {
+          "case": "test_train_rollup.TrainRollupTests.test_unverified_merge_or_missing_sibling_never_promotes_ancestor",
+          "fixture": "tests/unit/test_train_rollup.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given all Tasks under the affected Requirement have reached Merged or owner-set Done, when the train evaluates their complete set across trains, then it sets the Requirement to Merged, verifies the write and removes its outgoing blocks through the shared cleanup path.",
+      "receiptKey": "criterion/2780/2/4b352441afa1e894e195d529403ddce03323d449b768bdd71e756f649b6cc189",
+      "scenarios": [
+        {
+          "case": "test_train_rollup.TrainRollupTests.test_missing_task_status_preserves_requirement_and_retry_finishes_the_cascade",
+          "fixture": "tests/unit/test_train_rollup.py"
+        },
+        {
+          "case": "retained.train-promote.Criteria1to6.test_train_rolls_up_all_merged_children_and_retries_partial_dependency_release",
+          "fixture": "tests/carried/scripts/tests/run_train_promote.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given incomplete child status data or a partial failure, when the train reconciles the Requirement, then it reports the outstanding work and retries safely without promoting on incomplete evidence or downgrading Done. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2780/3/a71e806e2e3fc989e36b7182a51539b30e9c5f899bdaf6469293a83e85c1c38e",
+      "scenarios": [
+        {
+          "case": "test_train_rollup.TrainRollupTests.test_missing_task_status_preserves_requirement_and_retry_finishes_the_cascade",
+          "fixture": "tests/unit/test_train_rollup.py"
+        },
+        {
+          "case": "test_train_rollup.TrainRollupTests.test_retry_after_partial_edge_removal",
+          "fixture": "tests/unit/test_train_rollup.py"
+        },
+        {
+          "case": "test_train_rollup.TrainRollupTests.test_graphql_rollup_refuses_an_incomplete_dependency_read_before_removal",
+          "fixture": "tests/unit/test_train_rollup.py"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+{
+  "entry": ".process/adapters/codex/scripts/set-verdict.py",
+  "uses": "K__adapters__codex__scripts__set-verdict.py.json"
+}

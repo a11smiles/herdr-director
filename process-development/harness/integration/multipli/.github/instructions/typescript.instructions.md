@@ -1,0 +1,26 @@
+---
+applyTo: "web/**/*.ts,web/**/*.tsx,web/**/*.mts,web/**/*.cts"
+---
+
+- Follow the red-green-refactor steps in `AGENTS.md`.
+- Every function, hook and component has a single responsibility. Split any that do more than one thing.
+- Don't duplicate code. Reuse or extract shared logic instead of copying it.
+- Components render, hooks hold state, one API client calls `api/`. Components never call `fetch` or hold business rules.
+- Hook files use camelCase names matching the hook, with no dashes: `useBreakpoint.ts`, `useBreakpoint.test.ts`.
+- `web/` never connects to Azure SQL, Cosmos DB or Redis; all data comes through `api/`.
+- Vary shared components through props or `children`, not new boolean flags.
+- Wrappers of native elements forward `ref`, native props and keyboard behavior.
+- Props contain only the fields a component uses, never whole domain objects.
+- Tokens, API types, validation, and money and date formatting each have one definition. Search before writing. Never hand-write types that duplicate the server contract.
+- Tests query by role, label and text and mock only the network. No snapshot-only assertions.
+- Name tests `{MethodUnderTest}_{WhatIsBeingTested}_{ExpectedResultOrAction}`, the same convention as C#:
+  - The whole name is the `it`/`test` title; `describe` blocks only group.
+  - Always all three parts, never two. `MethodUnderTest` matches the function, hook, component or route exactly.
+  - A unit test covers exactly one unit. A test that exercises several is an integration or end-to-end test; split such unit tests and fix their harnesses.
+  - No tracking tags (issue, task or designer references) in titles.
+  - A test that renders real child components or providers is an integration or UI test. Unit tests stub a component's dependencies through injected props, context or interfaces.
+- Display server-provided prices, access and license counts; never compute them client-side.
+- Render rich text only through the approved sanitizer.
+- Client-side types use optional properties or `undefined`, not `null`. Generated API types keep the server's shape; the API client converts `null` at the boundary.
+- Never show the name "multipli" in the UI (text, titles, alt text, metadata), except in the `BrandMark` component, where it's a placeholder wordmark that must be replaced before the production launch. Code may use it.
+- Use only UI text given in the issue or existing code. Where text is missing, use a `TODO(copy)` placeholder and list it in your result.

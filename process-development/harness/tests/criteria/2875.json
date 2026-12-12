@@ -1,0 +1,36 @@
+{
+  "issue": 2875,
+  "requirement": 2875,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given an approved plan, when conformance identifies a defect covered by its criteria and approved files, then route the concrete failing check to the implementation owner under that approval. Refuse creation of a newer plan version for an evidence clarification or an in-scope fix.",
+      "receiptKey": "criterion/2875/1/fd5b4e6c726d4ea7bab8a6804a106a0cd40598132aa0e222d0f7adb29c03f910",
+      "scenarios": [
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_2804_evidence_clarification_keeps_v4_and_the_corrected_generator_reaches_conformance",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        },
+        {
+          "case": "test_broker.BrokerTests.test_governor_return_needs_independent_current_evidence_before_one_new_correction",
+          "fixture": "tests/unit/test_broker.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given an actual change to accepted scope, when replacing the plan, then require an explicit recorded scope decision before submitting a successor. A rejected successor never authorizes delivery or silently reactivates an earlier approval. Existing inconsistent histories enter a recorded recovery decision.",
+      "receiptKey": "criterion/2875/2/318a032af78cc0d4bf7dcf316af7cdd64b9cb762f96e2904691a14b69204328a",
+      "scenarios": [
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_2804_evidence_clarification_keeps_v4_and_the_corrected_generator_reaches_conformance",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        },
+        {
+          "case": "test_broker.BrokerTests.test_scope_authority_can_replace_only_materially_changed_scope_and_retains_the_fifth_turn_limit",
+          "fixture": "tests/unit/test_broker.py"
+        }
+      ]
+    }
+  ]
+}

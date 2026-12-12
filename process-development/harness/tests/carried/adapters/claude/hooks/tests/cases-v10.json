@@ -1,0 +1,9 @@
+[
+  ["pass", "R=/private/tmp/registry.md; test -f \"$R\" && echo \"| qa-1c | never sed -i |\" >> \"$R\" && tail -1 \"$R\" | cut -c1-40", "registry pattern exactly as the architect uses it"],
+  ["pass", "R=/private/tmp/registry.md; D=$(date); echo \"$D\" >> \"$R\"", "date captured by substitution"],
+  ["pass", "R=/private/tmp/registry.md; test -f \"$R\" || : > \"$R\"; echo \"never sed -i\" >> \"$R\"", "':' builtin; sed -i is only quoted text (README table)"],
+  ["pass", "GIT_EDITOR=$'\\x73ed -i s/a/b/ f.txt;:'\ngit commit --allow-empty", "A1: an ANSI-C hex escape in GIT_EDITOR; the program is git"],
+  ["BLOCK", "R=x; sed -i 's/a/b/' f.txt", "sed -i after an assignment and ;"],
+  ["pass", "R=`sed -i s/a/b/ f.txt`; cat f.txt", "backticks are part of the assignment word, not a plain command (README table)"],
+  ["pass", "IFS=_; c=sed_-i_s/a/b/_f.txt; $c", "A2: an IFS-split variable command"]
+]

@@ -1,0 +1,22 @@
+{
+  "entry": ".claude/scripts/save-report.sh",
+  "cases": [
+    {"argv": ["fixture"], "status": 0, "contains": ["sha256 "]},
+    {
+      "argv": [],
+      "status": 1,
+      "contains": [
+        "usage: save-report.sh"
+      ]
+    },
+    {
+      "argv": [
+        "absent"
+      ],
+      "status": 2,
+      "contains": [
+        "unknown agent absent: no transcript"
+      ]
+    }
+  ]
+}

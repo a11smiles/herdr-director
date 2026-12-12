@@ -1,0 +1,9 @@
+{
+  "entry": ".claude/scripts/select_requirement.py",
+  "argv": [
+    "--unknown"
+  ],
+  "status": 1,
+  "channel": "stderr",
+  "usage": "usage: select-requirement.sh"
+}

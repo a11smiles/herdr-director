@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Map the paths a pull request itself changed to the focused checks project.json lists for them (candidates only).
+# Usage: review-scope <pr> [--since <sha>] [--json]. The logic is in review-scope.py; its docstring is the only
+# definition of the usage, the inputs, every output line, every check and the exit codes.
+exec python3 -I -B "$(dirname "$0")/review-scope.py" "$@"

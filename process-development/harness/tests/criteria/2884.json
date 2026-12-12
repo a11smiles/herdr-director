@@ -1,0 +1,47 @@
+{
+  "issue": 2884,
+  "requirement": 2883,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a running Director with an active worker, an unacknowledged dispatch, a pending write request, a consumed review decision and a standing owner hold, when its context clears, then automatically run recovery before any side effect. Resolve the next action from durable decisions plus freshly reconciled tracker, worker, branch and PR state without a reminder.",
+      "receiptKey": "criterion/2884/1/142bc1bf973da397996c2e1db29f6709b88bfe857ea9acc9ee3b77542089aed9",
+      "scenarios": [
+        {
+          "case": "test_director_clear.ContextClearTests.test_1804_uninterrupted_and_cleared_directors_execute_one_dispatch_and_preserve_decisions",
+          "fixture": "tests/project_adoption/test_director_clear.py"
+        },
+        {
+          "case": "test_resume_sources.ResumeSourcesTests.test_live_sources_decide_recovery_for_each_assigned_task_independently",
+          "fixture": "tests/unit/test_resume_sources.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a clear between recording intent and receiving acknowledgment, when recovery replays, then independently verify whether the action happened and continue exactly once. Compare its observed actions with an uninterrupted run. A newer owner ruling supersedes a stale brief; repeated clears preserve the same outcome.",
+      "receiptKey": "criterion/2884/2/3ace726e7e9a42c21768554d20ad93aa8b3d346ab363f1a91dd342b4422437ee",
+      "scenarios": [
+        {
+          "case": "test_director_launch_recovery.DirectorLaunchRecoveryTests.test_resume_reconciles_before_and_after_transport_without_a_second_worker",
+          "fixture": "tests/integration/test_director_launch_recovery.py"
+        },
+        {
+          "case": "test_directions.DirectionTests.test_owner_can_supersede_only_the_named_scope_and_retry_the_same_write",
+          "fixture": "tests/unit/test_directions.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given an isolated checkout with no original sessions or live backlog, when running the incident fixtures, then record a baseline failing assertion and passing candidate using the normal entry point. Use the existing #1804 journal and real resume entry. Inject a clear before and after each externally visible dispatch. Deny access to prior chat. Verify known decisions never become questions for the owner. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2884/3/cce14543d2d1ada0ad60832e02755478dc421cb8603fe385269a3967281ad003",
+      "scenarios": [
+        {
+          "case": "test_director_clear.ContextClearTests.test_1804_uninterrupted_and_cleared_directors_execute_one_dispatch_and_preserve_decisions",
+          "fixture": "tests/project_adoption/test_director_clear.py"
+        }
+      ]
+    }
+  ]
+}

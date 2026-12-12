@@ -1,0 +1,69 @@
+{
+  "issue": 2996,
+  "requirement": 2996,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a permit file that a worker wrote itself in the Git common directory, when the review-limit hook checks a blocked `plan-review` command, then the command stays blocked.",
+      "receiptKey": "criterion/2996/1/a382b3c477de769e6fbad431b44c698dae3a482c9f939de4d3b1846968c376d6",
+      "scenarios": [
+        {
+          "case": "test_native_review_permits.ProtectedReviewTests.test_revised_plan_requires_the_protected_issuer_and_is_consumed_once",
+          "fixture": "tests/project_adoption/test_native_review_permits.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a permit the Director or owner issued through the protected route, when the matching command runs once, then it proceeds and that permit can't be used again.",
+      "receiptKey": "criterion/2996/2/a11216e47db9ea9abbcad8a473c99a895ab5b807a2609f82fdad3ee40230414b",
+      "scenarios": [
+        {
+          "case": "test_native_review_permits.ProtectedReviewTests.test_revised_plan_requires_the_protected_issuer_and_is_consumed_once",
+          "fixture": "tests/project_adoption/test_native_review_permits.py"
+        },
+        {
+          "case": "test_native_review_permits.ProtectedReviewTests.test_corrected_diff_includes_staged_unstaged_and_untracked_bytes_even_without_deviations",
+          "fixture": "tests/project_adoption/test_native_review_permits.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given a revised-plan permit or a Director decision file that a worker wrote itself, when the hook checks the matching `plan-review revise` or `conform` command, then the command stays blocked.",
+      "receiptKey": "criterion/2996/3/a327051f7aec6f99ec279ad812b2613ad9fc6499ee60c7e6512a731bbb308f19",
+      "scenarios": [
+        {
+          "case": "test_native_review_permits.ProtectedReviewTests.test_revised_plan_requires_the_protected_issuer_and_is_consumed_once",
+          "fixture": "tests/project_adoption/test_native_review_permits.py"
+        },
+        {
+          "case": "test_native_review_permits.ProtectedReviewTests.test_corrected_diff_includes_staged_unstaged_and_untracked_bytes_even_without_deviations",
+          "fixture": "tests/project_adoption/test_native_review_permits.py"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "criterion": "Given a corrected-head permit, when the hook checks `plan-review conform`, then it proceeds only if the permit names the approved version and the exact conformance diff digest that plan-review will submit, and an unrelated, staged, unstaged or untracked change keeps it blocked.",
+      "receiptKey": "criterion/2996/4/fa37228418463f963ee32e3d79cc8b55bbbdabd827ba327140983f3f3bab477f",
+      "scenarios": [
+        {
+          "case": "test_native_review_permits.ProtectedReviewTests.test_corrected_diff_includes_staged_unstaged_and_untracked_bytes_even_without_deviations",
+          "fixture": "tests/project_adoption/test_native_review_permits.py"
+        }
+      ]
+    },
+    {
+      "number": 5,
+      "criterion": "Given a Director decision file that lifts a recorded disposition, when `plan-review conform` runs, then the decision is accepted only for the exact diff it names, and it is spent on that use whatever the deviation history.",
+      "receiptKey": "criterion/2996/5/6c65231f302c04fb694ebfa478192f3707d7f4f5ca6fe2e3219cbadf7756fd64",
+      "scenarios": [
+        {
+          "case": "test_native_review_permits.ProtectedReviewTests.test_corrected_diff_includes_staged_unstaged_and_untracked_bytes_even_without_deviations",
+          "fixture": "tests/project_adoption/test_native_review_permits.py"
+        }
+      ]
+    }
+  ]
+}

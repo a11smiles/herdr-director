@@ -1,0 +1,5 @@
+{
+  "entry": ".claude/scripts/set_status.py",
+  "argv": [],
+  "usage": "usage: set-status.sh"
+}

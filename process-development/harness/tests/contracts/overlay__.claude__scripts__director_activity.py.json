@@ -1,0 +1,7 @@
+{
+  "entry": ".claude/scripts/director_activity.py",
+  "nativeSuite": "run_director_activity.py",
+  "nativeCases": 18,
+  "trackerStatus": 75,
+  "diagnostic": "director-activity: refused: fixture hold"
+}

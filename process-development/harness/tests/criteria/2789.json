@@ -1,0 +1,58 @@
+{
+  "issue": 2789,
+  "requirement": 2789,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given implementation cannot proceed, when the worker releases its slot, then invoke normal refill on the same observation and start eligible work if capacity permits.",
+      "receiptKey": "criterion/2789/1/4ced6c8bc9593ffa50fde0e4efd30f8fa975ce7e2ffea81299bf510a6e891002",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        },
+        {
+          "case": "test_worker_checkout.WorkerCheckoutTests.test_exited_developer_resumes_its_uncommitted_work_in_a_new_isolated_worker",
+          "fixture": "tests/integration/test_worker_checkout.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given multiple candidates, when selecting the replacement, then the Director prefers a runnable sibling and otherwise selects from another eligible requirement under the existing readiness and concurrency rules.",
+      "receiptKey": "criterion/2789/2/729363f9ebf088c8cb4e003a5ac14a57b0a687e96dc255f8dedee3450b1c9a8f",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given a released worker, when refill runs, then retain an accountable action for its original issue. Repeated events respect existing assignments and capacity.",
+      "receiptKey": "criterion/2789/3/8c875c793dccae9cce59d4253897803cd6a90bdd0f1d55b69f787b1f347949c7",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        },
+        {
+          "case": "test_worker_checkout.WorkerCheckoutTests.test_exited_developer_resumes_its_uncommitted_work_in_a_new_isolated_worker",
+          "fixture": "tests/integration/test_worker_checkout.py"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "criterion": "Given a cap of three with three teams active, when one releases its slot to a dependency, then count two active teams and admit one eligible replacement. Repeat with a different configured cap.",
+      "receiptKey": "criterion/2789/4/79933f48e286b44126eaf3cd5e0edcab4e912270ba2ec3016cfa809a505fe99d",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        }
+      ]
+    }
+  ]
+}

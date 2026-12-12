@@ -1,0 +1,32 @@
+{
+  "issue": 2879,
+  "requirement": 2879,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a board search that stops at its result ceiling, when reporting that all Planned iteration items were reviewed, then reconcile issue identities against a fully paginated project enumeration using actual status and iteration fields. Report any unverified coverage as incomplete.",
+      "receiptKey": "criterion/2879/1/1e2f8b76425dad52633c04149c317750ec6362653fba95ba05bb7a23647162d8",
+      "scenarios": [
+        {
+          "case": "test_planned_inventory.PlannedInventoryTests.test_capped_search_empty_page_and_moving_status_are_reconciled_by_issue",
+          "fixture": "tests/unit/test_planned_inventory.py"
+        },
+        {
+          "case": "test_planned_inventory.PlannedInventoryTests.test_unavailable_board_never_claims_complete",
+          "fixture": "tests/unit/test_planned_inventory.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given items that move during pagination, when reconciling the audit, then record the observations and recheck the difference before reporting a count. Classify each confirmed in-scope issue once.",
+      "receiptKey": "criterion/2879/2/928496b54d530d9e9862c84aaba26ddbcb63c049ff53748855466aa82e0eff6a",
+      "scenarios": [
+        {
+          "case": "test_planned_inventory.PlannedInventoryTests.test_capped_search_empty_page_and_moving_status_are_reconciled_by_issue",
+          "fixture": "tests/unit/test_planned_inventory.py"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+{
+  "entry": ".process/adapters/codex/scripts/loop-usage.py",
+  "uses": "K__adapters__codex__scripts__loop-usage.py.json"
+}

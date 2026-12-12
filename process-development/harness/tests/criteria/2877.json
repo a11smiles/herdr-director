@@ -1,0 +1,40 @@
+{
+  "issue": 2877,
+  "requirement": 2877,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a parked finding, when a renamed task, replacement worker or split proposes the same unverified correction, then preserve the finding identity, prior attempts and stop decision. A new issue number or session grants zero additional automatic attempts for that finding.",
+      "receiptKey": "criterion/2877/1/d39b48a070fdf60d7283a1681025a5d300540e38045c6ddf86501fa66b729044",
+      "scenarios": [
+        {
+          "case": "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+          "fixture": "tests/integration/test_director_split.py"
+        },
+        {
+          "case": "test_scope_split.ScopeSplitTests.test_earlier_unresolved_finding_follows_its_leaf_when_last_rejection_names_a_different_leaf",
+          "fixture": "tests/unit/test_scope_split.py"
+        },
+        {
+          "case": "test_scope_split.ScopeSplitTests.test_split_retains_every_original_owner_and_only_reopens_unresolved_lineages",
+          "fixture": "tests/unit/test_scope_split.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a recorded scope decision or new evidence, when authorizing recovery, then identify the changed premise and affected criterion before admitting the one review allowed by #2793. A genuinely independent leaf with a distinct outcome can start.",
+      "receiptKey": "criterion/2877/2/8e95d13adf5f606eefa48e08b9703c9a8791406456814b116a4a327c9a1a4a9f",
+      "scenarios": [
+        {
+          "case": "test_scope_split.ScopeSplitTests.test_named_premise_must_change_before_an_inherited_finding_can_receive_one_review",
+          "fixture": "tests/unit/test_scope_split.py"
+        },
+        {
+          "case": "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+          "fixture": "tests/integration/test_director_split.py"
+        }
+      ]
+    }
+  ]
+}

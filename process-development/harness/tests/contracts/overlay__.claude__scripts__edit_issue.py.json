@@ -1,0 +1,9 @@
+{
+  "entry": ".claude/scripts/edit_issue.py",
+  "argv": [],
+  "status": 1,
+  "channel": "stderr",
+  "usage": "usage: edit-issue.sh ",
+  "suite": ".claude/scripts/tests/run_edit_issue.py",
+  "baselineCases": 40
+}

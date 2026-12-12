@@ -1,0 +1,36 @@
+{
+  "issue": 2998,
+  "requirement": 2998,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given an issue with a recorded disposition in `.process/project/review-dispositions.json`, when `plan-review submit`, `revise` or `conform` runs for it, by any invocation, then plan-review refuses before asking Codex, unless a valid exception applies.",
+      "receiptKey": "criterion/2998/1/df10a9e3d2774bf4ca77361f57d4bc7876f24396f3337a1bd7e0caab4d818da1",
+      "scenarios": [
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_project_disposition_controls_direct_and_shell_invocation_with_timeout_in_every_position",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        },
+        {
+          "case": "test_native_review_permits.ProtectedReviewTests.test_corrected_diff_includes_staged_unstaged_and_untracked_bytes_even_without_deviations",
+          "fixture": "tests/project_adoption/test_native_review_permits.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a recorded disposition, when the ask tool is started for that issue, by any invocation, then it is refused, as the hook's alert rule refuses it today.",
+      "receiptKey": "criterion/2998/2/270b0798329790af5447e211563adf765ea7472418d433b029f28b3e328b8e6b",
+      "scenarios": [
+        {
+          "case": "test_director_ask.DirectorAskTests.test_direct_and_indirect_calls_apply_the_project_ruling_before_any_alert",
+          "fixture": "tests/unit/test_director_ask.py"
+        },
+        {
+          "case": "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private",
+          "fixture": "tests/integration/test_owner_alert.py"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+{
+  "entry": "adapters/claude/hooks/tests/run_command_guard.py",
+  "tests": 151
+}

@@ -1,0 +1,144 @@
+{
+  "issue": 2793,
+  "requirement": 2793,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given an initial submission, when the author prepares it, then each issue criterion has a concrete deliverable, its actual prerequisites, and an observable pass/fail check. Define each operation once and refer to that definition from its callers. Cite a generated inventory, pin and coverage check rather than repeating inventory rows throughout the narrative. Preserve the required explicit file scope and original acceptance criteria. If independently deliverable pieces cannot be reviewed as one coherent change, route to the architect to split before asking for successive reviews.",
+      "receiptKey": "criterion/2793/1/d3032edb1e9a47389971dfe240525d57ef3636514b711d946d395b2263735e34",
+      "scenarios": [
+        {
+          "case": "test_plans.PlanTests.test_review_index_locates_shared_acceptance_checks_without_reprinting_the_inventory",
+          "fixture": "tests/unit/test_plans.py"
+        },
+        {
+          "case": "test_requirement_review.LiveRequirementReviewTests.test_signed_requirement_partition_keeps_the_existing_delivery_owners",
+          "fixture": "tests/provider/test_requirement_review.py"
+        },
+        {
+          "case": "test_plan_prerequisites.PlanPrerequisiteTests.test_2732_review_reports_both_failures_and_accepts_the_measured_admission_and_layouts",
+          "fixture": "tests/unit/test_plan_prerequisites.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a candidate plan, when the reviewer returns a verdict, then review all criteria and report all identified blockers together. Each blocker names the criterion, plan location, concrete counterexample and the smallest observable proof that would clear it. A missing detail is blocking only if it prevents the required outcome or its verification. Preferences, hypothetical hardening and unrelated discoveries follow the existing backlog route. Approve a plan that satisfies the criteria. A large generated inventory alone is no reason to reject it.",
+      "receiptKey": "criterion/2793/2/e36879dcec7a23f55cb23cc326b16fc749cbb1db0f50e898511352b0ef380bcf",
+      "scenarios": [
+        {
+          "case": "test_reviews.CorrectionTests.test_plan_verdict_retains_all_findings_only_when_each_is_scoped",
+          "fixture": "tests/unit/test_reviews.py"
+        },
+        {
+          "case": "test_plan_prerequisites.PlanPrerequisiteTests.test_2732_review_reports_both_failures_and_accepts_the_measured_admission_and_layouts",
+          "fixture": "tests/unit/test_plan_prerequisites.py"
+        },
+        {
+          "case": "test_scoped_plan_review.ScopedPlanTests.test_exact_plan_missing_criterion_and_independent_deliverable_get_their_scoped_verdicts",
+          "fixture": "tests/provider/test_scoped_plan_review.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given a first rejection, when the author prepares the single automatic revision, then fix the underlying assumption at every affected caller, show the material change for each finding, and retain its stable identity. The reviewer receives the original findings, relevant changes and current plan. Clear a finding only after verifying its counterexample is addressed. A new blocker must independently meet criterion 2 and identify whether the revision introduced it or the earlier review missed it. A genuine missed blocker is never waived to secure approval.",
+      "receiptKey": "criterion/2793/3/b6c3b44ba51b484d712c4cdcb74be4c0d1e1fe5f513d3fa79f98c529c79159c4",
+      "scenarios": [
+        {
+          "case": "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly",
+          "fixture": "tests/integration/test_worker_checkout.py"
+        },
+        {
+          "case": "test_plan_prerequisites.PlanPrerequisiteTests.test_worker_and_broker_require_a_scoped_origin_for_each_revised_blocker",
+          "fixture": "tests/unit/test_plan_prerequisites.py"
+        },
+        {
+          "case": "test_reviews.CorrectionTests.test_revision_diff_keeps_original_finding_references_and_measures_shared_callers",
+          "fixture": "tests/unit/test_reviews.py"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "criterion": "Given two rejected attempts, an unavailable verdict or no substantive correction, when any caller tries another automatic review, then refuse that call and atomically queue the evidence for an accountable Director decision. Include criterion, findings, versions and observed counterexample. Verify receipt, decision deadline and fallback escalation. Deduplicate across retries, restarts, branches and workers. Apply the same rule to existing over-limit histories.",
+      "receiptKey": "criterion/2793/4/33458379cb2374287a325db5f9773c9bc4164f4876f06d28e1a9d8746fa55de3",
+      "scenarios": [
+        {
+          "case": "test_adjudication.AdjudicationTests.test_formatting_only_revision_queues_original_receipt_across_restart",
+          "fixture": "tests/unit/test_adjudication.py"
+        },
+        {
+          "case": "test_adjudication.AdjudicationTests.test_director_cli_accepts_governed_rejection_once_and_preserves_the_last_plan",
+          "fixture": "tests/unit/test_adjudication.py"
+        },
+        {
+          "case": "test_monitor.MonitorTests.test_finished_reviewer_without_verdict_assigns_one_decision_without_another_turn",
+          "fixture": "tests/unit/test_monitor.py"
+        },
+        {
+          "case": "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private",
+          "fixture": "tests/integration/test_owner_alert.py"
+        },
+        {
+          "case": "test_plan_limit.PlanLimitTests.test_broker_service_publishes_existing_over_limit_plan_before_any_new_review",
+          "fixture": "tests/unit/test_plan_limit.py"
+        }
+      ]
+    },
+    {
+      "number": 5,
+      "criterion": "Given exhausted automatic review, when the Director takes ownership, then execute a bounded evidenced correction, dispatch an independent split with all findings assigned, or deliver the specific decision to its authorized owner. A directed correction gets one fresh review. On rejection, transfer directly to scope adjudication. A new worker or reworded plan grants no further allowance. Keep genuine approval mandatory.",
+      "receiptKey": "criterion/2793/5/df3d66f673adf53ef6cbfd422547e8abfe62dedc2373476a4f0200b765c32b6f",
+      "scenarios": [
+        {
+          "case": "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+          "fixture": "tests/integration/test_director_split.py"
+        },
+        {
+          "case": "test_adjudication.AdjudicationTests.test_director_cli_accepts_governed_rejection_once_and_preserves_the_last_plan",
+          "fixture": "tests/unit/test_adjudication.py"
+        },
+        {
+          "case": "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private",
+          "fixture": "tests/integration/test_owner_alert.py"
+        }
+      ]
+    },
+    {
+      "number": 6,
+      "criterion": "Given deterministic fixtures exercising submit, revise, resume, start and delivery, when a first or corrected plan passes, then normal delivery proceeds. Repeated or different blockers after the one correction must produce zero additional automatic calls and one accepted recovery assignment. Verify nine prior rejections, restarts, one rejected directed correction, and #2791’s cumulative threshold. Use local fixtures for the historical lock, external-link, delegate and hash cases.",
+      "receiptKey": "criterion/2793/6/76812df00e6b86ab776114a2a81c12aa286925c82a5915ba79f472beedec525f",
+      "scenarios": [
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_nine_prior_rejections_survive_fresh_submit_and_revise_processes",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        },
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_1962_pinned_native_history_preserves_its_rejections_across_approval_and_restart",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        },
+        {
+          "case": "test_plan_prerequisites.PlanPrerequisiteTests.test_2732_review_reports_both_failures_and_accepts_the_measured_admission_and_layouts",
+          "fixture": "tests/unit/test_plan_prerequisites.py"
+        },
+        {
+          "case": "test_adjudication.AdjudicationTests.test_director_cli_accepts_governed_rejection_once_and_preserves_the_last_plan",
+          "fixture": "tests/unit/test_adjudication.py"
+        },
+        {
+          "case": "test_plan_limit.PlanLimitTests.test_approval_on_final_turn_advances_while_rejection_cannot_reserve_a_sixth",
+          "fixture": "tests/unit/test_plan_limit.py"
+        },
+        {
+          "case": "test_task_start.ProjectStartTests.test_approved_plan_starts_the_task_and_ancestors_through_the_native_gate",
+          "fixture": "tests/project_adoption/test_task_start.py"
+        },
+        {
+          "case": "test_task_publication.TaskPublicationTests.test_trusted_opener_publishes_approved_head_and_retry_reuses_the_same_pr",
+          "fixture": "tests/integration/test_task_publication.py"
+        }
+      ]
+    }
+  ]
+}

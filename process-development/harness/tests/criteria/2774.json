@@ -1,0 +1,71 @@
+{
+  "issue": 2774,
+  "requirement": 2774,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a requirement with ten direct Tasks, when an eleventh is proposed through creation or linking, then the addition is refused and the requirement is identified for splitting. Open and closed Tasks both count. Question issues are tracked separately.",
+      "receiptKey": "criterion/2774/1/a423cac2961f7596ec42710ffc75e7e0d6f77f39b5ed2752e32ba1f6a47cd441",
+      "scenarios": [
+        {
+          "case": "test_requirement_size.RequirementSizeTests.test_eleventh_task_refused_while_question_and_repeated_link_do_not_use_a_slot",
+          "fixture": "tests/unit/test_requirement_size.py"
+        },
+        {
+          "case": "test_task_create.TaskCreationTests.test_creation_refusal_at_ten_leaves_no_issue_or_pending_write",
+          "fixture": "tests/unit/test_task_create.py"
+        },
+        {
+          "case": "test_requirement_links.ProjectLinkTests.test_interrupted_attachment_is_reconciled_before_a_competing_eleventh_task",
+          "fixture": "tests/unit/test_requirement_links.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a requirement with multiple separable outcomes, more than ten needed Tasks or work that cannot fit one iteration, when the team scopes it, then the work is divided into smaller sibling requirements under the feature with complete criteria, Task ownership and dependencies.",
+      "receiptKey": "criterion/2774/2/1e56187189a86b9e3192f541db4f0d607b0c7edc1887d0dc1275ab914770e078",
+      "scenarios": [
+        {
+          "case": "test_requirement_review.LiveRequirementReviewTests.test_signed_requirement_partition_keeps_the_existing_delivery_owners",
+          "fixture": "tests/provider/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_eleven_tasks_under_one_criterion_split_using_only_existing_supporting_scope",
+          "fixture": "tests/unit/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_split.SiblingFilingTests.test_native_hierarchy_recovers_after_each_mutation_without_repeating_it",
+          "fixture": "tests/unit/test_requirement_split.py"
+        },
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_suggested_split_cannot_leave_the_retained_requirement_over_its_measured_duration",
+          "fixture": "tests/unit/test_requirement_review.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given new or existing requirements, when iteration preparation or pre-start readiness evaluates them, then both use the same sizing rules and report any requirement needing a split before it can be planned or started.",
+      "receiptKey": "criterion/2774/3/e910785654ef7c4567beb5cb255ba9213b0eba29f7a3e3fc3f61d1c6d2b283c9",
+      "scenarios": [
+        {
+          "case": "test_requirement_size.RequirementSizeTests.test_preparation_uses_the_same_signed_scope_assessment_as_task_start",
+          "fixture": "tests/unit/test_requirement_size.py"
+        },
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_fit_checks_capacity_native_cycles_and_sequential_work_without_inventing_available_hours",
+          "fixture": "tests/unit/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_review.LiveRequirementReviewTests.test_2808_outcomes_survive_rewording_and_positive_negative_cases_stay_together",
+          "fixture": "tests/provider/test_requirement_review.py"
+        },
+        {
+          "case": "test_task_start.ProjectStartTests.test_approved_plan_starts_the_task_and_ancestors_through_the_native_gate",
+          "fixture": "tests/project_adoption/test_task_start.py"
+        }
+      ]
+    }
+  ]
+}

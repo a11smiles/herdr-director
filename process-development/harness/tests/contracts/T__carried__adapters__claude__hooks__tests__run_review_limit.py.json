@@ -1,0 +1,4 @@
+{
+  "entry": "adapters/claude/hooks/tests/run_review_limit.py",
+  "tests": 4
+}

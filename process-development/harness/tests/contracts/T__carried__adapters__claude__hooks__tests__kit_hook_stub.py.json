@@ -1,0 +1,5 @@
+{
+  "entry": "adapters/claude/hooks/tests/kit_hook_stub.py",
+  "stdout": {"systemMessage": "unwired"},
+  "case": "KitHooksTests.test_event_inputs"
+}

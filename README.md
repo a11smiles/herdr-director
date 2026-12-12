@@ -11,7 +11,7 @@ Everything runs on herdr-app and herdr-core. GitHub goes through your own `gh` l
 
 ## Install the shared process
 
-The Director development clone owns the shared source under `.process/`. The Director release supplies the signed process bundle under `director/.process/` in the installed Herdr profile (normally `~/.config/herdr-app`). Deploy the theme, layouts, mod and helpers together. Keep project configuration in each project's `.process/project.json`.
+The Director development clone owns the shared source under `.process/` and the maintainer harness under `process-development/` (release tooling, qualification and the project-adoption rehearsals; see `docs/testing.md`). Everything is developed and tested in this repository; `~/.process` is only the installed deployment, written by `director-process-update` from a signed release and never edited by hand (see `docs/release.md`). The Director release supplies the signed process bundle under `director/.process/` in the installed Herdr profile (normally `~/.config/herdr-app`). Deploy the theme, layouts, mod and helpers together. Keep project configuration in each project's `.process/project.json`.
 
 Agent Instructions → **Update** verifies the bundled process against the trusted publisher and installs its files directly in `~/.process/` on the selected machine. Claude, Codex and Copilot receive managed instructions for that installation. Each project uses `~/.process/bin/process` and supplies its own project configuration.
 

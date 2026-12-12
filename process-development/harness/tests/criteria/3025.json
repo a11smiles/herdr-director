@@ -1,0 +1,17 @@
+{
+  "issue": 3025,
+  "requirement": 3024,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a fake `codex` in `.process/scripts/tests/run_governor.py` that prints `{\"type\":\"thread.started\",\"thread_id\":\"timeout-governor\"}` and then sleeps past a test-shortened Governor timeout, when `governor decide` runs, then it exits non-zero with the unavailable message, the session hint for `timeout-governor` names `codex-governor`, and no journal file is written for the case. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/3025/1/911206d81503c00a31052e62fd51460d8cf28ae51ce3d315837024c73e2d4cee",
+      "scenarios": [
+        {
+          "case": "test_native_governor.PublicGovernorTests.test_timeout_keeps_session_attribution_without_a_case_ruling",
+          "fixture": "tests/unit/test_native_governor.py"
+        }
+      ]
+    }
+  ]
+}

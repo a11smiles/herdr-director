@@ -1,0 +1,21 @@
+#!/bin/sh
+# Run a package script using the disconnected worker's read-only pnpm cache.
+set -eu
+case "$#" in
+    1) cache=${PROCESS_PNPM_STORE:-/opt/process-pnpm-store} ;;
+    2) cache=$2 ;;
+    *) echo 'usage: pnpm-offline-check PACKAGE-SCRIPT [STORE]' >&2; exit 2 ;;
+esac
+case "$cache" in
+    /*) ;;
+    *) cache="$PWD/$cache" ;;
+esac
+store=$(mktemp -d)
+trap 'rm -rf "$store"' EXIT
+mkdir "$store/v10"
+for name in files index; do
+    test -d "$cache/v10/$name" || { echo "Missing worker dependency cache: $cache/v10/$name" >&2; exit 1; }
+    ln -s "$cache/v10/$name" "$store/v10/$name"
+done
+CI=true pnpm install --offline --frozen-lockfile --store-dir "$store"
+CIRCLE_NODE_TOTAL=1 RAYON_NUM_THREADS=1 npm_config_workspace_concurrency=1 pnpm run "$1"

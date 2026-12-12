@@ -1,0 +1,4 @@
+{
+  "entry": "scripts/tests/run_githooks_notes.py",
+  "tests": 12
+}

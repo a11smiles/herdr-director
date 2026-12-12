@@ -1,0 +1,4 @@
+{
+  "entry": "adapters/claude/hooks/tests/run_project_schema.py",
+  "tests": 3
+}

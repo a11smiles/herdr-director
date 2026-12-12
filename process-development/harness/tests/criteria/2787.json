@@ -1,0 +1,59 @@
+{
+  "issue": 2787,
+  "requirement": 2774,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a proposed requirement with more than ten planned Tasks, when it is created, then filing is refused before the issue is created and the diagnostic directs the filer to split the scope.",
+      "receiptKey": "criterion/2787/1/cacae547f478d8fe34f9b20d10ff183b7c2d07126466b5a00165bfb23653744a",
+      "scenarios": [
+        {
+          "case": "test_requirement_links.ProjectLinkTests.test_new_requirement_with_eleven_planned_tasks_is_refused_before_tracker_access",
+          "fixture": "tests/unit/test_requirement_links.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a requirement with nine direct Tasks, when a tenth is created or attached, then the operation succeeds. Given ten, an eleventh is refused through both creation and reparenting before leaving an orphan or changing either parent.",
+      "receiptKey": "criterion/2787/2/9cfcb47bf12ab1d5a73058b94441ac721e401bfd33b9124177f896017dca2a15",
+      "scenarios": [
+        {
+          "case": "test_task_create.TaskCreationTests.test_creation_refusal_at_ten_leaves_no_issue_or_pending_write",
+          "fixture": "tests/unit/test_task_create.py"
+        },
+        {
+          "case": "test_task_create.TaskCreationTests.test_lost_tenth_creation_reply_is_recovered_before_a_link_or_another_creation",
+          "fixture": "tests/unit/test_task_create.py"
+        },
+        {
+          "case": "test_requirement_links.ProjectLinkTests.test_interrupted_attachment_is_reconciled_before_a_competing_eleventh_task",
+          "fixture": "tests/unit/test_requirement_links.py"
+        },
+        {
+          "case": "test_requirement_links.ProjectLinkTests.test_reparent_moves_the_existing_task_in_one_host_write",
+          "fixture": "tests/unit/test_requirement_links.py"
+        },
+        {
+          "case": "test_requirement_links.ProjectLinkTests.test_native_task_filing_uses_the_original_parent_iteration_and_resumes_missing_blockers",
+          "fixture": "tests/unit/test_requirement_links.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given closed Tasks, Question children, repeated links or concurrent attempts for the final slot, when the count is evaluated, then it counts distinct open and closed direct Tasks once, excludes Questions and preserves the limit. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2787/3/6a3bc63349e17d671023fe6096e24491daef628db5424b380c39e000f556d182",
+      "scenarios": [
+        {
+          "case": "test_requirement_size.RequirementSizeTests.test_eleventh_task_refused_while_question_and_repeated_link_do_not_use_a_slot",
+          "fixture": "tests/unit/test_requirement_size.py"
+        },
+        {
+          "case": "test_task_create.TaskCreationTests.test_simultaneous_creation_and_reparent_cannot_both_take_the_last_slot",
+          "fixture": "tests/unit/test_task_create.py"
+        }
+      ]
+    }
+  ]
+}

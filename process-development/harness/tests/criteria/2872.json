@@ -1,0 +1,47 @@
+{
+  "issue": 2872,
+  "requirement": 2871,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a launch or resume instruction, when reporting started, then require a fresh acknowledgment of that specific issue and dispatch attempt from the intended worker. A successful send, an input prompt containing the text, and activity belonging to an earlier turn all leave the attempt pending.",
+      "receiptKey": "criterion/2872/1/1e2c26b8b7b2c2feadd4707ada18ce0c86e2efd564bbc5a96985812c77138056",
+      "scenarios": [
+        {
+          "case": "test_herdr_reconcile.HerdrReceiptTests.test_crashed_sender_recovers_exact_existing_terminal_without_worker_ack",
+          "fixture": "tests/integration/test_herdr_reconcile.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a missing acknowledgment, when the configured acknowledgment deadline expires, then reconcile the worker and deliver once if receipt can safely be ruled out; otherwise surface unconfirmed delivery to the Director. A late acknowledgment or restart must never create a second assignment.",
+      "receiptKey": "criterion/2872/2/74d966b9d9a303047180a804c92f62c2192c36b6c4425947c72927d48b3ac97c",
+      "scenarios": [
+        {
+          "case": "test_monitor.MonitorTests.test_ack_deadline_reconciles_only_a_provably_unsent_assignment",
+          "fixture": "tests/unit/test_monitor.py"
+        },
+        {
+          "case": "test_effects.EffectsTests.test_crash_after_external_effect_never_sends_again",
+          "fixture": "tests/unit/test_effects.py"
+        },
+        {
+          "case": "test_herdr_reconcile.HerdrReceiptTests.test_crashed_sender_recovers_exact_existing_terminal_without_worker_ack",
+          "fixture": "tests/integration/test_herdr_reconcile.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given the incident regression, when exercising the normal entry point, then capture the failing behavior before implementation and the passing result afterward. Replay #2868 with a queued prompt, stale working status, actual new-turn acknowledgment, and a lost acknowledgment after work started. Verify recorded states and the actual number of launches. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2872/3/7934dc6e41ac7e353b37be8c46554f8543ee3d3bb942a0ee3bf404bbe12f8981",
+      "scenarios": [
+        {
+          "case": "test_herdr_reconcile.HerdrReceiptTests.test_crashed_sender_recovers_exact_existing_terminal_without_worker_ack",
+          "fixture": "tests/integration/test_herdr_reconcile.py"
+        }
+      ]
+    }
+  ]
+}
