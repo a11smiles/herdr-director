@@ -106,6 +106,14 @@ await test("dependencies lay out lanes, depth, outside blockers, conflicts and t
   S.deps = {};
 });
 
+await test("a blocker in the same lane pushes what it blocks one column deeper, and a diamond waits for both", () => {
+  const items = [it(11, { iteration: current }), it(12, { iteration: current }), it(13, { iteration: current }), it(14, { iteration: current })];
+  S.deps["o/r"] = [["o/r#11", "o/r#12"], ["o/r#11", "o/r#13"], ["o/r#12", "o/r#14"], ["o/r#13", "o/r#14"]];
+  const m = build("deps", project(items));
+  const x = (n) => m.all.info[`o/r#${n}`].x;
+  assert.ok(x(11) < x(12) && x(12) === x(13) && x(13) < x(14), "columns by depth: 11, then 12 and 13, then 14");
+  S.deps = {};
+});
 await test("charts: burn up, burn down, velocity, cycle, throughput, bugs, aging and the flow, with and without snapshots", () => {
   const items = [
     it(1, { iteration: current, createdAt: NOW - 20 * DAY, closedAt: NOW - 2 * DAY, estimate: 3, status: "Done" }),

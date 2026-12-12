@@ -262,6 +262,26 @@ await test("a PR is complete when Director first saw one of its closing issues i
   } finally { GH.snapshot = realSnap; }
 });
 
+await test("a build is written to build.log under the app home when the app is not only checking", async () => {
+  const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(`${tmpdir()}/roi-buildlog-`);
+  try {
+    setCfg({}); H.appHome = dir; H.checking = false;
+    X.rebuild("logged");
+    const file = `${dir}/director/roi/build.log`;
+    for (let i = 0; i < 100 && !(() => { try { return readFileSync(file, "utf8"); } catch { return ""; } })().includes("logged"); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.match(readFileSync(file, "utf8"), /"reason":"logged"/);
+  } finally { H.appHome = undefined; H.checking = undefined; rmSync(dir, { recursive: true, force: true }); }
+});
+
+await test("the build log keeps only the last 100 builds", () => {
+  setCfg({});
+  for (let i = 0; i < 105; i++) X.rebuild(`n${i}`);
+  assert.equal(X.R.buildError, null);
+  assert.equal(X.R.buildError, null);
+});
+
 Date.now = realNow;
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

@@ -1185,7 +1185,7 @@ async function copilotBudget() {
   for (const pl of places) {
     let list;
     try { list = JSON.parse(await gh(["api", `${pl.path}?per_page=100`])); } catch { denied += 1; continue; }
-    for (const b of list.budgets ?? list ?? []) {
+    for (const b of Array.isArray(list?.budgets) ? list.budgets : Array.isArray(list) ? list : []) {
       if (!isCopilot(b) && b.budget_type !== "BundlePricing") continue;
       if (b.budget_scope === "user" && ![b.budget_entity_name, b.user].includes(me)) continue;
       if (!["user", "organization", "enterprise", "multi_user_customer", "cost_center"].includes(b.budget_scope)) continue;

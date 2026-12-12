@@ -291,7 +291,7 @@ export const automationsView = {
             .child(div().flex_1().min_w(0).truncate().text_color(skip ? t.dim : x.state === "failed" ? "#F7A69B" : t.foreground).child(
               skip ? `Skipped${x.count > 1 ? ` ${x.count} times` : ""}: the previous run was still going (last ${ago(x.at)})`
                 : x.state === "live" ? "Running" : x.state === "failed" ? (x.error ? `Failed: ${x.error}` : `Failed · exit ${x.exit ?? "?"}`) : "Done"))
-            .child(div().text_size(11.5).text_color(t.dim).child(x.started && x.ended ? took(x.ended - x.started) : ""))
+            .child(div().text_size(11.5).text_color(t.dim).when(Boolean(x.started && x.ended), (el) => el.child(took(x.ended - x.started))))
             .when(!A.seen[x.id] && x.state === "failed", (el) => el.child(pill("new", "RED", true)));
         })) : muted(a.active ? "No runs yet." : "No runs yet. Resume it, or Run now."),
         r ? this.runDetail(a, r) : null));

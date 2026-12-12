@@ -1,4 +1,4 @@
-// Populated Director state for the views-*-branches tests (a copy of the smoke test's fixtures): sessions, blocked agents,
+// Populated Director state for the views-*-branches tests (the single source; views-smoke.test.mjs imports it too): sessions, blocked agents,
 // issues, a project, usage, machines, automations. fixture("full" | "bare" | "alt" | "plain") sets the state up from scratch.
 import { H, store, now } from "./views-harness.mjs";
 const { A } = await import("../../mods/director/lib/automations.js");
