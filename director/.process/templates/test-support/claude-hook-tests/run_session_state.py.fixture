@@ -261,7 +261,7 @@ class NonRegularTests(HookCase):
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 os.mkfifo(path)
                 result, opened = self.watched(path, lambda: self.run_hook(timeout=5))
-                # Blocking is seen, not timed: under load a healthy hook can take over 1.5 seconds (#1212).
+                # Blocking is seen, not timed: under load a healthy hook can take over 1.5 seconds.
                 self.assertEqual([], opened, "the hook opened %s for reading" % relative)
                 self.assertEqual(0, result.code, result.err)
                 self.assertRegex(result.context.split("\n\n")[block], self.NOTE % re.escape(relative))

@@ -1,4 +1,4 @@
-"""Tests for ../lib/shell.py (#484), the shell parser no-scripted-replace loads, and for that core's library bootstrap.
+"""Tests for ../lib/shell.py, the shell parser no-scripted-replace loads, and for that core's library bootstrap.
 Each TestCase class covers one function, named in its docstring. Library rows test only the library's own contract
 (F-ALL-5): the deadline and is_program parameters and the refusals it raises. Hook behavior stays in run.py. This
 runner loads lib/shell.py only, never the core, which runs main() at import (F-T31-3); the bootstrap rows run the core
@@ -167,7 +167,7 @@ class TokensTests(unittest.TestCase):
 
     def test_a_quoted_substitution_is_read_right_after_the_separator_that_ends_its_command(self):
         """Each release point of tokens(substitutions=True): the text of "$(a)" follows the ;, && or | operator, the newline
-        or the backtick separator that ends echo, before the next command (QA r2, N2)."""
+        or the backtick separator that ends echo, before the next command."""
         subs = lambda text: list(shell.tokens(text, time.monotonic() + 100, backticks=True, substitutions=True))
         inner = [("s", "$("), ("w", "a"), ("s", ")")]
         for text, separator in (('echo "$(a)" ; ls', ("s", ";")), ('echo "$(a)" && ls', ("s", "&&")),
@@ -180,7 +180,7 @@ class TokensTests(unittest.TestCase):
                 self.assertEqual(found.count(("s", "$(")), 1)
 
     def test_a_substitution_in_an_unquoted_heredoc_body_is_a_command_only_when_the_delimiter_is_unquoted(self):
-        """Bash expands an unquoted heredoc's body, so its $( ) and backtick pairs run (QA r2, N4); a delimiter with any
+        """Bash expands an unquoted heredoc's body, so its $( ) and backtick pairs run; a delimiter with any
         quote or backslash makes the body text, as does a body with no substitution."""
         subs = lambda text: list(shell.tokens(text, time.monotonic() + 100, backticks=True, substitutions=True))
         head = [("w", "cat"), ("r", "<<"), ("w", "EOF"), ("s", "\n")]
@@ -199,7 +199,7 @@ class TokensTests(unittest.TestCase):
                 self.assertEqual(subs(text), plain(text))
 
     def test_a_quote_inside_a_substitution_hides_its_parentheses_from_the_scan(self):
-        """Copilot r1 (4683447066): the pair ends at the ) that closes it, not at one inside single quotes, double quotes,
+        """the pair ends at the ) that closes it, not at one inside single quotes, double quotes,
         $'…' or a backtick pair of its own."""
         for body, inner in (("$(printf '%s' ')'; A=1 printf ok)", "printf '%s' ')'; A=1 printf ok"),
                             ("$(printf '(' ; A=1 cmd) tail", "printf '(' ; A=1 cmd"),

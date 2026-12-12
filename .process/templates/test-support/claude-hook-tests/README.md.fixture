@@ -21,7 +21,7 @@ blocks (exit 2) a Bash command that runs one of these as a plain command:
 - `awk` or `gawk` with `-i inplace`;
 - `ex`, `vi`, `vim` or `nvim` with `-c`, `-s` or a `+<cmd>`. A `+` followed only by digits is a line jump and passes.
 
-It also blocks a filter written to a file and moved back over its input (the one indirect form added to #275):
+It also blocks a filter written to a file and moved back over its input (the one indirect form added to):
 
 - **Filter:** a simple command whose program is `sed`, `gsed`, `awk` or `gawk` (`FILTERS` in the hook), or `grep`
   with `v` in a short-option cluster (`-v`, `-Ev`, `-nvi`) or exactly `--invert-match` (`--invert` doesn't count).
@@ -46,7 +46,7 @@ Words match literally after quote removal: no path normalization, variable expan
 
 Both rules above print `CLAUDE.md: no scripted search-and-replace; use Edit` (`MESSAGE` in the hook).
 
-It also blocks a decisive command whose exit code a pipe to `tail` or `head` hides before `&&` (P1-62), such as
+It also blocks a decisive command whose exit code a pipe to `tail` or `head` hides before `&&`, such as
 `python3 -I .claude/hooks/tests/run.py | tail -3 && git commit -m m`. That block prints `PIPE_MESSAGE`:
 ``A pipe hides this command's exit code. Run `<cmd> > <log> 2>&1` alone, check its reported exit status, then read the log with `tail -3 <log>` in a separate command.``
 
@@ -60,7 +60,7 @@ It also blocks a decisive command whose exit code a pipe to `tail` or `head` hid
     than `/`) directly inside a folder named `tests`: the word is `tests/<script>` or ends with `/tests/<script>`
     (`PYTHON_SCRIPT`). A word starting with `-` is an option; `-W` and `-X` also take the next word
     (`PYTHON_VALUE_OPTIONS`); `-c`, `-m` or `-` ends the scan, and the command isn't decisive;
-  - `gh` whose first two non-option arguments are `stack` and `submit` (P1-76). Options are skipped before `stack`
+  - `gh` whose first two non-option arguments are `stack` and `submit`. Options are skipped before `stack`
     and again between `stack` and `submit`: `-R` and `--repo` take the next word (`GH_VALUE_OPTIONS`); any other `-x`
     or `--x` word is skipped, so `gh -R o/r stack submit` and `gh stack --auto submit` count.
 
@@ -113,12 +113,12 @@ python3 -I .claude/hooks/tests/run.py PATH/TO/no-scripted-replace.sh
 call runs in a fresh temporary directory. It also checks that the hook blocks when `python3` is missing or broken
 (a fake `python3` exiting 1 or 139), that 800k-character commands and 4000 and 8000 repeated unquoted heredocs with
 backslash-continued terminator lines take under 0.5 s of CPU, that a command past the 2 s deadline is blocked in under
-5 s of the hook's CPU time (not elapsed time, which load and startup stretch; #1260): that row runs the core
+5 s of the hook's CPU time (not elapsed time, which load and startup stretch): that row runs the core
 directly, with `time.monotonic` counting its CPU time, so its deadline can't expire on a loaded machine's waits, and
 that
 running the hook leaves no `__pycache__` folder beside it. It exits 1 on any mismatch. It prints a
 `<file>: <n> of <total> cases` line after every 100 cases of a file, so `run_hookio.py`'s sweep can tell a run that
-load slows from one that hangs (#1260). The sweep stops a runner that prints nothing for `QUIET` (300 s), and, as a
+load slows from one that hangs. The sweep stops a runner that prints nothing for `QUIET` (300 s), and, as a
 backstop for one that never stops printing, any runner still running after `RUNNER_TIMEOUT` (3600 s).
 
 ## Case files
@@ -130,13 +130,13 @@ only. A `null` command sends empty input, and a command starting with `RAW:` sen
 | File | Source |
 |---|---|
 | `cases-rule.json` | one BLOCK case for each form, separator and prefix in the rule, and pass cases for what the rule allows |
-| `cases-275.json` | #275: the six reduced still-blocked shapes and the six minimal reproductions as pass cases, F1 and F2, and a matching BLOCK case for each with a real in-place edit |
+| `cases-275.json` |: the six reduced still-blocked shapes and the six minimal reproductions as pass cases, F1 and F2, and a matching BLOCK case for each with a real in-place edit |
 | `cases.json` | QA's first suite |
 | `cases-v2.json`, `cases-v3.json`, `cases-v5.json`, `cases-v9.json`, `cases-v10.json` | QA's rounds against hook v2 to v10 |
-| `cases-p153.json` | the original P1-53 pipe tests |
-| `cases-p161.json` | P1-61: a filter written to a file and moved back over its input; S, A, P and Q rows, with the case ID first in each note |
-| `cases-p162.json` | P1-62: a decisive command piped to `tail` or `head` and chained with `&&`; B, QB, MR, C and QC rows, with the case ID first in each note. Every BLOCK row has the expected stderr as its fourth field: `PIPE_MESSAGE`, or `MESSAGE` for MR0 and MR1, where an in-place edit decides the message |
-| `cases-p176.json` | P1-76: `gh stack submit` piped to `tail` or `head` and chained with `&&`; B and P rows, with the case ID first in each note and the `cases-p162.json` case each mirrors in brackets. Every BLOCK row has `PIPE_MESSAGE` as its fourth field |
+| `cases-p153.json` | the original pipe tests |
+| `cases-p161.json` | a filter written to a file and moved back over its input; S, A, P and Q rows, with the case ID first in each note |
+| `cases-p162.json` | a decisive command piped to `tail` or `head` and chained with `&&`; B, QB, MR, C and QC rows, with the case ID first in each note. Every BLOCK row has the expected stderr as its fourth field: `PIPE_MESSAGE`, or `MESSAGE` for MR0 and MR1, where an in-place edit decides the message |
+| `cases-p176.json` | `gh stack submit` piped to `tail` or `head` and chained with `&&`; B and P rows, with the case ID first in each note and the `cases-p162.json` case each mirrors in brackets. Every BLOCK row has `PIPE_MESSAGE` as its fourth field |
 | `cases-s.json`, `cases-r.json` | the S and R bypass rounds |
 | `cases-heredoc-mention.json` | H1: a `<<` inside quotes or a comment is text, not a heredoc |
 | `cases-probes.json` | T1: QA's sandbox probe commands as pipe cases |
@@ -149,7 +149,7 @@ Known gaps that pass: A1, an ANSI-C escape in an exported `GIT_EDITOR` (`cases-v
 Q20, `sudo -E grep -v x f > f.2 && mv f.2 f` (`cases-p161.json`): the word after a prefix option is read as that
 option's value, so grep isn't the program.
 
-## Expectations changed from BLOCK to pass (#275)
+## Expectations changed from BLOCK to pass
 
 The narrowed rule allows these existing cases. Each command is unchanged; only `expected` and the note changed. `cases*.json#N`
 numbers a row as `run.py` counts it, from 1, and `run_readme_cases.py` pins every such reference to the command it
@@ -312,19 +312,19 @@ docstring. A path argument runs the suite against another copy of the hook, such
 `run_dispatch_status.py`, `run_command_guard.py` and `run_reply_times.py`, which take none.
 
 The five library runners take no path argument. `run_hookio.py` tests the hook library, `../lib/library.py`'s
-`load()` and `../lib/hookio.py` (#483), plus the library bootstrap in the four cores that load it; its child processes
+`load()` and `../lib/hookio.py`, plus the library bootstrap in the four cores that load it; its child processes
 run on copies in a temporary folder. `run_times.py` tests `../lib/times.py`, the message-times patterns, in process.
-`run_shell.py` tests `../lib/shell.py`, the shell parser no-scripted-replace loads (#484), in process, plus that core's
+`run_shell.py` tests `../lib/shell.py`, the shell parser no-scripted-replace loads, in process, plus that core's
 library bootstrap in child processes on copies; it never loads the core itself, which runs `main()` at import. The
 hook's own behavior stays in `run.py`. `run_rows.py` tests `../lib/rows.py`, the STATE.md row format
-`../../scripts/state.py` loads (#485), in process, plus state.py's library bootstrap; state.sh's command behavior stays
+`../../scripts/state.py` loads, in process, plus state.py's library bootstrap; state.sh's command behavior stays
 in `../../scripts/tests/run_state.py`. `run_board.py` tests `../lib/board.py`, the project-2 item-Status read
-`../../scripts/set_status.py` loads (#486), in process with a recording gh passed in, plus set_status.py's library
+`../../scripts/set_status.py` loads, in process with a recording gh passed in, plus set_status.py's library
 bootstrap; set-status.sh's command behavior stays in `../../scripts/tests/run_set_status.py`. Each of their `TestCase` classes covers one library function, or the bootstrap, named in the class docstring.
 
 ## The shared launcher
 
-`launch.sh <hook> block|open` (#460, TD-18) runs `python3 -I -B <dir>/<hook>.py`, where `<dir>` is the launcher's
+`launch.sh <hook> block|open` runs `python3 -I -B <dir>/<hook>.py`, where `<dir>` is the launcher's
 folder. It checks, in order, the arguments (a `<hook>` fully matching `[a-z][a-z-]*`, and exactly two arguments), then
 python3, then a missing core (one with no directory entry at all).
 
@@ -335,7 +335,7 @@ python3, then a missing core (one with no directory entry at all).
 - PENDING (`registry-retire`): a missing core with this name passes silently under either policy, so its
   `settings.json` entry can exist before its core.
 
-`message-times.sh`, `brief-checked.sh` and `no-scripted-replace.sh` (#487) are each the shebang plus one line,
+`message-times.sh`, `brief-checked.sh` and `no-scripted-replace.sh` are each the shebang plus one line,
 `d=${0%/*}; [ "$d" = "$0" ] && d=.; "$BASH" "$d/launch.sh" <hook> block || exit 2`. The launcher is found beside the
 wrapper without `dirname` or a PATH lookup, so a PATH without python3 still gets the launcher's refusal, and a
 launcher that can't be run exits 2.
@@ -346,7 +346,7 @@ block, with the four `launch.sh` groups appended.
 
 ## The dispatch-status core
 
-`../dispatch-status.py` (#501) runs through `launch.sh dispatch-status block`, with no wrapper. A `-developer` Agent
+`../dispatch-status.py` runs through `launch.sh dispatch-status block`, with no wrapper. A `-developer` Agent
 call passes only when its brief has exactly one line that is only `Task: #NNN` (`hookio.task_number`) and that task's
 project-2 Status, read with one `gh` query through `../lib/board.py` under a 5-second deadline, is In Progress or Not
 Ready. Any other Status, or a failed read, refuses with exit 2. Any other input exits 0 silently.
@@ -356,7 +356,7 @@ Ready. Any other Status, or a failed read, refuses with exit 2. Any other input 
 
 ## The command-guard core
 
-`../command-guard.py` (#494) runs through `launch.sh command-guard block`, with no wrapper, on every Bash call. It holds
+`../command-guard.py` runs through `launch.sh command-guard block`, with no wrapper, on every Bash call. It holds
 one fixed route table, `ROUTES`, one row per recorded miss. It is a workflow guard, not a security boundary: fixed
 lists, no bypass hunting.
 
@@ -364,7 +364,7 @@ The first route refuses `>`, `>>` (with any fd number), `tee` and `tee -a` when 
 `.plans/state-events.log`, or `$L` or `${L}` whose latest assignment in the same command is that word. The refusal
 exits 2 and names `state.sh log`. Reads of the log, `state.sh log`, `state.sh received` and writes to other files pass.
 
-The second route (#495) refuses `gh pr create`, with `-R` or `--repo` in any position, and a `gh api` POST to exactly
+The second route refuses `gh pr create`, with `-R` or `--repo` in any position, and a `gh api` POST to exactly
 `repos/<o>/<r>/pulls` (a leading `/`, one trailing `/` and a `?query` allowed). POST is what gh 2.103.3 sends: the last
 `-X` or `--method` in any case, or else POST when a `-f`, `-F`, `--raw-field`, `--field` or `--input` is given. The
 refusal exits 2 and names `open-pr.sh`. A sub-path such as `/pulls/N/reviews`, a GET, `gh stack submit` (also the push
@@ -377,7 +377,7 @@ command's program (a leading `time` or `time -p` included), or an argument of `d
 `typeset`, also behind `command -p`; for these two routes an `echo`, `env`, `sudo` or `state.sh log` argument assigns
 nothing. An appending assignment to the log variable doesn't change it.
 
-The third rule (#2301) refuses a command in which any simple command sets a variable, at any position: an assignment
+The third rule refuses a command in which any simple command sets a variable, at any position: an assignment
 word (also the appending and the subscripted forms, empty, quoted and backtick values, with or without a program) before
 the program, an assignment word among the words of `env` or `sudo` that come before the program they run, or one of
 `export`, `declare`, `local`, `readonly` or `typeset`. The positions are the start, after `;`, `&&`, `||`, `|`, `&` or a
@@ -427,28 +427,28 @@ any event log.
 
 ## The reply-times core
 
-`../reply-times.py` (#465, T10, T11) runs through `launch.sh reply-times open`, with no wrapper. `check` reports whether
+`../reply-times.py` (T10, T11) runs through `launch.sh reply-times open`, with no wrapper. `check` reports whether
 the architect's text this turn holds an "about HH:MM" time, using the library's `times.PATTERN` and `times.unfenced`,
 each string alone. It checks `last_assistant_message` first, then every text block of the current turn in
 `transcript_path`: the turn starts at the first line whose `promptId` equals the input's `prompt_id` and runs to the end
 of the lines. When no line holds the id, there's no earlier text.
 
 On a match, `main()` prints one line, `{"decision": "block", "reason": ...}`, and exits 0, so the architect keeps going
-and sends a correction (D1 A). When `stop_hook_active` is true, the stop is allowed with no output and no transcript
-read (TD-5). Input that isn't a Stop JSON object, a `transcript_path` or `prompt_id` that isn't a string and a file that
+and sends a correction. When `stop_hook_active` is true, the stop is allowed with no output and no transcript
+read. Input that isn't a Stop JSON object, a `transcript_path` or `prompt_id` that isn't a string and a file that
 doesn't exist all exit 0 silently. Any other transcript failure, or the 2-second deadline, exits 1, which
-`launch.sh open` turns into its `systemMessage`; the core never exits 2, which would trap the session (TD-6).
+`launch.sh open` turns into its `systemMessage`; the core never exits 2, which would trap the session.
 
-Known gap (D7 B): the CLI writes the transcript on a 100 ms timer, so at Stop the file can lack its newest lines, even
+Known gap: the CLI writes the transcript on a 100 ms timer, so at Stop the file can lack its newest lines, even
 the current turn's prompt line. The final message comes from `last_assistant_message`, which doesn't depend on the
 file. Earlier text not yet written isn't checked, and the core doesn't wait or retry. In 10 fires with a scripted
 model, nothing older than 0.107 seconds was unwritten; earlier text from a real model is a tool call and a model round
 trip older than the final message.
 
 The hook never sees: a stop by user interrupt (Stop doesn't run); an API-error stop (StopFailure runs, and it ignores
-hook output); text in the correction after a refusal (`stop_hook_active` is true there, TD-5); earlier text not yet
-written (S465-2's gap); earlier text above the last 4 MiB of the transcript (`hookio.TAIL`); or a subagent's text (Stop
-runs for the main agent only, TD-4). A check that can't run prints
+hook output); text in the correction after a refusal (`stop_hook_active` is true there); earlier text not yet
+written; earlier text above the last 4 MiB of the transcript (`hookio.TAIL`); or a subagent's text (Stop
+runs for the main agent only). A check that can't run prints
 `{"systemMessage": "reply-times hook failed; check skipped"}`.
 
 `run_reply_times.py` takes no path argument. What `check` decides runs in process; the routes that print or exit also

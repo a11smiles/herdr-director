@@ -30,4 +30,4 @@ The approved launcher expectation updates preserve all previous cases and output
 
 ## Shared-file edits (for the integration PR)
 
-No hook stubs or settings change. Existing stubs already resolve the source adapter paths. The task adds two runner wrappers, `.claude/hooks/tests/run_project_keys.py` and `run_project_schema.py` (byte-identical copies of the existing thin wrapper), and declares both in `.claude/scripts/preflight.py`'s `RUNNER_INPUTS`. Integration #1773/#1774 owns any pointer edits and `check-mirrors`; #2034's settings proposal stays separate.
+No hook stubs or settings change. Existing stubs already resolve the source adapter paths. The task adds two runner wrappers, `.claude/hooks/tests/run_project_keys.py` and `run_project_schema.py` (byte-identical copies of the existing thin wrapper), and declares both in `.claude/scripts/preflight.py`'s `RUNNER_INPUTS`. Integration owns any pointer edits and `check-mirrors`; the settings proposal stays separate.

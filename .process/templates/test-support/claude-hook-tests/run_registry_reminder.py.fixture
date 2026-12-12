@@ -324,7 +324,7 @@ class ReadStateTests(HookCase):
                 make()
                 context, opened = self.watched(self.state, lambda: self.context(agent(), timeout=5))
                 self.assertEqual(FALLBACK, context)
-                # Blocking is seen, not timed: under load a healthy hook can take over a second (#1212).
+                # Blocking is seen, not timed: under load a healthy hook can take over a second.
                 self.assertEqual([], opened, "the hook opened STATE.md for reading")
 
 
@@ -666,7 +666,7 @@ class LauncherTests(HookCase):
 
     def test_the_general_reminder_line_is_printed_exactly_as_written(self):
         """The launcher keeps its general-reminder line byte for byte, leading and trailing blanks and backslashes
-        included (#2301: the line's reading must not trim it). The line is swapped, in a copy of the launcher, for one
+        included (the line's reading must not trim it). The line is swapped, in a copy of the launcher, for one
         with a leading space and tab, a backslash and a trailing space, and the copy runs with no python3."""
         with open(self.hook, encoding="utf-8") as file:
             text = file.read()

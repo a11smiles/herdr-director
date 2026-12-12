@@ -1,4 +1,4 @@
-"""Tests for ../lib/times.py (#483), the message-times patterns. Each TestCase class covers one function or
+"""Tests for ../lib/times.py, the message-times patterns. Each TestCase class covers one function or
 pattern, named in its docstring. Library rows test only the library's own contract (F-ALL-5): hook behavior stays in
 run_message_times.py.
 

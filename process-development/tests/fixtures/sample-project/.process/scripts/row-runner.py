@@ -29,7 +29,7 @@ on one of four launch paths, every path absolute (the checkout's real path joine
   variables of codex.environment) and codex.portOffsetVariable, E2E_PORT and E2E_DEV_PORT for its reviewer-band
   offset in its environment.
 
-Order (the product owner's criterion 9 ruling on): one queue per resource: heavy capacity, the reviewer-
+Order : one queue per resource: heavy capacity, the reviewer-
 band offsets and the task pools. Each pass takes the waiting rows in matrix order and starts each one whose every
 resource is free and has no earlier waiting row queued on it (a row that can't start queues on each resource it is
 short of); resources free only between passes, so rows sharing a resource start in matrix order among themselves

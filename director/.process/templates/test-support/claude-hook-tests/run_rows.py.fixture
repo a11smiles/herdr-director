@@ -1,4 +1,4 @@
-"""Tests for ../lib/rows.py (#485), the STATE.md row format that ../../scripts/state.py loads, and for state.py's
+"""Tests for ../lib/rows.py, the STATE.md row format that ../../scripts/state.py loads, and for state.py's
 library bootstrap. Each TestCase class covers one function, named in its docstring. Library rows test only the
 library's own contract (F-ALL-5): state.sh's command behavior stays in ../../scripts/tests/run_state.py. Copies go in
 a fresh temporary folder, never the live repository.

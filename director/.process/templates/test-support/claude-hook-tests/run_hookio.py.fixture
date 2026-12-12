@@ -1,4 +1,4 @@
-"""Tests for ../lib/library.py's load() and ../lib/hookio.py (#483), and for the library bootstrap in the hook cores
+"""Tests for ../lib/library.py's load() and ../lib/hookio.py, and for the library bootstrap in the hook cores
 that load them. Each TestCase class covers one function, named in its docstring. Library rows test only the library's
 own contract (F-ALL-5): hook behavior stays in the hook runners. Every function gets private os or sys objects, so a
 library function that used its own import instead fails. Copies go in a fresh temporary folder, never the live
@@ -46,11 +46,11 @@ DIRECTIVE = ("Resume your existing assignment from its receipt. Route implementa
              "Director, who consults the Governor. Record application questions through the project backlog.")
 FALLBACK = "registry-reminder hook: context unavailable."
 TIMEOUT = 10
-# A swept runner that prints nothing for this long hangs (#1260). The bound is on the gap between lines, not the run:
+# A swept runner that prints nothing for this long hangs. The bound is on the gap between lines, not the run:
 # load stretches the run (run.py's 3181 hook calls), but each runner prints a line at least every few seconds of work
 QUIET = 300
 # The backstop for a swept runner that never stops printing: each runner's whole run, at 6 times run.py's 576.6 s at
-# load 190 (#1260)
+# load 190
 RUNNER_TIMEOUT = 3600
 # How often a swept run checks whether the runner itself has exited, since a child can hold its pipe open after it
 POLL = 0.05
@@ -338,21 +338,21 @@ class HasCheckedLineTests(unittest.TestCase):
 
 
 class TaskNumberTests(unittest.TestCase):
-    """hookio.task_number: the number on the one line, split on "\\n", that fully matches `Task: #NNN` (#501)."""
+    """hookio.task_number: the number on the one line, split on "\\n", that fully matches `Task: #NNN`."""
 
     def test_one_task_line_gives_its_number(self):
-        for text, number in (("Task: #501", 501), ("Task: #7", 7), ("Task: #10", 10), ("Do it.\nTask: #501", 501),
-                             ("Task: #501\nDo it.\nChecked: x", 501), ("a\n\nTask: #501\n\nb", 501),
-                             ("```\nTask: #501\n```", 501), ("Task: #501\n", 501),
-                             ("Task: 501\nTask: #502", 502)):
+        for text, number in (("Task: #123", 123), ("Task: #7", 7), ("Task: #10", 10), ("Do it.\nTask: #123", 123),
+                             ("Task: #123\nDo it.\nChecked: x", 123), ("a\n\nTask: #123\n\nb", 123),
+                             ("```\nTask: #123\n```", 123), ("Task: #123\n", 123),
+                             ("Task: 123\nTask: #456", 456)):
             with self.subTest(text=text):
                 self.assertEqual(hookio.task_number(text), number)
 
     def test_no_such_line_or_more_than_one_is_none(self):
-        for text in ("", "Do it.", "**Task:** #501", "Task: #501 (T23)", "Task: #501 ", " Task: #501",
-                     "x Task: #501", "task: #501", "TASK: #501", "Task: 501", "Task:#501", "Task:  #501",
-                     "Task: # 501", "Task: #", "Task: #0", "Task: #0501", "Task #501", "Task: #501x",
-                     "Task: #501\nTask: #502", "Task: #501\nTask: #501", "Task: #501\n```\nTask: #502\n```"):
+        for text in ("", "Do it.", "**Task:** #123", "Task: #123 (T23)", "Task: #123 ", " Task: #123",
+                     "x Task: #123", "task: #123", "TASK: #123", "Task: 123", "Task:#123", "Task:  #123",
+                     "Task: # 123", "Task: #", "Task: #0", "Task: #0123", "Task #123", "Task: #123x",
+                     "Task: #123\nTask: #456", "Task: #123\nTask: #123", "Task: #123\n```\nTask: #456\n```"):
             with self.subTest(text=text):
                 self.assertIsNone(hookio.task_number(text))
 
@@ -432,12 +432,12 @@ class SweepTests(HookCase):
     # Every run*.py in this folder but run_hookio.py, which would rerun this row.
     RUNNERS = tuple("../.process/adapters/claude/hooks/tests/" + name for name in sorted(os.listdir(here))
                     if name.startswith("run") and name.endswith(".py") and name != "run_hookio.py")
-    RUNNERS += ("scripts/tests/run_state.py",)  # run_set_status.py is left out: its __pycache__ is #424's to fix
+    RUNNERS += ("scripts/tests/run_state.py",)  # run_set_status.py is left out: its __pycache__ is tracked separately
 
     def sweep_python(self, env):
         """The first python3 on env's PATH that writes bytecode by default under -I: it prints "None False" for its
         sys.pycache_prefix and sys.dont_write_bytecode, exits 0 and prints nothing else. Apple's /usr/bin/python3
-        (Xcode's 3.9) sets sys.dont_write_bytecode under -I, so the sweep would prove nothing with it (#700). None
+        (Xcode's 3.9) sets sys.dont_write_bytecode under -I, so the sweep would prove nothing with it. None
         when no python3 on PATH does."""
         for folder in env["PATH"].split(os.pathsep):
             python = shutil.which("python3", path=folder)
@@ -784,7 +784,7 @@ class SweepTests(HookCase):
         return os.path.join(copy, "no-scripted-replace.sh")
 
     def test_run_py_s_deadline_row_passes_a_hook_that_waits(self):
-        # 4 s asleep after the deadline is set stands in for load: it isn't work, so it mustn't count (#1260)
+        # 4 s asleep after the deadline is set stands in for load: it isn't work, so it mustn't count
         done = self.run_py(self.core_copy("DEADLINE = time.monotonic() + 2.0\ntime.sleep(4)"))
         lines = self.deadline_lines(done)
         self.assertEqual(len(lines), 1, lines)
@@ -792,7 +792,7 @@ class SweepTests(HookCase):
 
     def test_run_py_s_deadline_row_fails_a_hook_past_its_deadline(self):
         # The 10 s row sleeps 9 s first, as a loaded machine leaves a hook little CPU: a deadline on elapsed time
-        # would leave it about 1 s of work, under the bound (#1260)
+        # would leave it about 1 s of work, under the bound
         for line in ("DEADLINE = time.monotonic() + 10.0\ntime.sleep(9)", "DEADLINE = time.monotonic() + 30.0"):
             with self.subTest(line=line):
                 shutil.rmtree(os.path.join(self.tmp, "hooks"), ignore_errors=True)
@@ -846,7 +846,7 @@ class SweepTests(HookCase):
         python = self.sweep_python(env)
         self.assertIsNotNone(python, "no python3 on PATH writes bytecode by default: %s" % env["PATH"])
         self.assertEqual(self.bytecode_flags(python, env), (0, "None False\n", ""), python)
-        # Its folder first, so the hooks the runners start run under it too, not Apple's slower stub (#700)
+        # Its folder first, so the hooks the runners start run under it too, not Apple's slower stub
         env["PATH"] = os.path.dirname(python) + os.pathsep + env["PATH"]
         copy = os.path.join(sweep, ".claude")
         repository = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(hooks))))
@@ -857,13 +857,13 @@ class SweepTests(HookCase):
         shutil.copytree(os.path.join(repository, ".process"), os.path.join(sweep, ".process"), symlinks=True,
                         ignore=shutil.ignore_patterns("__pycache__", "evidence", "verification", "sql-pair"))
         # run_reply_times.py's InstructionRuleTests read the repository's instructions and run the mirror check over
-        # them and the Copilot files (#2315), so the sweep repository holds those too.
+        # them and the Copilot files, so the sweep repository holds those too.
         for name in ("CLAUDE.md", "AGENTS.md"):
             shutil.copy2(os.path.join(repository, name), os.path.join(sweep, name))
         shutil.copytree(os.path.join(repository, ".github"), os.path.join(sweep, ".github"), symlinks=True)
         self.commit_fixture(sweep, env)  # run_launch.py reads the committed file modes
         for runner in self.RUNNERS:  # one after another: run.py has timing bounds that load can break
-            # -u, so each line reaches the quiet limit's pipe as it's printed (#1260); it doesn't change bytecode
+            # -u, so each line reaches the quiet limit's pipe as it's printed; it doesn't change bytecode
             done = self.run_runner([python, "-I", "-u", os.path.join(copy, runner)], env)
             self.assertEqual(done.code, 0, (runner, done.out[-2000:], done.err))
         found = [os.path.relpath(folder, sweep) for folder, names, _ in os.walk(sweep) if "__pycache__" in names]
@@ -871,7 +871,7 @@ class SweepTests(HookCase):
 
 
 class GuardrailTests(HookCase):
-    """guardrail-integrity, run from a committed copy of the hooks, reports a changed library file (#483)."""
+    """guardrail-integrity, run from a committed copy of the hooks, reports a changed library file."""
 
     def test_a_changed_library_file_stops_the_session(self):
         copy = os.path.join(self.project, ".claude", "hooks")

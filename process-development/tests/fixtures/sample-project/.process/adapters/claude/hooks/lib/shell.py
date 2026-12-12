@@ -50,7 +50,7 @@ class Heredocs:
     def __init__(self, text):
         self.text, self.exact, self.stripped, self.unbroken = text, None, None, {}
         self.pending = []  # (delimiter, strips_tabs, quoted) of bodies that start at the next newline
-        self.expanded = []  # the text of each unquoted body the last skip passed, which Bash expands (QA r2 N4)
+        self.expanded = []  # the text of each unquoted body the last skip passed, which Bash expands
 
     def skip(self, start):
         """The offset after the pending bodies that start at offset start. If any terminator is missing,
@@ -117,7 +117,7 @@ def backslashes_before(text, i):
 
 def starts_comment(text, i):
     """Whether the # at offset i starts a comment: it begins a word. Bash removes each backslash-newline pair before it
-    reads, so a\\<newline># is the word a#, and an escaped separator (a\\ #) stays in the word (Copilot r1)."""
+    reads, so a\\<newline># is the word a#, and an escaped separator (a\\ #) stays in the word."""
     while i >= 2 and text[i - 1] == "\n" and backslashes_before(text, i - 1) % 2 == 1:
         i -= 2
     return i >= 1 and text[i - 1] in COMMENT_STARTERS and backslashes_before(text, i - 1) % 2 == 0
@@ -228,7 +228,7 @@ PLAIN_TICKS = re.compile(r"[^\s'\"\\#();<>|&`]+")  # PLAIN without the backtick,
 
 
 class SubstitutionError(ValueError):
-    """A $( ) pair whose quotes never close, so where it ends can't be told; the guard refuses it (Copilot r1)."""
+    """A $( ) pair whose quotes never close, so where it ends can't be told; the guard refuses it."""
 
 
 def skip_ticks(body, i):
@@ -334,10 +334,9 @@ def tokens(text, deadline, literal="$", dollar_quotes=False, backticks=False, su
     unquoted expansion stays $ or a backquote (command-guard). With backticks, an unquoted,
     unescaped backtick is a ("s", "`") separator, as $( is one (command-guard); quoted ones stay text, and without
     it a backtick is a character of a word, which no-scripted-replace's cases record. With substitutions, each $( ) and
-    backtick pair inside a double-quoted word is also a command, as Bash runs it (command-guard, QA r1 F8): once
+    backtick pair inside a double-quoted word is also a command, as Bash runs it (command-guard): once
     the command that holds the word ends, its text is yielded between ("s", "$(") and ("s", ")") (or two ("s", "`")),
-    read with the same options; so is each pair in the body of a heredoc whose delimiter has no quote or backslash (QA r2
-    N4), right after the newline that ends the command holding the heredoc. Single quotes, an escaped $ or backtick, the
+    read with the same options; so is each pair in the body of a heredoc whose delimiter has no quote or backslash, right after the newline that ends the command holding the heredoc. Single quotes, an escaped $ or backtick, the
     body of a heredoc with a quoted delimiter and the text after bash -c, sh -c or eval stay text. Without it the quoted word is text, which no-scripted-replace's cases record."""
     plain_pattern = PLAIN_TICKS if backticks else PLAIN
     deferred = []  # the ("$(" or "`", text) of each substitution in a double-quoted word, read after the command holding it

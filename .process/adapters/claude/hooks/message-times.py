@@ -1,6 +1,5 @@
-"""PreToolUse hook core (Agent|SendMessage): refuse an "about HH:MM" time in a message or prompt (P1-75), and
-a "received by HH:MM" time written after an agent message arrived without a new lone `date` call (P1-77,
-P1-78). Run through message-times.sh.
+"""PreToolUse hook core (Agent|SendMessage): refuse an "about HH:MM" time in a message or prompt, and
+a "received by HH:MM" time written after an agent message arrived without a new lone `date` call. Run through message-times.sh.
 
 The input on stdin must be a JSON object with an object tool_input; anything else exits 2 with UNREADABLE on
 stderr. A tool other than exactly Agent or SendMessage exits 0. For Agent it checks prompt and description; for

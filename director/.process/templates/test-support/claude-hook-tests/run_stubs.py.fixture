@@ -1,4 +1,4 @@
-"""Tests for the stubs at .claude/hooks/ (#1771): each file the settings name runs the Claude adapter's hook of the
+"""Tests for the stubs at .claude/hooks/: each file the settings name runs the Claude adapter's hook of the
 same name, passes its arguments, stdin and exit code through, and fails the way its hook's policy says when the adapter
 file is missing. Fixtures are temporary checkouts; the real stubs are copied into them.
 

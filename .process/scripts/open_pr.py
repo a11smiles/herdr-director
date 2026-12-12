@@ -18,13 +18,13 @@ branch (read in the current folder) must be issue-<task>-<name>; a branch named 
 detached HEAD, is refused before any other gh call (open_pr.py:359 branch_refusal, the last refusal before
 stack_view :362; name match :271).
 
-The script chooses the base itself and has no base option (ruling Q4). A branch is in a gh stack when `gh stack view
+The script chooses the base itself and has no base option. A branch is in a gh stack when `gh stack view
 --json` succeeds (ruling N1). On a stacked branch, a `--base <branch>` or `--base=<branch>` argument is refused before
 any other gh call; outside any stack it is an unknown argument, which prints the usage.
 
 A current branch that already has an open or merged PR (on a stacked branch, its pr entry in the stack view; outside
 any stack, `gh pr status`'s currentBranch) gets no new PR, no gh stack submit and no gh pr edit: that PR is read back
-as below and no Status is set (ruling Q10). Otherwise, on a stacked branch, the PR is refused if any other branch
+as below and no Status is set. Otherwise, on a stacked branch, the PR is refused if any other branch
 in the stack has no open or merged PR yet (ruling R3); otherwise `gh stack submit --auto --open` runs, then `gh pr
 edit <pr> --title <title> --body-file <body-file>` on the current branch's PR, read from a second stack view (ruling
 Q8). Outside a stack, repository.defaultBranch supplies the PR base (main by default). The branch may start there
@@ -33,7 +33,7 @@ or on another open PR's head. The current branch must merge cleanly with the con
 base and mergeable state.
 
 Then the PR's closingIssuesReferences are read back: unless they are exactly the issues the body closes, in any order
-and possibly none, the PR is left open, its number is printed and no task is set Complete (ruling Q7). A PR
+and possibly none, the PR is left open, its number is printed and no task is set Complete. A PR
 with none is accepted too when, for each issue the body closes, it is open, based on another open PR's head branch,
 and its body closes that issue (set_status.queued_prs): GitHub fills closingIssuesReferences only for PRs based on the
 default branch. Then each unresolved review thread on the PR (every page of them, read through pageInfo) is
@@ -195,7 +195,7 @@ def has_pr(branch):
 
 
 def unsubmitted_refusal(branches):
-    """Why the stack can't be submitted, or None: another branch in it has no PR yet (ruling Q8; has_pr)."""
+    """Why the stack can't be submitted, or None: another branch in it has no PR yet."""
     missing = [b["name"] for b in branches if not b["isCurrent"] and not has_pr(b)]
     if missing:
         return "the stack's %s has no open or merged PR yet; open it first, in stack order" % ", ".join(missing)
@@ -203,7 +203,7 @@ def unsubmitted_refusal(branches):
 
 
 def existing_pr(out):
-    """The URL of the current branch's open or merged PR (has_pr), or None (ruling Q10). Outside any stack (`out` is
+    """The URL of the current branch's open or merged PR (has_pr), or None. Outside any stack (`out` is
     None) it is gh pr status's currentBranch, which gh leaves out for a branch without a PR; on a stacked branch it is
     the current branch's pr entry in the stack view output `out`."""
     if out is None:
@@ -241,7 +241,7 @@ def new_pr(out, title, body_file):
 
 def submit_pr(title, body_file):
     """The URL of the current branch's PR, opened by `gh stack submit --auto --open` and then given the title and body
-    file by `gh pr edit` (ruling Q8). The PR is read from a second `gh stack view --json`; a missing or closed one is
+    file by `gh pr edit`. The PR is read from a second `gh stack view --json`; a missing or closed one is
     no PR (has_pr)."""
     set_status.gh("stack", "submit", "--auto", "--open", parse=False)
     current = [b for b in stack_branches(set_status.gh("stack", "view", "--json", parse=False)) if b["isCurrent"]]
@@ -321,7 +321,7 @@ def merge_state(url):
 
 def references_refusal(closed, pr):
     """Why the PR's closing references aren't exactly the issues the body closes (`closed`, which may be none), in
-    any order, or None (ruling Q7). A PR with none that set_status.queued_prs lists for each closed issue (an
+    any order, or None. A PR with none that set_status.queued_prs lists for each closed issue (an
     open PR queued on another open PR, whose body closes it) is accepted too: GitHub fills closingIssuesReferences
     only for PRs based on the default branch."""
     found = ["%s/%s#%d" % (ref["repository"]["owner"]["login"], ref["repository"]["name"], ref["number"])
@@ -462,7 +462,7 @@ def base_option(args):
 
 
 def base_refusal():
-    """A base option is refused on a stacked branch, with exit 2 (ruling Q4); outside any stack it is an unknown
+    """A base option is refused on a stacked branch, with exit 2; outside any stack it is an unknown
     argument, which prints the usage and exits 1, as before the stack path."""
     if stack_view() is None:
         print(USAGE, file=sys.stderr)

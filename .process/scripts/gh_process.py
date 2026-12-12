@@ -115,7 +115,7 @@ OWNER_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 
 def product_owner_login(data):
     """The product owner's GitHub login in `data`, a parsed project.json (delivery-check passes main's head's, so a
-    PR can't name its own owner;, Question): its productOwnerLogin, or None when the key is absent. Data
+    PR can't name its own owner, Question): its productOwnerLogin, or None when the key is absent. Data
     that isn't an object, or a value that isn't a string or isn't a GitHub login, is a Failure."""
     if not isinstance(data, dict):
         raise Failure("project.json isn't a JSON object")

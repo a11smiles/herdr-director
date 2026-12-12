@@ -931,7 +931,7 @@ def hook_admission(event):
     """Check one Claude Bash event using the same version and bytes as the native reviewer."""
     command=event.get("tool_input",{}).get("command","")
     match=re.search(r"(?<![\w-])plan[-_]review(?:\.py)?[\"']?\s+[\"']?(submit|revise|conform)\b",command)
-    asking="director-ask" in command or "tools/ask.sh" in command
+    asking="director-ask" in command
     if not match and not asking:
         return
     os.chdir(event.get("cwd","."))

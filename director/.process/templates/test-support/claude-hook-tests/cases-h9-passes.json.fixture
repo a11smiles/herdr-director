@@ -94,6 +94,6 @@
   ["pass", "echo \"(sed -i)\"", "qa-h9 passes#97"],
   ["pass", "echo '(' && echo ')'", "qa-h9 passes#98"],
   ["pass", "ls\r\necho sed -i", "qa-h9 passes#99"],
-  ["pass", "git log --format='%h %s' | grep -i 'sed -i'", "qa-h9 passes#100"],
-  ["pass", "find . -name '*.md' -exec grep -l 'sed -i' {} +", "qa-h9 passes#101"]
+  ["pass", "git log --format='%h %s' | grep -i 'sed -i'", "qa-h9 passes 100"],
+  ["pass", "find . -name '*.md' -exec grep -l 'sed -i' {} +", "qa-h9 passes 101"]
 ]
