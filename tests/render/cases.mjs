@@ -172,6 +172,20 @@ roi.R.model = build(30, { inference, ledger }, { apiEquivalent: {} }); render(ro
   check("commit notes: coverage, the agents that made them, and commits without a note", all.includes("have an agent note") && all.includes("high") && all.includes("LATEST COMMITS WITHOUT A NOTE"));
   check("the old ROI chart is gone from ROI (it lives here)", !/Agent-authored share/.test(await (async () => { setCfg({ repos: [{ repo: "o/app" }] }); roi.R.model = build(30, { prs: prs.slice(0, 5).map((p) => ({ ...p, createdAt: now - 5 * DAYMS })) }, full); let t; render({ render() { t = roiView.render.call(this, cx); return t; } }, "roi: without the retained chart", 30); treeOf.roi = t; return textOf(t); })()));
   { let row = null; walk(treeOf.roi, (st) => { if (st.kids.some((k) => k?.__st?.id === "roi-u")) row = st; }); check("ROI's headline tiles stretch to the tallest one too", Boolean(row?.calls.some(([n]) => n === "items_stretch"))); }
+  // The checks' count column: every row shares one width, wide enough for the longest label ("125 of 126 passed").
+  // With 1-, 2- and 3-digit counts the width must grow with the digits (a fixed 116 px wrapped three-digit counts).
+  for (const w of [9, 99, 999]) {
+    const full = buildCompliance({ now, periodDays: 30, prs, commits });
+    full.prs.withMeta = w;
+    full.assessments.checks = [1, Math.min(w, 42), w].map((passed, i) => ({ name: `check ${i}`, passed, notRun: 0, failed: 0 }));
+    state.C.model = full; state.C.key = 30;
+    draw(`compliance: checks at ${w} PRs`);
+    const cols = [];
+    walk(treeOf.full, (st) => { const call = (n) => st.calls.find(([m]) => m === n)?.[1][0]; if (call("font_family") === "JetBrains Mono" && typeof st.kids[0] === "string" && /\bof [\d,]+ passed$/.test(st.kids[0])) cols.push({ width: call("w"), label: st.kids[0] }); });
+    const longest = Math.max(...cols.map((c) => c.label.length));
+    check(`count column at ${String(w).length} digits: one width on every row, wide enough for its longest label`,
+      cols.length === 3 && new Set(cols.map((c) => c.width)).size === 1 && cols.every((c) => c.width >= longest * 7.2) && cols[0].width < longest * 7.2 + 12, JSON.stringify(cols));
+  }
   state.C.model = buildCompliance({ now, periodDays: 30, prs: [], commits: [] }); state.C.key = 30;
   const empty = draw("compliance: nothing merged");
   check("an empty period says so instead of showing zeros as data", empty.includes("No merged task PRs in this period") && empty.includes("No commits read"));

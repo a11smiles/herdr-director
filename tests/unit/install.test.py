@@ -53,6 +53,38 @@ class Install(unittest.TestCase):
         self.assertIn("installed mods/director/lib/ghsync.js", r.stdout)
         self.assertEqual(len([l for l in r.stdout.splitlines() if l.startswith("installed ")]), 1)
 
+    def test_a_mod_file_the_release_dropped_is_removed_and_store_js_is_still_last(self):
+        run(self.home)
+        stale = os.path.join(self.home, "mods/director/views/dropped-view.js")
+        os.makedirs(os.path.dirname(stale), exist_ok=True)
+        os.makedirs(os.path.join(self.home, "mods/director/old-dir"))
+        open(os.path.join(self.home, "mods/director/old-dir/x.js"), "w").close()
+        open(stale, "w").close()
+        r = run(self.home)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(stale))
+        self.assertFalse(os.path.exists(os.path.join(self.home, "mods/director/old-dir")), "an emptied folder goes too")
+        self.assertIn("removed mods/director/views/dropped-view.js (no longer shipped)", r.stdout)
+        self.assertTrue(r.stdout.strip().splitlines()[-1].startswith("saved mods/director/lib/store.js last"), r.stdout)
+        self.assertTrue(os.path.exists(os.path.join(self.home, "mods/director/views")), "shipped folders stay")
+
+    def test_a_dropped_director_script_goes_but_user_data_and_other_trees_stay(self):
+        run(self.home)
+        d = os.path.join(self.home, "director")
+        keep = [os.path.join(d, "config.json"), os.path.join(d, "cache/github/o__r.json"), os.path.join(self.home, "mods/other-mod/main.js")]
+        for k in keep:
+            os.makedirs(os.path.dirname(k), exist_ok=True)
+            open(k, "w").write("data")
+        stale = os.path.join(d, "bin/old-helper")
+        open(stale, "w").write("x")
+        r = run(self.home)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(stale))
+        self.assertIn("removed director/bin/old-helper (no longer shipped)", r.stdout)
+        for k in keep:
+            self.assertEqual(open(k).read(), "data", k)
+        self.assertTrue(os.path.exists(os.path.join(d, "bin/director-ask")))
+
     def test_skips_python_caches(self):
         run(self.home)
         self.assertFalse(os.path.exists(os.path.join(self.home, "director/bin/__pycache__")))

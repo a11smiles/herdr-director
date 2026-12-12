@@ -232,5 +232,52 @@ await test("a snapshot that can't be saved is an error for that repository, not 
   assert.match(out["o/r"].error ?? "", /out of memory/);
 });
 
+await test("a failed save is retried by the next sync, which also tells the listeners about the change", async () => {
+  const gh = fakeGitHub({ prs: [pr(1)], issues: [] });
+  let failing = false;
+  const write = gh.deps.writeTextFile;
+  gh.deps.writeTextFile = async (p, t) => { if (failing) throw new Error("ENOSPC"); return write(p, t); };
+  const s = createSync(gh.deps);
+  const heard = [];
+  s.onSynced((r) => heard.push(r));
+  await s.syncAll(["o/r"], NOW);                                   // full read, saved
+  heard.length = 0;
+  gh.prs[0] = pr(1, { title: "renamed", updatedAt: "2026-11-20T12:05:00Z" });
+  failing = true;                                                  // the save fails, and so does the error path's own save
+  const bad = await s.syncAll(["o/r"], NOW + 2 * 60000);
+  assert.match(bad["o/r"].error, /ENOSPC/);
+  assert.equal(JSON.parse(gh.files["/cache/o__r.json"]).prs[1].title, "PR 1", "disk still has the old data");
+  assert.deepEqual(heard, [], "nobody was told while it was unsaved");
+  failing = false;
+  const next = await s.syncAll(["o/r"], NOW + 4 * 60000);          // nothing new on GitHub
+  assert.equal(next["o/r"].error, undefined);
+  assert.equal(JSON.parse(gh.files["/cache/o__r.json"]).prs[1].title, "renamed", "the retry saved the change");
+  assert.deepEqual(heard, ["o/r"], "listeners told once, after the save");
+  await s.syncAll(["o/r"], NOW + 6 * 60000);
+  assert.deepEqual(heard, ["o/r"], "and not again once reconciled");
+});
+
+await test("concurrent loads of one repository share one snapshot object", async () => {
+  const gh = fakeGitHub({ prs: [pr(1)] });
+  await createSync(gh.deps).syncRepo("o/r", NOW);
+  const s = createSync(gh.deps);
+  const [a, b] = await Promise.all([s.load("o/r"), s.load("o/r")]);
+  assert.equal(a, b);
+  assert.equal(s.G.repos["o/r"], a);
+});
+
+await test("loadAll during a running syncAll does not replace the snapshot being synced", async () => {
+  const gh = fakeGitHub({ prs: [pr(1), pr(2)] });
+  await createSync(gh.deps).syncRepo("o/r", NOW);
+  const s = createSync(gh.deps);
+  gh.prs.push(pr(3, { createdAt: "2026-11-20T12:06:00Z", updatedAt: "2026-11-20T12:06:00Z" }));
+  const running = s.syncAll(["o/r"], NOW + 2 * 60000);
+  const loaded = await s.loadAll(["o/r"]);
+  assert.deepEqual(loaded, [], "skipped while a sync is running");
+  await running;
+  assert.deepEqual(s.prs("o/r").map((p) => p.number).sort(), [1, 2, 3], "the synced snapshot is the one views read");
+  assert.equal(JSON.parse(gh.files["/cache/o__r.json"]).prs[3].number, 3);
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

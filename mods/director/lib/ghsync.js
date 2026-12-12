@@ -53,27 +53,38 @@ export function createSync(deps) {
   // Memory matters: mods share one 256 MiB engine, and a large snapshot is ~18 MiB parsed and ~12 MiB as text. So
   // only the parsed snapshot is kept (never its text), and it's written only when something changed (or every
   // SAVE_IDLE, so a restart resumes from near now), not on every two-minute sync.
-  const G = { repos: {}, busy: false, listeners: new Set(), savedAt: {} };
+  // dirty: a repository whose in-memory snapshot holds a change not yet saved; unannounced: one whose change the
+  // listeners haven't been told about. Both are cleared only after a successful save, so a failed save (a full
+  // disk) is retried by the next sync, which then also tells the listeners. loading: one read of a file per repository.
+  const G = { repos: {}, busy: false, listeners: new Set(), savedAt: {}, dirty: {}, unannounced: {}, loading: {} };
   const q = (s) => JSON.stringify(s);
   const path = (repo) => `${deps.dir()}/${repo.replace("/", "__")}.json`;
   const empty = (repo) => ({ schemaVersion: SCHEMA, repo, since: null, syncedAt: 0, fullAt: 0, typesAt: 0, revertsAt: 0, prs: {}, issues: {}, types: {}, reverts: [] });
 
-  async function load(repo) {
-    if (G.repos[repo]) return G.repos[repo];
-    let snap = null;
-    try {
-      const text = await deps.readTextFile(path(repo));
-      snap = text ? JSON.parse(text) : null;
-    } catch { snap = null; }
-    G.repos[repo] = snap?.schemaVersion === SCHEMA && snap.repo === repo ? snap : empty(repo);
-    G.savedAt[repo] = G.repos[repo].syncedAt;
-    return G.repos[repo];
+  /** The repository's snapshot object. Concurrent calls share one read, so there is only ever one object per repository. */
+  function load(repo) {
+    if (G.repos[repo]) return Promise.resolve(G.repos[repo]);
+    return G.loading[repo] ??= (async () => {
+      let snap = null;
+      try {
+        const text = await deps.readTextFile(path(repo));
+        snap = text ? JSON.parse(text) : null;
+      } catch { snap = null; }
+      G.repos[repo] = snap?.schemaVersion === SCHEMA && snap.repo === repo ? snap : empty(repo);
+      G.savedAt[repo] = G.repos[repo].syncedAt;
+      return G.repos[repo];
+    })().finally(() => { delete G.loading[repo]; });
   }
 
   /** Writes the snapshot. A failure (e.g. out of memory) is thrown: it shows as this repository's error. */
   async function save(repo, now = Date.now()) {
     await deps.writeTextFile(path(repo), JSON.stringify(G.repos[repo]));
     G.savedAt[repo] = now;
+    delete G.dirty[repo];
+  }
+  function announce(repo) {
+    delete G.unannounced[repo];
+    for (const f of G.listeners) { try { f(repo); } catch { /* a listener's problem */ } }
   }
 
 
@@ -139,6 +150,7 @@ export function createSync(deps) {
     }
     if (full) { s.fullAt = now; s.since = now - BACKFILL_DAYS * DAY; }
     s.syncedAt = now;
+    if (changed || full) { G.dirty[repo] = true; G.unannounced[repo] = true; }
     let extra = false; // types or reverts were read again
     // Issue types (colors) change rarely; revert commits pushed without a PR, every half hour.
     if (now - s.typesAt >= TYPES_EVERY) {
@@ -146,7 +158,7 @@ export function createSync(deps) {
         const [owner, name] = repo.split("/");
         const d = await deps.graphql(`query { repository(owner: ${q(owner)}, name: ${q(name)}) { issueTypes(first: 25) { nodes { name color } } } }`);
         s.types = Object.fromEntries((d?.repository?.issueTypes?.nodes ?? []).filter((x) => x?.name).map((x) => [x.name, x.color ?? "GRAY"]));
-        s.typesAt = now; extra = true;
+        s.typesAt = now; extra = true; G.dirty[repo] = true;
       } catch { /* keep the last */ }
     }
     if (now - s.revertsAt >= REVERTS_EVERY) {
@@ -154,12 +166,12 @@ export function createSync(deps) {
         const r = await deps.exec("gh", ["api", "-X", "GET", "search/commits", "-f", `q=repo:${repo} revert committer-date:>=${isoDay(now - BACKFILL_DAYS * DAY)}`, "-f", "per_page=100"], { timeout: 60000 });
         if (r.code === 0) {
           s.reverts = (JSON.parse(r.stdout).items ?? []).map((c) => ({ sha: c.sha, message: c.commit?.message ?? "", date: c.commit?.committer?.date ?? null, url: c.html_url }));
-          s.revertsAt = now; extra = true;
+          s.revertsAt = now; extra = true; G.dirty[repo] = true;
         }
       } catch { /* next time */ }
     }
-    if (changed || full || extra || now - (G.savedAt[repo] ?? 0) >= SAVE_IDLE) await save(repo, now);
-    if (changed || full) for (const f of G.listeners) { try { f(repo); } catch { /* a listener's problem */ } }
+    if (G.dirty[repo] || now - (G.savedAt[repo] ?? 0) >= SAVE_IDLE) await save(repo, now);
+    if (G.unannounced[repo]) announce(repo);
     return { changed, full };
   }
 
@@ -185,9 +197,10 @@ export function createSync(deps) {
 
   /** Loads the saved snapshots (no network), so views can show the last data at once, before any sync. */
   async function loadAll(repos) {
+    if (G.busy) return []; // a sync is running: it loads (and then owns) each snapshot itself
     const loaded = [];
     for (const r of [...new Set(repos)].filter(Boolean)) { const snap = await load(r); if (snap.syncedAt) loaded.push(r); }
-    for (const r of loaded) for (const f of G.listeners) { try { f(r); } catch { /* a listener's problem */ } }
+    for (const r of loaded) announce(r);
     return loaded;
   }
 
