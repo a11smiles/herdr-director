@@ -132,6 +132,7 @@ class StartRoutingTests(unittest.TestCase):
         box = self.root/"box"
         self.enter(patch("runtime.director_channel.mailbox", return_value=box))
         invoke = self.enter(patch("subprocess.run"))
+        invoke.return_value.returncode=0
         invoke.return_value.stdout=json.dumps({"bootstrap":{"action":{"next":"route-owner-decision",
             "issue":413,"reason":"stage limit reached"}}})
         self.assertEqual(self.route(self.root,"t2"),
@@ -140,6 +141,17 @@ class StartRoutingTests(unittest.TestCase):
         self.assertEqual(invoke.call_args.args[0],[self.root/".process/bin/process-director","start"])
         self.assertEqual(invoke.call_args.kwargs["env"]["PROCESS_DIRECTOR_REQUESTS"],str(box/"requests"))
         self.assertFalse(any(call.args[0][:2]==["hc","send"] for call in self.command.call_args_list))
+
+    def test_a_refused_start_reports_the_directors_reason(self):
+        launch = {"caller": "identity","terminal":"t2","id":"receipt"}
+        self.replies = [self.caller, {"state":{"owner":None}}, {"machine":"local","state":"owned","terminal":"t2"},
+                        {"state":{"directorLaunch":launch}}, dict(self.caller,labels={"process.director":"receipt"})]
+        self.enter(patch("runtime.director_channel.mailbox", return_value=self.root/"box"))
+        invoke = self.enter(patch("subprocess.run"))
+        invoke.return_value.returncode=1
+        invoke.return_value.stderr=b"noise\npre-start sizing could not confirm the Task\n"
+        with self.assertRaisesRegex(ValueError,"the Director refused start: pre-start sizing could not confirm the Task"):
+            self.route(self.root,"t2")
 
 
 if __name__=="__main__":
