@@ -967,8 +967,6 @@ class PoolLeaseTests(Leasing):
                 os.rename(os.path.join(legacy, name), os.path.join(local, name))
             os.rmdir(legacy)
             os.symlink(local, legacy)
-            for name in ("sql-lease.py", "sql_cleanup.py"):
-                shutil.copy2(os.path.join(ROOT, "tools", name), local)
         with unittest.mock.patch.dict(os.environ, PROCESS_PROJECT_ROOT=self.root):
             code, output = self.run_all()
         self.assertEqual(code, 0, output)

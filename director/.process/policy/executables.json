@@ -67,8 +67,8 @@
   "scripts/run_checks.py": ["test_retained_entrypoints.WrapperTests.test_installed_check_runner_resolves_project_callbacks_before_selecting_the_suite"],
   "scripts/check-instructions.sh": ["test_retained_entrypoints.WrapperTests.test_instruction_checker_uses_the_selected_project_and_reports_its_broken_local_link"],
   "scripts/check_instructions.py": ["test_retained_entrypoints.WrapperTests.test_instruction_checker_uses_the_selected_project_and_reports_its_broken_local_link"],
-  "scripts/check-mirrors.sh": ["test_retained_entrypoints.WrapperTests.test_installed_mirror_and_switch_checkers_read_the_named_project"],
-  "scripts/check_mirrors.py": ["test_retained_entrypoints.WrapperTests.test_installed_mirror_and_switch_checkers_read_the_named_project"],
+  "scripts/check-mirrors.sh": ["test_retained_entrypoints.WrapperTests.test_installed_mirror_and_switch_checkers_read_the_named_project", "retained.check-mirrors"],
+  "scripts/check_mirrors.py": ["test_retained_entrypoints.WrapperTests.test_installed_mirror_and_switch_checkers_read_the_named_project", "retained.check-mirrors"],
   "scripts/check-test-switches.sh": ["test_retained_entrypoints.WrapperTests.test_installed_mirror_and_switch_checkers_read_the_named_project"],
   "scripts/check_test_switches.py": ["test_retained_entrypoints.WrapperTests.test_installed_mirror_and_switch_checkers_read_the_named_project"],
   "scripts/test-slot": [
@@ -186,8 +186,10 @@
   ],
   "scripts/suite-split": ["test_retained_entrypoints.WrapperTests.test_shared_suite_split_refuses_duplicate_work"],
   "scripts/suite-split.py": ["test_retained_entrypoints.WrapperTests.test_shared_suite_split_refuses_duplicate_work"],
-  "scripts/sql-lease": ["test_retained_entrypoints.WrapperTests.test_shared_sql_lease_selects_project_before_running_command"],
-  "scripts/sql-lease.py": ["test_retained_entrypoints.WrapperTests.test_shared_sql_lease_selects_project_before_running_command"],
+  "scripts/sql-lease": ["test_retained_entrypoints.WrapperTests.test_shared_sql_lease_selects_project_before_running_command", "retained.sql-lease"],
+  "scripts/sql-lease.py": ["test_retained_entrypoints.WrapperTests.test_shared_sql_lease_selects_project_before_running_command", "retained.sql-lease", "retained.sql-allocator-clock"],
+  "scripts/sql_cleanup.py": ["retained.sql-cleanup"],
+  "scripts/move_map.py": ["retained.move-map"],
   "scripts/heavy-lock": ["test_retained_entrypoints.WrapperTests.test_shared_heavy_lock_runs_only_with_its_callers_project_policy"],
   "scripts/heavy-lock.py": ["test_retained_entrypoints.WrapperTests.test_shared_heavy_lock_runs_only_with_its_callers_project_policy"],
   "scripts/train-record.py": [

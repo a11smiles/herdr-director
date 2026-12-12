@@ -412,6 +412,8 @@
   "scripts/row-timing.py",
   "scripts/sql-lease",
   "scripts/sql-lease.py",
+  "scripts/sql_cleanup.py",
+  "scripts/move_map.py",
   "scripts/status_write.py",
   "scripts/suite-split",
   "scripts/suite-split.py",

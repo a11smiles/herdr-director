@@ -408,6 +408,21 @@ class ResourceTests(CleanupCase):
         code, again, _ = self.finish()
         self.assertEqual((code, again[:2]), (0, ["already gone pooled %s" % second, "already gone failing-remove %s" % first]))
 
+    def test_a_kit_script_marker_runs_the_installed_script_and_a_missing_one_cannot_start(self):
+        self.start()
+        shown = self.root / "shown"
+        probe = ["python3", "-I", "-B", "@process/scripts/train_project.py"]
+        self.cleanup["kinds"].update({
+            "kit": {**FILE_KIND, "remove": ["sh", "-c", 'rm -rf "$0"', "{name}"], "check": probe + ["{name}"]},
+            "missing": {**FILE_KIND, "remove": ["python3", "@process/scripts/absent-script.py", "{name}"]}})
+        self.write_project()
+        shown.write_text("x")
+        self.register("kit", str(shown))
+        self.register("missing", str(shown))
+        code, lines, _ = self.finish()
+        self.assertEqual(code, 2)
+        self.assertRegex("\n".join(lines), r"missing invalid installed script|cannot start: .*absent-script")
+
     def test_more_than_thirty_eight_items_are_folded_into_the_detail_file(self):
         self.start()
         for number in range(41):
