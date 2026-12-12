@@ -393,27 +393,35 @@ def parse(args):
     return options, (positional[0] if positional else None)
 
 
+def check_pushed(root, project, options, head=None):
+    """0 when every non-default branch the pre-push hook is pushing passes, else 1; 0 for nothing to check."""
+    pushed = pushed_branches(sys.stdin.read())
+    if not pushed:
+        return 0
+    base, default = base_ref(root, project[0], options.get("base"))
+    ok = True
+    for branch, sha, remote in pushed:
+        if branch != default:
+            ok = report(branch, check_branch(root, project, branch, sha, base, None, remote)) and ok
+    return 0 if ok else 1
+
+
+def check_current(root, project, options, head=None):
+    """0 when the named (or current) branch up to `head` passes, else 1."""
+    base, _ = base_ref(root, project[0], options.get("base"))
+    branch = options.get("branch") or git(root, "symbolic-ref", "--short", "HEAD", codes=(0, 128)).stdout.strip()
+    if not branch:
+        raise Failure("HEAD is detached; pass --branch")
+    outcome = check_branch(root, project, branch, head or "HEAD", base, options.get("body-file"))
+    return 0 if report(branch, outcome) else 1
+
+
 def main(args):
     try:
         options, head = parse(args)
         root = run(["git", "rev-parse", "--show-toplevel"]).stdout.strip()
         project = load_project(root)
-        if "pre-push" in options:
-            pushed = pushed_branches(sys.stdin.read())
-            if not pushed:
-                return 0
-            base, default = base_ref(root, project[0], options.get("base"))
-            ok = True
-            for branch, sha, remote in pushed:
-                if branch != default:
-                    ok = report(branch, check_branch(root, project, branch, sha, base, None, remote)) and ok
-            return 0 if ok else 1
-        base, _ = base_ref(root, project[0], options.get("base"))
-        branch = options.get("branch") or git(root, "symbolic-ref", "--short", "HEAD", codes=(0, 128)).stdout.strip()
-        if not branch:
-            raise Failure("HEAD is detached; pass --branch")
-        outcome = check_branch(root, project, branch, head or "HEAD", base, options.get("body-file"))
-        return 0 if report(branch, outcome) else 1
+        return (check_pushed if "pre-push" in options else check_current)(root, project, options, head)
     except Failure as error:
         print("commit-check: %s" % error, file=sys.stderr)
         return 2

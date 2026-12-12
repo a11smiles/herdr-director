@@ -232,7 +232,8 @@ class PromotionEvidenceTests(unittest.TestCase):
             policy = {"director": {"settings": {"memoryFloorGiB": 0}},
                       "matrix": [{"id": "sql", "command": ["sh", "check.sh"]},
                                  {"id": "version", "command": ["git", "rev-parse", "HEAD"]}],
-                      "matrixFixture": {"rows": ["sql"], "projectScript": "project/fixture.py"}}
+                      "matrixFixture": {"rows": ["sql"], "projectScript": "project/fixture.py"},
+                      "testEnvironment": {"supervisor": ".process/project/test-environment"}}
             (project.parent / "project.json").write_text(json.dumps(policy))
             (repo / "check.sh").write_text(
                 'set -eu\n[ "$TEST_PRIVATE_ROW" = ready ]\ngit rev-parse HEAD\nexit "$TEST_ROW_EXIT"\n')

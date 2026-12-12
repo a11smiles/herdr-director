@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Set the environment for the train or the daily merge and run one command in it: leases one SQL pool, derives the
+# local port offset from it, checks every port of the profile is free, prints the variables it sets in a fixed block
+# and runs the command with them.
+# Usage: test-environment <train|daily-merge|review> [--task <label>] <command>...
+# Exit codes: 0 the command exited 0, 11 to 33 one per cause (10 and 12 are retired); the table is in
+# tools/test-environment.md.
+# The logic is in test_environment.py; see its docstring and tools/test-environment.md.
+# -X pycache_prefix=<nowhere> makes Python ignore every __pycache__ in the checkout (-B only stops writing them).
+exec python3 -I -B -X pycache_prefix=/nonexistent/test-environment-no-bytecode "$(dirname "$0")/test_environment.py" "$@"

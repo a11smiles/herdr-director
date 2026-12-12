@@ -9,7 +9,7 @@ Classes:
 - **A** already in the kit with the same or a newer function: remove from the project.
 - **B** process-generic and not yet in the kit: ported into the kit in this change, then removed from the project.
 - **C** specific to the project's product, domain or stack: stays.
-- **C\*** stays for now because one file mixes a generic engine with the project's own values (ports, variable names, container names, build commands). Splitting it needs a configuration-driven design that this change does not make. Listed below as follow-up.
+- **S** a project file that mixed a generic engine with the project's own values: split. The engine moved into the kit and reads the values from `project.json`; only the values and hooks stay in the project.
 
 ## Inventory
 
@@ -29,18 +29,18 @@ Classes:
 | `matrix_fixture.py` | C | kit `qa-matrix.py` loads it as `matrixFixture.projectScript` | Builds the project's fixture suite environment and schema login. | `project.json`, `test_environment.py` |
 | `fixture_rows.py` | C | none | Reads the project's C# test sources and fixture tool to check `matrixFixture.rows`. | `project.json` matrix row `fixture-rows` |
 | `test_streams.py`, `test-stream.sh` | C | none | Stream commands run `dotnet test` and `vitest` per stream. | `project.json`, project guides, skills |
-| `test_environment.py`, `test-environment`, `test-environment.md` | C\* | `scripts/row-runner` already calls it by the project path | The lease, port-candidate search, signal handling and exit-code contract are generic; the variable names, port profile and fixture module are the project's. | `project.json`, skills, `row-runner` (kit) |
-| `sql_pair.py`, `sql_pair_capacity.py`, `sql_pair_state.py`, `sql-pair/*.md` | C\* | none | A protected task-owned SQL pair operator (documented as not yet approved for resource use). Logic is generic; container and label names carry the project's prefix. | write-protected lists; tests |
+| `test_environment.py`, `test-environment`, `test-environment.md` | S | `scripts/test-environment`, `scripts/test_environment.py`; the project keeps its `testEnvironment` section of `project.json` and a small hooks file | The lease, port-candidate search, signal handling and exit-code contract are generic. Variable names, ports, offsets and the fixture module are `testEnvironment` keys ([project-contract.md](project-contract.md), [test-environment.md](test-environment.md)); the project's cancellation and review pair logic is a hooks file named by `testEnvironment.hooks`. | `project.json`, skills, `row-runner` (kit) |
+| `sql_pair.py`, `sql_pair_capacity.py`, `sql_pair_state.py`, `sql-pair/*.md` | S | `scripts/sql_pair.py`, `sql_pair_capacity.py`, `sql_pair_state.py`, `sql_pair_config.py` | The pair operator's logic is generic; labels, memory sizes, docker path and authority folder are `sqlPools.pair` keys ([sql-pair.md](sql-pair.md)). | write-protected lists; tests |
 | `pair_control.py`, `paired_web.py`, `controlled_bff_pair.py`, `controlled-bff-pair.sh` | C | none | The project's web and API controlled-worker pair. | `project.json` (`splitRows` paired driver), a test README |
 | `workspace_install.py`, `worker-pnpm.sh`, `worker.Dockerfile`, `worker.Dockerfile.dockerignore`, `worker-nuget.sha512`, `worker-python-requirements.txt` | C | the kit ships the neutral `templates/pnpm-worker.Dockerfile` | The project's worker image: its .NET SDK, NuGet feed, Playwright and pinned pnpm. | `project.json`, hosted-metadata test |
 | `approved-path-moves.json`, `move_map_data.json`, `review-dispositions.json` | C | read by the kit as project data | The project's own migration record and review rulings. | kit `plan_review.py` reads the first and third by path |
 | `README.md`, `heavy-runs.md`, `sql-pools.md`, `matrix-fixture.md` | C | none | The project's notes on its constraints and pools. | skills, README index |
-| `tests/run_heavy_lane.py`, `run_run_checks.py`, `run_matrix_fixture_adapter.py`, `run_qa_matrix_fixture.py`, `run_row_runner_fixture.py`, `run_fixture_rows.py`, `run_stream_commands.py`, `run_suite_guard.py`, `run_test_environment.py`, `run_controlled_bff_pair.py`, `run_worker_pnpm.py` | C\* | none | They test kit scripts through the project's hooks, fixture and `.claude` test helpers, so they cannot run without the project. | preflight table |
+| `tests/run_heavy_lane.py`, `run_run_checks.py`, `run_matrix_fixture_adapter.py`, `run_qa_matrix_fixture.py`, `run_row_runner_fixture.py`, `run_fixture_rows.py`, `run_stream_commands.py`, `run_suite_guard.py`, `run_test_environment.py`, `run_controlled_bff_pair.py`, `run_worker_pnpm.py` | S | retained suites `heavy-lane`, `test-environment` | The generic classes of `run_heavy_lane` and `run_test_environment` now run in the kit against a synthetic project. The classes that exercise the project's own hooks, variables and fixtures stay in the project. `run_run_checks` and the fixture/stream/controlled-worker suites drive the project's own gate, hooks and `.claude` helpers and stay. | preflight table |
 | `tests/run_sql_pair*.py`, `run_sql_pool_leases.py`, `run_archive_relocation.py`, `test_*_delegate.py`, `test_checkout_only_runners.py`, `test_hosted_metadata_entry.py`, `test_historical_archive.py`, `process_test_fixture.py`, fixtures and recorded cases | C | none | Read the project's own files, records and compatibility entries. | preflight table |
 
-## Follow-up (not in this change)
+## Test-environment, SQL pair and hard-coded paths
 
-The C\* rows are the remaining generic logic inside project files: the test-environment supervisor and the SQL pair operator. Moving them means defining the project's variable names, port profile, fixture module and container prefix as `project.json` keys, then porting their (large) test suites. The kit's `row-runner` already finds the supervisor at either `.process/project/test-environment` or `tools/test-environment`.
+The kit no longer assumes a project folder: `scripts.projectFolder` (default `tools`) names it for `qa-matrix.py`, `heavy_lane.py` and `run_checks.py`; `testEnvironment.supervisor` (default the kit's own) names the SQL row supervisor for `row-runner.py` and the promotion matrix; `review.approvedMovesFile` names the approved-moves record for `plan_review.py`. See [project-contract.md](project-contract.md).
 
 ## How a project follows this change
 
