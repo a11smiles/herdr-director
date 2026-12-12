@@ -220,6 +220,9 @@ class KitCase(unittest.TestCase):
         self.script = os.path.join(scripts, "qa-matrix.py")
         shutil.copy(SCRIPT, self.script)
         shutil.copy(os.path.join(here, "..", "heavy-lock.py"), scripts)
+        with open(os.path.join(scripts, "launch-rules.py"), "w") as rules:  # the full matrix reads the free memory here
+            rules.write("class Failure(Exception): pass\nclass STATE: Failure = Failure\n"
+                        "def free_memory(): return 1024.0\ndef settings(): return {'memoryFloorGiB': 1}\n")
         self.fake = os.path.join(self.tmp, "fake")
         self.bin = os.path.join(self.fake, "bin")
         os.makedirs(self.bin)
