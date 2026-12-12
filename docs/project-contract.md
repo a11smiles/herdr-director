@@ -41,6 +41,9 @@ Everything below is read from `project.json` at the default branch (or the machi
 | Test-slot lock folder | `TEST_SLOT_DIR` in the environment (test use) | `test-slot-<uid>` in the system temporary folder |
 | SQL lease folder | `sqlPools.leaseDir` (same rules) | `sql-lease-<uid>` in the system temporary folder |
 | SQL client inside a pool's container | `sqlPools.server.sqlcmd` | `sqlcmd` on the container's `PATH`, else the newest `/opt/mssql-tools*/bin/sqlcmd` |
+| SQL cleanup adapter | `cleanup.sql` (`fixture`, `servers`, `databasePattern`, `loginPattern`, `markerProperty`, `owners`, `queryCommand`, `timeoutSeconds`), run as `@process/scripts/sql_cleanup.py` from the project's `cleanup.kinds` commands | none (the adapter refuses without it) |
+| Kit scripts named in a cleanup command | A `cleanup.kinds` or `cleanup.discover` argv element of the form `@process/scripts/<file>` is replaced by that script of the installed kit | none |
+| Move inventory data (`move_map.py json --data <file>`) | the data file named on the command line, `move_map_data.json` in the current folder by default | none |
 | Mirrors, test switches, cleanup kinds, coaching, schedules | `mirrors`, `testSwitches`, `cleanup`, `coaching`, `schedules` | see `.process/config.json` |
 
 ## Machine and platform assumptions

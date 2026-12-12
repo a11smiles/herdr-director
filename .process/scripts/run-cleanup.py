@@ -39,7 +39,7 @@ created command that can't start, exits non-zero, times out, prints the wrong sh
 Inputs. ../project.json, beside this file's real path, is the only source of project values; no repository, branch,
 tracker, status or field value is read. PROCESS_RUN_ID (finish and register) and TMPDIR (else the system's temporary
 folder). cleanup.kinds: per kind either {"builtin": "scratch-folder"} or {"remove": [argv], "check": [argv],
-"absent": {"exit": <int>, "stderr": "<regex>"}, "poolEnvironment": <bool>}. Each argv element that is exactly `{name}`
+"absent": {"exit": <int>, "stderr": "<regex>"}, "poolEnvironment": <bool>}. An argv element of the form `@process/scripts/<file>` names that script of the installed shared kit. Each argv element that is exactly `{name}`
 becomes the name as one argument; a `{name}` inside a longer element is refused at load. Commands run with
 shell=False, in the repository root, with stdin closed, each as the leader of its own process group; their stdout and
 stderr, whole, go to a log file. A timeout or an interrupt kills the command's whole process group (SIGKILL) and waits
@@ -47,7 +47,7 @@ until it is gone, so no descendant outlives the run's wait for it. cleanup.prote
 list of exact names. cleanup.discover: kind to {"list": [argv], "created": [argv with {name}], "patterns": [regex]}.
 cleanup.timeoutSeconds (optional, default 60): the limit of each command. poolEnvironment true adds
 <sqlPools.variable>=<sqlPools.reviewerPool> to the command's environment (both read from project.json). cleanup.sql
-is read by the project's SQL adapter, not by this script. A project.json without a cleanup key is the opt-out below.
+is read by the kit's SQL adapter, sql_cleanup.py (run it as @process/scripts/sql_cleanup.py), not by this script. A project.json without a cleanup key is the opt-out below.
 
 The check contract. A kind's check decides presence and never reads an inspection failure as absence: exit 0 is
 present; the kind's absent.exit with a stderr matching absent.stderr is confirmed absent; anything else (another exit,
@@ -119,6 +119,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)  # python3 -I leaves this folder off sys.path
 import run_resources  # noqa: E402
+from train_project import shared_argument  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(run_resources.PROJECT_FILE))
 USAGE = "usage: run-cleanup start | register <kind> <name> --by <who> | finish [--json]"
@@ -425,7 +426,7 @@ class Finish:
         with tempfile.TemporaryFile() as errors:
             with open(log, "wb") as f:
                 try:
-                    code = run_in_group(command, f, errors, environment, timeout)
+                    code = run_in_group([shared_argument(part) for part in command], f, errors, environment, timeout)
                 except subprocess.TimeoutExpired:
                     how = "timeout after %s s" % timeout
                 except (OSError, ValueError) as error:

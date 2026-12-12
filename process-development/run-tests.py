@@ -18,7 +18,7 @@ MAX_SECONDS = 55 * 60
 RETAINED_SECONDS = {"train-publish": 129, "train-promote": 128, "pr-metadata": 127, "train-assemble": 125,
                     "train-record": 95, "hot-files": 79, "commit-check": 65, "ready-check": 25, "done-guard": 24,
                     "review-queue": 22, "set-verdict": 17, "agent-note": 8, "agent-ledger": 6, "delegate": 5,
-                    "loop-usage": 2, "row-timing": 1}
+                    "loop-usage": 2, "row-timing": 1, "move-map": 35, "sql-cleanup": 5, "check-mirrors": 38, "sql-lease": 94, "sql-allocator-clock": 1}
 
 
 def arguments():
