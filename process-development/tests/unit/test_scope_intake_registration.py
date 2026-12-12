@@ -207,11 +207,16 @@ class RegistrationInventoryTests(IntakeFixture):
             store.state["owner"] = dict(machine="m")
             when = datetime(2026, 12, 1, tzinfo=timezone.utc)
             if outcome == "ok":
-                self.assertEqual(intake_start(store, "m", 1, lambda: True, clock=lambda: when, latest=lambda _: 9),
+                self.assertEqual(intake_start(store, "m", 1, lambda: True, clock=lambda: when, latest=lambda _: 9,
+                                              hold_existing=True),
                                  dict(issue=9, since=when.isoformat()))
             else:
                 with self.assertRaisesRegex(Conflict, "ownership changed"):
-                    intake_start(store, "m", 1, lambda: True, clock=lambda: when, latest=lambda _: 9)
+                    intake_start(store, "m", 1, lambda: True, clock=lambda: when, latest=lambda _: 9, hold_existing=True)
+        adopting = MemoryStore()
+        adopting.state["owner"] = dict(machine="m")
+        self.assertEqual(intake_start(adopting, "m", 1, lambda: True, latest=lambda _: 9),
+                         dict(issue=0, since="1970-01-01T00:00:00+00:00", adoptedBacklog=9))
         store = MemoryStore()
         store.state["owner"] = dict(machine="other")
         with self.assertRaisesRegex(Refused, "current ownership"):

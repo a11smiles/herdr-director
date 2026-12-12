@@ -70,7 +70,10 @@ def route(cwd, source, *, mailbox_only=False):
     if launch.get("caller"):
         area = mailbox(cfg,launch["id"])
         env = dict(os.environ,PROCESS_DIRECTOR_REQUESTS=str(area/"requests"),PROCESS_DIRECTOR_REPLIES=str(area/"replies"))
-        response=subprocess.run([kit/"bin/process-director","start"],env=env,capture_output=True,check=True,timeout=1805)
+        response=subprocess.run([kit/"bin/process-director","start"],env=env,capture_output=True,timeout=1805)
+        if response.returncode:
+            reason=response.stderr.decode(errors="replace").strip().splitlines()
+            raise ValueError("the Director refused start"+(": "+reason[-1] if reason else " (exit %d)"%response.returncode))
         action=json.loads(response.stdout).get("bootstrap",{}).get("action",{})
         route_name=action.get("next")
         issue=action.get("issue")

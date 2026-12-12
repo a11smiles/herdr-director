@@ -25,6 +25,7 @@ Everything below is read from `project.json` at the default branch (or the machi
 
 | Setting | Key | Default |
 |---|---|---|
+| Hold the backlog that exists at the first `start` (safety opt-in) | `director.settings.holdExistingBacklog` | `false`: the first `start` adopts every existing Task. `true`: the newest issue number and time are recorded as a cutover and every older Planned Task is reported as `reconcile-existing-task-history` until the scope authority signs it |
 | Status names (capitalisation or wording of each board status) | `tracker.statuses.names` | The names in `boardPolicy.statuses` |
 | Which statuses are open for dispatch | `tracker.openStatuses` | `boardPolicy.openStatuses` |
 | Board owner, number, status and iteration fields, done status | `tracker.owner`, `tracker.number`, `tracker.statusField`, `tracker.iterationField`, `tracker.doneStatus` | Owner of `repository.slug`; fields `Status`, `Iteration` |
@@ -51,3 +52,11 @@ Everything below is read from `project.json` at the default branch (or the machi
 The shared scripts find tools through fixed, per-platform candidate lists that are used only where the folder exists (Homebrew's prefixes on macOS, `/usr/bin` and `/usr/local/bin` elsewhere). The lists are not taken from the caller's environment, because they decide which interpreters and session binaries the admission checks trust. The heavy-run owner check recognises Claude Code sessions on every platform, and Codex sessions installed in a known macOS location or in any folder along `PATH` that root owns and no other account can write (a user-writable folder is never trusted, since an agent could have placed a file there).
 
 Director's local-inference helpers are macOS-first. `inference-server` runs `llama-server` as launchd jobs: its `apply`, `remove`, `start`, `stop` and `reconcile` commands refuse with exit 2 and a message on other systems, while `status`, `key`, `sample` and `doctor` still work. `gpu-usage` samples the Apple GPU through IOReport on macOS, reads the first NVIDIA GPU through `nvidia-smi` elsewhere when it is installed, and otherwise exits 1 with a JSON error.
+
+## What the first `start` does with an existing backlog
+
+Typing `start` in a registered project adopts the backlog that is already on the board. Every open Task in the current iteration whose written readiness holds (numbered acceptance criteria, exactly one `Lane:` line, no open Questions or blockers, Requirement sizing within limits) is eligible at once, ordered as described in `docs/process-trace.md`. A managed board that asks for a Requirement review (`tracker.requirementCoverage`) does not make the adopted Tasks wait for an analyst session; the review applies to Tasks filed after the first start. A Task that fails its readiness is not held silently: the Director reports `correct-task-readiness` with the failed conditions in the reply to `start`.
+
+The scope-authority rule still applies where it must: a pending Task scope amendment must be verified before delivery, a Task with an existing closing pull request is reconciled through the migration path, and a project that sets `director.settings.holdExistingBacklog` keeps the cutover for tasks that predate the first start.
+
+Run `process doctor --project <checkout>` to see in plain words whether `start` will work on this machine for the project.

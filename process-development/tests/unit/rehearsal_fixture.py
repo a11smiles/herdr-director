@@ -35,7 +35,7 @@ def backlog(today):
         return dict(number=number, type="Task", parent=parent, status="Planned", iteration="it-1", createdAt=created,
                     title=title, body=body("The " + title.lower() + " works"), labels=[])
     def requirement(number, title):
-        return dict(number=number, type="Requirement", parent=None, status="Todo", iteration=None,
+        return dict(number=number, type="Requirement", parent=None, status="Todo", iteration="it-1",
                     createdAt="2026-12-01T08:00:00Z", title=title, body="Requirement " + title, labels=[])
     return dict(repo=SLUG, project=dict(id="PVT_fixture", number=1), iteration=dict(
         id="it-1", title="Sprint 1", startDate=(today - __import__("datetime").timedelta(days=1)).isoformat(), duration=14),
@@ -61,7 +61,7 @@ class Rehearsal:
         self.env = {}
         self.server = None
 
-    def install(self, *, session_cap=None, cutoff=None):
+    def install(self, *, session_cap=None, cutoff=None, managed=False, hold=False):
         import datetime
         home, kit = self.home, self.kit
         kit.mkdir(parents=True)
@@ -80,15 +80,25 @@ class Rehearsal:
                        tracker=dict(kind="github-project", number=1, owner="example", statusField="Status",
                                     iterationField="Iteration", openStatuses=["In Progress", "Not Ready"], doneStatus="Done"),
                        train=dict(mergedStatus="Merged"), labels=dict(stream=[]))
+        if managed:
+            # The shape of a real adopting project: a managed board (named Project, default statuses) with the project's
+            # iteration chosen by title. Every other value comes from the shared defaults.
+            project = dict(repository=dict(slug=SLUG), tracker=dict(number=1, statuses={}),
+                           director=dict(settings=dict(iteration="Sprint 1", acknowledgmentDeadlineSeconds=1800,
+                                                       memoryFloorGiB=0)))  # the host's free memory must not decide the test
+        settings = project.setdefault("director", dict(settings={}))["settings"] if (session_cap is not None or hold) else None
         if session_cap is not None:
-            project["director"] = dict(settings=dict(sessionCap=session_cap))
+            settings["sessionCap"] = session_cap
+        if hold:
+            settings["holdExistingBacklog"] = True
         (self.project / ".process").mkdir()
         (self.project / ".process/project.json").write_text(json.dumps(project))
         (self.project / "README.md").write_text("widgets\n")
         git("add", ".process/project.json", "README.md", cwd=self.project)
         git("commit", "-q", "-m", "base", cwd=self.project)
         git("init", "--bare", "-q", "-b", "main", self.origin)
-        git("push", "-q", str(self.origin), "main", cwd=self.project)
+        git("remote", "add", "origin", str(self.origin), cwd=self.project)
+        git("push", "-q", "origin", "main", cwd=self.project)
         self.revision = git("rev-parse", "HEAD", cwd=self.project)
         key = self.root / "key"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)

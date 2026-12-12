@@ -176,3 +176,7 @@ The process is installed once per machine and used by any number of projects; no
 5. Project-specific rules belong in the project, never in the shared bundle. A shared file that has to mention a project is a bug in the shared process.
 
 To update an adopted project, update the machine runtime (step 1), then run the project's own checks. To go back, use the rollback steps above.
+
+## Will `start` work on this machine?
+
+`process doctor --project <checkout>` (exit status 0 when it will) checks, for the project and machine, that the project file is valid, `hc`, `herdr-app`, `gh`, `git`, `ssh-keygen` and `docker` are on `PATH`, `gh` is signed in, the `director-start` helper is installed, the project has a private broker registration with an immutable worker image, registered signing and installed-Herdr capabilities that exist, a private signing key, a journal remote, and no delivery switch deliberately switched off. Each problem is printed with the command that fixes it. It is read-only and can be run repeatedly.
