@@ -490,7 +490,7 @@ class KitHooksTests(unittest.TestCase):
         for path in sources:
             with self.subTest(path=path.name):
                 content = path.read_text(encoding="utf-8")
-                for rule in ("Lane:", "closedByPullRequestsReferences", "hot-files.json", "multipli"):
+                for rule in ("Lane:", "closedByPullRequestsReferences", "hot-files.json", "example-repo"):
                     self.assertNotIn(rule, content)
 
 

@@ -356,37 +356,29 @@ no tool, server, port, limit, time or product.
 - The run and its steps, Rule 4, the merge check against the default branch
   only, Ready's recorded head, the re-review of a moved Ready head, the PR's
   metadata at the verdict, the rate limit that keeps working, and provenance
-  read from the notes: the product owner's Completed Work Review prompt and
-  the rulings on #2456, received by 12:22 and 12:49 EST on 2026-11-24. They
-  retire the open-PR replay (#2305) and the stack rule (#2107, "I cannot
-  have PRs building off each other").
-- The master QA, unlimited servers (rules 1 and 6): the product owner,
-  received by 19:12 EST on 2026-11-12: "[The reviewer] is the 'master QA'.
-  it should be able to do everything that [the team's agents] can do, plus
-  more."
-- The diff review and QA's stream and gate rows on every PR, the whole
-  matrix only on the train, and paths that never narrow QA's rows (rule 2):
-  the product owner, 2026-11-23 (time not given): "Codex runs the full matrix
-  and heavy loads on the train (batched PRs) at the 12-hour mark prior to the
-  train being merged into `main`. This is the only time the full matrix with
-  heavy load runs."; and "Q-full-evidence: appved", 2026-11-12.
-- Only Ready and Not Ready, never Done (rule 3): the architect's ruling F,
-  received by 19:51:34 EST on 2026-11-12;
+  read from the notes: the project's completed-work review procedure and the
+  later rulings, which retire the open-PR replay and the stack rule.
+- The master QA, unlimited servers (rule 1 and The run, step 6): the reviewer is the master
+  QA and can do everything the team's other agents can do, plus more.
+- The diff review and QA's stream and gate rows on every PR, the whole matrix
+  only on the train, and paths that never narrow QA's rows (rule 2): the
+  reviewer runs the full matrix and heavy loads on the train (batched PRs) at
+  the 12-hour mark before the train is merged into the default branch, and
+  that is the only time the full matrix with heavy load runs. QA provides all
+  of its evidence.
+- Only Ready and Not Ready, never Done (rule 3): the architect's ruling on the
+  reviewer's statuses;
   [definition-of-done.md](../definitions/definition-of-done.md) and its
   sources.
-- The oldest PR first: the product owner, received by 19:22:37 EST on
-  2026-11-12: "I want the [reviewer] to sort by PR ascending so that it
-  focuses on older PRs first".
-- Own resources and never blocking development (The run, step 6): the
-  product owner, 2026-11-10: reviews "must never block development".
-- Trunk (Each review, step 5): the product owner, received by 14:19 EST on
-  2026-11-11: "The rule is that **EVERY** PR merges into main (this is trunk
-  based development)."
-- The Provenance entry of Each review: #2351; the product owner, received by
-  16:45:53 EST on 2026-11-20: "checking provenance, validation of
-  implementation, QA, etc. require agents (not scripts)". The step keeps that
+- The oldest PR first: the reviewer sorts by PR number ascending so that it
+  focuses on older PRs first.
+- Own resources and never blocking development (The run, step 6): reviews
+  never block development.
+- Trunk (Each review, step 5): every PR merges into the default branch
+  (trunk-based development).
+- The Provenance entry of Each review: checking provenance, validation of the
+  implementation and QA need agents, not scripts. The step keeps that
   judgment with the reviewer and narrows what it reads.
-- Portability: the product owner, received by 20:00:14 EST on 2026-11-12:
-  "make sure the instructions are clear but also can be applied to (and not
-  restrict) other projects that don't have the same constraints or
-  implications".
+- Generic wording: instructions stay clear and apply to other projects without
+  restricting them; a rule that needs an optional part of the configuration
+  applies only where the project has it.

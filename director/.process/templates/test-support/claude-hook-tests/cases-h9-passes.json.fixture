@@ -88,7 +88,7 @@
   ["pass", "echo $((1<<2))\nsed -n p f", "qa-h9 passes#90"],
   ["pass", "cat <<< 'sed -i x f'", "qa-h9 passes#91"],
   ["pass", "pnpm lint && pnpm typecheck", "qa-h9 passes#92"],
-  ["pass", "dotnet test api.library/Multipli.Api.Library.sln --filter 'Name~sed -i'", "qa-h9 passes#93"],
+  ["pass", "dotnet test api.library/Example.Api.Library.sln --filter 'Name~sed -i'", "qa-h9 passes#93"],
   ["pass", "cat > f.md <<'EOF'\n- run `sed -i` never\n- `perl -pi` never\nEOF", "qa-h9 passes#94"],
   ["pass", "gh api graphql -f query='query { repository(owner:\"x\", name:\"y\") { issue(number: 1) { title } } }'", "qa-h9 passes#96"],
   ["pass", "echo \"(sed -i)\"", "qa-h9 passes#97"],

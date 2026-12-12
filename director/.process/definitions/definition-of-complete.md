@@ -99,55 +99,39 @@ against the task's acceptance criteria and nothing more.
 
 ## Sources
 
-- Complete before the train, the merge cited at Done (rule 7): the product
-  owner, received by 12:18:59 EST on 2026-11-24: "it must be Complete
-  *before* it reaches the train. If it's not complete, the train never picks
-  it up" (#2450).
-- QA's part and the full matrix (condition 4, rule 6): the product owner,
-  2026-11-22 (time not given): "the QA only runs unit tests for stream that
-  changed. Codex's 12-hour merge runs the full QA matrix." and "everything in
-  definition of complete can remain. but Codex is the only thing that runs the
-  full QA matrix because running the matrix (at this point) takes 90-120
-  minutes, and it will only get longer."
-- Criteria boxes (rule 5): the product owner's approved list for #2280,
-  2026-11-19 (time not given), task #2316.
-- A tick's provenance (rule 5, last bullet): the product owner, 2026-11-22
-  (time not given): "Shouldn't the QA be able to determine if the developer
-  satisfied the requirement or not? Even if the developer ticked it (or a
-  human ticked it), the QA should be able to check whether or not it was
-  actually implemented." and "yes, record that and fix the rest"; recorded on
-  #2316 as an amendment to its criterion 6.
-- This file: the product owner, approved at 19:34:30 EST on 2026-11-12: "I
-  also think you should create a "definition-of-complete.md" that checks
-  before any code is moved to complete."
+- Complete before the train, the merge cited at Done (rule 7): an item must
+  be Complete before it reaches the train; if it is not Complete, the train
+  never picks it up.
+- QA's part and the full matrix (condition 4, rule 6): QA runs only the unit
+  tests for the streams that changed; the reviewer's 12-hour merge runs the
+  full QA matrix, because running the matrix takes a long time and will only
+  get longer.
+- Criteria boxes (rule 5): the approved list of criteria checkboxes.
+- A tick's provenance (rule 5, last bullet): QA determines whether the
+  developer satisfied the requirement, even if the developer or a human ticked
+  it, and checks whether it was actually implemented.
+- This file: a definition of Complete that checks before any code is moved to
+  Complete.
 - Exact counts (condition 1), commit order (condition 2), the replay
   (condition 8) and the delivery check at the final head (condition 7): the
-  architect, from the Q-classify items, 19:43:34 EST on 2026-11-12.
-- Code scanning and review-bot comments (condition 6, rule 3): the product
-  owner, received by 16:14 EST on 2026-11-12: "Going forward, PR's are not
-  marked "Ready" until all CodeQL checks pass (or CodeQL is disabled due to
-  budget constraints). If there are any issues identified from CodeQL, agents
-  must check those first and resolve them (either fix them or not, but still
-  mark them as resolved) before setting the PR to "Complete"." A head with no
-  runs: the architect, received by 16:24:23 EST on 2026-11-12.
-- Reviewer-form checks (condition 5): the product owner, received by 16:45:19
-  EST on 2026-11-10: "F7: approve".
-- Closing only the child task (condition 9): the product owner, received by
-  18:37:29 EST on 2026-11-12: "for future reference **NEVER** work on the
-  parent issue (Feature, Bug, Requirement, or Task). Always work on the child
-  issues. The parent is finished when the children are finished."
+  architect's classification items.
+- Code scanning and review-bot comments (condition 6, rule 3): PRs are not
+  marked Ready until all code-scanning checks pass (or scanning is disabled
+  for budget reasons); agents resolve any identified issue, by fixing it or
+  not, but still marking it resolved, before a PR is set Complete. A head with
+  no runs is an architect ruling.
+- Reviewer-form checks (condition 5): an approved decision.
+- Closing only the child task (condition 9): never work on the parent issue;
+  work on the child issues. The parent is finished when the children are.
 - BLOCKED rows and exemptions (condition 4): [qa-matrix.md](qa-matrix.md)
   and its sources.
-- Merge-only head changes (rule 2): the architect's ruling, 21:58:05 EST on
-  2026-11-12: "merge-only head changes on Ready PRs leave Status alone and
-  are reported for the PO to decide".
+- Merge-only head changes (rule 2): merge-only head changes on Ready PRs
+  leave Status alone and are reported for the product owner to decide.
 - Conditions 3 and 10, condition 7's hand-back and the delivery-check rerun:
-  this repository's team-orchestration skill, step 10's completion gate,
-  which this file replaces.
-- QA gate (condition 11): the product owner, received by 00:57:23 EST on
-  2026-11-13: "Q-qa-gate: approved"; the gate's own approvals are in
+  the earlier team-orchestration skill, step 10's completion gate, which this
+  file replaces.
+- QA gate (condition 11): the gate's own approvals are in
   [qa-gate.md](qa-gate.md).
-- Generic wording: the product owner, received by 20:00:14 EST on
-  2026-11-12: "make sure the instructions are clear but also can be applied
-  to (and not restrict) other projects that don't have the same constraints
-  or implications".
+- Generic wording: instructions stay clear and apply to other projects without
+  restricting them; a rule that needs an optional part of the configuration
+  applies only where the project has it.

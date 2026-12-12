@@ -55,11 +55,11 @@ NUMBER = re.compile(r"[1-9][0-9]*")
 OPTIONS = ("--quote", "--received", "--source", "--line")
 HEADING = "## " + delivery_check.EXEMPTION_HEADING_TEXT
 UNTIL = "while the commit is one of the PR's own commits; once it leaves them, delivery-check prints the entry as unused"
-JUSTIFICATION = "Product-owner exemption of delivery-check lines (#2334)."
+JUSTIFICATION = "Product-owner exemption of delivery-check lines."
 NOT_EXEMPTABLE = ('not exemptable: %%s: only "%s" or "%s" may be exempt; a body check, a test, build, matrix, CodeQL, '
                   'conflict or review result, or an unnamed commit never is (installed kit: '
                   'skills/record-exemption/SKILL.md)' % delivery_check.EXEMPTABLE_FORMS)
-QUOTE_CHARS = ("the quote holds a double quotation mark (or a line break), which the #2323 comment format can't hold "
+QUOTE_CHARS = ("the quote holds a double quotation mark (or a line break), which the comment format can't hold "
                "exactly (installed kit: skills/record-exemption/SKILL.md); the quote is never changed")
 OPEN_LIMIT = 200
 SPAN = re.compile(r"PR #[0-9]+, task #[0-9]+")
@@ -1015,7 +1015,7 @@ def file_question(verdict, task, record):
         done = subprocess.run(command, capture_output=True, text=True, errors="replace")
     created = re.search(r"^Created #([0-9]+):", done.stdout, re.M)
     refusal = done.stderr.partition("\n")[0]
-    if (done.returncode == 2 and not created and refusal.endswith(" (#2337)")
+    if (done.returncode == 2 and not created and refusal.endswith("only the product owner adds anything else")
             and refusal.startswith("new-issue: Question of #%d: the parent's iteration " % parent)):
         return 2, "question not filed: %s; the product owner adds it" % refusal
     if done.returncode != 0 or not created:

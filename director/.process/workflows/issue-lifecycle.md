@@ -161,37 +161,30 @@ rule 7). The merge commit is cited at Done
 
 ## Sources
 
-- Issue types and hierarchy: the product owner, received by 17:27:47 EST on
-  2026-11-11, "CRITICAL". This file replaces this project's backlog
+- Issue types and hierarchy: this file replaces the project's earlier backlog
   management skill's "Issue types and hierarchy".
 - Dependencies of the same type under the same parent, and the blocking
-  Question exception: the architect's ruling, 2026-11-11.
-- Iterations: the product owner, received by 14:48:36 EST on 2026-11-11:
-  "YOU CANNOT HAVE SUBTASKS IN A LATER SPRINT OF ITS PARENT!!!!"; relayed
-  received by 16:42:50 EST: "Parent equals its last child's iteration"; and
-  received by 14:54:01 EST: "(i) - move children earlier".
+  Question exception: an architect ruling.
+- Iterations: a sub-task is never in a later iteration than its parent, so a
+  parent takes its last child's iteration and children move earlier.
 - The status table, who sets each status and the status rules: the product
-  owner's stages, in this project's backlog management skill, "Status",
-  which this file replaces. Only the product owner sets Done and Answered;
-  only the reviewer sets Ready and Not Ready.
+  owner's stages, in the earlier backlog management skill's "Status", which
+  this file replaces. Only the product owner sets Done and Answered; only the
+  reviewer sets Ready and Not Ready.
 - A parent is never Complete while a child isn't, and Question sub-issues
-  don't count: this project's backlog management skill, "Status", and the
-  architect's rulings 1 and 2 on #1620; the product owner, received by
-  02:16:43 EST on 2026-11-12: "it's not before a PR starts, it's before any
-  work on the requirement starts".
-- Task issues: this project's backlog management skill, "Task sub-issues",
+  don't count: the earlier backlog management skill's "Status" and architect
+  rulings; Questions are answered before work on the requirement starts, not
+  before a PR starts.
+- Task issues: the earlier backlog management skill's "Task sub-issues",
   which this file replaces; the body is in
   [templates/task-issue.md](../templates/task-issue.md).
-- Child tasks only: the product owner, received by 18:37:29 EST on
-  2026-11-12: "for future reference **NEVER** work on the parent issue
-  (Feature, Bug, Requirement, or Task). Always work on the child issues. The
-  parent is finished when the children are finished."
-- The three definitions: the product owner, approved at 19:34:30 EST on
-  2026-11-12 (see each definition's own sources).
-- Complete, then the train, then Done: the product owner, received by
-  12:18:59 EST on 2026-11-24: "it must be Complete *before* it reaches the
-  train. If it's not complete, the train never picks it up" (#2450).
-- Generic wording: the product owner, received by 20:00:14 EST on
-  2026-11-12: "make sure the instructions are clear but also can be applied
-  to (and not restrict) other projects that don't have the same constraints
-  or implications".
+- Child tasks only: never work on the parent issue (Feature, Bug, Requirement
+  or Task); work on the child issues. The parent is finished when the
+  children are finished.
+- The three definitions: approved by the product owner (see each definition's
+  own sources).
+- Complete, then the train, then Done: an item must be Complete before it
+  reaches the train; if it is not Complete, the train never picks it up.
+- Generic wording: instructions stay clear and apply to other projects without
+  restricting them; a rule that needs an optional part of the configuration
+  applies only where the project has it.

@@ -142,19 +142,16 @@ excluded scope; and the approval evidence for each decision.
 
 ## Sources
 
-- The three Question statuses: the product owner, received by 14:30:47 EST on
-  2026-11-12: "these are the only three that a BA may use for the Questions
-  issue type" (quoted in full in [questions.md](../workflows/questions.md)).
-  That file also holds the product owner's other words that steps 4 to 6 of
-  "Clarifying a requirement" rest on, with their times.
-- Criteria before dispatch, never after a verdict: the architect, from the
-  Q-classify results, 19:43:34 EST on 2026-11-12
-  ([definition-of-ready.md](../definitions/definition-of-ready.md) cites it),
-  and architect ruling F, received by 19:51:34 EST on 2026-11-12.
-- The remaining rules come from the business-analyst agent file and the
-  requirements-clarification skill on the default branch, which this file
-  replaces; they carry no product-owner quote of their own.
-- Generic wording: the product owner, received by 20:00:14 EST on
-  2026-11-12: "make sure the instructions are clear but also can be applied
-  to (and not restrict) other projects that don't have the same constraints
-  or implications".
+- The three Question statuses: a BA may use only Asked, Answered and Resolved
+  for the Questions issue type (stated in [questions.md](../workflows/questions.md)).
+  That file also holds the other decisions that steps 4 to 6 of "Clarifying a
+  requirement" rest on.
+- Criteria before dispatch, never after a verdict: the architect's
+  classification results
+  ([definition-of-ready.md](../definitions/definition-of-ready.md) cites it)
+  and the architect's ruling on the reviewer's statuses.
+- The remaining rules come from the earlier business-analyst agent file and
+  the requirements-clarification skill, which this file replaces.
+- Generic wording: instructions stay clear and apply to other projects without
+  restricting them; a rule that needs an optional part of the configuration
+  applies only where the project has it.
