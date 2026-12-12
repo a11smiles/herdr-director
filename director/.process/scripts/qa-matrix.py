@@ -1041,7 +1041,7 @@ def fixture_stage(action, fixture, clone, folder, path, timings, environ=None):
     options = adapter_options(action, environ)
     given = list(zip(options[::2], options[1::2]))
     # The options travel only in the child's environment: the project's heavy-run admission takes the nine-word command and
-    # no other, and an adapter from an older revision takes no option argument (Copilot r2, 4684016517).
+    # no other, and an adapter from an older revision takes no option argument.
     command = [interpreter, "-I", "-B", script, action, "--repo", repo,
                "--output", os.path.join(os.path.realpath(path), "fixture")]
     variables = option_variables()

@@ -163,4 +163,4 @@ class PlanReviewBrokerTests(PlanReviewHarness):
         with self.assertRaisesRegex(self.p["Refused"], "Apply the recorded project disposition"):
             self.hook("director-ask q1 'Title' 'About #3 please' yes no")
         self.assertIsNone(self.hook("director-ask q1 'Title' 'About #33' yes no"))
-        self.assertIsNone(self.hook("tools/ask.sh about #4"))
+        self.assertIsNone(self.hook("ask.sh about #3"))

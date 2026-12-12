@@ -87,8 +87,7 @@ def checked_text(root, path):
 
 
 def binary(path):
-    """Whether an ordinary file holds a NUL byte in its first SNIFF bytes, as git decides, and isn't valid UTF-8
-    (QA round 2 ruling); such a file (an archive, say) is not text and no text check reads it. Valid UTF-8 text with
+    """Whether an ordinary file holds a NUL byte in its first SNIFF bytes, as git decides, and isn't valid UTF-8; such a file (an archive, say) is not text and no text check reads it. Valid UTF-8 text with
     a NUL is still checked. Anything unreadable is left for the text read to report."""
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)

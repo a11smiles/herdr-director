@@ -1,4 +1,4 @@
-"""Tests for ../lib/board.py (#486), the project-2 item-Status read that ../../scripts/set_status.py loads, and for
+"""Tests for ../lib/board.py, the project-2 item-Status read that ../../scripts/set_status.py loads, and for
 set_status.py's library bootstrap. Each TestCase class covers one function, named in its docstring. Library rows test
 only the library's own contract (F-ALL-5): set-status.sh's command behavior stays in
 ../../scripts/tests/run_set_status.py. The gh caller is a recording fake passed in, so no test runs gh. Copies go in a
@@ -19,7 +19,7 @@ import unittest
 here = os.path.dirname(os.path.abspath(__file__))
 hooks = os.path.dirname(here)
 root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(hooks))))  # <root>/.process/adapters/claude/hooks
-scripts = os.path.join(root, ".process", "scripts")  # the kit's set_status.py (#1831); .claude/scripts holds a wrapper
+scripts = os.path.join(root, ".process", "scripts")  # the kit's set_status.py; .claude/scripts holds a wrapper
 
 # Loaded by path, since python3 -I leaves this folder off sys.path; bytecode off first, so no __pycache__ is written.
 sys.dont_write_bytecode = True
@@ -31,7 +31,7 @@ spec = importlib.util.spec_from_file_location("run_hookio", os.path.join(here, "
 run_hookio = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(run_hookio)
 
-# ITEM_QUERY as set_status.py held it at be1476d, with the Status field's name a variable (#2362).
+# ITEM_QUERY as set_status.py held it at be1476d, with the Status field's name a variable.
 ITEM_QUERY = """query($owner: String!, $name: String!, $number: Int!, $statusField: String!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { projectItems(first: 100) { nodes {
     id
@@ -136,7 +136,7 @@ class SetStatusBootstrapTests(HookCase):
         kit = os.path.join(self.tmp, name, ".process")
         os.makedirs(os.path.join(kit, "scripts"))
         shutil.copy(os.path.join(root, ".process", "project.json"), kit)
-        shutil.copy(os.path.join(scripts, "criteria.py"), os.path.join(kit, "scripts"))  # set_status.py loads it (#2316)
+        shutil.copy(os.path.join(scripts, "criteria.py"), os.path.join(kit, "scripts"))  # set_status.py loads it
         for dependency in ("train_project.py", "board.py"):
             shutil.copy(os.path.join(scripts, dependency), os.path.join(kit, "scripts"))
         return shutil.copy(os.path.join(scripts, "set_status.py"), os.path.join(kit, "scripts"))

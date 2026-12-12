@@ -56,7 +56,7 @@ on stderr naming that stale holder. The pool's metadata file is the holder's: it
 mode 0600, and this script never reads, prints or logs it.
 
 When sqlPools.server is set, run creates the pool's containers once it holds the lease and before the command
-starts (the product owner ruled that a missing pool is created, not reported): for each of sqlPools.kinds, the
+starts (a missing pool is created, not reported): for each of sqlPools.kinds, the
 container sqlPools.containerPattern names is created from server.image when missing (labels server.poolLabel=<pool>
 and server.kindLabel=<kind>, one port binding of a free local port to 1433/tcp on 127.0.0.1, server.memory, and
 the database engine capped at server.sqlMemoryLimitMb), started when stopped, and left alone when running; then run waits up

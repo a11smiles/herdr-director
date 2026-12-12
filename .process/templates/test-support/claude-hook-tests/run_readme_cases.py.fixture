@@ -1,4 +1,4 @@
-"""Tests for the `cases*.json#N` references in README.md (#2432). `run.py` numbers each row of a `cases*.json` file from
+"""Tests for the `cases*.json#N` references in README.md. `run.py` numbers each row of a `cases*.json` file from
 1 (`enumerate(cases, 1)`), so `cases.json#N` is `rows[N - 1]`. Every reference in the README must name an existing row
 and the command it shows must be that row's command. The command is every code span of the reference's region (the
 text after it up to the next reference, else the next cell of its table row, else, for the last cell, the previous

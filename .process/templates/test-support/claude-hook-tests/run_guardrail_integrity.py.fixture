@@ -352,7 +352,7 @@ class SymlinkedFolderTests(IntegrityCase):
 
 
 class AdapterFolderTests(IntegrityCase):
-    """The Claude adapter's hook folder, .process/adapters/claude/hooks, is guarded like .claude/hooks (#1771)."""
+    """The Claude adapter's hook folder, .process/adapters/claude/hooks, is guarded like .claude/hooks."""
 
     FOLDER = ".process/adapters/claude/hooks"
 

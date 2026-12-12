@@ -22,6 +22,9 @@ SCRIPTS = KIT / "scripts"
 
 # Names of the projects this runtime was written beside; the shared files must not carry them as behaviour or prose.
 FORBIDDEN = re.compile(r"(?<![A-Za-z])(multipli|discipledchurch)(?![a-z])", re.I)
+# An originating project's issue numbers and review-round shorthand (TD-n, P1-n, ruling Qn, Copilot rn, QA rn); only the
+# clearly generic example numbers 123, 456 and 789 may follow a "#".
+ORIGIN = re.compile(r"#(?!0?(?:123|456|789)\b)\d{3,5}\b|\b(?:TD-\d+|P\d-\d+|ruling Q\d+|Copilot r\d+|QA r\d+)\b")
 
 
 def neutral_project(root):
@@ -95,8 +98,9 @@ class SharedFilesTests(unittest.TestCase):
             except UnicodeDecodeError:
                 continue
             found += ["%s:%d" % (relative, number) for number, line in enumerate(text.splitlines(), 1)
-                      if FORBIDDEN.search(line)]
+                      if FORBIDDEN.search(line) or ORIGIN.search(line)]
         self.assertEqual(found, [])
+        self.assertTrue(ORIGIN.search("fixes #2301") and ORIGIN.search("ruling Q7") and not ORIGIN.search("see #123 and #12"))
 
     def test_shared_defaults_and_scripts_fix_no_temporary_folder_or_package_manager_prefix_in_a_default_setting(self):
         self.assertNotIn("/tmp", (KIT / "config.json").read_text())

@@ -7,6 +7,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SHIPPED = ("director", "mods", "scripts", "layouts", "themes", "README.md")
 # Names of the projects this software was written beside, and a person's home folder.
 FORBIDDEN = re.compile(r"(?<![A-Za-z])(multipli|discipledchurch|heavy-lane)(?![a-z])|/Users/(?!x/|<|someone/|you/)[A-Za-z0-9_.-]+", re.I)
+# An originating project's issue numbers and review-round shorthand; only generic example numbers may follow a "#".
+ORIGIN = re.compile(r"#(?!0?(?:123|456|789)\b)\d{3,5}\b|\b(?:TD-\d+|P\d-\d+|ruling Q\d+|Copilot r\d+|QA r\d+)\b")
 # Shipped files that still name one, each with its reason; anything else fails the scan.
 ALLOWED = {}
 
@@ -26,8 +28,9 @@ class ShippedNeutralityTests(unittest.TestCase):
                 except UnicodeDecodeError:
                     continue
                 found += ["%s:%d" % (relative, number) for number, line in enumerate(text.splitlines(), 1)
-                          if FORBIDDEN.search(line)]
+                          if FORBIDDEN.search(line) or ORIGIN.search(line)]
         self.assertEqual(found, [])
+        self.assertTrue(ORIGIN.search("tracked in #2838") and not ORIGIN.search("such as #123"))
 
 
 if __name__ == "__main__":

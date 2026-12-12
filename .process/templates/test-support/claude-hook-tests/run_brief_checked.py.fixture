@@ -1,8 +1,8 @@
 """Tests for ../brief-checked.sh, the PreToolUse (Agent) hook that refuses a brief without a line beginning
-`Checked:` (#454, P1-81). Each test runs the hook with CLAUDE_PROJECT_DIR set to a fresh temporary directory, never
+`Checked:`. Each test runs the hook with CLAUDE_PROJECT_DIR set to a fresh temporary directory, never
 the live repository. Each TestCase class covers one function of brief-checked.py (or the launcher, or the settings
 entry), named in its docstring. Tests labeled "mutation-red" are pass cases, shown to fail against a core that always
-exits 2. The temp folder, run_raw, run_tool and the payload builders are run_message_times.py's (N1 a).
+exits 2. The temp folder, run_raw, run_tool and the payload builders are run_message_times.py's.
 
 Usage: python3 -I run_brief_checked.py [path/to/brief-checked.sh]   (default: ../brief-checked.sh)
 """

@@ -17,7 +17,7 @@ issue type that can't be read exits 3. Then one line is printed for each problem
   an ancestor of the head, unless it is a merge commit in main's history (main's head from `gh api`);
 - the body holds an absolute local path (/Users/, /private/, /tmp/), a file:/// URL's included;
 - the body doesn't hold exactly one closing keyword, for the task, on its own closing line (set_status.body_refusal and
-  closing_lines, ruling Q6); the message names the line it counted and the rule, rule 7 of
+  closing_lines); the message names the line it counted and the rule, rule 7 of
   .process/workflows/branching-and-queue.md, "One PR, one task";
 - the body has no `Lane:` line matching the task's, or no `Refs #<parent>` line when the task has a parent;
 - a commit message of the PR's own has no `Lane:` line matching the task's, no `Refs #<task>` line, or holds a

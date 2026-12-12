@@ -726,7 +726,7 @@ declare module "gpui-kit" {
     /**
      * `handler(event, cx)` on activation. Keyboard activation is available
      * only on components whose Base primitive supports it; `Tab` is currently
-     * pointer-only pending the compound keyboard behavior tracked in #2838.
+     * pointer-only pending the compound keyboard behavior tracked upstream.
      */
     on_click<Self extends Element>(this: Self, handler: (event: ClickEvent, cx: Context) => void): Self;
     /** GPUI `InteractiveElement::on_mouse_move`, delivered while this element is hovered. */

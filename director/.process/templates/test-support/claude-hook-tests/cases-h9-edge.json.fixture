@@ -4,7 +4,7 @@
   ["pass", "cat <<-\tEOF\n\tsed -i x f\n\tEOF", "qa-h9 edge#2: tab after <<-"],
   ["pass", "cat <<- EOF\nvim -c wq f\nEOF", "qa-h9 edge#3: space after <<-, untabbed body"],
   ["pass", "git commit -F - <<- 'EOF'\n\tperl -pi -e x f\n\tEOF", "qa-h9 edge#4: <<- with a space and a quoted delimiter"],
-  ["BLOCK", "git commit -m fix#275 && sed -i 's/a/b/' f.txt", "qa-h9 edge#5: mid-word #"],
+  ["BLOCK", "git commit -m fix#12 && sed -i 's/a/b/' f.txt", "qa-h9 edge#5: mid-word #"],
   ["BLOCK", "echo a#b; sed -i 's/a/b/' f.txt", "qa-h9 edge#6: mid-word #"],
   ["BLOCK", "curl -s https://x.test/a#frag && perl -pi -e 's/a/b/' f.txt", "qa-h9 edge#7: # in a URL"],
   ["BLOCK", ">out.txt sed -i 's/a/b/' f.txt", "qa-h9 edge#8: a redirection before the program"],

@@ -22,9 +22,9 @@ import tempfile
 here = os.path.dirname(os.path.abspath(__file__))
 hook = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(here, "..", "no-scripted-replace.sh"))
 EXIT = {"BLOCK": 2, "pass": 0}
-PROGRESS = 100  # cases between a file's progress lines (#1260)
+PROGRESS = 100  # cases between a file's progress lines
 # `python3 -I -B -c CPU_CLOCK <core>` runs the core as launch.sh does, with time.monotonic counting its CPU time, as
-# run_message_times.FROZEN_CLOCK fixes it (#1256), so the core's deadline can't expire on a loaded machine's waits.
+# run_message_times.FROZEN_CLOCK fixes it, so the core's deadline can't expire on a loaded machine's waits.
 CPU_CLOCK = "import runpy, sys, time\ntime.monotonic = time.process_time\nrunpy.run_path(sys.argv[1], run_name='__main__')\n"
 
 # Loaded by path, since python3 -I leaves this folder off sys.path; bytecode off first, so no __pycache__ is written.
@@ -134,7 +134,7 @@ with tempfile.TemporaryDirectory(prefix="hook-tests-") as cwd:
 
     # The 2 s deadline blocks: 20 million one-word commands take longer than that to check. The input is built first,
     # the core runs under CPU_CLOCK, so its 2 s deadline counts its own CPU time, and the hook's CPU time is bounded,
-    # not elapsed time, so load and startup delays don't count (#1260). Every case above runs the hook through its
+    # not elapsed time, so load and startup delays don't count. Every case above runs the hook through its
     # launcher, which this row bypasses. 90 s covers the wall time a loaded machine takes for 2 s of CPU (12 s at load
     # 100); a core that blocks hits it.
     data = payload("x;" * 20000000)

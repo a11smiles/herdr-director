@@ -1,4 +1,4 @@
-"""Contract tests for the optional project.json keys the Claude hooks read (#2035).
+"""Contract tests for the optional project.json keys the Claude hooks read.
 
 Usage: python3 -I -B run_project_keys.py
 All hooks run as subprocesses against synthetic project data. The keys, their
@@ -48,7 +48,7 @@ EVENTS = {
     "session-state": {"hook_event_name": "SessionStart", "source": "startup"},
     "registry-reminder": {"tool_name": "SendMessage", "tool_input": {"to": "agent-a"}},
     "dispatch-status": {"tool_name": "Agent", "tool_input": {
-        "subagent_type": "typescript-developer", "prompt": "Task: #501\nChecked: fixture"}},
+        "subagent_type": "typescript-developer", "prompt": "Task: #123\nChecked: fixture"}},
     "command-guard": {"tool_name": "Bash", "tool_input": {"command": "gh pr create"}},
 }
 
@@ -257,7 +257,7 @@ class OpenPrTests(HookCase):
 
 
 class IssueAdviceTests(HookCase):
-    """Issue refusals name the configured scripts, and keep the refusal when a key is absent (#2314)."""
+    """Issue refusals name the configured scripts, and keep the refusal when a key is absent."""
 
     def refused(self, command):
         result = self.run_hook("command-guard", {"tool_name": "Bash", "tool_input": {"command": command}})

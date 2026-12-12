@@ -34,7 +34,7 @@ agent-start --task <N>, right after <TASK>, sets issue N and each open ancestor 
 named, and the row is still added). The Status is set while the lock is held, after the new row and the
 line cap are checked and before STATE.md is written, so a refused row sets no Status and a Status set that fails or is
 refused adds no row: STATE.md is left byte for byte as it was (exit 2 when start-task refuses the task, else 3). A
-role ending in -developer needs --task (ruling Q5); without it agent-start is refused (exit 2) before the file is read.
+role ending in -developer needs --task; without it agent-start is refused (exit 2) before the file is read.
 
 stack-refresh fills Stack heads from `gh stack view --json`, or git's branch and HEAD, run in the project checkout, or
 in <TREE> when it's given, such as a scratch worktree a stack is built in. The file written is still the

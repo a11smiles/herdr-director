@@ -1,5 +1,5 @@
 [
-  ["pass", "git commit -m \"Fix: update notes for #147\"", "colon in commit message"],
+  ["pass", "git commit -m \"Fix: update notes for #123\"", "colon in commit message"],
   ["pass", "git log --format='%h:%s' -5", "colon in git format"],
   ["pass", "git log --oneline | grep -i fix", "git piped to grep -i"],
   ["pass", "git diff --stat | tail -3", "git piped to tail"],

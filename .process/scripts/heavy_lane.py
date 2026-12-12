@@ -1267,21 +1267,54 @@ def account_home():
 
 def codex_roots():
     """The real paths of the folders Codex is installed under on this platform: CODEX_ROOT when a caller set it, else
-    CODEX_ROOTS' entries for sys.platform (none elsewhere: a Codex install this module can't name is never trusted as a
-    session). Never taken from the environment, which an agent could set."""
+    CODEX_ROOTS' entries for sys.platform. Never taken from the environment, which an agent could set."""
     chosen = globals()["CODEX_ROOT"]
     if chosen is None:
         chosen = CODEX_ROOTS.get(sys.platform, ())
     return {os.path.realpath(path) for path in ([chosen] if isinstance(chosen, str) else chosen)}
 
 
+def system_protected(path):
+    """Whether `path` and every folder above it belong to root and can't be written by group or others, so no process
+    of this account can place or replace a file there."""
+    path = os.path.realpath(path)
+    while True:
+        try:
+            info = os.stat(path)
+        except OSError:
+            return False
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            return False
+        parent = os.path.dirname(path)
+        if parent == path:
+            return True
+        path = parent
+
+
+def discovered_codex_folders():
+    """The real folders of the `codex` executables found along PATH that system_protected() holds: an install in any
+    location the machine keeps out of the account's reach (a package manager's system folder, say) counts as Codex,
+    while one an agent could have written (its own PATH entry, a user-owned folder) is never trusted."""
+    found = set()
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        candidate = os.path.join(entry or ".", "codex")
+        if os.path.isabs(candidate) and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            folder = os.path.dirname(os.path.realpath(candidate))
+            if system_protected(folder):
+                found.add(folder)
+    return found
+
+
 def session_binary(executable, home):
     """Whether the kernel executable `executable` is a session binary: a file directly in `home`'s CLAUDE_VERSIONS
-    (Claude Code) or in a <version>/bin folder of one of codex_roots() (Codex), neither writable from the agent sandbox."""
+    (Claude Code), in a <version>/bin folder of one of codex_roots(), or in a folder discovered_codex_folders() names
+    (Codex), none of them writable from the agent sandbox."""
     folder = os.path.dirname(os.path.realpath(executable))
     if folder == os.path.realpath(os.path.join(home, CLAUDE_VERSIONS)):
         return True
-    return os.path.basename(folder) == "bin" and os.path.dirname(os.path.dirname(folder)) in codex_roots()
+    if os.path.basename(folder) == "bin" and os.path.dirname(os.path.dirname(folder)) in codex_roots():
+        return True
+    return os.path.basename(executable) == "codex" and folder in discovered_codex_folders()
 
 
 def runs_script(lock, process, name):
@@ -1823,7 +1856,7 @@ def main(args, lock=False, project_entry=False):
     if ERROR:
         print("%s: %s" % (PROG, ERROR), file=sys.stderr)
         return 2
-    #: before --pool or --port-offset writes the environment (Copilot r1), any settings read, folder or slot.
+    #: before --pool or --port-offset writes the environment, any settings read, folder or slot.
     if len(os.fsencode(shlex.join(args))) > COMMAND_LINE_LIMIT:
         sys.stderr.write(too_long_line(args, os.environ))
         return 2

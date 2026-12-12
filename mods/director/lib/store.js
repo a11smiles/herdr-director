@@ -915,7 +915,7 @@ export function sessionList() {
 export const isPlainTerminal = (s) => s.agents.length === 0 && s.kids.length === 0 && !s.issue;
 export const workSessions = () => sessionList().filter((s) => !isPlainTerminal(s));
 
-/** How a session reads in lists: "#412 Fix login" for an issue, else its name (repo or folder). */
+/** How a session reads in lists: "#123 Fix login" for an issue, else its name (repo or folder). */
 export const sessionLabel = (s) => (s.issue ? `#${s.issue} ${s.title}` : s.title || s.space?.name || "Session");
 /** The line under a session's name in lists: "claude, codex · mac-mini · 3 agents". */
 export function sessionMeta(s) {
