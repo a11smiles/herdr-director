@@ -12,6 +12,11 @@ from kit.runtime.journal import Conflict
 from kit.runtime.workflow import begin_task
 from test_effects import MemoryStore
 
+
+def fresh_state(project):
+    """A new dispatch state used as test setup (not the subject of the test)."""
+    return new_state(project)
+
 OWNER = dict(machine="m", terminal="t1")
 
 
@@ -272,7 +277,7 @@ class AdmissionTests(Case):
             require_project_resources(state, 2, "plan", None, capacity)
 
     def test_stage_admission_refuses_duplicate_reviews_missing_plans_and_unrecovered_work(self):
-        state = new_state("r")
+        state = fresh_state("r")
         state["epoch"] = 1
         begin_task(state, 1, ["AC1"])
         task = state["tasks"]["1"]

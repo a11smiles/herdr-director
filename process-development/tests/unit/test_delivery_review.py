@@ -11,6 +11,10 @@ from kit.runtime.dispatch import acknowledge, BudgetExhausted, new_state, Refuse
 from kit.runtime.migration import history_baseline
 from kit.runtime.plans import save_bytes
 from kit.runtime.worker_receipts import issue_grant,action_area,receive
+
+
+def _area_of(cfg, action):
+    return action_area(cfg, action)
 from kit.runtime.reviewer_launch import launch_reviewer
 from test_effects import MemoryStore
 
@@ -74,7 +78,7 @@ class DeliveryReviewTests(unittest.TestCase):
             from kit.runtime.monitor import observe_missing_verdict
             observe_missing_verdict(cfg,db,action["id"],channel.enabled,
                                     read=lambda *_: dict(address="t3",state="live"),clock=lambda:1)
-            area=action_area(cfg,action["id"])
+            area=_area_of(cfg,action["id"])
             self.assertEqual(subprocess.check_output(["git","-C",area/"checkout","rev-parse","HEAD"],text=True).strip(),head)
             assignment=json.loads((area/"grant/assignment.json").read_bytes())
             self.assertEqual((assignment["issue"],assignment["pr"],assignment["head"]),(9,19,head))
@@ -185,7 +189,7 @@ class DeliveryReviewTests(unittest.TestCase):
             self.state["tasks"]["9"]["stage"] = "completion"
             db = MemoryStore()
             db.append(0,self.state)
-            area = action_area(cfg,action["id"])
+            area = _area_of(cfg,action["id"])
             area.mkdir()
             issue_grant(cfg,action,["docker",cfg["workerImage"]])
             env = dict(os.environ,PROCESS_WORKER_GRANT=str(area/"grant"),
@@ -250,6 +254,6 @@ class DeliveryReviewTests(unittest.TestCase):
                     action = launch_reviewer(cfg,db,None,lambda:True,slot,row,prepared,"review/19/"+head)
             herdr.assert_called_once()
             self.assertEqual(action["terminal"],"t3")
-            grant = action_area(cfg,action["id"])/"grant"
+            grant = _area_of(cfg,action["id"])/"grant"
             self.assertEqual((grant/"change.patch").read_bytes(),diff)
             self.assertEqual(json.loads((grant/"packet.json").read_bytes()),packet)

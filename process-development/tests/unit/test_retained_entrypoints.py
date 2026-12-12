@@ -22,7 +22,7 @@ class WrapperTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("48 verified entry-point cases", result.stdout)
 
-    def test_row_runner_executes_offline_script_from_the_installed_kit(self):
+    def test_row_runner_executes_offline_script_and_compact_rows_preserve_argv(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             checkout = root/"project"
@@ -48,7 +48,7 @@ class WrapperTests(unittest.TestCase):
             self.assertEqual(project_settings(project)["matrix"][0]["command"],
                              ["@process/scripts/pnpm-offline-check","typecheck"])
 
-    def test_compact_rows_preserve_ordered_argv_and_explicit_admission(self):
+        # compact rows preserve ordered argv and explicit admission
         from kit.runtime.settings import project_settings
         project = {"streamTests": {"command": ["bash", "tools/stream"]}, "offlinePnpmStore": "/offline",
                    "matrix": [{"id": "one", "stream": "unit"}, {"id": "pkg", "offlineScript": "check"},

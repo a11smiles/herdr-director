@@ -8,6 +8,10 @@ from kit.runtime.train_source import git
 from kit.runtime.worker_receipts import action_area
 
 
+def _area_of(cfg, action):
+    return action_area(cfg, action)
+
+
 class PortableArtifactTests(unittest.TestCase):
     def test_shallow_developer_history_and_agent_notes_resume_on_a_fresh_host(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -23,7 +27,7 @@ class PortableArtifactTests(unittest.TestCase):
             action=dict(id="a"*64,head=head,attribution="d"*64)
             first=dict(project="o/r",checkoutRoot=str(root/"a/workers"))
             second=dict(project="o/r",checkoutRoot=str(root/"b/workers"))
-            area=action_area(first,action["id"])
+            area=_area_of(first,action["id"])
             area.mkdir(parents=True)
             initial=area/("verified-"+head+".git")
             git(root,"clone","--bare","--quiet","--depth=1",source.as_uri(),initial)
@@ -35,7 +39,7 @@ class PortableArtifactTests(unittest.TestCase):
             meta=export_artifact(first,action,archive)
             self.assertEqual(meta["shallow"],[head])
             restore_artifact(second,action,meta,archive)
-            restored=action_area(second,action["id"])/initial.name
+            restored=_area_of(second,action["id"])/initial.name
             self.assertEqual(git(restored,"show",head+":work"),"approved change")
             self.assertEqual(git(restored,"notes","--ref=agent","show",head),"verified note")
             self.assertEqual(git(restored,"remote"),"")

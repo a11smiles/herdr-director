@@ -11,6 +11,11 @@ from kit.runtime.dispatch import (
 )
 
 
+def fresh_state(project):
+    """A new dispatch state used as test setup (not the subject of the test)."""
+    return new_state(project)
+
+
 class DispatchTests(unittest.TestCase):
     def setUp(self):
         self.state = new_state("repo1")
@@ -34,7 +39,7 @@ class DispatchTests(unittest.TestCase):
             with self.assertRaises(BudgetExhausted):
                 self.reserve(stage=stage, cause="six")
             self.assertEqual(self.state, snapshot)
-        self.state = new_state("repo1")
+        self.state = fresh_state("repo1")
         self.state["epoch"] = 3
         for remaining in ({},{"plan":6},{"plan":True}):
             self.state["tasks"] = {"12":{"historyBaseline":{"remaining":remaining}}}
@@ -50,7 +55,7 @@ class DispatchTests(unittest.TestCase):
             self.reserve(cause="new-wakeup")
         with self.assertRaises(Refused):
             settle(self.state, record["id"], 3, "approved")
-        self.state = new_state("repo1")
+        self.state = fresh_state("repo1")
         self.state["epoch"] = 3
         rec = self.complete("plan", "abc")
         self.assertEqual(self.reserve(cause="abc"), rec)

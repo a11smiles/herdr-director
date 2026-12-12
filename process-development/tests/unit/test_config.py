@@ -159,21 +159,7 @@ print(json.dumps([tool['risk_floor']([p],settings)[:2] for p in ['README.md','ap
             self.assertFalse((root/".process/project.json").exists())
             self.assertFalse((root/".github/process-validator").exists())
 
-    def test_portable_project_rejects_private_values_and_accepts_shared_policy_patterns(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp)
-            subprocess.run(["git","init","-q",root],check=True)
-            path=root/".process/project.json"
-            path.parent.mkdir()
-            basic=dict(repository=dict(slug="o/r",defaultBranch="main"))
-            for private in ({"clientSecret":"credential"},["/Users/example/projects/local"],
-                            {"test":["-----BEGIN OPENSSH PRIVATE KEY-----"]}):
-                path.write_text(json.dumps(dict(basic,extension=private)))
-                with self.assertRaises(Refused):
-                    project_binding(root)
-            path.write_text(json.dumps(dict(basic,sandbox={"writeProtected":["/Users/**/.dotnet/tools"]})))
-            self.assertEqual(project_binding(root)["project"]["sandbox"]["writeProtected"],["/Users/**/.dotnet/tools"])
-    def test_worktree_root_and_identity(self):
+    def test_worktree_root_and_identity_and_portable_project_rejects_private_values(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             subprocess.run(["git", "init", "-q", str(root)], check=True)
@@ -192,6 +178,21 @@ print(json.dumps([tool['risk_floor']([p],settings)[:2] for p in ['README.md','ap
             file.write_text("{}")
             with self.assertRaises(Refused):
                 project_binding(folder)
+
+        # a portable project rejects private values and accepts shared policy patterns
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            subprocess.run(["git","init","-q",root],check=True)
+            path=root/".process/project.json"
+            path.parent.mkdir()
+            basic=dict(repository=dict(slug="o/r",defaultBranch="main"))
+            for private in ({"clientSecret":"credential"},["/Users/example/projects/local"],
+                            {"test":["-----BEGIN OPENSSH PRIVATE KEY-----"]}):
+                path.write_text(json.dumps(dict(basic,extension=private)))
+                with self.assertRaises(Refused):
+                    project_binding(root)
+            path.write_text(json.dumps(dict(basic,sandbox={"writeProtected":["/Users/**/.dotnet/tools"]})))
+            self.assertEqual(project_binding(root)["project"]["sandbox"]["writeProtected"],["/Users/**/.dotnet/tools"])
 
     def test_escape_is_refused(self):
         with tempfile.TemporaryDirectory() as directory:

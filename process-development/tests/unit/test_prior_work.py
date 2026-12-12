@@ -9,6 +9,10 @@ import unittest
 from kit.runtime.dispatch import Refused
 from kit.runtime.prior_work import compare_task,observe_search,prime_sources,review_task
 from kit.runtime.worker_receipts import action_area,issue_grant,receive
+
+
+def _area_of(cfg, action):
+    return action_area(cfg, action)
 from kit.runtime.handoff import required_members
 from kit.runtime.feature_review import review_feature
 from kit.runtime.iteration_conflicts import review_iteration
@@ -163,7 +167,7 @@ class PriorWorkTests(unittest.TestCase):
             expected=(self.context if action["stage"]=="prior-work-review" else
                       feature if action["stage"]=="requirement-review" else cross)
             self.assertEqual(json.loads(files["packet.json"]),expected)
-            area=action_area(cfg,action["id"])
+            area=_area_of(cfg,action["id"])
             area.mkdir(parents=True)
             (area/"checkout").symlink_to(self.root,target_is_directory=True)
             issue_grant(cfg,action,["docker","run","fixture"])
@@ -179,7 +183,7 @@ class PriorWorkTests(unittest.TestCase):
             result=review()
             self.assertEqual(review(),result)
             receipt=result["receipt"]
-            area=action_area(cfg,receipt)
+            area=_area_of(cfg,receipt)
             env=dict(os.environ,HC_TERMINAL_ID="t2",PROCESS_WORKER_GRANT=str(area/"grant"),PROCESS_WORKER_OUTBOX=str(area/"outbox"))
             if ordinal==1:
                 file.write_text(json.dumps(dict(self.report,digest="0"*64)))
@@ -205,7 +209,7 @@ class PriorWorkTests(unittest.TestCase):
                                   checkout=lambda _:nullcontext(binding),send=send)
         pending=inspect_feature()
         receipt=pending["receipt"]
-        area=action_area(cfg,receipt)
+        area=_area_of(cfg,receipt)
         mapping=dict(number=1,text="Return another value.",owners=[],missing="No native Requirement handles the additional value.")
         file.write_text(json.dumps(dict(feature=9,digest=feature["digest"],mappings=[mapping])))
         env.update(PROCESS_WORKER_GRANT=str(area/"grant"),PROCESS_WORKER_OUTBOX=str(area/"outbox"))
@@ -222,7 +226,7 @@ class PriorWorkTests(unittest.TestCase):
         def inspect_iteration():
             return review_iteration(cfg,db,binding,cross,lambda:True,lambda:(3,["t1"]),checkout=lambda _:nullcontext(binding),send=send)
         receipt=inspect_iteration()["receipt"]
-        area=action_area(cfg,receipt)
+        area=_area_of(cfg,receipt)
         file.write_text(json.dumps(dict(digest=cross["digest"],conflicts=[])))
         env.update(PROCESS_WORKER_GRANT=str(area/"grant"),PROCESS_WORKER_OUTBOX=str(area/"outbox"))
         for args in (["ack"],["settle","approved",file]):

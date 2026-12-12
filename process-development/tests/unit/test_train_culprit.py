@@ -4,15 +4,16 @@ from kit.runtime.train_bisect import next_probe
 
 
 class TrainCulpritTests(unittest.TestCase):
-    def test_a_failing_default_branch_prevents_blame_on_any_train_member(self):
-        result = next_probe(["main", "member"], {"0": dict(passed=False, evidence="baseline"),
-                                                "1": dict(passed=False, evidence="member-check")})
-        self.assertEqual(result, dict(next="failure-predates-selection", evidence="baseline"))
-
-    def test_the_same_commit_passing_then_failing_is_reported_as_unreproducible(self):
-        result = next_probe(["same", "same"], {"0": dict(passed=True, evidence="first"),
-                                              "1": dict(passed=False, evidence="second")})
-        self.assertEqual(result, dict(next="failure-not-reproducible", evidence="second"))
+    def test_a_failing_default_branch_or_an_unreproducible_commit_prevents_blaming_a_train_member(self):
+        cases = [
+            (["main", "member"], {"0": dict(passed=False, evidence="baseline"), "1": dict(passed=False, evidence="member-check")},
+             dict(next="failure-predates-selection", evidence="baseline")),
+            (["same", "same"], {"0": dict(passed=True, evidence="first"), "1": dict(passed=False, evidence="second")},
+             dict(next="failure-not-reproducible", evidence="second")),
+        ]
+        for commits, observed, expected in cases:
+            with self.subTest(expected=expected["next"]):
+                self.assertEqual(next_probe(commits, observed), expected)
 
     def test_resuming_a_partially_measured_train_checks_the_missing_boundary_then_identifies_the_member(self):
         commits = ["base", "first", "second", "third", "fourth"]

@@ -60,20 +60,31 @@ class DurableCaseTests(unittest.TestCase):
         self.assertEqual(self.submit()["route"],"owner")
         self.assertEqual(self.run.call_count,1)
 
-    def test_replay_uses_the_original_governor_assignment_after_project_reconfiguration(self):
+    def test_recovery_reads_the_original_decision_after_clear_or_reconfiguration_without_new_inference(self):
         from kit.runtime.governor import read_case
-        target={"harness":"copilot","model":"selected"}
-        record=self.calculate(self.packet)
-        record["ruling"].update(actor="copilot-governor",model="selected")
-        self.run.side_effect=None
-        self.run.return_value=record
-        args=(self.store,"m",1,self.packet,self.trust,self.evidence,self.run)
-        result=decide_case(*args,target=target)
-        self.assertEqual(result["choice"],"left")
-        self.assertEqual(decide_case(*args),result)
-        digest,=self.store.state["governorCases"]
-        self.assertEqual(read_case(self.store.state,digest,self.evidence,self.trust),dict(issue=1,**result))
-        self.run.assert_called_once()
+        with self.subTest("after clear: a tampered record is refused"):
+            result=self.submit()
+            digest,=self.store.state["governorCases"]
+            self.assertEqual(read_case(self.store.state,digest,self.evidence,self.trust),dict(issue=1,**result))
+            record=self.evidence/digest
+            record.write_bytes(record.read_bytes()+b" ")
+            with self.assertRaisesRegex(Refused,"differs"):
+                read_case(self.store.state,digest,self.evidence,self.trust)
+            self.run.assert_called_once()
+        self.setUp()
+        with self.subTest("after project reconfiguration: the original assignment is replayed"):
+            target={"harness":"copilot","model":"selected"}
+            record=self.calculate(self.packet)
+            record["ruling"].update(actor="copilot-governor",model="selected")
+            self.run.side_effect=None
+            self.run.return_value=record
+            args=(self.store,"m",1,self.packet,self.trust,self.evidence,self.run)
+            result=decide_case(*args,target=target)
+            self.assertEqual(result["choice"],"left")
+            self.assertEqual(decide_case(*args),result)
+            digest,=self.store.state["governorCases"]
+            self.assertEqual(read_case(self.store.state,digest,self.evidence,self.trust),dict(issue=1,**result))
+            self.run.assert_called_once()
 
     def test_interrupted_executor_refers_once_after_its_live_reservation_ends(self):
         def interrupted(packet):
@@ -94,17 +105,6 @@ class DurableCaseTests(unittest.TestCase):
         (self.evidence/digest).unlink()
         with self.assertRaisesRegex(Refused,"missing settled"):
             self.submit()
-        self.run.assert_called_once()
-
-    def test_recovery_reads_the_original_decision_after_clear_without_new_inference(self):
-        from kit.runtime.governor import read_case
-        result=self.submit()
-        digest,=self.store.state["governorCases"]
-        self.assertEqual(read_case(self.store.state,digest,self.evidence,self.trust),dict(issue=1,**result))
-        record=self.evidence/digest
-        record.write_bytes(record.read_bytes()+b" ")
-        with self.assertRaisesRegex(Refused,"differs"):
-            read_case(self.store.state,digest,self.evidence,self.trust)
         self.run.assert_called_once()
 
     def test_new_evidence_consumes_remaining_capacity_without_reset(self):

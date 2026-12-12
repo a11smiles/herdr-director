@@ -6,7 +6,7 @@ from kit.runtime.settings import (cleanup_settings, expand_qa, migrate_schedules
 
 
 class ProjectSettingsTests(unittest.TestCase):
-    def test_every_malformed_override_is_refused_with_the_name_of_its_setting(self):
+    def test_malformed_overrides_are_refused_by_setting_name_and_valid_ones_extend_the_shared_policy(self):
         pools = dict(pools=["p1"], kinds=["k"], reviewerPool="rp", containerPattern="c-<pool>-<kind>")
         table = [
             (dict(train=dict(buildRows=["a"], buildCommands=[["x"]])), "train.buildRows requires a nonempty list"),
@@ -41,7 +41,7 @@ class ProjectSettingsTests(unittest.TestCase):
                     project_settings(project)
         self.assertEqual(pools["reviewerPool"], "rp")
 
-    def test_valid_overrides_extend_the_shared_policy_rather_than_replacing_it(self):
+        # valid overrides extend the shared policy rather than replacing it
         shared = shared_settings()
         effective = project_settings(dict(
             sandbox=dict(additionalWriteProtected=["./extra"]),

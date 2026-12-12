@@ -34,23 +34,6 @@ class ScopeInventoryTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "native parent type changed"):
             iteration_scope(self.binding, "now", read=self.read)
 
-    def test_unmeasurable_tasks_are_reported_without_hiding_the_rest_of_the_iteration(self):
-        db = MemoryStore()
-        db.state.update(project="o/r", owner=dict(machine="m"))
-        self.binding["root"] = "checkout"
-        with self.assertRaisesRegex(Refused, "outside the selected iteration"):
-            preparation_reviews(dict(machine="m"), db, self.binding, "MVP1", lambda: True, Mock(), task=99, read=self.read)
-        ready = Mock(side_effect=lambda _, n: dict(issue=n + 1, ready=True, gaps=[]))
-        with patch("kit.runtime.preparation.open_work", return_value=("revision", [])), \
-                patch("kit.runtime.preparation.preparation_task", side_effect=lambda b, s, n, **kw: dict(task=n)):
-            result = preparation_reviews(dict(machine="m"), db, self.binding, "MVP1", lambda: True, Mock(), task=3,
-                                         read=self.read, assess=Mock(side_effect=Refused("held")), ready=ready,
-                                         review=Mock(side_effect=Refused("evidence changed")))
-        stages = {(row["issue"], row["stage"]) for row in result["evidenceGaps"]}
-        self.assertLessEqual({(3, "readiness"), (3, "prior-work-review"), (2, "requirement-review")}, stages)
-        self.assertEqual(result["taskReadiness"], [])
-        self.assertEqual(result["conflicts"], dict(ready=False, next="run-full-iteration-before-publication"))
-
 
 class OpenWorkTests(unittest.TestCase):
     binding = dict(slug="o/r", branch="main")

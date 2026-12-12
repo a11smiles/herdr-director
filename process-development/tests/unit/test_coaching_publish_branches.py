@@ -83,7 +83,7 @@ class PublishTreeTests(unittest.TestCase):
     api = published.CoachingPublicationTests.api
     publish = published.CoachingPublicationTests.publish
 
-    def test_publication_identity_and_revision_ancestry_are_checked_before_any_push(self):
+    def test_publication_identity_ancestry_foreign_branch_and_unreadable_listing_stop_publication(self):
         for base, branch in (("", self.intent["branch"]), (self.intent["base"], "performance-review-0"),
                              (self.intent["base"], "feature/other")):
             with self.subTest(base=base[:3], branch=branch), self.assertRaisesRegex(Refused, "invalid coaching publication identity"):
@@ -97,8 +97,7 @@ class PublishTreeTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "does not belong to the original publication"):
             publish_tree(self.binding, dict(self.intent, previous=previous), self.report, self.policy,
                          read=self.api, fence=lambda: None)
-
-    def test_a_foreign_branch_or_unreadable_pr_listing_stops_publication(self):
+        # Nothing was pushed above; now a foreign branch or an unreadable PR listing stops publication.
         self.git("push", "-q", "origin", "HEAD:refs/heads/" + self.intent["branch"])
         with self.assertRaisesRegex(Refused, "branch belongs to a different commit"):
             self.publish()

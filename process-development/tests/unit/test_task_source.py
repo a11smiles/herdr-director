@@ -10,7 +10,7 @@ from kit.runtime.worker_receipts import source_for
 
 
 class TaskSourceTests(unittest.TestCase):
-    def test_qa_receives_the_approved_developer_commit_after_trunk_advances(self):
+    def test_qa_receives_the_approved_developer_commit_after_trunk_advances_and_no_other_receipt_supplies_it(self):
         from kit.runtime.worker_receipts import action_area
         receipt,head="a"*64,"b"*40
         cfg=dict(project="example/glory",checkoutRoot="/workers",taskSources={"413":{"revision":"c"*40}})
@@ -20,7 +20,6 @@ class TaskSourceTests(unittest.TestCase):
         self.assertEqual(source,dict(revision=head,verifiedHistory=True,
                                      repository=str(action_area(cfg,receipt)/f"verified-{head}.git")))
 
-    def test_receipts_from_another_issue_or_role_cannot_supply_qa_source(self):
         receipt="a"*64
         for issue,stage,disposition in ((412,"development","approved"),(413,"qa","approved"),(413,"development","interrupted")):
             with self.subTest(issue=issue,stage=stage,disposition=disposition):

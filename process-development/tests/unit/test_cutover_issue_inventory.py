@@ -10,12 +10,10 @@ class CutoverIssueInventoryTests(unittest.TestCase):
         return Mock(return_value={"data":{"repository":{"nameWithOwner":repository, "issues":{
             "totalCount":total, "nodes":[{"number":number} for number in numbers]}}}})
 
-    def test_new_repository_starts_with_no_historical_issue_numbers(self):
-        self.assertEqual(latest_issue("org/new", self.read("org/new", 0, [])), 0)
-
-    def test_cutover_uses_the_newest_issue_number_even_if_issue_numbers_have_gaps(self):
-        self.assertEqual(latest_issue("org/app", self.read("Org/App", 3, [47])), 47)
-
-    def test_a_different_repository_cannot_establish_the_cutover(self):
-        with self.assertRaises(Refused):
+    def test_cutover_takes_the_newest_issue_number_of_the_same_repository_only(self):
+        for repository, reply, expected in (("org/new", self.read("org/new", 0, []), 0),
+                                            ("org/app", self.read("Org/App", 3, [47]), 47)):
+            with self.subTest(repository=repository):
+                self.assertEqual(latest_issue(repository, reply), expected)
+        with self.subTest("a different repository"), self.assertRaises(Refused):
             latest_issue("org/app", self.read("org/another", 3, [47]))

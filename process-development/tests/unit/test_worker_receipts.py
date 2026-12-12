@@ -8,6 +8,10 @@ from unittest.mock import patch
 
 from kit.runtime.authority import Authority
 from kit.runtime.worker_receipts import ReceiptCollector, action_area, issue_grant, receive, verify_qa_report
+
+
+def _area_of(cfg, action):
+    return action_area(cfg, action)
 from kit.runtime.dispatch import Refused,reserve,record_launch
 from kit.runtime.broker import admitted_stage
 from kit.runtime.plans import read_plan,save_bytes
@@ -26,7 +30,7 @@ class WorkerReceiptTests(unittest.TestCase):
             record_launch(store.state, action["id"], 1, "t2")
             acknowledge(store.state, action["id"], 1, "t2")
             cfg = dict(project="r",machine="fixture",checkoutRoot=tmp,workerImage="image")
-            area = action_area(cfg,action["id"])
+            area = _area_of(cfg,action["id"])
             area.mkdir()
             issue_grant(cfg,action,["docker","run","image"])
             stages = store.read()[1]["stages"]
@@ -93,7 +97,7 @@ class WorkerReceiptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg=dict(project="r",checkoutRoot=tmp,workerImage="image")
             action=dict(id="a"*64,epoch=1,stage="qa",issue=1852)
-            area=action_area(cfg,action["id"])
+            area=_area_of(cfg,action["id"])
             area.mkdir()
             command=["node","-e","console.log('completed check'); process.exit(7)"]
             issue_grant(cfg,action,["docker","run","image"],qa_commands=[command])
@@ -147,7 +151,7 @@ class WorkerReceiptTests(unittest.TestCase):
                 store=MemoryStore()
                 prior="a"*64
                 review="b"*64
-                area=action_area(cfg,prior)
+                area=_area_of(cfg,prior)
                 area.mkdir()
                 subprocess.run(["git","clone","--bare","-q",repo,area/("verified-"+base+".git")],check=True)
                 probe=dict(id="pipe",criterion=criterion,entry="driver.finish",target="owned pipe",postcondition="reader observes EOF",
@@ -169,7 +173,7 @@ class WorkerReceiptTests(unittest.TestCase):
                                          epoch=1,receipt=review),"signature")
                 assigned=action["proofAssignment"]
                 self.assertEqual(assigned["purpose"],"retained" if retained else "disposable")
-                area=action_area(cfg,action["id"])
+                area=_area_of(cfg,action["id"])
                 area.mkdir()
                 issue_grant(cfg,action,["docker","run","image","harness"],base=base,plan=text.encode(),criteria=[criterion])
                 green_head=base
@@ -220,7 +224,7 @@ class WorkerReceiptTests(unittest.TestCase):
                 text = f"## Criterion 1\n> {criterion}\n{steps}\n## Scope\n- `formatter.py`\n"
                 digest = broker.apply(dict(request,operation="submit-plan",previous=previous,text=text),"scope")["plan"]
                 action = broker.apply(dict(request,operation="dispatch",stage="plan",target="plan",cause=str(version)),"director")
-                area = action_area(cfg,action["id"])
+                area = _area_of(cfg,action["id"])
                 area.mkdir()
                 history = rejected_sequence(store.state,7,"plan",plans,lambda prior:load_review(cfg,prior),current=action["id"])
                 issue_grant(cfg,action,["docker","run","image"],criteria=[criterion],plan=text.encode(),review_history=history)
@@ -262,7 +266,7 @@ class WorkerReceiptTests(unittest.TestCase):
         store.append(0,state)
         with tempfile.TemporaryDirectory() as tmp:
             cfg=dict(project="r",machine="host",checkoutRoot=tmp,workerImage="image",witness=tmp+"/witness")
-            area=action_area(cfg,action["id"])
+            area=_area_of(cfg,action["id"])
             area.mkdir()
             issue_grant(cfg,action,["docker","run","image","harness"],criteria=["one"])
             env=dict(os.environ,PROCESS_WORKER_GRANT=str(area/"grant"),PROCESS_WORKER_OUTBOX=str(area/"outbox"),HC_TERMINAL_ID="t2")
@@ -301,7 +305,7 @@ class WorkerReceiptTests(unittest.TestCase):
             filing["evidence"]=save_bytes(storage,json.dumps(dict(finding=identity,context=context)).encode())
             record_launch(state,filing["id"],1,"t3")
             store.append(tip,state)
-            folder=action_area(cfg,filing["id"])
+            folder=_area_of(cfg,filing["id"])
             folder.mkdir()
             issue_grant(cfg,filing,["docker","run","image","harness"])
             env.update(PROCESS_WORKER_GRANT=str(folder/"grant"),PROCESS_WORKER_OUTBOX=str(folder/"outbox"),HC_TERMINAL_ID="t3")
@@ -325,7 +329,7 @@ class WorkerReceiptTests(unittest.TestCase):
         store.append(0,state)
         with tempfile.TemporaryDirectory() as tmp:
             cfg=dict(project="r",machine="host",checkoutRoot=tmp,workerImage="image",witness=tmp+"/witness")
-            area=action_area(cfg,action["id"])
+            area=_area_of(cfg,action["id"])
             area.mkdir()
             issue_grant(cfg,action,["docker","run","image","harness"],criteria=["one"])
             env=dict(os.environ,PROCESS_WORKER_GRANT=str(area/"grant"),PROCESS_WORKER_OUTBOX=str(area/"outbox"),HC_TERMINAL_ID="t2")
@@ -363,7 +367,7 @@ class WorkerReceiptTests(unittest.TestCase):
             action.update(pr=77,head=head,evidence=digest)
             record_launch(state,action["id"],1,"t2")
             store.append(0,state)
-            area = action_area(cfg,action["id"])
+            area = _area_of(cfg,action["id"])
             area.mkdir()
             issue_grant(cfg,action,["docker","run","image","harness"])
             env = dict(os.environ,PROCESS_WORKER_GRANT=str(area/"grant"),PROCESS_WORKER_OUTBOX=str(area/"outbox"),
@@ -411,7 +415,7 @@ class WorkerReceiptTests(unittest.TestCase):
         store.append(store.tip,state)
         with tempfile.TemporaryDirectory() as tmp:
             cfg = dict(project="r",machine="host",checkoutRoot=tmp,workerImage="image",witness=tmp+"/witness")
-            area = action_area(cfg,action["id"])
+            area = _area_of(cfg,action["id"])
             area.mkdir()
             issue_grant(cfg,action,["docker","run","image","harness"])
             env = dict(os.environ,PROCESS_WORKER_GRANT=str(area/"grant"),PROCESS_WORKER_OUTBOX=str(area/"outbox"),
@@ -433,31 +437,31 @@ class WorkerReceiptTests(unittest.TestCase):
             cfg = dict(project="fixture", checkoutRoot=tmp)
             good, bad = "a"*64, "b"*64
             for action in (good, bad):
-                box = action_area(cfg, action)/"outbox"
+                box = _area_of(cfg, action)/"outbox"
                 box.mkdir(parents=True)
                 (box/"ack.json").touch()
             def consume(cfg, store, action, *, enabled):
                 if action == bad:
                     raise ValueError("invalid receipt")
-                return {"status": "settled" if (action_area(cfg, action)/"outbox/settle.json").exists()
+                return {"status": "settled" if (_area_of(cfg, action)/"outbox/settle.json").exists()
                         else "acknowledged"}
             with patch("kit.runtime.worker_receipts.receive", side_effect=consume) as receiver:
                 with patch("sys.stderr"):
                     ReceiptCollector(cfg, None).poll()
-                self.assertTrue((action_area(cfg, good)/"received-ack").exists())
-                (action_area(cfg, good)/"outbox/settle.json").touch()
+                self.assertTrue((_area_of(cfg, good)/"received-ack").exists())
+                (_area_of(cfg, good)/"outbox/settle.json").touch()
                 with patch("sys.stderr"):
                     ReceiptCollector(cfg, None).poll()
                     ReceiptCollector(cfg, None).poll()
-                self.assertTrue((action_area(cfg, good)/"received-settle").exists())
+                self.assertTrue((_area_of(cfg, good)/"received-settle").exists())
                 self.assertEqual(sum(call.args[2] == good for call in receiver.call_args_list), 2)
-                self.assertFalse((action_area(cfg, bad)/"received-ack").exists())
+                self.assertFalse((_area_of(cfg, bad)/"received-ack").exists())
 
     def test_worker_signs_only_ack_or_disposition_and_preserves_first_outcome(self):
         action = dict(id="a"*64,epoch=4,stage="plan",issue=7)
         with tempfile.TemporaryDirectory() as tmp:
             cfg = dict(project="example/test",checkoutRoot=tmp,workerImage="image")
-            area = action_area(cfg,action["id"])
+            area = _area_of(cfg,action["id"])
             area.mkdir(mode=0o700)
             issue_grant(cfg,action,["docker","run","image","harness"])
             env=dict(os.environ,PROCESS_WORKER_GRANT=str(area/"grant"),PROCESS_WORKER_OUTBOX=str(area/"outbox"),

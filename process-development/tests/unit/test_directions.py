@@ -18,7 +18,12 @@ from kit.runtime.handoff import required_members
 
 
 class DirectionTests(unittest.TestCase):
-    def test_conflicting_scoped_sources_require_owner_supersession_before_dispatch(self):
+    def test_conflicting_sources_need_owner_supersession_and_supersession_is_limited_to_the_named_scope(self):
+        for scenario in (self.conflicting_scoped_sources_require_owner_supersession, self.supersede_only_the_named_scope):
+            with self.subTest(scenario.__name__):
+                scenario()
+
+    def conflicting_scoped_sources_require_owner_supersession(self):
         from kit.runtime.directions import require_released
         with tempfile.TemporaryDirectory() as tmp:
             store=MemoryStore()
@@ -42,7 +47,7 @@ class DirectionTests(unittest.TestCase):
             self.assertEqual(effective(cfg,store.state,7,"qa/"+("b"*64)),[corrected])
             self.assertIn("directions/"+dispute["proposed"],required_members(store.state))
 
-    def test_owner_can_supersede_only_the_named_scope_and_retry_the_same_write(self):
+    def supersede_only_the_named_scope(self):
         with tempfile.TemporaryDirectory() as tmp:
             store=MemoryStore()
             store.state["owner"]=dict(machine="owner",terminal="t1")

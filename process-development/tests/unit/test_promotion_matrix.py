@@ -15,19 +15,27 @@ from kit.runtime.promotion_matrix import START, archive_evidence, measured_rows,
 
 
 class PromotionEvidenceTests(unittest.TestCase):
-    def test_native_startup_failure_preserves_the_worker_log_without_a_row_verdict(self):
-        image = "sha256:" + "f" * 64
-        binding = dict(branch="main", slug="example/repo", matrixExecutor=dict(kind="macos", image=image))
-        train = dict(pr=17, head="a" * 40, base="b" * 40)
-        archive = Mock(return_value="archived-log")
-        def create_bundle(argv, **kwargs):
-            Path(argv[argv.index("create") + 1]).touch()
-        with patch("kit.runtime.promotion_matrix.git", return_value="{}"), \
-                patch("kit.runtime.promotion_matrix.subprocess.run", side_effect=create_bundle), \
-                patch("kit.runtime.promotion_matrix.run_native_matrix", return_value=(1, b"startup failed")), \
-                self.assertRaisesRegex(Refused, "exit 1, log archived-log"):
-            snapshot_matrix(binding, ".", train, image, ["gate"], archive)
-        archive.assert_called_once_with(b"startup failed")
+    def test_an_uncommissioned_native_matrix_never_runs_in_the_linux_container(self):
+        with self.subTest("uncommissioned executor"):
+            binding = dict(branch="main", matrixExecutor={"kind":"macos","image":"sha256:"+"a"*64})
+            train = dict(pr=17, head="b"*40, base="c"*40)
+            with patch("kit.runtime.promotion_matrix.run_container") as linux:
+                with self.assertRaisesRegex(Refused, "commissioned isolated executor"):
+                    snapshot_matrix(binding, ".", train, binding["matrixExecutor"]["image"], ["gate"], None)
+                linux.assert_not_called()
+        with self.subTest("startup failure keeps the worker log"):
+            image = "sha256:" + "f" * 64
+            binding = dict(branch="main", slug="example/repo", matrixExecutor=dict(kind="macos", image=image))
+            train = dict(pr=17, head="a" * 40, base="b" * 40)
+            archive = Mock(return_value="archived-log")
+            def create_bundle(argv, **kwargs):
+                Path(argv[argv.index("create") + 1]).touch()
+            with patch("kit.runtime.promotion_matrix.git", return_value="{}"), \
+                    patch("kit.runtime.promotion_matrix.subprocess.run", side_effect=create_bundle), \
+                    patch("kit.runtime.promotion_matrix.run_native_matrix", return_value=(1, b"startup failed")), \
+                    self.assertRaisesRegex(Refused, "exit 1, log archived-log"):
+                snapshot_matrix(binding, ".", train, image, ["gate"], archive)
+            archive.assert_called_once_with(b"startup failed")
 
     def test_native_image_copy_can_span_multiple_windows_while_bytes_arrive(self):
         from kit.runtime.promotion_matrix import copy_native_archive
@@ -350,14 +358,6 @@ class PromotionEvidenceTests(unittest.TestCase):
                     self.assertEqual(log.read_text(),scan_output)
                 else:
                     self.assertIn("hosted scanning receipt differs",result.stderr)
-
-    def test_an_uncommissioned_native_matrix_never_runs_in_the_linux_container(self):
-        binding = dict(branch="main", matrixExecutor={"kind":"macos","image":"sha256:"+"a"*64})
-        train = dict(pr=17, head="b"*40, base="c"*40)
-        with patch("kit.runtime.promotion_matrix.run_container") as linux:
-            with self.assertRaisesRegex(Refused, "commissioned isolated executor"):
-                snapshot_matrix(binding, ".", train, binding["matrixExecutor"]["image"], ["gate"], None)
-            linux.assert_not_called()
 
     def test_offline_train_and_probe_pass_fixture_options_to_native_supervisor(self):
         scripts = Path(__file__).resolve().parents[2]/"kit/scripts"

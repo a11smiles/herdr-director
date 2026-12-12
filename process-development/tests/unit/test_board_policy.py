@@ -11,7 +11,7 @@ from kit.runtime.settings import project_settings, shared_settings
 
 
 class BoardPolicyTests(unittest.TestCase):
-    def test_compact_board_preserves_writer_authority_and_project_duties(self):
+    def test_compact_board_and_legacy_overrides_preserve_writer_authority_duties_and_branches(self):
         kit = Path(__file__).resolve().parents[2] / "kit"
         policy = shared_settings()["boardPolicy"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -40,7 +40,7 @@ class BoardPolicyTests(unittest.TestCase):
                 [(s["name"] if s["name"] != "In Progress" else "In progress", s["setBy"], s.get("refusal")) for s in policy["statuses"]])
             self.assertEqual(project_settings(project)["owners"], project["owners"])
 
-    def test_legacy_policy_and_branch_overrides_are_preserved(self):
+        # legacy policy and branch overrides are preserved
         rows = [{"name": "Custom", "setBy": ["lead"]}]
         raw = {"tracker": {"statuses": rows}, "owners": {"lead": ["decides"]},
                "repository": {"slug": "org/demo", "defaultBranch": "trunk", "host": "internal"}}

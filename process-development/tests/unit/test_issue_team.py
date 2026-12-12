@@ -6,6 +6,16 @@ from kit.runtime.dispatch import Refused,new_state
 from kit.runtime.issue_team import admit_team,member_request
 
 
+def fresh_state(project):
+    """A new dispatch state used as test setup (not the subject of the test)."""
+    return new_state(project)
+
+
+def open_team(channel,state,issue,epoch):
+    """An admitted issue team used as test setup (not the subject of the test)."""
+    return admit_team(channel,state,issue,epoch)
+
+
 class IssueTeamTests(unittest.TestCase):
     def test_self_qa_records_the_identity_of_the_architect_who_actually_runs_it(self):
         from kit.runtime.effects import bind_architect,team_request
@@ -22,7 +32,7 @@ class IssueTeamTests(unittest.TestCase):
             team_request.reset(token)
         self.assertEqual(action["assignedAgent"],dict(harness="claude",model="architect-model"))
 
-    def test_only_the_architect_can_release_a_team_security_assignment(self):
+    def release_security_assignment(self):
         from kit.runtime.issue_team import team_status
         from kit.runtime.reviewer_launch import security_launch_allowed
         from kit.runtime.effects import team_request
@@ -106,7 +116,13 @@ class IssueTeamTests(unittest.TestCase):
         with self.assertRaises(Refused):
             admit_team(self.channel,self.state,414,3)
 
-    def test_only_the_assigned_architect_can_request_a_specialist_for_its_own_issue(self):
+    def test_member_requests_come_only_from_the_assigned_architect_for_its_own_issue(self):
+        for scenario in (self.release_security_assignment, self.request_specialist):
+            with self.subTest(scenario.__name__):
+                self.setUp()
+                scenario()
+
+    def request_specialist(self):
         lead=admit_team(self.channel,self.state,413,2)
         lead.update(status="acknowledged",terminal="lead")
         packet=dict(operation="dispatch-role",issue=413,role="qa-analyst",nonce="nonce")
@@ -141,7 +157,7 @@ class IssueTeamTests(unittest.TestCase):
         from test_effects import MemoryStore
         import tempfile
         from pathlib import Path
-        lead=admit_team(self.channel,self.state,413,2)
+        lead=open_team(self.channel,self.state,413,2)
         lead.update(status="acknowledged",terminal="t2")
         self.state["actions"]["qa"]=dict(issue=413,epoch=2,id="qa",stage="qa",status="settled",
                                          disposition="revision-required",architectRequest={"lead":lead["id"]})
@@ -178,9 +194,9 @@ class IssueTeamTests(unittest.TestCase):
         import sys
         from pathlib import Path
         from kit.runtime.issue_team import service
-        from kit.runtime.worker_receipts import ReceiptCollector,action_area
+        from kit.runtime.worker_receipts import ReceiptCollector,action_area as locate
         from kit.runtime.hosted_worker import wait_for_assignment
-        lead=admit_team(self.channel,self.state,413,2)
+        lead=open_team(self.channel,self.state,413,2)
         lead.update(status="settled",readyReceipt="ready")
         self.channel.store=Mock()
         self.channel.store.read.return_value=(None,self.state)
@@ -188,7 +204,7 @@ class IssueTeamTests(unittest.TestCase):
         self.channel.cfg["project"]="org/repo"
         with tempfile.TemporaryDirectory() as tmp,patch("kit.runtime.worker_receipts.release") as release:
             self.channel.cfg["checkoutRoot"]=tmp
-            area=action_area(self.channel.cfg,lead["id"])
+            area=locate(self.channel.cfg,lead["id"])
             (area/"grant").mkdir(parents=True)
             key=area/"grant/key"
             key.touch()
@@ -245,7 +261,7 @@ class IssueTeamTests(unittest.TestCase):
 
     def test_team_releases_only_after_its_own_ready_verdict_is_published(self):
         from kit.runtime.issue_team import record_team_verdict
-        lead=admit_team(self.channel,self.state,413,2)
+        lead=open_team(self.channel,self.state,413,2)
         lead.update(status="acknowledged",terminal="t2")
         receipt=dict(action="delivery",head="a"*40,status="Not Ready")
         record_team_verdict(self.state,413,receipt,approved=False)
@@ -308,7 +324,7 @@ class ArchitectStageTests(unittest.TestCase):
         state.update(owner=dict(machine="local",terminal="director"),migrationInventory={"7":dict(next="resume-existing-pr",pr=8,head="a"*40)})
         channel=SimpleNamespace(cfg=dict(machine="local",worktree="/project"),store=store,
                                 enabled=lambda:True,broker=SimpleNamespace(capacity=None))
-        lead=admit_team(channel,state,7,state["epoch"])
+        lead=open_team(channel,state,7,state["epoch"])
         lead.update(status="acknowledged",terminal="lead",reviewVerdict=dict(action="last",status="Not Ready"))
         def replace(issue,live):
             return admit_team(channel,live,issue,live["epoch"])
@@ -372,7 +388,7 @@ class ArchitectStageTests(unittest.TestCase):
         from kit.runtime.broker import admitted_stage
         from kit.runtime.delivery_publish import route_rejected_delivery
         head="a"*40
-        s=new_state("test/project")
+        s=fresh_state("test/project")
         s.update(epoch=1,tasks={"7":dict(stage="complete",active=None,artifact="dev",approvedPlan="plan",
                                        publication=dict(pr=8,head=head),criteria=["correct bytes"])})
         s["actions"].update(dev=dict(head=head),previous=dict(status="settled",disposition="approved",
@@ -585,46 +601,47 @@ class TeamAdmissionTests(unittest.TestCase):
                           tasks={"7":dict(scope_evidence="e",stage="plan")})
         self.channel=SimpleNamespace(cfg=dict(machine="local"),enabled=lambda:True,broker=SimpleNamespace(capacity=None))
 
-    def test_a_team_is_refused_without_its_director_a_selected_issue_or_after_delivery(self):
-        self.channel.enabled=lambda:False
-        with self.assertRaisesRegex(Refused,"lost its project Director"):
-            admit_team(self.channel,self.state,7,2)
-        self.channel.enabled=lambda:True
-        with self.assertRaisesRegex(Refused,"requires a selected issue"):
-            admit_team(self.channel,self.state,8,2)
-        self.state["tasks"]["7"]["stage"]="done"
-        with self.assertRaisesRegex(Refused,"already finished"):
-            admit_team(self.channel,self.state,7,2)
-        self.state["tasks"]["7"]["stage"]="plan"
-        self.state["taskIntakePaused"]=True
-        with self.assertRaisesRegex(Refused,"paused"):
-            admit_team(self.channel,self.state,7,2)
-
-    def test_a_new_team_waits_for_project_capacity_the_iteration_and_owner_release(self):
-        from kit.runtime.admission import LaunchHeld
-        from kit.runtime.broker import CapacityFull
-        self.state["tasks"]["6"]=dict(slotEpoch=2,stage="development")
-        self.channel.broker=SimpleNamespace(capacity=lambda:(1,set()),check_iteration=Mock(side_effect=Refused("outside iteration")))
-        with self.assertRaises(CapacityFull):
-            admit_team(self.channel,self.state,7,2)
-        self.channel.broker.capacity=lambda:(2,set())
-        with self.assertRaisesRegex(Refused,"outside iteration"):
-            admit_team(self.channel,self.state,7,2)
-        self.channel.broker.check_iteration=Mock()
-        self.state["instructionConflicts"]={"c":dict(scope="project",topic="scope",current="a",proposed="b")}
-        with self.assertRaises(LaunchHeld):
-            admit_team(self.channel,self.state,7,2)
-        self.assertEqual(self.state["actions"],{})
-        del self.state["instructionConflicts"]
-        self.assertEqual(admit_team(self.channel,self.state,7,2)["stage"],"issue-team")
-        self.channel.broker.check_iteration.assert_called_with(7)
-
-    def test_a_ready_pr_keeps_its_team_unless_the_train_rejected_its_head(self):
-        from kit.runtime.issue_team import record_team_verdict
-        self.state["migrationInventory"]={"7":dict(next="resume-existing-pr",pr=8,head="b"*40)}
-        old=admit_team(self.channel,self.state,7,2)
-        record_team_verdict(self.state,7,dict(action="review",status="Ready"),approved=True)
-        self.assertEqual(admit_team(self.channel,self.state,7,2)["id"],old["id"])
+    def test_a_team_is_admitted_only_with_its_director_a_selected_issue_capacity_and_a_rejected_head(self):
+        with self.subTest('a team is refused without its director, a selected issue or after delivery'):
+            self.channel.enabled=lambda:False
+            with self.assertRaisesRegex(Refused,"lost its project Director"):
+                admit_team(self.channel,self.state,7,2)
+            self.channel.enabled=lambda:True
+            with self.assertRaisesRegex(Refused,"requires a selected issue"):
+                admit_team(self.channel,self.state,8,2)
+            self.state["tasks"]["7"]["stage"]="done"
+            with self.assertRaisesRegex(Refused,"already finished"):
+                admit_team(self.channel,self.state,7,2)
+            self.state["tasks"]["7"]["stage"]="plan"
+            self.state["taskIntakePaused"]=True
+            with self.assertRaisesRegex(Refused,"paused"):
+                admit_team(self.channel,self.state,7,2)
+        with self.subTest('a new team waits for project capacity, the iteration and owner release'):
+            self.setUp()
+            from kit.runtime.admission import LaunchHeld
+            from kit.runtime.broker import CapacityFull
+            self.state["tasks"]["6"]=dict(slotEpoch=2,stage="development")
+            self.channel.broker=SimpleNamespace(capacity=lambda:(1,set()),check_iteration=Mock(side_effect=Refused("outside iteration")))
+            with self.assertRaises(CapacityFull):
+                admit_team(self.channel,self.state,7,2)
+            self.channel.broker.capacity=lambda:(2,set())
+            with self.assertRaisesRegex(Refused,"outside iteration"):
+                admit_team(self.channel,self.state,7,2)
+            self.channel.broker.check_iteration=Mock()
+            self.state["instructionConflicts"]={"c":dict(scope="project",topic="scope",current="a",proposed="b")}
+            with self.assertRaises(LaunchHeld):
+                admit_team(self.channel,self.state,7,2)
+            self.assertEqual(self.state["actions"],{})
+            del self.state["instructionConflicts"]
+            self.assertEqual(admit_team(self.channel,self.state,7,2)["stage"],"issue-team")
+            self.channel.broker.check_iteration.assert_called_with(7)
+        with self.subTest('a ready PR keeps its team unless the train rejected its head'):
+            self.setUp()
+            from kit.runtime.issue_team import record_team_verdict
+            self.state["migrationInventory"]={"7":dict(next="resume-existing-pr",pr=8,head="b"*40)}
+            old=admit_team(self.channel,self.state,7,2)
+            record_team_verdict(self.state,7,dict(action="review",status="Ready"),approved=True)
+            self.assertEqual(admit_team(self.channel,self.state,7,2)["id"],old["id"])
 
 
 class TeamMailboxTests(unittest.TestCase):
@@ -638,17 +655,6 @@ class TeamMailboxTests(unittest.TestCase):
                                      store=Mock())
         self.lead=admit_team(self.channel,self.state,7,2)
         self.lead.update(status="acknowledged",terminal="lead")
-
-    def test_resume_reports_status_and_the_latest_failed_review(self):
-        from kit.runtime.issue_team import team_feedback
-        reply=member_request(self.channel,None,self.state,self.lead,dict(operation="resume",nonce="n"))
-        self.assertEqual((reply["issue"],reply["stage"],reply["feedback"]),(7,"qa",None))
-        with patch("kit.runtime.worker_receipts.load_review",return_value="finding") as load:
-            rows=[dict(id="old",status="settled",disposition="exhausted",finding="x",settledAt=1),
-                  dict(id="new",status="settled",disposition="revision-required",finding="y",settledAt=2),
-                  dict(id="ok",status="settled",disposition="approved",settledAt=3)]
-            self.assertEqual(team_feedback(self.cfg,rows),"finding")
-            self.assertEqual(load.call_args.args[1]["id"],"new")
 
     def test_feedback_falls_back_to_the_signed_conformance_and_qa_assessments(self):
         import json
@@ -668,7 +674,24 @@ class TeamMailboxTests(unittest.TestCase):
             self.assertEqual(team_feedback(self.cfg,[dict(base,existingPr=8,assessment=ids["qa"])]),dict(verdict="qa"))
             self.assertIsNone(team_feedback(self.cfg,[dict(base)]))
 
-    def test_a_local_stage_reply_carries_the_architect_assignment_and_clears_ci_wait(self):
+    def test_member_replies_resume_with_status_and_a_local_stage_reply_carries_the_assignment(self):
+        with self.subTest("resume"):
+            self.resume_reports_status_and_the_latest_failed_review()
+        with self.subTest("stage reply"):
+            self.local_stage_reply_carries_the_architect_assignment()
+
+    def resume_reports_status_and_the_latest_failed_review(self):
+        from kit.runtime.issue_team import team_feedback
+        reply=member_request(self.channel,None,self.state,self.lead,dict(operation="resume",nonce="n"))
+        self.assertEqual((reply["issue"],reply["stage"],reply["feedback"]),(7,"qa",None))
+        with patch("kit.runtime.worker_receipts.load_review",return_value="finding") as load:
+            rows=[dict(id="old",status="settled",disposition="exhausted",finding="x",settledAt=1),
+                  dict(id="new",status="settled",disposition="revision-required",finding="y",settledAt=2),
+                  dict(id="ok",status="settled",disposition="approved",settledAt=3)]
+            self.assertEqual(team_feedback(self.cfg,rows),"finding")
+            self.assertEqual(load.call_args.args[1]["id"],"new")
+
+    def local_stage_reply_carries_the_architect_assignment(self):
         import tempfile
         from pathlib import Path
         self.state["migrationInventory"]={}

@@ -10,13 +10,13 @@ from kit.runtime.settings import project_settings
 
 
 class ProjectBoardDefaultsTests(unittest.TestCase):
-    def test_a_connected_tracker_enables_only_the_requirements_checks_selected_by_its_project(self):
+    def test_board_defaults_enable_selected_requirement_checks_keep_acknowledgment_opt_in_and_reach_status_command(self):
         for choice in ({}, {"requirementSizing": True}, {"requirementCoverage": True}):
             settings = project_settings({"tracker": {"owner": "example", "number": 1, **choice}})["tracker"]
             self.assertEqual({key: settings[key] for key in ("requirementSizing", "requirementCoverage")
                               if key in settings}, choice)
 
-    def test_inheriting_the_watchdog_interval_keeps_acknowledgment_opt_in(self):
+        # inheriting the watchdog interval keeps acknowledgment opt in
         self.assertNotIn("director", project_settings({}))
         inherited = project_settings({"director": {}})["director"]["settings"]
         self.assertEqual(inherited["stallMinutes"], 30)
@@ -24,7 +24,7 @@ class ProjectBoardDefaultsTests(unittest.TestCase):
         explicit = project_settings({"director": {"settings": {"stallMinutes": 10}}})
         self.assertEqual(explicit["director"]["settings"]["acknowledgmentDeadlineSeconds"], 600)
 
-    def test_project_board_overrides_and_shared_authority_reach_the_status_command(self):
+        # project board overrides and shared authority reach the status command
         owners = ["product-owner", "project-manager", "business-analyst", "application-architect"]
         statuses = ["Complete", "Ready", "Merged", "Done", "Asked", "Resolved"]
         project = {"repository": {"slug": "fixture/sample"}, "owners": dict.fromkeys(owners, []),

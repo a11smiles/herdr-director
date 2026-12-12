@@ -36,16 +36,14 @@ class TrainPrefixHistoryTests(unittest.TestCase):
         self.assertEqual(train_prefixes(self.repo, self.record(second, second, first)),
                          [self.base, second, second])
 
-    def test_an_unrecorded_commit_at_the_tip_cannot_be_attributed_to_a_member(self):
+    def test_an_unrecorded_tip_commit_or_two_possible_merge_commits_cannot_identify_a_member_boundary(self):
         member = self.commit("member", self.base)
         later = self.commit("unrecorded", member)
-        with self.assertRaisesRegex(Refused, "do not reproduce"):
-            train_prefixes(self.repo, self.record(later, member))
-
-    def test_two_possible_merge_commits_cannot_identify_a_unique_member_boundary(self):
         left, right = self.commit("left", self.base), self.commit("right", self.base)
         first = self.commit("resolution A", left, right)
         second = self.commit("resolution B", left, right)
         published = self.commit("published", first, second)
-        with self.assertRaisesRegex(Refused, "ambiguous"):
-            train_prefixes(self.repo, self.record(published, left, right))
+        for message, record in (("do not reproduce", self.record(later, member)),
+                                ("ambiguous", self.record(published, left, right))):
+            with self.subTest(message), self.assertRaisesRegex(Refused, message):
+                train_prefixes(self.repo, record)

@@ -72,24 +72,8 @@ class ConfiguredBuildTests(BuildFixture):
         self.assertEqual(build.configured_build(self.repo, head, head)[1], {("check",): 4})
 
 
-class TrainGuardTests(unittest.TestCase):
-    def test_guard_follows_the_owning_director_start_across_long_waits(self):
-        self.assertIsNone(build.run_train_step(lambda: None, lambda: self.fail("must not run")))
-        self.assertEqual(build.run_train_step(lambda: "owner", lambda: "ran"), "ran")
-        build.confirm_train_running()
-        wait = Mock(side_effect=[subprocess.TimeoutExpired("x", 1), "done"])
-        self.assertEqual(build.run_train_step(lambda: "owner", lambda: build.wait_for_train(wait, 30)), "done")
-        self.assertEqual(wait.call_count, 2)
-        expiring = Mock(side_effect=subprocess.TimeoutExpired("x", 1))
-        with self.assertRaises(subprocess.TimeoutExpired):
-            build.run_train_step(lambda: "owner", lambda: build.wait_for_train(expiring, 0))
-        wait = Mock(return_value="direct")
-        self.assertEqual(build.wait_for_train(wait, 7), "direct")
-        wait.assert_called_once_with(timeout=7)
-
-
 class ExecutorAdmissionTests(BuildFixture):
-    def test_admission_waits_for_load_and_for_an_occupied_train_slot(self):
+    def test_admission_waits_for_load_and_slot_and_the_guard_follows_the_owning_director(self):
         with build.train_admission("image", ["x"], None) as waits:
             self.assertIsNone(waits)
         with self.assertRaisesRegex(Refused, "owning Director's active train"), build.train_admission("image", ["x"], 4):
@@ -122,6 +106,24 @@ class ExecutorAdmissionTests(BuildFixture):
                                                           whole=lambda *a: False)):
                 with self.assertRaisesRegex(Refused, "positive whole number"):
                     build.run_train_step(lambda: "owner", lambda: build.train_admission("image", ["x"], 4).__enter__())
+
+        self.assertIsNone(build.run_train_step(lambda: None, lambda: self.fail("must not run")))
+        self.assertEqual(build.run_train_step(lambda: "owner", lambda: "ran"), "ran")
+        build.confirm_train_running()
+        wait = Mock(side_effect=[subprocess.TimeoutExpired("x", 1), "done"])
+        self.assertEqual(build.run_train_step(lambda: "owner", lambda: build.wait_for_train(wait, 30)), "done")
+        self.assertEqual(wait.call_count, 2)
+        expiring = Mock(side_effect=subprocess.TimeoutExpired("x", 1))
+        with self.assertRaises(subprocess.TimeoutExpired):
+            build.run_train_step(lambda: "owner", lambda: build.wait_for_train(expiring, 0))
+        wait = Mock(return_value="direct")
+        self.assertEqual(build.wait_for_train(wait, 7), "direct")
+        wait.assert_called_once_with(timeout=7)
+        changed_director = Mock(side_effect=[dict(terminal="t1", sinceMs=1000)] * 2 + [dict(terminal="t2", sinceMs=2000)])
+        in_flight = Mock(side_effect=subprocess.TimeoutExpired("build", 5))
+        with self.subTest("a different Director starts mid-wait"), self.assertRaisesRegex(Refused, "Director stopped"):
+            build.run_train_step(changed_director, lambda: build.wait_for_train(in_flight, 3600))
+        in_flight.assert_called_once()
 
 
 class ContainerTests(unittest.TestCase):

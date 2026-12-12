@@ -56,14 +56,14 @@ class RepairExitTests(unittest.TestCase):
                         read=read)
         return action["id"]
 
-    def test_finished_worker_frees_capacity_without_granting_a_new_legacy_budget(self):
+    def finished_worker_frees_capacity_without_granting_a_new_legacy_budget(self):
         self.exit()
         self.assertEqual(occupied_issues(self.store.state,set()),set())
         with self.assertRaises(BudgetExhausted):
             admit_repair(self.store.state,413,self.rejection,1)
         self.assertNotIn("413",self.store.state.get("tasks",{}))
 
-    def test_remaining_original_budget_allows_one_successor_to_the_interrupted_worker(self):
+    def remaining_original_budget_allows_one_successor_to_the_interrupted_worker(self):
         self.store.state["migrationInventory"]["413"]["registration"] = dict(historyBaseline=dict(remaining=dict(development=2)))
         previous = self.exit()
         second = admit_repair(self.store.state,413,self.rejection,1)
@@ -71,7 +71,7 @@ class RepairExitTests(unittest.TestCase):
         self.assertEqual(second["ordinal"],5)
         self.assertEqual(admit_repair(self.store.state,413,self.rejection,1)["id"],second["id"])
 
-    def test_new_conflict_on_the_delivered_head_uses_the_remaining_original_turn(self):
+    def new_conflict_on_the_delivered_head_uses_the_remaining_original_turn(self):
         state = self.store.state
         observed = state["migrationInventory"]["413"]
         observed["registration"] = dict(historyBaseline=dict(remaining=dict(development=2)))
@@ -83,3 +83,12 @@ class RepairExitTests(unittest.TestCase):
         second = admit_repair(state,413,rejection,1)
         self.assertEqual((second["inputHead"],second["ordinal"]),(first["head"],5))
         self.assertEqual(state["stages"]["413/development"],[first["id"],second["id"]])
+
+    def test_a_finished_worker_frees_capacity_and_only_the_remaining_original_budget_admits_a_successor(self):
+        scenarios = (self.finished_worker_frees_capacity_without_granting_a_new_legacy_budget,
+                     self.remaining_original_budget_allows_one_successor_to_the_interrupted_worker,
+                     self.new_conflict_on_the_delivered_head_uses_the_remaining_original_turn)
+        for scenario in scenarios:
+            with self.subTest(scenario=scenario.__name__):
+                self.setUp()
+                scenario()

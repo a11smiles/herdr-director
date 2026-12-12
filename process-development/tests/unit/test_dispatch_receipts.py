@@ -4,6 +4,11 @@ from kit.runtime.dispatch import (BudgetExhausted,Refused,acknowledge,backlog_pr
                                   settle,worker_task)
 
 
+def fresh_state(project):
+    """A new dispatch state used as test setup (not the subject of the test)."""
+    return new_state(project)
+
+
 class DispatchReceiptTests(unittest.TestCase):
     def setUp(self):
         self.state = new_state("repo1")
@@ -129,7 +134,7 @@ class DispatchReceiptTests(unittest.TestCase):
         self.assertNotEqual(second["id"],first["id"])
         second.update(status="settled",disposition="approved")
         self.assertEqual(reserve(self.state,12,"backlog-filing","f1",3),second)
-        third_state = new_state("repo1")
+        third_state = fresh_state("repo1")
         third_state.update(epoch=3,incidentalFindings={"f1":dict(issue=12,status="awaiting-architect")})
         approved = reserve(third_state,12,"backlog-filing","f1",3)
         approved.update(status="settled",disposition="approved")

@@ -11,7 +11,7 @@ from kit.runtime.settings import project_settings
 
 
 class SharedBoardCommandTests(unittest.TestCase):
-    def test_mirror_policy_uses_only_the_configured_source(self):
+    def test_mirror_and_inherited_policy_come_only_from_configuration(self):
         kit = Path(__file__).resolve().parents[2] / "kit"
         slug = {"repository-slug": "team/demo"}
         repo = {"slug": "team/demo"}
@@ -36,7 +36,7 @@ class SharedBoardCommandTests(unittest.TestCase):
             self.assertEqual(bad.returncode, 2)
             self.assertIn("inside the repository", bad.stderr)
 
-    def test_opted_in_project_inherits_policy_and_keeps_its_own_overrides(self):
+        # opted in project inherits policy and keeps its own overrides
         project = {"repository": {"slug": "example/project"}, "coaching": {"useSharedPolicy": True},
                    "mirrors": {"useSharedPolicy": True}, "testSuites": {"slots": 1}}
         result = project_settings(project)
