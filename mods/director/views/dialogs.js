@@ -162,7 +162,7 @@ export const newSession = {
         .child(v_flex().gap(8).child(label("First message"))
           .child(div().p(8).rounded(7).bg(t.canvas).border(1).border_color(t.input).text_size(12.5).child(Textarea.new(this.task)))))
       .child(h_flex().h(60).px(20).gap(10).items_center().border_t(1).border_color(t.border)
-        .child(div().flex_1().text_size(12).text_color(n.error ? "#F2705F" : t.dim).child(n.error ?? (agent ? `${agent.name} on ${machineName(n.machine)}${/claude/i.test(agent.key ?? "") && n.repo && identityFor(n.repo) ? ` · as ${identityFor(n.repo).name}` : ""}` : "")))
+        .child(div().flex_1().text_size(12).text_color(n.error ? "#F2705F" : t.dim).when(Boolean(n.error || agent), (el) => el.child(n.error ?? `${agent.name} on ${machineName(n.machine)}${/claude/i.test(agent.key ?? "") && n.repo && identityFor(n.repo) ? ` · as ${identityFor(n.repo).name}` : ""}`)))
         .child(button("ns-cancel", "Cancel", () => close()))
         .child(button("ns-go", n.busy ? "Starting…" : "Start session", create, "primary", { disabled: n.busy || !agent })));
   },

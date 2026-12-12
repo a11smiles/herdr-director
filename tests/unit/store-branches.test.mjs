@@ -115,6 +115,20 @@ test("Copilot falls back to billing when there is no allowance, and finds the bu
   assert.equal(calls.filter(([c, a]) => ghIs("user/orgs")(c, a)).length, 1, "budgets are looked up at most hourly");
 });
 
+test("Copilot ignores a budgets answer of null or {} and still finds the budget from the next place", async () => {
+  skew += 2 * HOUR;
+  setUsage(COPILOT); asLogin();
+  answers.push(
+    [ghIs("copilot_internal"), fail("404")], [ghIs("ai_credit/usage"), ok(JSON.stringify({ usageItems: [{ netAmount: 2 }] }))],
+    [ghIs("user/orgs"), ok(JSON.stringify([{ login: "nullish" }, { login: "bare" }, { login: "real" }]))],
+    [(c, a) => c === "gh" && a.includes("graphql"), ok(JSON.stringify({ data: null }))],
+    [ghIs("/organizations/nullish/"), ok("null")], [ghIs("/organizations/bare/"), ok("{}")],
+    [ghIs("/organizations/real/"), ok(JSON.stringify({ budgets: [{ budget_type: "ProductPricing", budget_product_sku: "copilot", budget_scope: "organization", budget_amount: 40 }] }))]);
+  await st.refreshUsage(true);
+  assert.equal(S.usage[0].budget, 40);
+  assert.match(S.usage[0].budgetFrom, /org real/);
+});
+
 test("Copilot reports why there is no budget, takes a pinned one, and shrugs off failing reports", async () => {
   skew += 2 * HOUR;
   setUsage([{ name: "A", provider: "github-copilot-billing" }]); asLogin();
