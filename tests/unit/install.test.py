@@ -1,6 +1,6 @@
 # Tests for scripts/install.sh: copies what differs into a Herdr home and saves lib/store.js last.
 # Run: python3 -I tests/unit/install.test.py
-import os, shutil, subprocess, tempfile, unittest
+import hashlib, json, os, shutil, subprocess, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -134,6 +134,120 @@ class SignedBundle(unittest.TestCase):
         r = run(self.home, self.script)
         self.assertNotEqual(r.returncode, 0)
         self.assertFalse(os.path.exists(os.path.join(self.home, "director")), "nothing was copied")
+
+
+class Releases(unittest.TestCase):
+    """Installs of synthetic, neutral releases signed with a throwaway key: two homes on one machine, an update
+    while a program runs from the installed bundle, and rolling back to the previous release."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.base = tempfile.mkdtemp()
+        cls.key = os.path.join(cls.base, "key")
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", cls.key], check=True)
+        with open(cls.key + ".pub") as f:
+            cls.signers = "publisher " + f.read()
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.base)
+
+    def setUp(self):
+        self.work = tempfile.mkdtemp(dir=self.base)
+
+    def release(self, name, files, signed_files=None):
+        """Build a repository layout whose signed bundle holds `files`; `signed_files` is what the signature covers."""
+        root = os.path.join(self.work, name)
+        os.makedirs(os.path.join(root, "scripts"))
+        shutil.copy(SCRIPT, os.path.join(root, "scripts", "install.sh"))
+        shutil.copy(os.path.join(REPO, "scripts", "verify-process-bundle.py"), os.path.join(root, "scripts"))
+        for rel, text in (("main.js", "// mod " + name + "\n"), ("lib/store.js", "// store " + name + "\n")):
+            os.makedirs(os.path.dirname(os.path.join(root, "mods/director", rel)), exist_ok=True)
+            with open(os.path.join(root, "mods/director", rel), "w") as f:
+                f.write(text)
+        bundle = os.path.join(root, "director", ".process")
+        manifest = {}
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(bundle, rel)), exist_ok=True)
+            with open(os.path.join(bundle, rel), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(bundle, rel), 0o644)
+        for rel, text in (files if signed_files is None else signed_files).items():
+            manifest[rel] = {"sha256": hashlib.sha256(text.encode()).hexdigest(), "mode": 0o644}
+        raw = json.dumps({"files": manifest}).encode()
+        with open(os.path.join(bundle, "release-manifest.json"), "wb") as f:
+            f.write(raw)
+        event = json.dumps({"namespace": "process-release", "digest": hashlib.sha256(raw).hexdigest()},
+                           separators=(",", ":"), sort_keys=True).encode()
+        sig = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", self.key, "-n", "herdr-process-event-v1"],
+                             input=event, capture_output=True, check=True, timeout=30).stdout
+        with open(os.path.join(root, "director", "process-release.sig"), "wb") as f:
+            f.write(sig)
+        with open(os.path.join(root, "director", "process-release.allowed-signers"), "w") as f:
+            f.write(self.signers)
+        return os.path.join(root, "scripts", "install.sh")
+
+    def installed(self, home, rel):
+        with open(os.path.join(home, "director", ".process", rel)) as f:
+            return f.read()
+
+    def test_two_homes_on_one_machine_hold_their_own_release_and_do_not_disturb_each_other(self):
+        old = self.release("old", {"bin/tool": "old\n", "only-old": "x"})
+        new = self.release("new", {"bin/tool": "new\n"})
+        first, second = os.path.join(self.work, "h1"), os.path.join(self.work, "h2")
+        self.assertEqual(run(first, old).returncode, 0)
+        self.assertEqual(run(second, old).returncode, 0)
+        self.assertEqual(run(second, new).returncode, 0)
+        self.assertEqual(self.installed(first, "bin/tool"), "old\n")
+        self.assertEqual(self.installed(second, "bin/tool"), "new\n")
+        self.assertTrue(os.path.exists(os.path.join(first, "director/.process/only-old")))
+        for home in (first, second):
+            self.assertEqual(verify(os.path.join(home, "director")).returncode, 0)
+
+    def test_an_update_while_a_program_runs_from_the_installed_bundle_leaves_it_running_on_its_release(self):
+        old = self.release("old", {"bin/tool": "old release\n"})
+        new = self.release("new", {"bin/tool": "new release\n"})
+        home = os.path.join(self.work, "home")
+        self.assertEqual(run(home, old).returncode, 0)
+        code = ("import sys; f = open(sys.argv[1]); print('ready', flush=True); sys.stdin.readline(); "
+                "print(f.read(), end='', flush=True)")
+        child = subprocess.Popen(["python3", "-I", "-c", code, os.path.join(home, "director/.process/bin/tool")],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), "ready")
+            self.assertEqual(run(home, new).returncode, 0)
+            out, _ = child.communicate("go\n", timeout=30)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+        self.assertEqual(out, "old release\n", "the running program kept reading its own release")
+        self.assertEqual(self.installed(home, "bin/tool"), "new release\n")
+        self.assertEqual(verify(os.path.join(home, "director")).returncode, 0)
+
+    def test_rolling_back_restores_the_previous_release_and_drops_what_only_the_newer_one_had(self):
+        old = self.release("old", {"bin/tool": "old\n"})
+        new = self.release("new", {"bin/tool": "new\n", "only-new": "y"})
+        home = os.path.join(self.work, "home")
+        for script in (old, new):
+            self.assertEqual(run(home, script).returncode, 0)
+        self.assertTrue(os.path.exists(os.path.join(home, "director/.process/only-new")))
+        r = run(home, old)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.installed(home, "bin/tool"), "old\n")
+        self.assertFalse(os.path.exists(os.path.join(home, "director/.process/only-new")))
+        self.assertEqual(verify(os.path.join(home, "director")).returncode, 0)
+        self.assertEqual([n for n in os.listdir(os.path.join(home, "director")) if "install-" in n], [])
+
+    def test_a_rollback_target_that_fails_verification_leaves_the_current_release_installed(self):
+        new = self.release("new", {"bin/tool": "new\n"})
+        broken = self.release("broken", {"bin/tool": "old\n"}, signed_files={"bin/tool": "something else\n"})
+        home = os.path.join(self.work, "home")
+        self.assertEqual(run(home, new).returncode, 0)
+        r = run(home, broken)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.installed(home, "bin/tool"), "new\n")
+        self.assertEqual(verify(os.path.join(home, "director")).returncode, 0)
 
 
 if __name__ == "__main__":
