@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier,BrokenBarrierError
 from pathlib import Path
 import tempfile
 import unittest
@@ -70,6 +71,7 @@ class PlanLimitTests(unittest.TestCase):
         self.assertEqual(self.board,"Needs Review")
         self.assertEqual(self.status_writes,2)
         self.assertEqual(len(self.notes),1)
+        self.assertEqual(self.notes[0]["body"].splitlines()[0],"<!-- plan-review-escalation: #5 -->")
         self.assertIn("4 distinct changed revisions",self.notes[0]["body"])
         self.assertIn("documented directory",self.notes[0]["body"])
         self.assertEqual(self.store.state["actions"],{})
@@ -125,6 +127,8 @@ class PlanLimitTests(unittest.TestCase):
                             "```\n</details>\n"+("record " * FEEDBACK_LIMIT))
         self.run_handoff()
         body=self.notes[0]["body"]
+        self.assertEqual(body.splitlines()[0],"<!-- plan-review-escalation: #5 -->")
+        self.assertIn("4 distinct changed revisions",body)
         block=body.split("unresolved feedback.\n\n",1)[1].splitlines()
         self.assertTrue(all(line.startswith("    ") for line in block))
         text="\n".join(line[4:] for line in block)
@@ -154,10 +158,33 @@ class PlanLimitTests(unittest.TestCase):
         self.assertEqual([n["id"] for n in self.notes],[8,42])
         self.assertEqual(self.notes[0],foreign)
 
+    def check_two_registered_accounts_escalating_together_leave_one_comment(self):
+        self.binding["project"]["review"]["queue"]["escalationAuthors"]=["broker","second"]
+        original,gate=self.read,Barrier(2,timeout=.3)
+        def as_account(login):
+            def read(args):
+                if args==["api","user"]:
+                    return dict(login=login)
+                if "POST" in args:
+                    try:
+                        gate.wait()
+                    except BrokenBarrierError:
+                        pass
+                return original(args)
+            return read
+        def escalate(login):
+            return publish_limit(self.cfg,self.store,self.binding,5,lambda:True,read=as_account(login),
+                                 status=lambda *_:self.board,write=self.write)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            receipts=list(pool.map(escalate,["broker","second"]))
+        self.assertEqual(len(self.notes),1)
+        self.assertEqual({r["comment"] for r in receipts},{42})
+
     def test_published_note_is_bounded_updated_in_place_and_recovered_by_registered_author(self):
         for check in (self.check_feedback_is_bounded_inert_and_contains_no_local_paths,
                       self.check_pre_cutover_marker_is_updated_in_place_with_the_current_feedback,
-                      self.check_registered_second_author_recovers_original_comment_after_lost_write):
+                      self.check_registered_second_author_recovers_original_comment_after_lost_write,
+                      self.check_two_registered_accounts_escalating_together_leave_one_comment):
             with self.subTest(check=check.__name__):
                 self.setUp()
                 check()

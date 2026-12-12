@@ -137,6 +137,9 @@ class DurableCaseTests(unittest.TestCase):
         self.run.side_effect = evaluate
         self.assertEqual(self.submit(risk="unknown")["route"],"owner")
         self.run.assert_called_once()
+        with self.subTest("a risk rating the project does not define"):
+            self.assertEqual(self.submit(risk="catastrophic",evidence="other",measurement=hashlib.sha256(b"other").hexdigest())["route"],"owner")
+            self.run.assert_called_once()
 
     def test_product_question_bypasses_governor_but_critical_security_exception_requires_one_consultation(self):
         with self.assertRaises(Refused):

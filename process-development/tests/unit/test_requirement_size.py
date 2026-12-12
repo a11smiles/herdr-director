@@ -49,7 +49,7 @@ class RequirementSizeTests(unittest.TestCase):
             return requirement_size(self.binding,1,adding=adding,read=self.read)
         self.assertTrue(size(2)["ready"])
         self.assertEqual(size()["questions"],1)
-        self.assertEqual((size("new")["proposedCount"],size("new")["overLimit"]),(11,True))
+        self.assertEqual((size("new")["proposedCount"],size("new")["overLimit"],size("new")["ready"]),(11,True,False))
         self.proposed=self.issue(14,"Task","later")
         self.assertEqual(size(14)["otherIteration"],[14])
         self.children[-1]=self.children[0]
