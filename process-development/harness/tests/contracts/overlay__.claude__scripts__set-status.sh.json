@@ -1,0 +1,5 @@
+{
+  "entry": ".claude/scripts/set-status.sh",
+  "argv": [],
+  "usage": "usage: set-status.sh"
+}

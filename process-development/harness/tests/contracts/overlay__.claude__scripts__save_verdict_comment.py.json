@@ -1,0 +1,7 @@
+{
+  "entry": ".claude/scripts/save_verdict_comment.py",
+  "cases": [
+    {"argv": ["7"], "status": 0, "contains": ["head ", "sha256 "]},
+    {"argv": ["0"], "status": 1, "contains": ["usage: save-verdict-comment.sh <n>"]}
+  ]
+}

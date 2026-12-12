@@ -1,0 +1,14 @@
+{
+  "entry": ".claude/hooks/no-scripted-replace.sh",
+  "argv": [],
+  "event": {
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "sed -i s/x/y/ file.txt"
+    }
+  },
+  "status": 2,
+  "stream": "stderr",
+  "contains": "use Edit",
+  "missing": "blocking"
+}

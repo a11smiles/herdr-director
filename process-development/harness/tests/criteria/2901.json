@@ -1,0 +1,39 @@
+{
+  "issue": 2901,
+  "requirement": 2900,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given an approved plan, when a corrected implementation receives a second conformance deviation in the same recovery sequence, then prevent another automatic review call. Route the diff, approval, exact reviewer findings, failing observations and attempted corrections to the Director. Preserve the approved plan and all verdicts.",
+      "receiptKey": "criterion/2901/1/5d3dde2d8fbd343acde6d97964bced9cc6bbcf2a731791fd158d257556e650da",
+      "scenarios": [
+        {
+          "case": "test_adjudication.AdjudicationTests.test_conformance_ruling_receives_both_original_findings_and_refuses_a_hash_only_change",
+          "fixture": "tests/unit/test_adjudication.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a Director adjudicating the sequence, when authorizing a new conformance check, then bind that authority to one specific corrective change and its evidence. A renamed finding, new commit hash alone, or restarted session cannot refresh the allowance. An independent reviewer still has to confirm conformance for the final diff; automatic approval is never a recovery path.",
+      "receiptKey": "criterion/2901/2/7dc99cebbe2301524d43179420059f473ed1e1a5ba549cd916b963890a6e3571",
+      "scenarios": [
+        {
+          "case": "test_adjudication.AdjudicationTests.test_conformance_ruling_receives_both_original_findings_and_refuses_a_hash_only_change",
+          "fixture": "tests/unit/test_adjudication.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given a clean checkout with no live sessions or network, when exercising the normal workflow with deterministic fixtures, then record the baseline failing assertion, passing candidate and exact observed counts. #2804 passed its real-pin inventory and both interpreter suites yet received fresh conformance deviations over multiple implementation rounds on the same approved plan. Replay three successive different findings and a repeated one using a local reviewer double. Count calls and assert exactly one acknowledged disposition. Reuse #2799 and #2877 for persistence. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2901/3/2e3a6f3e2734196317c68820c26aff49b2505b3e7a02795aaddf25fe9222aeb2",
+      "scenarios": [
+        {
+          "case": "test_adjudication.AdjudicationTests.test_conformance_ruling_receives_both_original_findings_and_refuses_a_hash_only_change",
+          "fixture": "tests/unit/test_adjudication.py"
+        }
+      ]
+    }
+  ]
+}

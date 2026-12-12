@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Test double for the GitHub CLI, for run_provenance_claims.py. It never touches the network.
+# Every call appends its arguments, one line per call, to $FAKE_GH_LOG, so a test can count the calls (a second call
+# fails the test). It prints the file $FAKE_GH_OUT, writes $FAKE_GH_STDERR to stderr, and exits $FAKE_GH_RC (default 0).
+# With FAKE_GH_HANG set it waits instead, so a test can interrupt the caller mid-call; with FAKE_GH_PID also set it
+# first writes its process id to that file, so a test can check that the interrupted caller did not leave it running.
+printf '%s\n' "$*" >> "$FAKE_GH_LOG"
+if [ -n "${FAKE_GH_HANG:-}" ]; then
+    if [ -n "${FAKE_GH_PID:-}" ]; then
+        printf '%s\n' "$$" > "$FAKE_GH_PID"
+    fi
+    trap '' TERM
+    exec sleep 30
+fi
+if [ -n "${FAKE_GH_STDERR:-}" ]; then
+    printf '%s\n' "$FAKE_GH_STDERR" >&2
+fi
+if [ -n "${FAKE_GH_OUT:-}" ] && [ -f "$FAKE_GH_OUT" ]; then
+    cat "$FAKE_GH_OUT"
+fi
+# With FAKE_GH_SIGNAL set (a signal number) it then kills itself with that signal, after printing everything above, so
+# a test can check that a gh ended by a signal is a failed call whatever it printed.
+if [ -n "${FAKE_GH_SIGNAL:-}" ]; then
+    kill "-$FAKE_GH_SIGNAL" "$$"
+fi
+exit "${FAKE_GH_RC:-0}"

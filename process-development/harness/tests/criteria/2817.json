@@ -1,0 +1,59 @@
+{
+  "issue": 2817,
+  "requirement": 2817,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a pinned source tree, derive the inventory from that tree and compare expected and actual entries in both directions. Missing rules, overlapping classifications, lost retained files, omitted delegates and an upstream change since the pin are detectable.",
+      "receiptKey": "criterion/2817/1/1c658dafb586cbfd653f4c4a547ab42a194149cdf8ad6a9292d17ec287f23fb6",
+      "scenarios": [
+        {
+          "case": "test_move_inventory.MoveInventoryTests.test_project_move_map_and_relocated_archives_pass_their_native_checks",
+          "fixture": "tests/project_adoption/test_move_inventory.py"
+        },
+        {
+          "case": "test_audit_sources.MigrationAuditTests.test_inventory_captures_both_git_revisions_and_the_literal_caller",
+          "fixture": "tests/project_adoption/test_audit_sources.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a maintained command, link, import or selector, execute or resolve it from its documented context in each affected layout. Verify the selected target, output and config source; a same-named wrong target or early refusal fails. Include an admitted success and an unadmitted refusal where admission is required.",
+      "receiptKey": "criterion/2817/2/86c4dd60dad419498d1cd4f11f73536b3bc190f2f2e6c1da2c2024974f51a6b9",
+      "scenarios": [
+        {
+          "case": "test_move_inventory.MoveInventoryTests.test_project_move_map_and_relocated_archives_pass_their_native_checks",
+          "fixture": "tests/project_adoption/test_move_inventory.py"
+        },
+        {
+          "case": "test_move_inventory.MoveInventoryTests.test_documented_extraction_selects_the_original_member_and_checks_its_bytes",
+          "fixture": "tests/project_adoption/test_move_inventory.py"
+        },
+        {
+          "case": "test_plan_prerequisites.PlanPrerequisiteTests.test_2732_review_reports_both_failures_and_accepts_the_measured_admission_and_layouts",
+          "fixture": "tests/unit/test_plan_prerequisites.py"
+        },
+        {
+          "case": "test_installation.InstalledPayload.test_install_from_theme_then_use_without_theme_or_development_tree",
+          "fixture": "tests/integration/test_installation.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given historical records, distinguish immutable archive contents from live references. Check the original member from the relocated archive and preserve approval/history for exact renamed paths through conform, gate and preflight. Unrelated paths remain unauthorized.",
+      "receiptKey": "criterion/2817/3/57c594f900f2819d18971d2edabfd32ebe2d404972f6ac94fcbefcd2d32aaddc",
+      "scenarios": [
+        {
+          "case": "test_move_inventory.MoveInventoryTests.test_documented_extraction_selects_the_original_member_and_checks_its_bytes",
+          "fixture": "tests/project_adoption/test_move_inventory.py"
+        },
+        {
+          "case": "test_move_inventory.MoveInventoryTests.test_old_approval_authorizes_only_the_committed_move_through_conform_gate_and_preflight",
+          "fixture": "tests/project_adoption/test_move_inventory.py"
+        }
+      ]
+    }
+  ]
+}

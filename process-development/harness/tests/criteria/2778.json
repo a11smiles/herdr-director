@@ -1,0 +1,59 @@
+{
+  "issue": 2778,
+  "requirement": 2773,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a requirement and its child Tasks, when the analyst reviews their criteria, then each requirement outcome maps to the Tasks that deliver and verify it, or to evidence that it already exists.",
+      "receiptKey": "criterion/2778/1/77d43fe52e2bde5baab70e289d53b9b864bd9316d4968037cc2c3502394bab05",
+      "scenarios": [
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_compound_results_missing_task_coverage_and_oversize_each_name_the_affected_issue",
+          "fixture": "tests/unit/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_stale_context_is_rejected_and_already_delivered_work_needs_current_code_and_verification",
+          "fixture": "tests/unit/test_requirement_review.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a vague expected result, missing Task, unanswered applicable Question or ruling without a recorded answer, when evaluated, then the review names the issue and gap and fails until corrected.",
+      "receiptKey": "criterion/2778/2/c6ff17e8ed0ef610351e75102fe8bdc5f20584fc7afebbca3a03f5b629998865",
+      "scenarios": [
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_one_behavior_with_positive_and_negative_cases_passes_and_an_applicable_unanswered_question_is_named",
+          "fixture": "tests/unit/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_compound_results_missing_task_coverage_and_oversize_each_name_the_affected_issue",
+          "fixture": "tests/unit/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_missing_expected_result_or_unrecorded_ruling_identifies_the_affected_issue",
+          "fixture": "tests/unit/test_requirement_review.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given an unresolved feature Question unrelated to these criteria, when reviewed, then the decision and its applicability are distinguished using the existing Definition of Ready. The review also consumes the shared requirement-sizing result. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2778/3/b6b69f69ac3f95237a9e22f1dc00cb69d7786c000f08332a5d58a07e31dcdcf4",
+      "scenarios": [
+        {
+          "case": "test_requirement_context.RequirementContextTests.test_complete_hierarchy_separates_direct_decisions_from_feature_questions_and_ignores_qa_ticks",
+          "fixture": "tests/unit/test_requirement_context.py"
+        },
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_one_behavior_with_positive_and_negative_cases_passes_and_an_applicable_unanswered_question_is_named",
+          "fixture": "tests/unit/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_compound_results_missing_task_coverage_and_oversize_each_name_the_affected_issue",
+          "fixture": "tests/unit/test_requirement_review.py"
+        }
+      ]
+    }
+  ]
+}

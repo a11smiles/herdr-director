@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Test double for the GitHub CLI, for run_baseline_bugs.py. It never touches the network. It appends every call's argv to
+FAKE_GH_LOG as one JSON line (and {"pid", "argv"} to pids.jsonl beside FAKE_GH_STATE, first) and answers from the JSON file FAKE_GH_STATE: the queries baseline-bugs.py batches under
+`bb_` aliases itself (the project and Iteration-field lookups, the searches and the issue field reads, from the state's
+`rest_issues`, `items`, `project`, `fields` and `iteration_field`), and every other call through the shared fake
+(.claude/scripts/tests/fake-gh/fake_gh.py, run as a child with the same state), which answers new-issue.sh's calls.
+
+It also answers with an error any GraphQL query that writes a field name literally (`field(name: "Status")`) or uses a
+`$variable` it wasn't given, so a run passes only when every field name travels as a variable.
+
+State keys of its own (the shared fake's keys are in its docstring): bb_rules, a list of {"call": <kind>, "nth": <n>} plus
+one of "exit" (that call prints "stderr" and exits with that code, before it does anything), "sleep" (a number of seconds
+that call sleeps before it does anything) or "after" ("no_url": the call runs, then prints nothing on stdout and exits 1;
+"sleep:<seconds>": it runs, then sleeps before printing; "limit:<code>": it runs and prints its output, then prints
+"stderr" and exits with that code, as gh does when a rate limit ends a call that already printed an issue URL; "noop": a
+mutation answers success and changes nothing). A call
+kind is create (`issue create`), add (`project item-add`), edit (`project item-edit`), mutation (the Iteration mutation),
+sub (addSubIssue), one (baseline-bugs.py's first batched query), more (a further search page) or issues (its field reads);
+nth counts the calls of that kind from 1. bb_search_count {"<text in the search>": <issueCount>} overrides a search's
+issueCount. bb_raw {"<kind>": text} makes that kind of call print the text and exit 0; bb_drop [keys] removes those keys
+from every search node. A GraphQL answer's search pages are 100 nodes, the cursor `cursor-<offset>`. addSubIssue sets the
+child's parent in rest_issues (ids are `I_<number>`).
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+SHARED = os.path.join(HERE, "..", "..", "..", "..", ".claude", "scripts", "tests", "fake-gh", "fake_gh.py")
+argv = sys.argv[1:]
+state_path = os.environ["FAKE_GH_STATE"]
+with open(os.path.join(os.path.dirname(state_path), "pids.jsonl"), "a") as pids:  # before the call log: a test that
+    pids.write(json.dumps({"pid": os.getpid(), "argv": argv}) + "\n")              # waits for the call finds its PID
+with open(os.environ["FAKE_GH_LOG"], "a") as log:
+    log.write(json.dumps(argv) + "\n")
+# baseline-compare.py's CONTROL, its two separators named so they are visible: a search reads these as spaces.
+CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\N{LINE SEPARATOR}\N{PARAGRAPH SEPARATOR}]")
+
+
+def load():
+    with open(state_path) as f:
+        return json.load(f)
+
+
+def save(state):
+    """Write the state through a temporary file and a rename: a test that stops this call (its process group, by a
+    signal) mid-write leaves the old state or the new one, never a truncated file."""
+    temp = "%s.%d.tmp" % (state_path, os.getpid())
+    with open(temp, "w") as f:
+        json.dump(state, f)
+    os.replace(temp, state_path)
+
+
+def fail(message, code=1):
+    print("fake gh: " + message, file=sys.stderr)
+    sys.exit(code)
+
+
+def graphql_parts():
+    """(the query, {variable: value}) of an `api graphql` call, or (None, None)."""
+    if argv[:2] != ["api", "graphql"]:
+        return None, None
+    variables = {}
+    for flag, pair in zip(argv[2::2], argv[3::2]):
+        name, _, value = pair.partition("=")
+        variables[name] = int(value) if flag == "-F" and value.isdigit() else value
+    return variables.pop("query", ""), variables
+
+
+def kind_of(query):
+    if argv[:2] == ["issue", "create"]:
+        return "create"
+    if argv[:2] == ["project", "item-add"]:
+        return "add"
+    if argv[:2] == ["project", "item-edit"]:
+        return "edit"
+    if query is None:
+        return "other"
+    if "updateProjectV2ItemFieldValue" in query:
+        return "mutation"
+    if "addSubIssue" in query:
+        return "sub"
+    if "bb_more:" in query:
+        return "more"
+    if "bb_project:" in query:
+        return "one"
+    return "issues" if "bb_" in query else "other"
+
+
+def check_field_names(query, variables):
+    """The J2 check: a field name is a variable, and every variable the query uses was given."""
+    for name in re.findall(r"(?:fieldValueByName|field)\(name:\s*([^)\s]+)\)", query):
+        if not name.startswith("$"):
+            fail("the query writes the field name %s literally" % name)
+        if name[1:] not in variables:
+            fail("the query names a field by $%s, which wasn't given" % name[1:])
+    for name in ("statusField", "iterationField"):
+        if name in variables and variables[name] != PROJECT_VALUES["tracker"][name]:
+            fail("$%s is %r, not the project's" % (name, variables[name]))
+
+
+def issue_nodes(state, number, full):
+    """The issue as a GraphQL node: its id, state and, when asked, the fields new_issue.ISSUE_SELECTION reads."""
+    record = state.get("rest_issues", {}).get(str(number))
+    if record is None:
+        return None
+    node = {"id": "I_%d" % number, "number": number, "state": record["state"].upper(), "body": record.get("body", ""),
+            "labels": {"nodes": record["labels"]}}
+    if not full:
+        return node
+    owner, repository = PROJECT_VALUES["tracker"]["owner"], "%s/%s" % tuple(SLUG.split("/"))
+    items = [{"project": {"number": PROJECT_VALUES["tracker"]["number"], "owner": {"login": owner}},
+              "status": None if i.get("status") is None else {"name": i["status"]},
+              "iteration": None if i.get("iteration") is None else {"title": i["iteration"]}}
+             for i in state["items"] if i["content"].get("repository") == repository
+             and i["content"].get("number") == number]
+    parent = record.get("parent")
+    node.update(issueType=record.get("type"), milestone=record.get("milestone"),
+                parent=None if parent is None else {"number": parent},
+                blockedBy={"nodes": [{"number": n} for n in record.get("blocked_by", [])]},
+                projectItems={"nodes": items})
+    return node
+
+
+def search_answer(state, text, first, after, full):
+    slug = re.search(r"repo:(\S+)", text).group(1)
+    labels = re.findall(r'label:"([^"]+)"', text)
+    area = text.endswith("sort:created-desc")
+    phrase = None if area else text.rsplit(' "', 1)[1][:-1]
+    found = []
+    for number in sorted((int(n) for n in state.get("rest_issues", {})), reverse=area):
+        record = state["rest_issues"][str(number)]
+        names = {label["name"] for label in record["labels"]}
+        body = CONTROL.sub(" ", record.get("body", "").replace('"', " "))
+        if record["state"] == "open" and set(labels) <= names and (area or phrase in body) and slug == SLUG:
+            found.append(number)
+    if area:
+        found = sorted(found, reverse=True)
+    count = len(found)
+    for needle, value in state.get("bb_search_count", {}).items():
+        if needle in text:
+            count = value
+    start = 0 if after is None else int(after[len("cursor-"):])
+    page = found[start:start + first]
+    end = start + len(page)
+    return {"issueCount": count, "pageInfo": {"hasNextPage": end < len(found), "endCursor": "cursor-%d" % end},
+            "nodes": [issue_nodes(state, n, full) for n in page]}
+
+
+def own_answer(state, query, variables):
+    """The answer to baseline-bugs.py's batched query (every alias of it)."""
+    data = {}
+    for part in re.split(r"(?=\bbb_\w+: )", query)[1:]:
+        alias, root = re.match(r"(bb_\w+): (\w+)\(", part).groups()
+        if alias == "bb_project":
+            field = next((f for f in state["fields"] if f["name"] == variables["statusField"] and "options" in f), None)
+            data[alias] = {"projectV2": {"id": state["project"]["id"], "field": None if field is None else {
+                "id": field["id"], "options": [{"id": o["id"], "name": o["name"]} for o in field["options"]]}}}
+        elif alias == "bb_iteration":
+            data[alias] = {"projectV2": {"field": state["iteration_field"]}}
+        elif root == "search":
+            variable, first, after = re.match(
+                r"bb_\w+: search\(type: ISSUE, query: \$(\w+), first: (\d+)(?:, after: \$(\w+))?\)", part).groups()
+            data[alias] = search_answer(state, variables[variable], int(first), variables.get(after),
+                                        "projectItems" in part)
+        else:
+            number = variables[re.search(r"issue\(number: \$(\w+)\)", part).group(1)]
+            data[alias] = {"issue": issue_nodes(state, number, True)}
+    return {"data": data}
+
+
+def rules_for(state, kind):
+    """The state's bb_rules for this call (the nth of its kind), after counting it."""
+    counts = state.setdefault("bb_counts", {})
+    counts[kind] = counts.get(kind, 0) + 1
+    save(state)
+    return [rule for rule in state.get("bb_rules", []) if rule["call"] == kind and rule["nth"] == counts[kind]]
+
+
+query, variables = graphql_parts()
+state = load()
+with open(os.path.join(os.path.dirname(state_path), "project.json"), encoding="utf-8") as f:
+    PROJECT_VALUES = json.load(f)
+SLUG = PROJECT_VALUES["repository"]["slug"]
+if query is not None:
+    check_field_names(query, variables)
+kind = kind_of(query)
+rules = rules_for(state, kind)
+for rule in rules:
+    if "sleep" in rule:
+        time.sleep(rule["sleep"])
+    if "exit" in rule:
+        sys.stderr.write(rule.get("stderr", "") + "\n")
+        sys.exit(rule["exit"])
+after = next((rule["after"] for rule in rules if "after" in rule), None)
+if after == "noop":
+    print(json.dumps({"data": {"updateProjectV2ItemFieldValue": {"projectV2Item": {"id": "none"}}}}))
+    sys.exit(0)
+state = load()
+if kind in state.get("bb_raw", {}):
+    print(state["bb_raw"][kind])
+    sys.exit(0)
+if kind in ("one", "more", "issues"):
+    answer = own_answer(state, query, variables)
+    for found in [a for a in answer["data"].values() if isinstance(a, dict) and "nodes" in a]:
+        for node in found["nodes"]:
+            for key in state.get("bb_drop", []):
+                node.pop(key, None)
+    print(json.dumps(answer))
+    sys.exit(0)
+if kind == "sub":
+    parent, child = (int(re.fullmatch(r"I_(\d+)", variables[key]).group(1)) for key in ("issue", "sub"))
+    state["rest_issues"][str(child)]["parent"] = parent
+    save(state)
+    print(json.dumps({"data": {"addSubIssue": {"issue": {"id": variables["issue"]}}}}))
+    sys.exit(0)
+done = subprocess.run([sys.executable, "-I", SHARED] + argv, capture_output=True,
+                      env=dict(os.environ, FAKE_GH_LOG=os.devnull,
+                               FAKE_GH_PROJECT=os.path.join(os.path.dirname(state_path), "project.json")))
+if kind == "create" and done.returncode == 0:  # the created issue's body and title, for the searches and field reads
+    state = load()
+    number = state["new_issue"]["number"]
+    state["rest_issues"][str(number)].update(body=state["new_issue"]["body"], title=state["new_issue"]["title"])
+    save(state)
+if after == "no_url":
+    sys.stderr.write("resolving --parent reference: HTTP 502: Bad Gateway\n")
+    sys.exit(1)
+if after and after.startswith("sleep:"):
+    time.sleep(float(after[len("sleep:"):]))
+sys.stdout.buffer.write(done.stdout)
+sys.stdout.buffer.flush()
+sys.stderr.buffer.write(done.stderr)
+if after and after.startswith("limit:"):  # the call ran and printed its output, then gh reports a rate limit
+    sys.stderr.write(next(rule for rule in rules if "after" in rule).get("stderr", "") + "\n")
+    sys.exit(int(after[len("limit:"):]))
+sys.exit(done.returncode)

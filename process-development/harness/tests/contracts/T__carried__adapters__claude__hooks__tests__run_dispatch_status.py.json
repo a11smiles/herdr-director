@@ -1,0 +1,4 @@
+{
+  "entry": "adapters/claude/hooks/tests/run_dispatch_status.py",
+  "tests": 17
+}

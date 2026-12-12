@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "files": {
+    "entry": {
+      "sha256": "306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb",
+      "mode": 493
+    },
+    "policy/executables.json": {
+      "sha256": "cb6ba52d6311bc75ed43bcdb8b719426d918267a982b0f58b95328c78009fa87",
+      "mode": 420
+    }
+  }
+}

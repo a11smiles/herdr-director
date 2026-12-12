@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Share the agent notes (refs/notes/agent) with the remote being pushed to: fetch the remote's notes into
+# refs/notes/agent-remote, merge them with cat_sort_uniq, and push refs/notes/agent with --no-verify, through
+# .process/scripts/agent-note push-notes. A failure prints one warning line and never blocks the push.
+# Enable with: git config core.hooksPath .githooks
+set -u
+
+root=$(git rev-parse --show-toplevel) || exit 0
+script="$root/.process/scripts/agent-note"
+[[ -f $script && -n ${1:-} ]] || exit 0
+bash "$script" push-notes "$1" || printf 'pre-push: agent-note exited %d; notes not shared\n' "$?" >&2
+exit 0

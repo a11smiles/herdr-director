@@ -1,0 +1,15 @@
+{
+  "entry": ".claude/scripts/state.py",
+  "cases": [
+    {"argv": ["show"], "status": 0, "contains": ["| fixture | qa | Review |"]},
+    {
+      "argv": [
+        "unrecognized"
+      ],
+      "status": 1,
+      "contains": [
+        "usage: state.sh show"
+      ]
+    }
+  ]
+}

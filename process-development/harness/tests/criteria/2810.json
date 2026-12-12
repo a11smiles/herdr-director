@@ -1,0 +1,51 @@
+{
+  "issue": 2810,
+  "requirement": 2810,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given one confirmed defect and one unconfirmed risk, identify deliverables and real prerequisites before review. Keep the fix and the evidence-only investigation independently runnable unless one needs the other’s output.",
+      "receiptKey": "criterion/2810/1/319807dde4825e1c898ef103854d3369d3d8a8db7a98e1831443391a21684f6a",
+      "scenarios": [
+        {
+          "case": "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+          "fixture": "tests/integration/test_director_split.py"
+        },
+        {
+          "case": "test_scope_split.ScopeSplitTests.test_earlier_unresolved_finding_follows_its_leaf_when_last_rejection_names_a_different_leaf",
+          "fixture": "tests/unit/test_scope_split.py"
+        },
+        {
+          "case": "test_scope_split.ScopeSplitTests.test_split_retains_every_original_owner_and_only_reopens_unresolved_lineages",
+          "fixture": "tests/unit/test_scope_split.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a parked plan, identify the exact blocking criterion once. Keep the original history; link each accepted finding and unresolved counterexample to a delivery task. Reject a split that copies the old scope or makes the confirmed fix wait for an independent experiment.",
+      "receiptKey": "criterion/2810/2/d2ad53c89be43b3c38e59455203257f9788634ab30534ed5845919407762552e",
+      "scenarios": [
+        {
+          "case": "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+          "fixture": "tests/integration/test_director_split.py"
+        },
+        {
+          "case": "test_scope_split.ScopeSplitTests.test_split_retains_every_original_owner_and_only_reopens_unresolved_lineages",
+          "fixture": "tests/unit/test_scope_split.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given #1945 and #2794 as fixtures, the dispatcher selects the runner fix or inventory respectively without asking the owner to relay another prompt. An aggregate with unfinished prerequisites is never selected for a new combined review.",
+      "receiptKey": "criterion/2810/3/48190ab5ea533d534ec50c441d799ee6019dfd8e7322465c949fd35c187762e3",
+      "scenarios": [
+        {
+          "case": "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+          "fixture": "tests/integration/test_director_split.py"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "entry": ".process/adapters/claude/hooks/brief-checked.py",
+  "cases": [
+    {
+      "name": "checked agent brief",
+      "event": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "prompt": "Implement.\nChecked: no file claims"
+        }
+      },
+      "status": 0,
+      "stdout": "",
+      "stderr": "",
+      "argv": []
+    },
+    {
+      "name": "missing checked line",
+      "event": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "prompt": "Implement."
+        }
+      },
+      "status": 2,
+      "stdout": "",
+      "stderr": "team-orchestration step 6: end every brief with a Checked: line (\"Checked: no file claims\" when it makes none).\n",
+      "argv": []
+    }
+  ]
+}

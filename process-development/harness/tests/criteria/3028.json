@@ -1,0 +1,17 @@
+{
+  "issue": 3028,
+  "requirement": 3027,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a test journal entry for a case whose packet, answer and ruling were all rewritten without the owner-held key, when `governor decide` resumes that case, then it exits non-zero naming the entry as unauthenticated, prints no action, and the journal is unchanged. A test entry signed with the key resumes as today. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/3028/1/7834cbe42881bb16a122b7672a5434a1abecfe23f8309468cc85d1eba5af4930",
+      "scenarios": [
+        {
+          "case": "test_native_governor.PublicGovernorTests.test_signed_case_resumes_and_consistently_rewritten_cache_returns_no_action",
+          "fixture": "tests/unit/test_native_governor.py"
+        }
+      ]
+    }
+  ]
+}

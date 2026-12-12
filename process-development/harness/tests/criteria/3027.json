@@ -1,0 +1,17 @@
+{
+  "issue": 3027,
+  "requirement": 3027,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a Governor journal entry under the repository's shared Git directory that was rewritten by a process without the owner-held key, but kept internally consistent (packet, model answer and ruling all changed together), when the Director resumes the case, then the entry is refused as unauthenticated and nothing is dispatched.",
+      "receiptKey": "criterion/3027/1/61e76d4ad52c03c471abf9cf0ff277a46a0f3b858bb58a9d722f4013bf473289",
+      "scenarios": [
+        {
+          "case": "test_native_governor.PublicGovernorTests.test_signed_case_resumes_and_consistently_rewritten_cache_returns_no_action",
+          "fixture": "tests/unit/test_native_governor.py"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "issue": 3005,
+  "requirement": 3003,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a fake rejection whose text holds a link, an @-mention, an absolute local path and over the length limit, when a test escalates, then the posted body has the truncated feedback in a code block, and no live link, mention or local path.",
+      "receiptKey": "criterion/3005/1/52e637f780f6f0a397cff1907fdb32cb919226fb9c7e5202c5eadab7645536fa",
+      "scenarios": [
+        {
+          "case": "test_plan_limit.PlanLimitTests.test_tracker_feedback_is_bounded_inert_and_contains_no_local_paths",
+          "fixture": "tests/unit/test_plan_limit.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given an ordinary rejection, when a test escalates, then the posted body holds the marker, the count and the feedback. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/3005/2/0b93c0db911b87aae949f0819dff88bd5c313432b173bd6add67314e198e4fc7",
+      "scenarios": [
+        {
+          "case": "test_plan_handoff.HostedPlanHandoffTests.test_lost_status_write_reuses_one_github_comment_with_the_actual_finding",
+          "fixture": "tests/hosted/test_plan_handoff.py"
+        }
+      ]
+    }
+  ]
+}

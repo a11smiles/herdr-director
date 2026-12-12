@@ -1,0 +1,5 @@
+{
+  "entry": ".githooks/pre-push",
+  "runner": ".process/scripts/tests/run_githooks_notes.py",
+  "tests": 12
+}

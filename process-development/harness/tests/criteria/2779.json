@@ -1,0 +1,91 @@
+{
+  "issue": 2779,
+  "requirement": 2775,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a proposed task, when its criteria are checked against the default branch, relevant tests, merged changes and open work, then each criterion is classified as delivered, partial, outstanding or unresolved with supporting evidence.",
+      "receiptKey": "criterion/2779/1/cb71d00388f56bc53210c2713528418c26e13196a39aa05e1f535d5bbb045202",
+      "scenarios": [
+        {
+          "case": "test_iteration_preparation.IterationPreparationTests.test_task_entry_verifies_the_report_against_a_fresh_default_branch_checkout",
+          "fixture": "tests/integration/test_iteration_preparation.py"
+        },
+        {
+          "case": "test_prior_work.PriorWorkTests.test_signed_prior_work_assessment_is_reused_after_restarting_the_planner",
+          "fixture": "tests/unit/test_prior_work.py"
+        },
+        {
+          "case": "test_prior_work.PriorWorkTests.test_default_branch_evidence_distinguishes_delivery_from_partial_work",
+          "fixture": "tests/unit/test_prior_work.py"
+        },
+        {
+          "case": "test_prior_work.PriorWorkTests.test_stale_inventory_and_missing_criteria_or_open_source_are_refused",
+          "fixture": "tests/unit/test_prior_work.py"
+        },
+        {
+          "case": "test_prior_work_review.PriorWorkProviderTests.test_model_separates_delivered_default_work_from_an_open_pr",
+          "fixture": "tests/provider/test_prior_work_review.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given duplicate or partially implemented scope, when preparation reconciles it, then it excludes verified delivered work, narrows partial tasks to remaining work and links existing owners under normal issue closure rules.",
+      "receiptKey": "criterion/2779/2/ba6cca4c8660a5ac8db8829d52d62d03f09d2480968977a03f494a6bc6f7ab6d",
+      "scenarios": [
+        {
+          "case": "test_scope_amendment.NativeAmendmentTests.test_native_body_writer_preserves_the_ba_amendment_and_reads_back_only_the_remaining_work",
+          "fixture": "tests/project_adoption/test_scope_amendment.py"
+        },
+        {
+          "case": "test_scope_reconciliation.ScopeReconciliationTests.test_native_write_before_interruption_is_recovered_without_a_second_edit",
+          "fixture": "tests/unit/test_scope_reconciliation.py"
+        },
+        {
+          "case": "test_scope_reconciliation.ScopeReconciliationTests.test_narrowing_preserves_manual_wording_original_criteria_and_pinned_evidence",
+          "fixture": "tests/unit/test_scope_reconciliation.py"
+        },
+        {
+          "case": "test_scope_reconciliation.ScopeReconciliationTests.test_verified_open_task_owner_is_linked_once_without_closure_or_a_dependency_even_after_lost_reply",
+          "fixture": "tests/unit/test_scope_reconciliation.py"
+        },
+        {
+          "case": "test_source_owners.SourceOwnerTests.test_cited_lines_resolve_to_another_tasks_merged_pr_through_the_actual_git_history",
+          "fixture": "tests/unit/test_source_owners.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given contradictory criteria, duplicate ownership, conflicting dependencies or cycles, when preparation runs, then it names the affected issues and keeps preparation incomplete until scope or ordering is reconciled and evidence gaps are resolved. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2779/3/34c288bf11ba2d62a1364683114f2aff80bfdb77ba1716461e5e65fbaae26418",
+      "scenarios": [
+        {
+          "case": "test_iteration_conflicts.IterationConflictTests.test_cycles_identify_overlapping_members_without_holding_an_independent_task",
+          "fixture": "tests/unit/test_iteration_conflicts.py"
+        },
+        {
+          "case": "test_iteration_conflicts.IterationConflictTests.test_cross_parent_conflict_names_both_native_issues_and_requires_verbatim_criteria",
+          "fixture": "tests/unit/test_iteration_conflicts.py"
+        },
+        {
+          "case": "test_preparation.PreparationInventoryTests.test_full_preparation_names_cross_parent_conflicts_after_both_task_assessments",
+          "fixture": "tests/unit/test_preparation.py"
+        },
+        {
+          "case": "test_requirement_review.LiveRequirementReviewTests.test_iteration_review_cites_contradictory_native_tasks_across_parents_and_excludes_independent_work",
+          "fixture": "tests/provider/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_conflicts_require_distinct_current_citations_and_identify_every_affected_issue",
+          "fixture": "tests/unit/test_requirement_review.py"
+        },
+        {
+          "case": "test_issue_ownership.IssueOwnershipTests.test_closed_matching_task_elsewhere_is_identified_but_its_parent_gets_no_blocker",
+          "fixture": "tests/unit/test_issue_ownership.py"
+        }
+      ]
+    }
+  ]
+}

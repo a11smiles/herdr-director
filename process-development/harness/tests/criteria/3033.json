@@ -1,0 +1,51 @@
+{
+  "issue": 3033,
+  "requirement": 2982,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a request to report a task's blockers, when the Director responds, then it reports the tracker's recorded relationships using a read-only path. An absent relationship, review finding or tooling failure cannot authorize a dependency or status write.",
+      "receiptKey": "criterion/3033/1/f9cd66fe52ff4c439f55917b7ef3b3b7f2ea855ace236034b878384c6439cac7",
+      "scenarios": [
+        {
+          "case": "test_blocker_report.BlockerReportTests.test_only_native_relationships_are_reported_and_failed_read_is_inconclusive",
+          "fixture": "tests/integration/test_blocker_report.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a proposed dependency, when a caller creates or links it, then the lifecycle rules are enforced before the write, including the blocking Question exception and existing hierarchy rules. Valid dependencies can be removed idempotently through the approved helper.",
+      "receiptKey": "criterion/3033/2/9fd74acc51db1b62035b60e6584ddd6ccf571bf92f324c74bc95baf463910817",
+      "scenarios": [
+        {
+          "case": "test_blocker_writers.NativeBlockerTests.test_writer_refuses_invalid_edges_and_removes_only_the_named_dependency",
+          "fixture": "tests/project_adoption/test_blocker_writers.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given a candidate outside the selected iteration, when a Director launch is attempted, then it is refused before any worktree, session or tracker mutation. Verify a selected-iteration candidate can proceed and a project without iterations retains its normal behavior. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/3033/3/612cd6d9dc7fc82b43a38f1d485ce231caaa31c2b86821054675cea082f3f109",
+      "scenarios": [
+        {
+          "case": "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly",
+          "fixture": "tests/integration/test_worker_checkout.py"
+        },
+        {
+          "case": "test_iteration.IterationAdmissionTests.test_board_without_iterations_proceeds_unless_the_project_requires_an_iteration_field",
+          "fixture": "tests/unit/test_iteration.py"
+        },
+        {
+          "case": "test_tracker.TrackerTests.test_board_without_iterations_still_selects_planned_tasks",
+          "fixture": "tests/unit/test_tracker.py"
+        },
+        {
+          "case": "test_tracker.TrackerTests.test_selects_current_tasks_from_every_page_and_prioritizes_not_ready",
+          "fixture": "tests/unit/test_tracker.py"
+        }
+      ]
+    }
+  ]
+}

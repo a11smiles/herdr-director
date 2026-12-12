@@ -1,0 +1,40 @@
+{
+  "issue": 2873,
+  "requirement": 2873,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given an unfinished issue with a dependency, when the normal Director loop processes an event or restarts, then resolve the actual native dependency graph to the next executable action. Persist the accountable owner, verified release condition and next check time. Detect missing workers, missing edges and cycles. An unowned or overdue action escalates on that pass.",
+      "receiptKey": "criterion/2873/1/3f8848fb4142402d64b563ce703dd77162ed5209329232b0dca37635ccf7256c",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        },
+        {
+          "case": "test_blocker_report.BlockerReportTests.test_only_native_relationships_are_reported_and_failed_read_is_inconclusive",
+          "fixture": "tests/integration/test_blocker_report.py"
+        },
+        {
+          "case": "test_worker_refill.WorkerReleaseTests.test_missing_worker_is_reconciled_without_authorizing_another_developer",
+          "fixture": "tests/unit/test_worker_refill.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a checked-in synthetic tracker with a dependent, two independent prerequisites and a nested blocked prerequisite, when a slot opens or a dependency releases, then dispatch the eligible leaf or resume the eligible dependent once. Repeat with a full cap and with a restart. Disable the network. Historical issue numbers are provenance only; the test reads no live issues, original worktrees or worker history.",
+      "receiptKey": "criterion/2873/2/82aac9b736524b494728420a1520c4681c84ecf6e4e5315373edd15705c70450",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        },
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_a_later_free_slot_admits_the_other_leaf_once_while_the_root_still_waits",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        }
+      ]
+    }
+  ]
+}

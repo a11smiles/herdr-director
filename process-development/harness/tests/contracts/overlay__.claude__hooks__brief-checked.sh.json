@@ -1,0 +1,14 @@
+{
+  "entry": ".claude/hooks/brief-checked.sh",
+  "argv": [],
+  "event": {
+    "tool_name": "Agent",
+    "tool_input": {
+      "prompt": "Implement."
+    }
+  },
+  "status": 2,
+  "stream": "stderr",
+  "contains": "Checked:",
+  "missing": "blocking"
+}

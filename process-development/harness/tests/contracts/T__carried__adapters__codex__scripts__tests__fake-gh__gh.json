@@ -1,0 +1,8 @@
+{
+  "entry": "adapters/codex/scripts/tests/fake-gh/gh",
+  "state": {"readback": {"json": {"data": {"node": {"id": "item7"}}}}},
+  "argv": ["api", "graphql", "-f", "query={node(id:\"item7\"){id}}"],
+  "reply": {"data": {"node": {"id": "item7"}}},
+  "loggedArguments": "args",
+  "unknownExit": 99
+}

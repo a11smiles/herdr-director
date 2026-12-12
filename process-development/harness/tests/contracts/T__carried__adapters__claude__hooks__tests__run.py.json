@@ -1,0 +1,4 @@
+{
+  "entry": "adapters/claude/hooks/tests/run.py",
+  "checks": 3181
+}

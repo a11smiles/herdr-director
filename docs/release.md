@@ -2,6 +2,12 @@
 
 This is the checklist and runbook for publishing a Director release that carries the signed shared process bundle, and for installing, rolling back and adopting it. It names no project: every example uses a throwaway directory and a throwaway key. The commands below were run in temporary directories against a copy of this repository.
 
+## Where development happens
+
+All development of the shared process, the maintainer harness and Director happens in this repository, and nowhere else. `~/.process` is the machine's installed deployment: it is written only by `director/bin/director-process-update` (or `scripts/install.sh`) from a verified, signed release, never edited by hand and never copied into. Nothing in this repository reads sources from `~/.process`, and no tool defaults its reports there.
+
+The flow is always: develop and test in this repository, release through the publisher flow below, then install the released bundle into `~/.process` with `director-process-update`. If an installed file needs a change, change the repository, release, and update.
+
 ## What is signed
 
 A release has three pieces that must stay together:
@@ -48,9 +54,9 @@ After the manifest is added in the next step, `diff -rq -x __pycache__ .process 
 
 ### Regenerate the manifest
 
-The manifest is produced by the `release_snapshot` helper (`entries(root)` hashes every file and rejects symlinks and special files; `manifest(files)` serialises it). It lives in the publisher's development harness, outside this repository. Load it by path, hash the mirror (before the manifest exists), and write the result:
+The manifest is produced by the `release_snapshot` helper, `process-development/release_snapshot.py` in this repository (`entries(root)` hashes every file and rejects symlinks and special files; `manifest(files)` serialises it). Load it by path, hash the mirror (before the manifest exists), and write the result:
 
-    python3 -I - /path/to/release_snapshot.py <<'EOF'
+    python3 -I - process-development/release_snapshot.py <<'EOF'
     import sys, importlib.util
     from pathlib import Path
     spec = importlib.util.spec_from_file_location("release_snapshot", sys.argv[1])

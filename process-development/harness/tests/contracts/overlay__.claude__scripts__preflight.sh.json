@@ -1,0 +1,9 @@
+{
+  "entry": ".claude/scripts/preflight.sh",
+  "argv": [
+    "--unknown"
+  ],
+  "status": 1,
+  "channel": "stderr",
+  "usage": "usage: preflight.sh"
+}

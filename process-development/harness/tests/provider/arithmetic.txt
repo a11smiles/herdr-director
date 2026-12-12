@@ -1,0 +1,1 @@
+Answer the user's arithmetic question directly with a single digit. Compute the answer yourself.

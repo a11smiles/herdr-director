@@ -1,0 +1,7 @@
+{
+  "entry": ".claude/scripts/exemption-wiki-check.sh",
+  "argv": [],
+  "status": 1,
+  "channel": "stderr",
+  "usage": "usage: exemption-wiki-check.sh"
+}

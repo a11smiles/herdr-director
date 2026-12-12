@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Show a task's Codex-approved plan in the Herdr plan tab and keep each step's state there; reached only through the
+# plan-tracking skill (.claude/skills/plan-tracking/SKILL.md).
+# Usage: plan-tab submit <n> | update <n> <step> <state> | clear <n>
+# The modes, result lines and exit codes are in plan_tab.py; the plan record is read through plan_review.py, never written.
+# -X pycache_prefix=<nowhere> makes Python ignore every __pycache__ in the checkout, since -B only stops writing one.
+exec python3 -I -B -X pycache_prefix=/nonexistent/no-bytecode "$(dirname "$0")/plan_tab.py" "$@"

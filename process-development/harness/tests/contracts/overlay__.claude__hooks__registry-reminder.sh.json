@@ -1,0 +1,9 @@
+{
+  "entry": ".claude/hooks/registry-reminder.sh",
+  "argv": [],
+  "event": {},
+  "status": 0,
+  "stream": "stdout",
+  "contains": "",
+  "missing": "reminder skipped"
+}

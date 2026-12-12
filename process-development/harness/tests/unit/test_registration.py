@@ -1,0 +1,123 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from kit.runtime.registration import broker_profile, worker_targets
+from kit.runtime.dispatch import Refused
+
+
+class RegistrationTests(unittest.TestCase):
+    def test_sharing_endpoints_alone_never_creates_a_broker_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home=Path(tmp)
+            catalog=home/"machine.json"
+            catalog.write_text('{"schemaVersion":1,"endpoints":[],"writtenBy":"Director"}')
+            catalog.chmod(0o600)
+            before=catalog.read_bytes()
+            with self.assertRaisesRegex(Refused,"missing owner-private broker profile"):
+                broker_profile(home,None)
+            self.assertEqual(catalog.read_bytes(),before)
+            self.assertFalse((home/"broker-profile.json").exists())
+
+    def test_switching_harness_inherits_its_own_model_including_provenance(self):
+        profile = dict(harnesses={"claude":{"model":"claude-default"},"codex":{},"copilot":{}},
+                       stageTargets={"development":{"harness":"copilot","model":"copilot-dev"},
+                                     "train-provenance":{"model":"machine-train"}})
+        project = {"stageTargets":{"development":{"harness":"claude"},
+                                   "delivery-review":{"model":"project-review"}}}
+        targets = worker_targets(profile,project)
+        self.assertEqual(targets["development"]["model"],"claude-default")
+        self.assertEqual(targets["train-provenance"]["model"],"project-review")
+        self.assertEqual(worker_targets(profile,{})["train-provenance"]["model"],"machine-train")
+
+    def test_project_overrides_choose_each_review_and_provenance_target_independently(self):
+        profile=dict(harnesses={"claude":{},"codex":{},"copilot":{}},stageTargets={"development":{"model":"machine-default"}})
+        assignments={"development":{"model":"project-dev"},"security":{"harness":"claude","model":"security-model"},
+                     "plan":{"harness":"copilot","model":"review-model"},
+                     "coaching":{"harness":"codex","model":"coach-model"},
+                     "train-provenance":{"harness":"claude","model":"build-model"},
+                     "promotion-provenance":{"harness":"copilot","model":"promotion-model"}}
+        targets=worker_targets(profile,{"stageTargets":assignments})
+        for stage,fields in assignments.items():
+            self.assertEqual({k:targets[stage][k] for k in fields},fields)
+        self.assertEqual(targets["plan"]["role"],"copilot-plan-reviewer")
+        self.assertEqual(targets["security"]["role"],"claude-reviewer")
+        self.assertEqual(targets["train-provenance"]["role"],"claude-reviewer")
+    def test_copilot_development_and_governor_have_separate_registered_harnesses(self):
+        profile = dict(harnesses={"copilot":{},"codex":{},"claude":{}},stageTargets={"development":{"harness":"copilot"}})
+        targets = worker_targets(profile,{"prMetadata":{"security":{"intermediateModel":"gpt-6.2-sol"}}})
+        self.assertEqual(targets["development"]["harness"],"copilot")
+        self.assertEqual(targets["security"]["model"],"gpt-6.2-sol")
+        self.assertEqual((targets["governor"]["harness"],targets["governor"]["model"]),("codex","gpt-6.2-astra"))
+        profile["stageTargets"]["plan"] = {"harness":"claude"}
+        with self.assertRaises(Refused):
+            worker_targets(profile,{})
+
+    def test_register_from_two_clones_reuses_one_paused_project_with_existing_signer(self):
+        cli = Path(__file__).resolve().parents[2]/"kit/bin/process"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root/"home"
+            home.mkdir()
+            env = dict(os.environ,HOME=str(home))
+            def run(*args,cwd=root,check=True):
+                return subprocess.run(args,cwd=cwd,env=env,check=check,capture_output=True,text=True)
+            key = root/"existing-automation"
+            run("ssh-keygen","-q","-t","ed25519","-N","","-f",key)
+            allowed = root/"allowed"
+            allowed.write_text("process-journal "+key.with_suffix(".pub").read_text())
+            repo = root/"project.git"
+            run("git","init","--bare","-q",repo)
+            profile = root/"profile"
+            spec = dict(machine="fixture",installedHerdr=str(root),workerImage="sha256:"+"1"*64,
+                        allowedSigners=str(allowed),signingKey=str(key),directorSigningKey=str(key),governorSigningKey=str(key),
+                        harnesses={"claude":{},"copilot":{},"codex":{}},director=dict(harness="claude",name="Director",brief="Start."),
+                        projectRemotes={"o/r":str(repo)})
+            profile.write_text(json.dumps(spec))
+            profile.chmod(0o600)
+            process_home=home/".process"
+            process_home.mkdir(mode=0o700)
+            endpoints=process_home/"machine.json"
+            endpoints.write_bytes(profile.read_bytes())
+            endpoints.chmod(0o600)
+            results = []
+            for name in ("first","second"):
+                project = root/name
+                run("git","init","-q",project)
+                run("git","remote","add","origin",repo,cwd=project)
+                (project/".process").mkdir()
+                (project/".process/project.json").write_text(json.dumps(dict(repository=dict(slug="o/r",defaultBranch="main"))))
+                if name=="second":
+                    # The installed Share endpoints control replaces this entire document.
+                    endpoint_document=json.dumps({"schemaVersion":1,"endpoints":[],"writtenBy":"Director"})
+                    endpoints.write_text(endpoint_document)
+                result = run(cli,"register","--project",project)
+                results.append(json.loads(result.stdout))
+            self.assertEqual(results[0],results[1])
+            self.assertEqual(endpoints.read_text(),endpoint_document)
+            self.assertEqual(json.loads((process_home/"broker-profile.json").read_bytes()),spec)
+            cfg = json.loads(Path(results[0]["config"]).read_bytes())
+            self.assertEqual(Path(cfg["worktree"]), (root/"first").resolve())
+            self.assertFalse(cfg["dispatchEnabled"] or cfg["trainEnabled"])
+            project=root/"first"
+            settings=project/".process/project.json"
+            values=json.loads(settings.read_bytes())
+            values["director"]={"settings":{"sessionCap":5,"acknowledgmentDeadlineSeconds":75}}
+            values["stageTargets"]={"director":{"harness":"copilot","model":"selected-director"},
+                                    "promotion-provenance":{"harness":"claude","model":"selected-promotion"}}
+            settings.write_text(json.dumps(values))
+            updated=json.loads(run(cli,"register","--profile",profile,"--project",project).stdout)
+            self.assertEqual(updated,results[0])
+            selected=json.loads(Path(updated["config"]).read_bytes())
+            self.assertEqual((selected["sessionCap"],selected["acknowledgmentDeadlineSeconds"]),(5,75))
+            self.assertEqual(selected["director"]["model"],"selected-director")
+            self.assertEqual(selected["targets"]["promotion-provenance"]["model"],"selected-promotion")
+            self.assertEqual(selected["targets"]["train-provenance"]["harness"],"codex")
+            registered=selected["instructionSources"]["rules"]["sessionCap"]
+            self.assertEqual((registered["value"],registered["source"]["field"]),(5,"director.settings.sessionCap"))
+            run(cli,"register","--profile",profile,"--project",root/"second")
+            self.assertEqual(json.loads(Path(updated["config"]).read_bytes()),selected)
+            self.assertEqual(run("git","for-each-ref","--format=%(refname)",cwd=repo).stdout.strip(),"refs/heads/process-state")

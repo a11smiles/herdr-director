@@ -1,0 +1,4 @@
+{
+  "entry": "adapters/claude/hooks/tests/run_hookio.py",
+  "tests": 52
+}

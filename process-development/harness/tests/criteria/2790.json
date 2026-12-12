@@ -1,0 +1,58 @@
+{
+  "issue": 2790,
+  "requirement": 2789,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a running implementation, when its worker stops, then invoke normal refill through #2785 immediately. Accept legacy WAITING and BLOCKED events as triggers for active recovery.",
+      "receiptKey": "criterion/2790/1/87f764c04869c8134a9ee615a55197af5e2be4534f21d468efcb24d70afb326d",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        },
+        {
+          "case": "test_worker_checkout.WorkerCheckoutTests.test_exited_developer_resumes_its_uncommitted_work_in_a_new_isolated_worker",
+          "fixture": "tests/integration/test_worker_checkout.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given an available slot and eligible work, when parking triggers refill, then the Director starts a ready sibling if possible, otherwise a ready task from another eligible requirement. Exercise both outcomes through the Director entry point.",
+      "receiptKey": "criterion/2790/2/419972fb6317eb373771772489ce277b73e01bbdbfd590765da8645f56f9e5d9",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given no capacity or eligible work, when a worker releases a slot, then retain ownership of the next eligible event and dispatch exactly once when it occurs, including after restart.",
+      "receiptKey": "criterion/2790/3/90adb66a5758d99ecb818521210d131451cf19905e81d5d356530e5fd14382e0",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        },
+        {
+          "case": "test_worker_checkout.WorkerCheckoutTests.test_exited_developer_resumes_its_uncommitted_work_in_a_new_isolated_worker",
+          "fixture": "tests/integration/test_worker_checkout.py"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "criterion": "Given a configured parallel-work cap of three and three active teams, when one parks behind another active task, then only two teams count and the Director launches exactly one replacement team if eligible work exists. Verify a different cap uses the same calculation and resuming a parked team respects available capacity. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2790/4/c179cfa1df4a173d891000d4621476d2964a4e4dd0aeea78966b784ea59e0cbb",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        }
+      ]
+    }
+  ]
+}
