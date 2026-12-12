@@ -387,11 +387,13 @@ def register_candidates(ctx,issue,candidates):
     return None
 
 
-def unready_gaps(root,issue):
-    """Why the Task cannot start, in the words of its readiness check."""
+def unready_gaps(ctx,issue):
+    """Why the Task cannot start, in the words of its readiness check (read again only for the Tasks being reported)."""
+    if ctx.ready is not ready_in_checkout:
+        return [dict(issue=issue,reason="the Task's readiness check failed")]
     try:
-        return task_readiness(root,issue)["gaps"]
-    except (Refused,OSError,ValueError,subprocess.SubprocessError) as error:
+        return task_readiness(ctx.binding["root"],issue)["gaps"]
+    except Exception as error:
         return [dict(issue=issue,reason=str(error) or type(error).__name__)]
 
 
@@ -414,7 +416,7 @@ def consider_row(ctx,row):
     # also need the Requirement review that the board policy asks for.
     adopted=issue<=ctx.cutoff.get("adoptedBacklog",0)
     if (not ctx.coverage or adopted) and not ctx.ready(ctx.binding["root"],issue):
-        ctx.unready.append(dict(issue=issue,gaps=unready_gaps(ctx.binding["root"],issue)))
+        ctx.unready.append(issue)
         return None
     if ctx.coverage and not adopted:
         review=ctx.coverage(issue)
@@ -439,7 +441,8 @@ def settle_scan(ctx):
     if ctx.legacy:
         return dict(next="reconcile-existing-task-history",iteration=queue["iteration"],count=len(ctx.legacy),issues=ctx.legacy[:5])
     if ctx.unready:
-        return dict(next="correct-task-readiness",iteration=queue["iteration"],count=len(ctx.unready),items=ctx.unready[:5])
+        return dict(next="correct-task-readiness",iteration=queue["iteration"],count=len(ctx.unready),
+                    items=[dict(issue=issue,gaps=unready_gaps(ctx,issue)) for issue in ctx.unready[:5]])
     if ctx.pending:
         return dict(next="await-requirement-review",iteration=queue["iteration"],count=len(ctx.pending),items=ctx.pending[:5])
     return dict(next="no-eligible-task",iteration=queue["iteration"])
