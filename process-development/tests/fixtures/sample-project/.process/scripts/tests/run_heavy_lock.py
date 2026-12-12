@@ -176,7 +176,7 @@ LEADER = ("import os, subprocess, sys, time\n"
           "         'time.sleep(%d)\\n')\n"
           "subprocess.Popen([sys.executable, '-I', '-c', child, sys.argv[1]])\n"
           "time.sleep(%d)\n" % (LIMIT, LIMIT))
-# A heavy workload that keeps no slot descriptor (#1902): WORKLOAD <mode> <ready> <release> [<go>]. A worker mode points
+# A heavy workload that keeps no slot descriptor: WORKLOAD <mode> <ready> <release> [<go>]. A worker mode points
 # 0-2 at the null device, closes every inherited descriptor above 2 through the descriptor limit, exits 99 without its
 # ready file if any is still open (listing /dev/fd or /proc/self/fd), then writes its process ID to <ready> and runs
 # until <release> exists or LIMIT seconds pass. "worker" stays where it starts; "setsid" first leaves the session;
@@ -307,7 +307,7 @@ def kinfo(pid, start, stat=2):
     return bytes(found)
 
 
-# macOS extended ACLs (#1858). On Linux a POSIX access ACL's named entries are effective only through its mask, which
+# macOS extended ACLs. On Linux a POSIX access ACL's named entries are effective only through its mask, which
 # stat reports as the group mode bits the existing mode tests cover, so these tests run on macOS only.
 DARWIN = unittest.skipUnless(sys.platform == "darwin", "macOS extended ACLs only: on Linux a named ACL entry is "
                              "effective only through the ACL mask, the group mode bits the mode check refuses")
@@ -652,7 +652,7 @@ PROOF_PROBE = ("import fcntl, json, os, sys\n"
 
 
 class ProofTests(TreeCase):
-    """#1869: the run heavy-lock starts inherits the held slot file's descriptor, and HEAVY_LOCK_HOLDER names it as
+    """The run heavy-lock starts inherits the held slot file's descriptor, and HEAVY_LOCK_HOLDER names it as
     "<descriptor>:<heavy-lock's pid>:<the slot file's path>", so the configured wrapper recognizes outer admission."""
     marker = {"SYNTHETIC_REVIEWER": "yes"}
     project = dict(MINIMAL, heavyRuns={"wrapper": "tools/wrap.py", "slots": 2, "reviewerEnv": marker})
@@ -1025,7 +1025,7 @@ class InterruptTests(TreeCase):
 
     def signal_at_spawn(self, number):
         """(heavy-lock's exit code, stdout, stderr lines, whether its HOLD outlived it, the slot's record) when signal
-        `number` reaches heavy-lock just after the HOLD starts, before heavy-lock waits on it (#1751, Codex). The HOLD
+        `number` reaches heavy-lock just after the HOLD starts, before heavy-lock waits on it (Codex). The HOLD
         writes to no pipe of heavy-lock's, so a HOLD left running can't hold its output open."""
         command, ready, release = self.hold_command()
         command = [sys.executable, "-I", "-c", QUIET] + command
@@ -1052,7 +1052,7 @@ class InterruptTests(TreeCase):
 class StoppedCommandTests(TreeCase):
     """run: a stopping signal while the command runs sends its group SIGTERM first, so a command that cleans up after
     itself can; heavy-lock reaps it before it releases the slot, and kills the group only when it outlasts GRACE
-    (#1751, Codex)."""
+    (Codex)."""
 
     def test_a_command_that_catches_sigterm_is_killed_once_the_grace_runs_out(self):
         command, ready, release = self.hold_command()
@@ -1139,7 +1139,7 @@ class StoppedCommandTests(TreeCase):
 
     def test_a_descendant_that_ignores_sigterm_dies_with_the_command_before_the_slot_is_released(self):
         """The command's group leader ends on SIGTERM at once, so heavy-lock's wait for it returns long before the
-        grace is over; the leader's child, in the same group, ignores SIGTERM and must still be killed (#1751, QA)."""
+        grace is over; the leader's child, in the same group, ignores SIGTERM and must still be killed (QA)."""
         leader = os.path.join(self.tmp, "leader.py")
         with open(leader, "w") as f:
             f.write(LEADER)
@@ -1461,7 +1461,7 @@ class StopTests(unittest.TestCase):
 
 class WrapperInterruptTests(TreeCase):
     """main and run: a stopping signal while the real configured shell wrapper runs its command ends the
-    command too, and only then releases the reviewer slot and leaves the wrapper's own slot free (#1751, Codex). The
+    command too, and only then releases the reviewer slot and leaves the wrapper's own slot free (Codex). The
     command is a synthetic 15-second pnpm test; the wrapper runs the real portable core with its lock folder in this
     test's folder, so no SQL, no Docker and none of the machine's slots are involved."""
     project = dict(MINIMAL, heavyRuns={"wrapper": "tools/runner.sh", "slots": 2, "commands": [["pnpm", "test"]],
@@ -1483,7 +1483,7 @@ class WrapperInterruptTests(TreeCase):
         scripts = os.path.join(self.tmp, "tools")
         os.makedirs(scripts)
         shutil.copy2(os.path.join(LANE, CONFIGURED_WRAPPER), os.path.join(scripts, "runner.sh"))
-        for name in ("test-slot", "test_slot.py", "heavy-lock.py"):  # the wrapper starts through test-slot (#2601)
+        for name in ("test-slot", "test_slot.py", "heavy-lock.py"):  # the wrapper starts through test-slot
             shutil.copy2(os.path.join(LANE, name), os.path.join(scripts, name))
         with open(os.path.join(scripts, "runner.py"), "w") as f:
             f.write(LANE_DRIVER)
@@ -1574,9 +1574,9 @@ class WrapperInterruptTests(TreeCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "the configured wrapper starts through test-slot, whose "
                          "runner calls setsid(): on macOS that workload has left the run's session, criterion 1's "
-                         "documented limitation (#1902)")
+                         "documented limitation")
     def test_a_killed_heavy_lock_keeps_the_slot_for_a_nested_workload_group_on_the_configured_wrapper(self):
-        """#1902: the synthetic pnpm, in the configured wrapper's workload group, starts a worker in it that keeps
+        """The synthetic pnpm, in the configured wrapper's workload group, starts a worker in it that keeps
         no slot descriptor, waits for a go file and exits 0. SIGKILL goes to heavy-lock's own pid only; once the leader,
         the wrapper and the admission that holds slot-1 have all ended, a competitor is still refused while the worker
         lives, and the next run reclaims the slot after it."""
@@ -1615,7 +1615,7 @@ class WrapperInterruptTests(TreeCase):
 
 
 class WrapperKilledTests(TreeCase):
-    """main and run (#1902): heavy-lock killed with SIGKILL, sent to its own pid only and never a group, never lets a
+    """main and run: heavy-lock killed with SIGKILL, sent to its own pid only and never a group, never lets a
     second heavy run start while the first's command, or any process in the session it leads, still runs, even when that
     workload keeps no slot descriptor. A competitor --wait 0 is refused with a line naming slot-1 while the workload
     lives; once it has ended, the next run reclaims the slot from the stale holder. Where the real heavy-lock bash wrapper
@@ -1816,7 +1816,7 @@ os.getsid = fixture_getsid
         code = self.killed(process)
         self.assertEqual((-9,) + self.expected(process.pid, command), (code,) + self.outcome(worker, release))
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "the Linux keeper is the child subreaper (#1902)")
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the Linux keeper is the child subreaper")
     def test_on_linux_a_killed_heavy_lock_keeps_the_slot_for_a_worker_that_left_the_session(self):
         """The worker calls setsid() and closes its descriptors; heavy-lock is killed before the command exits, so the
         keeper's exit report fails, and the command is reaped first."""
@@ -1829,7 +1829,7 @@ os.getsid = fixture_getsid
         self.wait_gone(leader)
         self.assertEqual((-9,) + self.expected(process.pid, command), (code,) + self.outcome(worker, release))
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "the Linux keeper is outside the group stop() kills (#1902)")
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the Linux keeper is outside the group stop() kills")
     def test_on_linux_stop_kills_the_command_group_and_the_keeper_keeps_the_slot_for_a_nested_group(self):
         """The command ignores SIGTERM, so stop() reaches its group SIGKILL; its worker, in a nested group, ignores
         SIGTERM and survives. heavy-lock, still alive after stop() returns, is then killed by its pid."""
@@ -1854,7 +1854,7 @@ os.getsid = fixture_getsid
 
 
 class SessionScanTests(unittest.TestCase):
-    """scan_session (#1902): one scan of a kernel snapshot says the session `pid` leads is empty only when every
+    """scan_session: one scan of a kernel snapshot says the session `pid` leads is empty only when every
     snapshot process was inspected, still has its snapshot start time and is in another session; injected tables, no
     real processes."""
 
@@ -1884,7 +1884,7 @@ class SessionScanTests(unittest.TestCase):
 
 
 class RunningTests(unittest.TestCase):
-    """running (#1902, the zombie fix): a snapshot leaves out zombies (kp_proc.p_stat SZOMB, 5), which run nothing.
+    """running (the zombie fix): a snapshot leaves out zombies (kp_proc.p_stat SZOMB, 5), which run nothing.
     macOS's getsid() raises ESRCH for a zombie, and a zombie can last for days (measured at planning: pid 6947,
     LogiTuneProvider, a zombie for 769417 s), so a scan that inspected one would never be clean."""
 
@@ -1893,7 +1893,7 @@ class RunningTests(unittest.TestCase):
 
 
 class SnapshotTests(unittest.TestCase):
-    """snapshot (#1902): one complete, atomic KERN_PROC_ALL table as [(pid, (seconds, microseconds))], read through an
+    """snapshot: one complete, atomic KERN_PROC_ALL table as [(pid, (seconds, microseconds))], read through an
     injected sysctl(mib, size), which answers the size it needs when `size` is None and the table's bytes otherwise."""
 
     @staticmethod
@@ -1930,7 +1930,7 @@ class SnapshotTests(unittest.TestCase):
 
 
 class SessionEmptyTests(TreeCase):
-    """session_empty (#1902, macOS release): a scan that would conclude empty takes another snapshot and concludes
+    """session_empty (macOS release): a scan that would conclude empty takes another snapshot and concludes
     only when it holds no (pid, start time) identity not already inspected; any new identity is inspected and scanned
     again. No clock decides anything."""
 
@@ -1991,7 +1991,7 @@ class SessionEmptyTests(TreeCase):
 
 
 class SessionEndedTests(unittest.TestCase):
-    """session_ended (#1902, macOS): the bounded end-of-run form of the release rule, which scans again until it has
+    """session_ended (macOS): the bounded end-of-run form of the release rule, which scans again until it has
     positive evidence. One check in SNAPSHOT_TRIES that finds the session empty says ended; with no such check (a live
     member, or no clean scan) it says not ended, and the keeper holds the slot."""
 
@@ -2013,7 +2013,7 @@ print(worker.pid, flush=True)
 
 
 class SessionAliveTests(unittest.TestCase):
-    """session_alive (#1902, macOS release): the command's process group is checked first, and a member alive there
+    """session_alive (macOS release): the command's process group is checked first, and a member alive there
     holds the slot whatever the session snapshot shows. KERN_PROC_ALL isn't atomic: a worker that forks its successor
     and is reaped between the kernel's pid collection and its record reads is missing from the table (Codex)."""
 
@@ -2063,7 +2063,7 @@ class SessionAliveTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin", "the session scan is the macOS release condition")
     def test_a_group_check_refused_with_eperm_holds_the_slot_while_a_member_lives(self):
         """XNU's group iterator can miss a same-user fork/reap handoff and still return EPERM (Director adjudication of
-        PR #3000): with kill(-leader, 0) raising PermissionError while the worker lives and the snapshot empty, the
+        PR): with kill(-leader, 0) raising PermissionError while the worker lives and the snapshot empty, the
         slot is held. Once the worker has ended, with the real kill (ESRCH), it is released."""
         module, real_kill = load_module(), os.kill
         with self.group_worker() as (leader, ended), unittest.mock.patch.object(module, "snapshot", lambda: []):
@@ -2081,7 +2081,7 @@ class SessionAliveTests(unittest.TestCase):
 
 
 class ReapTests(TreeCase):
-    """reap_until_empty and status_report (#1902, the Linux keeper's loop, run here with an injected waitpid): it reports
+    """reap_until_empty and status_report (the Linux keeper's loop, run here with an injected waitpid): it reports
     each reaped child and returns only when waitpid raises ChildProcessError (ECHILD), and a failed exit report never
     ends it."""
 
@@ -2176,7 +2176,7 @@ class ReapTests(TreeCase):
 
 
 class KeptCommandTests(unittest.TestCase):
-    """KeptCommand (#1902, Linux): stop() of a command the Linux keeper started signals the command's group only and
+    """KeptCommand (Linux): stop() of a command the Linux keeper started signals the command's group only and
     reads the keeper's exit report; the keeper, its pid and its group are never signaled."""
 
     def test_stop_signals_only_the_command_group_and_never_the_keeper(self):
@@ -2200,7 +2200,7 @@ class KeptCommandTests(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux pidfd, /proc and child subreaper")
 class KeepSessionTests(TreeCase):
-    """keep_session (#1902, the Linux keeper entry, run here in a forked child): heavy-lock killed after the command
+    """keep_session (the Linux keeper entry, run here in a forked child): heavy-lock killed after the command
     starts, before the keeper reports R, leaves no reader; the failed R report is dropped and the keeper goes on to reap,
     holding the slot while the command lives (Codex conformance 2026-12-02, criterion 1)."""
 
@@ -2279,7 +2279,7 @@ class ExitCodeTests(TreeCase):
                 self.assertEqual((2, "", [USAGE], False), self.run_lock(args) + (os.path.exists(self.lock_dir),))
 
     def test_the_slot_keeper_is_no_public_option_and_runs_nothing(self):
-        """#1902 security review (R3): `--slot-keeper <descriptor> <descriptors> -- <command>` is refused like any
+        """`--slot-keeper <descriptor> <descriptors> -- <command>` is refused like any
         other option, with the usage line, and its command never runs (it would write a marker file) and no slot or
         lock folder is made: the keeper starts only inside a heavy-lock that already holds its slots."""
         marker = os.path.join(self.tmp, "ran")
@@ -2318,7 +2318,7 @@ class ExitCodeTests(TreeCase):
 
 
 class RefusalFileTests(TreeCase):
-    """#1844: when the caller's environment names an absolute path in REFUSAL_VARIABLE, heavy-lock's own refusal (it
+    """When the caller's environment names an absolute path in REFUSAL_VARIABLE, heavy-lock's own refusal (it
     ran nothing) writes its stderr line there; a command's own exit never does, and the command never sees it."""
 
     def marker(self):
@@ -2810,7 +2810,7 @@ class FolderTests(TreeCase):
         os.mkfifo(slot, 0o600)
         self.assertEqual((2, "", ["heavy-lock: %s is not an ordinary file" % slot]), self.run_lock(["true"]))
 
-    # macOS extended ACLs (#1858): helpers.
+    # macOS extended ACLs: helpers.
 
     def private(self, path=None):
         """`path` (default the lock folder) made mode 0700; its ACL is removed when the test ends."""
@@ -2891,7 +2891,7 @@ class FolderTests(TreeCase):
             unittest.mock.patch.object(module, "group_members", wraps=module.group_members))
         return found
 
-    # macOS extended ACLs (#1858): end to end through heavy-lock.
+    # macOS extended ACLs: end to end through heavy-lock.
 
     @DARWIN
     def test_an_explicit_everyone_allow_on_the_lock_folder_exits_2(self):
@@ -2998,7 +2998,7 @@ class FolderTests(TreeCase):
         self.assertEqual((2, "", ["heavy-lock: %s is open to other users (mode 0740)" % self.lock_dir]),
                          self.run_lock(["true"]))
 
-    # macOS extended ACLs (#1858): through the module.
+    # macOS extended ACLs: through the module.
 
     @DARWIN
     def test_an_everyone_deny_covers_without_any_lookup(self):
@@ -3332,7 +3332,7 @@ class FolderTests(TreeCase):
                 with unittest.mock.patch.object(module, "group_members", source):
                     self.assertEqual(expected, self.verdict(module))
 
-    # macOS extended ACLs (#1858), conformance round 1.
+    # macOS extended ACLs, conformance round 1.
 
     @DARWIN
     def test_a_last_entry_call_other_than_minus_one_is_a_read_error(self):
@@ -3425,7 +3425,7 @@ class FolderTests(TreeCase):
                                                 side_effect=OSError(errno.EIO, "Input/output error")):
                     self.assertEqual(self.line(UNDETERMINED), self.verdict(module))
 
-    # macOS extended ACLs (#1858), conformance round 2.
+    # macOS extended ACLs, conformance round 2.
 
     @DARWIN
     def test_an_owning_group_that_cant_be_read_leaves_access_undetermined(self):

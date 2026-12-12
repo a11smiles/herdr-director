@@ -690,7 +690,7 @@ def latest_completed(record):
 
 def exhausted(record):
     """Whether the issue has REVISION_LIMIT revisions after rejection and its latest completed review is a rejection
-    (#2791 criteria 2 and 3)."""
+    """
     _, review = latest_completed(record)
     return review is not None and review["result"] == "rejected" and completed_revisions(record) >= REVISION_LIMIT
 
@@ -777,7 +777,7 @@ def escalation_order(comment):
 
 def escalate(root, number, record):
     """Leave exactly one escalation comment on the issue and set its Status for human review, then refuse with
-    ESCALATED (#2791 criteria 2 and 3). The caller holds issue_lock. Only marked comments by the authenticated login
+    ESCALATED. The caller holds issue_lock. Only marked comments by the authenticated login
     count: every attempt keeps the newest version (lowest id on ties), so concurrent workers in any clone and a
     worker that stopped midway leave one; every attempt also sets the Status, completing one that failed before."""
     count = completed_revisions(record)

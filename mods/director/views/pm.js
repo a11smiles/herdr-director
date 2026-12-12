@@ -464,7 +464,7 @@ function roadmap(self, data, M) {
       .bg(`${color}40`).border(1).border_color(`${color}99`).hover((s) => s.bg(`${color}66`))
       .tooltip(`#${row.it.number} ${row.it.title} · ${row.it.status ?? "No status"}`)
       .on_click((_e, cx) => cx.open_url(row.it.url))
-      .child(div().text_size(11.5).text_color(t.foreground).truncate().child(w > 80 ? row.it.title : "")));
+      .child(div().text_size(11.5).text_color(t.foreground).truncate().when(w > 80, (el) => el.child(row.it.title))));
   });
 
   const timeline = div().id("rm-scroll").flex_1().min_w(0).overflow_x_scrollbar().child(

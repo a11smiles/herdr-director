@@ -42,7 +42,7 @@ admission happens normally. No slot descriptor is passed to the command. A calle
 TEST_SLOT_PAUSE, which admission removes or replaces, reach the command as TEST_SLOT_CALLER_HELD and
 TEST_SLOT_CALLER_PAUSE (each only when the caller set it), or, when the caller set that name too, as the first of
 <name>_1, <name>_2, ... it didn't set, so no caller variable is overwritten and a command that filters its environment
-still sees them all (#1910).
+still sees them all.
 
 Test-only variables, set in a subprocess's environment: TEST_SLOT_DIR (the lock folder), TEST_SLOT_LOAD (the load
 average) and TEST_SLOT_PAUSE (child-before-record, child-before-replace, child-before-exec or parent-after-exec: the
@@ -418,7 +418,7 @@ def run(folder, number, command, env, info):
 
 def unused(env, name):
     """`name`, or the first of `name`_1, `name`_2, ... that isn't in `env`: a caller's own variable is never
-    overwritten (#1910)."""
+    overwritten."""
     candidate, number = name, 0
     while candidate in env:
         number += 1

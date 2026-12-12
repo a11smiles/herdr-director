@@ -60,7 +60,7 @@ holder whose process is gone, and is reclaimed with one line on stderr naming th
 in its own process group and inherits every allocated slot file, as proof of the lock; a slot file that is gone when
 the command is to start is refused (exit 2).
 
-A slot keeper owns the held slots from before the command can run (#1902), so a heavy-lock killed by any means,
+A slot keeper owns the held slots from before the command can run, so a heavy-lock killed by any means,
 SIGKILL included, or one that exits while a descendant of its command still runs, never lets a second run start
 while that workload runs, whether or not the workload kept the slot descriptor. The command leads its own session.
 On macOS the keeper is heavy-lock's child, beside the command: it learns the command's pid before exec and keeps the
@@ -90,7 +90,7 @@ a lock folder or slot file that can't be used; 3, running nothing, still over ca
 wait ran out, with one line naming each holder or the load.
 
 A command can exit 2, 3 or 127 itself and print a line starting "heavy-lock: ", so the exit code and the last line
-can't tell heavy-lock's own refusal from the command's exit. Only the refusal file can (#1844): when the caller's
+can't tell heavy-lock's own refusal from the command's exit. Only the refusal file can: when the caller's
 environment sets REFUSAL_VARIABLE (HEAVY_LOCK_REFUSAL_FILE) to an absolute path, heavy-lock writes the refusal's one
 stderr line there (UTF-8, opened with O_NOFOLLOW, mode 0600, emptied first) whenever it returns having run nothing
 because of its own refusal: exit 2, exit 3, and exit 127 for a command it can't start. The file holds that line and
@@ -1011,11 +1011,11 @@ def run(command, environ, keep=(), broker=False, kept=None):
     """The exit status of `command`, run in its own process group with `environ` and the descriptors `keep` open;
     when this process is interrupted or terminated while it waits, it kills that whole group and reaps the command
     first. The stopping signals are blocked while the command starts and unblocked once that cleanup is in place, so
-    one that arrives as it starts is handled there too (#1751); the command itself starts with this process's own
+    one that arrives as it starts is handled there too; the command itself starts with this process's own
     signal mask.
 
     When `keep` holds slot descriptors (never for the broker), the command leads its own session and a slot keeper
-    holds those descriptors too, from before the command can run until that session has ended (#1902): on macOS a
+    holds those descriptors too, from before the command can run until that session has ended: on macOS a
     sibling (keep_slots), on Linux the command's parent and child subreaper (run_kept). When the keeper still holds
     the slot for a workload that outlived the command, `kept`, a list, gets True, and main() leaves the record."""
     mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOPPING)
@@ -1519,7 +1519,7 @@ class ForkedKeeper:
 
 def run_kept(command, environ, keep, mask, kept):
     """Linux: run()'s path with the slot keeper as the command's parent. This heavy-lock, which already holds the
-    slots, forks the keeper (keep_session); there is no other way to start one (#1902 security review). The keeper
+    slots, forks the keeper (keep_session); there is no other way to start one (per its security review). The keeper
     leads its own session, becomes the child subreaper and starts the command in a group of its own inside that
     session. run_kept learns the command's pid before it unblocks the stopping signals, returns the reported exit
     status, and adds True to `kept` when the keeper still holds the slot for descendants."""
@@ -1830,7 +1830,7 @@ def terminated(number, frame):
     # A later signal's handler can run before the first one's has recorded only at a bytecode boundary inside the
     # first handler's frame or a function it calls. The walk starts at this call's actual caller on every entry,
     # whatever `frame` is passed: when a terminated frame is on that chain, this call returns at once, and the handler
-    # entered first records its own signal (#1962).
+    # entered first records its own signal.
     caller = sys._getframe(1)
     while caller is not None:
         if caller.f_code is terminated.__code__:

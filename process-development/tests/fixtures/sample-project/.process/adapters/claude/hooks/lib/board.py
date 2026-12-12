@@ -1,4 +1,4 @@
-"""The project-2 item-Status read (#486): ITEM_QUERY and project_item(). ../../scripts/set_status.py loads it through
+"""The project-2 item-Status read: ITEM_QUERY and project_item(). ../../scripts/set_status.py loads it through
 library.load("board") and passes in its gh caller, the project's owner and number and its Status field's name (the
 tracker's statusField, never a literal here); its docstring holds the exit codes. Output of the wrong shape raises
 KeyError or TypeError, which set_status.py reports as exit 3.

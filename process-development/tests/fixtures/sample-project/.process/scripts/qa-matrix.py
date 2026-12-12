@@ -26,7 +26,7 @@ an interrupted row's group gets SIGINT, and whatever is left of it is killed onc
 seconds pass, before the clone goes; a second signal while a row is stopping kills its group at once. A `clone`
 already there, of any kind, is refused and kept.
 
-The `--ref` form (#2361) runs the chosen rows at a given commit, for a rerun on another branch: sha is 40 lowercase hex
+The `--ref` form runs the chosen rows at a given commit, for a rerun on another branch: sha is 40 lowercase hex
 digits and ids are matrix ids at that commit, comma-separated, none empty, none twice, each present (else exit 2 with
 no row run); the rows run in matrix order. Its evidence folder is $TMPDIR/qa-matrix/ref-<sha>-<pid>/, made new each run
 (an existing one is refused; one left empty because the run was refused before any row ran is removed), its evidence.md head line is `Commit <sha>.`, it makes no gh call and has no head-moved
@@ -36,7 +36,7 @@ BLOCKED (needs a PR number). The fixture lifecycle covers only the chosen rows t
 `<row-id>.playwright.json`, qa-matrix gives the row a fresh report file. It uses the row's configured
 split manifest variable or PLAYWRIGHT_JSON_OUTPUT_FILE when the project has no custom variable.
 
-In the PR form, the rows are the `matrix` entries of .process/project.json at the PR's base commit (#1851), read once
+In the PR form, the rows are the `matrix` entries of .process/project.json at the PR's base commit, read once
 with `git cat-file blob <base>:.process/project.json`, in their order, and run against the head: the head's own
 project.json is never read, so it can't drop, empty, replace or add a row, and a base that moves during the run changes
 nothing. The fixture contract and the ids the exemptions may name come from the same base project.json. In the --ref
@@ -52,7 +52,7 @@ with EXEMPT and the ruling beside it.
 A row's result: PASS on exit 0; BLOCKED when it can't start, its folder isn't at the head, can't have its refusal file
 cleared, or (a heavy row) exits 2, 3 or 127 (LOCK_REFUSALS) and heavy-lock's refusal file holds a first line, which is the
 result's text. A heavy row runs with HEAVY_LOCK_REFUSAL_FILE (REFUSAL_VARIABLE) naming <id>.refusal in the evidence
-folder, removed just before the row starts; only heavy-lock writes it, when it returns having run nothing (#1844). A
+folder, removed just before the row starts; only heavy-lock writes it, when it returns having run nothing. A
 command's own exit 2, 3 or 127, whatever its last line, is a FAIL, and a light row is never BLOCKED by it; FAIL
 otherwise. Its summary is the last non-empty line of its output, read as UTF-8 with replacement
 characters, which is saved whole in <id>.log. gh's own stderr is never passed on.
@@ -96,7 +96,7 @@ import sys
 import types
 import uuid
 
-ADAPTER_OPTIONS = ("--pool", "--worker-metadata", "--repository-metadata")  # given to the project adapter, never to a row (#2301)
+ADAPTER_OPTIONS = ("--pool", "--worker-metadata", "--repository-metadata")  # given to the project adapter, never to a row
 OPTIONS_VARIABLE = "QA_MATRIX_ADAPTER_OPTIONS"  # launch hands them to the supervised run here, as JSON, never in its vector
 POOL_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 OPTIONS_TEXT = "[--pool <name>] [--worker-metadata <path>] [--repository-metadata <path>]"
@@ -109,7 +109,7 @@ PR_NUMBER = re.compile(r"[1-9][0-9]*")
 OID = re.compile(r"[0-9a-f]{40}")  # an object name gh prints
 ROW_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 URL_OR_SCP = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://|[^/]*:")  # a scheme:// URL, or scp-like: a : before any /
-FIELDS = ("id", "command", "cwd", "heavy", "note", "failures", "stream")  # stream (#2303): a unit row's stream
+FIELDS = ("id", "command", "cwd", "heavy", "note", "failures", "stream")  # stream: a unit row's stream
 PLACEHOLDER = "<pr number>"
 PROJECT = os.path.join(".process", "project.json")
 RETIRED_OFFLINE_LAUNCHER = ".process/project/train-check.sh"
@@ -975,7 +975,7 @@ def fixture_environment(path):
 # G5: L659-L662 -> L664-L665 L649-L655; L663 -> L664-L665 L649-L655,L664-L665,L788,L815 L649-L655
 def on_fixture(run, environ, folder=None, provisioned=False):
     """(cwd, environment) of a row on the round fixture provisioned with `--repo <run>/clone --output <run>/fixture`
-    (#2640): `environ` plus every variable fixture_environment(run) returns, and the row's folder `folder` (relative, ""
+: `environ` plus every variable fixture_environment(run) returns, and the row's folder `folder` (relative, ""
     for the root) in <run>/clone, where the adapter wrote the settings files the row's build reads; the cwd is None when
     `folder` is None (a split worker, whose tests were built in the checkout before its fixture existed).
     Each provisioned row gets a copy of the snapshot validated after setup (qa-matrix.py:649–655,664–665,788,815)."""
@@ -991,7 +991,7 @@ def inherited_fixture(run, environ, folder):
 
 def adapter_options(action, environ):
     """The adapter options for `action` from OPTIONS_VARIABLE, which launch set from --pool, --worker-metadata and
-    --repository-metadata (#2301): provision gets all that were given, drop only the pool (it validates the pool's servers)."""
+    --repository-metadata: provision gets all that were given, drop only the pool (it validates the pool's servers)."""
     options = []
     for name, value in json.loads((environ or {}).get(OPTIONS_VARIABLE, "[]")):
         if action == "provision" or name == "--pool":
@@ -1013,7 +1013,7 @@ def option_variables():
 
 def take_options(args):
     """(the adapter options as (name, value) pairs in the order given, the other arguments) of `args`, or (None, the
-    usage line of its form) when an option has no value or is repeated, or (None, the refusal line) for a bad value (#2301)."""
+    usage line of its form) when an option has no value or is repeated, or (None, the refusal line) for a bad value."""
     options, rest, words = {}, [], iter(args)
     usage = REF_USAGE if any(word in ("--ref", "--rows") for word in args) else USAGE
     for word in words:
@@ -1378,7 +1378,7 @@ def main(args, environ):
 
 def launch(args, environ):
     """Run matrix under the existing native supervisor so rows can verify their issuer. The adapter options are taken out of
-    `args` first and travel in the environment, so the issuer's argument vector stays the eight words admission reads (#2301)."""
+    `args` first and travel in the environment, so the issuer's argument vector stays the eight words admission reads."""
     if args[:1] != ["--native-matrix"]:
         if "PROCESS_MATRIX_PROMOTION" in environ:
             environ = dict(environ)

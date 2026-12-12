@@ -66,7 +66,7 @@ class ReviewLimit(unittest.TestCase):
         local.write_text("def plan_decision_path(): pass\n")
         self.history.history(self.repo,("rejected",))
         self.check(command,0)
-        permit = self.work/".git/multipli-review-permits/conform-2320"
+        permit = self.work/".git/example-review-permits/conform-2320"
         permit.parent.mkdir()
         permit.write_text(json.dumps({"base":self.repo.git("rev-parse","HEAD"),"required":["fix.py"]}))
         self.history.history(self.repo,*([("rejected",)]*3))

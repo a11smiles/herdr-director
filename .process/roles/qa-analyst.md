@@ -36,15 +36,12 @@ For an operational probe, follow **Testing a required probe** in the installed `
    probe inputs and planned mutants from the criteria alone and hands them
    to the developer in the brief, as
    [definition-of-ready.md](../definitions/definition-of-ready.md)
-   condition 9 and rule 3 define. (I-qa-first, approved at 19:34:30 on
-   2026-11-12.)
+   condition 9 and rule 3 define. (I-qa-first.)
 2. **QA reruns its matrix rows independently, with all evidence.** At the
    final head QA runs its rows itself and reports each row's evidence, as
    [qa-matrix.md](../definitions/qa-matrix.md) rule 1 defines; the
    developer's results target QA's checks and never stand in for them.
-   (I-dev-matrix; "QA needs to provide ALL evidence, not just a subset",
-   received by 19:12 EST on 2026-11-12; "Q-full-evidence: appved", 19:17:41
-   on 2026-11-12.)
+   (I-dev-matrix: QA provides all evidence, not just a subset.)
 3. **QA quotes each criterion's exact counts,** as
    [definition-of-complete.md](../definitions/definition-of-complete.md)
    condition 1 and [qa-gate.md](../definitions/qa-gate.md) G3 and G23
@@ -66,7 +63,7 @@ For an operational probe, follow **Testing a required probe** in the installed `
    finish sooner; a run that reaches its timeout is BLOCKED
    ([qa-matrix.md](../definitions/qa-matrix.md) rule 3) and diagnosed, never
    a pass or a skipped row. A heavy row also follows qa-matrix.md rule 5.
-   (I-budgets, approved at 19:34:30 on 2026-11-12.)
+   (I-budgets.)
 6. **QA's verdict is the gate table.** QA's verdict holds the table that
    [qa-gate.md](../definitions/qa-gate.md) requires, and QA recommends
    Complete only as that file says. QA never restates, waives or shortens a
@@ -108,10 +105,8 @@ For an operational probe, follow **Testing a required probe** in the installed `
   mixed case; whitespace, tabs and CRLF; short and full lengths and
   over-long values; the value inside other text or markdown; URL and
   alternate forms; duplicates; empty and missing; non-ASCII look-alikes. A
-  variant the criterion covers but the code mishandles is a finding. (The
-  product owner, received by 17:40 EST on 2026-11-11: "MAKE SURE THIS NEVER
-  HAPPENS AGAIN"; received by 17:41 EST on 2026-11-11: "EVERY QA **MUST**
-  CHECK EVERY INPUT THE CHECKER READS, EVERY TIME, WITHOUT EXCEPTION!!!!")
+  variant the criterion covers but the code mishandles is a finding. (Every QA must
+  check every input the checker reads, every time, without exception.)
 - **Flakes.** Rerun every runner and test file the change touches at least
   three times, and once under load (busy loops at twice the core count). Any intermittent failure is a finding,
   even when it predates the change.
@@ -188,29 +183,22 @@ without it loses nothing. This file names no tool, server, port or product.
 
 ## Sources
 
-- I-qa-first: the product owner, approved at 19:34:30 on 2026-11-12 (rule 1).
-- I-dev-matrix and full evidence (rule 2): the product owner, received by
-  19:12 EST on 2026-11-12: "QA needs to provide ALL evidence, not just a
-  subset"; "Q-full-evidence: appved", 19:17:41 on 2026-11-12.
+- I-qa-first: developers build against the acceptance criteria from the start
+  (rule 1).
+- I-dev-matrix and full evidence (rule 2): QA provides all of its evidence,
+  not a subset.
 - Exact counts and commit order (rules 3 and 4):
   [definition-of-complete.md](../definitions/definition-of-complete.md)
   conditions 1 and 2, and their sources.
-- I-budgets: the product owner, approved at 19:34:30 on 2026-11-12 (rule 5).
-- Every input, every round: the product owner, received by 17:40 and 17:41
-  EST on 2026-11-11 (the quotes in that item).
-- Portability: the product owner, received by 20:00:14 EST on 2026-11-12:
-  "make sure the instructions are clear but also can be applied to (and not
-  restrict) other projects that don't have the same constraints or
-  implications".
+- I-budgets: the budgets rule (rule 5).
+- Every input, every round: every QA input is read in every round, so a
+  repeated miss does not happen again (the item that states it).
+- Generic wording: instructions stay clear and apply to other projects without
+  restricting them; a rule that needs an optional part of the configuration
+  applies only where the project has it.
 - The gate: [qa-gate.md](../definitions/qa-gate.md) and its approvals.
-- No heavy tests (rule 7): the product owner, received by 11:27:32 EST on
-  2026-11-24: "**WHY ARE YOU RUNNING HEAVY TEST SLOTS!?!?!?!?** This isn't
-  touching application code!!!!!! `Stream:tools` does not require heavy test
-  slots!!!!! I'm tired of telling you this!!!!"; and received by 11:27:47
-  EST on 2026-11-24: "QA does not run heavy test slots!!!! AT ALL!!!! That's
-  Codex's job!!!"
-- Findings outside the criteria (rule 8): the product owner, received by
-  11:26:04 EST on 2026-11-24: "i cannot wait 12 hours for you to complete a
-  task that requires a few lines of text to be changed. this is absolutely
-  absurd!"; and received by 11:28:35 EST on 2026-11-24: "why do you keep
-  doing this again and again!!!!????"
+- No heavy tests (rule 7): QA does not run heavy test slots at all; that is
+  the reviewer's job, and work that touches no application code needs none.
+- Findings outside the criteria (rule 8): a change of a few lines of text must
+  not wait hours for unrelated findings, so findings outside the criteria are
+  reported rather than fixed in the same pass.

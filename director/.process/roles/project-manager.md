@@ -77,8 +77,8 @@ adds only what the project manager does:
    blocker.
 5. Where `tracker.statuses` in `project.json` lists Asked, Answered and
    Resolved, a Question's statuses and who sets them are in
-   [questions.md](../workflows/questions.md), "Statuses" (product owner,
-   received by 14:38:23 EST on 2026-11-12, quoted in Sources). Move each open
+   [questions.md](../workflows/questions.md), "Statuses" (a Question has only
+   those three statuses; see Sources). Move each open
    Question that is in any other status to Asked, or to Resolved if its last
    comment is `Closed YYYY-MM-DD.`.
 6. When placing an issue or changing an iteration, apply
@@ -151,18 +151,15 @@ waiting on a decision.
 
 ## Sources
 
-- The role's rules: this project's project-manager agent file and its
+- The role's rules: the earlier project-manager agent file and its
   backlog-management skill ("Labels", "New issues", "Triage" and
-  "Remediation"), which this file replaces; the architect's ruling F,
-  received by 19:51:34 EST on 2026-11-12.
-- Question statuses (status rule 5): the product owner, received by 14:38:23
-  EST on 2026-11-12: "questions can **ONLY** have the three statuses i gave --
-  Asked, Answered, or Resolved. Work can *Ref* questions, but questions are
-  not planned or developed."
-- Questions go in the backlog, with their labels: the product owner, received
-  by 18:00:55 EST on 2026-11-11 ([questions.md](../workflows/questions.md)
-  quotes it).
-- Generic wording: the product owner, received by 20:00:14 EST on
-  2026-11-12: "make sure the instructions are clear but also can be applied
-  to (and not restrict) other projects that don't have the same constraints
-  or implications".
+  "Remediation"), which this file replaces; the architect's ruling on the
+  reviewer's statuses.
+- Question statuses (status rule 5): Questions have only Asked, Answered or
+  Resolved. Work can reference Questions, but they are not planned or
+  developed.
+- Questions go in the backlog, with their labels
+  ([questions.md](../workflows/questions.md) states it).
+- Generic wording: instructions stay clear and apply to other projects without
+  restricting them; a rule that needs an optional part of the configuration
+  applies only where the project has it.

@@ -22,10 +22,6 @@ SCRIPTS = KIT / "scripts"
 
 # Names of the projects this runtime was written beside; the shared files must not carry them as behaviour or prose.
 FORBIDDEN = re.compile(r"(?<![A-Za-z])(multipli|discipledchurch)(?![a-z])", re.I)
-# Shared files that still name a project, each with its reason. Anything else that names one fails the scan.
-ALLOWED = {
-    "templates/test-support/claude-hook-tests/": "hook-test fixtures: sample data copied into a project, not read by the runtime",
-}
 
 
 def neutral_project(root):
@@ -88,11 +84,11 @@ class NeutralProjectTests(unittest.TestCase):
 
 
 class SharedFilesTests(unittest.TestCase):
-    def test_no_shared_file_names_a_project_outside_the_documented_allowances(self):
+    def test_no_shared_file_names_a_project(self):
         found = []
         for path in sorted(KIT.rglob("*")):
             relative = path.relative_to(KIT).as_posix()
-            if "__pycache__" in path.parts or not path.is_file() or any(relative.startswith(a) for a in ALLOWED):
+            if "__pycache__" in path.parts or not path.is_file():
                 continue
             try:
                 text = path.read_text(encoding="utf-8")
@@ -101,8 +97,6 @@ class SharedFilesTests(unittest.TestCase):
             found += ["%s:%d" % (relative, number) for number, line in enumerate(text.splitlines(), 1)
                       if FORBIDDEN.search(line)]
         self.assertEqual(found, [])
-        for allowed in ALLOWED:
-            self.assertTrue((KIT / allowed).is_dir(), "stale allowance " + allowed)
 
     def test_shared_defaults_and_scripts_fix_no_temporary_folder_or_package_manager_prefix_in_a_default_setting(self):
         self.assertNotIn("/tmp", (KIT / "config.json").read_text())

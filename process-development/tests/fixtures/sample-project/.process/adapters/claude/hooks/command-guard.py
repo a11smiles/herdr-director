@@ -111,7 +111,7 @@ shell = library.load("shell")
 DEADLINE_SECONDS = 2.0
 EVENT_LOG = ".plans/state-events.log"
 PAST_DEADLINE = "command-guard hook: check past its deadline; blocking"
-ASSIGNMENT_MESSAGE = ("Blocked by the command guard (#2301): a command may not set a variable (NAME=value cmd, env NAME=value cmd, "
+ASSIGNMENT_MESSAGE = ("Blocked by the command guard: a command may not set a variable (NAME=value cmd, env NAME=value cmd, "
                       "export NAME=value). Pass the value as the script's argument (for example --pool <name>) or read it from "
                       "the script's config file, and run the command with no assignment. Do not retry with a variable prefix.")
 DECLARATIONS = {"declare", "export", "local", "readonly", "typeset"}  # builtins whose NAME=value arguments assign

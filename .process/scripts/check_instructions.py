@@ -1,4 +1,4 @@
-"""Read-only checks for the instruction pointer and portable process kit (#1770).
+"""Read-only checks for the instruction pointer and portable process kit.
 
 Usage: check-instructions.sh [repository-root]. The default root is beside this
 script's real .process directory. Exit 0 means every check passed, 1 means a
@@ -12,7 +12,7 @@ Portability terms are optional project data, matched without case distinctions;
 project.json, project/ and the configured portability.exclude paths are excluded
 from that check. Invalid UTF-8 with a NUL byte near its start is binary and unread.
 No check reads anything under .process/plans/: those Codex plan records are generated data, not instructions
-(#2445). A relative link into that folder must still resolve, but its fragment is not validated.
+. A relative link into that folder must still resolve, but its fragment is not validated.
 """
 import ast
 import codecs
@@ -47,7 +47,7 @@ POINTER = "Follow [`copilot-instructions.md`](../.process/adapters/copilot/copil
 INSTALLED_POINTER = ("Read the installed Copilot adapter at `~/.process/adapters/copilot/copilot-instructions.md` "
                      "on the host or `/run/process-kit/adapters/copilot/copilot-instructions.md` in a managed worker.")
 # Plan-review writes a hash-stamped copy of each task's plan here, quoting it word for word. That is generated
-# data, not instructions, so no check reads it (the same reason #2408's commit 2c10c385e gives for
+# data, not instructions, so no check reads it (the same reason an earlier commit gave for
 # run_codex_full_matrix.py's kit_files).
 PLAN_RECORDS = ".process/plans"
 SNIFF = 8000  # bytes read to tell a binary file from text, as git does

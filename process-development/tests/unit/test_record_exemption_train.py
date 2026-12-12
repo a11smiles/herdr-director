@@ -244,8 +244,8 @@ class RecordExemptionTrainTests(unittest.TestCase):
 
         for name, change, message in (
                 ("no milestone", lambda e: e.task_issue.update(milestone=None), "question not filed: task #7 has no milestone"),
-                ("iteration refusal", lambda e: setattr(e, "new_issue", (2, "", "new-issue: Question of #3: the parent's iteration is closed (#2337)\n")),
-                 "question not filed: new-issue: Question of #3: the parent's iteration is closed (#2337); the product owner adds it"),
+                ("iteration refusal", lambda e: setattr(e, "new_issue", (2, "", "new-issue: Question of #3: the parent's iteration is closed; only the product owner adds anything else\n")),
+                 "question not filed: new-issue: Question of #3: the parent's iteration is closed; only the product owner adds anything else; the product owner adds it"),
                 ("new-issue failure", lambda e: setattr(e, "new_issue", (1, "", "boom\n")),
                  "error: cannot set Not Ready: new-issue.sh exited 1: boom"),
                 ("not a task", lambda e: e.task_issue.update(type={"name": "Bug"}), "error: closing issue #7 is not a Task")):

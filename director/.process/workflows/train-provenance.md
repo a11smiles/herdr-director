@@ -34,7 +34,6 @@ in rule 3.
 
 ## Sources
 
-- #2351 criterion 3; the product owner, received by 16:45:53 EST on 2026-11-20:
-  "checking provenance, validation of implementation, QA, etc. require agents
-  (not scripts)". The train procedure is the product owner's #2107 process;
-  this file adds only the provenance step.
+- Checking provenance, validating the implementation and QA need agents, not
+  scripts; scripts only gather what the agents read. The train procedure is
+  [merge-train.md](merge-train.md); this file adds only the provenance step.

@@ -1,4 +1,4 @@
-"""The cached virtual environment holding requirements-instructions.txt's hash-pinned CommonMark parser (#1770).
+"""The cached virtual environment holding requirements-instructions.txt's hash-pinned CommonMark parser.
 
 run_check_instructions.py calls parser_python when the interpreter running it lacks the parser (run-checks.sh runs
 every runner with its own python3), then reruns itself under the returned interpreter. The environment is made with

@@ -49,31 +49,21 @@ acceptance criteria and nothing more, and tests still run red-first.
 
 ## Sources
 
-- Readiness, I-ready: the product owner, approved at 19:34:30 EST on
-  2026-11-12: "I-ready: approved   Also, save it in a "definition-of-ready.md"
-  so that it can be referenced."
-- Building against the criteria, I-qa-first: the product owner, approved at
-  19:34:30 EST on 2026-11-12: "Yes, tests should still run red-green, but
-  developers should know exactly what the acceptance criteria is from the
-  beginning. Developers should be building against the acceptance criteria
-  and nothing more."
-- Child tasks only: the product owner, received by 18:37:29 EST on
-  2026-11-12: "for future reference **NEVER** work on the parent issue
-  (Feature, Bug, Requirement, or Task). Always work on the child issues. The
-  parent is finished when the children are finished."
-- Questions before work: the product owner, received by 02:16:43 EST on
-  2026-11-12: "it's not before a PR starts, it's before any work on the
-  requirement starts. thereby, if work on the requirement is prevented until
-  all questions are answered, the blocking of a Complete is a moot point".
-  This replaced the rule received by 18:03:01 EST on 2026-11-11 that held an
-  item back from Complete while a Question was open. Rule 1's three bullets
-  are architect defaults (time not given).
-- Criteria before dispatch: the architect, from the Q-classify results,
-  19:43:34 EST on 2026-11-12.
-- Conditions 4 and 5: this repository's team-orchestration skill, step 2
+- Readiness, I-ready: this file is the reference for readiness.
+- Building against the criteria, I-qa-first: tests still run red-green, but
+  developers know exactly what the acceptance criteria are from the
+  beginning and build against them and nothing more.
+- Child tasks only: never work on the parent issue (Feature, Bug, Requirement
+  or Task); work on the child issues. The parent is finished when the children
+  are finished.
+- Questions before work: Questions are answered before any work on the
+  requirement starts, so blocking a Complete on an open Question is moot. This
+  replaced the earlier rule that held an item back from Complete while a
+  Question was open. Rule 1's three bullets are architect defaults.
+- Criteria before dispatch: the architect's classification results.
+- Conditions 4 and 5: the earlier team-orchestration skill, step 2
   ("dependency-ready issues" and "clarified acceptance criteria"), which this
   file replaces.
-- Generic wording: the product owner, received by 20:00:14 EST on
-  2026-11-12: "make sure the instructions are clear but also can be applied
-  to (and not restrict) other projects that don't have the same constraints
-  or implications".
+- Generic wording: instructions stay clear and apply to other projects without
+  restricting them; a rule that needs an optional part of the configuration
+  applies only where the project has it.

@@ -4,6 +4,7 @@ import runpy
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "kit/scripts"
 
@@ -51,6 +52,16 @@ class HeavyWrapperTests(unittest.TestCase):
             (scripts / "heavy-lane.sh").write_text("#!/bin/sh\n")
             resolved = resolve(project, resolve_matrix=True)
             self.assertEqual(resolved["heavyRuns"], {"wrapper": str(scripts.resolve() / "heavy-lane.sh")})
+
+    def test_the_in_kit_resolver_leaves_the_project_without_a_config_or_a_shipped_wrapper(self):
+        resolve = runpy.run_path(str(SCRIPTS / "heavy_wrapper.py"))["project_with_wrapper"]
+        project = {"matrix": [{"command": ["@process/scripts/state.sh"]}], "heavyRuns": {"wrapper": "@process"}}
+        with mock.patch.object(Path, "is_file", return_value=False):
+            with mock.patch.object(Path, "glob", return_value=iter(())):
+                self.assertEqual(resolve(project, resolve_matrix=True), project)  # no wrapper shipped: left as given
+            resolved = resolve(project, resolve_matrix=True)  # no config beside the kit: matrix left as given
+        self.assertEqual(resolved["matrix"], project["matrix"])
+        self.assertEqual(resolved["heavyRuns"], {"wrapper": str(SCRIPTS.resolve() / "heavy-lane.sh")})
 
 
 if __name__ == "__main__":

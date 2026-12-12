@@ -12,7 +12,8 @@ here.
   commit (GitHub's `baseRefOid`, read once when the run starts) and runs
   each of its rows, with the base's command, against the PR's exact head, so
   the head's own `project.json` can't drop, empty, replace or add a row
-  (#1851). This file names the source and the rules for running it; it names
+  (the project's earlier matrix definition). This file names the source and
+  the rules for running it; it names
   no project-specific row, and no other file lists them.
 - A row's command is its `command`, run from its `cwd` (the repository root
   when `cwd` is left out), exactly as written. A `note` says how to run or
@@ -41,14 +42,12 @@ here.
    end-to-end runs and heavy loads included, is run only by the reviewer, on
    the train before it merges into the main branch
    ([the merge train](../workflows/merge-train.md)); QA never runs it
-   (#2303; product owner, 2026-11-22: "Codex is the only thing that runs the
-   full QA matrix"; 2026-11-23: "This is the only time the full matrix with
-   heavy load runs.").
+   (the reviewer is the only one that runs the full QA matrix, and the train is
+   the only time the full matrix with heavy load runs).
 2. **Full evidence, never a subset.** Each row runs as `project.json` gives
    it: never a filtered, sampled or hand-picked part of it, and never a
    result carried over from another head, except under G30 of
-   `.process/definitions/qa-gate.md` (product owner, received by 01:36:50
-   EST 2026-11-13: "Q-docs-carry: approve"). qa-gate.md holds G30's only
+   `.process/definitions/qa-gate.md` (an approved exception for documentation-only carry-forward). qa-gate.md holds G30's only
    text; this file doesn't restate it. The train's rows are at the train's
    own head, as [merge-train.md](../workflows/merge-train.md) says.
 3. **A row that can't run is BLOCKED.** It is reported as BLOCKED with its

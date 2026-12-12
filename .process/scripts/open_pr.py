@@ -2,20 +2,20 @@
 
 One PR closes one task, and a task with a sub-issue that isn't a Question gets no PR, by design: rule 7 of
 .process/workflows/branching-and-queue.md, "One PR, one task" (set_status.ONE_TASK_RULE ends the refusals that follow
-from it: a task with a sub-issue that isn't a Question, and an issue closed twice). A Question is context (#2748).
+from it: a task with a sub-issue that isn't a Question, and an issue closed twice). A Question is context.
 
-Before any PR call, the body file is read as UTF-8 (CRLF line endings are read as LF), then checked (#1418): each
+Before any PR call, the body file is read as UTF-8 (CRLF line endings are read as LF), then checked: each
 closing keyword (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved, in any case, with or without
 a colon) must be for an issue in this repository, and none may be closed twice; the body must close the task or
 refer to it on a `Refs #<task>` line (a body that references no issue at all is refused too). Then the task's REST
 issue is read: a task whose issue type isn't Task (a Feature, Requirement, Bug or Question, or none), a closed task, or
 a task with a sub-issue that isn't a Question, open or closed, is refused, the type first (PRs are opened only against
-Tasks, #2340: delivery_check.task_type_refusal names the type and the Task path; a type that can't be read exits 3).
+Tasks: delivery_check.task_type_refusal names the type and the Task path; a type that can't be read exits 3).
 Then each other issue the body closes is read, in body order: it must be an issue of the type Task, checked first as
 for the task, open, without the question label and without a sub-issue that isn't a Question. Other issues, a closed
 task included, are referenced as `Refs #<n>`, which is never read. A body refusal makes no gh call. Then the current
 branch (read in the current folder) must be issue-<task>-<name>; a branch named for another issue or none, or a
-detached HEAD, is refused before any other gh call (#1776; open_pr.py:359 branch_refusal, the last refusal before
+detached HEAD, is refused before any other gh call (open_pr.py:359 branch_refusal, the last refusal before
 stack_view :362; name match :271).
 
 The script chooses the base itself and has no base option (ruling Q4). A branch is in a gh stack when `gh stack view
@@ -24,7 +24,7 @@ any other gh call; outside any stack it is an unknown argument, which prints the
 
 A current branch that already has an open or merged PR (on a stacked branch, its pr entry in the stack view; outside
 any stack, `gh pr status`'s currentBranch) gets no new PR, no gh stack submit and no gh pr edit: that PR is read back
-as below and no Status is set (ruling Q10, #1811). Otherwise, on a stacked branch, the PR is refused if any other branch
+as below and no Status is set (ruling Q10). Otherwise, on a stacked branch, the PR is refused if any other branch
 in the stack has no open or merged PR yet (ruling R3); otherwise `gh stack submit --auto --open` runs, then `gh pr
 edit <pr> --title <title> --body-file <body-file>` on the current branch's PR, read from a second stack view (ruling
 Q8). Outside a stack, repository.defaultBranch supplies the PR base (main by default). The branch may start there
@@ -33,12 +33,12 @@ or on another open PR's head. The current branch must merge cleanly with the con
 base and mergeable state.
 
 Then the PR's closingIssuesReferences are read back: unless they are exactly the issues the body closes, in any order
-and possibly none, the PR is left open, its number is printed and no task is set Complete (ruling Q7, #1418). A PR
+and possibly none, the PR is left open, its number is printed and no task is set Complete (ruling Q7). A PR
 with none is accepted too when, for each issue the body closes, it is open, based on another open PR's head branch,
 and its body closes that issue (set_status.queued_prs): GitHub fills closingIssuesReferences only for PRs based on the
-default branch (#1486). Then each unresolved review thread on the PR (every page of them, read through pageInfo) is
+default branch. Then each unresolved review thread on the PR (every page of them, read through pageInfo) is
 printed with its path, line, author and first comment's body, and nothing is printed for a PR without one (rulings
-Q10 and N3). Then open-pr exits 0 and sets no Status (#1811; open_pr.py:378-381): each task the body closes or refers
+Q10 and N3). Then open-pr exits 0 and sets no Status (open_pr.py:378-381): each task the body closes or refers
 to keeps its Status, In Progress. Complete is set only by set-status.sh after QA; it runs delivery-check.sh at the
 pushed head (.process/scripts/set_status.py:660).
 
@@ -62,9 +62,9 @@ or a branch that conflicts with the configured base head); 3 a gh or git call fa
 or returned unexpected output (another issue's read and the review threads included: a thread page whose hasNextPage
 isn't a boolean, or that has a next page with no cursor or with a cursor already given in this read); 4 the PR was
 opened or found, but its closingIssuesReferences aren't exactly the issues the body closes and it isn't a queued PR
-whose body closes each of them (the PR is left open). No exit sets a Status (#1811): open_pr.py never calls
+whose body closes each of them (the PR is left open). No exit sets a Status: open_pr.py never calls
 set_status.set_status. Complete is set only by set-status.sh's main (.process/scripts/set_status.py:660),
-after delivery-check.sh passes (#1756).
+after delivery-check.sh passes.
 """
 import json
 import os
@@ -108,7 +108,7 @@ THREAD_QUERY = """query($owner: String!, $name: String!, $number: Int!, $after: 
 
 
 def task_refusal(number):
-    """Why the task can't have a PR, or None: its issue type isn't Task (delivery_check.task_type_refusal, #2340;
+    """Why the task can't have a PR, or None: its issue type isn't Task (delivery_check.task_type_refusal;
     first, so a closed Feature still names its type and the Task path), it is closed, or it has a sub-issue that isn't
     a Question (sub_issue_refusal)."""
     issue = set_status.issue(number)
@@ -121,7 +121,7 @@ def task_refusal(number):
 
 
 def sub_issue_refusal(number):
-    """Why a task with a sub-issue that isn't a Question, open or closed, can't be closed by a PR, or None (#2748).
+    """Why a task with a sub-issue that isn't a Question, open or closed, can't be closed by a PR, or None.
     Every sub-issue is read; each Question (set_status.is_question: its type or label, open or closed) is context, not a
     child task, so it is left out of the check and the list. The reason lists the other sub-issues in listing order
     and ends with set_status.ONE_TASK_RULE, which names the rule and its file."""
@@ -133,7 +133,7 @@ def sub_issue_refusal(number):
 
 
 def reference_refusal(number, body, closed):
-    """Why the body doesn't track the PR to its task, or None (#1418): it must close the task (`closed`, the issues
+    """Why the body doesn't track the PR to its task, or None: it must close the task (`closed`, the issues
     the body closes) or refer to it on a `Refs #<task>` line (delivery_check.REFS)."""
     refs = delivery_check.REFS.findall(body)
     if not closed and not refs:
@@ -144,8 +144,8 @@ def reference_refusal(number, body, closed):
 
 
 def extra_refusal(number):
-    """Why the body can't close another issue, or None (#1418): it must be of the issue type Task (first, so a closed
-    Bug still names its type and the Task path, #2340; a null type isn't one, and a type that can't be read is a
+    """Why the body can't close another issue, or None: it must be of the issue type Task (first, so a closed
+    Bug still names its type and the Task path; a null type isn't one, and a type that can't be read is a
     Failure), open, without the question label and without a sub-issue that isn't a Question (sub_issue_refusal).
     Labels that aren't a list, or a label without a string name, is unexpected output."""
     issue = set_status.issue(number)
@@ -280,7 +280,7 @@ def main_pr(title, body_file):
 
 def branch_refusal(number):
     """Why the current branch (read in the current folder, as gh reads it) can't carry task #`number`'s PR, or None:
-    it must be issue-<number>-<name> (delivery_check.TASK_BRANCH; #1776). HEAD's full ref is read and must start
+    it must be issue-<number>-<name> (delivery_check.TASK_BRANCH;). HEAD's full ref is read and must start
     refs/heads/, which is stripped (a short name would gain a heads/ prefix beside a tag of the same name). A detached
     HEAD (exit 1) has no branch; any other git failure is a Failure, with git's stderr on one line."""
     done = delivery_check.git("symbolic-ref", "--quiet", "HEAD")
@@ -321,9 +321,9 @@ def merge_state(url):
 
 def references_refusal(closed, pr):
     """Why the PR's closing references aren't exactly the issues the body closes (`closed`, which may be none), in
-    any order, or None (ruling Q7, #1418). A PR with none that set_status.queued_prs lists for each closed issue (an
+    any order, or None (ruling Q7). A PR with none that set_status.queued_prs lists for each closed issue (an
     open PR queued on another open PR, whose body closes it) is accepted too: GitHub fills closingIssuesReferences
-    only for PRs based on the default branch (#1486)."""
+    only for PRs based on the default branch."""
     found = ["%s/%s#%d" % (ref["repository"]["owner"]["login"], ref["repository"]["name"], ref["number"])
              for ref in pr["closingIssuesReferences"]]
     if sorted(found) == sorted("%s#%d" % (set_status.REPOSITORY, number) for number in closed):

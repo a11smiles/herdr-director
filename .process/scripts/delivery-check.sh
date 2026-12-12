@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check a task PR's delivery text and commit messages before it is set Complete (#1481).
+# Check a task PR's delivery text and commit messages before it is set Complete.
 # Usage: delivery-check.sh <pr-number> [--red <red-sha> -- <test-command>...], run in a work tree that holds the PR's
 # head commit. Prints one line per problem (a stale or missing Head line, a body SHA that isn't an ancestor of the
 # head, a local path, closing keywords, the body's Lane and parent Refs lines, and each commit's Lane, Refs and closing

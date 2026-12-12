@@ -8,6 +8,6 @@ export const writeTextFile = async (p, text) => { if (T.writeError) throw T.writ
 export const machines = () => T.machines ?? [{ name: null, layout: "ready" }];
 export const terminals = () => T.terminals ?? [];
 export const home = () => "/home/test";
-export const appHome = () => "/home/test/.config/herdr-app";
+export const appHome = () => T.appHome ?? "/home/test/.config/herdr-app";
 export const exec = async (...args) => T.exec ? T.exec(...args) : ({ code: 0, stdout: '{"items":[]}', stderr: "" });
-export const checking = () => true; // no build.log writes from tests
+export const checking = () => T.checking ?? true; // true: no build.log writes from tests unless one sets T.checking = false and T.appHome
