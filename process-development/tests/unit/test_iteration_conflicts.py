@@ -30,6 +30,18 @@ class IterationConflictTests(unittest.TestCase):
         only=[dict(number=n,prerequisites=p) for n,p in [(2,[3]),(3,[4,5]),(4,[2]),(5,[4])]]
         self.assertEqual([g["issues"] for g in ordered_gaps(dict(tasks=only))],[[2,3,4,5]])
 
+    def test_a_signed_conflict_keeps_the_iteration_unready_until_the_assessment_reports_none(self):
+        conflict=dict(kind="duplicate-owner",reason="Both Tasks deliver the same value.",
+                      citations=[dict(issue=11,criterion=1,quote="first value"),dict(issue=12,criterion=1,quote="last value")])
+        for name,assessment,ready,affected in (("a conflict",dict(receipt="r",conflicts=[conflict]),False,[[11,12],[11,12]]),
+                                               ("none reported",dict(receipt="r",conflicts=[]),True,[]),
+                                               ("still pending",dict(receipt="r"),False,None)):
+            with self.subTest(name),patch("kit.runtime.iteration_conflicts.planning_review",return_value=dict(assessment)):
+                result=review_iteration({},None,{},self.packet,lambda:True,lambda:(3,["t1"]))
+                self.assertIs(result["ready"],ready)
+                self.assertEqual([g["affected"] for g in result.get("gaps",[])] if affected is not None else None,affected)
+                self.assertNotIn("conflicts",result)
+
     def test_iteration_keeps_one_five_turn_budget_when_native_anchors_change(self):
         state=new_state("r")
         state["epoch"]=1

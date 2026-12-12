@@ -25,6 +25,7 @@ class SplitCoverageTests(unittest.TestCase):
     def test_narrowed_source_and_new_sibling_preserve_every_outcome_and_criterion_once(self):
         self.assertEqual(self.gaps([self.assignment]),[])
         for mutate in (lambda a:a["owners"].pop(),lambda a:a["owners"][1].update(task=2808),
+                       lambda a:(a["owners"].pop(),a["owners"][0]["criteria"].append(dict(original=2,target=1))),
                        lambda a:a["owners"][1]["criteria"][0].update(original=1),
                        lambda a:a["owners"][0]["criteria"][0].update(target=2)):
             changed=deepcopy(self.assignment)

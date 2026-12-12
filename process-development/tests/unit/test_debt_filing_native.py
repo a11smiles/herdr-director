@@ -239,10 +239,13 @@ class AdvanceFilingTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "needs independent readback"):
             self.advance(write=Mock(return_value=11), child=Mock(side_effect=[None, 12]))
         item.pop("childIntent", None)
-        item["tasks"] = []
-        with self.assertRaisesRegex(Refused, "fit their parent"):
-            self.advance(child=lambda b, p, text: 11 if "A." in text else 12,
-                         measure=lambda *_: dict(overLimit=True, otherIteration=[], tasks=[11, 12]))
+        for label, measured in (("over the parent's limit", dict(overLimit=True, otherIteration=[], tasks=[11, 12])),
+                                ("placed in another iteration", dict(overLimit=False, otherIteration=[7], tasks=[11, 12])),
+                                ("missing from the native parent", dict(overLimit=False, otherIteration=[], tasks=[11]))):
+            with self.subTest(label):
+                item["tasks"] = []
+                with self.assertRaisesRegex(Refused, "fit their parent"):
+                    self.advance(child=lambda b, p, text: 11 if "A." in text else 12, measure=lambda *_, m=measured: m)
 
     def test_the_requirement_is_checked_before_creation_and_each_child_is_checked_against_its_parent(self):
         calls = []

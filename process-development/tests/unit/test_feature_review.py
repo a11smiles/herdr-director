@@ -45,6 +45,22 @@ class FeatureReviewTests(unittest.TestCase):
         owner["requirement"]=99
         with self.assertRaisesRegex(Refused,"current native Requirement"):
             verify_feature(self.packet,self.action,self.report,"approved")
+        owner["requirement"]=2
+        for name,change in (("quote not written in the criterion",dict(quote="Persist the second")),
+                            ("criterion beyond the Requirement",dict(criterion=2)),
+                            ("empty quote",dict(quote=" "))):
+            with self.subTest(name),self.assertRaisesRegex(Refused,"current native Requirement"):
+                self.report["mappings"][0]["owners"][0]=dict(owner,**change)
+                verify_feature(self.packet,self.action,self.report,"approved")
+        self.report["mappings"][0]["owners"][0]=owner
+        with self.subTest("the same criterion owned twice"),self.assertRaisesRegex(Refused,"current native Requirement"):
+            self.report["mappings"][0]["owners"].append(dict(owner))
+            verify_feature(self.packet,self.action,self.report,"approved")
+        self.report["mappings"][0]["owners"].pop()
+        for name,action in (("another head",dict(self.action,inputHead="b"*40)),("another context",dict(self.action,contextDigest="0"*64)),
+                            ("another Feature",dict(self.action,issue=7))):
+            with self.subTest(name),self.assertRaisesRegex(Refused,"differs from the reserved scope"):
+                verify_feature(self.packet,action,self.report,"approved")
         self.children[0][0]["body"]+="\n- [ ] 2. Retrieve the value."
         self.assertNotEqual(self.observe()["digest"],self.packet["digest"])
         self.children[0][0]["url"]="https://api.github.com/repos/other/repo/issues/2"

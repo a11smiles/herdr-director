@@ -64,6 +64,8 @@ class FeatureFilingEdgeTests(unittest.TestCase):
             "Feature changed": fresh(statements=[]),
             "existing native": fresh(requirements=[dict(number=3, criteria=["Edited."])]),
             "new native ownership": fresh(requirements=packet["requirements"] + [dict(number=9, criteria=["One.", "Two."])]),
+            "differs from the signed Feature proposal": fresh(requirements=packet["requirements"] + [
+                dict(number=9, criteria=["Record the owner."]), dict(number=10, criteria=["Record the owner."])]),
         }
         for message, observed in cases.items():
             with self.subTest(message=message), self.assertRaisesRegex(FeatureScopeChanged, message):
