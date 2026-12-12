@@ -1,4 +1,4 @@
-"""The hook library's one loader (#483, TD-16): load(name) returns a new module object for lib/<name>.py.
+"""The hook library's one loader: load(name) returns a new module object for lib/<name>.py.
 
 Only the names in MODULES load. The path is resolved beside this file's real path, never from sys.path, and the
 module is never registered in sys.modules. Bytecode is off first, so no lib/__pycache__ is written.

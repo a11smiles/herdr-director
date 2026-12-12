@@ -1,0 +1,72 @@
+{
+  "about": "Codex train-merge false positives recorded in #2305's search (issue comment 7122467509). Each case builds a train merge that holds the heads, lands it on main, takes the base after it (the base the new train's record holds), and replays the heads as step 2 of full-matrix.md documents. `heads` were already in the base: a replay must skip them, never apply them. `landed` merged after the base: a replay must apply them. `expected` gives the full outcome of every input, `applied` or its skip reason; the fixture test compares all of them. `new_train_included` is the PR numbers the new train's step 2 includes for the recorded heads (git merges none of them: `Already up to date.`); a case's `step_two` set to `pre-change` feeds that decision the pre-change step 2's data. `landed_since_base` is the PR numbers the replay's `landed:` line must list.",
+  "cases": [
+    {
+      "id": "PR #2347",
+      "source": "PR #2347 body, Included PRs: #2123, #2124 and #2126, promoted by train #2346, reported included after 'Already up to date.'",
+      "train": 2346,
+      "heads": [2123, 2124, 2126],
+      "new_train_included": [],
+      "landed": [],
+      "landed_since_base": [],
+      "expected": {
+        "2123": "already in base",
+        "2124": "already in base",
+        "2126": "already in base"
+      }
+    },
+    {
+      "id": "PR #2247",
+      "source": "PR #2247 body, Included PRs: 18 heads promoted by train #2230, reported included after 'Already up to date'",
+      "train": 2230,
+      "heads": [2056, 2058, 2069, 2112, 2120, 2144, 2202, 2203, 2206, 2215, 2225, 2234, 2235, 2236, 2238, 2239, 2245, 2246],
+      "new_train_included": [],
+      "landed": [],
+      "landed_since_base": [],
+      "expected": {
+        "2056": "already in base",
+        "2058": "already in base",
+        "2069": "already in base",
+        "2112": "already in base",
+        "2120": "already in base",
+        "2144": "already in base",
+        "2202": "already in base",
+        "2203": "already in base",
+        "2206": "already in base",
+        "2215": "already in base",
+        "2225": "already in base",
+        "2234": "already in base",
+        "2235": "already in base",
+        "2236": "already in base",
+        "2238": "already in base",
+        "2239": "already in base",
+        "2245": "already in base",
+        "2246": "already in base"
+      }
+    },
+    {
+      "id": "PR #2185",
+      "source": "PR #2185 hourly runs: 11 heads promoted by train #2140 'remain in the record' as no-op merges, beside two PRs that merged after",
+      "train": 2140,
+      "heads": [2053, 2054, 2057, 2073, 2082, 2083, 2092, 2095, 2111, 2121, 2127],
+      "new_train_included": [],
+      "landed": [2213, 2215],
+      "landed_since_base": [2213, 2215],
+      "expected": {
+        "2053": "already in base",
+        "2054": "already in base",
+        "2057": "already in base",
+        "2073": "already in base",
+        "2082": "already in base",
+        "2083": "already in base",
+        "2092": "already in base",
+        "2095": "already in base",
+        "2111": "already in base",
+        "2121": "already in base",
+        "2127": "already in base",
+        "2213": "applied",
+        "2215": "applied"
+      }
+    }
+  ]
+}

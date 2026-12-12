@@ -11,20 +11,6 @@ from test_effects import MemoryStore
 
 
 class DurableCaseTests(unittest.TestCase):
-    def test_failed_provider_command_resumes_with_its_recorded_exit_and_no_ruling(self):
-        import subprocess
-        from kit.runtime.governor import read_case
-        self.run.side_effect=subprocess.CalledProcessError(23,["private-provider-arguments"],stderr="private-stderr")
-        original=self.submit()
-        self.assertEqual(original["diagnostic"],dict(kind="command-exit",code=23))
-        self.assertEqual(original,self.submit())
-        self.run.assert_called_once()
-        digest,=self.store.state["governorCases"]
-        result=read_case(self.store.state,digest,self.evidence,self.trust)
-        self.assertEqual(result["diagnostic"],original["diagnostic"])
-        self.assertNotIn("private-",str(self.store.state))
-        self.assertFalse((self.evidence/digest).exists())
-
     def setUp(self):
         self.store = MemoryStore()
         self.store.state["owner"] = {"machine": "m", "terminal": "t1"}
@@ -60,7 +46,7 @@ class DurableCaseTests(unittest.TestCase):
         self.assertEqual(self.submit()["route"],"owner")
         self.assertEqual(self.run.call_count,1)
 
-    def test_recovery_reads_the_original_decision_after_clear_or_reconfiguration_without_new_inference(self):
+    def test_recovery_reads_the_original_decision_after_clear_reconfiguration_or_a_failed_command_without_new_inference(self):
         from kit.runtime.governor import read_case
         with self.subTest("after clear: a tampered record is refused"):
             result=self.submit()
@@ -85,6 +71,19 @@ class DurableCaseTests(unittest.TestCase):
             digest,=self.store.state["governorCases"]
             self.assertEqual(read_case(self.store.state,digest,self.evidence,self.trust),dict(issue=1,**result))
             self.run.assert_called_once()
+        self.setUp()
+        with self.subTest("a failed provider command resumes with its recorded exit and no ruling"):
+            import subprocess
+            self.run.side_effect=subprocess.CalledProcessError(23,["private-provider-arguments"],stderr="private-stderr")
+            original=self.submit()
+            self.assertEqual(original["diagnostic"],dict(kind="command-exit",code=23))
+            self.assertEqual(original,self.submit())
+            self.run.assert_called_once()
+            digest,=self.store.state["governorCases"]
+            result=read_case(self.store.state,digest,self.evidence,self.trust)
+            self.assertEqual(result["diagnostic"],original["diagnostic"])
+            self.assertNotIn("private-",str(self.store.state))
+            self.assertFalse((self.evidence/digest).exists())
 
     def test_interrupted_executor_refers_once_after_its_live_reservation_ends(self):
         def interrupted(packet):
@@ -137,6 +136,9 @@ class DurableCaseTests(unittest.TestCase):
         self.run.side_effect = evaluate
         self.assertEqual(self.submit(risk="unknown")["route"],"owner")
         self.run.assert_called_once()
+        with self.subTest("a risk rating the project does not define"):
+            self.assertEqual(self.submit(risk="catastrophic",evidence="other",measurement=hashlib.sha256(b"other").hexdigest())["route"],"owner")
+            self.run.assert_called_once()
 
     def test_product_question_bypasses_governor_but_critical_security_exception_requires_one_consultation(self):
         with self.assertRaises(Refused):

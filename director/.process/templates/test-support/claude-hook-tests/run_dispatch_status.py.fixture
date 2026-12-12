@@ -1,5 +1,5 @@
 """Tests for ../dispatch-status.py, the PreToolUse (Agent) hook core that refuses a developer dispatch unless the
-brief's `Task: #NNN` line names a task whose project-2 Status is In Progress or Not Ready (#501). Each test runs the
+brief's `Task: #NNN` line names a task whose project-2 Status is In Progress or Not Ready. Each test runs the
 core through ../launch.sh, as settings.json does, with CLAUDE_PROJECT_DIR set to a fresh temporary directory, never
 the live repository. PATH holds only the folder of the gh a test names (by default ../../scripts/tests/fake-gh) and a
 temporary folder without one, so no test can reach the real gh. Each TestCase class covers one function of
@@ -33,20 +33,20 @@ spec.loader.exec_module(run_message_times)
 TARGET = [launch, "dispatch-status", "block"]
 TIMEOUT = 10
 VARIABLE = "DISPATCH_STATUS_DEADLINE_SECONDS"
-REPOSITORY = "DiscipledChurch/multipli"
+REPOSITORY = "example-org/example-repo"
 DEVELOPERS = ("csharp-api-developer", "csharp-business-developer", "sql-developer", "typescript-developer")
-BRIEF = "Task: #501\nDo it.\nChecked: no file claims"
+BRIEF = "Task: #123\nDo it.\nChecked: no file claims"
 NO_LINE = "Do it.\nChecked: no file claims"
 NO_TASK = ("dispatch-status hook: a developer brief needs exactly one line that is only \"Task: #NNN\", the task's "
            "issue number; blocking\n")
-NO_READ = "dispatch-status hook: can't read task #501's Status; blocking\n"
+NO_READ = "dispatch-status hook: can't read task #123's Status; blocking\n"
 # The one item project_item finds, In Progress, as a gh that also exits non-zero would print it.
 OPEN_ITEM = ('{"data": {"repository": {"issue": {"projectItems": {"nodes": [{"id": "PVTI_501", "project": {"number": '
-             '2, "owner": {"login": "DiscipledChurch"}}, "fieldValueByName": {"name": "In Progress"}}]}}}}}')
+             '2, "owner": {"login": "example-org"}}, "fieldValueByName": {"name": "In Progress"}}]}}}}}')
 MINIMAL = {"name": "x", "owners": {}, "labels": {}, "matrix": []}  # every required key, no optional one
-TRACKER = {"kind": "github-project", "owner": "DiscipledChurch", "number": 2, "statusField": "Status",
+TRACKER = {"kind": "github-project", "owner": "example-org", "number": 2, "statusField": "Status",
            "openStatuses": ["In Progress", "Not Ready"]}
-MULTIPLI = dict(MINIMAL, tracker=TRACKER, repository={"host": "github", "slug": REPOSITORY})
+EXAMPLE_PROJECT = dict(MINIMAL, tracker=TRACKER, repository={"host": "github", "slug": REPOSITORY})
 MISSING = run_message_times.MISSING
 payload = run_message_times.payload
 Result = collections.namedtuple("Result", "code out err seconds")
@@ -65,8 +65,8 @@ def item(number, status):
 
 
 def scenario(status, **flags):
-    """fake_gh.py's state with task 501 at status; a keyword is another state key."""
-    return dict({"items": [item(501, status)]}, **flags)
+    """fake_gh.py's state with task 123 at status; a keyword is another state key."""
+    return dict({"items": [item(123, status)]}, **flags)
 
 
 def core():
@@ -91,7 +91,7 @@ class HookCase(run_message_times.HookCase):
             os.symlink(shutil.which(tool, path="/usr/bin:/bin"), os.path.join(self.bin, tool))
         self.gh_state = os.path.join(self.tmp, "state.json")
         self.gh_log = os.path.join(self.tmp, "calls.jsonl")
-        self.write_project(MULTIPLI)
+        self.write_project(EXAMPLE_PROJECT)
 
     def write_project(self, values):
         """<project>/.process/project.json holding values, or no file when values is None; a string is written as is."""
@@ -147,39 +147,39 @@ class RefusalTests(HookCase):
                 self.assert_one_query()
 
     def test_any_other_status_is_refused_by_name(self):
-        start = "Run .claude/scripts/start-task.sh 501 first.\n"
+        start = "Run .claude/scripts/start-task.sh 123 first.\n"
         closed = ", not open for development.\n"
-        rows = (("Todo", scenario("Todo"), "Task #501 is Todo. " + start),
-                ("Planned", scenario("Planned"), "Task #501 is Planned. " + start),
-                ("Status unset", scenario(None), "Task #501 has no Status. " + start),
-                ("not on project 2", {"items": []}, "Task #501 has no Status. " + start),
-                ("Complete", scenario("Complete"), "Task #501 is Complete" + closed),
-                ("Ready", scenario("Ready"), "Task #501 is Ready" + closed),
-                ("Needs Review", scenario("Needs Review"), "Task #501 is Needs Review" + closed),
-                ("Done", scenario("Done"), "Task #501 is Done" + closed))
+        rows = (("Todo", scenario("Todo"), "Task #123 is Todo. " + start),
+                ("Planned", scenario("Planned"), "Task #123 is Planned. " + start),
+                ("Status unset", scenario(None), "Task #123 has no Status. " + start),
+                ("not on project 2", {"items": []}, "Task #123 has no Status. " + start),
+                ("Complete", scenario("Complete"), "Task #123 is Complete" + closed),
+                ("Ready", scenario("Ready"), "Task #123 is Ready" + closed),
+                ("Needs Review", scenario("Needs Review"), "Task #123 is Needs Review" + closed),
+                ("Done", scenario("Done"), "Task #123 is Done" + closed))
         for name, state, err in rows:
             with self.subTest(row=name):
                 self.given(state)
                 self.assert_refused(self.run_agent(), err=err)
                 self.assert_one_query()
         with self.subTest(row="the named task, not the first on the board"):
-            self.given({"items": [item(501, "In Progress"), item(502, "Todo")]})
-            self.assert_refused(self.run_agent(developer(prompt="Task: #502\nDo it.")),
-                                err="Task #502 is Todo. Run .claude/scripts/start-task.sh 502 first.\n")
+            self.given({"items": [item(123, "In Progress"), item(456, "Todo")]})
+            self.assert_refused(self.run_agent(developer(prompt="Task: #456\nDo it.")),
+                                err="Task #456 is Todo. Run .claude/scripts/start-task.sh 456 first.\n")
 
     def test_todo_is_refused_for_every_developer_type(self):
         for kind in DEVELOPERS:
             with self.subTest(kind=kind):
                 self.given(scenario("Todo"))
                 self.assert_refused(self.run_agent(developer(subagent_type=kind)),
-                                    err="Task #501 is Todo. Run .claude/scripts/start-task.sh 501 first.\n")
+                                    err="Task #123 is Todo. Run .claude/scripts/start-task.sh 123 first.\n")
 
 
 class GhTests(HookCase):
     """gh and the read around it: one attempt under a 5-second deadline, and any failure refuses (criterion 2)."""
 
     def test_a_failed_read_is_refused(self):
-        rows = (("exit 1", scenario("In Progress", raw_error={"graphql": "HTTP 502"})),
+        rows = (("exit 1", scenario("In Progress", raw_error={"graphql": "HTTP 456"})),
                 ("not JSON", scenario("In Progress", raw_output={"graphql": "nope"})),
                 ("wrong shape, KeyError", scenario("In Progress", raw_output={"graphql": '{"data": {}}'})),
                 ("wrong shape, TypeError", scenario("In Progress", raw_output={
@@ -208,7 +208,7 @@ class GhTests(HookCase):
         module = core()
         expired = subprocess.TimeoutExpired("gh", 5)
         with unittest.mock.patch.object(module.subprocess, "run", side_effect=expired) as run:
-            line = module.refusal(501, ("DiscipledChurch", "2", REPOSITORY, ["In Progress"], "Status"))
+            line = module.refusal(123, ("example-org", "2", REPOSITORY, ["In Progress"], "Status"))
         self.assertEqual(line + "\n", NO_READ)
         self.assertEqual(run.call_count, 1)
 
@@ -236,7 +236,7 @@ class ReadInputTests(HookCase):
     def test_stdin_that_is_not_a_developer_call_shape_exits_silently(self):
         no_input = payload("Agent", developer())
         del no_input["tool_input"]
-        rows = [("not JSON", b"Task: #501"), ("empty", b""),
+        rows = [("not JSON", b"Task: #123"), ("empty", b""),
                 ("tool_input missing", json.dumps(no_input).encode("utf-8"))]
         rows += [("root " + name, json.dumps(root).encode("utf-8"))
                  for name, root in (("array", [payload("Agent", developer())]), ("string", "x"), ("null", None),
@@ -269,7 +269,7 @@ class ReadInputTests(HookCase):
 
 
 class ProjectTests(HookCase):
-    """The tracker and repository come from .process/project.json; a project without them is skipped (#1771)."""
+    """The tracker and repository come from .process/project.json; a project without them is skipped."""
 
     def test_a_project_json_without_the_optional_keys_skips_the_check_cleanly(self):
         rows = (("minimal", MINIMAL), ("no file", None), ("tracker only", dict(MINIMAL, tracker=TRACKER)),
@@ -299,7 +299,7 @@ class ProjectTests(HookCase):
         self.assertIn("name=widgets", argv)
 
     def test_the_status_field_is_the_trackers_and_is_sent_as_a_variable(self):
-        node = {"id": "PVTI_2", "project": {"number": 2, "owner": {"login": "DiscipledChurch"}},
+        node = {"id": "PVTI_2", "project": {"number": 2, "owner": {"login": "example-org"}},
                 "fieldValueByName": {"name": "In Progress"}}
         body = ("echo \"$@\" > \"%s\"\n" % os.path.join(self.tmp, "argv.txt")
                 + "echo '" + json.dumps({"data": {"repository": {"issue": {"projectItems": {"nodes": [node]}}}}}) + "'")
@@ -330,7 +330,7 @@ class ProjectTests(HookCase):
                 ("number zero", dict(MINIMAL, tracker=dict(TRACKER, number=0), repository={"slug": REPOSITORY})),
                 ("number true", dict(MINIMAL, tracker=dict(TRACKER, number=True), repository={"slug": REPOSITORY})),
                 ("owner missing", dict(MINIMAL, tracker={"number": 2}, repository={"slug": REPOSITORY})),
-                ("over 1 MiB", json.dumps(MULTIPLI) + " " * (1024 * 1024)),
+                ("over 1 MiB", json.dumps(EXAMPLE_PROJECT) + " " * (1024 * 1024)),
                 ("NUL byte", "{\"a\": \"\x00\"}"), ("empty file", ""))
         for name, values in rows:
             with self.subTest(row=name):
@@ -350,7 +350,7 @@ class ProjectTests(HookCase):
                 else:
                     real = os.path.join(self.tmp, "real.json")
                     with open(real, "w", encoding="utf-8") as file:
-                        file.write(json.dumps(MULTIPLI))
+                        file.write(json.dumps(EXAMPLE_PROJECT))
                     os.symlink(real, path)
                 self.given(scenario("In Progress"))
                 self.assert_refused(self.run_agent(), err=refusal)
@@ -363,8 +363,8 @@ class MainTests(HookCase):
 
     def test_a_brief_without_one_task_line_is_refused(self):
         self.given(scenario("In Progress"))
-        for name, prompt in (("no line", NO_LINE), ("bold", "**Task:** #501"), ("trailing text", "Task: #501 (T23)"),
-                             ("two lines", "Task: #501\nTask: #502")):
+        for name, prompt in (("no line", NO_LINE), ("bold", "**Task:** #123"), ("trailing text", "Task: #123 (T23)"),
+                             ("two lines", "Task: #123\nTask: #456")):
             with self.subTest(row=name):
                 self.assert_refused(self.run_agent(developer(prompt=prompt)))
                 self.assertEqual(self.gh_calls(), [])

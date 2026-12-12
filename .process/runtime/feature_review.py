@@ -22,7 +22,7 @@ unowned outcome with filing metadata, include newRequirements, an array of {stat
 Each proposal implements exactly one missing outcome. Cite its numbered statements. Use the native
 Requirement template. Each supporting Task has {title,body}. Give the Requirement and each Task one
 independent result. An "and" in the title, Outcome section, or expected result after "then" requires
-decomposition under #2774. Use the native Task template with
+decomposition under. Use the native Task template with
 #{{requirement}} for its future parent number. Include only the implementation or verification needed
 for that outcome. Reuse existing ownership, leave genuinely undecided work as a named gap, and
 never request a specific iteration. Submit the measured assessment

@@ -1,9 +1,8 @@
-"""Stop hook core: refuse a stop when the architect's text this turn holds an "about HH:MM" time (#465, D1 A, D7 B,
-N3 b). Run through launch.sh reply-times open. check() reports a match; main() prints the refusal, one line of JSON
+"""Stop hook core: refuse a stop when the architect's text this turn holds an "about HH:MM" time. Run through launch.sh reply-times open. check() reports a match; main() prints the refusal, one line of JSON
 with decision block, and exits 0, so the architect keeps going and sends a correction.
 
 The input on stdin must be a JSON object with hook_event_name exactly Stop; anything else exits 0 silently. When
-stop_hook_active is true, the stop is allowed with no output and no transcript read (TD-5). The final message,
+stop_hook_active is true, the stop is allowed with no output and no transcript read. The final message,
 last_assistant_message, is checked first, so a match never reads the transcript. Absent, empty or not a
 string, it counts as empty. Then every text block of the current turn in transcript_path is checked: the turn starts
 at the first line whose promptId equals the input's prompt_id and runs to the end of the lines. Each string goes
@@ -13,7 +12,7 @@ A transcript_path or prompt_id that isn't a string, or a file that doesn't exist
 transcript failure, including DEADLINE_SECONDS running out from the hook's start, exits 1 with nothing on stdout, or
 raises; launch.sh open turns either into its systemMessage. The core never exits 2 and never prints a systemMessage.
 
-Known gap (D7 B): the CLI writes the transcript on a 100 ms timer, so at Stop the file can lack its newest lines, even
+Known gap: the CLI writes the transcript on a 100 ms timer, so at Stop the file can lack its newest lines, even
 the current turn's prompt line. The final message comes from `last_assistant_message`, which doesn't depend on the
 file. Earlier text not yet written isn't checked, and the core doesn't wait or retry. In 10 fires with a scripted
 model, nothing older than 0.107 seconds was unwritten; earlier text from a real model is a tool call and a model round

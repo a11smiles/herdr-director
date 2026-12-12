@@ -48,8 +48,8 @@ is not that letter, so `cloſes #5` holds no closing keyword.
             baseline       every `#<n>` after a baseline result's dash. A baseline result line is a line holding
                            the word `baseline` or the phrase `fails on main` (in any ASCII case, whole words); its dash is
                            the first dash after the first of them (an em dash, an en dash or a hyphen, but not a
-                           hyphen between two word characters, as in `pre-existing`). So `BASELINE — #2164, #2175`
-                           and `pnpm test fails on main — #1998` give role baseline to each number; a number
+                           hyphen between two word characters, as in `pre-existing`). So `BASELINE — #12`
+                           and `pnpm test fails on main — #34` give role baseline to each number; a number
                            before the dash, or on a line with neither word, is not baseline. A closing keyword
                            or an included line keeps its own role.
             exemption      in a sentence holding the text `exemption` (in any ASCII case; `exemptions` and `preexemption` hold it, `exempt` and `exempted` do not)

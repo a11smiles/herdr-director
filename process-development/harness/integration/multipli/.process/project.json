@@ -1,0 +1,624 @@
+{
+  "$schema": "./project.schema.json",
+  "name": "multipli",
+  "stageTargets": {
+    "governor": {"harness":"codex","model":"gpt-6.2-astra"},
+    "plan": {"harness":"codex"},
+    "conformance": {"harness":"codex"},
+    "security": {"harness":"codex","model":"gpt-6.2-sol"},
+    "delivery-review": {"harness":"codex"},
+    "principal-review": {"harness":"claude"}
+  },
+  "productOwnerLogin": "a11smiles",
+  "legacyPlanDirectories": [".process-records/plans", ".process/plans"],
+  "codeScanningBillingException": true,
+  "state": {"file": ".plans/STATE.md"},
+  "scripts": {"state": ".claude/scripts/state.sh", "openPr": ".claude/scripts/open-pr.sh", "newIssue": ".claude/scripts/new-issue.sh", "editIssue": ".claude/scripts/edit-issue.sh", "setStatus": ".claude/scripts/set-status.sh", "startTask": ".claude/scripts/start-task.sh", "planRecord": ".process/scripts/plan_review.py"},
+  "repository": {
+    "host": "github",
+    "slug": "DiscipledChurch/multipli",
+    "defaultBranch": "main"
+  },
+  "tracker": {
+    "requirementSizing": true,
+    "requirementCoverage": true,
+    "openStatuses": ["In Progress", "Not Ready"],
+    "kind": "github-project",
+    "owner": "DiscipledChurch",
+    "number": 2,
+    "title": "Multipli",
+    "statusField": "Status",
+    "iterationField": "Iteration",
+    "doneStatus": "Done",
+    "iterationTaskCap": 150,
+    "statuses": [
+      { "name": "Todo", "setBy": ["application-architect", "project-manager"] },
+      { "name": "Planned", "setBy": ["application-architect", "project-manager"] },
+      { "name": "In Progress", "setBy": ["application-architect", "project-manager"] },
+      { "name": "Complete", "setBy": ["application-architect", "project-manager"] },
+      { "name": "Ready", "setBy": ["codex-reviewer"], "refusal": "Only Codex sets Ready." },
+      { "name": "Not Ready", "setBy": ["codex-reviewer", "codex-train-operator"], "refusal": "Only Codex sets Not Ready." },
+      { "name": "Needs Review", "setBy": ["application-architect", "project-manager"] },
+      { "name": "Merged", "setBy": ["codex-train-operator"], "refusal": "Only Codex sets Merged." },
+      { "name": "Done", "setBy": ["product-owner"], "refusal": "Only the user sets Done." },
+      { "name": "Asked", "setBy": ["business-analyst"] },
+      { "name": "Answered", "setBy": ["product-owner"], "refusal": "Only the product owner sets Answered." },
+      { "name": "Resolved", "setBy": ["business-analyst"] }
+    ],
+    "scriptSetBy": ["application-architect", "project-manager", "business-analyst"],
+    "completion": { "status": "Complete", "finished": ["Complete", "Ready", "Merged", "Done"] },
+    "questions": { "type": "Question", "statuses": ["Asked", "Resolved"] }
+  },
+  "owners": {
+    "product-owner": [
+      "business decisions and answers to question issues",
+      "sets Done",
+      "user-owned infrastructure and CI/CD, including Azure resources and .github/workflows/",
+      "approval before closing issues, touching production data or destructive actions"
+    ],
+    "application-architect": [
+      "routes issue planning, implementation and fixes",
+      "the only role that dispatches specialists"
+    ],
+    "business-analyst": ["issue content"],
+    "project-manager": ["labels", "dependencies", "status", "closing"],
+    "document-writer": ["wiki/"],
+    "qa-analyst": ["independent approval for the Standard and High lanes"],
+    "codex-reviewer": ["reviews Complete items and sets Ready or Not Ready"],
+    "codex-train-operator": ["builds and promotes the merge train; sets Not Ready on a dropped PR's issue and Merged on a promoted one"]
+  },
+  "labels": {
+    "type": ["enhancement", "bug", "debt", "documentation", "question"],
+    "area": ["access", "accessibility", "auth", "backend", "commerce", "community", "content", "design-system", "email", "frontend", "groups", "licensing", "navigation", "notes", "notifications", "payments", "permissions", "profile", "progress", "responsive", "safety", "studies", "video", "tooling"],
+    "stream": ["stream:commerce", "stream:groups", "stream:account", "stream:tools", "stream:admin", "stream:learning", "stream:geography", "stream:encryption", "stream:middleware", "stream:database", "stream:web"],
+    "streamDefault": "stream:tools",
+    "question": "question",
+    "blocked": "needs-decision",
+    "reserved": ["backlog"],
+    "forbidden": ["qa", "in-progress", "review"]
+  },
+  "matrix": [
+    { "id": "unit-commerce", "command": ["bash", ".process/project/test-stream.sh", "commerce"], "heavy": true, "stream": "commerce" },
+    { "id": "unit-groups", "command": ["bash", ".process/project/test-stream.sh", "groups"], "heavy": true, "stream": "groups" },
+    { "id": "unit-account", "command": ["bash", ".process/project/test-stream.sh", "account"], "heavy": true, "stream": "account" },
+    { "id": "unit-tools", "command": ["bash", ".process/project/test-stream.sh", "tools"], "heavy": true, "stream": "tools" },
+    { "id": "unit-admin", "command": ["bash", ".process/project/test-stream.sh", "admin"], "heavy": true, "stream": "admin" },
+    { "id": "unit-learning", "command": ["bash", ".process/project/test-stream.sh", "learning"], "heavy": true, "stream": "learning" },
+    { "id": "unit-geography", "command": ["bash", ".process/project/test-stream.sh", "geography"], "heavy": true, "stream": "geography" },
+    { "id": "unit-encryption", "command": ["bash", ".process/project/test-stream.sh", "encryption"], "heavy": true, "stream": "encryption" },
+    { "id": "unit-middleware", "command": ["bash", ".process/project/test-stream.sh", "middleware"], "heavy": true, "stream": "middleware" },
+    { "id": "unit-database", "command": ["bash", ".process/project/test-stream.sh", "database"], "heavy": true, "stream": "database" },
+    { "id": "unit-web", "command": ["bash", ".process/project/test-stream.sh", "web"], "heavy": true, "stream": "web" },
+    { "id": "unit-all", "command": ["bash", ".process/project/test-stream.sh", "all"], "heavy": true, "note": "Explicit aggregate: build once, then run every stream concurrently." },
+    { "id": "gate", "command": ["bash", ".claude/scripts/run-checks.sh", "--gate"], "note": "every script and hook test runner, then each step of gate; its last line is \"<N> passed, <M> failed\"" },
+    { "id": "check-mirrors", "command": ["bash", ".claude/scripts/check-mirrors.sh"] },
+    { "id": "test-switches", "command": ["bash", ".process/scripts/check-test-switches.sh"] },
+    { "id": "fixture-rows", "command": ["python3", "-I", "-B", ".process/project/fixture_rows.py"], "note": "matrixFixture.rows lists exactly the unit rows whose tests read a variable sql_fixture.py's suite exports (#2617)" },
+    { "id": "sql-gate", "command": ["pnpm", "test:schema"], "heavy": true },
+    { "id": "pnpm-test", "command": ["pnpm", "test"], "heavy": true },
+    { "id": "pnpm-test-e2e", "command": ["pnpm", "test:e2e"], "heavy": true },
+    { "id": "dotnet-test-shared", "command": ["dotnet", "test", "shared/Shared.sln"], "heavy": true },
+    { "id": "dotnet-test-api", "command": ["dotnet", "test", "api/Api.sln"], "heavy": true },
+    { "id": "dotnet-test-identity-provider", "command": ["dotnet", "test", "api/test/Api.Identity.Tests/Api.Identity.Tests.csproj", "-p:EnableLocalDevelopmentProviderTests=true", "--filter", "FullyQualifiedName~Api.Identity.Tests.LocalDevelopmentProvider.|FullyQualifiedName~Api.Identity.Tests.LocalSampleDataTests.|FullyQualifiedName~Api.Identity.Tests.LocalSampleDataGuardTests."], "heavy": true, "note": "only the tests EnableLocalDevelopmentProviderTests adds (api/test/Api.Identity.Tests/Api.Identity.Tests.csproj:19-20); dotnet-test-api runs the rest. Its 13 setup-state tests (LocalColdLinkTests, LocalPublicLinkTests, LocalSampleDataGuardTests, LocalSampleDataTests) need a setup state; setup-state-harness runs them with one" },
+    { "id": "dotnet-test-identity-sql", "command": ["dotnet", "test", "api/test/Api.Identity.Tests/Api.Identity.Tests.csproj", "-p:EnableLocalSqlIntegrationTests=true", "--filter", "FullyQualifiedName~Api.Identity.Tests.LocalGroupsSqlTests.|FullyQualifiedName~Api.Identity.Tests.SetupFailureMessageTests.|FullyQualifiedName~Api.Identity.Tests.SqlGroupsStateTests.|FullyQualifiedName~Api.Identity.Tests.LocalGroupsDeliveryUpgradeTests.|FullyQualifiedName~Api.Identity.Tests.LocalContactCheckpointUpgradeTests.|FullyQualifiedName~Api.Identity.Tests.LocalContactCheckpointUpgradeRefusalTests.|FullyQualifiedName~Api.Identity.Tests.LocalContactRowVersionActualPlanTests.|FullyQualifiedName~Api.Identity.Tests.LocalContactRegistrationIndexUpgradeTests.|FullyQualifiedName~Api.Identity.Tests.LocalContactRegistrationIndexRefusalTests.|FullyQualifiedName~Api.Identity.Tests.LocalContactRegistrationForeignKeyActualPlanTests.|FullyQualifiedName~Api.Identity.Tests.LocalPaymentsSwitchStageTests."], "heavy": true, "note": "only the test classes of the files EnableLocalSqlIntegrationTests adds (LocalGroupsSqlTests.cs, LocalGroupsDeliveryUpgradeTests.cs, LocalContactCheckpointUpgradeTests.cs, LocalContactRegistrationIndexTests.cs, LocalPaymentsSwitchStageTests.cs; Api.Identity.Tests.csproj:21); dotnet-test-api runs the rest. Needs the session's SQL fixture suite and MULTIPLI_SCHEMA_TEST_CONNECTION" },
+    { "id": "dotnet-test-payments-controlled-worker", "command": ["dotnet", "test", "api/test/Api.Payments.Tests/Api.Payments.Tests.csproj", "-p:EnableControlledWorkerTests=true"], "heavy": true, "note": "needs the controlled-worker configuration (MULTIPLI_CONTROLLED_WORKER_CONFIG)" },
+    { "id": "setup-state-harness", "command": ["python3", "api/test/Api.Identity.Tests/LocalDevelopmentProvider/local_state_harness.py"], "note": "outside the agent sandbox; pass --port-offset <n> and --pool <name>; starts and removes its own SQL container" },
+    { "id": "setup-state-harness-tests", "command": ["python3", "-I", "-B", "api/test/Api.Identity.Tests/LocalDevelopmentProvider/test_local_state_harness.py", "-v"], "failures": { "parser": "unittest", "path": "setup-state-harness-tests.log" } },
+    { "id": "copy-paste", "command": ["jscpd", "--config", "../.jscpd.json"], "cwd": "web", "note": "run in web/ of an export of tracked files plus the changed files, never the live tree" },
+    { "id": "codeql", "command": ["gh", "pr", "checks", "<pr number>"], "note": "every CodeQL and Analyze check run on the PR's head has finished and passes; the code-scanning tool is CodeQL and the review bot is Copilot Code Review, whose alerts and comments are each resolved as .process/project/complete-checks.md says" }
+  ],
+  "matrixFixture": {
+    "runDirectoryVariable": "MULTIPLI_FIXTURE_RUN_DIRECTORY",
+    "rows": ["sql-gate", "dotnet-test-shared", "dotnet-test-api", "dotnet-test-identity-provider", "dotnet-test-identity-sql", "dotnet-test-payments-controlled-worker", "unit-commerce", "unit-groups", "unit-account", "unit-learning", "unit-geography", "unit-database", "unit-all"],
+    "projectScript": "project/matrix_fixture.py",
+    "optionVariables": {
+      "--pool": "MULTIPLI_SQL_POOL",
+      "--worker-metadata": "MULTIPLI_SQL_WORKER_METADATA",
+      "--repository-metadata": "MULTIPLI_SQL_REPOSITORY_METADATA"
+    }
+  },
+  "baselineCompare": {
+    "qaMatrix": ".process/scripts/qa-matrix.sh",
+    "bugLabel": "bug"
+  },
+  "baselineBugs": {
+    "milestone": "MVP",
+    "status": "Todo",
+    "bugKind": "Bug",
+    "taskKind": "Task",
+    "bugTemplate": ".process/templates/bug-issue.md",
+    "taskTemplate": ".process/templates/task-issue.md",
+    "taskLane": "Standard",
+    "taskBudgetMinutes": 60
+  },
+  "streamTests": {
+    "manifest": "web/tests/stream-manifest.json",
+    "pathBase": "web"
+  },
+  "gate": [
+    { "id": "pnpm-install", "command": ["pnpm", "install", "--frozen-lockfile"] },
+    { "id": "pnpm-typecheck", "command": ["pnpm", "typecheck"] },
+    { "id": "pnpm-lint", "command": ["pnpm", "lint"] },
+    { "id": "pnpm-build", "command": ["pnpm", "build"] },
+    { "id": "dotnet-build-shared", "command": ["dotnet", "build", "-m:1", "shared/Shared.sln"] },
+    { "id": "dotnet-build-api", "command": ["dotnet", "build", "-m:1", "api/Api.sln"] }
+  ],
+  "e2e": {
+    "id": "pnpm-test-e2e",
+    "command": ["pnpm", "test:e2e"],
+    "heavy": true
+  },
+  "testSwitches": {
+    "projects": ["api/test/*/*.csproj", "shared/test/*/*.csproj", "ddl/tests/*.csproj"],
+    "pattern": "Enable*Tests",
+    "argument": "-p:{name}=true"
+  },
+  "heavyRuns": {
+    "wrapper": ".claude/scripts/heavy-lane.sh",
+    "admissionModule": "heavy_lane.py",
+    "slots": 3,
+    "lockDir": "/tmp/claude/heavy-lock-<uid>",
+    "waitSeconds": 1800,
+    "timeZone": "America/New_York",
+    "loadCeilings": [
+      { "from": "08:00", "to": "21:00", "ceiling": 200 },
+      { "from": "21:00", "to": "08:00", "ceiling": 200 }
+    ],
+    "reviewerEnv": { "MULTIPLI_HEAVY_LANE_POOL": "codex" },
+    "commands": [
+      ["bash", ".process/project/test-stream.sh", "commerce"],
+      ["bash", ".process/project/test-stream.sh", "groups"],
+      ["bash", ".process/project/test-stream.sh", "account"],
+      ["bash", ".process/project/test-stream.sh", "tools"],
+      ["bash", ".process/project/test-stream.sh", "admin"],
+      ["bash", ".process/project/test-stream.sh", "learning"],
+      ["bash", ".process/project/test-stream.sh", "geography"],
+      ["bash", ".process/project/test-stream.sh", "encryption"],
+      ["bash", ".process/project/test-stream.sh", "middleware"],
+      ["bash", ".process/project/test-stream.sh", "database"],
+      ["bash", ".process/project/test-stream.sh", "web"],
+      ["bash", ".process/project/test-stream.sh", "task"],
+      ["bash", ".process/project/test-stream.sh", "all"],
+      ["dotnet", "test", "-m:1", "<relative path>"],
+      ["pnpm", "test"],
+      ["pnpm", "test:e2e"],
+      ["pnpm", "test:schema"]
+    ],
+    "suite": {
+      "commands": [
+        ["bash", ".process/project/test-stream.sh", "all"],
+        ["pnpm", "test"],
+        ["pnpm", "test:e2e"]
+      ],
+      "use": "bash .process/project/test-stream.sh task (the unit tests of the streams on your task), or test-stream.sh <stream>"
+    },
+    "optInProperties": {
+      "api/test/Api.Payments.Tests/Api.Payments.Tests.csproj": ["-p:EnableControlledWorkerTests=true", "--disable-build-servers", "-m:1", "-p:UseSharedCompilation=false"],
+      "api/test/Api.Identity.Tests/Api.Identity.Tests.csproj": ["-p:EnableLocalDevelopmentProviderTests=true", "-p:EnableLocalSqlIntegrationTests=true"]
+    },
+    "filterCharacters": {
+      "api/test/Api.Payments.Tests/Api.Payments.Tests.csproj": "&"
+    },
+    "projectScript": "project/heavy_lane.py"
+  },
+  "sqlPools": {
+    "variable": "MULTIPLI_SQL_POOL",
+    "namePattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+    "containerPattern": "multipli-<pool>-sql-<kind>",
+    "kinds": ["worker", "repository"],
+    "pools": ["pool-1", "pool-2", "pool-3", "pool-4", "pool-5"],
+    "poolCount": 5,
+    "reviewerPool": "codex",
+    "leaseDir": "/tmp/claude/sql-lease-<uid>",
+    "server": {
+      "image": "mcr.microsoft.com/mssql/server@sha256:cf8f0ab2ebe61feec2eed2629061a07d247f791c2a8ddda74a4ac9f06a291718",
+      "memory": "8g",
+      "sqlMemoryLimitMb": 4096,
+      "readySeconds": 120,
+      "poolLabel": "multipli.sql-pool",
+      "kindLabel": "multipli.fixture"
+    },
+    "reserved": {
+      "codex": "the Codex review pair, multipli-codex-sql-worker and multipli-codex-sql-repository"
+    }
+  },
+  "harnesses": [
+    { "name": "claude", "adapter": "claude", "stubs": ["CLAUDE.md", ".claude/agents/", ".claude/skills/", ".claude/rules/"] },
+    { "name": "codex", "adapter": "codex", "stubs": ["AGENTS.md"] },
+    { "name": "copilot", "adapter": "copilot", "stubs": [".github/copilot-instructions.md", ".github/agents/", ".github/skills/", ".github/instructions/"] }
+  ],
+  "codex": {
+    "role": "reviews Complete items: sets Ready, or comments findings and sets Not Ready",
+    "sets": ["Ready", "Not Ready"],
+    "reviewer": "codex-reviewer",
+    "heavyRows": 2,
+    "portOffsetVariable": "MULTIPLI_LOCAL_PORT_OFFSET",
+    "exclusiveRowGroups": {
+      "retained-collections": ["unit-commerce", "unit-account", "unit-learning", "unit-geography", "unit-database",
+        "unit-all", "dotnet-test-shared", "dotnet-test-api", "dotnet-test-identity-provider", "dotnet-test-payments-controlled-worker"]
+    },
+    "splitRows": {
+      "dotnet-test-identity-sql": {},
+      "dotnet-test-payments-controlled-worker": {
+        "paired": {
+          "test": "Api.Payments.Tests.WorkerHostLease.HoldFixedHostsForBffIntegration",
+          "driver": ".process/project/controlled-bff-pair.sh"
+        },
+        "classes": [
+          "Api.Payments.Tests.WorkerFixtureServerTests",
+          "Api.Payments.Tests.WorkerHostStreamCleanupTests",
+          "Api.Payments.Tests.WorkerHostStreamLeaseTests",
+          "Api.Payments.Tests.WorkerIdentityMediaActorTests",
+          "Api.Payments.Tests.WorkerIdentityMediaAuthorityPacketTests",
+          "Api.Payments.Tests.WorkerIdentityMediaMappingTests",
+          "Api.Payments.Tests.WorkerIdentityMediaSeedTests",
+          "Api.Payments.Tests.WorkerMediaAuthorityProcessTests",
+          "Api.Payments.Tests.WorkerMediaHostFieldTests",
+          "Api.Payments.Tests.WorkerMediaHostWiringTests",
+          "Api.Payments.Tests.WorkerMediaProviderActorTests",
+          "Api.Payments.Tests.WorkerMediaProviderEnvironmentTests",
+          "Api.Payments.Tests.WorkerMediaProviderExpiryTests",
+          "Api.Payments.Tests.WorkerMediaProviderSessionTests",
+          "Api.Payments.Tests.WorkerMediaSecurityAuthorityDispatchTests",
+          "Api.Payments.Tests.WorkerMediaSecurityCommandGuardTests",
+          "Api.Payments.Tests.WorkerMediaSecurityCommandLifecycleTests",
+          "Api.Payments.Tests.WorkerMediaSecurityCommandTests",
+          "Api.Payments.Tests.WorkerMediaSecurityGenerationTests",
+          "Api.Payments.Tests.WorkerMediaSecurityIdentityDispatchTests",
+          "Api.Payments.Tests.WorkerMediaSecurityOtherActorTests",
+          "Api.Payments.Tests.WorkerMediaSecurityPollingTests",
+          "Api.Payments.Tests.WorkerMediaSecuritySettingsTests",
+          "Api.Payments.Tests.WorkerMediaSessionBaselineTests",
+          "Api.Payments.Tests.WorkerMediaSessionCaptureGuardTests",
+          "Api.Payments.Tests.WorkerMediaSessionCaptureTests",
+          "Api.Payments.Tests.WorkerMediaSessionLifecycleTests",
+          "Api.Payments.Tests.WorkerProcessInspectionTests",
+          "Api.Payments.Tests.WorkerSignupHostTests",
+          "Api.Payments.Tests.WorkerSignupLeaseTests",
+          "Api.Payments.Tests.WorkerSignupProtectionTests",
+          "Api.Payments.Tests.WorkerSignupProviderTests",
+          "Api.Payments.Tests.WorkerSignupRoutingTests",
+          "Api.Payments.Tests.WorkerSignupTrustTests",
+          "Api.Payments.Tests.WorkerSqlTargetTests",
+          "Api.Payments.Tests.WorkerStudiesSeedRecoveryTests",
+          "Api.Payments.Tests.WorkerStudiesSeedTests"
+        ]
+      },
+      "pnpm-test-e2e": {
+        "build": ["pnpm", "build"],
+        "runner": ["pnpm", "--filter", "web", "exec", "node", "scripts/playwright.mjs"],
+        "shard": "chromium",
+        "together": "chromium-dev",
+        "servers": {
+          "shard": { "MULTIPLI_E2E_SERVERS": "production" },
+          "together": { "MULTIPLI_E2E_SERVERS": "development" }
+        },
+        "manifest": "MULTIPLI_E2E_MANIFEST"
+      }
+    },
+    "agents": {
+      "codex-reviewer": "Herdr Director's completed-work review (adapters/codex/codex-review.md)",
+      "codex-train-operator": "the merge train's build and promotion (workflows/merge-train.md)",
+      "codex-plan-reviewer": "plan-review's plan approvals (scripts/plan_review.py)",
+      "codex-qa-analyst": "Director-dispatched QA when the assigned harness is Codex (.coaching/application-architect.md item 33)"
+    },
+    "environment": {
+      "MULTIPLI_HEAVY_LANE_POOL": "codex",
+      "MULTIPLI_SQL_POOL": "codex"
+    }
+  },
+  "sandbox": {
+    "settings": ".claude/settings.json",
+    "writeProtected": ["./.claude/scripts", "./.process/scripts", "./.process/project.json", "./.process/project", "/Users/**/.dotnet/tools", "./.process/adapters"]
+  },
+  "mirrors": {
+    "pairs": [
+      { "source": ".claude/skills/{name}/SKILL.md", "mirror": ".github/skills/{name}/SKILL.md", "compare": "front-matter" },
+      { "source": ".claude/agents/{name}.md", "mirror": ".github/agents/{name}.agent.md", "compare": "front-matter" },
+      { "source": ".claude/rules/{name}.md", "mirror": ".github/instructions/{name}.instructions.md", "compare": "front-matter" },
+      { "source": "CLAUDE.md", "mirror": "AGENTS.md", "compare": "title" }
+    ],
+    "placeholders": {
+      "repository-slug": "DiscipledChurch/multipli"
+    },
+    "substitutions": ".process/scripts/mirror-substitutions.json"
+  },
+  "hotFiles": [
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "web/package.json",
+    ".claude/scripts/heavy-lane.sh",
+    "wiki/decisions/Decisions.md",
+    ".claude/skills/team-orchestration/SKILL.md",
+    ".github/skills/team-orchestration/SKILL.md",
+    ".process/project.json",
+    ".process/project.schema.json",
+    "ddl/Contact.1.0.0.sql",
+    "ddl/Geography.1.0.0.sql",
+    "ddl/Groups.1.0.0.sql",
+    "ddl/Identity.1.0.0.sql",
+    "ddl/Payments.1.0.0.sql",
+    "ddl/Studies.1.0.0.sql"
+  ],
+  "coaching": {
+    "folder": ".coaching/",
+    "changelog": ".coaching/CHANGELOG.md",
+    "maxInstructionEdits": 5,
+    "maxActiveItems": 15
+  },
+  "director": {
+    "settings": {
+      "iteration": "MVP1",
+      "openPrLimit": 3,
+      "memoryFloorGiB": 8,
+      "apiFloorPoints": 1000,
+      "archiveOnFinish": true,
+      "adapter": "herdr",
+      "stallMinutes": 30,
+      "stallCheckMinutes": 15,
+      "sessionCap": 3
+    }
+  },
+  "testSuites": {
+    "slots": 3,
+    "loadCeiling": 30
+  },
+  "portability": {
+    "terms": [
+      "multipli",
+      "DiscipledChurch",
+      "heavy-lane",
+      "heavy_lane",
+      "keychain",
+      "SQL Server",
+      "Cosmos",
+      "Stytch",
+      "Stripe",
+      "Azure",
+      "Dapper",
+      "MULTIPLI_SQL_POOL",
+      "MULTIPLI_HEAVY_LANE_POOL",
+      "codex-sql",
+      "54085",
+      "54086",
+      "54149",
+      "54150",
+      "54187",
+      "54188",
+      "54191",
+      "54192",
+      "54193",
+      "54194"
+    ],
+    "exclude": [
+      ".process/adapters/claude/hooks/review-limit.py",
+      ".process/adapters/claude/hooks/tests/cases-275.json",
+      ".process/adapters/claude/hooks/tests/cases-h9-passes.json",
+      ".process/adapters/claude/hooks/tests/run_dispatch_status.py",
+      ".process/adapters/claude/hooks/tests/run_kit_hooks.py",
+      ".process/adapters/claude/hooks/tests/run_review_limit.py",
+      ".process/evidence/2197-runtime-contracts/DELIVERY.md",
+      ".process/evidence/issue-2186/",
+      ".process/scripts/tests/fixtures/manual-ops/inventory-82cc1f546.md",
+      ".process/scripts/tests/run_heavy_lane.py"
+    ]
+  },
+  "review": {
+    "codeReviewer": "copilot-pull-request-reviewer[bot]",
+    "queue": { "needsReviewStatus": "Needs Review", "notReadyStatus": "Not Ready" },
+    "scopes": [
+      { "id": "web", "paths": ["web/**"], "checks": [
+        { "id": "web-tests-affected", "command": ["pnpm", "--filter", "web", "exec", "vitest", "related", "--run", "<changed web files>"], "note": "the unit and integration tests that import the changed web files" },
+        { "id": "web-typecheck", "command": ["pnpm", "typecheck"], "note": "type check of the web app" },
+        { "id": "web-lint", "command": ["pnpm", "lint"], "note": "lint of the web app" }
+      ] },
+      { "id": "csharp", "paths": ["api/**", "shared/**"], "checks": [
+        { "id": "dotnet-build-affected", "command": ["dotnet", "build", "-m:1", "<shared/Shared.sln or api/Api.sln, each one the change touches>"], "note": "build only the solutions the changed paths belong to" },
+        { "id": "dotnet-tests-affected", "command": ["dotnet", "test", "-m:1", "<the test project covering the changed code>", "--filter", "<its tests>"], "note": "the tests covering the changed code, not the whole solution; run through the heavy-lane wrapper (heavyRuns)" },
+        { "id": "sql-integration-affected", "command": ["dotnet", "test", "-m:1", "<the test project covering the changed data access>", "-p:EnableLocalSqlIntegrationTests=true", "--filter", "<the data-access tests>"], "note": "only when data access changed; needs the session's SQL fixture and MULTIPLI_SCHEMA_TEST_CONNECTION; run through the heavy-lane wrapper (heavyRuns)" }
+      ] },
+      { "id": "ddl", "paths": ["ddl/**"], "checks": [
+        { "id": "ddl-schema", "command": ["pnpm", "test:schema"], "note": "the schema check (the matrix's sql-gate row); run through the heavy-lane wrapper (heavyRuns)" },
+        { "id": "ddl-parse", "command": ["pnpm", "test:schema:parse"], "note": "the parser and parse-lane tests alone, for a change that only needs the DDL to parse" },
+        { "id": "ddl-integration", "command": ["dotnet", "test", "-m:1", "<the SQL integration test project covering the changed tables>", "-p:EnableLocalSqlIntegrationTests=true", "--filter", "<its tests>"], "note": "migration and integration checks for the changed tables; run through the heavy-lane wrapper (heavyRuns)" }
+      ] },
+      { "id": "tooling", "paths": [".claude/scripts/**", ".claude/hooks/**", ".process/scripts/**"], "checks": [
+        { "id": "tooling-runners-affected", "command": ["python3", "-I", "-B", "<each test runner covering the changed scripts>"], "note": "the runners that cover the changed scripts, not the full runner list" },
+        { "id": "tooling-runners-second-python", "command": ["/usr/bin/python3", "-I", "-B", "<the same runners>"], "note": "when the task requires both interpreters (.process/project/qa.md, the interpreter rule)" }
+      ] },
+      { "id": "docs", "paths": [
+        "wiki/**", "*.md",
+        ".coaching/**/*.md", ".githooks/**/*.md", ".github/**/*.md", "api/**/*.md", "app/**/*.md",
+        "context/**/*.md", "shared/**/*.md", "web/**/*.md", "web.pinned/**/*.md",
+        ".claude/*.md", ".claude/agents/**/*.md", ".claude/rules/**/*.md", ".claude/skills/**/*.md",
+        ".process/*.md", ".process/adapters/**/*.md", ".process/definitions/**/*.md",
+        ".process/evidence/**/*.md", ".process/project/**/*.md", ".process/roles/**/*.md",
+        ".process/templates/**/*.md", ".process/workflows/**/*.md"
+      ], "docsOnly": true, "checks": [
+        { "id": "check-mirrors", "command": ["bash", ".claude/scripts/check-mirrors.sh"], "note": "mirrored instruction files stay equivalent" },
+        { "id": "check-instructions", "command": ["bash", ".process/scripts/check-instructions.sh"], "note": "links, word limits and the portability check of the instruction files" },
+        { "id": "decisions-index", "command": ["python3", "-I", "-B", "wiki/tools/build_decisions_index.py", "--check"], "note": "the generated decisions table matches the decision files" }
+      ] }
+    ],
+    "noStackSince": "2026-11-16T22:18:00-05:00",
+    "deliveryCheck": ["bash", ".claude/scripts/delivery-check.sh", "<pr>"]
+  },
+  "train": {
+    "branchPrefix": "train/",
+    "promotions": ["01:30", "13:30"],
+    "timeZone": "America/New_York",
+    "generatedFiles": [
+      { "path": "wiki/decisions/Decisions.md", "command": ["python3", "-I", "-B", "wiki/tools/build_decisions_index.py", "--write"] },
+      { "path": "wiki/decisions/ADR-*.md", "keepBothRows": "## Change history" }
+    ],
+    "exemptionCheck": ".claude/scripts/delivery_check.py",
+    "exemptionVerifier": ".claude/scripts/record-exemption.sh",
+    "dropStatus": "Not Ready",
+    "messages": {
+      "conflict": "Conflicts with today's train ({train}) in {files} against PR #{against_pr}. Merge current main into your branch if main has it; otherwise coordinate with #{against_pr}'s owner.",
+      "build": "Build failed on today's train ({train}) at `{check}`:\n\n```\n{excerpt}\n```"
+    },
+    "readyStatus": "Ready",
+    "buildCommands": [
+      ["dotnet", "build", "-m:1", "shared/Shared.sln"],
+      ["dotnet", "build", "-m:1", "api/Api.sln"],
+      ["pnpm", "typecheck"]
+    ],
+    "mergedStatus": "Merged",
+    "mergeMethod": "merge"
+  },
+  "prMetadata": {
+    "enforceAttribution": false,
+    "agentAuthors": ["*[[]bot]*", "*noreply@anthropic.com*", "Copilot *"],
+    "excludePaths": ["pnpm-lock.yaml", "**/packages.lock.json", "web/next-env.d.ts", "**/*.tsbuildinfo",
+                     "**/__snapshots__/**", "web/test-results/**"],
+    "squash": {"minShare": 0.8, "minLines": 200},
+    "requiredChecks": [
+      {"name": "check", "source": "check-run", "kind": "static", "label": "Agent instruction checks"},
+      {"name": "CodeQL", "source": "check-run", "kind": "security", "label": "CodeQL code scanning"},
+      {"name": "Analyze (*)", "source": "check-run", "kind": "security", "label": "CodeQL analysis"},
+      {"name": "gate", "source": "qa-row", "kind": "static", "label": "Gate (script tests, lint, typecheck, build)"},
+      {"name": "check-mirrors", "source": "qa-row", "kind": "static", "label": "Adapter mirrors"},
+      {"name": "unit-all", "source": "qa-row", "kind": "full-suite", "label": "All stream unit tests"},
+      {"name": "unit-*", "source": "qa-row", "kind": "targeted-test", "label": "Task stream unit tests"},
+      {"name": "run_*", "source": "qa-row", "kind": "targeted-test", "label": "Changed scripts' test runners"},
+      {"name": "pnpm-test", "source": "qa-row", "kind": "full-suite", "label": "pnpm test"},
+      {"name": "dotnet-test-*", "source": "qa-row", "kind": "full-suite", "label": ".NET test suites"},
+      {"name": "sql-gate", "source": "qa-row", "kind": "full-suite", "label": "SQL schema tests"},
+      {"name": "pnpm-test-e2e", "source": "qa-row", "kind": "e2e", "label": "Playwright e2e"},
+      {"name": "delivery-check", "source": "command", "command": ["bash", ".claude/scripts/delivery-check.sh", "<pr>"],
+       "kind": "process", "label": "delivery-check"},
+      {"name": "criteria", "source": "command",
+       "command": ["python3", "-I", "-B", ".process/scripts/criteria.py", "check", "<issue>"],
+       "kind": "acceptance", "label": "Acceptance criteria ticked by QA"}
+    ],
+    "riskRules": [
+      {"paths": ["*.md", "**/*.md", "wiki/**"], "domains": ["documentation"], "minLevel": "R0"},
+      {"paths": ["**/test/**", "**/tests/**", "**/*.test.*", "**/*Tests.cs"], "domains": ["tests"], "minLevel": "R0"},
+      {"paths": ["web/src/**", "**/*.css", "**/*.scss"], "domains": ["user-interface"], "minLevel": "R0"},
+      {"paths": ["shared/src/Shared/Domains/**", "api/src/**"], "domains": ["business-logic"], "minLevel": "R1"},
+      {"paths": ["api/src/**/Functions/**", "api/src/**/Dto/**", "web/src/app/api/**"], "domains": ["api-contract"],
+       "minLevel": "R1"},
+      {"paths": [".process/**", ".claude/**", ".github/**"], "domains": ["ci-cd"], "minLevel": "R1"},
+      {"paths": ["**/package.json", "pnpm-lock.yaml", "**/*.csproj"], "domains": ["dependencies"], "minLevel": "R1"},
+      {"paths": ["**/Auth/**", "**/auth/**", "api/src/Api.Identity/**", "web/src/components/sign-in/**",
+                 "web/src/server/services/*auth*", "web/src/server/services/identity-*", "web/src/app/api/v1/auth/**",
+                 "shared/src/Shared/Security/Authorization/**"],
+       "domains": ["authentication", "authorization"], "minLevel": "R2"},
+      {"paths": ["ddl/**", "shared/src/Shared/Data/**"], "domains": ["persistence"], "minLevel": "R2"},
+      {"paths": ["api/src/Api.Contact/**", "ddl/Contact.*"], "domains": ["personal-data"], "minLevel": "R2"},
+      {"paths": [".github/workflows/**", ".claude/hooks/**", ".process/adapters/*/hooks/**", ".githooks/**"],
+       "domains": ["ci-cd"], "minLevel": "R2"},
+      {"paths": [".claude/settings*.json", ".codex/**"], "domains": ["ci-cd"], "minLevel": "R2"},
+      {"paths": ["AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md"], "domains": ["ci-cd"], "minLevel": "R2"},
+      {"paths": [".claude/skills/**", ".github/skills/**", ".coaching/**"], "domains": ["ci-cd"], "minLevel": "R2"},
+      {"paths": ["shared/src/Shared/Security/Encryption/**", "**/*Crypto*"], "domains": ["cryptography"],
+       "minLevel": "R3"},
+      {"paths": ["api/src/Api.Payments/**", "ddl/Payments.*"], "domains": ["regulated-data", "business-logic"],
+       "minLevel": "R2"},
+      {"paths": ["**/appsettings*.json"], "domains": ["secrets"], "minLevel": "R3"}
+    ],
+    "streamDomains": {
+      "stream:encryption": ["cryptography", "secrets"],
+      "stream:account": ["authentication", "authorization", "personal-data"],
+      "stream:commerce": ["regulated-data", "api-contract"],
+      "stream:database": ["persistence"],
+      "stream:web": ["user-interface"],
+      "stream:middleware": ["api-contract"],
+      "stream:tools": ["ci-cd", "tests"],
+      "stream:groups": ["business-logic"],
+      "stream:learning": ["business-logic"],
+      "stream:geography": ["business-logic"],
+      "stream:admin": ["business-logic", "authorization"]
+    },
+    "security": {"intermediateMinLevel": "R2", "principalMinLevel": "R2", "blockAtLevel": "R3", "recordAtLevel": "R2",
+                 "intermediateModel": "gpt-6.2-sol"}
+  },
+  "cleanup": {
+    "kinds": {
+      "docker-container": {
+        "remove": ["docker", "rm", "-f", "{name}"],
+        "check": ["docker", "container", "inspect", "--format", "{{.Id}}", "{name}"],
+        "absent": { "exit": 1, "stderr": "(?i)no such (container|object)" }
+      },
+      "docker-volume": {
+        "remove": ["docker", "volume", "rm", "{name}"],
+        "check": ["docker", "volume", "inspect", "{name}"],
+        "absent": { "exit": 1, "stderr": "(?i)no such volume" }
+      },
+      "sql-database": {
+        "remove": ["python3", "-I", "-B", ".process/project/sql_cleanup.py", "remove", "database", "{name}"],
+        "check": ["python3", "-I", "-B", ".process/project/sql_cleanup.py", "check", "database", "{name}"],
+        "absent": { "exit": 1, "stderr": "^absent$" },
+        "poolEnvironment": true
+      },
+      "sql-login": {
+        "remove": ["python3", "-I", "-B", ".process/project/sql_cleanup.py", "remove", "login", "{name}"],
+        "check": ["python3", "-I", "-B", ".process/project/sql_cleanup.py", "check", "login", "{name}"],
+        "absent": { "exit": 1, "stderr": "^absent$" },
+        "poolEnvironment": true
+      },
+      "scratch-folder": { "builtin": "scratch-folder" }
+    },
+    "protected": [
+      "multipli-72-sql-295922e6", "multipli-149-sql-1a",
+      "multipli-codex-sql-worker", "multipli-codex-sql-repository",
+      "multipli-pool-1-sql-worker", "multipli-pool-1-sql-repository",
+      "multipli-pool-2-sql-worker", "multipli-pool-2-sql-repository",
+      "multipli-pool-3-sql-worker", "multipli-pool-3-sql-repository",
+      "multipli-pool-4-sql-worker", "multipli-pool-4-sql-repository",
+      "multipli-pool-5-sql-worker", "multipli-pool-5-sql-repository"
+    ],
+    "discover": {
+      "docker-container": {
+        "list": ["docker", "container", "ls", "-a", "--no-trunc", "--format", "{{.Names}}"],
+        "created": ["docker", "container", "inspect", "--format", "{{.Created}}", "{name}"],
+        "patterns": [
+          "multipli-local-[0-9a-f]{12}",
+          "multipli-local-[a-z0-9][a-z0-9-]{0,31}-[0-9a-f]{12}"
+        ]
+      }
+    },
+    "sql": {
+      "fixture": "shared/tools/sql_fixture.py",
+      "servers": ["worker", "repository"],
+      "databasePattern": "Multipli(72_((level3|item)_[0-9a-f]{12}_(Identity|Contact|Studies|Payments|Geography)|reindex2?_[0-9a-f]{12}_Contact)|1207_groups_[0-9a-f]{12})",
+      "loginPattern": "multipli_((level3|item)_[0-9a-f]{12}_(Identity|Contact|Studies|Payments|Geography)|reindex2?_[0-9a-f]{12}_Contact|level3_[0-9a-f]{12}_(Identity|Contact|Studies)_owner|groups_[0-9a-f]{12}|diag_[0-9a-f]{12}_lockwait|schema_[0-9a-f]{12})",
+      "markerProperty": "MultipliSyntheticOwner",
+      "owners": ["issue-72-level3", "issue-1207-groups"],
+      "queryCommand": "SQLCMDPASSWORD=\"$MSSQL_SA_PASSWORD\" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -h -1 -W"
+    }
+  },
+  "loops": [
+    { "scheduler": "Director Automations", "cwd": "\\.worktrees/auto-(?P<loop>[a-z0-9-]+)-\\d{8}t\\d{6}" }
+  ],
+  "sources": {
+    "productOwnerLogin": "Question #2328 (the product owner's GitHub account, whose comments on a PR record a delivery exemption); read by .process/scripts/set_status.py (product_owner_login) for .claude/scripts/delivery_check.py; format in .process/project/delivery-exemptions.md",
+    "train": "#2357 criteria 7 and 14: branchPrefix, used by PR #2346 (train/2026-11-20-1330) and read by train-record. #2358 criteria 1, 5 and 8: promotions (01:30 and 13:30 America/New_York), generatedFiles (the decisions index regenerated by wiki/tools/build_decisions_index.py --write and ADR change-history rows combined under ## Change history), and exemptionCheck (.claude/scripts/delivery_check.py); read by train-assemble. #2360: dropStatus and conflict/build messages, read by train-publish. #2364 criterion 15: readyStatus, mergedStatus and mergeMethod, read by train-promote. Product-owner compatibility fix requested 2026-11-25: trunk-check accepts resolver objects, protects command-generated files and leaves keepBothRows documents editable, retaining legacy exact paths.",
+    "prMetadata": "The product owner's pr-metadata spec and rulings of 2026-11-25 (.plans/pr-metadata-plan.md, its addenda included): rubric shared across projects, project data here, squash thresholds 80% and 200 lines, block on R3 and record R2, domains only from path rules and stream labels; riskRules seeded from this repository's tracked files (a glob matching none was dropped); read by .process/scripts/pr-metadata.py",
+    "cleanup": "#2365 criteria 2, 3, 5, 7 and 14; read by .process/scripts/run-cleanup.py, .process/scripts/run_resources.py and .process/project/sql_cleanup.py. kinds: docker commands as the setup-state harness removes them (api/test/Api.Identity.Tests/LocalDevelopmentProvider/local_state_harness.py:54-57: docker rm -f, docker volume rm, docker inspect, docker volume inspect; the container check prints only --format {{.Id}}, so the container's Config.Env, which holds MSSQL_SA_PASSWORD (api/tools/local-development/Program.Setup.cs:85,95-96), never reaches the cleanup log); the SQL adapter runs the fixture tool's SqlFixture.admin and drop_login_sql (shared/tools/sql_fixture.py:239-240, :387-388) and its query command is admin's sqlcmd line (:240) plus -h -1 -W. protected: shared/tools/sql_fixture.py:24-29 (the default pair multipli-72-sql-295922e6 and multipli-149-sql-1a, and the reviewer pair), and sqlPools.pools, sqlPools.kinds and sqlPools.containerPattern (multipli-<pool>-sql-<kind>, five pools by two kinds). discover (patterns, one name each as its code builds it): the Identity provider rows (dotnet-test-identity-provider), the Identity SQL row (dotnet-test-identity-sql) and the setup-state harness rows (setup-state-harness, setup-state-harness-tests) all start the local-development setup tool's container, named by api/tools/local-development/Program.Setup.cs:29-30 (ContainerName: multipli-local-<12 hex> with no pool, multipli-local-<pool>-<12 hex> with a pool), the 12 hex from :60 and the pool rule from :20-26 (ReadSqlPool: [a-z0-9][a-z0-9-]{0,31}), and as the harness re-derives it (local_state_harness.py:81); the list command is the harness's own listing (local_state_harness.py:54, docker ps -a) and the created command docker's Created field. sql: databasePattern from repository_names (shared/tools/sql_fixture.py:333-337: Multipli72_<set>_<12 hex>_<domain>, sets level3 and item, DOMAINS :18, and the reindex set, Contact only, #2762) and groups_names (:391-394: Multipli1207_groups_<12 hex>); loginPattern from repository_names (multipli_<set>_<12 hex>_<domain>), domain_owner_principal (:828-830: the level3 runtime principal plus _owner, for OWNER_DOMAINS :20, Identity, Contact and Studies), groups_names (multipli_groups_<12 hex>), diagnostics_principal (:800-805: multipli_diag_<12 hex>_lockwait) and schema_login_name (:906-909: multipli_schema_<12 hex>); markerProperty and owners from MARKER (:32, MultipliSyntheticOwner, issue-72-level3) and GROUPS_OWNER (:36, issue-1207-groups).",
+    "loops": "#2352 criterion 3 identifies Director Automations' .worktrees/auto-<name>-<YYYYMMDDtHHMMSS> folders for loop usage.",
+    "name": ".claude/scripts/set_status.py (REPOSITORY, the repository's name)",
+    "repository": "CLAUDE.md, \"Commands and delivery\" (trunk-based main) and .claude/scripts/set_status.py (REPOSITORY)",
+    "tracker": ".claude/skills/backlog-management/SKILL.md, \"Status\" (Project 2 and its stages, Asked, Answered and Resolved included, and who sets each); .claude/scripts/set_status.py (OWNER, PROJECT, QUESTION_STATUSES, REFUSALS); each refusal, scriptSetBy, completion and questions from #1831 (PR #1848; the last three required in a tracker, as PR #1848's schema says), which moves set-status to .process/scripts and reads these values; Asked and Resolved set by business-analyst (.claude/skills/questions/SKILL.md, \"The business analyst sets Asked ... and Resolved\"; .claude/agents/business-analyst.md), so scriptSetBy adds business-analyst for the status script to set them (the architect's correction of 15:36 EST 2026-11-13 on #1853); iterationTaskCap from #2336 (the per-iteration Task cap new-issue.sh reads to place every Bug and Requirement, 150 as #2335's capacity rule set it)",
+    "owners": "CLAUDE.md, \"Context and ownership\", \"Operations\" and \"Review\"",
+    "labels": ".claude/skills/backlog-management/SKILL.md, \"Labels\" (area: lines 43-44, \"the existing area labels\"; each question's stream: label, its parent's stream labels when it has no single workstream); area: gh label list, 2026-11-13 (labels described 'Area: <name>'), plus tooling per SKILL.md:45-46; the stream: names from the repository's labels (gh label list, 2026-11-13)",
+    "matrix": ".claude/skills/team-orchestration/SKILL.md, step 6's full matrix (run-checks.sh --gate, the SQL gate, every solution, the web suites, the copy-paste check) and the heavy-lane opt-in properties; .claude/skills/domain-rule-testing/SKILL.md step 6 (copy-paste check); wiki/decisions/ADR-0007-Backend-Stack.md item 6, \"Groups host tests\" (the Api.Groups row, until #1997); #1997 (the product owner's Q-1997-retarget, received by 2026-11-16): the two Identity property rows filtered to the test classes their properties add, and the Identity, Api.Groups and Payments rows dropped, since api/Api.sln runs those projects (api/Api.sln:22,34,38); shared/README.md (the setup-state harness and its tests); .claude/scripts/heavy_lane.py (OPT_IN); CodeQL from .process/project/complete-checks.md (the Complete step of .claude/skills/backlog-management/SKILL.md, \"Status\", before #1750), the codeql note's tool and review bot from #1750 (PR #1786)",
+    "baselineCompare": "#2361 (the merge train's step 3a baseline rule: its bug type label `bug`, which labels.type lists with four others, and the qa-matrix command it reruns rows with), and the matrix entry failures of setup-state-harness-tests, whose log is Python's unittest summary (its command passes -v); the other rows write no report into the evidence folder today, so they have no failures entry and baseline-compare calls them UNSETTLED",
+    "matrixFixture": "#1998; one round-owned suite, schema login and controlled-worker preparation. The API solution includes Identity's repository settings and Task5 manifest consumers. Dirty consumers block later consumers; cleanup attempts every owned resource once. Main's #1997 matrix rows, filters and commands remain unchanged. #2617: the unit rows whose tests read a variable sql_fixture.py's suite exports, as the fixture-rows check (.process/project/fixture_rows.py) reads them from the tests' Stream traits: unit-commerce, unit-groups, unit-account, unit-learning, unit-geography, unit-database and unit-all.",
+    "gate": ".claude/scripts/run_checks.py (GATE)",
+    "heavyRuns": ".claude/scripts/heavy_lane.py (SLOTS, WAIT, PNPM_HEAVY, OPT_IN, REFUSED); timeZone, loadCeilings and reviewerEnv from #1751 (PR #1812), read by .process/scripts/heavy-lock; lockDir, the folder heavy-lock used before #1751's settings-folder change (PR #1812; architect ruling, received by 15:26:46 EST 2026-11-13); projectScript (the project logic the moved heavy-lane script loads) and optInProperties values as one string or a list, from #1832 (PR #1845); the Payments project's controlled-worker build switches in optInProperties (--disable-build-servers, -m:1, -p:UseSharedCompilation=false), from #1737 (PR #1793); filterCharacters, the extra --filter characters per target (the & in the Payments filter, PR #1793), read by the moved heavy-lane script (PR #1845)",
+    "sqlPools": "shared/tools/session_sql_pool_rows.json (container names and kinds), shared/README.md (the pool name pattern and the Codex pair), and the session names from the containers' multipli.sql-pool labels (docker ps -a --format '{{.Label \"multipli.sql-pool\"}}', 2026-11-12); pools, poolCount, reviewerPool and leaseDir from #1807 criteria 8 and 9 (PR #1837; the product owner's answer to #1801, received by 01:49:46 EST 2026-11-13: \"a fix set leased in turn, no more than 5 instances + 1 for Codex\")",
+    "harnesses": "CLAUDE.md and AGENTS.md; .claude/scripts/check_mirrors.py (the .claude/ and .github/ pairs)",
+    "testSwitches": "#1753 (PR #1875), acceptance criterion 1: projects, every test project under api/test, shared/test and ddl/tests, including projects with no current switch (the existing Enable*Tests conditions are in api/test/Api.Identity.Tests/Api.Identity.Tests.csproj and api/test/Api.Payments.Tests/Api.Payments.Tests.csproj); pattern, the repository's Enable*Tests switch naming; argument, the -p:<name>=true form heavyRuns.optInProperties lists; wired by the process architect's ruling received 20:25:36 EST 2026-11-13",
+    "codex": "CLAUDE.md, \"Review\"; .claude/scripts/heavy_lane.py (POOLS); shared/README.md (the Codex pair); the summary issue of #1761 and #2070 is retired by #2456's rulings (the product owner, received by 12:49 EST on 2026-11-24: the train PR description is the record); the codex-train-operator owner and the Merged status it alone sets, with Not Ready on a dropped PR's issue, from the same rulings",
+    "sandbox": ".claude/scripts/write_protection.py (ENTRY, TOOLS_ENTRY); .claude/settings.json sandbox.filesystem.denyWrite (./.process/scripts, the product owner's settings change \"Protect .process/scripts like .claude/scripts\", 2026-11-12); ./.process/project.json and ./.process/project from PR #1856 (main 0fccdc28, \"Protect .process/project like .process/scripts\")",
+    "mirrors": ".claude/scripts/check_mirrors.py (FILE_PAIRS and mirror_pairs) and .claude/scripts/mirror-substitutions.json (the repository slug and the transcript folder), as moved to .process/scripts by #1830 (PR #1843); placeholders without transcript-folder, which PR #1843 derives at run time from the main checkout's real path and refuses when stored (architect ruling, received by 15:59:01 EST 2026-11-13)",
+    "hotFiles": ".claude/skills/team-orchestration/SKILL.md, step 3 on origin/main (\"Shared contracts, package manifests and migrations have one owner at a time and are edited in turn.\"); .claude/scripts/heavy-lane.sh and wiki/decisions/Decisions.md added by the architect's #1740 fix round; both team-orchestration mirrors, .process/project.json, .process/project.schema.json and every ddl/*.sql on origin/main added by the architect's #1744 fix round 1 ruling (PR #1790; the shared files the 2026-11-13 merge conflicts hit)",
+    "coaching": "CLAUDE.md, \"Operations\" (each agent first follows .coaching/<its role>.md); .coaching/CHANGELOG.md; the opt-in key from #1742 (PR #1783), whose coaching-only lane rule reads it",
+    "director": "#1798 sets iteration MVP1. #1799 sets the open PR limit. #1800 and #1805 set memory and API admission floors. #1802 and #1808 define finished-session archival. #1804 makes the Director settings configurable. The shared load and SQL limits come from heavyRuns and sqlPools. #2302 sets the stall interval and check frequency. The owner's shared-process instructions require one Herdr Director per project and a three-session default counting open sessions.",
+    "testSuites": "#2601 criterion 6 (the product owner's machine-wide limit on concurrent test suites, 3 at once and none above a 1-minute load of 30); read by .process/scripts/test_slot.py; sessionCap in director.settings is #2601 criterion 5 (5 concurrent task sessions: product owner, received by 22:46:41 EST on 2026-11-24, \"keep current sessions running, but let them run down to only 5 concurrent sessions. only start new sessions when the session count is under 5\"), read by .process/adapters/herdr/herdr-adapter.py",
+    "portability": "#1731 criterion 6 (the terms kit files never name); the fixed published ports of the default pair, the Codex pair and pools a, a2 and c4 (docker inspect HostConfig.PortBindings, 2026-11-13); pool b's ports are assigned by docker at each start (HostPort \"\"), so none is listed; exclude from #1770 (the architect's dispatch of 2026-11-18 after hosted run 44447505572: deliberate fixtures leave the check's scope through configuration, real kit text is fixed): cases-275.json and cases-h9-passes.json replay captured commands verbatim, run_dispatch_status.py's project data must match the fake gh's fixed repository (.claude/scripts/tests/fake-gh/fake_gh.py OWNER), run_heavy_lane.py tests the project's heavy-lane binding (the script's own file name, MULTIPLI_HEAVY_LANE_POOL and project/heavy_lane.py), and the 2197 DELIVERY.md is a recorded hash table naming that script; train integration under #1770's amended criterion 6: run_kit_hooks.py retains the structural negative oracle required by #2034 criteria 2 and 8, and issue-2186/ retains the immutable historical evidence required by #2186 criterion 6; plans/ from #2422 (PR #2434): each plan record is plan-review's verbatim, hash-stamped copy of a task's plan, which quotes the task's own files and names; the historical review-limit runner from #2976 names legacy Git-local permit files in its fixtures. The active review guard uses the signed project journal. These exclusions affect only the portability scan."
+  }
+}

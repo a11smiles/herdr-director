@@ -1,0 +1,43 @@
+{
+  "issue": 2776,
+  "requirement": 2776,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "At every pull, prefer the eligible requirement already being advanced. Fill available slots with its independent ready tasks first, respecting active claims, dependencies, conflicting write scopes and the existing concurrency cap.",
+      "receiptKey": "criterion/2776/1/4827395453314a4f23fc6c8292a133640fc9623637ef2a6b571f62073620a1b8",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        },
+        {
+          "case": "test_admission.AdmissionTests.test_active_write_scope_blocks_only_the_overlapping_sibling_until_release",
+          "fixture": "tests/unit/test_admission.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Only when the focused requirement has fewer runnable siblings than free slots, fill remaining slots from the next eligible requirement under the existing deterministic ordering. Reconsider the focus at every pull so a newly unblocked sibling takes priority for the next free slot.",
+      "receiptKey": "criterion/2776/2/264a6f0810ccf21c47c481153b20be84866a9b918fea52f7569b7c54340f7a8e",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Exercise the normal Director dispatch and refill paths with parallel siblings, serial siblings, multiple partially active requirements, a full cap and no eligible work. Preserve active assignments.",
+      "receiptKey": "criterion/2776/3/acbbdaf7d8b19b84f3c7b1501ab7ebe5db7edcaf50a5d03b6976d0e2092a7519",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        }
+      ]
+    }
+  ]
+}

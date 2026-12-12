@@ -39,6 +39,21 @@ class HeavyLaneOwnerTests(RunCase):
                                    (versions / "nested/x", False)):
                 with self.subTest(path=path.name):
                     self.assertEqual(lane["session_binary"](str(path), str(home)), expected)
+        for platform, expected in (("darwin", True), ("linux", False)):
+            with self.subTest(platform=platform), patch.dict(self.g, CODEX_ROOT=None, CODEX_ROOTS={"darwin": (str(self.root / "codex"),)}), \
+                    patch.object(lane["sys"], "platform", platform):
+                self.assertEqual(lane["session_binary"](str(codex / "codex"), str(home)), expected)
+        system = self.root / "usr/bin"
+        system.mkdir(parents=True)
+        (system / "codex").write_text("")
+        os.chmod(system / "codex", 0o755)
+        for protected, expected in ((True, True), (False, False)):
+            with self.subTest(protected=protected), patch.dict(self.g, CODEX_ROOT=[], system_protected=lambda path: protected), \
+                    patch.dict(os.environ, {"PATH": str(system)}), patch.object(lane["sys"], "platform", "linux"):
+                self.assertEqual(lane["session_binary"](str(system / "codex"), str(home)), expected)
+                self.assertFalse(lane["session_binary"](str(system / "other"), str(home)))
+        self.assertFalse(lane["system_protected"](str(self.root)))  # the test's own folder belongs to this account
+        self.assertFalse(lane["system_protected"](str(self.root / "missing")))
         scripts = lane["trusted_scripts"]()
         self.assertIn(os.path.realpath(str(self.kit / "scripts/heavy_lane.py")), scripts)
         self.assertIn(os.path.realpath(str(self.kit / "scripts/test_slot.py")), scripts)

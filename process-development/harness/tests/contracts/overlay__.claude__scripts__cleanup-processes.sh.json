@@ -1,0 +1,25 @@
+{
+  "entry": ".claude/scripts/cleanup-processes.sh",
+  "cases": [
+    {
+      "argv": [
+        "--dry-run"
+      ],
+      "status": 0,
+      "contains": [
+        "Stop PID 10 busy loop with SIGTERM",
+        "Kept 1 busy loop: outside verified project worktrees",
+        "Dry run: nothing stopped or removed"
+      ]
+    },
+    {
+      "argv": [
+        "--invalid"
+      ],
+      "status": 1,
+      "contains": [
+        "usage: cleanup-processes.sh [--dry-run]"
+      ]
+    }
+  ]
+}

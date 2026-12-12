@@ -132,7 +132,7 @@ class RecordExemptionPageTests(unittest.TestCase):
         self.assertIn("- Last changed: 2026-12-09 10:00 EST", stamped)
         row = stamped[stamped.index("| 2026-01-01 00:00 EST | first | why | q | accepted |") + 1]
         self.assertEqual(row, "| 2026-12-09 10:00 EST | Recorded DE-2 for PR #9 (task #7). | "
-                              "Product-owner exemption of delivery-check lines (#2334). | say \"a\\|b\" | accepted |")
+                              "Product-owner exemption of delivery-check lines. | say \"a\\|b\" | accepted |")
         bare = WRITER["stamped"]("no stamp\n## Change history\n\n## Next", 2, 9, 7, "q", "now")
         self.assertEqual(bare, "no stamp\n## Change history\n\n## Next")
         self.assertEqual(WRITER["stamped"]("plain", 2, 9, 7, "q", "now"), "plain")

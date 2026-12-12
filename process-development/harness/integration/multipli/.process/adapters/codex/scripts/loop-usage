@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Measure what each scheduled Codex loop costs, from Codex's own session logs, read-only.
+# Usage: loop-usage [--since YYYY-MM-DD] [--until YYYY-MM-DD]. The loops come from the "loops" key of ../../../project.json.
+# The logic is in loop-usage.py; see its docstring for the output lines and the exit codes.
+exec python3 -I -B "$(dirname "$0")/loop-usage.py" "$@"

@@ -5,15 +5,15 @@
 #   --milestone <title> --label <name> [--label <name>]... [--parent <n>] [--blocked-by <n>]... [--tasks <n>]
 # The body comes from the file only, never stdin ("-"). The first three arguments are positionals; the options follow.
 # --kind (case-sensitive) is the issue type. A Bug also gets the `bug` label and a Question the `question` label
-# (#1693), once each, whether or not you pass them. A Question is filed only with Asked, and Asked only for a Question.
+#, once each, whether or not you pass them. A Question is filed only with Asked, and Asked only for a Question.
 # --parent is required for a Task, Requirement or Question and refused for a Feature or Bug (the hierarchy rule).
 # --parent and each --blocked-by are plain issue numbers of the registered repository (a URL, another repository or a
 # comma list is refused), open issues, not pull requests; repeat --blocked-by for each blocker. Every --label must exist
 # and --milestone must be an open milestone. The iteration is computed, never supplied: any --iteration option is
-# refused, naming the rule that only a Task of a Requirement under work is placed in the current iteration (#2337).
+# refused, naming the rule that only a Task of a Requirement under work is placed in the current iteration.
 # The current iteration is the one whose dates contain today (a date in none is refused). Rules, first match
 # wins: a Task or Question takes its parent's iteration (the backlog when the parent has none), but when that is the
-# current iteration only a Task whose parent is a Requirement is placed in it and anything else is refused (#2337,
+# current iteration only a Task whose parent is a Requirement is placed in it and anything else is refused (
 # exit 2, naming the rule, before the create); a Feature goes to the
 # backlog; a Bug goes to current + 2; a Requirement labeled stream:security goes to current + 1, one labeled debt to
 # current + 3 (stream:security wins), one whose parent is a Feature to the Feature's iteration when it is after the

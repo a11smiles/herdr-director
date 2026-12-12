@@ -22,10 +22,9 @@ SCRIPTS = KIT / "scripts"
 
 # Names of the projects this runtime was written beside; the shared files must not carry them as behaviour or prose.
 FORBIDDEN = re.compile(r"(?<![A-Za-z])(multipli|discipledchurch)(?![a-z])", re.I)
-# Shared files that still name a project, each with its reason. Anything else that names one fails the scan.
-ALLOWED = {
-    "templates/test-support/claude-hook-tests/": "hook-test fixtures: sample data copied into a project, not read by the runtime",
-}
+# An originating project's issue numbers and review-round shorthand (TD-n, P1-n, ruling Qn, Copilot rn, QA rn); only the
+# clearly generic example numbers 123, 456 and 789 may follow a "#".
+ORIGIN = re.compile(r"#(?!0?(?:123|456|789)\b)\d{3,5}\b|\b(?:TD-\d+|P\d-\d+|ruling Q\d+|Copilot r\d+|QA r\d+)\b")
 
 
 def neutral_project(root):
@@ -88,21 +87,27 @@ class NeutralProjectTests(unittest.TestCase):
 
 
 class SharedFilesTests(unittest.TestCase):
-    def test_no_shared_file_names_a_project_outside_the_documented_allowances(self):
+    def test_no_shared_file_names_a_project(self):
         found = []
         for path in sorted(KIT.rglob("*")):
             relative = path.relative_to(KIT).as_posix()
-            if "__pycache__" in path.parts or not path.is_file() or any(relative.startswith(a) for a in ALLOWED):
+            if "__pycache__" in path.parts or not path.is_file():
                 continue
             try:
                 text = path.read_text(encoding="utf-8")
             except UnicodeDecodeError:
                 continue
             found += ["%s:%d" % (relative, number) for number, line in enumerate(text.splitlines(), 1)
-                      if FORBIDDEN.search(line)]
+                      if FORBIDDEN.search(line) or ORIGIN.search(line)]
         self.assertEqual(found, [])
-        for allowed in ALLOWED:
-            self.assertTrue((KIT / allowed).is_dir(), "stale allowance " + allowed)
+        self.assertTrue(ORIGIN.search("fixes #2301") and ORIGIN.search("ruling Q7") and not ORIGIN.search("see #123 and #12"))
+
+    def test_shared_defaults_and_scripts_fix_no_temporary_folder_or_package_manager_prefix_in_a_default_setting(self):
+        self.assertNotIn("/tmp", (KIT / "config.json").read_text())
+        for folder in ("scripts", "runtime"):
+            for path in sorted((KIT / folder).glob("*.py")):
+                with self.subTest(file=path.name):
+                    self.assertNotIn("/tmp/claude", path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

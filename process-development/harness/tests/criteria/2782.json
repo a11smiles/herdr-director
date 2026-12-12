@@ -1,0 +1,83 @@
+{
+  "issue": 2782,
+  "requirement": 2775,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a selected iteration, when the planner inventories scope, then each relevant feature outcome maps to a requirement and each requirement criterion maps to implementation tasks. Reuse existing issues and file missing issues under the correct parents using normal placement rules.",
+      "receiptKey": "criterion/2782/1/900e2e840d12191c59e15da7f63009b75f796e847e0c56cd6eaa080d5267a13d",
+      "scenarios": [
+        {
+          "case": "test_requirement_review.LiveRequirementReviewTests.test_signed_feature_proposal_files_only_the_confirmed_missing_outcome",
+          "fixture": "tests/provider/test_requirement_review.py"
+        },
+        {
+          "case": "test_preparation.PreparationInventoryTests.test_prepare_routes_feature_coverage_to_native_filing_without_returning_full_proposals",
+          "fixture": "tests/unit/test_preparation.py"
+        },
+        {
+          "case": "test_feature_filing.FeatureFilingTests.test_new_requirement_uses_native_future_placement_and_recovers_without_a_second_creation_or_review",
+          "fixture": "tests/unit/test_feature_filing.py"
+        },
+        {
+          "case": "test_scope_amendment.NativeAmendmentTests.test_planned_requirement_reproduces_native_future_or_backlog_placement_before_creation",
+          "fixture": "tests/project_adoption/test_scope_amendment.py"
+        },
+        {
+          "case": "test_scope_amendment.NativeAmendmentTests.test_planning_proposal_passes_native_task_template_before_writing",
+          "fixture": "tests/project_adoption/test_scope_amendment.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given unresolved decisions, when preparation runs, then it routes Questions to their owners and keeps preparation incomplete until answers are incorporated into the affected criteria and coverage is checked again.",
+      "receiptKey": "criterion/2782/2/2a9b428c071df0857245c94e84b410ed7ae42a791f087a4d113c0c0add529090",
+      "scenarios": [
+        {
+          "case": "test_iteration_publication.IterationPublicationTests.test_backlog_decision_survives_clear_then_disappears_after_verified_coverage",
+          "fixture": "tests/unit/test_iteration_publication.py"
+        },
+        {
+          "case": "test_requirement_review.LiveRequirementReviewTests.test_closed_question_changes_readiness_only_after_its_answer_reaches_the_criterion",
+          "fixture": "tests/provider/test_requirement_review.py"
+        },
+        {
+          "case": "test_feature_review.FeatureReviewTests.test_existing_feature_question_blocks_only_its_affected_proposal_until_the_owner_answer_is_incorporated",
+          "fixture": "tests/unit/test_feature_review.py"
+        },
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_unanswered_product_decision_stays_on_its_issue_and_an_existing_reply_goes_back_to_the_analyst",
+          "fixture": "tests/unit/test_requirement_review.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given a second run, when the tracker state is unchanged, then it reuses the same issues and identifies any remaining scope, split or placement decisions by issue number. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2782/3/97b934d827243688af2818784da5ab796c1755b6e3adf13c6504500d454f4105",
+      "scenarios": [
+        {
+          "case": "test_iteration_preparation.IterationPreparationTests.test_project_entry_refuses_paused_preparation_and_preserves_finished_history_on_repeat",
+          "fixture": "tests/integration/test_iteration_preparation.py"
+        },
+        {
+          "case": "test_feature_filing.FeatureFilingTests.test_external_equivalent_is_reused_and_unrelated_new_scope_requires_reassessment",
+          "fixture": "tests/unit/test_feature_filing.py"
+        },
+        {
+          "case": "test_preparation.PreparationInventoryTests.test_prepare_resumes_signed_filing_before_another_analyst_turn",
+          "fixture": "tests/unit/test_preparation.py"
+        },
+        {
+          "case": "test_preparation.PreparationInventoryTests.test_refused_family_does_not_hide_independent_task_evidence_or_capacity",
+          "fixture": "tests/unit/test_preparation.py"
+        },
+        {
+          "case": "test_feature_filing.FeatureFilingTests.test_forged_current_iteration_and_changed_scope_are_refused_before_creation",
+          "fixture": "tests/unit/test_feature_filing.py"
+        }
+      ]
+    }
+  ]
+}

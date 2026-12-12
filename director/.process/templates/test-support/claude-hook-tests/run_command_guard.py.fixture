@@ -1,8 +1,8 @@
 """Tests for ../command-guard.py, the PreToolUse (Bash) hook core that refuses a typed command which has a script of its
-own (#494). Each test runs the core through ../launch.sh, as settings.json does, with CLAUDE_PROJECT_DIR set to a fresh
+own. Each test runs the core through ../launch.sh, as settings.json does, with CLAUDE_PROJECT_DIR set to a fresh
 temporary directory, never the live repository. A row only hands text to the core: no test runs a row's command, so
 none writes to any event log. Each TestCase class covers one function of command-guard.py, named in its docstring. The
-temp folder, run_raw, run_tool and the payload builder are run_message_times.py's (N1 a).
+temp folder, run_raw, run_tool and the payload builder are run_message_times.py's.
 
 Usage: python3 -I -B run_command_guard.py
 """
@@ -41,7 +41,7 @@ LOG = ".plans/state-events.log"
 WRITE = "echo x >> " + LOG
 LOG_MESSAGE = 'Log events with .claude/scripts/state.sh log "<text>", which stamps the line from the clock.\n'
 PR_MESSAGE = "Open PRs with .claude/scripts/open-pr.sh; run it with no arguments for its two forms.\n"
-ASSIGNMENT_MESSAGE = ("Blocked by the command guard (#2301): a command may not set a variable (NAME=value cmd, env NAME=value cmd, "
+ASSIGNMENT_MESSAGE = ("Blocked by the command guard: a command may not set a variable (NAME=value cmd, env NAME=value cmd, "
                       "export NAME=value). Pass the value as the script's argument (for example --pool <name>) or read it from "
                       "the script's config file, and run the command with no assignment. Do not retry with a variable prefix.\n")
 # A command that hits a route and also sets a variable gets one line: the route's message, a space, the assignment's.
@@ -99,7 +99,7 @@ CREATE_ROWS = [(command, NEW_LINE) for command in (
     "gh api graphql --field=query='mutation { createIssue(input: {}) { clientMutationId } }'",
     "gh api graphql -f query='mutation { createIssue(input: {}) { clientMutationId } }' -F n=5",
     'echo "$(gh issue create)"', 'echo "x `gh issue create` y"', "echo $(gh issue create)",
-    # Copilot r1 on PR #2599: an unquoted backtick pair runs its body, in any place a word can stand
+    # an unquoted backtick pair runs its body, in any place a word can stand
     "gh api graphql -f query='mutation { ...A ...B } fragment A on M { createIssue(input: {}) { x } } "
     "fragment B on M { updateIssue(input: {}) { x } }'",  # the first field visited decides which script is named
     "gh api graphql -f query='mutation { ...A } fragment A on M { ...B ...C } fragment B on M { createIssue(input: {}) { x } } "
@@ -203,7 +203,7 @@ def diamond_command(kind, leaf):
 
 
 # Criterion 5's double-quoted expansions that gh reads as an operand or a field value: the issues route doesn't refuse
-# them; the ask case for an expansion in an endpoint or a field (#2302) asks, so the hook rows expect that ask.
+# them; the ask case for an expansion in an endpoint or a field asks, so the hook rows expect that ask.
 EXPANDED_READ_ROWS = [(command, None) for command in (
     'gh api "repos/o/r/issues/$N"', 'gh api repos/o/r/issues/1/comments -f body="$B"')]
 # Criterion 8: gh commands the guard can't decide fail closed, naming the reason.
@@ -307,15 +307,15 @@ class HookCase(run_message_times.HookCase):
                 self.assert_asked(self.run_bash(command))
 
     def check_log_and_assignment(self, rows):
-        """Each row writes the log and sets a variable: the log message, then the assignment message (#2301)."""
+        """Each row writes the log and sets a variable: the log message, then the assignment message."""
         self.check_refused(rows, err=LOG_AND_ASSIGNMENT_MESSAGE)
 
     def check_pr_and_assignment(self, rows):
-        """Each row opens a PR and sets a variable: the PR message, then the assignment message (#2301)."""
+        """Each row opens a PR and sets a variable: the PR message, then the assignment message."""
         self.check_refused(rows, err=PR_AND_ASSIGNMENT_MESSAGE)
 
     def route_refusal(self, command):
-        """The message the log and PR routes give a command with the assignment rule off (#2301), or None."""
+        """The message the log and PR routes give a command with the assignment rule off, or None."""
         with unittest.mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": self.project}):
             return core().refusal(command, time.monotonic() + 2.0, assignment_rule=False)
 
@@ -454,7 +454,7 @@ class WritesLogTests(HookCase):
 
 class GhCommandTests(HookCase):
     """gh_command: gh's first two words that aren't options, -R and --repo taking a value; `pr create` is refused in
-    any option position, and `gh stack submit`, also the push command, passes (#495 AC 1 and 4, D14 revised)."""
+    any option position, and `gh stack submit`, also the push command, passes."""
 
     def test_gh_pr_create_in_any_option_position_is_refused(self):
         self.check_refused(("gh pr create", "gh pr create --base main --title t --body-file b.md",
@@ -564,7 +564,7 @@ READ_QUERY = "query{viewer{login}}"
 
 class GraphqlTests(HookCase):
     """graphql_creates_pr: a `gh api graphql` call whose request can submit createPullRequest is refused naming
-    open-pr.sh, failing closed (#2340 criterion 12): inline, in a query file, in an --input JSON body (read after
+    open-pr.sh, failing closed: inline, in a query file, in an --input JSON body (read after
     decoding) and in another field file; a read query passes. The hook can't know the command's folder, so a request
     file is read only by an absolute path and a relative one refuses (QA F1); the files live in self.tmp."""
 
@@ -642,7 +642,7 @@ class GraphqlTests(HookCase):
                             "cd sub && gh api graphql --input benign.json"), err=PR_MESSAGE)
 
     def test_a_read_query_passes(self):
-        """Inline read queries pass; #2314 refuses missing or malformed queries before case E."""
+        """Inline read queries pass; the issues route refuses missing or malformed queries before case E."""
         literal = self.write("literal.txt", MUTATION)
         self.check_passed(("gh api graphql -f query='%s'" % READ_QUERY,
                            "gh api graphql --help", "gh api repos/o/r/pulls/5/reviews -f body=createPullRequest",
@@ -711,7 +711,7 @@ class RefusalTests(HookCase):
 
     def test_a_route_message_is_followed_by_the_assignment_message(self):
         """A command that hits the log route or the PR route and also sets a variable gets one line: the route's advice,
-        then the rewrite for the assignment (#2301, AC 1 and 7), whichever simple command sets the variable."""
+        then the rewrite for the assignment (AC 1 and 7), whichever simple command sets the variable."""
         self.check_log_and_assignment(('L=%s; echo x >> "$L"' % LOG, "export L=%s; echo x | tee -a $L" % LOG,
                                        "S=foo " + WRITE, "A=1 B=2 " + WRITE, "env A=1 tee -a " + LOG, "export A=1; " + WRITE,
                                        WRITE + "; S=foo cmd", WRITE + "\nS=foo cmd", "true && " + WRITE + " && export A=1",
@@ -734,7 +734,7 @@ class RefusalTests(HookCase):
 
     def test_a_route_met_before_an_unreadable_rest_still_refuses(self):
         """The text after a route's simple command is read only for assignments; if it can't be split, the route's own
-        message (and the assignment message, if one was already met) is the refusal, as before #2301."""
+        message (and the assignment message, if one was already met) is the refusal, as before."""
         self.check_refused(("gh pr create; echo 'x", "gh pr create; echo \"x"), err=PR_MESSAGE)
         self.check_pr_and_assignment(("S=foo gh pr create; echo 'x",))
         self.check_log_and_assignment(("S=foo " + WRITE + "; echo 'x",))
@@ -757,7 +757,7 @@ class RefusalTests(HookCase):
 
 
 class IssueRouteTests(HookCase):
-    """issue_route: the one decision of the issues route (#2314, criteria 1 to 8), on command text and the project's
+    """issue_route: the one decision of the issues route (criteria 1 to 8), on command text and the project's
     script keys. Every row of criteria 4 and 5 is also run through the hook below."""
 
     def check_decided(self, rows):
@@ -903,7 +903,7 @@ class IssueHookTests(HookCase):
 
 
 class SetsVariableTests(HookCase):
-    """sets_variable (#2301, AC 1): a command whose simple command begins with a variable assignment is refused."""
+    """sets_variable (AC 1): a command whose simple command begins with a variable assignment is refused."""
 
     def check_exit_refused(self, rows):
         """Each row exits 2 with nothing on stdout, whatever its message."""
@@ -957,7 +957,7 @@ class SetsVariableTests(HookCase):
                                  "echo $(date) A=1 && env B=2 cmd", "echo $((1+2)); A=1 cmd"))
 
     def test_a_variable_set_after_a_quoted_substitution_is_refused(self):
-        """Copilot r1 (4683446904): the substitution a quoted word holds runs after the separator that ends its command, so
+        """the substitution a quoted word holds runs after the separator that ends its command, so
         the next command is a new one, not the rest of the command that holds the word."""
         self.check_exit_refused(('echo "$(date)"; A=1 cmd', 'echo "$(date)" && env A=1 cmd', 'echo "`date`"; export A=1',
                                  'echo "$(date)" | A=1 cmd', 'echo "$(date)"\nA=1 cmd', 'echo "$(date)" "$(date)"; A=1 cmd',
@@ -968,21 +968,21 @@ class SetsVariableTests(HookCase):
                            'echo "$(echo $(date) A=1)"'))
 
     def test_a_quoted_parenthesis_inside_a_substitution_does_not_end_it(self):
-        """Copilot r1 (4683447066): the pair ends at its own ), so an assignment after a quoted ) in it is still a command."""
+        """the pair ends at its own ), so an assignment after a quoted ) in it is still a command."""
         self.check_exit_refused(("echo \"$(printf '%s' ')'; A=1 printf ok)\"",))
 
     def test_a_substitution_whose_quotes_can_not_be_read_is_refused_never_passed(self):
         self.check_exit_refused(("echo \"$(printf ')\"",))
 
     def test_an_operand_of_an_env_or_sudo_option_is_no_assignment(self):
-        """Copilot r1 (4683447415): the word after a value-taking option of env or sudo is that option's operand."""
+        """the word after a value-taking option of env or sudo is that option's operand."""
         self.check_passed(("env -C A=1 printf ok", "sudo --chdir A=1 printf ok", "sudo --prompt A=1 printf ok",
                            "env -u A=1 printf ok", "sudo -u A=1 printf ok", "sudo env -C A=1 printf ok"))
         self.check_exit_refused(("env -C A=1 B=2 printf ok", "sudo --prompt x A=1 printf ok", "env -i A=1 printf ok"))
 
 
 class AssignmentRuleTests(HookCase):
-    """sets_variable at every position (#2301, AC 5): whitespace, a later simple command, a group, a substitution, a
+    """sets_variable at every position (AC 5): whitespace, a later simple command, a group, a substitution, a
     backtick and an env or sudo argument are refused with ASSIGNMENT_MESSAGE; quoted text is not a command."""
 
     def check_assignment_refused(self, rows):
@@ -1005,13 +1005,13 @@ class AssignmentRuleTests(HookCase):
                                        "export A=1", "local A=1", "readonly A=1", "typeset A=1", "true; export A=1"))
 
     def test_a_substitution_inside_double_quotes_is_a_command(self):
-        """Bash runs a $( ) or backtick pair in a double-quoted word, so what it holds is a command (QA r1, F8)."""
+        """Bash runs a $( ) or backtick pair in a double-quoted word, so what it holds is a command."""
         self.check_assignment_refused(('echo "$(S=foo cmd)"', 'echo "`S=foo cmd`"', 'x="$(S=foo cmd)"',
                                        'echo "a $(S=foo cmd) b" > out.txt', 'echo "$(true; S=foo cmd)"',
                                        'echo "x" "$(S=foo cmd)"', 'bash -c "echo $(S=foo cmd)"'))
 
     def test_a_parenthesis_in_a_comment_inside_a_quoted_substitution_does_not_end_it(self):
-        """The ) after a # that starts a word is comment text, so the command on the next line still runs (#2458); so is
+        """The ) after a # that starts a word is comment text, so the command on the next line still runs; so is
         a " in such a comment, which opens no string. A # starts a comment after whitespace, a newline and each of ;&|()<>.
         The rows leave out < and >: a # after them is a comment with no redirect target, so Bash runs nothing."""
         starts = tuple('echo "$(printf ok%s# )\n A=1 printenv A)"' % before for before in "\t\n;&|")
@@ -1020,40 +1020,39 @@ class AssignmentRuleTests(HookCase):
 
     def test_a_hash_inside_a_word_does_not_hide_the_rest_of_a_quoted_substitution(self):
         """A # inside a word (a#b, $#) or inside a double-quoted string outside any $( ) starts no comment, so the command
-        after it on the same line still runs (#2458)."""
+        after it on the same line still runs."""
         self.check_assignment_refused(('echo "$(echo a#b; A=1 printenv A)"', 'echo "$(echo $#; A=1 printenv A)"',
                                        'echo "a # b"; A=1 printenv A', 'echo "$(printf a\\ #; A=1 printenv A)"'))
 
     def test_a_hash_inside_a_word_in_a_quoted_substitution_is_no_comment(self):
         """A # inside a word (a#b, $#) is text, so the ) after it still closes the substitution and the text after that
-        stays text (#2458)."""
+        stays text."""
         self.check_passed(('echo "$(echo a#b) A=1 x"', 'echo "$(echo $#) A=1 x"', 'echo "$(printf %s a\\ #)"',
                            'echo "$(printf %s a\\\n#)"', 'echo "$(printf a\\ # ) A=1 x"',
                            'echo "$(echo a ;\\\n# "\n) A=1 x"'))
 
     def test_a_quoted_literal_inside_a_quoted_substitution_hides_nothing_and_shows_nothing(self):
-        """A # ), or " inside single quotes, $'…' or backticks is text, so the command after it on the same line still runs
-        (Copilot r2)."""
+        """A # ), or " inside single quotes, $'…' or backticks is text, so the command after it on the same line still runs."""
         self.check_assignment_refused(('echo "$(printf \'%s\' \' # \'; A=1 printf ok)"', 'echo "$(printf \'%s\' \'"\'; A=1 printf ok)"',
                                        'echo "$(printf \'%s\' \')\'; A=1 printf ok)"', 'echo "$(printf $\'%s\' $\'#\\\'\'; A=1 printf ok)"',
                                        'echo "$(printf `echo \'#\'`; A=1 printf ok)"'))
 
     def test_a_quoted_literal_inside_a_quoted_substitution_is_no_comment_and_no_quote(self):
-        """The same literals with no assignment read cleanly and pass (Copilot r2)."""
+        """The same literals with no assignment read cleanly and pass."""
         self.check_passed(('echo "$(printf \'%s\' \' # \')"', 'echo "$(printf \'%s\' \'"\')"', 'echo "$(printf $\'#\\\'\')"'))
 
     def test_a_double_quoted_string_inside_a_quoted_substitution_does_not_end_the_word(self):
-        """The quotes inside $( ) pair with each other, so the outer word runs on to its own closing quote (#2458)."""
+        """The quotes inside $( ) pair with each other, so the outer word runs on to its own closing quote."""
         self.check_assignment_refused(('echo "$(printf "%s" ok; A=1 printenv A)"',))
 
     def test_a_substitution_in_an_unquoted_heredoc_body_is_a_command(self):
-        """Bash expands the body of a heredoc whose delimiter has no quote, so its $( ) and backtick pairs run (QA r2, N4)."""
+        """Bash expands the body of a heredoc whose delimiter has no quote, so its $( ) and backtick pairs run."""
         self.check_assignment_refused(("cat <<EOF\n$(S=foo cmd)\nEOF", "cat <<EOF\n`S=foo cmd`\nEOF",
                                        "cat <<EOF\nx $(true; S=foo cmd) y\nEOF", "cat <<-EOF\n\t$(S=foo cmd)\n\tEOF",
                                        "cat > f <<EOF\n$(S=foo cmd)\nEOF\nls"))
 
     def test_a_heredoc_body_that_bash_leaves_as_text_is_no_command(self):
-        """A quoted delimiter, an escaped substitution and a body with no assignment stay text (QA r2, N4)."""
+        """A quoted delimiter, an escaped substitution and a body with no assignment stay text."""
         self.check_passed(("cat <<'EOF'\n$(S=foo cmd)\nEOF", 'cat <<"EOF"\n$(S=foo cmd)\nEOF',
                            "cat <<\\EOF\n$(S=foo cmd)\nEOF", "cat <<'EOF'\n`S=foo cmd`\nEOF",
                            "cat <<EOF\n\\$(S=foo cmd)\nEOF", "cat <<EOF\nS=foo cmd\nEOF", "cat <<EOF\n$(echo hi)\nEOF",
@@ -1069,7 +1068,7 @@ class AssignmentRuleTests(HookCase):
 
 
 class AssignmentMessageTests(HookCase):
-    """ASSIGNMENT_MESSAGE (#2301, AC 7): the refusal prints one line that names the rewrite, so no retry uses a prefix."""
+    """ASSIGNMENT_MESSAGE (AC 7): the refusal prints one line that names the rewrite, so no retry uses a prefix."""
 
     def test_the_refusal_names_the_rewrite(self):
         self.check_refused(("S=foo cmd", "env A=1 cmd", "export A=1 && cmd"), err=ASSIGNMENT_MESSAGE)
@@ -1372,7 +1371,7 @@ class AskCase(HookCase):
                 self.assert_asked(self.run_in(command, cwd))
 
     def check_hook_refused(self, rows, cwd=None):
-        """Each row is refused, not asked: #2314's issues route comes before the ask cases (exit 2, a line on stderr)."""
+        """Each row is refused, not asked: the issues route comes before the ask cases (exit 2, a line on stderr)."""
         for command in rows:
             with self.subTest(row=command):
                 result = self.run_in(command, cwd)
@@ -1669,7 +1668,7 @@ class RestApiTests(AskCase):
                             "gh api -X DELETE repos/o/r/branches/main/protection"))
 
     def test_a_call_with_no_path_is_refused(self):
-        self.check_hook_refused(("gh api -X POST", "gh api"))  # #2314: a gh api call with no endpoint fails closed
+        self.check_hook_refused(("gh api -X POST", "gh api"))  #: a gh api call with no endpoint fails closed
 
 
 class ExpansionTests(AskCase):
@@ -1677,7 +1676,7 @@ class ExpansionTests(AskCase):
 
     def test_an_expansion_in_the_endpoint_method_or_a_field_asks(self):
         self.check_hook_asks(('gh api repos/o/r/actions/runs/1 -X "$M"', 'gh api repos/o/r/git/refs -f "sha=$S"'))
-        # #2314: an expansion where gh reads options or the query, or an unquoted one, is refused before the ask cases.
+        #: an expansion where gh reads options or the query, or an unquoted one, is refused before the ask cases.
         self.check_hook_refused(('gh api "$API_PATH" -X POST', "gh api $P", 'gh api "repos/o/r/$(echo actions)/runs/1/rerun" -X POST',
                                  'gh api graphql -f query="`cat payload.graphql`"', 'gh api graphql -f query="$(cat q.graphql)"',
                                  'gh api graphql -f query="$Q"'))
@@ -1686,7 +1685,7 @@ class ExpansionTests(AskCase):
         """Copilot, review of db6167bba: an apostrophe in a comment isn't a quote, and a # inside a word isn't a comment."""
         self.check_hook_asks(("echo it's",))
         self.check_hook_refused(("# don't change shared state\ngh api \"`cat endpoint.txt`\" -X POST",
-                                 'echo a#b && gh api "$P" -X POST', "echo x # it's\ngh api $P"))  # #2314
+                                 'echo a#b && gh api "$P" -X POST', "echo x # it's\ngh api $P"))  #
         self.check_routine(("# see `x`\ngh api repos/o/r/actions/runs/1", "echo '#' ; gh api repos/o/r/actions/runs/1"))
 
     def test_text_quoting_makes_literal_passes(self):
@@ -1696,11 +1695,11 @@ class ExpansionTests(AskCase):
 
 
 class GraphqlBodyTests(AskCase):
-    """asks_graphql_body: a body the command text doesn't show asks (criterion 5, case E). The #2340 route reads a body
+    """asks_graphql_body: a body the command text doesn't show asks (criterion 5, case E). The pull-request route reads a body
     file first and refuses one it can't check (stdin, a relative path) or that holds createPullRequest, and a refusal
     wins over an ask, so the ask is reached through an absolute, readable file holding a read query."""
 
-    def test_a_body_from_a_file_or_stdin_is_refused(self):  # #2314: the query isn't readable from the command
+    def test_a_body_from_a_file_or_stdin_is_refused(self):  #: the query isn't readable from the command
         self.check_hook_refused(("gh api graphql --input payload.json", "gh api graphql --input -",
                               "gh api graphql -F query=@mutation.graphql", "gh api graphql -F query=@-",
                               "gh api graphql --field query=@q.graphql"))
@@ -1727,7 +1726,7 @@ class GraphqlCloseTests(AskCase):
 
     def test_a_mutation_setting_closed_asks(self):
         self.check_harmful((self.query('mutation{updatePullRequest(input:{pullRequestId:"P",state:CLOSED}){clientMutationId}}'),))
-        # #2314: updateIssue is refused, naming edit-issue.sh, before the ask cases
+        #: updateIssue is refused, naming edit-issue.sh, before the ask cases
         self.check_hook_refused((self.query('mutation{updateIssue(input:{id:"I", state: CLOSED}){issue{id}}}'),
                                  self.query('mutation($s: IssueState){updateIssue(input:{id:"I", state: $s}){issue{id}}}'),
                                  "gh api graphql -f s=CLOSED -f query='mutation($s: IssueState){updateIssue(input:{id:\"I\", state: $s}){issue{id}}}'",
@@ -1737,13 +1736,13 @@ class GraphqlCloseTests(AskCase):
         self.check_hook_refused((self.query('mutation{updateIssue(input:{id:"I", state: # note\nCLOSED}){issue{id}}}'),
                                  self.query('mutation{updateIssue(input:{id:"I",state:CLOSED}){issue{id}}}'),
                                  self.query('mutation{updateIssue(input:{id:"I", body:"unterminated}){issue{id}}}'),
-                                 self.query('mutation{updateIssue(input:{id:"I", body:"state: CLOSED"}){issue{id}}}')))  # #2314
+                                 self.query('mutation{updateIssue(input:{id:"I", body:"state: CLOSED"}){issue{id}}}')))  #
 
     def test_a_mutation_to_an_absolute_url_asks_and_a_read_passes(self):
         closing = 'mutation { updateIssue(input:{id:"I", state:CLOSED}) { issue { id } } }'
         self.check_hook_refused(("gh api https://api.github.com/graphql -f query='%s'" % closing,
                                  "gh api /graphql -f query='%s'" % closing,
-                                 "gh api https://host.example/api/graphql -f query='%s'" % closing))  # #2314
+                                 "gh api https://host.example/api/graphql -f query='%s'" % closing))  #
         self.check_routine(("gh api https://api.github.com/graphql -f query='query { viewer { login } }'",))
 
     def test_single_quoted_variables_are_read_as_variables(self):
@@ -1753,9 +1752,9 @@ class GraphqlCloseTests(AskCase):
                   "{ projectV2Item { id } } }")
         self.check_hook_refused((self.query(status) + " -f project=P -f item=I -f field=F -f option=O",
                                  self.query("mutation($id: ID!, $s: IssueState!) { updateIssue(input:{id:$id, state:$s}) "
-                                            "{ issue { id } } }") + " -f id=I -f s=CLOSED"))  # #2314
+                                            "{ issue { id } } }") + " -f id=I -f s=CLOSED"))  #
 
-    def test_the_project_status_write_is_refused_naming_the_scripts(self):  # #2314: set-status.sh is the way
+    def test_the_project_status_write_is_refused_naming_the_scripts(self):  #: set-status.sh is the way
         self.check_hook_refused(("gh project item-edit --id X --project-id P --field-id F --single-select-option-id O",
                             self.query('mutation{updateProjectV2ItemFieldValue(input:{projectId:"P",itemId:"I",fieldId:"F",value:{singleSelectOptionId:"O"}}){projectV2Item{id}}}'),
                             self.query('mutation{updateProjectV2ItemFieldValue(input:{projectId:"P",itemId:"I",fieldId:"F",value:{text:"CLOSED"}}){projectV2Item{id}}}'),

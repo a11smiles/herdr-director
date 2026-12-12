@@ -8,6 +8,10 @@
 # mods share one 256 MiB engine: a few such installs and the GitHub sync runs out of memory. Saving store.js makes
 # Herdr start the mod's engine afresh, so an install never leaves an old copy behind.
 #
+# Files a release no longer ships are removed from the installed copy, so an upgrade leaves nothing stale behind: all of
+# mods/director, and the folders director/ ships (such as director/bin). Nothing else is touched: not director/'s own
+# top-level files (config.json and the like), not director/cache, not the signed bundle (replaced whole, below).
+#
 # The signed process bundle (director/.process, director/process-release.sig and
 # director/process-release.allowed-signers) is installed as one unit, never file by file: a copy that mixed old
 # and new files, or kept a file the new release dropped, would no longer match its manifest and signature.
@@ -33,6 +37,18 @@ is_bundle() { # is_bundle <path relative to director/>
 copy_file() { # copy_file <src> <dst>
   mkdir -p "$(dirname "$2")"
   cp -p "$1" "$2.install-tmp" && mv "$2.install-tmp" "$2"
+}
+
+prune_tree() { # prune_tree <release dir> <installed dir> <label>: delete installed files the release does not ship
+  [ -d "$2" ] || return 0
+  (cd "$2" && find . -type f ! -path '*/__pycache__/*' ! -name '.DS_Store') | while IFS= read -r f; do
+    f=${f#./}
+    if [ ! -e "$1/$f" ]; then
+      rm -f "$2/$f"
+      echo "removed $3/$f (no longer shipped)"
+    fi
+  done
+  find "$2" -mindepth 1 -type d -empty -delete 2>/dev/null || true
 }
 
 # The signed bundle: stage, verify, swap.
@@ -99,7 +115,12 @@ done
     echo "installed director/$f"
   fi
 done
-
+prune_tree "$repo/mods/director" "$home/mods/director" mods/director
+for sub in "$repo"/director/*/; do
+  name=$(basename "$sub")
+  is_bundle "$name/" && continue
+  prune_tree "$repo/director/$name" "$home/director/$name" "director/$name"
+done
 
 dst="$home/mods/director/lib/store.js"
 mkdir -p "$(dirname "$dst")"

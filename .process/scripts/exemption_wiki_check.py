@@ -1,4 +1,4 @@
-"""Check that each exemption comment of a PR links to a complete wiki entry that links back (#2333).
+"""Check that each exemption comment of a PR links to a complete wiki entry that links back.
 
 Train verification checks each passed comment with
 exemption-wiki-check.sh <pr> --comment <url> --sha256 <digest> --updated <timestamp> --link <link> [--link <link>]...

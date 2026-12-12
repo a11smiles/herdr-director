@@ -1,5 +1,5 @@
 """PreToolUse hook core (Agent): refuse a developer dispatch unless the brief's one `Task: #NNN` line names a task whose
-configured Status is open (#501, N5 b, N6 B). Run through launch.sh dispatch-status block.
+configured Status is open (N5 b, N6 B). Run through launch.sh dispatch-status block.
 
 A call acts only when tool_name is exactly Agent and subagent_type is a string ending in -developer; any other input,
 unreadable input included, exits 0 silently, so a fault here blocks developers only (N5 b). The Status comes from

@@ -1,0 +1,12 @@
+{
+  "entry": ".process/adapters/director-adapter",
+  "operation": ["alive", "--pane", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+  "settings": [
+    {"input": null, "status": 0},
+    {"input": {}, "status": 0},
+    {"input": {"adapter": "herdr"}, "status": 0},
+    {"input": {"adapter": "pane"}, "status": 2},
+    {"input": {"adapter": "custom"}, "status": 2},
+    {"input": [], "status": 2}
+  ]
+}

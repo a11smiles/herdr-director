@@ -1,0 +1,7 @@
+{
+  "entry": ".claude/scripts/rate_limit_wakeup.py",
+  "observation": "--at-start",
+  "missingTimeStatus": 3,
+  "invalidBucketStatus": 2,
+  "workerOperation": "rate-limit"
+}

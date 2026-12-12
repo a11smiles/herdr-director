@@ -98,40 +98,29 @@ key.
 
 ## Sources
 
-- The queue comes first (rule 3): the product owner, received by 10:52:49 EST
-  on 2026-11-10: "work that has been completed and sitting in the PR queue
-  must take precendence otherwise it gets backed up and creates more drift."
-- Historical source, superseded for rule 4: the team-orchestration skill's
-  "PR queue and code freeze" prescribed rebuilding instead of merging the
-  base in. The newer merge-commit ruling and queue catch-up procedure are in
-  [branching-and-queue.md](branching-and-queue.md), rules 2 and 6 and their
-  #1896 source; this project's receipt is also in its project note.
-- What a freeze stops (rule 1), and the chain's purpose (rules 5 to 8): the
-  product owner, received by 13:01:05 and 13:08:25 EST on 2026-11-10: "...
-  bringing all current work to completion, and having a merge stack that can
-  be merged without conflict", and "it doesn't freeze new work. it stops
-  *taking on* new work. all work--new and "not ready"--that it's currently
-  working on is completed". The full first quote, with its schedule, is in the
-  project note.
+- The queue comes first (rule 3): completed work waiting in the queue takes
+  precedence over new work, otherwise the queue backs up and drift grows.
+- Historical source, superseded for rule 4: an earlier team-orchestration
+  skill's "PR queue and code freeze" prescribed rebuilding instead of merging
+  the base in. The newer merge-commit decision and queue catch-up procedure
+  are in [branching-and-queue.md](branching-and-queue.md), rules 2 and 6.
+- What a freeze stops (rule 1), and the chain's purpose (rules 5 to 8): a
+  freeze brings all current work to completion and leaves a merge stack that
+  merges without conflict. It does not freeze new work; it stops taking on
+  new work, and all work in flight, new or not ready, is completed.
 - Where branches start and what they're based on (rules 5 and 7):
-  [branching-and-queue.md](branching-and-queue.md) and its sources,
-  including Q-branching (approved at 19:34:30 EST on 2026-11-12), which
-  replaces the earlier rule that each branch holds the previous pull
-  request's head.
-- Merging without conflict (rules 5 and 8): the product owner, received by
-  21:49:57 EST on 2026-11-10: "Every PR must be able to merge WITHOUT conflict
-  with the previous PR in the queue".
-- Listing the bottom of the chain early (rule 9): the product owner, received
-  by 16:45:19 EST on 2026-11-10: "F8: approve", on "Allow merging the bottom of
-  the chain while it's Ready, before the whole chain is".
-- Only an all-Ready chain releases the freeze (rule 10): the product owner,
-  received by 15:54:29 EST on 2026-11-10: "all items must have a Ready state in
-  order to release the freeze".
-- Generic wording: the product owner, received by 20:00:14 EST on 2026-11-12:
-  "make sure the instructions are clear but also can be applied to (and not
-  restrict) other projects that don't have the same constraints or
-  implications".
-- The freeze applies only with the `codeFreeze` key: the architect's
-  portability criterion on this task, 20:00:14 EST on 2026-11-12: "A rule
-  that depends on an optional part (... a code freeze) applies only when
-  project.json has that key, and says so."
+  [branching-and-queue.md](branching-and-queue.md) and its sources, whose
+  base-on-the-default-branch decision replaces the earlier rule that each
+  branch holds the previous pull request's head.
+- Merging without conflict (rules 5 and 8): every PR must be able to merge
+  without conflict with the previous PR in the queue.
+- Listing the bottom of the chain early (rule 9): the bottom of the chain may
+  be listed while it is Ready, before the whole chain is.
+- Only an all-Ready chain releases the freeze (rule 10): every item must be
+  Ready before the freeze is released.
+- Generic wording: instructions stay clear and apply to other projects without
+  restricting them; a rule that needs an optional part of the configuration
+  applies only where the project has it.
+- The freeze applies only with the `codeFreeze` key: a rule that depends on an
+  optional part (a code freeze) applies only when project.json has that key,
+  and says so.

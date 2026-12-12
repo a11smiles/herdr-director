@@ -1,0 +1,55 @@
+{
+  "issue": 2815,
+  "requirement": 2815,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a required probe, identify the public entry point, owned target, prerequisites, observation window, allowed signals/actions and expected postcondition. A helper, fake, coincidental marker or missing sample cannot substitute for the target observation.",
+      "receiptKey": "criterion/2815/1/568ca4cadf6f8cd9641590791dc30e747a7113803665139b5c12e325d1b1667d",
+      "scenarios": [
+        {
+          "case": "test_probe_evidence.ProbeEvidenceTests.test_required_probes_cannot_disappear_when_the_plan_is_revised",
+          "fixture": "tests/unit/test_probe_evidence.py"
+        },
+        {
+          "case": "test_probe_evidence.ProbeEvidenceTests.test_substitutions_and_unverified_setup_leave_the_observation_inconclusive",
+          "fixture": "tests/unit/test_probe_evidence.py"
+        },
+        {
+          "case": "test_public_probe.PublicProbeTests.test_unrelated_ready_pid_and_relocated_hook_are_refused_before_signalling",
+          "fixture": "tests/project_adoption/test_public_probe.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given multiple required windows or environments, any observed defect requires investigation even if other runs pass. If none reproduces but any required observation is missing, report inconclusive and park the affected criterion. Only complete clean observations support a clean result.",
+      "receiptKey": "criterion/2815/2/567821db0962ce46c2d973826d439f766b17adbd91e6fcef866eaa36ae43e4fc",
+      "scenarios": [
+        {
+          "case": "test_probe_evidence.ProbeEvidenceTests.test_any_measured_leak_dominates_missing_samples_in_both_windows",
+          "fixture": "tests/unit/test_probe_evidence.py"
+        },
+        {
+          "case": "test_worker_receipts.WorkerReceiptTests.test_qa_approval_archives_criterion_evidence_at_the_verified_head_before_completion",
+          "fixture": "tests/unit/test_worker_receipts.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given a reproduced defect, obtain red and green from the same public operation, target and affected window on the required interpreters. Retain failed attempts and report what is missing without retrying an unchanged fixture.",
+      "receiptKey": "criterion/2815/3/948e5381eb2d1cba86f85f042eb02052c54d07a4c27760b087003e19ef668aa5",
+      "scenarios": [
+        {
+          "case": "test_probe_evidence.ProbeEvidenceTests.test_red_and_green_bind_the_same_public_assertion_and_fixture_on_each_required_runtime",
+          "fixture": "tests/unit/test_probe_evidence.py"
+        },
+        {
+          "case": "test_public_probe.PublicProbeTests.test_fetch_lock_matrix_uses_the_same_public_gate_before_and_after_the_fix",
+          "fixture": "tests/project_adoption/test_public_probe.py"
+        }
+      ]
+    }
+  ]
+}

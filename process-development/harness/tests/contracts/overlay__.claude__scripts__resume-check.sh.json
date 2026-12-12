@@ -1,0 +1,9 @@
+{
+  "entry": ".claude/scripts/resume-check.sh",
+  "argv": [
+    "--unknown"
+  ],
+  "status": 1,
+  "channel": "stderr",
+  "usage": "usage: resume-check.sh"
+}

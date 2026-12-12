@@ -3,7 +3,7 @@
 Usage: agent-note record [--json] | agent-note detect [--json] | agent-note push-notes <remote> |
        agent-note declare <agent>
 
-declare <agent> (#2408, adapters/codex/declare-agent.md) writes the session hint {"role": <agent>} of the Codex session
+declare <agent> (adapters/codex/declare-agent.md) writes the session hint {"role": <agent>} of the Codex session
 it runs in (CODEX_THREAD_ID) for an agent on project.json's `codex.agents` list; it exits 2 for no thread id or an
 agent not on the list (nothing is written, nothing inferred) and 1 for a failed write. record merges into that hint
 and keeps the declared role.
@@ -245,7 +245,7 @@ def note(found, lines, now):
 
 def write_hint(found):
     """Merge the role (from PROCESS_ROLE only) and the automation into the session's hint. A Codex session keeps the
-    role it declared (#2408: `agent-note declare` writes it, a later PROCESS_ROLE never replaces it); for every other
+    role it declared (`agent-note declare` writes it, a later PROCESS_ROLE never replaces it); for every other
     harness a later PROCESS_ROLE replaces the earlier role, as before."""
     try:
         agent_logs.update_hint(found["harness"], found["session"], {

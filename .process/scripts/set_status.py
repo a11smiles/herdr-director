@@ -11,17 +11,16 @@ Exit codes: 0 set and read back, or skipped; 1 bad arguments (an issue number th
 the status, before any other check) or project data; 2 refused (Done, Ready, Not Ready and
 Answered, which this script never sets whatever the file says (FLOOR), even before the file is read; a status whose
 setBy names none of tracker.scriptSetBy, in any case and before any gh call; any Status but the questions' on a Question, and a
-question Status on an issue that isn't one, read from the issue's GraphQL record, every label page, before anything else (question_refusal,
-#1693); the completion Status with a sub-issue whose Status isn't one of completion.finished, a Question sub-issue
-aside; or that Status for a task with no sub-issues that no open or merged PR lists in closingIssuesReferences,
-ruling Q11, and that no open PR based on another open PR's head branch closes by a closing keyword in its body, #1486
-and #1418, with no issue closed twice and none in another repository (closing_refusal); or, on every call (open_pr.py makes none,
-#1811), the completion Status for any task, with or without sub-issues, when, for an open
+question Status on an issue that isn't one, read from the issue's GraphQL record, every label page, before anything else (question_refusal);
+the completion Status with a sub-issue whose Status isn't one of completion.finished, a Question sub-issue
+aside; or that Status for a task with no sub-issues that no open or merged PR lists in closingIssuesReferences and that no open PR based on another open PR's head branch closes by a closing keyword in its body,
+and, with no issue closed twice and none in another repository (closing_refusal); or, on every call (open_pr.py makes none),
+the completion Status for any task, with or without sub-issues, when, for an open
 PR that lists it or, for a task without sub-issues failing an open or merged one, a queued PR that closes it,
 delivery-check.sh finds a problem, the current folder's HEAD isn't the PR's pushed head, or the pushed head moved
-while it ran, each gap named (delivery_gaps; #1756); or, for the same PRs, the completion Status when one has an
+while it ran, each gap named (delivery_gaps); or, for the same PRs, the completion Status when one has an
 unresolved review thread or the code reviewer review.codeReviewer has no review on its current head, each gap named
-(review_gaps; #2358), or when project.json has no review.codeReviewer: no bypass, one line naming the key; a PR body
+(review_gaps), or when project.json has no review.codeReviewer: no bypass, one line naming the key; a PR body
 with no Lane line when the task issue has none to copy into it (lane_refusal, which otherwise writes the task's before
 delivery-check runs); or pr-metadata --validate failing on a PR's block after --write, its failure lines printed
 (metadata_failures)); 3 a gh or git call failed or returned unexpected output,
@@ -32,12 +31,11 @@ SIGHUP, SIGINT or SIGTERM ended it on one line (interrupt, installed before the 
 started ignored; only the one item-edit writes the Status, so a signal before it sets none (a PR body's Lane line
 or pr-metadata block may already be written), and one after it leaves the Status set). A Question sub-issue, one of the issue type tracker.questions.type or with the label labels.question, open or closed, never blocks the
 completion Status and is never named as a blocker: Questions are answered before any work starts (`questions` step 7),
-so an open one no longer holds back Complete (#1620; before it, every sub-issue counted). This holds under any parent
-type (architect ruling 2 on #1620). A parent whose only sub-issues are Questions counts as having no sub-issues: it
-gets the closing-PR check above and is never set Complete only because every sub-issue is a Question (architect
-ruling 1 on #1620). Project, field and option IDs are looked up with gh at run time. Issues are looked up one at a
+so an open one no longer holds back Complete (before then, every sub-issue counted). This holds under any parent
+type. A parent whose only sub-issues are Questions counts as having no sub-issues: it
+gets the closing-PR check above and is never set Complete only because every sub-issue is a Question. Project, field and option IDs are looked up with gh at run time. Issues are looked up one at a
 time with a small GraphQL query, never by listing the whole project: a listing costs far more of the GraphQL rate
-limit, and its count can lag just after an add (#325).
+limit, and its count can lag just after an add.
 """
 import signal
 import sys
@@ -56,7 +54,7 @@ def install_interrupt(name="set-status"):
     """Install interrupt (its line naming `name`) for the three signals, SIGINT included: python3 installs no handler of
     its own for a SIGINT that it starts with ignored (a background job of a non-interactive shell), and none for SIGTERM
     or SIGHUP, which would end the process with no unwinding and leave a running gh behind. Run first, before the
-    imports and the hook library below, so a signal in their time ends cleanly too (QA round 7, F1 and F3)."""
+    imports and the hook library below, so a signal in their time ends cleanly too."""
     for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, lambda number, frame: interrupt(number, frame, name))
 
@@ -79,7 +77,7 @@ from train_project import project_file
 import board
 PROJECT_FILE = project_file(HERE)
 PROCESS = os.path.dirname(PROJECT_FILE)
-# criteria.py, beside this file (#2316): Complete needs every acceptance criterion ticked by QA.
+# criteria.py, beside this file: Complete needs every acceptance criterion ticked by QA.
 criteria_spec = importlib.util.spec_from_file_location("criteria", os.path.join(
     os.path.dirname(os.path.realpath(__file__)), "criteria.py"))
 criteria = importlib.util.module_from_spec(criteria_spec)
@@ -87,7 +85,7 @@ criteria_spec.loader.exec_module(criteria)
 
 SUPPORTED_KIND = "github-project"
 # The statuses this script never sets, whatever project.json says (lower-case name: the refusal printed): a file
-# anyone can edit can't widen them (architect ruling B on #1831). Every other refusal comes from project.json.
+# anyone can edit can't widen them. Every other refusal comes from project.json.
 FLOOR = {"done": "Only the user sets Done.", "ready": "Only Codex sets Ready.",
          "not ready": "Only Codex sets Not Ready.", "answered": "Only the product owner sets Answered."}
 
@@ -248,7 +246,7 @@ except ProjectError as error:
 TRACKER = PROJECT_VALUES["tracker"]
 SKIPPED = skipped_reason(PROJECT_VALUES)
 REPOSITORY = PROJECT_VALUES["repository"]
-# The suffix of a refusal that stems from the one-PR-one-task rule (#2331): it names the rule and the file that states it.
+# The suffix of a refusal that stems from the one-PR-one-task rule: it names the rule and the file that states it.
 ONE_TASK_RULE = 'by design: one PR, one task (.process/workflows/branching-and-queue.md, "One PR, one task")'
 OWNER = "" if TRACKER is None else TRACKER["owner"]
 OWNER_FIELD = "user" if TRACKER and TRACKER["owner_type"] == "User" else "organization"
@@ -272,14 +270,14 @@ CLOSING_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
     closedByPullRequestsReferences(first: 100, includeClosedPrs: true) { totalCount nodes { number state baseRefName headRefOid } }
   } }
 }"""
-# The project items whose Status is In Progress (#2307), 100 a page; the filter only saves points, in_progress_tasks
+# The project items whose Status is In Progress, 100 a page; the filter only saves points, in_progress_tasks
 # checks each node's Status and issue type itself.
 IN_PROGRESS = next((s["name"] for s in (TRACKER or {}).get("statuses", ())
                     if s["name"].casefold() == "in progress"), "In Progress")
 UNREAD = object()
 TASK_TYPE = "Task"
 TASK_CAP = 10
-# The Statuses from which an issue is set In Progress (start-task, #2307): the only moves the cap gates.
+# The Statuses from which an issue is set In Progress (start-task): the only moves the cap gates.
 STARTABLE = ("Todo", "Planned", None)
 IN_PROGRESS_QUERY = """query($owner: String!, $number: Int!, $filter: String!, $field: String!, $cursor: String) {
   %s(login: $owner) { projectV2(number: $number) {
@@ -291,7 +289,7 @@ IN_PROGRESS_QUERY = """query($owner: String!, $number: Int!, $filter: String!, $
 }""" % OWNER_FIELD
 PR_STATES = ("OPEN", "MERGED", "CLOSED")
 COUNTED_PR_STATES = ("OPEN", "MERGED")
-# The open PRs, with the branches and body queued_prs reads (#1486) and the head commit delivery_check.own_commits
+# The open PRs, with the branches and body queued_prs reads and the head commit delivery_check.own_commits
 # reads.
 OPEN_PR_QUERY = """query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) { pullRequests(states: OPEN, first: 100) { totalCount nodes {
@@ -314,7 +312,7 @@ COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 # The one line delivery-check.sh prints, alone, when it finds no problem (delivery_check.PASSED, which imports this
 # module and so can't be imported here): delivery_gaps requires it for the PR and its pushed head.
 PASSED = "PR #%d: no delivery problems found (head %s)"
-# The report lines delivery-check prints about the product owner's exemptions (#2323; delivery-exemptions.md), each
+# The report lines delivery-check prints about the product owner's exemptions (delivery-exemptions.md), each
 # anchored in full: an exempt, unused, ignored or refused line. They are no gap and no forged pass line.
 _URL, _LOGIN = r"https://[^\s()]+", r"[A-Za-z0-9-]+"
 _ENTRY = r"commit [0-9a-f]{8} has no (?:Refs #[1-9][0-9]*|Lane: [A-Za-z]+) line"
@@ -339,7 +337,7 @@ REVIEW_FIELDS = ("headRefOid reviewThreads(first: 100) { pageInfo { hasNextPage 
 REVIEW_PAGE_FIELDS = ("reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { isResolved "
                       "path line originalLine } }")
 
-# pr-metadata, beside this script (#2457): fills a PR's pr-metadata block from the agent notes, git blame and the ledger.
+# pr-metadata, beside this script: fills a PR's pr-metadata block from the agent notes, git blame and the ledger.
 PR_METADATA = os.path.join(HERE, "pr-metadata")
 
 def metadata_written(pr):
@@ -526,7 +524,7 @@ OWNER_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 
 def product_owner_login(data):
     """The product owner's GitHub login in `data`, a parsed project.json (delivery-check passes main's head's, so a
-    PR can't name its own owner; #2323, Question #2328): its productOwnerLogin, or None when the key is absent. Data
+    PR can't name its own owner, Question): its productOwnerLogin, or None when the key is absent. Data
     that isn't an object, or a value that isn't a string or isn't a GitHub login, is a Failure."""
     if not isinstance(data, dict):
         raise Failure("project.json isn't a JSON object")
@@ -597,7 +595,7 @@ def label_names(issue, number):
 
 def is_question(sub):
     """Whether the sub-issue is a Question: its issue type is tracker.questions.type or it has the label
-    labels.question (#1620 criterion 3); a name the project doesn't give matches nothing. Its type and labels are
+    labels.question; a name the project doesn't give matches nothing. Its type and labels are
     both checked for shape."""
     kind, labels = type_name(sub, sub["number"]), label_names(sub, sub["number"])
     return kind == QUESTION_TYPE or QUESTION_LABEL in labels
@@ -643,7 +641,7 @@ def question_record(number):
 
 
 def question_refusal(number, status):
-    """Why the status can't be set on the issue, or None (#1693): a Question (is_question, open or closed) takes only
+    """Why the status can't be set on the issue, or None: a Question (is_question, open or closed) takes only
     tracker.questions.statuses, and only a Question takes them; with no tracker.questions, no rule and no read. A
     record for another number is unexpected output (TypeError)."""
     record = question_record(number)
@@ -662,7 +660,7 @@ def question_refusal(number, status):
 def blocker(sub):
     """'#N (status)' when the sub-issue's project Status isn't one of FINISHED, otherwise None. A Question
     sub-issue (is_question) never blocks, and its Status isn't read: Questions are answered before work starts, so
-    an open one doesn't hold back Complete (#1620; `questions` step 7)."""
+    an open one doesn't hold back Complete (`questions` step 7)."""
     repository = issue_repository(sub)
     if is_question(sub):
         return None
@@ -722,7 +720,7 @@ def unfenced_lines(body):
 
 
 def closing_lines(body):
-    """The one definition of the PR's own closing line (#2330), as (line number from 1, CLOSING matches) for each.
+    """The one definition of the PR's own closing line, as (line number from 1, CLOSING matches) for each.
     A line inside a fenced code block (unfenced_lines) is never a closing line. A closing line, outside every fence,
     starts with a CLOSING match after zero to three literal spaces (no tab or other space, so quotes, table rows,
     comments, inline code, list items and deep indents aren't closing lines); every CLOSING match in that line's own
@@ -739,10 +737,10 @@ def counted_lines(lines):
 
 def body_refusal(number, body):
     """Why the body can't open the task's PR, or None: it must hold exactly one closing keyword, for the task, and
-    none for any other issue (ruling Q6), counting only the keywords on the PR's own closing lines (closing_lines,
-    #2330). A refusal names the line numbers and matched keywords it counted, and ends with ONE_TASK_RULE, which names
-    the rule and its file. Only delivery_check.py still reads this rule; open_pr.py and queued_prs follow #1418
-    (closing_refusal), and #1572 aligns the delivery check."""
+    none for any other issue, counting only the keywords on the PR's own closing lines (closing_lines,
+). A refusal names the line numbers and matched keywords it counted, and ends with ONE_TASK_RULE, which names
+    the rule and its file. Only delivery_check.py still reads this rule; open_pr.py and queued_prs follow
+    (closing_refusal), and the delivery check is aligned with it."""
     lines = closing_lines(body)
     found = [(" ".join(match.group(0).split()), closes_task(number, match)) for _, matches in lines
              for match in matches]
@@ -761,7 +759,7 @@ def body_refusal(number, body):
 
 
 def closing_refusal(body):
-    """Why the body's closing keywords can't open a PR, or None (#1418): each must be for an issue in this repository,
+    """Why the body's closing keywords can't open a PR, or None: each must be for an issue in this repository,
     its number written without a leading zero (issue_number), and no issue may be closed twice."""
     found = [(" ".join(match.group(0).split()), issue_number(match)) for match in CLOSING.finditer(body)]
     others = [text for text, number in found if number is None]
@@ -810,8 +808,8 @@ def open_prs():
 
 def queued_prs(number):
     """The numbers of the open PRs queued on another open PR (based on its head branch) whose body closes the issue,
-    closes no issue twice and none in another repository (closing_refusal, #1418). GitHub fills
-    closingIssuesReferences only for PRs based on the default branch, so these list nothing (#1486)."""
+    closes no issue twice and none in another repository (closing_refusal). GitHub fills
+    closingIssuesReferences only for PRs based on the default branch, so these list nothing."""
     nodes = open_prs()
     heads = {pr["headRefName"] for pr in nodes}
     return [pr["number"] for pr in nodes if pr["baseRefName"] in heads and closing_refusal(pr["body"]) is None
@@ -881,10 +879,10 @@ def lane_refusal(number, pr):
 
 
 def delivery_gaps(pr):
-    """Each gap that holds back Complete on the open PR #pr (#1756), as a "- PR #<pr>: <gap>" line: the current
+    """Each gap that holds back Complete on the open PR #pr, as a "- PR #<pr>: <gap>" line: the current
     folder's HEAD (local_head) when it isn't the PR's pushed head (pushed_head), then each problem line
     delivery-check.sh prints on stdout when it exits 2, its exemption report lines (EXEMPTION_REPORTS) left out (an exit
-    2 with no problem line left, or with stderr text, never checked the PR: a Failure; #2323), run on the PR from the current folder, then, when the PR's pushed head
+    2 with no problem line left, or with stderr text, never checked the PR: a Failure), run on the PR from the current folder, then, when the PR's pushed head
     read again after delivery-check.sh ran is neither the local head nor the head first read, that moved head (a push
     while it ran). A PR number that isn't a positive whole number, a delivery-check.sh that can't be run or exits
     other than 0 or 2, or one that exits 0 without its exact pass line last on stdout, only exemption report lines before it, and nothing on
@@ -903,7 +901,7 @@ def delivery_gaps(pr):
     if done.returncode == 2:
         # delivery-check prints its problem lines on stdout and nothing on stderr; an exit 2 with none, or with error
         # text, is a python3 that couldn't open delivery_check.py or the like, never a report (Codex round 1).
-        # The exemption report lines (EXEMPTION_REPORTS) are no gap; at least one problem line must remain (#2323).
+        # The exemption report lines (EXEMPTION_REPORTS) are no gap; at least one problem line must remain.
         problems = [line for line in done.stdout.splitlines() if not exemption_report(line)]
         if not any(line.strip() for line in problems) or done.stderr.strip():
             raise Failure("delivery-check on PR #%d didn't check the PR (exit 2): %s" % (
@@ -1059,7 +1057,7 @@ def in_progress_page(cursor, timeout=None):
 
 def in_progress_tasks(timeout=None):
     """[(repository, number, title), ...], by number then repository, of the project's items that are issues of issue
-    type Task (exact case) whose Status is exactly In Progress (#2307); Features, Bugs, Requirements, Questions,
+    type Task (exact case) whose Status is exactly In Progress; Features, Bugs, Requirements, Questions,
     issues with no type, draft issues and pull requests aren't counted. Every page is read, every time. An unreadable
     page, or a gh still running after `timeout` seconds (default None: no limit), is a Failure."""
     found, cursor = {}, None
@@ -1081,7 +1079,7 @@ def in_progress_tasks(timeout=None):
 
 
 def cap_refusal(number, timeout=None):
-    """None when Task #number may start, otherwise the refusal text (#2307): TASK_CAP other Tasks, not counting
+    """None when Task #number may start, otherwise the refusal text: TASK_CAP other Tasks, not counting
     this repository's #number, are already In Progress. It names that count and the TASK_CAP lowest-numbered of them.
     The count is read live; a Failure from reading it is the caller's to fail closed on."""
     others = [(task, title) for repository, task, title in in_progress_tasks(timeout)
@@ -1095,7 +1093,7 @@ def cap_refusal(number, timeout=None):
 
 def start_refusal(number, timeout=None, record=None, current=UNREAD):
     """None when issue #number may be set In Progress as far as the Task cap goes, otherwise cap_refusal's text
-    (#2307). The one rule start-task and the launch check share: the cap gates only a new transition of an issue of
+. The one rule start-task and the launch check share: the cap gates only a new transition of an issue of
     issue type Task into In Progress, so an issue that isn't a Task, or whose Status isn't one of STARTABLE, is never
     refused. The issue's REST record and project Status are read here unless the caller already has them (`record`,
     `current`: the Status, None for none); a gh still running after `timeout` seconds is a Failure."""
@@ -1141,8 +1139,8 @@ def coverage_refusal(number,status):
 def set_status(number, status,*,plan_if_todo=False):
     """Set the issue's Status after the refusals in the module docstring. The completion status always needs
     delivery_gaps to find no gap on each open closing PR, with or without sub-issues, and, for a task without
-    sub-issues, each queued PR (#1756), whoever calls this: no flag skips it (#1822). open_pr.py doesn't call this.
-    For a task with no sub-issues it also needs every acceptance criterion ticked by QA (criteria.problems, #2316).
+    sub-issues, each queued PR, whoever calls this: no flag skips it. open_pr.py doesn't call this.
+    For a task with no sub-issues it also needs every acceptance criterion ticked by QA (criteria.problems).
     Before delivery-check, an open PR whose body has no Lane line gets the task issue's (lane_refusal); after
     pr-metadata --write, each PR's block must pass pr-metadata --validate (metadata_failures), whose lane, risk and
     security-review rules are the one definition of lane and risk agreeing."""
@@ -1168,11 +1166,11 @@ def set_status(number, status,*,plan_if_todo=False):
             print("Refused: #%d can't be %s while a sub-issue isn't %s. Blocking: %s."
                   % (number, COMPLETE, joined(FINISHED, "or"), ", ".join(blocking)), file=sys.stderr)
             return 2
-        # A parent whose only sub-issues are Questions counts as having none (architect ruling 1 on #1620).
+        # A parent whose only sub-issues are Questions counts as having none.
         counted = [sub for sub in subs if not is_question(sub)]
-        # The closing PRs are read for every task, whoever calls this (#1822): its own open closing PRs pass
+        # The closing PRs are read for every task, whoever calls this: its own open closing PRs pass
         # delivery-check even when its sub-issues are finished (architect ruling, 14:01 EST 2026-11-13, on
-        # #1756).
+        #).
         nodes = closing_prs(number)
         queued = []
         if not counted:
@@ -1182,7 +1180,7 @@ def set_status(number, status,*,plan_if_todo=False):
                 print("Refused: #%d has no sub-issues, and no open or merged PR lists it in closingIssuesReferences."
                       % number, file=sys.stderr)
                 return 2
-        # Every open PR, closing or queued, passes delivery-check at its pushed head first (#1756); a merged one isn't
+        # Every open PR, closing or queued, passes delivery-check at its pushed head first; a merged one isn't
         # checked.
         prs = [node["number"] for node in nodes if node["state"] == "OPEN"] + queued
         # Each open PR's body carries a Lane line before delivery-check reads it: a missing one is the task's.
@@ -1195,12 +1193,12 @@ def set_status(number, status,*,plan_if_todo=False):
         if gaps:
             print("\n".join([DELIVERY_REFUSAL % (number, COMPLETE)] + gaps), file=sys.stderr)
             return 2
-        # Every unresolved review thread and the code reviewer's review on the current head, for the same PRs (#2358).
+        # Every unresolved review thread and the code reviewer's review on the current head, for the same PRs.
         reviews = review_gaps(prs)
         if reviews:
             print("\n".join([REVIEW_REFUSAL % (number, COMPLETE)] + reviews), file=sys.stderr)
             return 2
-        # A task's acceptance criteria must all be ticked by QA (#2316); a parent with sub-issues has none of its own.
+        # A task's acceptance criteria must all be ticked by QA; a parent with sub-issues has none of its own.
         unticked = [] if counted else criteria.problems(issue(number).get("body"))
         if unticked:
             print("\n".join(["Refused: #%d can't be %s while its acceptance criteria aren't all ticked by QA."

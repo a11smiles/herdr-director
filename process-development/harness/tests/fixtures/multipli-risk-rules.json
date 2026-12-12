@@ -1,0 +1,364 @@
+{
+  "prMetadata": {
+    "enforceAttribution": false,
+    "agentAuthors": [
+      "*[[]bot]*",
+      "*noreply@anthropic.com*",
+      "Copilot *"
+    ],
+    "excludePaths": [
+      "pnpm-lock.yaml",
+      "**/packages.lock.json",
+      "web/next-env.d.ts",
+      "**/*.tsbuildinfo",
+      "**/__snapshots__/**",
+      "web/test-results/**"
+    ],
+    "squash": {
+      "minShare": 0.8,
+      "minLines": 200
+    },
+    "requiredChecks": [
+      {
+        "name": "check",
+        "source": "check-run",
+        "kind": "static",
+        "label": "Agent instruction checks"
+      },
+      {
+        "name": "CodeQL",
+        "source": "check-run",
+        "kind": "security",
+        "label": "CodeQL code scanning"
+      },
+      {
+        "name": "Analyze (*)",
+        "source": "check-run",
+        "kind": "security",
+        "label": "CodeQL analysis"
+      },
+      {
+        "name": "gate",
+        "source": "qa-row",
+        "kind": "static",
+        "label": "Gate (script tests, lint, typecheck, build)"
+      },
+      {
+        "name": "check-mirrors",
+        "source": "qa-row",
+        "kind": "static",
+        "label": "Adapter mirrors"
+      },
+      {
+        "name": "unit-all",
+        "source": "qa-row",
+        "kind": "full-suite",
+        "label": "All stream unit tests"
+      },
+      {
+        "name": "unit-*",
+        "source": "qa-row",
+        "kind": "targeted-test",
+        "label": "Task stream unit tests"
+      },
+      {
+        "name": "run_*",
+        "source": "qa-row",
+        "kind": "targeted-test",
+        "label": "Changed scripts' test runners"
+      },
+      {
+        "name": "pnpm-test",
+        "source": "qa-row",
+        "kind": "full-suite",
+        "label": "pnpm test"
+      },
+      {
+        "name": "dotnet-test-*",
+        "source": "qa-row",
+        "kind": "full-suite",
+        "label": ".NET test suites"
+      },
+      {
+        "name": "sql-gate",
+        "source": "qa-row",
+        "kind": "full-suite",
+        "label": "SQL schema tests"
+      },
+      {
+        "name": "pnpm-test-e2e",
+        "source": "qa-row",
+        "kind": "e2e",
+        "label": "Playwright e2e"
+      },
+      {
+        "name": "delivery-check",
+        "source": "command",
+        "command": [
+          "bash",
+          ".claude/scripts/delivery-check.sh",
+          "<pr>"
+        ],
+        "kind": "process",
+        "label": "delivery-check"
+      },
+      {
+        "name": "criteria",
+        "source": "command",
+        "command": [
+          "python3",
+          "-I",
+          "-B",
+          ".process/scripts/criteria.py",
+          "check",
+          "<issue>"
+        ],
+        "kind": "acceptance",
+        "label": "Acceptance criteria ticked by QA"
+      }
+    ],
+    "riskRules": [
+      {
+        "paths": [
+          "*.md",
+          "**/*.md",
+          "wiki/**"
+        ],
+        "domains": [
+          "documentation"
+        ],
+        "minLevel": "R0"
+      },
+      {
+        "paths": [
+          "**/test/**",
+          "**/tests/**",
+          "**/*.test.*",
+          "**/*Tests.cs"
+        ],
+        "domains": [
+          "tests"
+        ],
+        "minLevel": "R0"
+      },
+      {
+        "paths": [
+          "web/src/**",
+          "**/*.css",
+          "**/*.scss"
+        ],
+        "domains": [
+          "user-interface"
+        ],
+        "minLevel": "R0"
+      },
+      {
+        "paths": [
+          "shared/src/Shared/Domains/**",
+          "api/src/**"
+        ],
+        "domains": [
+          "business-logic"
+        ],
+        "minLevel": "R1"
+      },
+      {
+        "paths": [
+          "api/src/**/Functions/**",
+          "api/src/**/Dto/**",
+          "web/src/app/api/**"
+        ],
+        "domains": [
+          "api-contract"
+        ],
+        "minLevel": "R1"
+      },
+      {
+        "paths": [
+          ".process/**",
+          ".claude/**",
+          ".github/**"
+        ],
+        "domains": [
+          "ci-cd"
+        ],
+        "minLevel": "R1"
+      },
+      {
+        "paths": [
+          "**/package.json",
+          "pnpm-lock.yaml",
+          "**/*.csproj"
+        ],
+        "domains": [
+          "dependencies"
+        ],
+        "minLevel": "R1"
+      },
+      {
+        "paths": [
+          "**/Auth/**",
+          "**/auth/**",
+          "api/src/Api.Identity/**",
+          "web/src/components/sign-in/**",
+          "web/src/server/services/*auth*",
+          "web/src/server/services/identity-*",
+          "web/src/app/api/v1/auth/**",
+          "shared/src/Shared/Security/Authorization/**"
+        ],
+        "domains": [
+          "authentication",
+          "authorization"
+        ],
+        "minLevel": "R2"
+      },
+      {
+        "paths": [
+          "ddl/**",
+          "shared/src/Shared/Data/**"
+        ],
+        "domains": [
+          "persistence"
+        ],
+        "minLevel": "R2"
+      },
+      {
+        "paths": [
+          "api/src/Api.Contact/**",
+          "ddl/Contact.*"
+        ],
+        "domains": [
+          "personal-data"
+        ],
+        "minLevel": "R2"
+      },
+      {
+        "paths": [
+          ".github/workflows/**",
+          ".claude/hooks/**",
+          ".process/adapters/*/hooks/**",
+          ".githooks/**"
+        ],
+        "domains": [
+          "ci-cd"
+        ],
+        "minLevel": "R2"
+      },
+      {
+        "paths": [
+          ".claude/settings*.json",
+          ".codex/**"
+        ],
+        "domains": [
+          "ci-cd"
+        ],
+        "minLevel": "R2"
+      },
+      {
+        "paths": [
+          "AGENTS.md",
+          "CLAUDE.md",
+          ".github/copilot-instructions.md"
+        ],
+        "domains": [
+          "ci-cd"
+        ],
+        "minLevel": "R2"
+      },
+      {
+        "paths": [
+          ".claude/skills/**",
+          ".github/skills/**",
+          ".coaching/**"
+        ],
+        "domains": [
+          "ci-cd"
+        ],
+        "minLevel": "R2"
+      },
+      {
+        "paths": [
+          "shared/src/Shared/Security/Encryption/**",
+          "**/*Crypto*"
+        ],
+        "domains": [
+          "cryptography"
+        ],
+        "minLevel": "R3"
+      },
+      {
+        "paths": [
+          "api/src/Api.Payments/**",
+          "ddl/Payments.*"
+        ],
+        "domains": [
+          "regulated-data",
+          "business-logic"
+        ],
+        "minLevel": "R2"
+      },
+      {
+        "paths": [
+          "**/appsettings*.json"
+        ],
+        "domains": [
+          "secrets"
+        ],
+        "minLevel": "R3"
+      }
+    ],
+    "streamDomains": {
+      "stream:encryption": [
+        "cryptography",
+        "secrets"
+      ],
+      "stream:account": [
+        "authentication",
+        "authorization",
+        "personal-data"
+      ],
+      "stream:commerce": [
+        "regulated-data",
+        "api-contract"
+      ],
+      "stream:database": [
+        "persistence"
+      ],
+      "stream:web": [
+        "user-interface"
+      ],
+      "stream:middleware": [
+        "api-contract"
+      ],
+      "stream:tools": [
+        "ci-cd",
+        "tests"
+      ],
+      "stream:groups": [
+        "business-logic"
+      ],
+      "stream:learning": [
+        "business-logic"
+      ],
+      "stream:geography": [
+        "business-logic"
+      ],
+      "stream:admin": [
+        "business-logic",
+        "authorization"
+      ]
+    },
+    "security": {
+      "intermediateMinLevel": "R2",
+      "principalMinLevel": "R2",
+      "blockAtLevel": "R3",
+      "recordAtLevel": "R2",
+      "intermediateModel": "gpt-6.2-sol"
+    }
+  },
+  "repository": {
+    "host": "github",
+    "slug": "DiscipledChurch/multipli",
+    "defaultBranch": "main"
+  }
+}

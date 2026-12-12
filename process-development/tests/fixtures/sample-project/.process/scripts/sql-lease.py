@@ -56,11 +56,12 @@ on stderr naming that stale holder. The pool's metadata file is the holder's: it
 mode 0600, and this script never reads, prints or logs it.
 
 When sqlPools.server is set, run creates the pool's containers once it holds the lease and before the command
-starts (#2303: the product owner ruled that a missing pool is created, not reported): for each of sqlPools.kinds, the
+starts (a missing pool is created, not reported): for each of sqlPools.kinds, the
 container sqlPools.containerPattern names is created from server.image when missing (labels server.poolLabel=<pool>
 and server.kindLabel=<kind>, one port binding of a free local port to 1433/tcp on 127.0.0.1, server.memory, and
 the database engine capped at server.sqlMemoryLimitMb), started when stopped, and left alone when running; then run waits up
-to server.readySeconds for each to answer SQL. Each container created gets a fresh random SA password, passed to
+to server.readySeconds for each to answer SQL, asking with the container's SQL client: server.sqlcmd when set, else sqlcmd on
+its PATH, else the newest /opt/mssql-tools*/bin/sqlcmd. Each container created gets a fresh random SA password, passed to
 docker only through its environment (`-e MSSQL_SA_PASSWORD`), never on a command line, and never written, printed
 or logged by the lease; docker keeps it in the container's own settings, where the fixtures read it. A container of the pool's name that doesn't carry the pool's
 labels and one local binding is refused and left as it is; nothing is ever removed, and no other pool's container
@@ -108,12 +109,25 @@ ADMISSION_FOLDER = "sql-pool-admission"  # beside LOCK_FOLDER: holds ADMISSION_F
 ADMISSION_FILE = "lock"
 ADMISSION_RETRY = 0.005  # seconds between tries for the admission lock
 SERVER_KEYS = ("image", "memory", "sqlMemoryLimitMb", "readySeconds", "poolLabel", "kindLabel")
+OPTIONAL_SERVER_KEYS = ("sqlcmd",)  # the SQL client's path or name inside the container; found when absent
 PASSWORD_VARIABLE = "MSSQL_SA_PASSWORD"  # the image's SA password variable; only its name is ever an argument
 SQL_PORT = "1433/tcp"
 LOCAL = "127.0.0.1"
 INSPECT = ('{"id":{{json .Id}},"labels":{{json .Config.Labels}},"ports":{{json .HostConfig.PortBindings}},'
            '"running":{{json .State.Running}},"memory":{{json .HostConfig.Memory}}}')
-READY_PROBE = 'SQLCMDPASSWORD="$%s" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "SELECT 1"' % PASSWORD_VARIABLE
+# The container's SQL client when server.sqlcmd names none: sqlcmd on its PATH, else the newest /opt/mssql-tools*/bin one.
+SQLCMD_SEARCH = "$(command -v sqlcmd || ls -d /opt/mssql-tools*/bin/sqlcmd 2>/dev/null | tail -n 1)"
+SQLCMD_NAME = re.compile(r"[A-Za-z0-9_./+-]+")
+
+
+def ready_probe(server=None):
+    """The shell command run inside a container to ask whether SQL answers: server.sqlcmd when set, else the client
+    SQLCMD_SEARCH finds. The password is only ever the variable's name."""
+    tool = (server or {}).get("sqlcmd") or SQLCMD_SEARCH
+    return 'SQLCMDPASSWORD="$%s" %s -S localhost -U sa -C -b -Q "SELECT 1"' % (PASSWORD_VARIABLE, tool)
+
+
+READY_PROBE = ready_probe()
 DOCKER_TIMEOUT = 60  # seconds for a docker call
 CREATE_TIMEOUT = 900  # seconds for docker run, which may pull the image first
 READY_RETRY = 1  # seconds between SQL probes
@@ -229,8 +243,12 @@ def check_server(pools):
     if "server" not in pools:
         return None
     server, kinds = pools["server"], pools.get("kinds")
-    if not (isinstance(server, dict) and set(server) == set(SERVER_KEYS)):
-        return "server must be an object with exactly the keys %s" % ", ".join(SERVER_KEYS)
+    if not (isinstance(server, dict) and set(SERVER_KEYS) <= set(server) <= set(SERVER_KEYS + OPTIONAL_SERVER_KEYS)):
+        return "server must be an object with the keys %s (and optionally %s)" % (
+            ", ".join(SERVER_KEYS), ", ".join(OPTIONAL_SERVER_KEYS))
+    if "sqlcmd" in server and not (isinstance(server["sqlcmd"], str) and SQLCMD_NAME.fullmatch(server["sqlcmd"])
+                                   and not server["sqlcmd"].startswith("-")):
+        return "server.sqlcmd must be a path or command name without spaces or shell characters"
     if not (isinstance(pools.get("containerPattern"), str) and "<pool>" in pools["containerPattern"]
             and isinstance(kinds, list) and kinds and all(isinstance(k, str) and LABEL.fullmatch(k) for k in kinds)):
         return "server needs containerPattern (with <pool>) and kinds (a list of names)"
@@ -358,14 +376,14 @@ def replace(name, server, pool, kind, environ, changed=None):
     create(name, server, pool, kind, environ, changed)
 
 
-def wait_ready(name, seconds, environ, clock=time, answered=None):
+def wait_ready(name, seconds, environ, clock=time, answered=None, probe=READY_PROBE):
     """Returns once the container `name` answers SQL, adding it to the list `answered`; a NotReady naming it after
     `seconds` seconds, or a DockerUnavailable as soon as an unsuccessful probe, raised or nonzero, is followed by a
     docker that doesn't answer `docker version`."""
     end = clock.monotonic() + seconds
     while True:
         try:
-            if not docker(["exec", name, "bash", "-c", READY_PROBE], environ).returncode:
+            if not docker(["exec", name, "bash", "-c", probe], environ).returncode:
                 if answered is not None:
                     answered.append(name)
                 return
@@ -435,12 +453,12 @@ def ensure_pool(pools, pool, environ, changed=None, answered=None, recreate=Fals
         names.append((name, kind))
     for name, kind in names:
         try:
-            wait_ready(name, server["readySeconds"], environ, answered=answered)
+            wait_ready(name, server["readySeconds"], environ, answered=answered, probe=ready_probe(server))
         except NotReady:
             if not recreate or name in made:
                 raise
             replace(name, server, pool, kind, environ, changed)
-            wait_ready(name, server["readySeconds"], environ, answered=answered)
+            wait_ready(name, server["readySeconds"], environ, answered=answered, probe=ready_probe(server))
 
 
 def check_tuning(found, pools):
@@ -550,7 +568,7 @@ def common_git_dir(environ, root=None):
 
 
 def lease_paths(pools, settings, environ):
-    """([the lease folders, in the order they are opened and locked: the settings' lease folder, the project's own
+    """([the lease folders, in lock order: the settings' lease folder, the project's own
     (see project_lease_dir) and LOCK_FOLDER in the common git folder], the admission folder, ADMISSION_FOLDER in the
     common git folder); a Failure when git can't find the common git folder."""
     common = common_git_dir(environ)
@@ -562,9 +580,21 @@ def open_folders(paths):
     """[(open descriptor, path)] of the lease folders `paths` (see open_folder), a folder that is the same as an
     earlier one left out; a Failure, with every descriptor closed, when one can't be used."""
     folders = []
+    # Validate and retain the project directory before creating a machine settings directory.
+    # Iterate in the original lock order even if the settings and project paths alias each other.
+    project_path = paths[1] if len(paths) > 1 else None
+    if project_path and not os.path.lexists(project_path):
+        machine = os.path.realpath(paths[0])
+        if os.path.commonpath([machine, os.path.realpath(project_path)]) == machine:
+            # Create this ancestor via open_folder(mode 0700), never via makedirs.
+            project_path = None
+    project_folder = open_folder(project_path) if project_path is not None else None
     try:
         for path in paths:
-            folder = open_folder(path)
+            if path == project_path and project_folder is not None:
+                folder, project_folder = project_folder, None
+            else:
+                folder = open_folder(path)
             found = os.fstat(folder)
             if any(os.path.samestat(found, os.fstat(other)) for other, _ in folders):
                 os.close(folder)
@@ -573,6 +603,9 @@ def open_folders(paths):
     except BaseException:
         close_folders(folders)
         raise
+    finally:
+        if project_folder is not None:
+            os.close(project_folder)
     return folders
 
 

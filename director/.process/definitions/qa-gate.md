@@ -3,11 +3,10 @@
 QA's hard gate. This file is its only copy; every role, harness and
 definition points here and restates no gate line.
 
-G17 and G24 name their tools in general terms (product owner, "Q-g24: A",
-received by 13:38:43 EST 2026-11-13). A project maps each term to its own name
+G17 and G24 name their tools in general terms (approved by the product owner). A project maps each term to its own name
 in project-root `.process-records/notes/qa-gate-terms.md`, when present.
 
-## QA gate (binding; product owner, "Q-qa-gate: approved", received by 00:57:23 EST 2026-11-13)
+## QA gate (binding; approved by the product owner)
 
 Your verdict is a table with one row per gate line, G1 to G30. Each row is PASS, FAIL or BLOCKED, with its evidence; an exempt row follows [qa-matrix.md](qa-matrix.md) rule 4, retaining its actual result if it ran or recording `not run` and EXEMPT for an explicit run exemption. QA recommends Complete only when every non-exempt row is PASS at the PR's exact head, allowing G30's carry-forward. One non-exempt FAIL, BLOCKED or unexecuted row means FAIL. Neither QA, the developer nor the architect may waive a row; only the product owner exempts one, by a quoted ruling. A verdict missing any row is rejected.
 
@@ -48,26 +47,22 @@ Findings
 - G21. Every finding is fixed before Complete. "Disclosed", "known", "follow-up" or "accepted" is never a resolution. An exception counts only with the issue amendment's link or the product owner's quoted words with their time; an architect ruling alone excuses nothing.
 - G22. A finding is dropped only when its input can't occur. QA states why, in one line, in the verdict.
 
-Added by the product owner ("G-gate-2: approved", received by 01:00:58 EST 2026-11-13)
+Added by the product owner (approved)
 - G23. Every criterion is quoted word for word beside its evidence. A number or structure in it (100/100, "one shared definition") must match exactly; a smaller count or a stand-in is FAIL.
 - G24. Every row runs the way the code reviewer can: inside the sandbox, through the heavy-run wrapper, on the code reviewer's permitted database servers or its own documented container. A row that only ran another way is BLOCKED.
 - G25. Each changed script or endpoint is run against at least one real input from the repository or GitHub.
 - G26. Every new or changed test helper is read for randomness, bounded searches and retries, and gets a mutant row.
 - G27. The delivery rows (G17 to G20) run last, after the final push. Any push after QA's PASS voids it.
 - G28. Every round, including one answering a Codex Not Ready, is a full gate review, never only the delta.
-- G29. Every dependency the issue declares is merged, Done, or Complete (its own QA passed and its PR is open; product owner, "Q-g29: approved", received by 01:43:05 EST 2026-11-13). PRs still merge in queue order.
+- G29. Every dependency the issue declares is merged, Done, or Complete (its own QA passed and its PR is open; approved by the product owner). PRs still merge in queue order.
 
-Exceptions to G2 and G12 (product owner, "Q-docs-carry: approve", received by 01:36:50 EST 2026-11-13; "Q-carry-main: yes", received by 23:30:06 EST 2026-11-13, #1896)
+Exceptions to G2 and G12 (approved by the product owner for documentation-only changes and for the main-only merge case)
 - G30. QA carries earlier matrix results forward in either case: (a) `git diff --name-only <last fully passing head> <head>` lists only docs and test files (no application code, config, schema, script or build file); or (b) the new head only merges the default branch (`repository.defaultBranch` in `project.json`), and `git diff <old head> <new head> -- <PR-owned file paths>` proves none of the PR's own files changed. Identify owned paths from the PR's own changes before the merge, including added, deleted and both sides of renamed paths, never from an empty post-merge comparison. Quote the applicable diff, the earlier result head and the old/new heads. Any other file type prevents case (a); a change to a PR-owned file, including conflict resolution, prevents case (b). A merge of an unrelated feature branch does not qualify for case (b). At the new head QA still runs: every changed doc against the code (G5, G6), every criterion (G23), every changed or new test, any run a criterion requires (for example under-load runs), and the delivery rows (G17 to G20).
 
 ## Approval
 
-- Product owner, received by 00:53:25 EST: "what i need beyond coaching notes is a checks or quality gate for qa. it extends the definition of complete to exact, specific details/rules for QA. I don't need paragraphs. I need hard, concrete, clear and concise rules for QA to follow."
-- Product owner, on G1 (time not given): "G1 should require the SHA to be the same case as the PR's head SHA"
-- Product owner, received by 00:57:23 EST 2026-11-13: "Q-qa-gate: approved"
-- Product owner, received by 01:00:58 EST 2026-11-13: "G-gate-2: approved"
-- Product owner, on G30, received by 01:36:50 EST 2026-11-13: "Q-docs-carry: approve"
-- Product owner, on G30's main-only merge case, received by 23:30:06 EST 2026-11-13: "Q-carry-main: yes" (#1896).
-- Product owner, on G29, received by 01:43:05 EST 2026-11-13: "Q-g29: approved"
-- Product owner, on G17 and G24, received by 13:38:43 EST 2026-11-13: "Q-g24: A"
-- Product owner, on G12 and G13, 2026-11-22 (time not given): "Codex is the only thing that runs the full QA matrix because running the matrix (at this point) takes 90-120 minutes, and it will only get longer." and "the QA only runs unit tests for stream that changed."
+- The gate extends the definition of Complete to exact, specific rules for QA: hard, concrete, clear and concise, with no paragraphs.
+- G1 requires the SHA to be the same case as the PR's head SHA.
+- The gate, its added lines (G23 to G29) and the carry-forward cases of G30 (documentation-only changes, and a main-only merge) were each approved by the product owner.
+- G17 and G24 name their tools in general terms; a project maps each term to its own name.
+- G12 and G13: the reviewer is the only one that runs the full QA matrix, because running it takes a long time and will only get longer; QA runs only the unit tests for the streams that changed.

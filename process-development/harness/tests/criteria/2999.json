@@ -1,0 +1,28 @@
+{
+  "issue": 2999,
+  "requirement": 2998,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a disposition recorded for issue n, when a test runs `plan-review submit n`, `revise n` and `conform n` through the script directly, through a shell variable and with `--timeout` in any position, then each exits nonzero before any Codex call.",
+      "receiptKey": "criterion/2999/1/7322e0a3543a75696ea820acdf0e15cdf66e8edb4e3ff68c7275aca6217450d3",
+      "scenarios": [
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_project_disposition_controls_direct_and_shell_invocation_with_timeout_in_every_position",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given no disposition for issue n, when the same commands run, then plan-review behaves as it does today. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2999/2/701897969b34fe3db1db9a2a6f735da8c40a853d3c44f457c9c4b2c6c0506903",
+      "scenarios": [
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_project_disposition_controls_direct_and_shell_invocation_with_timeout_in_every_position",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        }
+      ]
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-"""Record a product-owner delivery exemption, or verify one (#2334). Run through record-exemption.sh, which only the
+"""Record a product-owner delivery exemption, or verify one. Run through record-exemption.sh, which only the
 record-exemption skill names.
 
 `record <pr> --quote <text> --received "received by HH:MM:SS EST" --source <https url> --line <line> [--line ...]`
@@ -46,7 +46,7 @@ import set_status  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location("status_write", os.path.join(
     HERE, "status_write.py"))
-status_write = importlib.util.module_from_spec(_spec)  # the shared Status write and read-back (#2324)
+status_write = importlib.util.module_from_spec(_spec)  # the shared Status write and read-back
 _spec.loader.exec_module(status_write)
 USAGE = ("record-exemption: usage: record-exemption.sh record <pr> --quote <text> --received \"received by HH:MM:SS EST\" "
          "--source <https url> --line <line> [--line <line>]... | record-exemption.sh verify <pr> | "
@@ -55,11 +55,11 @@ NUMBER = re.compile(r"[1-9][0-9]*")
 OPTIONS = ("--quote", "--received", "--source", "--line")
 HEADING = "## " + delivery_check.EXEMPTION_HEADING_TEXT
 UNTIL = "while the commit is one of the PR's own commits; once it leaves them, delivery-check prints the entry as unused"
-JUSTIFICATION = "Product-owner exemption of delivery-check lines (#2334)."
+JUSTIFICATION = "Product-owner exemption of delivery-check lines."
 NOT_EXEMPTABLE = ('not exemptable: %%s: only "%s" or "%s" may be exempt; a body check, a test, build, matrix, CodeQL, '
                   'conflict or review result, or an unnamed commit never is (installed kit: '
                   'skills/record-exemption/SKILL.md)' % delivery_check.EXEMPTABLE_FORMS)
-QUOTE_CHARS = ("the quote holds a double quotation mark (or a line break), which the #2323 comment format can't hold "
+QUOTE_CHARS = ("the quote holds a double quotation mark (or a line break), which the comment format can't hold "
                "exactly (installed kit: skills/record-exemption/SKILL.md); the quote is never changed")
 OPEN_LIMIT = 200
 SPAN = re.compile(r"PR #[0-9]+, task #[0-9]+")
@@ -503,7 +503,7 @@ def github_time(value):
 
 def answer_refusal(pr, task, owner, quote, received, source, lines):
     """Why `source` is not the product owner's answer on the exemption Question for PR #pr, whose first line is
-    `quote`, that approves every line of `lines`, or None (#2324 criterion 9). All checks use one Question snapshot."""
+    `quote`, that approves every line of `lines`, or None. All checks use one Question snapshot."""
     match = SOURCE_COMMENT.fullmatch(source)
     if not match or match.group(1).casefold() != set_status.REPOSITORY.casefold():
         return "not a question comment"
@@ -593,7 +593,7 @@ def owner_comments(run):
     owner = run.guarded("reading main's owner", lambda: delivery_check.main_owner_login(main_head))
     comments = run.guarded("reading the comments", lambda: delivery_check.read_comments(run.pr))
     run.verification_comments = comment_snapshots(comments)
-    # A candidate comment by another account is skipped (delivery-check prints it as ignored, #2324 criterion 7).
+    # A candidate comment by another account is skipped (delivery-check prints it as ignored criterion 7).
     found = [comment for comment in comments if owner is not None
              and delivery_check.split_exemption(comment["body"] or "") is not None
              and (comment["user"] or {}).get("login") == owner]
@@ -869,7 +869,7 @@ def logged_entries(head, output, claimed, comments, diagnostics, errors):
 
 
 def train_pr(pr):
-    """The Verdict of one PR of the train (#2324): delivery-check, and verify and exemption-wiki-check for any claimed
+    """The Verdict of one PR of the train: delivery-check, and verify and exemption-wiki-check for any claimed
     exemption, with the exemption log of its final disposition."""
     run, verdict = Run(pr), Verdict(pr)
     try:
@@ -1015,7 +1015,7 @@ def file_question(verdict, task, record):
         done = subprocess.run(command, capture_output=True, text=True, errors="replace")
     created = re.search(r"^Created #([0-9]+):", done.stdout, re.M)
     refusal = done.stderr.partition("\n")[0]
-    if (done.returncode == 2 and not created and refusal.endswith(" (#2337)")
+    if (done.returncode == 2 and not created and refusal.endswith("only the product owner adds anything else")
             and refusal.startswith("new-issue: Question of #%d: the parent's iteration " % parent)):
         return 2, "question not filed: %s; the product owner adds it" % refusal
     if done.returncode != 0 or not created:
@@ -1096,7 +1096,7 @@ def ask(pr):
 
 
 def verify_train(prs, train, report=None):
-    """Run the train's delivery-exemption step over `prs` (#2324); `train` is the --apply train name, or None (read
+    """Run the train's delivery-exemption step over `prs`; `train` is the --apply train name, or None (read
     only). The exit code: 0 every PR joins, 2 any drops, 3 any errored."""
     verdicts = [train_pr(pr) for pr in dict.fromkeys(prs)]
     expected_failures = (set_status.Failure, KeyError, IndexError, TypeError, AttributeError, ValueError, OSError)

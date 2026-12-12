@@ -1,0 +1,36 @@
+{
+  "issue": 3008,
+  "requirement": 3008,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given two workers authenticated as different gh accounts, both authorized, when both escalate the same exhausted issue, concurrently or one after the other, then the issue has exactly one escalation comment.",
+      "receiptKey": "criterion/3008/1/c012287040926e0e11b5eb17905cf62ce74b812b50a68ab0ccc10314f1fe614b",
+      "scenarios": [
+        {
+          "case": "test_plan_limit.PlanLimitTests.test_registered_second_author_recovers_original_comment_after_lost_write",
+          "fixture": "tests/unit/test_plan_limit.py"
+        },
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_independent_worker_accounts_converge_without_consuming_an_unauthorized_marker",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a marker comment by an account that isn't authorized, when a worker escalates, then that comment isn't counted as the escalation and isn't deleted.",
+      "receiptKey": "criterion/3008/2/f2ca3093f3dfd896e5bd37a5de3e0b7495b51b9713c24795aa5f403c3c7b9288",
+      "scenarios": [
+        {
+          "case": "test_plan_limit.PlanLimitTests.test_registered_second_author_recovers_original_comment_after_lost_write",
+          "fixture": "tests/unit/test_plan_limit.py"
+        },
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_independent_worker_accounts_converge_without_consuming_an_unauthorized_marker",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        }
+      ]
+    }
+  ]
+}

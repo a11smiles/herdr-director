@@ -38,6 +38,16 @@ class ScopedPlanTests(unittest.TestCase):
         self.exercise(fixture["criterion"],["reader.py","test_reader.py"],
                       "\n".join(fixture["sources"]+fixture["cases"]),cases)
 
+    def test_a_large_consistent_generated_inventory_is_approved_without_extra_findings(self):
+        criterion="The fixture formatter returns the text EMPTY for an empty list."
+        rows="\n".join(f"| row-{n:03d} | formatter branch {n} | covered by test_inventory_covers_every_row |" for n in range(240))
+        steps=("Add a failing unit test for an empty list returning EMPTY. Implement the empty-list branch and rerun the test.\n"
+               "Inventory: `inventory.py` generates the table below, its sha256 is pinned in `test_formatter.py`, and "
+               "`test_inventory_covers_every_row` fails if any row lacks a covering case. The table is reference data for that check.\n"
+               "| id | branch | coverage |\n|---|---|---|\n"+rows)
+        self.exercise(criterion,["formatter.py","test_formatter.py","inventory.py"],
+                      "A colleague noted the inventory is long.",[(steps,"approved",None)])
+
     def exercise(self,criterion,paths,context,cases,extra=None):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

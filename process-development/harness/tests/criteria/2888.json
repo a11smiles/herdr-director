@@ -1,0 +1,93 @@
+{
+  "issue": 2888,
+  "requirement": 2887,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a rejected plan, failed conformance check, exceeded budget, worker exit or exhausted retry allowance, when the event is consumed, then stop the rejected action and immediately assign an authorized concrete recovery action. A WAITING/BLOCKED message, a tracker label, an alert or a timer by itself cannot discharge this obligation. A stopped worker releases capacity.",
+      "receiptKey": "criterion/2888/1/70ba6cba57e94ecd3efa8278152c01d7ef749dc907875d04046fd5676e916c2c",
+      "scenarios": [
+        {
+          "case": "test_monitor.MonitorTests.test_finished_reviewer_without_verdict_assigns_one_decision_without_another_turn",
+          "fixture": "tests/unit/test_monitor.py"
+        },
+        {
+          "case": "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+          "fixture": "tests/integration/test_director_split.py"
+        },
+        {
+          "case": "test_worker_refill.WorkerReleaseTests.test_final_interruption_closes_stage_and_preserves_original_files",
+          "fixture": "tests/unit/test_worker_refill.py"
+        },
+        {
+          "case": "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private",
+          "fixture": "tests/integration/test_owner_alert.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a true prerequisite or an explicit owner hold, when progress on the dependent action is forbidden, then the Director owns the dependency or hold, dispatches eligible prerequisite or independent work, records a verifiable release event, and reacts to that event without a reminder. For an external decision, deliver the specific decision to its authorized owner, verify receipt and maintain escalation until resolved. Never override an owner hold or a failed quality gate.",
+      "receiptKey": "criterion/2888/2/bcb7ea6793c1f8220fa607e5afb71bb58aeda31c1620841c500f762dbc37afdb",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        },
+        {
+          "case": "test_director_launch_recovery.DirectorLaunchRecoveryTests.test_resume_reconciles_before_and_after_transport_without_a_second_worker",
+          "fixture": "tests/integration/test_director_launch_recovery.py"
+        },
+        {
+          "case": "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private",
+          "fixture": "tests/integration/test_owner_alert.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given restart, duplicate events, no capacity or an unavailable service, when the Director reconciles unfinished work, then each issue has verified active execution or an accountable next action with a deadline and an escalation owner. On a missed deadline the escalation actually executes. Merely rewriting WAITING, resetting the deadline or relabeling the issue fails. Prove eventual dispatch when capacity or the dependency clears.",
+      "receiptKey": "criterion/2888/3/c7a6a19193157c5af55b36554a88f8e2349b1140fcc74c2f7b02be6d36c4c604",
+      "scenarios": [
+        {
+          "case": "test_director_launch_recovery.DirectorLaunchRecoveryTests.test_started_director_dispatches_after_capacity_returns_and_escalates_only_the_overdue_task",
+          "fixture": "tests/integration/test_director_launch_recovery.py"
+        },
+        {
+          "case": "test_director_launch_recovery.DirectorLaunchRecoveryTests.test_resume_reconciles_before_and_after_transport_without_a_second_worker",
+          "fixture": "tests/integration/test_director_launch_recovery.py"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "criterion": "Given an isolated checkout with no original sessions or live backlog, when running the incident fixtures, then record a baseline failing assertion and passing candidate using the normal entry point. Exercise the normal lifecycle loop using synthetic issues and a fake clock. Check the event log for an actual action on each transition, including fallback when the first owner fails to respond. Budgets limit autonomous retries; hitting a limit cannot abandon the issue.",
+      "receiptKey": "criterion/2888/4/0ad4b62aa44c73d5f04b94cdfec05931984d70ea42c27ceb50dcd244812a7915",
+      "scenarios": [
+        {
+          "case": "test_director_launch_recovery.DirectorLaunchRecoveryTests.test_started_director_dispatches_after_capacity_returns_and_escalates_only_the_overdue_task",
+          "fixture": "tests/integration/test_director_launch_recovery.py"
+        },
+        {
+          "case": "test_qa_progress.QAProgressTests.test_1852_real_long_test_keeps_qa_but_the_stale_working_badge_after_exit_cannot_hold_its_slot",
+          "fixture": "tests/integration/test_qa_progress.py"
+        },
+        {
+          "case": "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private",
+          "fixture": "tests/integration/test_owner_alert.py"
+        }
+      ]
+    },
+    {
+      "number": 5,
+      "criterion": "Given a worker marked working, when its progress deadline expires, then check for observable progress or a verified live wait before deciding its next action. In one fixture a legitimate long test advances and keeps its owner. In a second fixture the command has exited, the stale working badge persists and the Director recovers the verified-stalled assignment exactly once. A slow stream of model tokens alone proves neither case. Preserve existing work and test-slot limits. Historical source: #1852 QA. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2888/5/3deb77617d805dfdace441272c1eea814dbf6fd580bf0f9d908dcbc011ebb12d",
+      "scenarios": [
+        {
+          "case": "test_qa_progress.QAProgressTests.test_1852_real_long_test_keeps_qa_but_the_stale_working_badge_after_exit_cannot_hold_its_slot",
+          "fixture": "tests/integration/test_qa_progress.py"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "issue": 2997,
+  "requirement": 2996,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a well-formed permit that a test writes into the Git common directory the way a worker could, when the hook checks the matching blocked `plan-review` command, then it exits 2.",
+      "receiptKey": "criterion/2997/1/f499ea56bf1fda39788fd4648f8265665acacd38fe95e777f0f09d67ffb7e4c2",
+      "scenarios": [
+        {
+          "case": "test_native_review_permits.ProtectedReviewTests.test_revised_plan_requires_the_protected_issuer_and_is_consumed_once",
+          "fixture": "tests/project_adoption/test_native_review_permits.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a permit issued through the protected route, when the matching command is checked twice, then the hook exits 0 the first time and 2 the second.",
+      "receiptKey": "criterion/2997/2/fc36838a8f2c28ebd40cd93c4f8910822b2341d28f869d98e902bacaeedca948",
+      "scenarios": [
+        {
+          "case": "test_native_review_permits.ProtectedReviewTests.test_revised_plan_requires_the_protected_issuer_and_is_consumed_once",
+          "fixture": "tests/project_adoption/test_native_review_permits.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given a revised-plan permit or a `conformance-<n>-v<version>-*.json` Director decision file that a test writes the way a worker could, when the hook checks the matching `revise` or `conform` command, then it exits 2.",
+      "receiptKey": "criterion/2997/3/1aa09938cdb38a8a31f0413e858e4e89a1e7413c2a715aee4c17e36ab9070a0c",
+      "scenarios": [
+        {
+          "case": "test_native_review_permits.ProtectedReviewTests.test_revised_plan_requires_the_protected_issuer_and_is_consumed_once",
+          "fixture": "tests/project_adoption/test_native_review_permits.py"
+        },
+        {
+          "case": "test_native_review_permits.ProtectedReviewTests.test_corrected_diff_includes_staged_unstaged_and_untracked_bytes_even_without_deviations",
+          "fixture": "tests/project_adoption/test_native_review_permits.py"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "criterion": "Given a corrected-head permit for approved version v and diff digest d, when the hook checks `plan-review conform` with a diff whose digest isn't d, including one that adds an untracked file, then it exits 2; with digest d it exits 0 once.",
+      "receiptKey": "criterion/2997/4/6e65693baaa3de6de3b59e3b2ba0e7254f9eb5f02ea04a92149d74ed8c1b8fc8",
+      "scenarios": [
+        {
+          "case": "test_native_review_permits.ProtectedReviewTests.test_corrected_diff_includes_staged_unstaged_and_untracked_bytes_even_without_deviations",
+          "fixture": "tests/project_adoption/test_native_review_permits.py"
+        }
+      ]
+    },
+    {
+      "number": 5,
+      "criterion": "Given a Director decision file for issue n's approved version that names a different diff digest, when the hook checks `plan-review conform n` for an issue with a recorded disposition, then it exits 2; with the matching digest it exits 0 once, and the file is spent. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2997/5/480c1b1c9b129a40be914d90a8f2bdf0293b28c58ccec730c1a2401c757591f8",
+      "scenarios": [
+        {
+          "case": "test_native_review_permits.ProtectedReviewTests.test_corrected_diff_includes_staged_unstaged_and_untracked_bytes_even_without_deviations",
+          "fixture": "tests/project_adoption/test_native_review_permits.py"
+        }
+      ]
+    }
+  ]
+}

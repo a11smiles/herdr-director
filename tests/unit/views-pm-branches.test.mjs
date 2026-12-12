@@ -117,6 +117,20 @@ test("roadmap: every zoom, tasks, done, rows beyond the cap, and nothing schedul
   assert.match((await drawModel({ ...clearPicks, "pm.tab": "roadmap", "rm.done": true })).text, /No item has/);
 });
 
+test("items with no status, no iteration and no estimate still draw in every tab, and bars say 'No status'", async () => {
+  const p = rich({ iterations: [], items: 12 });
+  for (const it of p.items) { it.status = null; it.estimate = null; it.iteration = null; it.parent = null; it.start = day(-2); it.target = day(3); }
+  p.items[0].status = "In Progress";
+  const tips = [];
+  for (const tab of ["roadmap", "graphs", "deps"]) {
+    const r = await drawModel({ ...clearPicks, "pm.tab": tab, "pm.metric": "points", "rm.tasks": true }, {}, false);
+    assert.ok(r.text.length > 0);
+    const { walk } = await import("../render/el.mjs");
+    walk(r.tree, (st) => { for (const [n, a] of st.calls) if (n === "tooltip") tips.push(a[0]); });
+  }
+  assert.ok(tips.some((t) => / · No status$/.test(t)), "a bar with no status says so");
+});
+
 test("the page waits for a project, shows 'Preparing…', and an error from the model builder", async () => {
   fixture("bare");
   assert.ok(draw(pm).tree);

@@ -2,7 +2,7 @@
 
 --gate reads ordered gate rows from project.json; --e2e reads its optional e2e
 check. --pool <name>, the reviewer's pool, gives every check exactly the variables codex.environment holds, over
-the caller's, so no variable is typed on the command (#2301). --port-offset <n> sets the project's port-offset variable
+the caller's, so no variable is typed on the command. --port-offset <n> sets the project's port-offset variable
 for every check, as the heavy-run wrapper's does. Gate runs select affected test runners using preflight's declared inputs,
 retaining all runners when changed paths are unknown. Missing optional checks name their skips. Rows use the matrix's check
 contract and are validated before any command runs. End-to-end checks always
@@ -24,6 +24,7 @@ import concurrent.futures
 import contextlib
 import functools
 import importlib.util
+import json
 import os
 import re
 import signal
@@ -40,7 +41,22 @@ if os.path.basename(os.path.dirname(HERE))!=".process" or os.path.isfile(os.path
     from train_project import checkout_for
     CHECKOUT=checkout_for(HERE)
 TEST_SLOT = os.path.join(HERE, "test-slot")  # the kit's test entry point, beside this script
-project_tools = os.path.join(CHECKOUT, "tools", "check_runtime.py")
+def project_folder():
+    """scripts.projectFolder of the project's project.json (default "tools"): the repository folder of project-owned scripts."""
+    path = os.path.join(CHECKOUT, ".process", "project.json")
+    if not os.path.isfile(path):  # a missing file or a FIFO is refused later, with its own message
+        return "tools"
+    try:
+        with open(path) as stream:
+            found = json.load(stream)
+        found = found.get("scripts") if isinstance(found, dict) else None
+        name = found.get("projectFolder", "tools") if isinstance(found, dict) else "tools"
+    except (OSError, ValueError):
+        return "tools"
+    return name if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_-]+", name) else "tools"
+
+
+project_tools = os.path.join(CHECKOUT, project_folder(), "check_runtime.py")
 runtime_path = project_tools if os.path.isfile(project_tools) else os.path.join(CHECKOUT, ".process", "project", "check_runtime.py")
 try:
     for name, path in (("preflight", os.path.join(CHECKOUT, ".claude", "scripts", "preflight.py")),
@@ -82,7 +98,7 @@ def run_runner(check, path, log, cancel=None):
             with open(log, "wb") as f:
                 f.write(("%s, so the real git can't be put first on PATH\n" % error).encode())
             return False
-    # Each runner takes a test-suite slot of its own (#2601), so one invocation never exceeds the machine's limit,
+    # Each runner takes a test-suite slot of its own, so one invocation never exceeds the machine's limit,
     # whichever entry point reached this file; a run already inside a held slot nests as test-slot's docstring says.
     # --same-group keeps the runner in this script's process group, as it was before test-slot, so the group kill that
     # ends a stopped run still ends its runners.

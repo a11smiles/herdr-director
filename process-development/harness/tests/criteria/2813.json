@@ -1,0 +1,51 @@
+{
+  "issue": 2813,
+  "requirement": 2811,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given the two original #2808 defects, when checking readiness, then refuse both the original title and a paraphrase without “and”; name the slow-driver cleanup and first-signal handling as independent outcomes.",
+      "receiptKey": "criterion/2813/1/049730555fd07cd317173014705aaab8f8febcc39ffba279a27467ce87bf688e",
+      "scenarios": [
+        {
+          "case": "test_requirement_review.LiveRequirementReviewTests.test_2808_outcomes_survive_rewording_and_positive_negative_cases_stay_together",
+          "fixture": "tests/provider/test_requirement_review.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a single behavior with positive and negative tests, when checking its scope, then accept it. Exercise both Requirement and Task fixtures.",
+      "receiptKey": "criterion/2813/2/7e397171311d2323be765f3fc4ec2a7d1dbde79d8eba3d32c3d7b46c72c88be4",
+      "scenarios": [
+        {
+          "case": "test_requirement_review.LiveRequirementReviewTests.test_2808_outcomes_survive_rewording_and_positive_negative_cases_stay_together",
+          "fixture": "tests/provider/test_requirement_review.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given a Planned item edited to add a second outcome, when normal dispatch rechecks it, then refuse; after a split, verify every original criterion has a delivery owner. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2813/3/71bf619afef02b05392893e5a4bba770e2591a4193ec911ecc9434dd479b4c1e",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_current_parent_coverage_holds_only_affected_work_and_changed_task_cannot_start_under_an_old_scope",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        },
+        {
+          "case": "test_analyst.AnalystTests.test_signed_worker_gap_survives_restart_and_edited_scope_can_use_only_remaining_turns",
+          "fixture": "tests/unit/test_analyst.py"
+        },
+        {
+          "case": "test_requirement_review.LiveRequirementReviewTests.test_original_2808_delivery_criteria_are_assigned_to_the_correct_native_tasks_after_split",
+          "fixture": "tests/provider/test_requirement_review.py"
+        },
+        {
+          "case": "test_split_coverage.SplitCoverageTests.test_narrowed_source_and_new_sibling_preserve_every_outcome_and_criterion_once",
+          "fixture": "tests/unit/test_split_coverage.py"
+        }
+      ]
+    }
+  ]
+}

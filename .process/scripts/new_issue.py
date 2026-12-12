@@ -4,20 +4,20 @@ every field back. Run through new-issue.sh.
 Arguments: `<title> <body-file> <Todo|Planned|Asked>`, always the first three whatever they start with, then
 `--kind <Feature|Requirement|Task|Bug|Question> --milestone <title> --label <name> [--label <name>]... [--parent <n>]
 [--blocked-by <n>]... [--tasks <n>]` (USAGE). The kind is case-sensitive and becomes the issue type; a Bug also gets the `bug` label
-and a Question the `question` label (#1693), whether or not it is supplied, once each (an automatic label doesn't
+and a Question the `question` label, whether or not it is supplied, once each (an automatic label doesn't
 satisfy the required --label, and every label must exist in the repository). --milestone is an open milestone's title.
 --parent is required for a Task, Requirement or Question and refused for a Feature or Bug (the hierarchy rule); the
 parent and each --blocked-by (repeated, never a comma list) are plain issue numbers of the registered repository, open
 issues that aren't pull requests, a URL or another repository is refused, a blocker isn't repeated or the parent. The
-iteration is computed, never supplied (#2312, #2335): any `--iteration*` option, in any case, is refused, naming the
-rule that only a Task of a Requirement under work is placed in the current iteration (#2337).
+iteration is computed, never supplied: any `--iteration*` option, in any case, is refused, naming the
+rule that only a Task of a Requirement under work is placed in the current iteration.
 The current iteration is the one of the project's Iteration field whose dates contain today (the machine's local
 calendar date; its start day is inside, its end day is not); a date in none is refused naming it, before the create,
 whenever a rule needs the current iteration. iteration_for(kind, labels, parent, ordered, day, counts, cap, tasks) reads
 nothing and returns (the iteration title or None for the backlog, the rule); its rules, first match wins: a Task or
 Question takes its Parent's iteration, whatever the parent's kind (the backlog when it has none), never refused for
 capacity, except that when the parent's iteration is the current one only a Task whose parent is a Requirement is
-placed in it and anything else is refused naming the rule, before the create (#2337; a day in no iteration has no
+placed in it and anything else is refused naming the rule, before the create (a day in no iteration has no
 current iteration, so the parent's iteration stands then); a Feature goes to the backlog (only the product owner
 assigns it an iteration); a Bug goes to current + 2; a Requirement labeled `stream:security` goes to current + 1
 (even with `debt`); one labeled `debt` goes to current + 3; one whose parent is a Feature goes to the Feature's
@@ -50,7 +50,7 @@ its furthest Requirement has changed, at most 3 reads in all, and the Feature is
 another iteration is then set to the Feature's, read back and printed as `#<question> Iteration: <title> (rule: ...)`
 (a Requirement's own Questions don't follow). Before either write, the Feature step checks the target against the
 project's calendar. A current-iteration target stops the step with exit 3, naming the rule and the created Requirement
-(#2337). A Question is a sub-issue whose type is tracker.questions.type or that has
+. A Question is a sub-issue whose type is tracker.questions.type or that has
 the labels.question label (set_status.is_question). Every sub-issue is identified by its repository and number: one of
 another repository is set and read back there and printed as `owner/name#n`, and a Requirement of another repository
 counts toward the furthest iteration. A Question that is not on project 2 is never added to it: the other Questions
@@ -58,7 +58,7 @@ are settled first and then the step is exit 3 naming it, to add it to the projec
 Resolved and its Iteration to the Feature's, and read both back. A failure of that step is exit 3 naming the Feature or
 the Question, the Requirement and its URL, to set the Iteration by hand.
 
-Blockers stay inside their boundary (#2338), checked before the create from reads of each blocker and of each blocker's
+Blockers stay inside their boundary, checked before the create from reads of each blocker and of each blocker's
 parent (a failed read is exit 3): a Task is blocked only by a Task under the same Requirement, and a Requirement only
 by a Requirement under the same Feature; any other blocker is refused (exit 2, nothing created) with `--blocked-by <b>
 is a <kind> under <parent or no parent>; a <kind> is blocked only by a <kind> under the same <Requirement|Feature>
@@ -127,7 +127,7 @@ Labels, Parent, Blocked-by, Project, Iteration (`none (backlog)` for none) and M
 returns [(field, expected, actual)] for each field that is empty or different (labels and blockers as sets; an expected
 none matches only none); each is printed as `new-issue: #<n> (<url>) <Field> is <actual>, expected <expected>`, then
 a line naming the fields to edit on the issue, because set-status.sh finishes only the Status. read_back and compare
-are reused by #2313, #2335, #2336 and #2362. gh sets the type, parent and blockers after it creates the issue and
+are reused by the other filing scripts. gh sets the type, parent and blockers after it creates the issue and
 prints the URL last: a create that fails, or prints something other than one issue URL, exits 3 saying an issue with the
 title may exist (check the repository before retrying), and one that prints the URL and exits nonzero is read back with
 every field not as asked named, unless that exit is a rate limit: then the Created line is printed and the run exits 75
@@ -139,7 +139,7 @@ or invalid input, all before anything is created; or, after the Created line, th
 open and off the project); 3 a gh call failed or returned unexpected output, the printed URL isn't an issue in
 the registered repository, or a field read back differs (after creation, the line names the issue and what to do with
 it: finish the Status with set-status.sh, or edit the fields named on the issue; never rerun new-issue.sh); 75 a
-rate limit (gh's exit 75 or its rate-limit text, as set_status.rate_limited classifies it, #2362): the run ends at once,
+rate limit (gh's exit 75 or its rate-limit text, as set_status.rate_limited classifies it): the run ends at once,
 after its `new-issue: <line>` (naming, after a Created line, the issue and what to finish), with no further gh call and
 no later entry of a --many run; 129, 130 or 143 a SIGHUP, SIGINT or SIGTERM (set_status.install_interrupt, installed
 before main runs) ended it on one line, `new-issue: interrupted by <signal>`, after the running gh's whole process group
@@ -149,7 +149,7 @@ Several issues in one run: `new-issue.sh --many <file>`, exactly two arguments (
 non-empty array of argument lists, each list the arguments of one single run (`<title> <body-file> <status> --kind ...`).
 A `--parent` value `@k` names the k-th issue (from 1) filed earlier in the same run; any other `@` form, or a forward or
 self reference, is refused. The file may instead be a JSON object `{"lookups": {"project": <P>, "iterationField": <I>},
-"entries": [...]}` (#2362): <P> is the projectV2 answer of set_status.PROJECT_QUERY (`id`, `field.id`, `field.options[]`
+"entries": [...]}`: <P> is the projectV2 answer of set_status.PROJECT_QUERY (`id`, `field.id`, `field.options[]`
 with `id` and `name`) and <I> the `field` answer of ITERATION_QUERY (`id`, `configuration.iterations[]` and
 `configuration.completedIterations[]`, each with `id`, `title`, `startDate` and `duration`); a bad or missing lookup
 prints MANY_USAGE and `new-issue: --many lookups.<key> <reason>` (exit 1, no gh call). The project lookup is reused.
@@ -214,8 +214,8 @@ PARENTED = ("Requirement", "Task", "Question")  # the kinds that need a parent; 
 TYPE_LABELS = {"Bug": "bug", "Question": set_status.QUESTION_LABEL}
 OPTIONS = ("--kind", "--milestone", "--label", "--parent", "--blocked-by", "--tasks")
 ITERATION = ("%s: the iteration is computed from the kind, labels and parent, never supplied; only the product owner "
-             "sets one by hand on the project (#2312, #2335); nothing but a Task of a Requirement under work is placed "
-             "in the current iteration (#2337)")
+             "sets one by hand on the project; nothing but a Task of a Requirement under work is placed "
+             "in the current iteration")
 NOT_PLAIN = ("%s %s is not a plain issue number of " + set_status.REPOSITORY
              + " (a URL, another repository or any other form is refused)")
 CREATED = "Created #%d: %s"
@@ -260,14 +260,14 @@ ITERATION_QUERY = """query($owner: String!, $number: Int!, $iterationField: Stri
   } }
 }""" % (set_status.OWNER_FIELD, ITERATION_SELECTION)
 CAPPED = ("Requirement", "Bug")  # the kinds the capacity rule places; a Task or Question is never refused for capacity
-CAP_KEY = "tracker.iterationTaskCap"  # the per-iteration Task cap, in .process/project.json (#2336)
+CAP_KEY = "tracker.iterationTaskCap"  # the per-iteration Task cap, in .process/project.json
 TASKS = re.compile(r"[1-9][0-9]{0,8}")
 NO_ROOM = "backlog, no iteration at or after it has room"
 FEATURE_STEP = "a Feature's iteration is its furthest Requirement's"
 QUESTION_STEP = "a Question's iteration is its parent's"
-# The refusal of anything but a Task of a Requirement whose parent is in the current iteration (#2337).
+# The refusal of anything but a Task of a Requirement whose parent is in the current iteration.
 CURRENT_ONLY = ("%s of #%d: the parent's iteration %s is the current iteration; nothing but a Task of a Requirement "
-                "under work is placed in it, only the product owner adds anything else (#2337)")
+                "under work is placed in it, only the product owner adds anything else")
 QUESTION_STATUSES = "Asked, Answered or Resolved"  # the Status a Question holds on the project (.process/workflows/questions.md)
 FEATURE_ATTEMPTS = 3  # the most reads the Feature step makes of a Feature before it gives up (another run keeps changing it)
 SUB_ISSUES_QUERY = """query($owner: String!, $name: String!, $number: Int!, $after: String) {
@@ -318,7 +318,7 @@ Children = collections.namedtuple("Children", "iteration requirements questions 
 # One sub-issue of a Feature: its repository (owner/name), number, Iteration on project 2 (or None) and its item's ID on
 # project 2 (None when it isn't on the project).
 Child = collections.namedtuple("Child", "repository number iteration item")
-# The kind of the parent a Task or a Requirement's blockers must share (#2338): a Task's under one Requirement, a
+# The kind of the parent a Task or a Requirement's blockers must share: a Task's under one Requirement, a
 # Requirement's under one Feature.
 BOUNDARY = {"Task": "Requirement", "Requirement": "Feature"}
 NO_BLOCKERS = "The new Requirement is created with no blockers"
@@ -868,7 +868,7 @@ def iteration_for(kind, labels, parent, ordered, day, counts, cap, tasks):
     considered), the cap and the Tasks the Requirement or Bug holds (None for the other kinds). It reads nothing else:
     the parent and the iterations are read first. The rules, first match wins: a Task or Question takes its parent's
     iteration and is never refused for capacity, but a parent's iteration that is the current one (is_current) is a
-    Refusal naming the rule unless the issue is a Task whose parent is a Requirement (#2337); a Bug and each
+    Refusal naming the rule unless the issue is a Task whose parent is a Requirement; a Bug and each
     Requirement go to the first iteration with room from their target (with_room); a Feature goes to the backlog."""
     if kind in ("Task", "Question"):
         if parent.iteration is None:
@@ -1044,8 +1044,7 @@ def task_criteria(text):
 
 
 def train_merge_refusal(kind, text):
-    """The refusal message for the first criterion of a Task body that refers to the train merge, else None (#2450;
-    definition-of-complete.md rule 7). A criterion refers to it when its outcome, the text after its first "then" (all
+    """The refusal message for the first criterion of a Task body that refers to the train merge, else None (definition-of-complete.md rule 7). A criterion refers to it when its outcome, the text after its first "then" (all
     of it when it has none, wrapped lines joined), has the word "train" and a form of "merge", in any case; there is no
     exemption for negation, Done or wording, and its Given and when parts are never checked. Criteria are the numbered
     lines under the `### Acceptance criteria` heading."""
@@ -1236,7 +1235,7 @@ def plan_iteration(spec, parent):
     field is read once per run, whatever the kind, and its iterations are used unless the kind needs none (a Feature, or
     a Task or Question whose parent has no iteration). A date in no iteration is refused (a Refusal) by the rule that
     needs the current iteration, before the create, and so is anything but a Task of a Requirement whose parent is in
-    the current iteration (#2337). The Feature step is for a Requirement of a Feature that gets an
+    the current iteration. The Feature step is for a Requirement of a Feature that gets an
     iteration."""
     field = iteration_field()
     needs_field = not (spec.kind == "Feature" or (spec.kind in ("Task", "Question") and parent.iteration is None))
@@ -1433,10 +1432,10 @@ def fail(reason):
 
 
 def check_feature_target(issue, furthest, ordered):
-    """Raise a Failure before a Feature-step write targeting the current iteration (#2337)."""
+    """Raise a Failure before a Feature-step write targeting the current iteration."""
     if is_current(furthest, ordered, today()):
         fail("%s's furthest Requirement's iteration %s is the current iteration; new-issue.sh never writes it "
-             "(nothing but a Task of a Requirement under work is placed in the current iteration, #2337)"
+             "(nothing but a Task of a Requirement under work is placed in the current iteration)"
              % (issue, furthest))
 
 
@@ -1835,7 +1834,7 @@ def verify_iteration_lookup(supplied_field):
     if difference is not None:
         print("new-issue: --many lookups.iterationField does not match the project's Iteration field (%s); "
               "the current iteration comes from the project, and nothing but a Task of a Requirement under work "
-              "is placed in it (#2337)" % difference[1], file=sys.stderr)
+              "is placed in it" % difference[1], file=sys.stderr)
         return 2
     return 0
 

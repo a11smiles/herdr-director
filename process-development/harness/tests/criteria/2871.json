@@ -1,0 +1,36 @@
+{
+  "issue": 2871,
+  "requirement": 2871,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a launch or resume instruction, when reporting started, then require a fresh acknowledgment of that specific issue and dispatch attempt from the intended worker. A successful send, an input prompt containing the text, and activity belonging to an earlier turn all leave the attempt pending.",
+      "receiptKey": "criterion/2871/1/1e2c26b8b7b2c2feadd4707ada18ce0c86e2efd564bbc5a96985812c77138056",
+      "scenarios": [
+        {
+          "case": "test_herdr_reconcile.HerdrReceiptTests.test_crashed_sender_recovers_exact_existing_terminal_without_worker_ack",
+          "fixture": "tests/integration/test_herdr_reconcile.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a missing acknowledgment, when the configured acknowledgment deadline expires, then reconcile the worker and deliver once if receipt can safely be ruled out; otherwise surface unconfirmed delivery to the Director. A late acknowledgment or restart must never create a second assignment.",
+      "receiptKey": "criterion/2871/2/65488ba133d97bb355ae0574c4f08a46b54b2df349f73b873fde330f6fa8a191",
+      "scenarios": [
+        {
+          "case": "test_monitor.MonitorTests.test_ack_deadline_reconciles_only_a_provably_unsent_assignment",
+          "fixture": "tests/unit/test_monitor.py"
+        },
+        {
+          "case": "test_effects.EffectsTests.test_restart_after_reservation_before_transport_claim_can_send_once",
+          "fixture": "tests/unit/test_effects.py"
+        },
+        {
+          "case": "test_herdr_reconcile.HerdrReceiptTests.test_crashed_sender_recovers_exact_existing_terminal_without_worker_ack",
+          "fixture": "tests/integration/test_herdr_reconcile.py"
+        }
+      ]
+    }
+  ]
+}

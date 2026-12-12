@@ -1,6 +1,5 @@
-"""PreToolUse hook core (Agent|SendMessage): refuse an "about HH:MM" time in a message or prompt (#433, P1-75), and
-a "received by HH:MM" time written after an agent message arrived without a new lone `date` call (#453, P1-77,
-P1-78). Run through message-times.sh.
+"""PreToolUse hook core (Agent|SendMessage): refuse an "about HH:MM" time in a message or prompt, and
+a "received by HH:MM" time written after an agent message arrived without a new lone `date` call. Run through message-times.sh.
 
 The input on stdin must be a JSON object with an object tool_input; anything else exits 2 with UNREADABLE on
 stderr. A tool other than exactly Agent or SendMessage exits 0. For Agent it checks prompt and description; for
@@ -9,7 +8,7 @@ object or array value is checked; numbers, booleans and null are ignored. In eac
 line (three backticks at column 0, any info string after them) and the next fence line are exempt; an unterminated
 fence exempts nothing. A match of PATTERN prints MESSAGE to stderr and exits 2.
 
-Otherwise, a match of TRIGGER, a "received by HH:MM" time (#453), checks the session transcript named by the input's
+Otherwise, a match of TRIGGER, a "received by HH:MM" time, checks the session transcript named by the input's
 transcript_path (R-PATH): it must be a regular file, never a link, and anything else exits 2 with
 TRANSCRIPT_UNREADABLE. Only its last TAIL bytes are read, without the first line when the read starts after byte 0;
 lines that aren't JSON objects are skipped. In line order, never by timestamp, the call passes when the last lone

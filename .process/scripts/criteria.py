@@ -1,4 +1,4 @@
-"""Acceptance criteria as checkboxes that only QA ticks (#2316). Run through the `criteria` wrapper beside it (or `python3 -I -B criteria.py`).
+"""Acceptance criteria as checkboxes that only QA ticks. Run through the `criteria` wrapper beside it (or `python3 -I -B criteria.py`).
 
 A task's criteria are the `- [ ] <n>. <text>` lines under its `### Acceptance criteria` heading. Only QA ticks or unticks
 a box, and only through `tick` or `untick`, which also record who ticked, the evidence and a hash of the criterion's

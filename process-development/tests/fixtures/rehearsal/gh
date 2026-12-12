@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Fake GitHub CLI for the start-to-train rehearsal. It answers only from the JSON fixture named by REHEARSAL_GH."""
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+FIXTURE = Path(os.environ["REHEARSAL_GH"])
+DATA = json.loads(FIXTURE.read_text())
+SLUG = DATA["repo"]
+OWNER, NAME = SLUG.split("/")
+
+
+def log(argv):
+    with (FIXTURE.parent / "gh-calls.log").open("a") as out:
+        print(" ".join(a if len(a) < 60 else a[:40] + "..." for a in argv), file=out)
+
+
+def issue(number):
+    return next(row for row in DATA["issues"] if row["number"] == number)
+
+
+def reply(value):
+    print(json.dumps(value))
+    sys.exit(0)
+
+
+def fields(argv):
+    result = {}
+    flag = iter(argv)
+    for item in flag:
+        if item in ("-f", "-F"):
+            key, _, value = next(flag).partition("=")
+            result[key] = value
+            if key.endswith("[]"):
+                result.setdefault("list:" + key, []).append(value)
+    return result
+
+
+def item_id(row):
+    return "ITEM_%d" % row["number"]
+
+
+def content(row, full=False):
+    value = dict(__typename="Issue", id="ISSUE_%d" % row["number"], number=row["number"], state=row.get("state", "OPEN"),
+                 createdAt=row["createdAt"], updatedAt=row["createdAt"],
+                 repository=dict(nameWithOwner=SLUG),
+                 closedByPullRequestsReferences=dict(totalCount=len(row.get("prs", [])), nodes=row.get("prs", [])[:1]),
+                 labels=dict(totalCount=len(row.get("labels", [])), nodes=[dict(name=n) for n in row.get("labels", [])]),
+                 issueType=dict(name=row["type"]),
+                 parent=None if row.get("parent") is None else dict(number=row["parent"], repository=dict(nameWithOwner=SLUG)))
+    if full:
+        value["body"] = row["body"]
+    return value
+
+
+def node(row, full=False):
+    iteration = row.get("iteration")
+    return dict(id=item_id(row), isArchived=False, content=content(row, full), project=dict(id=DATA["project"]["id"]),
+                status=dict(name=row["status"]),
+                iteration=None if iteration is None else dict(iterationId=iteration))
+
+
+def graphql(argv):
+    given = fields(argv)
+    query = given["query"]
+    if "orderBy" in query:
+        newest = sorted(DATA["issues"], key=lambda row: row["number"])[-1:]
+        reply(dict(data=dict(repository=dict(nameWithOwner=SLUG, issues=dict(totalCount=len(DATA["issues"]),
+                 nodes=[dict(number=row["number"]) for row in newest])))))
+    if "nodes(ids:$ids)" in query:
+        listed = []
+        for ident in given["list:ids[]"]:
+            row = issue(int(ident.split("_")[1]))
+            pulls = row.get("prs", [])
+            listed.append(dict(id=ident, number=row["number"], repository=dict(nameWithOwner=SLUG), issueType=dict(name=row["type"]),
+                               closedByPullRequestsReferences=dict(totalCount=len(pulls), pageInfo=dict(hasNextPage=False, endCursor=None),
+                                                                   nodes=[dict(p, id="PR_%d" % p["number"], repository=dict(nameWithOwner=SLUG),
+                                                                               state="OPEN", isDraft=False, baseRefName="main",
+                                                                               commits=dict(nodes=[])) for p in pulls]),
+                               comments=dict(pageInfo=dict(hasPreviousPage=False, startCursor=None),
+                                             nodes=[dict(id="C_%d_%d" % (row["number"], n), body=b) for n, b in enumerate(row.get("comments", []))])))
+        reply(dict(data=dict(nodes=listed)))
+    if "$item:ID!" in query:
+        row = issue(int(given["item"].split("_")[1]))
+        reply(dict(data=dict(node=node(row, True))))
+    if "projectItems" in query:
+        row = issue(int(given["issue"]))
+        reply(dict(data=dict(repository=dict(nameWithOwner=SLUG, issue=dict(number=row["number"], projectItems=dict(
+            nodes=[dict(isArchived=False, project=dict(number=DATA["project"]["number"], owner=dict(login=OWNER),
+                                                      field=dict(__typename="ProjectV2IterationField")),
+                        iteration=dict(title=DATA["iteration"]["title"]) if row.get("iteration") else None)],
+            pageInfo=dict(hasNextPage=False, endCursor=None)))))))
+    if "closedByPullRequestsReferences" in query and "$number: Int!" in query:
+        row = issue(int(given["number"]))
+        reply(dict(data=dict(repository=dict(issue=dict(closedByPullRequestsReferences=dict(
+            nodes=row.get("prs", []), pageInfo=dict(hasNextPage=False, endCursor=None)))))))
+    rows = DATA["issues"]
+    if "iterationField" in query:
+        listed = rows
+        base = dict(iterationField=dict(__typename="ProjectV2IterationField", configuration=dict(
+            iterations=[DATA["iteration"]], completedIterations=[])))
+    else:
+        wanted = given.get("filter", "").split(":", 1)[-1].strip('"')
+        listed = [row for row in rows if not wanted or row["status"] == wanted]
+        base = {}
+    cursor = int(given.get("cursor", "0"))
+    page = listed[cursor:cursor + DATA.get("pageSize", 100)]
+    more = cursor + len(page) < len(listed)
+    base["items"] = dict(totalCount=len(listed), pageInfo=dict(hasNextPage=more, endCursor=str(cursor + len(page)) if more else None),
+                         nodes=[node(row) for row in page])
+    reply(dict(data=dict(node=base)))
+
+
+def rest(path):
+    path = path.split("?")[0]
+    match = re.fullmatch(r"repos/%s/issues/(\d+)(/sub_issues|/dependencies/blocked_by|/comments)?" % re.escape(SLUG), path)
+    if not match:
+        sys.exit("fake gh: unsupported REST path " + path)
+    number, tail = int(match.group(1)), match.group(2)
+    row = issue(number)
+    if tail == "/sub_issues":
+        reply([dict(number=c["number"], state="open", type=dict(name=c["type"]), labels=[],
+                    url="https://api.github.com/repos/%s/issues/%d" % (SLUG, c["number"]))
+               for c in DATA["issues"] if c.get("parent") == number])
+    if tail in ("/dependencies/blocked_by", "/comments"):
+        reply([])
+    value = dict(number=number, state=row.get("state", "OPEN").lower(), title=row["title"], body=row["body"],
+                 type=dict(name=row["type"]), labels=[dict(name=n) for n in row.get("labels", [])],
+                 url="https://api.github.com/repos/%s/issues/%d" % (SLUG, number))
+    if row.get("parent") is not None:
+        value["parent_issue_url"] = "https://api.github.com/repos/%s/issues/%d" % (SLUG, row["parent"])
+    reply(value)
+
+
+def main(argv):
+    log(argv)
+    if argv[:2] == ["project", "view"]:
+        reply(dict(id=DATA["project"]["id"], number=DATA["project"]["number"]))
+    if argv[:2] == ["api", "graphql"]:
+        graphql(argv[2:])
+    if argv and argv[0] == "api":
+        rest(argv[1])
+    sys.exit("fake gh: unsupported command " + " ".join(argv))
+
+
+main(sys.argv[1:])

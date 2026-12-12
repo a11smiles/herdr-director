@@ -14,7 +14,7 @@ from unittest.mock import patch
 CORE = Path(__file__).resolve().parents[2] / "kit/adapters/claude/hooks/command-guard.py"
 SCRIPTS = {"state": "tools/state.sh", "openPr": "tools/open-pr.sh", "newIssue": "tools/new.sh",
            "editIssue": "tools/edit.sh", "setStatus": "tools/status.sh"}
-ASSIGNMENT = "Blocked by the command guard (#2301)"
+ASSIGNMENT = "Blocked by the command guard: a command may not set a variable"
 
 
 def run_guard(event, project, env=None):

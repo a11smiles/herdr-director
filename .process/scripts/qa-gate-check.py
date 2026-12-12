@@ -16,7 +16,7 @@ which gets STOP_WAIT seconds before it's killed, so Git removes the ref locks it
 - G16 (its checked part), G20: neither the body nor any line the PR adds holds a local absolute path (LOCAL_PATH).
 - G2, G12, G13, DoC 4: the QA tables (HEADER) hold one row for every `gate` id and for each `matrix` row QA runs
   (qa_matrix_ids: all of them, or, when the matrix names streams, the rows of the streams the closed task's labels name;
-  the rest of the matrix is Codex's full-matrix run on the train, #2303), each Head cell is the
+  the rest of the matrix is Codex's full-matrix run on the train), each Head cell is the
   head SHA, each Result's first word (RESULT_WORD) is in RESULTS, none is FAIL or BLOCKED (HOLDS), and each EXEMPT row
   has a double-quoted ruling in its Summary or Result cell (RULING).
 - DoC 9: on a PR into the default branch, the issues GitHub says the PR closes are the body's closing lines; on a PR
@@ -227,7 +227,7 @@ def ids(project, key):
 
 
 def qa_matrix_ids(project, closed, slug):
-    """The `matrix` ids QA must show a row for (#2303). A matrix with no `stream` field keeps every row QA's. Otherwise
+    """The `matrix` ids QA must show a row for. A matrix with no `stream` field keeps every row QA's. Otherwise
     QA's rows are the ones whose `stream` the closed task's labels name (labels.stream, as "stream:<name>"); every other
     row belongs to Codex's full-matrix run on the train before it merges into the default branch, so no row is required for it, and a task with no stream label needs
     none. An extra row for a Codex-only id is allowed."""
@@ -711,7 +711,7 @@ def check(number, red, root, delivery=True, expected=None):
         raise BadInput("gh pr view gave no head SHA")
     if expected is not None and head != expected:
         raise BadInput("PR #%s expected head %s, observed %s" % (number,expected,head))
-    # In a session of its own, so a stop signal reaches the fetch and Git removes the ref locks it took (#2889).
+    # In a session of its own, so a stop signal reaches the fetch and Git removes the ref locks it took.
     fetch = ["git", "-C", root, "fetch", "--quiet", "origin", branch, head]
     completed(fetch, lambda: stoppable(fetch, None))
     project = project_json(run(["git", "-C", root, "show", "origin/%s:.process/project.json" % branch])[1],

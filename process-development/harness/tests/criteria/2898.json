@@ -1,0 +1,36 @@
+{
+  "issue": 2898,
+  "requirement": 2898,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given four occupied slots under a cap of five, when manual resume and automatic refill compete for the last slot behind a test barrier, then exactly one dispatch reaches the transport. The loser stays eligible. Repeat at the cap and assert zero sends. Use the configured cap at admission.",
+      "receiptKey": "criterion/2898/1/c4feb2257ba824d70ddcc6c229a8835955b8069f02e0603f3f9a169944ef1ddf",
+      "scenarios": [
+        {
+          "case": "test_machine_admission.MachineAdmissionTests.test_manual_resume_and_refill_compete_for_slot_five_and_loser_stays_eligible",
+          "fixture": "tests/integration/test_machine_admission.py"
+        },
+        {
+          "case": "test_registration.RegistrationTests.test_register_from_two_clones_reuses_one_paused_project_with_existing_signer",
+          "fixture": "tests/unit/test_registration.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a claim whose send outcome is unknown after restart, when admission reconciles the claim, then count it until worker identity and assignment establish whether the slot is occupied. A stale status write, unrelated acknowledgment or elapsed timeout alone cannot release it. Count an acknowledged worker only once. A verified failed send releases the claim for the next eligible task.",
+      "receiptKey": "criterion/2898/2/7dac77650a8e9a7e08efd3066868c2d929f947884b27d64afa47b780990f70cc",
+      "scenarios": [
+        {
+          "case": "test_broker.BrokerTests.test_restarted_admission_counts_unknown_once_and_releases_only_proven_failure",
+          "fixture": "tests/unit/test_broker.py"
+        },
+        {
+          "case": "test_herdr_reconcile.HerdrReceiptTests.test_crashed_sender_recovers_exact_existing_terminal_without_worker_ack",
+          "fixture": "tests/integration/test_herdr_reconcile.py"
+        }
+      ]
+    }
+  ]
+}

@@ -22,7 +22,7 @@ they say "time argument ignored" on stderr. received appends "<stamp> <event> (r
 without reading or writing STATE.md, and prints only the stamp, for the brief. log appends "<stamp> <text>" to the
 event log, also without STATE.md, and prints nothing; its text follows the same one-line rule, so a pipe is refused.
 
-stalled (#422) reads STATE.md without the lock and writes nothing. For each Running agents row, in table order, it
+stalled reads STATE.md without the lock and writes nothing. For each Running agents row, in table order, it
 prints "<ID> <ROLE> <TASK> <n>m" when the row's <ID>.output file in $STATE_TASKS_DIR (the session's tasks folder,
 relative to the project folder) was last modified STALL_MINUTES or more whole minutes ago, following a symlink as
 `stat -L` does, and "<ID> <ROLE> <TASK> no output file" when there's no file there. It exits 0 when nothing is listed
@@ -34,13 +34,13 @@ agent-start --task <N>, right after <TASK>, sets issue N and each open ancestor 
 named, and the row is still added). The Status is set while the lock is held, after the new row and the
 line cap are checked and before STATE.md is written, so a refused row sets no Status and a Status set that fails or is
 refused adds no row: STATE.md is left byte for byte as it was (exit 2 when start-task refuses the task, else 3). A
-role ending in -developer needs --task (ruling Q5); without it agent-start is refused (exit 2) before the file is read.
+role ending in -developer needs --task; without it agent-start is refused (exit 2) before the file is read.
 
 stack-refresh fills Stack heads from `gh stack view --json`, or git's branch and HEAD, run in the project checkout, or
-in <TREE> when it's given (#423), such as a scratch worktree a stack is built in. The file written is still the
+in <TREE> when it's given, such as a scratch worktree a stack is built in. The file written is still the
 project's STATE.md, never <TREE>'s. A <TREE> gh and git can't run in is refused (exit 2) before gh runs.
 
-report <ID> <TURN> (#2479) saves the bytes on stdin as a report of the agent <ID>, a row of Running agents or Retired
+report <ID> <TURN> saves the bytes on stdin as a report of the agent <ID>, a row of Running agents or Retired
 agents, and says where. The folder is $PROCESS_SCRATCH_DIR/reports when that variable is set and not empty, else
 <project>/.plans/reports; a PROCESS_SCRATCH_DIR that isn't an existing folder is refused (exit 2) before anything is
 written. In this order: (0) STATE.md is read without the lock, and an <ID> that isn't a row is refused (exit 2,
@@ -55,7 +55,7 @@ made absolute. The event is appended only after STATE.md is replaced; if the app
 is put back (the log is never rewritten). If step 4 or 5 fails the new file is removed and STATE.md is
 unchanged (exit 3). stdout is the absolute path, then "sha256 <HEX>" of the bytes written.
 
-verdict <N> (#2488) saves the bytes on stdin as the reviewer's verdict comment on item N (a whole number from 1), as
+verdict <N> saves the bytes on stdin as the reviewer's verdict comment on item N (a whole number from 1), as
 save-verdict-comment.sh sends it, with report's folder, file rules, rollback and stdout, and no registry check: the
 file is verdict-<N>-<UTC YYYYMMDDTHHMMSSZ>-<8 hex digits>.md, the Pointers line "- Verdict comment of #<N>: <PATH>
 (sha256 <HEX>)" replaces the item's earlier one, or is appended, and "verdict #<N> <PATH> sha256 <HEX>" is appended
@@ -290,7 +290,7 @@ def queue_remove(sections, decision_id):
 def run(*args, timeout=None, cwd=None):
     """(exit code, stdout) of a command run in the folder `cwd`, or the project folder without one; a missing program
     or a folder it can't run in counts as a failure. Its stderr is discarded unread, and stdout is read as UTF-8
-    whatever the locale; stdout that isn't UTF-8 is a Failure. With a `timeout` in seconds (#429), see bounded_run."""
+    whatever the locale; stdout that isn't UTF-8 is a Failure. With a `timeout` in seconds, see bounded_run."""
     if timeout is not None:
         return bounded_run(args, timeout, cwd)
     try:
@@ -305,7 +305,7 @@ def run(*args, timeout=None, cwd=None):
 
 def bounded_run(args, timeout, cwd=None):
     """run() of `args` in the folder `cwd`, or the project folder without one, with stdin from /dev/null, in a
-    session and process group of its own (#429). When it runs
+    session and process group of its own. When it runs
     longer than `timeout` seconds, or the wait is stopped (Ctrl-C), the whole group is killed and the command reaped,
     so no process of the group is left; running longer is a Failure naming the command, and a stop goes on."""
     try:
@@ -394,7 +394,7 @@ def check_tree(tree):
 
 def stack_refresh(sections, tree=None):
     """Stack heads from the gh stack, or git's branch and HEAD, seen from the worktree `tree`, or else the project
-    checkout. STATE.md is the project's either way (#423)."""
+    checkout. STATE.md is the project's either way."""
     if tree is not None:
         check_tree(tree)
     rows = stack_rows(tree)
@@ -653,7 +653,7 @@ def main(args):
         # Ruling Q5: a developer starts on a planned task, so its Status is set with the row.
         if args[0] == "agent-start" and task is None and args[2].endswith(DEVELOPER_SUFFIX):
             raise Refused("%s is a %s role; start it with %s <N>" % (args[2], DEVELOPER_SUFFIX, TASK_OPTION))
-        # None: wait as long as it takes, as before #485, so there's no timeout exit code.
+        # None: wait as long as it takes, as before, so there's no timeout exit code.
         with locked(path, None):
             sections = load(path)
             log_lines = command(sections, *args[1:])

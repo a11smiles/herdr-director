@@ -1,0 +1,932 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "project.schema.json",
+  "title": "Process kit project values",
+  "description": "One project's values for the harness-neutral process kit in .process/. Generic kit files and scripts read these values instead of naming them. Only name, owners, labels and matrix are required; every other key is opt-in, and a project that doesn't have that capability leaves the key out.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "owners", "labels", "matrix"],
+  "properties": {
+    "stageTargets": {
+      "type": "object",
+      "description": "Project-specific harness and model selections for assigned agents.",
+      "propertyNames": {"enum":["director","refinement","plan","development","conformance","qa","completion","backlog-filing","question-sweep","coaching","requirement-review","prior-work-review","iteration-conflict-review","governor","security","delivery-review","train-provenance","promotion-provenance","principal-review"]},
+      "additionalProperties": {
+        "type":"object","minProperties":1,"additionalProperties":false,
+        "properties":{"harness":{"enum":["claude","codex","copilot"]},"model":{"type":"string","minLength":1,"pattern":"^[^-\\s]"}}
+      }
+    },
+    "legacyPlanDirectories": {"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1},"description":"Committed native plan-record directories to inspect at the exact head of an existing task PR during migration."},
+    "codeScanningBillingException": {"type":"boolean","description":"Accept a CodeQL or Analyze check refused before execution only when GitHub confirms the billing refusal on the exact PR head."},
+    "commitCheck": {
+      "type": "object",
+      "description": "Existing optional commit-check rules also read by the hot-files hook to identify the checked-out task. No identity default is supplied.",
+      "properties": {
+        "branch": {"type": "string", "description": "Existing full-match Python regular expression with one capture group for the positive task number. The hot-files hook requires it only when the requested path has a claim; absence then refuses because task identity cannot be established."}
+      }
+    },
+    "state": {
+      "type": "object", "additionalProperties": false,
+      "description": "Optional session registry configuration; omit it to skip state context and reminders.",
+      "properties": {
+        "file": {"type": "string", "default": ".plans/STATE.md", "description": "State registry path read by session-state and registry-reminder. Project default: .plans/STATE.md. When absent, skip state reads and reminders; independent coaching context remains."}
+      }
+    },
+    "scripts": {
+      "type": "object", "additionalProperties": false,
+      "description": "Optional command paths displayed as advice by hooks; never executed by these hooks. Omit to suppress that advice.",
+      "properties": {
+        "state": {"type": "string", "default": ".claude/scripts/state.sh", "description": "State-log command path for hook messages (full path or its basename in abbreviated reminders). Project default: .claude/scripts/state.sh. When absent, omit command advice."},
+        "startTask": {"type":"string","minLength":1,"description":"Registered task-start command. The broker runs it after signed plan approval and confirms the board result before development."},
+        "planRecord": {"type":"string","minLength":1,"description":"Native plan record implementation used to project an authenticated approval into the isolated task worktree for startTask."},
+        "openPr": {"type": "string", "default": ".claude/scripts/open-pr.sh", "description": "PR-opening command path for command-guard refusal advice. Project default: .claude/scripts/open-pr.sh. When absent, omit the command suggestion while retaining the refusal."},
+        "newIssue": {"type": "string", "minLength": 1, "default": ".claude/scripts/new-issue.sh", "description": "Opt-in: the project's issue-creation command, a path relative to the repository root. baseline-bugs runs it as `<newIssue> --many <file>` (a child process) to file every issue with its fields set and read back; the folder holding it also holds its new_issue.py. Without it baseline-bugs prints which key is missing and does nothing. command-guard names this path in refusal advice; when absent it omits the suggestion while retaining the refusal."},
+        "editIssue": {"type": "string", "default": ".claude/scripts/edit-issue.sh", "description": "Issue-editing command path for command-guard refusal advice. Project default: .claude/scripts/edit-issue.sh. When absent, omit the command suggestion while retaining the refusal."},
+        "setStatus": {"type": "string", "default": ".claude/scripts/set-status.sh", "description": "Status-setting command path for command-guard refusal advice. Project default: .claude/scripts/set-status.sh. When absent, omit the command suggestion while retaining the refusal."}
+      }
+    },
+    "$schema": {
+      "description": "Path to this schema, for editors.",
+      "type": "string"
+    },
+    "productOwnerLogin": {
+      "description": "The product owner's GitHub login. A PR comment from this account may record a delivery exemption that delivery-check accepts (see .process/project/delivery-exemptions.md).",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$"
+    },
+    "name": {
+      "description": "The project's short name.",
+      "type": "string",
+      "minLength": 1
+    },
+    "repository": {
+      "description": "Where the project's issues and pull requests live.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["host", "slug", "defaultBranch"],
+      "properties": {
+        "host": { "description": "The code host, for example github.", "type": "string", "minLength": 1 },
+        "slug": { "description": "The repository's path on its host: owner/name, or a nested group path such as group/subgroup/name.", "type": "string", "pattern": "^[^/\\s]+(/[^/\\s]+)+$" },
+        "defaultBranch": { "description": "The trunk that task branches start from and merge into.", "type": "string", "minLength": 1 }
+      }
+    },
+    "tracker": {
+      "description": "The board that holds each issue's status. Opt-in: leave it out when status lives somewhere the kit doesn't read.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "owner", "number", "statusField", "statuses", "scriptSetBy", "completion", "questions", "iterationTaskCap"],
+      "properties": {
+        "kind": { "description": "The board type, for example github-project.", "type": "string", "minLength": 1 },
+        "openStatuses": {"type": "array", "items": {"type": "string"}, "default": ["In Progress", "Not Ready"], "description": "Exact statuses permitting developer dispatch. Project default: In Progress and Not Ready. When absent, dispatch-status skips task parsing and gh with no output; a present empty list permits no status."},
+        "owner": { "description": "The account or organization that owns the board.", "type": "string", "minLength": 1 },
+        "number": { "description": "The board's number. Its ids are looked up from the owner and number at run time, never stored.", "type": "integer", "minimum": 1 },
+        "title": { "description": "The board's title.", "type": "string" },
+        "statusField": { "description": "The single-select field that holds status.", "type": "string", "minLength": 1 },
+        "iterationField": { "description": "The iteration field new-issue.sh places issues in; defaults to Iteration when absent.", "type": "string", "minLength": 1 },
+        "doneStatus": { "description": "Optional: the status name that means Done; default Done.", "type": "string", "minLength": 1 },
+        "iterationTaskCap": { "description": "The most Tasks, open and closed, one iteration holds. Required: new-issue.sh reads it to place every Bug and Requirement and refuses a missing, non-integer or non-positive value before it creates anything.", "type": "integer", "minimum": 1 },
+        "requirementSizing": {"type":"boolean","description":"Verify the ten direct Task limit and shared iteration for each Requirement before managed work starts."},
+        "requirementCoverage": {"type":"boolean","description":"Require a current Business Analyst assessment of native Requirement and Task criteria before development or an In Progress write."},
+        "statuses": {
+          "description": "Every status, in workflow order, with who may set it.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "setBy"],
+            "properties": {
+              "name": { "description": "The status option's exact name.", "type": "string", "minLength": 1 },
+              "setBy": {
+                "description": "The owners (keys of owners) who may set it.",
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "refusal": { "description": "Opt-in: what the status script prints when asked to set this status and it isn't one of scriptSetBy's owners' to set; a default naming setBy when left out. The script's own floor (Done, Ready, Not Ready, Answered) always prints its own text.", "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "scriptSetBy": {
+          "description": "The owners (keys of owners) the status script acts for. It sets only statuses whose setBy names one of them and refuses the rest, and never sets Done, Ready, Not Ready or Answered whatever this says. Required: a tracker without it makes the script exit 1.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "completion": {
+          "description": "The status that needs finished sub-issues, and which statuses count as finished (none may come before the completion status in statuses). Required: a tracker without it makes the status script exit 1.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "finished"],
+          "properties": {
+            "status": { "description": "The status name (one of statuses) that is refused while a sub-issue isn't finished.", "type": "string", "minLength": 1 },
+            "finished": {
+              "description": "The status names (of statuses) a sub-issue may hold for the parent to be set to the completion status.",
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "questions": {
+          "description": "How question issues are told apart and which statuses only they take. Required: a tracker without it makes the status script exit 1.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "statuses"],
+          "properties": {
+            "type": { "description": "The issue type name that marks a question issue (labels.question marks one by label).", "type": "string", "minLength": 1 },
+            "statuses": {
+              "description": "The status names (of statuses) that only a question takes, and a question takes only these.",
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    "owners": {
+      "description": "Who owns what: each key is a role or person, each value the things only that owner does or decides.",
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "items": { "type": "string", "minLength": 1 }
+      }
+    },
+    "labels": {
+      "description": "The issue labels the kit applies or checks.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "description": "Exactly one of these on each issue.", "$ref": "#/definitions/labelList" },
+        "area": { "description": "At least one of these on each issue, when the project uses areas.", "$ref": "#/definitions/labelList" },
+        "stream": { "description": "The workstream labels, when the project uses workstreams; each question issue carries one.", "$ref": "#/definitions/labelList" },
+        "streamDefault": { "description": "Opt-in: the stream label an issue gets when no stream manifest assignment lists its test's file (read by baseline-bugs); one of labels.stream.", "type": "string", "minLength": 1 },
+        "question": { "description": "The label that marks a question issue.", "type": "string", "minLength": 1 },
+        "blocked": { "description": "The label that marks an issue blocked on an unresolved decision.", "type": "string", "minLength": 1 },
+        "reserved": { "description": "Labels that exist but are never added to new issues.", "$ref": "#/definitions/labelList" },
+        "forbidden": { "description": "Labels never used, such as stage or workflow labels.", "$ref": "#/definitions/labelList" }
+      }
+    },
+    "matrix": {
+      "description": "The QA matrix: every check QA runs at a task's final head, one row each, in run order.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/definitions/check" }
+    },
+    "baselineCompare": {
+      "description": "Opt-in: the values baseline-compare reads. Without them it prints which key is missing and does nothing.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "qaMatrix": {
+          "description": "The project's qa-matrix command, a path relative to the repository root, run as `<qaMatrix> --ref <sha> --rows <id,...>`.",
+          "type": "string",
+          "minLength": 1
+        },
+        "bugLabel": {
+          "description": "The label of the Bug issue type; one of labels.type, which doesn't say which type label is the Bug.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "baselineBugs": {
+      "description": "Opt-in: the values baseline-bugs reads to file a Bug and Task children for each baseline failure with no open Bug. Without them (or without labels.streamDefault, scripts.newIssue, streamTests.manifest, streamTests.pathBase, tracker.iterationField or baselineCompare) it prints which key is missing and does nothing.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "milestone": { "description": "The open milestone each filed issue gets.", "type": "string", "minLength": 1 },
+        "status": { "description": "The board Status each filed issue gets and is read back with; one of tracker.statuses.", "type": "string", "minLength": 1 },
+        "bugKind": { "description": "The issue type (the new-issue --kind) of a filed Bug.", "type": "string", "minLength": 1 },
+        "taskKind": { "description": "The issue type (the new-issue --kind) of a filed Task.", "type": "string", "minLength": 1 },
+        "bugTemplate": { "description": "The Bug body template, a path relative to the repository root; its fenced markdown block gives the sections of a filed Bug.", "type": "string", "minLength": 1 },
+        "taskTemplate": { "description": "The Task body template, a path relative to the repository root; its fenced markdown block gives the sections of a filed Task.", "type": "string", "minLength": 1 },
+        "taskLane": { "description": "The risk lane written in each filed Task's Context.", "type": "string", "minLength": 1 },
+        "taskBudgetMinutes": { "description": "The budget in minutes written in each filed Task's Context.", "type": "integer", "minimum": 1 }
+      }
+    },
+    "streamTests": {
+      "description": "Opt-in: where the project's mapping of test files to streams lives, read by the stream test runner and by baseline-bugs.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "manifest": { "description": "The stream manifest, a path relative to the repository root: JSON with `assignments` (stream, files) and `emptyStreams`.", "type": "string", "minLength": 1 },
+        "pathBase": { "description": "The repository folder the manifest's `files` paths are relative to; a test file under it is looked up without that prefix.", "type": "string", "minLength": 1 }
+      }
+    },
+    "matrixFixture": {
+      "description": "Optional round-owned fixture lifecycle. Only listed matrix rows consume its private environment; failed consumers block later consumers and cleanup runs once.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rows", "projectScript"],
+      "properties": {
+        "runDirectoryVariable": {
+          "description": "Environment variable that names the provisioned fixture directory for a row (project/test_environment.py:653–665 and scripts/row-runner.py:183–191).",
+          "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+        },
+        "rows": {
+          "description": "Unique IDs already present in matrix. Empty means no fixture is needed.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" }
+        },
+        "projectScript": {
+          "description": "Python adapter under the kit project directory, with provision/drop --repo and --output arguments.",
+          "type": "string",
+          "pattern": "^project/[A-Za-z0-9_-]+\\.py$"
+        },
+        "optionVariables": {
+          "description": "The variable each qa-matrix adapter option (--pool, --worker-metadata, --repository-metadata) also sets in the environment of the adapter and, for --pool, every row, so an adapter from an older revision still finds it.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "--pool": { "type": "string", "minLength": 1 },
+            "--worker-metadata": { "type": "string", "minLength": 1 },
+            "--repository-metadata": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "gate": {
+      "description": "Opt-in: the fixed gate steps the project's check runner runs after its script tests, in order.",
+      "type": "array",
+      "items": { "$ref": "#/definitions/check" }
+    },
+    "e2e": {
+      "description": "Opt-in: the end-to-end check run after discovered tests and any requested gate. The check runner always holds a heavy slot for this check.",
+      "$ref": "#/definitions/check"
+    },
+    "testSwitches": {
+      "description": "Opt-in: the test switches (build properties that turn tests on) the check at .process/scripts/check-test-switches.sh requires heavyRuns.optInProperties to accept for each test project. Leave it out when no test project has one; the check then skips, with no output.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projects", "pattern", "argument"],
+      "properties": {
+        "projects": { "description": "File patterns (glob, * ? [] and ** across folders) relative to the repository root, naming the test project files to read. Each is a relative path without .., a backslash, NUL or unencodable surrogate characters. Usable Unicode and filesystem surrogateescape forms remain valid; runtime also checks filesystem encoding. A pattern that matches no file is refused.", "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1, "pattern": "^[^\\u0000\\uD800-\\uDC7F\\uDD00-\\uDFFF]+$", "not": { "pattern": "^/|\\\\|(^|/)\\.\\.(/|$)" } } },
+        "pattern": { "description": "The switch's property name, with * for any characters (letters, digits, _ . -), compared in any case.", "type": "string", "pattern": "^[A-Za-z0-9_.*-]+$" },
+        "argument": { "description": "The argument the heavy-run wrapper must see for a switch, holding {name} once; {name} is the property name as the project file spells it.", "type": "string", "pattern": "^[^{}]*\\{name\\}[^{}]*$" }
+      }
+    },
+    "testSuites": {
+      "description": "Machine-wide test admission limits for kit entry points, including heavyRuns.wrapper. A caller waits and reports the reason while `slots` suites run or the one-minute load average exceeds `loadCeiling` (scripts/test_slot.py:231–275,407–440). The defaults are 3 and 30 (scripts/test_slot.py:61–62,126).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "slots": { "description": "The most test suites running on the machine at once.", "type": "integer", "minimum": 1, "default": 3 },
+        "loadCeiling": { "description": "The one-minute load average above which no test suite starts.", "type": "number", "minimum": 0, "default": 30 }
+      }
+    },
+    "heavyRuns": {
+      "description": "Opt-in: the wrapper that limits how many heavy commands run at once on the machine. Leave it out when every check can run in parallel. When invoked, heavy-lock reads this object on every launch, then optional machine overrides from heavy-lock.json in DIRECTOR_SETTINGS_DIR (an absolute folder outside the repository), or ~/.config/director expanded under the user's home when the variable is unset or empty. The machine file accepts only slots, reviewerSlots, timeZone, loadCeilings and lockDir; each missing key keeps the project value or the documented fallback. A missing file supplies no overrides.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["wrapper", "slots", "commands"],
+      "properties": {
+        "wrapper": {
+          "description": "The wrapper's nonempty relative path from the repository root, without NUL or unencodable surrogate characters. Whitespace, Unicode and filesystem surrogateescape bytes (U+DC80 through U+DCFF) remain valid. Invalid configuration is refused before taking or creating the lock; executable lookup errors still exit 127 when the command starts. Required by this schema when heavyRuns is present; without it, heavy-lock itself runs the supplied command directly.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!/)[^\\u0000\\uD800-\\uDC7F\\uDD00-\\uDFFF]+$"
+        },
+        "admissionModule": { "description": "Optional Python module implementing the wrapper's inherited_slots context manager and Failure exception (scripts/row-timing.py:152–160). The module must be a regular file directly inside the protected kit scripts directory (scripts/row-timing.py:135–143).", "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*\\.py$(?![\\s\\S])" },
+        "slots": { "description": "Total machine-wide heavy-run capacity, including exactly one reserved QA slot. The remaining slots are for development; a concurrent authenticated QA round has priority for the next free development slot. The machine settings override this value; the default is three.", "type": "integer", "minimum": 2 },
+        "lockDir": { "description": "The machine-wide lock's folder, an absolute path the same for every session on the machine, sandboxed or not; \"<uid>\" stands for the user's numeric ID. The machine settings file's lockDir overrides it. With neither, heavy-lock-<uid> in the system temp folder.", "type": "string", "pattern": "^/" },
+        "waitSeconds": { "description": "How many seconds a command waits for a slot by default: 1800 when omitted. The --wait argument overrides it; the machine settings file does not accept this key.", "type": "integer", "minimum": 0, "default": 1800 },
+        "reviewerEnv": {
+          "description": "Legacy environment marker data retained for compatibility. It grants no QA admission. Only an authenticated native qa-matrix issuer may use the reserved slot or overflow priority; setting these variables alone is a development run.",
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": { "minLength": 1, "pattern": "^[^=]*$" },
+          "additionalProperties": { "type": "string" }
+        },
+        "reviewerSlots": { "description": "Exactly one slot is reserved for authenticated QA, within slots rather than added to it. Project and machine overrides must both be one; the default is one.", "type": "integer", "const": 1 },
+        "timeZone": { "description": "The IANA time zone loadCeilings windows are read in; the machine settings file's timeZone overrides it. With neither, the machine's local time.", "type": "string", "minLength": 1 },
+        "loadCeilings": {
+          "description": "The load-ceiling table; the machine settings file's loadCeilings replaces it whole. A development run starts only while the 1-minute load average is at or below the ceiling of the first window holding the current time (the lowest ceiling in the table when none holds it). With neither table, no load ceiling applies.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from", "to", "ceiling"],
+            "properties": {
+              "from": { "description": "The window's start, HH:MM, included.", "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
+              "to": { "description": "The window's end, HH:MM, not included; earlier than from runs past midnight. It differs from from.", "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
+              "ceiling": { "description": "The highest 1-minute load average at which a development run starts.", "type": "number", "exclusiveMinimum": 0 }
+            }
+          }
+        },
+        "commands": {
+          "description": "The only commands the wrapper runs, each as an argument list; <relative path> stands for a relative path argument. Required by this schema when heavyRuns is present, with no default; heavy-lock delegates command validation to the wrapper.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/definitions/argv" }
+        },
+        "suite": {
+          "description": "Optional: the commands a Claude agent may not run through the wrapper, the whole suite and end-to-end runs, which Codex, CI and a caller outside a Claude session still run. `use` says what the agent runs instead; the refusal prints it. A project that leaves this out refuses nothing.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["commands", "use"],
+          "properties": {
+            "commands": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/argv" } },
+            "use": { "type": "string", "minLength": 1 }
+          }
+        },
+        "optInProperties": {
+          "description": "Per-target build properties: each key is a target path, each value one property argument that target may add, or a list of them. Optional wrapper configuration, with no heavy-lock default or machine override.",
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              { "type": "string", "minLength": 1 },
+              { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+            ]
+          }
+        },
+        "filterCharacters": {
+          "description": "Optional: per-target filter characters: each key is a target path (a relative .csproj or .sln path), each value the extra characters that target's --filter may hold. Leave it out when no target needs any; heavy-lock itself supplies no default or machine override.",
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "projectScript": { "description": "The project's own logic the wrapper can't take as data, a Python file under project/ from the kit folder: LOCK_ROOT (the machine-wide lock folder's parent), and pinned(command), environment(command) and check_dotnet() when the project pins a tool. Leave it out for the wrapper's default lock root and no configured pinned tool. Heavy-lock itself does not load this optional wrapper configuration or supply a default or machine override.", "type": "string", "pattern": "^project/[A-Za-z0-9_][A-Za-z0-9_./-]*$" }
+      }
+    },
+    "sqlPools": {
+      "description": "Opt-in: database server pools that tasks lease (pools) or a reviewer reserves (reviewerPool, reserved), so no two runs share a test server.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["variable", "namePattern"],
+      "properties": {
+        "variable": { "description": "The environment variable that selects a pool.", "type": "string", "minLength": 1 },
+        "namePattern": { "description": "A regular expression every pool name matches in full.", "type": "string", "minLength": 1 },
+        "containerPattern": { "description": "Optional, for pools that run as containers: a pool's container name, with <pool> and <kind> placeholders.", "type": "string", "minLength": 1 },
+        "kinds": { "description": "The server kinds each pool has.", "$ref": "#/definitions/labelList" },
+        "sessions": {
+          "description": "Optional, for a project whose sessions each own a long-lived pool instead of leasing one: those pool names. A project whose tasks lease pools (pools) leaves it out.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "pools": {
+          "description": "Opt-in: the fixed set of task pools that scripts/sql-lease leases in turn, one task at a time each, each name matching namePattern. Leave it out and sql-lease skips leasing.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "poolCount": {
+          "description": "The default number of pools, from the start of pools, that tasks may lease, at most the number of pools and at most 5 (the pool set is at most 5 task pools plus the reviewer's: with no poolCount, or after reviewerPool is left out, more than 5 leasable pools make sql-lease exit 2); the machine settings file's poolCount overrides it. Default: every pool.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5
+        },
+        "reviewerPool": {
+          "description": "The default pool reserved for the reviewer harness, never leased to a task, a name matching namePattern; the machine settings file's reviewerPool overrides it. Default: none.",
+          "type": "string",
+          "minLength": 1
+        },
+        "leaseDir": {
+          "description": "The project's lease folder for scripts/sql-lease, an absolute path; \"<uid>\" stands for the user's numeric ID. The machine settings file's leaseDir overrides it. Default, when neither file sets it: the system temporary folder (tempfile.gettempdir(), TMPDIR when set) joined with sql-lease-<uid>.",
+          "type": "string",
+          "pattern": "^/"
+        },
+        "server": {
+          "description": "Opt-in: how scripts/sql-lease creates a leased pool's containers when they are missing (and starts them when stopped) before the task's command runs. Needs containerPattern and kinds. The SA password is made fresh for each container created and reaches docker only through its environment.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["image", "memory", "sqlMemoryLimitMb", "readySeconds", "poolLabel", "kindLabel"],
+          "properties": {
+            "image": { "description": "The database server's image, pinned by digest.", "type": "string", "minLength": 1 },
+            "memory": { "description": "Each container's docker memory limit, such as 8g.", "type": "string", "pattern": "^[1-9][0-9]{0,5}[kmg]$" },
+            "sqlMemoryLimitMb": { "description": "The database engine's own memory cap in each container, in megabytes.", "type": "integer", "minimum": 1 },
+            "readySeconds": { "description": "How long a lease waits for each container to answer SQL before it refuses the run.", "type": "integer", "minimum": 1 },
+            "poolLabel": { "description": "The container label that names its pool; the fixtures check it.", "type": "string", "minLength": 1 },
+            "kindLabel": { "description": "The container label that names its kind.", "type": "string", "minLength": 1 }
+          }
+        },
+        "reserved": {
+          "description": "Pool values that select a fixed pair instead of a leased pool; each key is the value, each value what it selects.",
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "harnesses": {
+      "description": "Opt-in: the agent harnesses this project installs, each with its adapter folder and the stub paths it discovers.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "adapter"],
+        "properties": {
+          "name": { "description": "The harness's name.", "type": "string", "minLength": 1 },
+          "adapter": { "description": "Its folder under .process/adapters/.", "type": "string", "minLength": 1 },
+          "stubs": {
+            "description": "The discovery paths that hold thin stubs pointing into .process/.",
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "codex": {
+      "description": "Opt-in: the separate reviewer harness's settings, for a project that uses one.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role"],
+      "properties": {
+        "portOffsetVariable": {
+          "description": "Environment variable through which plain matrix rows receive their assigned port offset (scripts/row-runner.py:109,250–271).",
+          "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+        },
+        "checkoutSqlRowTools": {
+          "description": "Use this checkout's row-runner and row-timing in SQL fixture commands so the project supervisor can authenticate them and preserve their held descriptors.",
+          "type": "boolean"
+        },
+        "role": { "description": "What the reviewer does in the workflow.", "type": "string", "minLength": 1 },
+        "sets": { "description": "The tracker statuses only the reviewer sets.", "$ref": "#/definitions/labelList" },
+        "reviewer": { "description": "Optional: the owner, a key of owners, whose tracker.statuses the reviewer's set-verdict writes (the statuses whose setBy holds it). Leave it out and set-verdict is off.", "type": "string", "minLength": 1 },
+        "heavyRows": { "description": "Optional: the most heavy rows the merge train's matrix run (workflows/merge-train.md, scripts/row-runner) runs at once; it never runs more than heavy-lock's development slots either. Leave it out and it runs one at a time.", "type": "integer", "minimum": 1 },
+        "exclusiveRowGroups": {
+          "description": "Each optional shared resource names the matrix rows that require exclusive access for their entire run. The runner admits those rows in matrix order (scripts/row-runner.py:109–115,341–365).",
+          "type": "object",
+          "additionalProperties": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+        },
+        "splitRows": {
+          "description": "Optional: the matrix rows the merge train's matrix run (workflows/merge-train.md) splits across workers inside each row (scripts/suite-split), each id with how it splits: no keys for a dotnet row whose --filter lists its test classes; classes, the fully qualified test classes a dotnet row spreads over its workers, the last worker running every other test; or build, runner, shard, together, servers and manifest for a row split with its runner's shard option. Leave it out and no row splits.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "classes": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.]*$" } },
+              "paired": { "description": "Selects the test excluded from the ordinary split filters and the project-owned driver appended to the last worker (scripts/suite-split.py:165–173).",
+                "type": "object", "additionalProperties": false, "required": ["test", "driver"],
+                "properties": {
+                  "test": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.]+$" },
+                  "driver": { "type": "string", "pattern": "^\\.process/project/[a-z0-9-]+\\.sh$" }
+                } },
+              "build": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+              "runner": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+              "shard": { "type": "string", "minLength": 1 },
+              "together": { "type": "string", "minLength": 1 },
+              "servers": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["shard", "together"],
+                "properties": {
+                  "shard": { "type": "object", "additionalProperties": { "type": "string" } },
+                  "together": { "type": "object", "additionalProperties": { "type": "string" } }
+                }
+              },
+              "manifest": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }
+            }
+          }
+        },
+        "agents": {
+          "description": "Optional: the one list of Codex agents the kit keeps, each name with what runs as it. A Codex session declares one of these names as its agent (adapters/codex/declare-agent.md); leave it out and no Codex session can declare one.",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "environment": {
+          "description": "Environment variables the reviewer's runs set, so its heavy runs and servers never share a session's.",
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "sandbox": {
+      "description": "Opt-in: the harness sandbox rules the kit's scripts rely on.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["settings"],
+      "properties": {
+        "settings": { "description": "The settings file that holds the sandbox rules.", "type": "string", "minLength": 1 },
+        "writeProtected": {
+          "description": "Paths the sandbox must deny writes to, because scripts there run outside it.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "mirrors": {
+      "description": "Opt-in: the pairs of instruction files that scripts/check-mirrors compares. Leave it out when the project keeps one copy.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pairs": {
+          "description": "Each pair of copies to compare. Without pairs, check-mirrors says it skipped them and exits 0.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source", "mirror", "compare"],
+            "properties": {
+              "source": { "description": "The first copy, a path relative to the repository root. With one {name}, after a folder name and before text (agents/{name}.md, skills/{name}/SKILL.md), it stands for every file or folder of that name on either side; without it, one file.", "type": "string", "minLength": 1 },
+              "mirror": { "description": "The second copy, written like source, with {name} exactly when source has it.", "type": "string", "minLength": 1 },
+              "compare": { "description": "front-matter compares the text after the front matter; title compares the text after the first line.", "enum": ["front-matter", "title"] }
+            }
+          }
+        },
+        "placeholders": {
+          "description": "Text a substitutions form names as ${key}, so the substitutions file names no project. ${transcript-folder} is derived at run time (the main checkout's real path with / and . as -) and may not be set here.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[A-Za-z][A-Za-z0-9_-]*$", "not": { "const": "transcript-folder" } },
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "substitutions": {
+          "description": "The allowed wording differences between the copies: a path relative to the repository root, to a file like scripts/mirror-substitutions.json. The --substitutions option replaces it.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "hotFiles": {
+      "description": "Opt-in: files many tasks touch, as repository-relative paths; a session claims one with scripts/hot-files before editing it. Leave it out when the project has none.",
+      "$ref": "#/definitions/labelList"
+    },
+    "coaching": {
+      "description": "Opt-in: the role coaching files, for a project that keeps one coaching file per role. The coaching-only lane rule in definitions/risk-lanes.md applies only when this key is present.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["folder", "changelog"],
+      "properties": {
+        "folder": { "description": "The folder that holds the role coaching files, from the repository root, ending in /.", "type": "string", "pattern": "^[^/].*/$" },
+        "changelog": { "description": "The file that records each coaching change and each fix QA asked for.", "type": "string", "minLength": 1 },
+        "maxInstructionEdits": { "description": "Maximum agent or skill edits per review. Each mirrored pair counts once.", "type": "integer", "minimum": 0 },
+        "maxActiveItems": { "description": "Maximum active items in an edited role coaching file.", "type": "integer", "minimum": 1 }
+      },
+      "dependencies": {
+        "maxInstructionEdits": ["maxActiveItems"],
+        "maxActiveItems": ["maxInstructionEdits"]
+      }
+    },
+    "director": {
+      "description": "Opt-in: the Director's values. Leave it out when the project has no Director.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "settings": {
+          "description": "Project defaults for the Herdr Director. The settings reader applies the machine's director.json overrides at each use. Launch admission reads the PR, memory and GraphQL thresholds from these settings, the heavy-run limits from heavyRuns and heavy-lock.json, and SQL capacity from sqlPools and sql-lease.json. See scripts/launch-rules.md.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "iteration": { "description": "The iteration the Director takes Ready tasks from.", "type": ["string", "null"], "minLength": 1, "default": "MVP1" },
+            "openPrLimit": { "description": "The most open PRs that aren't Ready; at this count no task launches.", "type": "integer", "minimum": 1, "default": 3 },
+            "memoryFloorGiB": { "description": "The free memory, in GiB, that must remain for a task to launch.", "type": "number", "minimum": 0, "default": 8 },
+            "apiFloorPoints": { "description": "The repository host's API budget, in points, that must remain for a task to launch.", "type": "integer", "minimum": 0, "default": 1000 },
+            "stallMinutes": { "description": "Minutes without a status change, branch commit or comment after which an In Progress issue is stalled (exactly this many is not). At most a week.", "type": "integer", "minimum": 1, "maximum": 10080, "default": 30 },
+            "stallCheckMinutes": { "description": "Minutes that must pass since the actual time of the last stall check before the next one runs. At most a day.", "type": "integer", "minimum": 1, "maximum": 1440, "default": 15 },
+            "archiveOnFinish": { "description": "Whether to archive a finished task session when closing it. A false value retains its worktree.", "type": "boolean", "default": true },
+            "adapter": { "description": "The installed Herdr app supplies the project's Director session and managed worker terminals.", "type": "string", "const": "herdr", "default": "herdr" },
+            "acknowledgmentDeadlineSeconds": { "description": "Time before the broker reconciles an unacknowledged worker. Defaults to the project's stall time when set.", "type": "integer", "minimum": 1 },
+            "sessionCap": { "description": "Maximum occupied slots. Open sessions, idle sessions and outstanding launch reservations count toward admission.", "type": "integer", "minimum": 1, "default": 3 }
+          }
+        }
+      }
+    },
+    "portability": {
+      "description": "Opt-in: the terms the portability check refuses anywhere in .process/ outside project.json, project/ and the listed exclusions, matched case-insensitively.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["terms"],
+      "properties": {
+        "terms": {
+          "description": "The project's own names, tools, servers, ports and other specifics; generic kit files never contain any of them.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "exclude": {
+          "description": "Optional: deliberate fixtures and records the check skips, each a repository path under .process/ naming an existing file, or an existing folder written with a trailing slash. A malformed or stale entry fails the check.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^\\.process/(?!/)[^\\\\]+$" },
+          "uniqueItems": true
+        }
+      }
+    },
+    "review": {
+      "description": "Opt-in: what the review-scope and review-queue scripts read. Leave review.scopes, or review.queue, out and the script prints that the capability is off and exits 0.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "codeReviewer": { "description": "The code review bot login used by the completion check. Completion is refused without this value, with unresolved threads, or without a review on the current PR head.", "type": "string", "minLength": 1 },
+        "queue": {
+          "description": "Opt-in: what the review-queue script reads. Leave it, or either status, out and the script prints that the capability is off and exits 0.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "needsReviewStatus": { "description": "The name of the tracker status of items that wait for another review step; review-queue never lists an item in it. It must be a name in tracker.statuses.", "type": "string", "minLength": 1 },
+            "escalationAuthors": { "description": "GitHub logins authorized to publish plan escalation comments for this project. Omit for single-account operation.", "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+            "notReadyStatus": { "description": "The name of the tracker status a review sets when it finds problems; a comment holding it without a verdict marker is reported as the legacy verdict. It must be a name in tracker.statuses.", "type": "string", "minLength": 1 }
+          }
+        },
+        "scopes": {
+          "description": "An ordered list of scopes. review-scope matches each path a PR changed against every scope (a path can match several) and lists the checks of each scope it hit; a path no scope matches is listed as unmapped. The checks are candidates: the reviewer decides what to run.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "paths", "checks"],
+            "properties": {
+              "id": { "description": "The scope's name on its output line; each id is used once.", "type": "string", "minLength": 1 },
+              "paths": { "description": "Globs matched against the whole repository-relative path: ** is any number of whole folders, * and ? stay inside one name.", "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+              "docsOnly": { "description": "Optional, default false: when every changed path matches only scopes marked true, the output starts with the docs-only line.", "type": "boolean", "default": false },
+              "checks": {
+                "description": "The focused checks the scope lists as candidates for a path it matches.",
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["id", "command", "note"],
+                  "properties": {
+                    "id": { "description": "The check's name on the output line.", "type": "string", "minLength": 1 },
+                    "command": { "description": "The command, as an argument list that may hold <...> placeholders for the reviewer to fill. review-scope never runs it.", "$ref": "#/definitions/argv" },
+                    "note": { "description": "When and how to run or read the check; it never limits when the check runs.", "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "noStackSince": { "description": "Optional (trunk-check): an ISO 8601 time with an offset. A pull request created after it must share no commit with another open pull request; one created at or before it is not asked.", "type": "string", "minLength": 1 },
+        "deliveryCheck": { "description": "Optional (trunk-check): the project's delivery check as an argument list, run from the checkout's root; every <pr> in it is replaced by the pull request's number. Exit 0 passes, exit 2 reports problems, any other exit is unsettled.", "$ref": "#/definitions/argv" }
+      }
+    },
+    "train": {
+      "description": "Opt-in: the train scripts' values; omit it (or, for train-publish, its messages or dropStatus) and the script prints that the capability is off and exits 0.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "buildCommands": {
+          "description": "Ordered build-only argument vectors from the project train guide. The verifier reads these from the default branch.",
+          "type": "array", "minItems": 1,
+          "items": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+        },
+        "generatedFiles": {
+          "description": "Legacy exact paths protected by trunk-check, or train-assemble resolver objects. Command resolver paths are protected fnmatch patterns; keepBothRows entries merge editable history rows and do not prohibit edits. Train assembly requires every entry to have a resolver.",
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "type": "string", "minLength": 1 },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "oneOf": [{ "required": ["command"] }, { "required": ["keepBothRows"] }],
+                "properties": {
+                  "path": { "description": "An fnmatch pattern matched against a repository-relative path.", "type": "string", "minLength": 1 },
+                  "command": { "description": "An argv run from the train clone to regenerate the file; trunk-check never runs it.", "$ref": "#/definitions/argv" },
+                  "keepBothRows": { "description": "The section heading whose change-history table rows are combined from both sides; the file remains editable.", "type": "string", "minLength": 1 }
+                }
+              }
+            ]
+          }
+        },
+        "promotions": {
+          "description": "Sorted, distinct times of day (HH:MM, in timeZone) used to name the next train promotion.",
+          "type": "array", "minItems": 1,
+          "items": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" }
+        },
+        "timeZone": { "description": "The IANA time zone of the train promotion times.", "type": "string", "minLength": 1 },
+        "exemptionCheck": { "description": "The repository-relative Python module holding the delivery exemption parser parse_exemption and ENTRY.", "type": "string", "minLength": 1 },
+        "exemptionVerifier": { "description": "The repository-relative delivery exemption verifier supporting verify-train.", "type": "string", "minLength": 1 },
+        "branchPrefix": { "description": "The prefix every train branch name starts with (for example `train/`): the record's `train` and the train PR's head branch are checked against it.", "type": "string", "minLength": 1 },
+        "dropStatus": { "description": "The Status train-publish sets on the closing issue of a PR the train dropped for a conflict or a build failure (for example `Not Ready`); one of the tracker's status names.", "type": "string", "minLength": 1 },
+        "messages": {
+          "description": "The texts train-publish comments on a dropped PR's closing issue. Placeholders: {train}, {files}, {against_pr}, {check} and {excerpt}; any other placeholder is bad config.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "conflict": { "description": "The comment for a PR dropped for a conflict; may use {train}, {files} and {against_pr}.", "type": "string", "minLength": 1 },
+            "build": { "description": "The comment for a PR dropped for a build failure; may use {train}, {check} and {excerpt}.", "type": "string", "minLength": 1 }
+          }
+        },
+        "readyStatus": { "description": "Opt-in (scripts/train-promote): the Status a closing issue holds when its train is ready to merge; only such an issue is set to `mergedStatus`.", "type": "string", "minLength": 1 },
+        "mergedStatus": { "description": "Opt-in (scripts/train-promote): the Status set on each such issue once its PR is verified on the default branch. It must not be `tracker.doneStatus`.", "type": "string", "minLength": 1 },
+        "mergeMethod": { "description": "Opt-in (scripts/train-promote): the repository's merge method for the train PR, passed to `gh pr merge` as --merge, --squash or --rebase.", "type": "string", "enum": ["merge", "squash", "rebase"] }
+      }
+    },
+    "prMetadata": {
+      "description": "Opt-in: the project data scripts/pr-metadata computes a PR's pr-metadata block from; every key has a default (see the script's docstring). The rubric is pr-metadata-rubric.md.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enforceAttribution": { "description": "When true, a PR with no agent commit is 0% human instead of unknown, and --validate fails a contributionBand that differs from the computed one.", "type": "boolean" },
+        "agentAuthors": { "description": "fnmatch patterns matched case-insensitively against a commit's `Name <email>`; a match without an agent note is an agent commit.", "$ref": "#/definitions/globList" },
+        "excludePaths": { "description": "Globs of files left out of attribution (lockfiles, generated files); each is named in the attribution's scope and limitations.", "$ref": "#/definitions/globList" },
+        "squash": {
+          "description": "History appears squashed or rebased when one commit holds at least minShare of the retained lines and at least minLines of them.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "minShare": { "type": "number", "minimum": 0, "maximum": 1 },
+            "minLines": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "requiredChecks": {
+          "description": "The confidence evidence: each check run or QA row counts for the first entry of its source whose name matches.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "source", "kind", "label"],
+            "properties": {
+              "name": { "description": "An fnmatch pattern of the check run name or QA row id; for a command, its name in the evidence.", "type": "string", "minLength": 1 },
+              "source": { "type": "string", "enum": ["check-run", "qa-row", "command"] },
+              "command": { "description": "For a command entry: run from the repository root, with <pr> and <issue> replaced.", "$ref": "#/definitions/argv" },
+              "kind": { "type": "string", "enum": ["static", "targeted-test", "full-suite", "e2e", "security", "process", "acceptance"] },
+              "label": { "description": "The name in confidence.basis and confidence.limitations.", "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "riskRules": {
+          "description": "Path rules: the changed paths' highest minLevel is the risk floor, and their domains are part of risk.domains.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["paths", "domains", "minLevel"],
+            "properties": {
+              "paths": { "$ref": "#/definitions/globList" },
+              "domains": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/riskDomain" }, "uniqueItems": true },
+              "minLevel": { "$ref": "#/definitions/riskLevel" }
+            }
+          }
+        },
+        "streamDomains": {
+          "description": "The domains each stream:* label on a PR's closing task adds to risk.domains.",
+          "type": "object",
+          "propertyNames": { "pattern": "^stream:" },
+          "additionalProperties": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/riskDomain" }, "uniqueItems": true }
+        },
+        "security": {
+          "description": "Security review levels: the floor at which the intermediate (per PR) and principal (per train) reviews run, the finding level that drops a PR from the train, and the level recorded without blocking.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "intermediateMinLevel": { "$ref": "#/definitions/riskLevel" },
+            "principalMinLevel": { "$ref": "#/definitions/riskLevel" },
+            "blockAtLevel": { "$ref": "#/definitions/riskLevel" },
+            "recordAtLevel": { "$ref": "#/definitions/riskLevel" },
+            "intermediateModel": { "description": "The Codex model that runs the intermediate security review; only a marker review whose assessor is `codex:<this model>` counts as the intermediate pass.", "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "cleanup": {
+      "description": "Opt-in: the values of scripts/run-cleanup, which removes the temporary resources a run registered and proves each is gone; omit it and run-cleanup prints that run cleanup is off and exits 0.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kinds"],
+      "properties": {
+        "kinds": {
+          "description": "Each kind of temporary resource: how to remove it and how to check it. A kind is either the built-in scratch folder or a pair of commands.",
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "description": "The built-in scratch folder: removed directly, and only when its real path is strictly under $TMPDIR.",
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["builtin"],
+                "properties": { "builtin": { "description": "The name of the built-in kind.", "enum": ["scratch-folder"] } }
+              },
+              {
+                "description": "A kind with a remove and a check command.",
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["remove", "check", "absent"],
+                "properties": {
+                  "remove": { "description": "The remove command; an element that is exactly {name} becomes the resource's name as one argument, never through a shell. A {name} inside a longer element is refused.", "$ref": "#/definitions/argv" },
+                  "check": { "description": "The existence check, run in the same way. Exit 0 means present; the absent exit with matching stderr means confirmed absent; anything else is a failed check.", "$ref": "#/definitions/argv" },
+                  "absent": {
+                    "description": "What the check prints when the resource is confirmed absent.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["exit", "stderr"],
+                    "properties": {
+                      "exit": { "description": "The check's exit code for an absent resource.", "type": "integer" },
+                      "stderr": { "description": "A regular expression the check's stderr must match (searched, per line) for the absence to be confirmed.", "type": "string", "minLength": 1 }
+                    }
+                  },
+                  "poolEnvironment": { "description": "True to add the sqlPools.variable environment variable, set to sqlPools.reviewerPool, to the commands of this kind.", "type": "boolean" }
+                }
+              }
+            ]
+          }
+        },
+        "protected": { "description": "Exact names that are never removed, even if registered; a protected name in the registry is reported and left alone.", "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
+        "timeoutSeconds": { "description": "The limit of each remove, check and discovery command, in seconds (default 60).", "type": "number", "exclusiveMinimum": 0 },
+        "discover": {
+          "description": "Per kind, how to find temporary resources that were not registered: they are listed as unregistered when created after the run started, and never removed.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["list", "created", "patterns"],
+            "properties": {
+              "list": { "description": "The command that prints one resource name per line.", "$ref": "#/definitions/argv" },
+              "created": { "description": "The command that prints one resource's creation time as one RFC 3339 line; an element that is exactly {name} becomes the name.", "$ref": "#/definitions/argv" },
+              "patterns": { "description": "Complete regular expressions (matched against the whole name) for the names that count; each describes a name as the code that makes the resource builds it.", "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+            }
+          }
+        },
+        "sql": {
+          "description": "The values of the project's SQL adapter (project/sql_cleanup.py), which removes and checks synthetic databases and logins; scripts/run-cleanup does not read them.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["fixture", "servers", "databasePattern", "loginPattern", "markerProperty", "owners", "queryCommand"],
+          "properties": {
+            "fixture": { "description": "The fixture tool the adapter loads, as a path relative to the repository root; it selects the servers and writes the owner marker.", "type": "string", "minLength": 1 },
+            "servers": { "description": "The fixture server kinds to search, in order.", "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+            "databasePattern": { "description": "A complete regular expression the name of a database must match before any command runs; it admits only the fixture tool's synthetic database names.", "type": "string", "minLength": 1 },
+            "loginPattern": { "description": "A complete regular expression the name of a login must match before any command runs; it admits only the fixture tool's synthetic login names.", "type": "string", "minLength": 1 },
+            "markerProperty": { "description": "The name of the database-level extended property the fixture tool writes on each synthetic database; a database is dropped only when it holds one of the owners.", "type": "string", "minLength": 1 },
+            "owners": { "description": "The values the fixture tool writes in the marker property.", "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+            "queryCommand": { "description": "The command run inside the server's container to answer one query from stdin with only its output (no headers, trimmed, exit non-zero on an error).", "type": "string", "minLength": 1 },
+            "timeoutSeconds": { "description": "The limit of each existence or ownership query, in seconds (default 90).", "type": "number", "exclusiveMinimum": 0 }
+          }
+        }
+      }
+    },
+    "loops": {
+      "description": "Opt-in: how scripts/loop-usage names a scheduled loop from a Codex session's working folder; omit it and the script prints that there is nothing to measure and exits 0.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["scheduler", "cwd"],
+        "properties": {
+          "scheduler": { "description": "The scheduler that starts the loops this pattern matches, as the output names it.", "type": "string", "minLength": 1 },
+          "cwd": { "description": "A regular expression searched, case-insensitively and never anchored at its end, in a session's working folder. Its group named `loop` captures the loop's name.", "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "sources": {
+      "description": "Opt-in: for each top-level key, the file and section on the default branch its values were taken from.",
+      "type": "object",
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    }
+  },
+  "definitions": {
+    "globList": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    },
+    "riskLevel": { "type": "string", "enum": ["R0", "R1", "R2", "R3"] },
+    "riskDomain": {
+      "type": "string",
+      "enum": ["user-interface", "business-logic", "api-contract", "authentication", "authorization", "personal-data", "regulated-data", "persistence", "infrastructure", "ci-cd", "dependencies", "cryptography", "secrets", "observability", "documentation", "tests"]
+    },
+    "labelList": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    },
+    "argv": {
+      "description": "A command as an argument list, run from the repository root unless the check says otherwise.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "command"],
+      "properties": {
+        "id": { "description": "The check's name in logs and the PR body's matrix table.", "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+        "command": { "description": "The command, as an argument list; <pr number> stands for the pull request's number.", "$ref": "#/definitions/argv" },
+        "cwd": { "description": "The folder it runs from, relative to the repository root; the root when left out.", "type": "string", "minLength": 1 },
+        "heavy": { "description": "Whether it runs through heavyRuns.wrapper.", "type": "boolean" },
+        "note": { "description": "How to run or read it. It never limits when the check runs.", "type": "string", "minLength": 1 },
+        "stream": { "description": "Optional, for a matrix row: the stream whose task labels (labels.stream, \"stream:<name>\") make this row QA's. When any matrix row names a stream, QA shows evidence only for the rows of the streams its task's labels name; every other row is run by the reviewer on the default branch. A matrix with no stream field leaves every row QA's.", "type": "string", "minLength": 1 },
+        "failures": {
+          "description": "Optional: where the check's failing tests can be read, for baseline-compare. qa-matrix accepts it and never reads it.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["parser", "path"],
+          "properties": {
+            "parser": {
+              "description": "How the report names failing tests: trx (.NET), junit (XML), unittest (Python's text summary), vitest-json or playwright-json.",
+              "enum": ["trx", "junit", "unittest", "vitest-json", "playwright-json"]
+            },
+            "path": {
+              "description": "The report's file, relative to the QA matrix evidence folder (qa-matrix writes <id>.log there); no .. part.",
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    }
+  }
+}

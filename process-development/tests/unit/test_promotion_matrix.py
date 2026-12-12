@@ -158,6 +158,22 @@ class PromotionEvidenceTests(unittest.TestCase):
                 native_matrix_exec(Path(directory), (), [])
             execute.assert_not_called()
 
+    def test_tool_folders_follow_the_prefixes_this_machine_has_on_mac_and_linux_layouts(self):
+        from kit.runtime import promotion_matrix as matrix
+        layouts = {"apple silicon": ({"/opt/homebrew/Cellar"}, ["/opt/homebrew/bin"], "/usr/local/share/dotnet"),
+                   "intel": ({"/usr/local/Cellar", "/usr/local/share/dotnet"}, ["/usr/local/bin"], "/usr/local/share/dotnet"),
+                   "linux": ({"/usr/share/dotnet"}, [], "/usr/share/dotnet")}
+        for name, (present, brews, dotnet) in layouts.items():
+            with self.subTest(layout=name), patch("os.path.isdir", side_effect=lambda path: path in present):
+                self.assertEqual(matrix.package_prefixes(), [folder[:-len("/Cellar")] for folder in present if folder.endswith("/Cellar")])
+                self.assertEqual(matrix.dotnet_root(), dotnet)
+                found = matrix.tool_path("/job/tools").split(":")
+                self.assertEqual(found, ["/job/tools", *brews, dotnet, "/usr/bin", "/bin", "/usr/sbin"])
+                self.assertEqual(("/opt/homebrew/bin" in matrix.tool_path()), "/opt/homebrew/Cellar" in present)
+                profile = matrix.native_sandbox(Path("/j"), Path("/s"), Path("/x"), ())[2]
+                self.assertEqual("/opt/homebrew/lib" in profile, "/opt/homebrew/Cellar" in present)
+                self.assertEqual("openssl[.]cnf" in profile, bool(brews))
+
     def test_native_matrix_can_read_only_its_issued_slot_and_write_only_inside_job(self):
         from kit.runtime.promotion_matrix import native_sandbox, run_native_matrix
         with tempfile.TemporaryDirectory() as directory:
@@ -224,7 +240,8 @@ class PromotionEvidenceTests(unittest.TestCase):
             policy = {"director": {"settings": {"memoryFloorGiB": 0}},
                       "matrix": [{"id": "sql", "command": ["sh", "check.sh"]},
                                  {"id": "version", "command": ["git", "rev-parse", "HEAD"]}],
-                      "matrixFixture": {"rows": ["sql"], "projectScript": "project/fixture.py"}}
+                      "matrixFixture": {"rows": ["sql"], "projectScript": "project/fixture.py"},
+                      "testEnvironment": {"supervisor": ".process/project/test-environment"}}
             (project.parent / "project.json").write_text(json.dumps(policy))
             (repo / "check.sh").write_text(
                 'set -eu\n[ "$TEST_PRIVATE_ROW" = ready ]\ngit rev-parse HEAD\nexit "$TEST_ROW_EXIT"\n')

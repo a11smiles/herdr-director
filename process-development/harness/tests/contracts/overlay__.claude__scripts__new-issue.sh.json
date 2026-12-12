@@ -1,0 +1,9 @@
+{
+  "entry": ".claude/scripts/new-issue.sh",
+  "argv": [],
+  "status": 1,
+  "channel": "stderr",
+  "usage": "usage: new-issue.sh ",
+  "suite": ".claude/scripts/tests/run_new_issue.py",
+  "baselineCases": 258
+}

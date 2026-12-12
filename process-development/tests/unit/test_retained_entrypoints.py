@@ -70,7 +70,7 @@ class WrapperTests(unittest.TestCase):
             config.parent.mkdir()
             config.write_text(json.dumps({"name":"fixture", "repository":{"slug":"fixture/project"},
                 "matrix":[{"id":"sql", "command":["python3","-c","print('SQL row verified')"], "heavy":True}],
-                "heavyRuns":{"wrapper":"tools/wrapper","slots":2},
+                "heavyRuns":{"wrapper":"tools/wrapper","slots":2}, "testEnvironment":{"supervisor":"tools/test-environment"},
                 "matrixFixture":{"projectScript":"tools/fixture.py","rows":["sql"]}}))
             wrapper = project / "tools/wrapper"
             wrapper.write_text('#!/bin/sh\nexec "$@"\n')
@@ -165,9 +165,13 @@ class WrapperTests(unittest.TestCase):
             runner = runpy.run_path(str(scripts / "row-runner.py"))
             for adapter, entry in (("tools/fixture.py", "tools/test-environment"),
                                    ("project/fixture.py", ".process/project/test-environment")):
-                policy = {"heavyRuns": {"wrapper": "wrapper"}, "matrixFixture": {"projectScript": adapter}}
+                policy = {"heavyRuns": {"wrapper": "wrapper"}, "matrixFixture": {"projectScript": adapter},
+                          "testEnvironment": {"supervisor": entry}}
                 row = runner["Row"](0, {"id": "sql", "command": ["check"]}, True, project=policy)
                 self.assertEqual(str(repo / entry), runner["sql_launch"](row, str(repo), [])[1])
+            row = runner["Row"](0, {"id": "sql", "command": ["check"]}, True,
+                                project={"heavyRuns": {"wrapper": "wrapper"}, "matrixFixture": {"projectScript": "tools/fixture.py"}})
+            self.assertEqual(str(scripts / "test-environment"), runner["sql_launch"](row, str(repo), [])[1])
 
     def test_browser_failure_is_baseline_only_when_both_matrix_reports_name_it(self):
         parser = runpy.run_path(str(SCRIPTS / "baseline-compare.py"))

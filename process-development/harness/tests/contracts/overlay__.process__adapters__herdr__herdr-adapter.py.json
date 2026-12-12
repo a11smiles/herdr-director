@@ -1,0 +1,15 @@
+{
+  "entry": ".process/adapters/herdr/herdr-adapter.py",
+  "kind": "session",
+  "cases": [
+    {
+      "argv": [
+        "alive",
+        "--pane",
+        "wrong-session"
+      ],
+      "status": 3,
+      "stderrIncludes": "an owned Herdr action receipt is required"
+    }
+  ]
+}

@@ -84,7 +84,8 @@ class DebtFilingTests(unittest.TestCase):
                     labels=["debt"],milestones=["Later"]))
         action=dict(issue=7,cause=self.identity)
         verify_filing(packet,action,self.spec,"approved")
-        for extra in (dict(blockers=[7]),dict(iteration="current"),dict(tasks=self.spec["tasks"]*6)):
+        for extra in (dict(blockers=[7]),dict(iteration="current"),dict(tasks=self.spec["tasks"]*6),dict(labels=[]),
+                      dict(labels=["debt","unregistered"]),dict(feature=99),dict(milestone="Closed")):
             with self.assertRaises(Refused):
                 verify_filing(packet,action,dict(self.spec,**extra),"approved")
 

@@ -1,0 +1,55 @@
+{
+  "issue": 2791,
+  "requirement": 2791,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given an initial plan submission, when Codex reviews changed plans after rejection, then count distinct completed revisions for that issue from its persisted review history. The initial submission and retries of the same version do not consume revisions.",
+      "receiptKey": "criterion/2791/1/23c9f7d5064eb6a5ee77dca4b572396dd570d1b8c1433f913a5b31cba7f512c6",
+      "scenarios": [
+        {
+          "case": "test_migration.MigrationTests.test_revision_history_excludes_the_initial_plan_and_replays_but_preserves_every_spent_turn",
+          "fixture": "tests/unit/test_migration.py"
+        },
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_1962_pinned_native_history_preserves_its_rejections_across_approval_and_restart",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        },
+        {
+          "case": "test_director_channel.DirectorChannelTests.test_director_reads_imported_review_count_after_restart_without_requesting_a_reviewer",
+          "fixture": "tests/unit/test_director_channel.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given the fifth revision, when Codex approves it, then the normal approval path proceeds. When it still needs revision, stop automatic review before another attempt, post an issue comment with the revision count and latest unresolved feedback, and set the project item to Needs Review for human action.",
+      "receiptKey": "criterion/2791/2/80fb15ebac734f736d44bb52cc65ddea089124601f80d6cc2b8a2276e4330e51",
+      "scenarios": [
+        {
+          "case": "test_plan_limit.PlanLimitTests.test_approval_on_final_turn_advances_while_rejection_cannot_reserve_a_sixth",
+          "fixture": "tests/unit/test_plan_limit.py"
+        },
+        {
+          "case": "test_plan_handoff.HostedPlanHandoffTests.test_lost_status_write_reuses_one_github_comment_with_the_actual_finding",
+          "fixture": "tests/hosted/test_plan_handoff.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given an unapproved item already at or beyond the limit, when a worker resumes or retries, then it performs the same escalation before requesting another review. Repeated or concurrent attempts leave one escalation comment and complete any outstanding status update.",
+      "receiptKey": "criterion/2791/3/fb4ee4ce4eabf4eb65d57e0b73b58410b9ea7829127952bbef1bd4f3f90ed969",
+      "scenarios": [
+        {
+          "case": "test_plan_limit.PlanLimitTests.test_concurrent_restart_finishes_status_after_lost_comment_reply_and_failed_status_write",
+          "fixture": "tests/unit/test_plan_limit.py"
+        },
+        {
+          "case": "test_plan_limit.PlanLimitTests.test_broker_service_publishes_existing_over_limit_plan_before_any_new_review",
+          "fixture": "tests/unit/test_plan_limit.py"
+        }
+      ]
+    }
+  ]
+}

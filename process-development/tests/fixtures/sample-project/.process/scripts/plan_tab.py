@@ -1,11 +1,11 @@
-"""Show a task's Codex-approved plan in the Herdr plan tab and keep each step's state there (#2322). Run through the
+"""Show a task's Codex-approved plan in the Herdr plan tab and keep each step's state there. Run through the
 plan-tab wrapper and the plan-tracking skill; agents never call director-plan directly.
 
   submit <n>                     clear the tab, then send every step of the approved plan as idle (pending)
   update <n> <step> <state>      set one step to pending, in progress or done
   clear <n>                      clear the tab
 
-Step N is the plan record's Nth criterion and its title that criterion's text. The record (#2320, #2321) is read
+Step N is the plan record's Nth criterion and its title that criterion's text. The record is read
 through plan_review and never written; "approved" means what `plan-review gate` means. Outside Herdr (no
 HC_TERMINAL_ID) every mode prints the skip line and exits 0 doing nothing. director-plan writes to the terminal that
 runs it and its clear wipes that terminal's whole plan, so the tab's state is one file per terminal,

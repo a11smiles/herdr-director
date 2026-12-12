@@ -6,7 +6,7 @@ by glob; the hook prints one stdout line, {"hookSpecificOutput": {"hookEventName
 ask. No match: exit 0, no output. Run through launch.sh command-guard block. It is a workflow guard, not a security
 boundary (ADR-0001 item 8): fixed lists, no bypass hunting.
 
-The ask cases (#2442). Each lets a routine command through and asks for the rest; anything the hook can't resolve asks:
+The ask cases. Each lets a routine command through and asks for the rest; anything the hook can't resolve asks:
 an earlier simple command in the text that isn't a read or commit (git add, commit, status, log, diff, show,
 rev-parse or ls-files; echo, printf, true, pwd, date, ls, cat, head, tail, wc or grep; the hook reads the repository
 before any command runs), a NAME=value, env or sudo prefix on git, a command or process substitution ($(...), backticks, <(...), >(...); in single quotes, comments or after a backslash
@@ -44,11 +44,11 @@ The routes, in order:
   sends: the last -X or --method in any case, or else POST when a -f, -F, --raw-field, --field or --input is given.
   The script's own gh call isn't shell text and passes, and so does `gh stack submit`, which is also the push command
   (D14 revised). The same advice refuses a `gh api graphql` call that can submit the createPullRequest mutation
-  (#2340), failing closed: an inline `query=` field holding the name; a `-F`/`--field` `name=@<path>` file, or an
+, failing closed: an inline `query=` field holding the name; a `-F`/`--field` `name=@<path>` file, or an
   `--input <path>` JSON body (decoded first, so \\u escapes count), that holds it, can't be read (stdin, a relative
   path, since the hook can't know the command's folder, missing, not regular, over 1 MiB, not UTF-8, or a check past
   its deadline before the read) or, for --input, isn't valid JSON. A read query passes; the refusal wins over case E.
-- Issues (#2314), after those routes: `gh issue create`, or a `gh api` POST to exactly repos/<o>/<r>/issues or a GraphQL
+- Issues, after those routes: `gh issue create`, or a `gh api` POST to exactly repos/<o>/<r>/issues or a GraphQL
   mutation field createIssue, name scripts.newIssue. `gh issue edit|close|reopen`, a `gh api` write (any method but GET)
   to repos/<o>/<r>/issues/<n> or its labels, sub_issue, sub_issues or dependencies sub-paths (any depth), `gh project
   item-edit` and a GraphQL mutation field updateIssue, closeIssue, reopenIssue, addSubIssue, removeSubIssue,
@@ -62,8 +62,8 @@ The routes, in order:
   which can add words, from a double-quoted one, which is one word), a missing option value or endpoint or query, an
   unknown `gh api` option, and a command that names gh and the tokenizer can't split.
   A gh command inside a $( ) or backtick pair, quoted or not, is read as a command of its own; the pair stands as an
-  unquoted expansion word in the command that holds it, whose later words stay its arguments (Copilot r1, PR #2599).
-- A simple command that sets a variable (#2301): a NAME=value word before its program, a declaration builtin's argument,
+  unquoted expansion word in the command that holds it, whose later words stay its arguments.
+- A simple command that sets a variable: a NAME=value word before its program, a declaration builtin's argument,
   an env or sudo argument. It is refused with ASSIGNMENT_MESSAGE. A command that hits a route above and also sets a
   variable (in any of its simple commands) gets one line: the route's message, a space, then ASSIGNMENT_MESSAGE, so
   the route's advice and the rewrite both reach the agent. If the text after the route's simple command can't be split
@@ -111,7 +111,7 @@ shell = library.load("shell")
 DEADLINE_SECONDS = 2.0
 EVENT_LOG = ".plans/state-events.log"
 PAST_DEADLINE = "command-guard hook: check past its deadline; blocking"
-ASSIGNMENT_MESSAGE = ("Blocked by the command guard (#2301): a command may not set a variable (NAME=value cmd, env NAME=value cmd, "
+ASSIGNMENT_MESSAGE = ("Blocked by the command guard: a command may not set a variable (NAME=value cmd, env NAME=value cmd, "
                       "export NAME=value). Pass the value as the script's argument (for example --pool <name>) or read it from "
                       "the script's config file, and run the command with no assignment. Do not retry with a variable prefix.")
 DECLARATIONS = {"declare", "export", "local", "readonly", "typeset"}  # builtins whose NAME=value arguments assign
@@ -185,13 +185,13 @@ def assignments(name, args, simple):
 
 
 def sets_variable(name, args, simple):
-    """Whether a simple command sets a variable (#2301): a NAME=value word before its program, a declaration builtin's
+    """Whether a simple command sets a variable: a NAME=value word before its program, a declaration builtin's
     NAME=value argument, or a NAME=value argument of an env or sudo prefix (the words shell.program skips)."""
     if assignments(name, args, simple):
         return True
     words = shell.arguments(simple)
     before = words[:len(words) - len(args) - 1] if name else words  # the words before the program
-    prefix, operand, seen = None, False, False  # operand: the word is the value of a prefix option (Copilot r1)
+    prefix, operand, seen = None, False, False  # operand: the word is the value of a prefix option
     for word in before:
         base = word.rsplit("/", 1)[-1]
         if operand:
@@ -207,7 +207,7 @@ def sets_variable(name, args, simple):
 
 def closes_substitution(separator, simple, open_pairs, continuing=False):
     """Whether a separator token ends a $( ), <( ) or backtick pair, so the words after it are more arguments of the
-    command that holds the pair, not a new command (#2301, AC 2). open_pairs lists the pairs and groups still open,
+    command that holds the pair, not a new command (AC 2). open_pairs lists the pairs and groups still open,
     innermost last; simple is the simple command the separator ends. A ( opens a pair when it follows a word that ends
     in $, as in echo a$(date); tokens() yields the $ as that word's last character."""
     if separator == "`":
@@ -422,7 +422,7 @@ def field_creates_pr(flag, value, deadline):
 
 def graphql_creates_pr(args, deadline):
     """Whether the arguments are a `gh api graphql` call whose request can submit a createPullRequest mutation (the
-    route #2340 adds, failing closed): see field_creates_pr, and --input, whose file is the JSON request body, read
+    route that refuses it, failing closed): see field_creates_pr, and --input, whose file is the JSON request body, read
     decoded; a body that can't be read or decoded refuses. A help request passes."""
     words = api_arguments(args)
     if words is None:
@@ -848,7 +848,7 @@ def issue_route(command, deadline=None):
     """The refusal line of the first gh issue command among the simple commands of the text, or None. It fails closed,
     naming the reason, for a command it can't decide. Two readings of the text: one with the pairs a quoted word holds
     (substitutions), and one with the unquoted backtick pairs (backticks), whose tokens can't tell a pair the tokenizer
-    released after a command from one the text holds (Copilot r1 on PR #2599)."""
+    released after a command from one the text holds."""
     deadline = time.monotonic() + DEADLINE_SECONDS if deadline is None else deadline
     try:
         quoted = list(shell.tokens(command, deadline, LITERAL_DOLLAR, dollar_quotes=True, substitutions=True, marks=MARKS))

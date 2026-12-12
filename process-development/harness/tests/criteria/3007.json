@@ -1,0 +1,28 @@
+{
+  "issue": 3007,
+  "requirement": 3006,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given `.process/workflows/plan-approval.md`, when an agent reads \"The loop\" after `submit` or `revise` exits 5, then a step before the rejection step tells it to stop and leave the issue in Needs Review.",
+      "receiptKey": "criterion/3007/1/fc0087e9f86d81932953dc38955eb0e644789d92f78a3964d25ec81990703a24",
+      "scenarios": [
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_native_mirror_check_and_both_skills_stop_at_exit_five_before_revision",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given `.claude/skills/plan-approval/SKILL.md` and `.github/skills/plan-approval/SKILL.md`, when the mirror check runs, then both say the same and pass it. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/3007/2/174955a94beac7eddbb2ca7be27546711f1d71b168aa3e696cff1271d43a5564",
+      "scenarios": [
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_native_mirror_check_and_both_skills_stop_at_exit_five_before_revision",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        }
+      ]
+    }
+  ]
+}

@@ -110,13 +110,9 @@ scheduled report never polls.
 ## Sources
 
 - Task size, budgets, the started-task rule, overruns and the scheduled report:
-  this repository's team-orchestration skill, "Planning" (lines 175-189),
-  "Proportional effort" (lines 102-103, 106 and 112-113) and step 11 (lines
-  715-771), at default branch commit `8dd276ac`, which this file replaces.
-- Waiting time apart from working time, and QA timeouts: I-budgets, the
-  product owner, approved at 19:34:30 EST on 2026-11-12.
-- Waiting for QA and efficiency: the product owner, received by 20:05:52 EST
-  on 2026-11-12: "from a process standpoint, i don't mind developers
-  overlapping with QA: developers start on new work while QA checks current
-  work, as long as it's efficient".
-- Portability: the product owner, received by 20:00:14 EST on 2026-11-12.
+  the earlier team-orchestration skill's "Planning", "Proportional effort" and
+  completion steps, which this file replaces.
+- Waiting time apart from working time, and QA timeouts: I-budgets.
+- Waiting for QA and efficiency: developers may start new work while QA checks
+  current work, as long as it is efficient.
+- Portability: instructions stay clear and apply to other projects.

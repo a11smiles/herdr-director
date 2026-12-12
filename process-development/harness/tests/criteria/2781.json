@@ -1,0 +1,47 @@
+{
+  "issue": 2781,
+  "requirement": 2776,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given active and unopened eligible requirements, when a Director pulls work, then it favors an active requirement and applies existing deterministic ordering to equivalent candidates using #2317 and the global cap from #2307.",
+      "receiptKey": "criterion/2781/1/22372fabb484a79fba1c451af40fcecb045c429556b09b1713b8309972ff4aee",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        },
+        {
+          "case": "test_requirement_size.RequirementSizeTests.test_normal_prestart_uses_the_same_iteration_and_task_inventory_as_sizing",
+          "fixture": "tests/unit/test_requirement_size.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given free slots, when siblings are evaluated, then all ready, unclaimed and mutually compatible siblings that fit are selected first, accounting for dependencies and running work.",
+      "receiptKey": "criterion/2781/2/2499477d722ac89fc66f99adc86f790014d1ae93ec5c9f956fea8e226ed3b578",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        },
+        {
+          "case": "test_admission.AdmissionTests.test_active_write_scope_blocks_only_the_overlapping_sibling_until_release",
+          "fixture": "tests/unit/test_admission.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given residual capacity, when the focused requirement has no further runnable siblings, then the selector fills only those slots from the next eligible requirement. At capacity or without eligible work it returns an empty batch. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2781/3/864d6b3f48907729d325851d0cadbceb40380da95ebc3991277a68f3960e0074",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        }
+      ]
+    }
+  ]
+}

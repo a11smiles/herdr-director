@@ -1,0 +1,28 @@
+{
+  "issue": 3006,
+  "requirement": 3006,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given plan-approval.md's loop and both plan-approval skills, when an agent follows them after `plan-review submit` or `revise` exits 5, then each tells it to stop and leave the issue for human review, checked before the rejection step.",
+      "receiptKey": "criterion/3006/1/967d3ec57a44c9ee3f91bcbaa95cbc6cb4fbd8c25a7f9d40cb589d2f041c55c9",
+      "scenarios": [
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_native_mirror_check_and_both_skills_stop_at_exit_five_before_revision",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given both skills, when they are compared, then their instructions match, as their mirror test requires.",
+      "receiptKey": "criterion/3006/2/54a49e0d72cfc30531b61ea8ebb3d14b2d3e6be7d9e970d82f61c296fa363fcc",
+      "scenarios": [
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_native_mirror_check_and_both_skills_stop_at_exit_five_before_revision",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        }
+      ]
+    }
+  ]
+}

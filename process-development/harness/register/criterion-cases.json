@@ -1,0 +1,1083 @@
+{
+  "criterion/2885/2/d02917c7d59f21d298cbb55a0a4732c6f8032456252f27e09401528742885ca4": [
+    "test_instruction_sources.InstructionSourceTests.test_cold_worker_receives_published_sources_and_enforces_protected_files_and_test_admission",
+    "test_directions.DirectionTests.test_conflicting_scoped_sources_require_owner_supersession_before_dispatch"
+  ],
+  "criterion/2886/2/a1625cce2630716dfe4e7ba9dd2c1180a92c12bc7d55988b21b8d6ff0bfb6418": [
+    "test_director_container.DirectorContainerTests.test_registered_owner_runs_start_and_recovers_after_service_restart",
+    "test_instruction_sources.InstructionSourceTests.test_cold_worker_receives_published_sources_and_enforces_protected_files_and_test_admission",
+    "test_directions.DirectionTests.test_conflicting_scoped_sources_require_owner_supersession_before_dispatch"
+  ],
+  "criterion/2886/3/8194cc564f527bf6139f0dabe2c5417d0886a31839df26abb5a9278f8cb296b7": [
+    "test_director_container.DirectorContainerTests.test_registered_owner_runs_start_and_recovers_after_service_restart",
+    "test_instruction_sources.InstructionSourceTests.test_cold_worker_receives_published_sources_and_enforces_protected_files_and_test_admission",
+    "test_director_launch_recovery.DirectorLaunchRecoveryTests.test_resume_reconciles_before_and_after_transport_without_a_second_worker"
+  ],
+  "criterion/2869/1/35eb151f5d23bb4fa2805ced289a0d1d76a2eb06e23f7e2453b34531372a78bf": [
+    "test_exact_case.CaseDecisionTests.test_2141_reindex_pair_and_2804_runner_require_the_measured_case_before_qa_approval",
+    "test_completion_evidence.CompletionEvidenceTests.test_live_director_reports_pending_passed_and_changed_heads_without_dispatch"
+  ],
+  "criterion/2870/1/35eb151f5d23bb4fa2805ced289a0d1d76a2eb06e23f7e2453b34531372a78bf": [
+    "test_exact_case.CaseDecisionTests.test_2141_reindex_pair_and_2804_runner_require_the_measured_case_before_qa_approval",
+    "test_director_launch_recovery.DirectorLaunchRecoveryTests.test_resume_reconciles_before_and_after_transport_without_a_second_worker"
+  ],
+  "criterion/2887/3/b2d021a2806326c5b374a01b0c1ac339447b47ff48cb1500ea453b746716ecc5": [
+    "test_director_launch_recovery.DirectorLaunchRecoveryTests.test_started_director_dispatches_after_capacity_returns_and_escalates_only_the_overdue_task",
+    "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private"
+  ],
+  "criterion/2888/3/c7a6a19193157c5af55b36554a88f8e2349b1140fcc74c2f7b02be6d36c4c604": [
+    "test_director_launch_recovery.DirectorLaunchRecoveryTests.test_started_director_dispatches_after_capacity_returns_and_escalates_only_the_overdue_task",
+    "test_director_launch_recovery.DirectorLaunchRecoveryTests.test_resume_reconciles_before_and_after_transport_without_a_second_worker"
+  ],
+  "criterion/2888/4/0ad4b62aa44c73d5f04b94cdfec05931984d70ea42c27ceb50dcd244812a7915": [
+    "test_director_launch_recovery.DirectorLaunchRecoveryTests.test_started_director_dispatches_after_capacity_returns_and_escalates_only_the_overdue_task",
+    "test_qa_progress.QAProgressTests.test_1852_real_long_test_keeps_qa_but_the_stale_working_badge_after_exit_cannot_hold_its_slot",
+    "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private"
+  ],
+  "criterion/2996/1/a382b3c477de769e6fbad431b44c698dae3a482c9f939de4d3b1846968c376d6": [
+    "test_native_review_permits.ProtectedReviewTests.test_revised_plan_requires_the_protected_issuer_and_is_consumed_once"
+  ],
+  "criterion/2996/2/a11216e47db9ea9abbcad8a473c99a895ab5b807a2609f82fdad3ee40230414b": [
+    "test_native_review_permits.ProtectedReviewTests.test_revised_plan_requires_the_protected_issuer_and_is_consumed_once",
+    "test_native_review_permits.ProtectedReviewTests.test_corrected_diff_includes_staged_unstaged_and_untracked_bytes_even_without_deviations"
+  ],
+  "criterion/2996/3/a327051f7aec6f99ec279ad812b2613ad9fc6499ee60c7e6512a731bbb308f19": [
+    "test_native_review_permits.ProtectedReviewTests.test_revised_plan_requires_the_protected_issuer_and_is_consumed_once",
+    "test_native_review_permits.ProtectedReviewTests.test_corrected_diff_includes_staged_unstaged_and_untracked_bytes_even_without_deviations"
+  ],
+  "criterion/2996/4/fa37228418463f963ee32e3d79cc8b55bbbdabd827ba327140983f3f3bab477f": [
+    "test_native_review_permits.ProtectedReviewTests.test_corrected_diff_includes_staged_unstaged_and_untracked_bytes_even_without_deviations"
+  ],
+  "criterion/2996/5/6c65231f302c04fb694ebfa478192f3707d7f4f5ca6fe2e3219cbadf7756fd64": [
+    "test_native_review_permits.ProtectedReviewTests.test_corrected_diff_includes_staged_unstaged_and_untracked_bytes_even_without_deviations"
+  ],
+  "criterion/2997/1/f499ea56bf1fda39788fd4648f8265665acacd38fe95e777f0f09d67ffb7e4c2": [
+    "test_native_review_permits.ProtectedReviewTests.test_revised_plan_requires_the_protected_issuer_and_is_consumed_once"
+  ],
+  "criterion/2997/2/fc36838a8f2c28ebd40cd93c4f8910822b2341d28f869d98e902bacaeedca948": [
+    "test_native_review_permits.ProtectedReviewTests.test_revised_plan_requires_the_protected_issuer_and_is_consumed_once"
+  ],
+  "criterion/2997/3/1aa09938cdb38a8a31f0413e858e4e89a1e7413c2a715aee4c17e36ab9070a0c": [
+    "test_native_review_permits.ProtectedReviewTests.test_revised_plan_requires_the_protected_issuer_and_is_consumed_once",
+    "test_native_review_permits.ProtectedReviewTests.test_corrected_diff_includes_staged_unstaged_and_untracked_bytes_even_without_deviations"
+  ],
+  "criterion/2997/4/6e65693baaa3de6de3b59e3b2ba0e7254f9eb5f02ea04a92149d74ed8c1b8fc8": [
+    "test_native_review_permits.ProtectedReviewTests.test_corrected_diff_includes_staged_unstaged_and_untracked_bytes_even_without_deviations"
+  ],
+  "criterion/2997/5/480c1b1c9b129a40be914d90a8f2bdf0293b28c58ccec730c1a2401c757591f8": [
+    "test_native_review_permits.ProtectedReviewTests.test_corrected_diff_includes_staged_unstaged_and_untracked_bytes_even_without_deviations"
+  ],
+  "criterion/2998/1/df10a9e3d2774bf4ca77361f57d4bc7876f24396f3337a1bd7e0caab4d818da1": [
+    "test_plan_limits.HistoricalPlanLimitsTests.test_project_disposition_controls_direct_and_shell_invocation_with_timeout_in_every_position",
+    "test_native_review_permits.ProtectedReviewTests.test_corrected_diff_includes_staged_unstaged_and_untracked_bytes_even_without_deviations"
+  ],
+  "criterion/2876/4/f81340d457528627f35d7639251ce710b13934416a7fd86fd19f6271acdce4de": [
+    "test_worker_receipts.WorkerReceiptTests.test_2808_pipe_proof_preserves_the_temporary_deadline_or_delivers_the_required_regression"
+  ],
+  "criterion/2875/1/fd5b4e6c726d4ea7bab8a6804a106a0cd40598132aa0e222d0f7adb29c03f910": [
+    "test_plan_limits.HistoricalPlanLimitsTests.test_2804_evidence_clarification_keeps_v4_and_the_corrected_generator_reaches_conformance",
+    "test_broker.BrokerTests.test_governor_return_needs_independent_current_evidence_before_one_new_correction"
+  ],
+  "criterion/2876/1/fd5b4e6c726d4ea7bab8a6804a106a0cd40598132aa0e222d0f7adb29c03f910": [
+    "test_plan_limits.HistoricalPlanLimitsTests.test_2804_evidence_clarification_keeps_v4_and_the_corrected_generator_reaches_conformance",
+    "test_broker.BrokerTests.test_governor_return_needs_independent_current_evidence_before_one_new_correction"
+  ],
+  "criterion/2875/2/318a032af78cc0d4bf7dcf316af7cdd64b9cb762f96e2904691a14b69204328a": [
+    "test_plan_limits.HistoricalPlanLimitsTests.test_2804_evidence_clarification_keeps_v4_and_the_corrected_generator_reaches_conformance",
+    "test_broker.BrokerTests.test_scope_authority_can_replace_only_materially_changed_scope_and_retains_the_fifth_turn_limit"
+  ],
+  "criterion/2876/2/35f07b3004498ac86efab1808c04a2498aec677b2dbc3213d114d46553014568": [
+    "test_plan_limits.HistoricalPlanLimitsTests.test_2804_evidence_clarification_keeps_v4_and_the_corrected_generator_reaches_conformance",
+    "test_broker.BrokerTests.test_scope_authority_can_replace_only_materially_changed_scope_and_retains_the_fifth_turn_limit"
+  ],
+  "criterion/2876/3/a3bf8f67db6328340686db8d4759984efae0459e0433bb9f1290101d40942218": [
+    "test_plan_limits.HistoricalPlanLimitsTests.test_2804_evidence_clarification_keeps_v4_and_the_corrected_generator_reaches_conformance",
+    "test_broker.BrokerTests.test_scope_authority_can_replace_only_materially_changed_scope_and_retains_the_fifth_turn_limit"
+  ],
+  "criterion/3024/1/0c7f3467cb324c335839c642466d2cb500314889cd58d7e373aeffd48ab6d109": [
+    "test_native_governor.PublicGovernorTests.test_timeout_keeps_session_attribution_without_a_case_ruling"
+  ],
+  "criterion/3025/1/911206d81503c00a31052e62fd51460d8cf28ae51ce3d315837024c73e2d4cee": [
+    "test_native_governor.PublicGovernorTests.test_timeout_keeps_session_attribution_without_a_case_ruling"
+  ],
+  "criterion/3027/1/61e76d4ad52c03c471abf9cf0ff277a46a0f3b858bb58a9d722f4013bf473289": [
+    "test_native_governor.PublicGovernorTests.test_signed_case_resumes_and_consistently_rewritten_cache_returns_no_action"
+  ],
+  "criterion/3028/1/7834cbe42881bb16a122b7672a5434a1abecfe23f8309468cc85d1eba5af4930": [
+    "test_native_governor.PublicGovernorTests.test_signed_case_resumes_and_consistently_rewritten_cache_returns_no_action"
+  ],
+  "criterion/2873/1/3f8848fb4142402d64b563ce703dd77162ed5209329232b0dca37635ccf7256c": [
+    "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+    "test_blocker_report.BlockerReportTests.test_only_native_relationships_are_reported_and_failed_read_is_inconclusive",
+    "test_worker_refill.WorkerReleaseTests.test_missing_worker_is_reconciled_without_authorizing_another_developer"
+  ],
+  "criterion/2874/1/3f8848fb4142402d64b563ce703dd77162ed5209329232b0dca37635ccf7256c": [
+    "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+    "test_blocker_report.BlockerReportTests.test_only_native_relationships_are_reported_and_failed_read_is_inconclusive",
+    "test_worker_refill.WorkerReleaseTests.test_missing_worker_is_reconciled_without_authorizing_another_developer"
+  ],
+  "criterion/2873/2/82aac9b736524b494728420a1520c4681c84ecf6e4e5315373edd15705c70450": [
+    "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+    "test_requirement_refill.RequirementRefillTests.test_a_later_free_slot_admits_the_other_leaf_once_while_the_root_still_waits"
+  ],
+  "criterion/2874/2/94a16c4299d67eb51e0e0ec75e1b9de6abbf5ac66dece4e0ea506146f4b7129e": [
+    "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+    "test_requirement_refill.RequirementRefillTests.test_a_later_free_slot_admits_the_other_leaf_once_while_the_root_still_waits"
+  ],
+  "criterion/2874/3/637efcc2c7fe51b862abc5b1edd21e4b7e1fd6f78ad355b67b78a99c6fe8f55f": [
+    "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+    "test_worker_refill.WorkerReleaseTests.test_deadline_survives_restart_and_acknowledgment_binds_the_observed_graph"
+  ],
+  "criterion/2933/2/65cc352d258d0f0527aafb8a997ba3ec9fa6b930daeebb245aaca3a6cbdf46cd": [
+    "test_requirement_context.RequirementContextTests.test_split_of_existing_debt_preserves_native_debt_placement_classification",
+    "test_requirement_split.SiblingFilingTests.test_signed_debt_split_requires_the_parent_classification_before_sibling_creation",
+    "test_requirement_split.SiblingFilingTests.test_native_hierarchy_recovers_after_each_mutation_without_repeating_it",
+    "test_requirement_split.SiblingFilingTests.test_later_oversized_sibling_fails_the_shared_preparation_and_prestart_check",
+    "test_requirement_review.RequirementReviewTests.test_requirement_split_preserves_closed_tasks_criteria_and_native_prerequisites",
+    "test_requirement_review.RequirementReviewTests.test_suggested_split_cannot_leave_the_retained_requirement_over_its_measured_duration",
+    "test_requirement_size.RequirementSizeTests.test_eleventh_task_refused_while_question_and_repeated_link_do_not_use_a_slot",
+    "test_task_create.TaskCreationTests.test_creation_refusal_at_ten_leaves_no_issue_or_pending_write"
+  ],
+  "criterion/2930/5/c5ca552357908ee5f4a17eb1dbedba123b71df916c3da64dd1d454c017711d54": [
+    "test_requirement_context.RequirementContextTests.test_split_of_existing_debt_preserves_native_debt_placement_classification",
+    "test_requirement_split.SiblingFilingTests.test_signed_debt_split_requires_the_parent_classification_before_sibling_creation",
+    "test_requirement_split.SiblingFilingTests.test_native_hierarchy_recovers_after_each_mutation_without_repeating_it",
+    "test_requirement_split.SiblingFilingTests.test_later_oversized_sibling_fails_the_shared_preparation_and_prestart_check",
+    "test_requirement_review.RequirementReviewTests.test_requirement_split_preserves_closed_tasks_criteria_and_native_prerequisites",
+    "test_requirement_review.RequirementReviewTests.test_suggested_split_cannot_leave_the_retained_requirement_over_its_measured_duration",
+    "test_requirement_size.RequirementSizeTests.test_eleventh_task_refused_while_question_and_repeated_link_do_not_use_a_slot",
+    "test_task_create.TaskCreationTests.test_creation_refusal_at_ten_leaves_no_issue_or_pending_write"
+  ],
+  "criterion/2793/6/76812df00e6b86ab776114a2a81c12aa286925c82a5915ba79f472beedec525f": [
+    "test_plan_limits.HistoricalPlanLimitsTests.test_nine_prior_rejections_survive_fresh_submit_and_revise_processes",
+    "test_plan_limits.HistoricalPlanLimitsTests.test_1962_pinned_native_history_preserves_its_rejections_across_approval_and_restart",
+    "test_plan_prerequisites.PlanPrerequisiteTests.test_2732_review_reports_both_failures_and_accepts_the_measured_admission_and_layouts",
+    "test_adjudication.AdjudicationTests.test_director_cli_accepts_governed_rejection_once_and_preserves_the_last_plan",
+    "test_plan_limit.PlanLimitTests.test_approval_on_final_turn_advances_while_rejection_cannot_reserve_a_sixth",
+    "test_task_start.ProjectStartTests.test_approved_plan_starts_the_task_and_ancestors_through_the_native_gate",
+    "test_task_publication.TaskPublicationTests.test_trusted_opener_publishes_approved_head_and_retry_reuses_the_same_pr"
+  ],
+  "criterion/2810/2/d2ad53c89be43b3c38e59455203257f9788634ab30534ed5845919407762552e": [
+    "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+    "test_scope_split.ScopeSplitTests.test_split_retains_every_original_owner_and_only_reopens_unresolved_lineages"
+  ],
+  "criterion/2814/2/017cf68f8dfeab15fded4c6867c7c22cd46fea7430a8a8144b106fcf92aaecde": [
+    "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+    "test_scope_split.ScopeSplitTests.test_split_allows_a_verified_producer_input_and_detects_a_changed_source_or_missing_owner"
+  ],
+  "criterion/2815/1/568ca4cadf6f8cd9641590791dc30e747a7113803665139b5c12e325d1b1667d": [
+    "test_probe_evidence.ProbeEvidenceTests.test_required_probes_cannot_disappear_when_the_plan_is_revised",
+    "test_probe_evidence.ProbeEvidenceTests.test_substitutions_and_unverified_setup_leave_the_observation_inconclusive",
+    "test_public_probe.PublicProbeTests.test_unrelated_ready_pid_and_relocated_hook_are_refused_before_signalling"
+  ],
+  "criterion/2815/2/567821db0962ce46c2d973826d439f766b17adbd91e6fcef866eaa36ae43e4fc": [
+    "test_probe_evidence.ProbeEvidenceTests.test_any_measured_leak_dominates_missing_samples_in_both_windows",
+    "test_worker_receipts.WorkerReceiptTests.test_qa_approval_archives_criterion_evidence_at_the_verified_head_before_completion"
+  ],
+  "criterion/2815/3/948e5381eb2d1cba86f85f042eb02052c54d07a4c27760b087003e19ef668aa5": [
+    "test_probe_evidence.ProbeEvidenceTests.test_red_and_green_bind_the_same_public_assertion_and_fixture_on_each_required_runtime",
+    "test_public_probe.PublicProbeTests.test_fetch_lock_matrix_uses_the_same_public_gate_before_and_after_the_fix"
+  ],
+  "criterion/2816/1/d064dc5a18cf6fc90c1c12c2a69d63b4f42b1132f4fe709a7d7b379adedec34f": [
+    "test_public_probe.PublicProbeTests.test_unrelated_ready_pid_and_relocated_hook_are_refused_before_signalling",
+    "test_probe_evidence.ProbeEvidenceTests.test_substitutions_and_unverified_setup_leave_the_observation_inconclusive",
+    "test_matrix_tools.MatrixAdoptionTests.test_pinned_qa_gate"
+  ],
+  "criterion/2816/2/655fb73b19583e634cc642e84d6d937288ba2ba7ec9eed3422e4f6677a522683": [
+    "test_public_probe.PublicProbeTests.test_fetch_lock_matrix_uses_the_same_public_gate_before_and_after_the_fix",
+    "test_probe_evidence.ProbeEvidenceTests.test_any_measured_leak_dominates_missing_samples_in_both_windows"
+  ],
+  "criterion/2816/3/7008ce656d17f766b85c36e5ca25fb898caad1207600fce308897be665feb525": [
+    "test_probe_evidence.ProbeEvidenceTests.test_red_and_green_bind_the_same_public_assertion_and_fixture_on_each_required_runtime",
+    "test_public_probe.PublicProbeTests.test_fetch_lock_matrix_uses_the_same_public_gate_before_and_after_the_fix",
+    "test_worker_receipts.WorkerReceiptTests.test_qa_approval_archives_criterion_evidence_at_the_verified_head_before_completion"
+  ],
+  "criterion/2817/1/1c658dafb586cbfd653f4c4a547ab42a194149cdf8ad6a9292d17ec287f23fb6": [
+    "test_move_inventory.MoveInventoryTests.test_project_move_map_and_relocated_archives_pass_their_native_checks",
+    "test_audit_sources.MigrationAuditTests.test_inventory_captures_both_git_revisions_and_the_literal_caller"
+  ],
+  "criterion/2817/2/86c4dd60dad419498d1cd4f11f73536b3bc190f2f2e6c1da2c2024974f51a6b9": [
+    "test_move_inventory.MoveInventoryTests.test_project_move_map_and_relocated_archives_pass_their_native_checks",
+    "test_move_inventory.MoveInventoryTests.test_documented_extraction_selects_the_original_member_and_checks_its_bytes",
+    "test_plan_prerequisites.PlanPrerequisiteTests.test_2732_review_reports_both_failures_and_accepts_the_measured_admission_and_layouts",
+    "test_installation.InstalledPayload.test_install_from_theme_then_use_without_theme_or_development_tree"
+  ],
+  "criterion/2817/3/57c594f900f2819d18971d2edabfd32ebe2d404972f6ac94fcbefcd2d32aaddc": [
+    "test_move_inventory.MoveInventoryTests.test_documented_extraction_selects_the_original_member_and_checks_its_bytes",
+    "test_move_inventory.MoveInventoryTests.test_old_approval_authorizes_only_the_committed_move_through_conform_gate_and_preflight"
+  ],
+  "criterion/2818/1/c82dce11bbd07d00d8260a724c88ac5eee14649d98946c930c0610a35ae09943": [
+    "test_move_inventory.MoveInventoryTests.test_project_move_map_and_relocated_archives_pass_their_native_checks",
+    "test_audit_sources.MigrationAuditTests.test_inventory_captures_both_git_revisions_and_the_literal_caller",
+    "test_plan_prerequisites.PlanPrerequisiteTests.test_2732_review_reports_both_failures_and_accepts_the_measured_admission_and_layouts"
+  ],
+  "criterion/2818/2/385d990bcead3a460667a83d1ea07b143211cd74cc8e42978927a064cced46cc": [
+    "test_move_inventory.MoveInventoryTests.test_documented_extraction_selects_the_original_member_and_checks_its_bytes",
+    "test_move_inventory.MoveInventoryTests.test_project_move_map_and_relocated_archives_pass_their_native_checks"
+  ],
+  "criterion/2818/3/19bf31ab84f8efe7988e3358dc218331476d8b6f994a4af5b136fe77ec673eca": [
+    "test_move_inventory.MoveInventoryTests.test_old_approval_authorizes_only_the_committed_move_through_conform_gate_and_preflight",
+    "test_plan_prerequisites.PlanPrerequisiteTests.test_2732_review_reports_both_failures_and_accepts_the_measured_admission_and_layouts",
+    "test_plan_limits.HistoricalPlanLimitsTests.test_existing_task_without_a_pr_recovers_the_native_record_without_spending_a_review"
+  ],
+  "criterion/2798/3/59d06b94d54c1351760e63f5e5c6488dfcd2d533d1a806898b9840d1cb4a282e": [
+    "test_adjudication.AdjudicationTests.test_unavailable_revised_verdict_preserves_the_authoritative_rejection_after_restart",
+    "test_monitor.MonitorTests.test_finished_reviewer_without_verdict_assigns_one_decision_without_another_turn",
+    "test_plan_limits.HistoricalPlanLimitsTests.test_existing_task_without_a_pr_recovers_the_native_record_without_spending_a_review"
+  ],
+  "criterion/2881/2/5b276d4dcf6922bb2a723e60c178fda41c72e086e0c310c88ee4a2779aa0a3e3": [
+    "test_bootstrap.DirectorBootstrapTests.test_empty_queue_restores_one_due_check_in_a_fresh_broker_and_repeated_start_reuses_it",
+    "test_bootstrap.DirectorBootstrapTests.test_existing_session_full_capacity_and_owner_hold_each_prevent_a_new_assignment",
+    "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive"
+  ],
+  "criterion/2882/2/f3add7885ee0eae7638f7d65649c2256d57f28d1dd68e417652514063e5bcc2f": [
+    "test_bootstrap.DirectorBootstrapTests.test_empty_queue_restores_one_due_check_in_a_fresh_broker_and_repeated_start_reuses_it",
+    "test_bootstrap.DirectorBootstrapTests.test_existing_session_full_capacity_and_owner_hold_each_prevent_a_new_assignment",
+    "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive"
+  ],
+  "criterion/2882/3/76da220af141875aea19626a0f752a729a2c65794744d4ade2628145281a0431": [
+    "test_director_container.DirectorContainerTests.test_registered_owner_runs_start_and_recovers_after_service_restart",
+    "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive"
+  ],
+  "criterion/2793/4/33458379cb2374287a325db5f9773c9bc4164f4876f06d28e1a9d8746fa55de3": [
+    "test_adjudication.AdjudicationTests.test_formatting_only_revision_queues_original_receipt_across_restart",
+    "test_adjudication.AdjudicationTests.test_director_cli_accepts_governed_rejection_once_and_preserves_the_last_plan",
+    "test_monitor.MonitorTests.test_finished_reviewer_without_verdict_assigns_one_decision_without_another_turn",
+    "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private",
+    "test_plan_limit.PlanLimitTests.test_broker_service_publishes_existing_over_limit_plan_before_any_new_review"
+  ],
+  "criterion/2793/5/df3d66f673adf53ef6cbfd422547e8abfe62dedc2373476a4f0200b765c32b6f": [
+    "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+    "test_adjudication.AdjudicationTests.test_director_cli_accepts_governed_rejection_once_and_preserves_the_last_plan",
+    "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private"
+  ],
+  "criterion/2799/1/1d1b6f7f7f1d2d6d88d99e393aa5ce9a9893425bf96b163b38ef8004e121c439": [
+    "test_adjudication.AdjudicationTests.test_director_cli_accepts_governed_rejection_once_and_preserves_the_last_plan",
+    "test_monitor.MonitorTests.test_finished_reviewer_without_verdict_assigns_one_decision_without_another_turn"
+  ],
+  "criterion/2799/2/7fc768f298e07763023f123aebc5f3c46686f1ff3f798541e73ea3945c13d984": [
+    "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+    "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private",
+    "test_adjudication.AdjudicationTests.test_director_cli_accepts_governed_rejection_once_and_preserves_the_last_plan"
+  ],
+  "criterion/2799/3/b9195f62912aa27ca2cb50eff72f93882a5581dc847546751517a03c6427344c": [
+    "test_racing_reviewers.RacingReviewerTests.test_two_hosts_compete_for_last_slot",
+    "test_plan_limits.HistoricalPlanLimitsTests.test_1962_pinned_native_history_preserves_its_rejections_across_approval_and_restart",
+    "test_workflow.WorkflowTests.test_cannot_reset_task_or_skip_stage",
+    "test_plan_limit.PlanLimitTests.test_approval_on_final_turn_advances_while_rejection_cannot_reserve_a_sixth",
+    "test_adjudication.AdjudicationTests.test_formatting_only_revision_queues_original_receipt_across_restart"
+  ],
+  "criterion/2810/1/319807dde4825e1c898ef103854d3369d3d8a8db7a98e1831443391a21684f6a": [
+    "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+    "test_scope_split.ScopeSplitTests.test_earlier_unresolved_finding_follows_its_leaf_when_last_rejection_names_a_different_leaf",
+    "test_scope_split.ScopeSplitTests.test_split_retains_every_original_owner_and_only_reopens_unresolved_lineages"
+  ],
+  "criterion/2814/3/0a0aeb7b9e42ad05b57e9655cd5a17bfdd96aad698f01bfee529a022a09927dc": [
+    "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+    "test_scope_split.ScopeSplitTests.test_earlier_unresolved_finding_follows_its_leaf_when_last_rejection_names_a_different_leaf",
+    "test_scope_split.ScopeSplitTests.test_split_retains_every_original_owner_and_only_reopens_unresolved_lineages"
+  ],
+  "criterion/2877/1/d39b48a070fdf60d7283a1681025a5d300540e38045c6ddf86501fa66b729044": [
+    "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+    "test_scope_split.ScopeSplitTests.test_earlier_unresolved_finding_follows_its_leaf_when_last_rejection_names_a_different_leaf",
+    "test_scope_split.ScopeSplitTests.test_split_retains_every_original_owner_and_only_reopens_unresolved_lineages"
+  ],
+  "criterion/2878/1/d39b48a070fdf60d7283a1681025a5d300540e38045c6ddf86501fa66b729044": [
+    "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+    "test_scope_split.ScopeSplitTests.test_earlier_unresolved_finding_follows_its_leaf_when_last_rejection_names_a_different_leaf",
+    "test_scope_split.ScopeSplitTests.test_split_retains_every_original_owner_and_only_reopens_unresolved_lineages"
+  ],
+  "criterion/2869/2/0c9416c53692774788376721148d7052dce1df5c45b492bcc5ba7360162c3353": [
+    "test_exact_case.CaseDecisionTests.test_2141_reindex_pair_and_2804_runner_require_the_measured_case_before_qa_approval"
+  ],
+  "criterion/2870/2/8c35a683eca1628e360caa85e159a69bf575f65b06c60c7cfd0503a0cab18eb5": [
+    "test_exact_case.CaseDecisionTests.test_2141_reindex_pair_and_2804_runner_require_the_measured_case_before_qa_approval"
+  ],
+  "criterion/2870/3/ddd70412b98f918f5d4cd5c110c3082fc0311365f6b1b458254520b466c6c896": [
+    "test_exact_case.CaseDecisionTests.test_2141_reindex_pair_and_2804_runner_require_the_measured_case_before_qa_approval"
+  ],
+  "criterion/2870/4/cd7744091b597afc323e492002a5cdf081f8475f80c5bd72f10d26179de79af8": [
+    "test_completion_evidence.CompletionEvidenceTests.test_live_director_reports_pending_passed_and_changed_heads_without_dispatch",
+    "test_pull_review.PullReviewTests.test_complete_tracker_with_pending_rerun_passed_rerun_and_changed_head"
+  ],
+  "criterion/3008/1/c012287040926e0e11b5eb17905cf62ce74b812b50a68ab0ccc10314f1fe614b": [
+    "test_plan_limit.PlanLimitTests.test_registered_second_author_recovers_original_comment_after_lost_write",
+    "test_plan_limits.HistoricalPlanLimitsTests.test_independent_worker_accounts_converge_without_consuming_an_unauthorized_marker"
+  ],
+  "criterion/3008/2/f2ca3093f3dfd896e5bd37a5de3e0b7495b51b9713c24795aa5f403c3c7b9288": [
+    "test_plan_limit.PlanLimitTests.test_registered_second_author_recovers_original_comment_after_lost_write",
+    "test_plan_limits.HistoricalPlanLimitsTests.test_independent_worker_accounts_converge_without_consuming_an_unauthorized_marker"
+  ],
+  "criterion/3001/1/3e04761e43e4e1a856e3a7ed916b891054308e70ee9368e95f2c6656c2f3474d": [
+    "test_native_review_record.NativeWriterTests.test_mutating_commands_share_the_plan_review_issue_lock",
+    "test_plan_limits.HistoricalPlanLimitsTests.test_native_slow_revision_preserves_racing_finding_conformance_and_final_rejection"
+  ],
+  "criterion/3001/2/45f30aa696a71831518daa6ab4f7b0ced1b73cdea3e02fa6ba8824744b9f0021": [
+    "test_native_review_record.NativeWriterTests.test_mutating_commands_share_the_plan_review_issue_lock",
+    "test_plan_limits.HistoricalPlanLimitsTests.test_native_slow_revision_preserves_racing_finding_conformance_and_final_rejection"
+  ],
+  "criterion/3002/1/dfe023aa76b020846cce44d5292f9c9ab1144bfdacc0dc441e675a1312e2eda9": [
+    "test_native_review_record.NativeWriterTests.test_mutating_commands_share_the_plan_review_issue_lock",
+    "test_plan_limits.HistoricalPlanLimitsTests.test_native_slow_revision_preserves_racing_finding_conformance_and_final_rejection"
+  ],
+  "criterion/3002/2/c67a44a776832c5d7fe95194629b5eeb51b62448c2d7277d7c8a9182adf1548a": [
+    "test_native_review_record.NativeWriterTests.test_mutating_commands_share_the_plan_review_issue_lock",
+    "test_plan_limits.HistoricalPlanLimitsTests.test_native_slow_revision_preserves_racing_finding_conformance_and_final_rejection"
+  ],
+  "criterion/3006/1/967d3ec57a44c9ee3f91bcbaa95cbc6cb4fbd8c25a7f9d40cb589d2f041c55c9": [
+    "test_plan_limits.HistoricalPlanLimitsTests.test_native_mirror_check_and_both_skills_stop_at_exit_five_before_revision"
+  ],
+  "criterion/3006/2/54a49e0d72cfc30531b61ea8ebb3d14b2d3e6be7d9e970d82f61c296fa363fcc": [
+    "test_plan_limits.HistoricalPlanLimitsTests.test_native_mirror_check_and_both_skills_stop_at_exit_five_before_revision"
+  ],
+  "criterion/3007/1/fc0087e9f86d81932953dc38955eb0e644789d92f78a3964d25ec81990703a24": [
+    "test_plan_limits.HistoricalPlanLimitsTests.test_native_mirror_check_and_both_skills_stop_at_exit_five_before_revision"
+  ],
+  "criterion/3007/2/174955a94beac7eddbb2ca7be27546711f1d71b168aa3e696cff1271d43a5564": [
+    "test_plan_limits.HistoricalPlanLimitsTests.test_native_mirror_check_and_both_skills_stop_at_exit_five_before_revision"
+  ],
+  "criterion/2793/3/b6c3b44ba51b484d712c4cdcb74be4c0d1e1fe5f513d3fa79f98c529c79159c4": [
+    "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly",
+    "test_plan_prerequisites.PlanPrerequisiteTests.test_worker_and_broker_require_a_scoped_origin_for_each_revised_blocker",
+    "test_reviews.CorrectionTests.test_revision_diff_keeps_original_finding_references_and_measures_shared_callers"
+  ],
+  "criterion/2798/1/98807bbe9161199f125bb300417fab3ffa9998a6e593580fefbcec3f6e54b8d8": [
+    "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly",
+    "test_reviews.CorrectionTests.test_revision_diff_keeps_original_finding_references_and_measures_shared_callers"
+  ],
+  "criterion/2798/2/794611b2693e1cbd85fc1233ff39b3703d5d1cb0fe1263c94f10cc5119c692d3": [
+    "test_plan_prerequisites.PlanPrerequisiteTests.test_worker_and_broker_require_a_scoped_origin_for_each_revised_blocker",
+    "test_reviews.CorrectionTests.test_revision_diff_keeps_original_finding_references_and_measures_shared_callers",
+    "test_reviews.CorrectionTests.test_signed_resolution_must_cover_each_original_finding_on_the_revised_plan"
+  ],
+  "criterion/2798/4/e5caa5de77b38aab4b0d29091d4b9a439fc3e9c0f4d66c7fedeaab7b8ce04adc": [
+    "test_plan_prerequisites.PlanPrerequisiteTests.test_2804_signed_revision_retains_expected_entries_and_checks_each_representation_before_dispatch"
+  ],
+  "criterion/2793/1/d3032edb1e9a47389971dfe240525d57ef3636514b711d946d395b2263735e34": [
+    "test_plans.PlanTests.test_review_index_locates_shared_acceptance_checks_without_reprinting_the_inventory",
+    "test_requirement_review.LiveRequirementReviewTests.test_signed_requirement_partition_keeps_the_existing_delivery_owners",
+    "test_plan_prerequisites.PlanPrerequisiteTests.test_2732_review_reports_both_failures_and_accepts_the_measured_admission_and_layouts"
+  ],
+  "criterion/2793/2/e36879dcec7a23f55cb23cc326b16fc749cbb1db0f50e898511352b0ef380bcf": [
+    "test_reviews.CorrectionTests.test_plan_verdict_retains_all_findings_only_when_each_is_scoped",
+    "test_plan_prerequisites.PlanPrerequisiteTests.test_2732_review_reports_both_failures_and_accepts_the_measured_admission_and_layouts",
+    "test_scoped_plan_review.ScopedPlanTests.test_exact_plan_missing_criterion_and_independent_deliverable_get_their_scoped_verdicts"
+  ],
+  "criterion/2796/1/f40b2b5d490d6a910f5499cc725069cb3b24cfac08c385202379e6c3424c0f52": [
+    "test_plans.PlanTests.test_review_index_locates_shared_acceptance_checks_without_reprinting_the_inventory",
+    "test_plan_prerequisites.PlanPrerequisiteTests.test_2732_review_reports_both_failures_and_accepts_the_measured_admission_and_layouts"
+  ],
+  "criterion/2796/2/0f7a6b9776dabedde6364db49ac6d8d5f88e13770404d62c4a592e062242a2f0": [
+    "test_plan_prerequisites.PlanPrerequisiteTests.test_2732_review_reports_both_failures_and_accepts_the_measured_admission_and_layouts"
+  ],
+  "criterion/2796/3/e6469cfa9db2f7a54ea5bd58a7181d7b452ac3cf71d85b3bbdf062b0a94daa6c": [
+    "test_plan_prerequisites.PlanPrerequisiteTests.test_2732_review_reports_both_failures_and_accepts_the_measured_admission_and_layouts",
+    "test_scoped_plan_review.ScopedPlanTests.test_exact_plan_missing_criterion_and_independent_deliverable_get_their_scoped_verdicts"
+  ],
+  "criterion/2796/4/440216a4c1292f63090a641a860105fa0aa1a11061a7cd89e1a74b6475ae8f1d": [
+    "test_scoped_plan_review.ScopedPlanTests.test_first_review_distinguishes_guessed_and_observed_platform_contracts"
+  ],
+  "criterion/3003/1/830b25e907cfa4072cc73674c5db7602f1639fe740173cdc1753a027b0197ef9": [
+    "test_plan_limit.PlanLimitTests.test_tracker_feedback_is_bounded_inert_and_contains_no_local_paths"
+  ],
+  "criterion/3003/2/4a60e26d9d7c7c6fba01a906ee42aa7e80a89973b7e1136404896656daaa324c": [
+    "test_plan_handoff.HostedPlanHandoffTests.test_lost_status_write_reuses_one_github_comment_with_the_actual_finding"
+  ],
+  "criterion/3005/1/52e637f780f6f0a397cff1907fdb32cb919226fb9c7e5202c5eadab7645536fa": [
+    "test_plan_limit.PlanLimitTests.test_tracker_feedback_is_bounded_inert_and_contains_no_local_paths"
+  ],
+  "criterion/3005/2/0b93c0db911b87aae949f0819dff88bd5c313432b173bd6add67314e198e4fc7": [
+    "test_plan_handoff.HostedPlanHandoffTests.test_lost_status_write_reuses_one_github_comment_with_the_actual_finding"
+  ],
+  "criterion/2791/1/23c9f7d5064eb6a5ee77dca4b572396dd570d1b8c1433f913a5b31cba7f512c6": [
+    "test_migration.MigrationTests.test_revision_history_excludes_the_initial_plan_and_replays_but_preserves_every_spent_turn",
+    "test_plan_limits.HistoricalPlanLimitsTests.test_1962_pinned_native_history_preserves_its_rejections_across_approval_and_restart",
+    "test_director_channel.DirectorChannelTests.test_director_reads_imported_review_count_after_restart_without_requesting_a_reviewer"
+  ],
+  "criterion/2792/1/23c9f7d5064eb6a5ee77dca4b572396dd570d1b8c1433f913a5b31cba7f512c6": [
+    "test_migration.MigrationTests.test_revision_history_excludes_the_initial_plan_and_replays_but_preserves_every_spent_turn",
+    "test_plan_limits.HistoricalPlanLimitsTests.test_existing_task_without_a_pr_recovers_the_native_record_without_spending_a_review"
+  ],
+  "criterion/2791/2/80fb15ebac734f736d44bb52cc65ddea089124601f80d6cc2b8a2276e4330e51": [
+    "test_plan_limit.PlanLimitTests.test_approval_on_final_turn_advances_while_rejection_cannot_reserve_a_sixth",
+    "test_plan_handoff.HostedPlanHandoffTests.test_lost_status_write_reuses_one_github_comment_with_the_actual_finding"
+  ],
+  "criterion/2792/2/80fb15ebac734f736d44bb52cc65ddea089124601f80d6cc2b8a2276e4330e51": [
+    "test_plan_limit.PlanLimitTests.test_approval_on_final_turn_advances_while_rejection_cannot_reserve_a_sixth",
+    "test_plan_handoff.HostedPlanHandoffTests.test_lost_status_write_reuses_one_github_comment_with_the_actual_finding"
+  ],
+  "criterion/2791/3/fb4ee4ce4eabf4eb65d57e0b73b58410b9ea7829127952bbef1bd4f3f90ed969": [
+    "test_plan_limit.PlanLimitTests.test_concurrent_restart_finishes_status_after_lost_comment_reply_and_failed_status_write",
+    "test_plan_limit.PlanLimitTests.test_broker_service_publishes_existing_over_limit_plan_before_any_new_review"
+  ],
+  "criterion/2792/3/3753964c80ba101027ad7d5c40c1674736cac61970e4836acb9f1dea2fe47b95": [
+    "test_plan_limit.PlanLimitTests.test_concurrent_restart_finishes_status_after_lost_comment_reply_and_failed_status_write",
+    "test_plan_limit.PlanLimitTests.test_broker_service_publishes_existing_over_limit_plan_before_any_new_review"
+  ],
+  "criterion/2792/4/15b8244a5b7bdad61d884ad410ca5f83421a6e3a3c29cd453d7d1df39890f6cd": [
+    "test_plan_limits.HistoricalPlanLimitsTests.test_1962_pinned_native_history_preserves_its_rejections_across_approval_and_restart",
+    "test_plan_limit.PlanLimitTests.test_approval_on_final_turn_advances_while_rejection_cannot_reserve_a_sixth",
+    "test_plan_limit.PlanLimitTests.test_broker_service_publishes_existing_over_limit_plan_before_any_new_review",
+    "test_plan_handoff.HostedPlanHandoffTests.test_lost_status_write_reuses_one_github_comment_with_the_actual_finding"
+  ],
+  "criterion/2774/2/1e56187189a86b9e3192f541db4f0d607b0c7edc1887d0dc1275ab914770e078": [
+    "test_requirement_review.LiveRequirementReviewTests.test_signed_requirement_partition_keeps_the_existing_delivery_owners",
+    "test_requirement_review.RequirementReviewTests.test_eleven_tasks_under_one_criterion_split_using_only_existing_supporting_scope",
+    "test_requirement_split.SiblingFilingTests.test_native_hierarchy_recovers_after_each_mutation_without_repeating_it",
+    "test_requirement_review.RequirementReviewTests.test_suggested_split_cannot_leave_the_retained_requirement_over_its_measured_duration"
+  ],
+  "criterion/2788/2/34a3ceea0c7b10ec0f02939b0616793278f2ce40730ccfb5d39d749833fbda91": [
+    "test_requirement_review.RequirementReviewTests.test_requirement_split_preserves_closed_tasks_criteria_and_native_prerequisites",
+    "test_requirement_review.RequirementReviewTests.test_eleven_tasks_under_one_criterion_split_using_only_existing_supporting_scope",
+    "test_requirement_split.SiblingFilingTests.test_native_hierarchy_recovers_after_each_mutation_without_repeating_it",
+    "test_scope_amendment.NativeAmendmentTests.test_split_sibling_bodies_keep_the_original_criteria_in_the_native_requirement_template"
+  ],
+  "criterion/2788/3/092b24f832cfcef9d4410e7e25b5746ba3c71467523161024272479e9e2bc36d": [
+    "test_requirement_split.SiblingFilingTests.test_later_oversized_sibling_fails_the_shared_preparation_and_prestart_check",
+    "test_requirement_size.RequirementSizeTests.test_eleventh_task_refused_while_question_and_repeated_link_do_not_use_a_slot",
+    "test_requirement_size.RequirementSizeTests.test_normal_prestart_uses_the_same_iteration_and_task_inventory_as_sizing"
+  ],
+  "criterion/2811/1/6149baed6ed9b870aacde96f0b5f81307644c1f348216b48979aaf574b496b3c": [
+    "test_requirement_review.LiveRequirementReviewTests.test_2808_outcomes_survive_rewording_and_positive_negative_cases_stay_together",
+    "test_requirement_review.LiveRequirementReviewTests.test_signed_requirement_partition_keeps_the_existing_delivery_owners",
+    "test_requirement_size.RequirementSizeTests.test_preparation_uses_the_same_signed_scope_assessment_as_task_start",
+    "test_preparation.PreparationInventoryTests.test_preparation_resumes_an_interrupted_native_hierarchy_before_requesting_another_review"
+  ],
+  "criterion/2811/3/0d7002fcc5f1b58da842e6d3406885dcaf2fc9b325b566bfb962c4b39ebad599": [
+    "test_requirement_split.SiblingFilingTests.test_native_hierarchy_recovers_after_each_mutation_without_repeating_it",
+    "test_split_coverage.SplitCoverageTests.test_open_original_can_transfer_all_work_but_cannot_supply_any_parent_coverage",
+    "test_split_coverage.SplitCoverageTests.test_missing_or_fabricated_dependency_cannot_complete_the_assignment",
+    "test_requirement_review.LiveRequirementReviewTests.test_original_2808_delivery_criteria_are_assigned_to_the_correct_native_tasks_after_split"
+  ],
+  "criterion/2782/2/2a9b428c071df0857245c94e84b410ed7ae42a791f087a4d113c0c0add529090": [
+    "test_iteration_publication.IterationPublicationTests.test_backlog_decision_survives_clear_then_disappears_after_verified_coverage",
+    "test_requirement_review.LiveRequirementReviewTests.test_closed_question_changes_readiness_only_after_its_answer_reaches_the_criterion",
+    "test_feature_review.FeatureReviewTests.test_existing_feature_question_blocks_only_its_affected_proposal_until_the_owner_answer_is_incorporated",
+    "test_requirement_review.RequirementReviewTests.test_unanswered_product_decision_stays_on_its_issue_and_an_existing_reply_goes_back_to_the_analyst"
+  ],
+  "criterion/2880/3/df8c3dbd0d65e40ae3a99227849f7df365da0143603c5d231069f36f4db40b25": [
+    "test_planned_inventory.PlannedInventoryTests.test_capped_search_empty_page_and_moving_status_are_reconciled_by_issue"
+  ],
+  "criterion/2775/2/2a1739996e59fed9acbac1bb706a127c75072fa813fc2f3d2db9ccd484c6aa08": [
+    "test_iteration_preparation.IterationPreparationTests.test_task_entry_verifies_the_report_against_a_fresh_default_branch_checkout",
+    "test_iteration_publication.IterationPublicationTests.test_delivered_work_stays_out_of_publication_while_other_tasks_move_forward",
+    "test_scope_reconciliation.ScopeReconciliationTests.test_native_write_before_interruption_is_recovered_without_a_second_edit",
+    "test_preparation.PreparationInventoryTests.test_full_preparation_names_cross_parent_conflicts_after_both_task_assessments",
+    "test_iteration_conflicts.IterationConflictTests.test_cycles_identify_overlapping_members_without_holding_an_independent_task"
+  ],
+  "criterion/2775/3/e90e42aa12be02bd99c0f4fe1c35f11d15585cf775dda9a9abb0628b87484118": [
+    "test_requirement_size.RequirementSizeTests.test_preparation_uses_the_same_signed_scope_assessment_as_task_start",
+    "test_iteration_publication.IterationPublicationTests.test_a_new_requirement_observation_or_changed_native_dependency_prevents_every_transition",
+    "test_iteration_publication.IterationPublicationTests.test_full_signoff_publishes_tasks_then_shared_ancestors_once_and_recovers_the_last_lost_reply",
+    "test_scope_amendment.NativeAmendmentTests.test_native_planner_writer_changes_only_open_todo_and_reads_back_current_status"
+  ],
+  "criterion/2786/1/8307c1379f4a8db738d4a05613c910f9694c70d8620fe5561b0eaa713e9ed251": [
+    "test_iteration_preparation.IterationPreparationTests.test_project_entry_refuses_paused_preparation_and_preserves_finished_history_on_repeat",
+    "test_preparation.PreparationInventoryTests.test_full_preparation_names_cross_parent_conflicts_after_both_task_assessments",
+    "test_iteration_publication.IterationPublicationTests.test_missing_approval_or_any_unresolved_issue_prevents_the_first_write",
+    "test_iteration_publication.IterationPublicationTests.test_a_new_requirement_observation_or_changed_native_dependency_prevents_every_transition"
+  ],
+  "criterion/2786/2/1394fabd4e3b0666ab35ea4322339b06568ad1b41fcb9cf17dfbd1c91e012e40": [
+    "test_iteration_publication.IterationPublicationTests.test_existing_owner_identity_can_approve_measured_scope_and_revoke_it",
+    "test_iteration_publication.IterationPublicationTests.test_full_signoff_publishes_tasks_then_shared_ancestors_once_and_recovers_the_last_lost_reply",
+    "test_scope_amendment.NativeAmendmentTests.test_native_planner_writer_changes_only_open_todo_and_reads_back_current_status"
+  ],
+  "criterion/2786/3/f522eac6849d5529d74a6b73528235c64ff5f97b748bd4e1e09b8b9293f5488e": [
+    "test_iteration_publication.IterationPublicationTests.test_full_signoff_publishes_tasks_then_shared_ancestors_once_and_recovers_the_last_lost_reply",
+    "test_feature_filing.FeatureFilingTests.test_new_requirement_uses_native_future_placement_and_recovers_without_a_second_creation_or_review",
+    "test_scope_amendment.NativeAmendmentTests.test_native_planner_writer_changes_only_open_todo_and_reads_back_current_status"
+  ],
+  "criterion/2779/3/34c288bf11ba2d62a1364683114f2aff80bfdb77ba1716461e5e65fbaae26418": [
+    "test_iteration_conflicts.IterationConflictTests.test_cycles_identify_overlapping_members_without_holding_an_independent_task",
+    "test_iteration_conflicts.IterationConflictTests.test_cross_parent_conflict_names_both_native_issues_and_requires_verbatim_criteria",
+    "test_preparation.PreparationInventoryTests.test_full_preparation_names_cross_parent_conflicts_after_both_task_assessments",
+    "test_requirement_review.LiveRequirementReviewTests.test_iteration_review_cites_contradictory_native_tasks_across_parents_and_excludes_independent_work",
+    "test_requirement_review.RequirementReviewTests.test_conflicts_require_distinct_current_citations_and_identify_every_affected_issue",
+    "test_issue_ownership.IssueOwnershipTests.test_closed_matching_task_elsewhere_is_identified_but_its_parent_gets_no_blocker"
+  ],
+  "criterion/2775/1/65e0d2a690f8cec1cb13ec0e898209eb86b0a2ff351497a4e03dfa29a7479409": [
+    "test_preparation.PreparationInventoryTests.test_selected_scope_includes_shared_ancestors_and_reports_unplaced_children_with_no_iteration_expansion",
+    "test_requirement_review.LiveRequirementReviewTests.test_closed_question_changes_readiness_only_after_its_answer_reaches_the_criterion",
+    "test_requirement_review.RequirementReviewTests.test_filing_only_covers_missing_work_after_applicable_questions_are_resolved",
+    "test_scope_amendment.NativeAmendmentTests.test_planning_proposal_passes_native_task_template_before_writing",
+    "test_planning_filing.PlanningFilingTests.test_one_settled_review_recovers_partial_placement_and_files_three_tasks_once"
+  ],
+  "criterion/2782/1/900e2e840d12191c59e15da7f63009b75f796e847e0c56cd6eaa080d5267a13d": [
+    "test_requirement_review.LiveRequirementReviewTests.test_signed_feature_proposal_files_only_the_confirmed_missing_outcome",
+    "test_preparation.PreparationInventoryTests.test_prepare_routes_feature_coverage_to_native_filing_without_returning_full_proposals",
+    "test_feature_filing.FeatureFilingTests.test_new_requirement_uses_native_future_placement_and_recovers_without_a_second_creation_or_review",
+    "test_scope_amendment.NativeAmendmentTests.test_planned_requirement_reproduces_native_future_or_backlog_placement_before_creation",
+    "test_scope_amendment.NativeAmendmentTests.test_planning_proposal_passes_native_task_template_before_writing"
+  ],
+  "criterion/2782/3/97b934d827243688af2818784da5ab796c1755b6e3adf13c6504500d454f4105": [
+    "test_iteration_preparation.IterationPreparationTests.test_project_entry_refuses_paused_preparation_and_preserves_finished_history_on_repeat",
+    "test_feature_filing.FeatureFilingTests.test_external_equivalent_is_reused_and_unrelated_new_scope_requires_reassessment",
+    "test_preparation.PreparationInventoryTests.test_prepare_resumes_signed_filing_before_another_analyst_turn",
+    "test_preparation.PreparationInventoryTests.test_refused_family_does_not_hide_independent_task_evidence_or_capacity",
+    "test_feature_filing.FeatureFilingTests.test_forged_current_iteration_and_changed_scope_are_refused_before_creation"
+  ],
+  "criterion/2779/2/ba6cca4c8660a5ac8db8829d52d62d03f09d2480968977a03f494a6bc6f7ab6d": [
+    "test_scope_amendment.NativeAmendmentTests.test_native_body_writer_preserves_the_ba_amendment_and_reads_back_only_the_remaining_work",
+    "test_scope_reconciliation.ScopeReconciliationTests.test_native_write_before_interruption_is_recovered_without_a_second_edit",
+    "test_scope_reconciliation.ScopeReconciliationTests.test_narrowing_preserves_manual_wording_original_criteria_and_pinned_evidence",
+    "test_scope_reconciliation.ScopeReconciliationTests.test_verified_open_task_owner_is_linked_once_without_closure_or_a_dependency_even_after_lost_reply",
+    "test_source_owners.SourceOwnerTests.test_cited_lines_resolve_to_another_tasks_merged_pr_through_the_actual_git_history"
+  ],
+  "criterion/2779/1/cb71d00388f56bc53210c2713528418c26e13196a39aa05e1f535d5bbb045202": [
+    "test_iteration_preparation.IterationPreparationTests.test_task_entry_verifies_the_report_against_a_fresh_default_branch_checkout",
+    "test_prior_work.PriorWorkTests.test_signed_prior_work_assessment_is_reused_after_restarting_the_planner",
+    "test_prior_work.PriorWorkTests.test_default_branch_evidence_distinguishes_delivery_from_partial_work",
+    "test_prior_work.PriorWorkTests.test_stale_inventory_and_missing_criteria_or_open_source_are_refused",
+    "test_prior_work_review.PriorWorkProviderTests.test_model_separates_delivered_default_work_from_an_open_pr"
+  ],
+  "criterion/2813/3/71bf619afef02b05392893e5a4bba770e2591a4193ec911ecc9434dd479b4c1e": [
+    "test_requirement_refill.RequirementRefillTests.test_current_parent_coverage_holds_only_affected_work_and_changed_task_cannot_start_under_an_old_scope",
+    "test_analyst.AnalystTests.test_signed_worker_gap_survives_restart_and_edited_scope_can_use_only_remaining_turns",
+    "test_requirement_review.LiveRequirementReviewTests.test_original_2808_delivery_criteria_are_assigned_to_the_correct_native_tasks_after_split",
+    "test_split_coverage.SplitCoverageTests.test_narrowed_source_and_new_sibling_preserve_every_outcome_and_criterion_once"
+  ],
+  "criterion/2774/3/e910785654ef7c4567beb5cb255ba9213b0eba29f7a3e3fc3f61d1c6d2b283c9": [
+    "test_requirement_size.RequirementSizeTests.test_preparation_uses_the_same_signed_scope_assessment_as_task_start",
+    "test_requirement_review.RequirementReviewTests.test_fit_checks_capacity_native_cycles_and_sequential_work_without_inventing_available_hours",
+    "test_requirement_review.LiveRequirementReviewTests.test_2808_outcomes_survive_rewording_and_positive_negative_cases_stay_together",
+    "test_task_start.ProjectStartTests.test_approved_plan_starts_the_task_and_ancestors_through_the_native_gate"
+  ],
+  "criterion/2788/1/40250133f9c64575e2b2109e45c22c7fecb5a06e6205988fe00e0267831a25c3": [
+    "test_iteration_fit.IterationFitTests.test_capacity_counts_open_and_closed_tasks_across_the_board_without_charging_existing_members_twice",
+    "test_iteration_fit.IterationFitTests.test_budget_distinguishes_measured_total_from_an_explicit_unmeasured_activity",
+    "test_iteration_fit.IterationFitTests.test_dependency_estimate_uses_only_open_native_peers_and_keeps_unmeasured_durations_unknown",
+    "test_requirement_context.RequirementContextTests.test_unrelated_capacity_changes_refresh_counts_without_using_another_analyst_turn",
+    "test_requirement_review.LiveRequirementReviewTests.test_2808_outcomes_survive_rewording_and_positive_negative_cases_stay_together"
+  ],
+  "criterion/2783/4/b41e54c02ea134289c058e9d6f66fd8ad0a596765b343ba53c5d58bb193fb2ac": [
+    "test_requirement_context.RequirementContextTests.test_prerequisite_placement_and_edge_are_read_from_the_tracker_even_when_the_body_claims_mvp1",
+    "test_requirement_size.RequirementSizeTests.test_native_parent_capacity_counts_every_child_but_existing_tasks_remain_eligible",
+    "test_task_create.TaskCreationTests.test_full_native_parent_routes_creation_and_linking_to_one_owner_decision_before_any_write",
+    "test_requirement_links.ProjectLinkTests.test_native_task_filing_uses_the_original_parent_iteration_and_resumes_missing_blockers",
+    "test_requirement_links.ProjectLinkTests.test_normal_edit_routes_only_requirement_task_links_through_the_broker",
+    "test_iteration.IterationAdmissionTests.test_resolves_the_configured_project_on_the_last_page_and_rejects_ambiguous_or_incomplete_reads",
+    "test_task_start.ProjectStartTests.test_approved_plan_starts_the_task_and_ancestors_through_the_native_gate",
+    "test_requirement_refill.RequirementRefillTests.test_current_parent_coverage_holds_only_affected_work_and_changed_task_cannot_start_under_an_old_scope"
+  ],
+  "criterion/2773/1/191790e99eb4e80b2316bbc93f2160a2c13660b07bc2aa8e698c90f82d9acc46": [
+    "test_requirement_context.RequirementContextTests.test_complete_hierarchy_separates_direct_decisions_from_feature_questions_and_ignores_qa_ticks",
+    "test_requirement_review.RequirementReviewTests.test_one_behavior_with_positive_and_negative_cases_passes_and_an_applicable_unanswered_question_is_named",
+    "test_requirement_review.RequirementReviewTests.test_compound_results_missing_task_coverage_and_oversize_each_name_the_affected_issue",
+    "test_requirement_review.RequirementReviewTests.test_stale_context_is_rejected_and_already_delivered_work_needs_current_code_and_verification"
+  ],
+  "criterion/2773/2/4fc9b6031527f95597e602c60f4b0ada7f0dbbc72e964e155738a6435aef3686": [
+    "test_requirement_review.RequirementReviewTests.test_compound_results_missing_task_coverage_and_oversize_each_name_the_affected_issue",
+    "test_requirement_review.RequirementReviewTests.test_stale_context_is_rejected_and_already_delivered_work_needs_current_code_and_verification",
+    "test_requirement_refill.RequirementRefillTests.test_current_parent_coverage_holds_only_affected_work_and_changed_task_cannot_start_under_an_old_scope",
+    "test_task_start.ProjectStartTests.test_approved_plan_starts_the_task_and_ancestors_through_the_native_gate"
+  ],
+  "criterion/2773/3/3a3f5cd554edde8f55ddea3aae03f423d650d435a70381b9f19ed4997029433d": [
+    "test_analyst.AnalystTests.test_signed_worker_gap_survives_restart_and_edited_scope_can_use_only_remaining_turns",
+    "test_requirement_refill.RequirementRefillTests.test_current_parent_coverage_holds_only_affected_work_and_changed_task_cannot_start_under_an_old_scope",
+    "test_task_start.ProjectStartTests.test_approved_plan_starts_the_task_and_ancestors_through_the_native_gate"
+  ],
+  "criterion/2778/1/77d43fe52e2bde5baab70e289d53b9b864bd9316d4968037cc2c3502394bab05": [
+    "test_requirement_review.RequirementReviewTests.test_compound_results_missing_task_coverage_and_oversize_each_name_the_affected_issue",
+    "test_requirement_review.RequirementReviewTests.test_stale_context_is_rejected_and_already_delivered_work_needs_current_code_and_verification"
+  ],
+  "criterion/2778/2/c6ff17e8ed0ef610351e75102fe8bdc5f20584fc7afebbca3a03f5b629998865": [
+    "test_requirement_review.RequirementReviewTests.test_one_behavior_with_positive_and_negative_cases_passes_and_an_applicable_unanswered_question_is_named",
+    "test_requirement_review.RequirementReviewTests.test_compound_results_missing_task_coverage_and_oversize_each_name_the_affected_issue",
+    "test_requirement_review.RequirementReviewTests.test_missing_expected_result_or_unrecorded_ruling_identifies_the_affected_issue"
+  ],
+  "criterion/2778/3/b6b69f69ac3f95237a9e22f1dc00cb69d7786c000f08332a5d58a07e31dcdcf4": [
+    "test_requirement_context.RequirementContextTests.test_complete_hierarchy_separates_direct_decisions_from_feature_questions_and_ignores_qa_ticks",
+    "test_requirement_review.RequirementReviewTests.test_one_behavior_with_positive_and_negative_cases_passes_and_an_applicable_unanswered_question_is_named",
+    "test_requirement_review.RequirementReviewTests.test_compound_results_missing_task_coverage_and_oversize_each_name_the_affected_issue"
+  ],
+  "criterion/2783/1/a57e2f6797c1f8ccc414f9f52b115ad6845bde666363cbfb753233b0cc77579b": [
+    "test_requirement_refill.RequirementRefillTests.test_current_parent_coverage_holds_only_affected_work_and_changed_task_cannot_start_under_an_old_scope",
+    "test_task_start.ProjectStartTests.test_approved_plan_starts_the_task_and_ancestors_through_the_native_gate"
+  ],
+  "criterion/2783/2/ad82658235c43aecfb146656ace91a7040d05dd13eb0e8178c50ed3945cfcaf6": [
+    "test_analyst.AnalystTests.test_signed_worker_gap_survives_restart_and_edited_scope_can_use_only_remaining_turns",
+    "test_requirement_refill.RequirementRefillTests.test_current_parent_coverage_holds_only_affected_work_and_changed_task_cannot_start_under_an_old_scope",
+    "test_task_start.ProjectStartTests.test_approved_plan_starts_the_task_and_ancestors_through_the_native_gate"
+  ],
+  "criterion/2783/3/7f8d22300def2e1a1c3b70a8a6aa155a33dfbfdfc3c21d04805b68c742e1a714": [
+    "test_requirement_refill.RequirementRefillTests.test_current_parent_coverage_holds_only_affected_work_and_changed_task_cannot_start_under_an_old_scope",
+    "test_task_start.ProjectStartTests.test_approved_plan_starts_the_task_and_ancestors_through_the_native_gate"
+  ],
+  "criterion/2811/2/28c33a88bf19b86ccded1620a5d23249f4d24d78dd913db395bc00d00c3006c8": [
+    "test_requirement_review.LiveRequirementReviewTests.test_2808_outcomes_survive_rewording_and_positive_negative_cases_stay_together"
+  ],
+  "criterion/2813/1/049730555fd07cd317173014705aaab8f8febcc39ffba279a27467ce87bf688e": [
+    "test_requirement_review.LiveRequirementReviewTests.test_2808_outcomes_survive_rewording_and_positive_negative_cases_stay_together"
+  ],
+  "criterion/2813/2/7e397171311d2323be765f3fc4ec2a7d1dbde79d8eba3d32c3d7b46c72c88be4": [
+    "test_requirement_review.LiveRequirementReviewTests.test_2808_outcomes_survive_rewording_and_positive_negative_cases_stay_together"
+  ],
+  "criterion/2776/1/4827395453314a4f23fc6c8292a133640fc9623637ef2a6b571f62073620a1b8": [
+    "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive",
+    "test_admission.AdmissionTests.test_active_write_scope_blocks_only_the_overlapping_sibling_until_release"
+  ],
+  "criterion/2781/2/2499477d722ac89fc66f99adc86f790014d1ae93ec5c9f956fea8e226ed3b578": [
+    "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive",
+    "test_admission.AdmissionTests.test_active_write_scope_blocks_only_the_overlapping_sibling_until_release"
+  ],
+  "criterion/2872/3/7934dc6e41ac7e353b37be8c46554f8543ee3d3bb942a0ee3bf404bbe12f8981": [
+    "test_herdr_reconcile.HerdrReceiptTests.test_crashed_sender_recovers_exact_existing_terminal_without_worker_ack"
+  ],
+  "criterion/2789/1/4ced6c8bc9593ffa50fde0e4efd30f8fa975ce7e2ffea81299bf510a6e891002": [
+    "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+    "test_worker_checkout.WorkerCheckoutTests.test_exited_developer_resumes_its_uncommitted_work_in_a_new_isolated_worker"
+  ],
+  "criterion/2789/2/729363f9ebf088c8cb4e003a5ac14a57b0a687e96dc255f8dedee3450b1c9a8f": [
+    "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity"
+  ],
+  "criterion/2789/3/8c875c793dccae9cce59d4253897803cd6a90bdd0f1d55b69f787b1f347949c7": [
+    "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+    "test_worker_checkout.WorkerCheckoutTests.test_exited_developer_resumes_its_uncommitted_work_in_a_new_isolated_worker"
+  ],
+  "criterion/2789/4/79933f48e286b44126eaf3cd5e0edcab4e912270ba2ec3016cfa809a505fe99d": [
+    "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity"
+  ],
+  "criterion/2790/1/87f764c04869c8134a9ee615a55197af5e2be4534f21d468efcb24d70afb326d": [
+    "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+    "test_worker_checkout.WorkerCheckoutTests.test_exited_developer_resumes_its_uncommitted_work_in_a_new_isolated_worker"
+  ],
+  "criterion/2790/2/419972fb6317eb373771772489ce277b73e01bbdbfd590765da8645f56f9e5d9": [
+    "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity"
+  ],
+  "criterion/2790/3/90adb66a5758d99ecb818521210d131451cf19905e81d5d356530e5fd14382e0": [
+    "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+    "test_worker_checkout.WorkerCheckoutTests.test_exited_developer_resumes_its_uncommitted_work_in_a_new_isolated_worker"
+  ],
+  "criterion/2790/4/c179cfa1df4a173d891000d4621476d2964a4e4dd0aeea78966b784ea59e0cbb": [
+    "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity"
+  ],
+  "criterion/2881/1/dd234e16de55aec6a6aa14cd3e16129c0cd27c8fdac65c5379db70a4b4cd17fe": [
+    "test_director_container.DirectorContainerTests.test_registered_owner_runs_start_and_recovers_after_service_restart",
+    "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive",
+    "test_bootstrap.DirectorBootstrapTests.test_empty_queue_restores_one_due_check_in_a_fresh_broker_and_repeated_start_reuses_it"
+  ],
+  "criterion/2882/1/dd234e16de55aec6a6aa14cd3e16129c0cd27c8fdac65c5379db70a4b4cd17fe": [
+    "test_director_container.DirectorContainerTests.test_registered_owner_runs_start_and_recovers_after_service_restart",
+    "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive",
+    "test_bootstrap.DirectorBootstrapTests.test_empty_queue_restores_one_due_check_in_a_fresh_broker_and_repeated_start_reuses_it"
+  ],
+  "criterion/2776/2/264a6f0810ccf21c47c481153b20be84866a9b918fea52f7569b7c54340f7a8e": [
+    "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive"
+  ],
+  "criterion/2776/3/acbbdaf7d8b19b84f3c7b1501ab7ebe5db7edcaf50a5d03b6976d0e2092a7519": [
+    "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive"
+  ],
+  "criterion/2781/1/22372fabb484a79fba1c451af40fcecb045c429556b09b1713b8309972ff4aee": [
+    "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive",
+    "test_requirement_size.RequirementSizeTests.test_normal_prestart_uses_the_same_iteration_and_task_inventory_as_sizing"
+  ],
+  "criterion/2781/3/864d6b3f48907729d325851d0cadbceb40380da95ebc3991277a68f3960e0074": [
+    "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive"
+  ],
+  "criterion/2785/1/5630c4f0780c5983e3ea4b8b61d6506740d7c2342d2d49c397870932d4cc2bd9": [
+    "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive"
+  ],
+  "criterion/2785/2/ce5d5acdf58fc4c1cbf5103e795032a86f4c3fad624c17bba3f1b2b9234e01f5": [
+    "test_machine_admission.MachineAdmissionTests.test_manual_resume_and_refill_compete_for_slot_five_and_loser_stays_eligible",
+    "test_admission.AdmissionTests.test_admission_measures_signed_resources_and_respects_cross_machine_hot_file_claims",
+    "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive"
+  ],
+  "criterion/2785/3/0ae1844ae1d2d708fba48798c3bce45650f6fe5634a4e56c1ed95f78ee172035": [
+    "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive"
+  ],
+  "criterion/2982/1/2db2fcf384499d627081933ba6be2c11f1a1067cce5ff10eca1a0b31d78f06e5": [
+    "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly",
+    "test_debt_filing.DebtFilingTests.test_architect_cannot_add_a_blocker_or_choose_an_iteration",
+    "test_debt_filing.HostedDebtTests.test_two_reports_leave_one_requirement_with_one_direct_task"
+  ],
+  "criterion/2982/2/c863fd21ed2d667c22df37316f42aa9cbe829cb7296683e781ede65d7106f5e0": [
+    "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly"
+  ],
+  "criterion/2982/3/41eaa4dde4091403d0ce712a52df1b405b8137bc6b4b437f621b2a77cdbadaa4": [
+    "test_debt_filing.DebtFilingTests.test_delayed_failed_backlog_filing_leaves_development_available_across_director_recovery",
+    "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly"
+  ],
+  "criterion/2984/1/dc3c14cbf608f84eb3f7a4100b93a1e4f4f001ea28457b31a9297b25d15d3876": [
+    "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly",
+    "test_debt_filing.DebtFilingTests.test_architect_cannot_add_a_blocker_or_choose_an_iteration"
+  ],
+  "criterion/2984/2/5e1034640ad5fa8692a92768ab231dd1a8a9d0124d4fd09d9eab800b839c20ea": [
+    "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly",
+    "test_debt_filing.DebtFilingTests.test_delayed_failed_backlog_filing_leaves_development_available_across_director_recovery"
+  ],
+  "criterion/3015/1/7f96e6969fc06afce40cfad0607c57b8abc140dbcff5b93a4ab036013686b5f5": [
+    "test_signed_governor.SignedGovernorTests.test_existing_codex_login_returns_an_attributable_ruling",
+    "test_governor.GovernorTests.test_conditional_provider_schema_can_select_only_the_registered_check_or_abstain",
+    "test_implementation_choice.ImplementationChoiceTests.test_signed_worker_choice_returns_the_existing_stages_decision_and_replays_after_clear"
+  ],
+  "criterion/3015/2/b56d8074cd4491844c35efd9527348d30d48135af6da216cae6a42340d8faa69": [
+    "test_adjudication.AdjudicationTests.test_corrected_plan_is_governed_once_and_receives_one_permit",
+    "test_adjudication.AdjudicationTests.test_conformance_ruling_receives_both_original_findings_and_refuses_a_hash_only_change",
+    "test_signed_governor.SignedGovernorTests.test_existing_codex_login_returns_an_attributable_ruling",
+    "test_signed_governor.SignedGovernorTests.test_security_exception_replay_consults_live_governor_once_and_never_grants_an_override",
+    "test_product_questions.QuestionFilingTests.test_native_placement_precedes_creation_and_retries_preserve_the_answered_issue"
+  ],
+  "criterion/3015/3/efe26090969eb589552bc7f04d808a9918e56953d4a6e7cf8ebbe97c2ae9e5d8": [
+    "test_implementation_choice.ImplementationChoiceTests.test_signed_worker_choice_returns_the_existing_stages_decision_and_replays_after_clear",
+    "test_governor_case.DurableCaseTests.test_new_evidence_consumes_remaining_capacity_without_reset"
+  ],
+  "criterion/3033/1/f9cd66fe52ff4c439f55917b7ef3b3b7f2ea855ace236034b878384c6439cac7": [
+    "test_blocker_report.BlockerReportTests.test_only_native_relationships_are_reported_and_failed_read_is_inconclusive"
+  ],
+  "criterion/3033/2/9fd74acc51db1b62035b60e6584ddd6ccf571bf92f324c74bc95baf463910817": [
+    "test_blocker_writers.NativeBlockerTests.test_writer_refuses_invalid_edges_and_removes_only_the_named_dependency"
+  ],
+  "criterion/3033/3/612cd6d9dc7fc82b43a38f1d485ce231caaa31c2b86821054675cea082f3f109": [
+    "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly",
+    "test_iteration.IterationAdmissionTests.test_board_without_iterations_proceeds_unless_the_project_requires_an_iteration_field",
+    "test_tracker.TrackerTests.test_board_without_iterations_still_selects_planned_tasks",
+    "test_tracker.TrackerTests.test_selects_current_tasks_from_every_page_and_prioritizes_not_ready"
+  ],
+  "criterion/2885/1/a05dab25ead5b066b638c4eefe3dab11c6fdf3fa1f8f3d9d9f8533d4f1853280": [
+    "test_directions.DirectionTests.test_owner_can_supersede_only_the_named_scope_and_retry_the_same_write",
+    "test_directions.DirectionTests.test_host_entry_reads_back_signed_project_instruction_after_a_fresh_invocation",
+    "test_director_channel.DirectorChannelTests.test_director_can_read_but_cannot_author_an_owner_instruction"
+  ],
+  "criterion/2886/1/a05dab25ead5b066b638c4eefe3dab11c6fdf3fa1f8f3d9d9f8533d4f1853280": [
+    "test_directions.DirectionTests.test_owner_can_supersede_only_the_named_scope_and_retry_the_same_write",
+    "test_directions.DirectionTests.test_host_entry_reads_back_signed_project_instruction_after_a_fresh_invocation",
+    "test_director_channel.DirectorChannelTests.test_director_can_read_but_cannot_author_an_owner_instruction"
+  ],
+  "criterion/2877/2/8e95d13adf5f606eefa48e08b9703c9a8791406456814b116a4a327c9a1a4a9f": [
+    "test_scope_split.ScopeSplitTests.test_named_premise_must_change_before_an_inherited_finding_can_receive_one_review",
+    "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits"
+  ],
+  "criterion/2878/2/3e6926844a250129b30d8081fccb04fbce5d24cb7d71dfd9882d08172a8700cb": [
+    "test_scope_split.ScopeSplitTests.test_named_premise_must_change_before_an_inherited_finding_can_receive_one_review",
+    "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits"
+  ],
+  "criterion/2878/3/8022fd972df5bbe52c668ba1dca7435f47e479fc86794ae66cbc5e88442fd4f2": [
+    "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits"
+  ],
+  "criterion/2810/3/48190ab5ea533d534ec50c441d799ee6019dfd8e7322465c949fd35c187762e3": [
+    "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits"
+  ],
+  "criterion/2814/1/b3da16e76050ef4b2c22e6203db633d4f0e01a8cb5df54b6cc7c2609df00321c": [
+    "test_scope_split.ScopeSplitTests.test_fix_and_observation_have_independent_owners_and_retain_every_finding",
+    "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits"
+  ],
+  "criterion/2900/2/942e3fc27b8c745ddba5442e396223bac4e84ac3ce7c19ad2f4dafdc799cc13e": [
+    "test_adjudication.AdjudicationTests.test_conformance_ruling_receives_both_original_findings_and_refuses_a_hash_only_change"
+  ],
+  "criterion/2901/2/7dc99cebbe2301524d43179420059f473ed1e1a5ba549cd916b963890a6e3571": [
+    "test_adjudication.AdjudicationTests.test_conformance_ruling_receives_both_original_findings_and_refuses_a_hash_only_change"
+  ],
+  "criterion/2901/3/2e3a6f3e2734196317c68820c26aff49b2505b3e7a02795aaddf25fe9222aeb2": [
+    "test_adjudication.AdjudicationTests.test_conformance_ruling_receives_both_original_findings_and_refuses_a_hash_only_change"
+  ],
+  "criterion/2799/4/1c3754bfd84ccbb44ead9a004b979bfa8c03242a9c76eecd679f9e5fec027d98": [
+    "test_adjudication.AdjudicationTests.test_director_cli_accepts_governed_rejection_once_and_preserves_the_last_plan",
+    "test_reviews.CorrectionTests.test_rejection_of_one_governed_attempt_binds_scope_adjudication_across_restart"
+  ],
+  "criterion/2898/2/7dac77650a8e9a7e08efd3066868c2d929f947884b27d64afa47b780990f70cc": [
+    "test_broker.BrokerTests.test_restarted_admission_counts_unknown_once_and_releases_only_proven_failure",
+    "test_herdr_reconcile.HerdrReceiptTests.test_crashed_sender_recovers_exact_existing_terminal_without_worker_ack"
+  ],
+  "criterion/2899/2/4d0c774acfe7a0b3b424951f7c50c515a97aecb8280e79cc7500291ee7b180c9": [
+    "test_broker.BrokerTests.test_restarted_admission_counts_unknown_once_and_releases_only_proven_failure",
+    "test_herdr_reconcile.HerdrReceiptTests.test_crashed_sender_recovers_exact_existing_terminal_without_worker_ack"
+  ],
+  "criterion/2898/1/c4feb2257ba824d70ddcc6c229a8835955b8069f02e0603f3f9a169944ef1ddf": [
+    "test_machine_admission.MachineAdmissionTests.test_manual_resume_and_refill_compete_for_slot_five_and_loser_stays_eligible",
+    "test_registration.RegistrationTests.test_register_from_two_clones_reuses_one_paused_project_with_existing_signer"
+  ],
+  "criterion/2899/1/c4feb2257ba824d70ddcc6c229a8835955b8069f02e0603f3f9a169944ef1ddf": [
+    "test_machine_admission.MachineAdmissionTests.test_manual_resume_and_refill_compete_for_slot_five_and_loser_stays_eligible",
+    "test_registration.RegistrationTests.test_register_from_two_clones_reuses_one_paused_project_with_existing_signer"
+  ],
+  "criterion/2900/1/5d3dde2d8fbd343acde6d97964bced9cc6bbcf2a731791fd158d257556e650da": [
+    "test_adjudication.AdjudicationTests.test_conformance_ruling_receives_both_original_findings_and_refuses_a_hash_only_change"
+  ],
+  "criterion/2901/1/5d3dde2d8fbd343acde6d97964bced9cc6bbcf2a731791fd158d257556e650da": [
+    "test_adjudication.AdjudicationTests.test_conformance_ruling_receives_both_original_findings_and_refuses_a_hash_only_change"
+  ],
+  "criterion/3016/3/7f1c47c3c0941db72e1a9e6f76c61aef23682764fb622292bf6140fe347bcf08": [
+    "test_adjudication.AdjudicationTests.test_corrected_plan_is_governed_once_and_receives_one_permit",
+    "test_adjudication.AdjudicationTests.test_conformance_ruling_receives_both_original_findings_and_refuses_a_hash_only_change",
+    "test_implementation_choice.ImplementationChoiceTests.test_signed_worker_choice_returns_the_existing_stages_decision_and_replays_after_clear",
+    "test_signed_governor.SignedGovernorTests.test_security_exception_replay_consults_live_governor_once_and_never_grants_an_override",
+    "test_governor.GovernorTests.test_refuses_risk_downgrade_and_out_of_scope_instruction",
+    "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private",
+    "test_worker_receipts.WorkerReceiptTests.test_signed_incidental_report_survives_settlement_without_changing_verdict_or_turns",
+    "test_product_question_writer.NativeQuestionTests.test_filing_sets_asked_and_parent_iteration_only_after_placement_passes",
+    "test_product_questions.HostedQuestionTests.test_lost_creation_reply_recovers_the_same_linked_question"
+  ],
+  "criterion/3016/4/ae40eadf4bb9134e04782f91d6a25bccd3427c64235a9208fff38514f33b5dfb": [
+    "test_implementation_choice.ImplementationChoiceTests.test_signed_worker_choice_returns_the_existing_stages_decision_and_replays_after_clear",
+    "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private",
+    "test_governor_case.DurableCaseTests.test_new_evidence_consumes_remaining_capacity_without_reset",
+    "test_governor_case.DurableCaseTests.test_interrupted_executor_refers_once_after_its_live_reservation_ends",
+    "test_governor_case.DurableCaseTests.test_recovery_reads_the_original_decision_after_clear_without_new_inference"
+  ],
+  "criterion/2871/2/65488ba133d97bb355ae0574c4f08a46b54b2df349f73b873fde330f6fa8a191": [
+    "test_monitor.MonitorTests.test_ack_deadline_reconciles_only_a_provably_unsent_assignment",
+    "test_effects.EffectsTests.test_restart_after_reservation_before_transport_claim_can_send_once",
+    "test_herdr_reconcile.HerdrReceiptTests.test_crashed_sender_recovers_exact_existing_terminal_without_worker_ack"
+  ],
+  "criterion/2872/2/74d966b9d9a303047180a804c92f62c2192c36b6c4425947c72927d48b3ac97c": [
+    "test_monitor.MonitorTests.test_ack_deadline_reconciles_only_a_provably_unsent_assignment",
+    "test_effects.EffectsTests.test_crash_after_external_effect_never_sends_again",
+    "test_herdr_reconcile.HerdrReceiptTests.test_crashed_sender_recovers_exact_existing_terminal_without_worker_ack"
+  ],
+  "criterion/2871/1/1e2c26b8b7b2c2feadd4707ada18ce0c86e2efd564bbc5a96985812c77138056": [
+    "test_herdr_reconcile.HerdrReceiptTests.test_crashed_sender_recovers_exact_existing_terminal_without_worker_ack"
+  ],
+  "criterion/2872/1/1e2c26b8b7b2c2feadd4707ada18ce0c86e2efd564bbc5a96985812c77138056": [
+    "test_herdr_reconcile.HerdrReceiptTests.test_crashed_sender_recovers_exact_existing_terminal_without_worker_ack"
+  ],
+  "criterion/2784/4/7641670948c0b657c2da4df1928d5fc4afcf91a0bacd721671e95b1461c682ea": [
+    "retained.train-promote.Criteria1to6.test_train_rolls_up_all_merged_children_and_retries_partial_dependency_release",
+    "test_train_rollup.TrainRollupTests.test_feature_waits_for_its_last_requirement_and_resumes_after_partial_removal"
+  ],
+  "criterion/2879/1/1e2f8b76425dad52633c04149c317750ec6362653fba95ba05bb7a23647162d8": [
+    "test_planned_inventory.PlannedInventoryTests.test_capped_search_empty_page_and_moving_status_are_reconciled_by_issue",
+    "test_planned_inventory.PlannedInventoryTests.test_unavailable_board_never_claims_complete"
+  ],
+  "criterion/2879/2/928496b54d530d9e9862c84aaba26ddbcb63c049ff53748855466aa82e0eff6a": [
+    "test_planned_inventory.PlannedInventoryTests.test_capped_search_empty_page_and_moving_status_are_reconciled_by_issue"
+  ],
+  "criterion/2880/1/1e2f8b76425dad52633c04149c317750ec6362653fba95ba05bb7a23647162d8": [
+    "test_planned_inventory.PlannedInventoryTests.test_capped_search_empty_page_and_moving_status_are_reconciled_by_issue",
+    "test_planned_inventory.PlannedInventoryTests.test_unavailable_board_never_claims_complete"
+  ],
+  "criterion/2880/2/15c318673412c231fee9eab707f6982f947fc1921e74163aa422da44c7e41638": [
+    "test_planned_inventory.PlannedInventoryTests.test_capped_search_empty_page_and_moving_status_are_reconciled_by_issue"
+  ],
+  "criterion/2929/1/2089d4220a8fdf8144d174ffdd13daf4f409940d2cfcc2e3643d03a85a975403": [
+    "test_scoped_plan_review.ScopedPlanTests.test_exact_plan_missing_criterion_and_independent_deliverable_get_their_scoped_verdicts"
+  ],
+  "criterion/2929/2/dab92d55cd0e7220d5ff0658d9f182708d3957d276bd3c2f72298edbe494a1e6": [
+    "test_scoped_plan_review.ScopedPlanTests.test_exact_plan_missing_criterion_and_independent_deliverable_get_their_scoped_verdicts"
+  ],
+  "criterion/2929/3/8c1ae11a2b8e4373c4dc072438bbd3aee2660fcfa7a347aeb6212d07443fa215": [
+    "test_scoped_plan_review.ScopedPlanTests.test_exact_plan_missing_criterion_and_independent_deliverable_get_their_scoped_verdicts"
+  ],
+  "criterion/3016/5/fa3c0c4f46a8f620f125f521d65decdae8fc9577ad2a7999af9e4212b3ba21cc": [
+    "test_two_machine.TwoMachines.test_fifth_turn_competing_with_remote_machine",
+    "test_signed_governor.SignedGovernorTests.test_existing_codex_login_returns_an_attributable_ruling",
+    "test_handoff.HandoffTests.test_successor_requires_every_journaled_governor_ruling_before_restoring",
+    "test_governor.GovernorTests.test_refuses_substitution_and_untrusted_source"
+  ],
+  "criterion/3016/2/0d619a49656757a389659fac220ec8fd3b5214fa683691632f2acb059ad31816": [
+    "test_signed_governor.SignedGovernorTests.test_existing_codex_login_returns_an_attributable_ruling",
+    "test_governor_check.GovernorCheckTests.test_release_probe_exercises_both_nested_signal_cases",
+    "test_governor_delivery.GovernorDeliveryTests.test_worker_reads_only_its_measured_branch_without_another_development_turn"
+  ],
+  "criterion/3016/1/df160fd2886011d64cc1d758b81954245fc395fede81b85c6e4ee3d0b00beab0": [
+    "test_signed_governor.SignedGovernorTests.test_existing_codex_login_returns_an_attributable_ruling",
+    "test_governor.GovernorTests.test_deciding_evidence_is_returned_to_the_director_and_must_come_from_the_packet",
+    "test_director_container.DirectorContainerTests.test_registered_owner_runs_start_and_recovers_after_service_restart"
+  ],
+  "criterion/2927/1/ad92793133287a14999892cd50c0d19d00aa17d5b4f061435e056e4dc9e869e3": [
+    "test_scoped_plan_review.ScopedPlanTests.test_exact_plan_missing_criterion_and_independent_deliverable_get_their_scoped_verdicts",
+    "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly"
+  ],
+  "criterion/2927/2/33f8d5719caf8a0743aa86e67d9ad3439854983b12468d77988ec0ed2cdf050a": [
+    "test_scoped_plan_review.ScopedPlanTests.test_exact_plan_missing_criterion_and_independent_deliverable_get_their_scoped_verdicts",
+    "test_reviews.CorrectionTests.test_private_review_evidence_must_match_criterion_or_exact_extra_step"
+  ],
+  "criterion/2927/3/2823915f65d87474cfab29122aaf974af8e33187f7269ea08e5a330b60474c27": [
+    "test_scoped_plan_review.ScopedPlanTests.test_exact_plan_missing_criterion_and_independent_deliverable_get_their_scoped_verdicts",
+    "test_reviews.CorrectionTests.test_private_review_evidence_must_match_criterion_or_exact_extra_step"
+  ],
+  "criterion/2927/4/bb778143c0d4296e9d9f5da9dc5e01caaad280e1498044582fe683c7855aba86": [
+    "test_worker_receipts.WorkerReceiptTests.test_signed_incidental_report_survives_settlement_without_changing_verdict_or_turns",
+    "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly",
+    "test_debt_filing.DebtFilingTests.test_architect_cannot_add_a_blocker_or_choose_an_iteration"
+  ],
+  "criterion/2887/1/70ba6cba57e94ecd3efa8278152c01d7ef749dc907875d04046fd5676e916c2c": [
+    "test_monitor.MonitorTests.test_finished_reviewer_without_verdict_assigns_one_decision_without_another_turn",
+    "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+    "test_worker_refill.WorkerReleaseTests.test_final_interruption_closes_stage_and_preserves_original_files",
+    "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private"
+  ],
+  "criterion/2887/2/bcb7ea6793c1f8220fa607e5afb71bb58aeda31c1620841c500f762dbc37afdb": [
+    "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+    "test_director_launch_recovery.DirectorLaunchRecoveryTests.test_resume_reconciles_before_and_after_transport_without_a_second_worker",
+    "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private"
+  ],
+  "criterion/2888/1/70ba6cba57e94ecd3efa8278152c01d7ef749dc907875d04046fd5676e916c2c": [
+    "test_monitor.MonitorTests.test_finished_reviewer_without_verdict_assigns_one_decision_without_another_turn",
+    "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+    "test_worker_refill.WorkerReleaseTests.test_final_interruption_closes_stage_and_preserves_original_files",
+    "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private"
+  ],
+  "criterion/2888/2/bcb7ea6793c1f8220fa607e5afb71bb58aeda31c1620841c500f762dbc37afdb": [
+    "test_requirement_refill.RequirementRefillTests.test_waiting_and_blocked_trigger_one_replacement_at_caps_three_and_four_and_resume_rechecks_capacity",
+    "test_director_launch_recovery.DirectorLaunchRecoveryTests.test_resume_reconciles_before_and_after_transport_without_a_second_worker",
+    "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private"
+  ],
+  "criterion/2888/5/3deb77617d805dfdace441272c1eea814dbf6fd580bf0f9d908dcbc011ebb12d": [
+    "test_qa_progress.QAProgressTests.test_1852_real_long_test_keeps_qa_but_the_stale_working_badge_after_exit_cannot_hold_its_slot"
+  ],
+  "criterion/2883/1/142bc1bf973da397996c2e1db29f6709b88bfe857ea9acc9ee3b77542089aed9": [
+    "test_director_clear.ContextClearTests.test_1804_uninterrupted_and_cleared_directors_execute_one_dispatch_and_preserve_decisions",
+    "test_resume_sources.ResumeSourcesTests.test_live_sources_decide_recovery_for_each_assigned_task_independently"
+  ],
+  "criterion/2884/1/142bc1bf973da397996c2e1db29f6709b88bfe857ea9acc9ee3b77542089aed9": [
+    "test_director_clear.ContextClearTests.test_1804_uninterrupted_and_cleared_directors_execute_one_dispatch_and_preserve_decisions",
+    "test_resume_sources.ResumeSourcesTests.test_live_sources_decide_recovery_for_each_assigned_task_independently"
+  ],
+  "criterion/2884/3/cce14543d2d1ada0ad60832e02755478dc421cb8603fe385269a3967281ad003": [
+    "test_director_clear.ContextClearTests.test_1804_uninterrupted_and_cleared_directors_execute_one_dispatch_and_preserve_decisions"
+  ],
+  "criterion/2883/2/b78e2ad949e7a491608ef36b2ebe6b5bf13db3d08e969499f0c339672c0eafb5": [
+    "test_director_launch_recovery.DirectorLaunchRecoveryTests.test_resume_reconciles_before_and_after_transport_without_a_second_worker",
+    "test_herdr_reconcile.HerdrReceiptTests.test_crashed_sender_recovers_exact_existing_terminal_without_worker_ack"
+  ],
+  "criterion/2884/2/3ace726e7e9a42c21768554d20ad93aa8b3d346ab363f1a91dd342b4422437ee": [
+    "test_director_launch_recovery.DirectorLaunchRecoveryTests.test_resume_reconciles_before_and_after_transport_without_a_second_worker",
+    "test_directions.DirectionTests.test_owner_can_supersede_only_the_named_scope_and_retry_the_same_write"
+  ],
+  "criterion/2886/4/5211d4974695d82d9138c1ea2aa1e6ef9e566fbd307c8da909fb3f247415d06b": [
+    "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+    "test_task_create.TaskCreationTests.test_full_native_parent_routes_creation_and_linking_to_one_owner_decision_before_any_write"
+  ],
+  "criterion/2899/3/85c1051ef408ab3e51011734b9cba32c25a8cf936f400f41969f24e9685d7200": [
+    "test_machine_admission.MachineAdmissionTests.test_manual_resume_and_refill_compete_for_slot_five_and_loser_stays_eligible",
+    "test_director_launch_recovery.DirectorLaunchRecoveryTests.test_resume_reconciles_before_and_after_transport_without_a_second_worker",
+    "test_machine_capacity.MachineCapacityTests.test_existing_reservation_cannot_send_into_a_newly_occupied_machine_slot"
+  ],
+  "criterion/2998/2/270b0798329790af5447e211563adf765ea7472418d433b029f28b3e328b8e6b": [
+    "test_director_ask.DirectorAskTests.test_direct_and_indirect_calls_apply_the_project_ruling_before_any_alert",
+    "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private"
+  ],
+  "criterion/2999/1/7322e0a3543a75696ea820acdf0e15cdf66e8edb4e3ff68c7275aca6217450d3": [
+    "test_plan_limits.HistoricalPlanLimitsTests.test_project_disposition_controls_direct_and_shell_invocation_with_timeout_in_every_position"
+  ],
+  "criterion/2999/2/701897969b34fe3db1db9a2a6f735da8c40a853d3c44f457c9c4b2c6c0506903": [
+    "test_plan_limits.HistoricalPlanLimitsTests.test_project_disposition_controls_direct_and_shell_invocation_with_timeout_in_every_position"
+  ],
+  "criterion/2929/4/d05e4ad507bd79d285bb921ffc8294cc9de7be2a681c470b61de670a4e7bc7e9": [
+    "test_native_scoped_review.NativeScopeReviewTests.test_new_sessions_review_the_written_outcome_and_remove_only_extra_work",
+    "test_scoped_plan_review.ScopedPlanTests.test_exact_plan_missing_criterion_and_independent_deliverable_get_their_scoped_verdicts"
+  ],
+  "criterion/2929/5/1741beedb1eeac1e6dbc803fe961ec7519218ac606a7f52169c24c1c07b92ee3": [
+    "test_worker_receipts.WorkerReceiptTests.test_revised_plan_resolves_only_the_criterion_gap_while_the_incidental_report_waits",
+    "test_worker_receipts.WorkerReceiptTests.test_signed_incidental_report_survives_settlement_without_changing_verdict_or_turns",
+    "test_debt_placement.DebtPlacementTests.test_native_fields_for_debt_capacity_security_precedence_and_backlog"
+  ],
+  "criterion/2927/5/fa2602157d5767740185229951664c8839210aef81a777d777219d91d599f4ad": [
+    "test_worker_receipts.WorkerReceiptTests.test_revised_plan_resolves_only_the_criterion_gap_while_the_incidental_report_waits",
+    "test_worker_receipts.WorkerReceiptTests.test_signed_incidental_report_survives_settlement_without_changing_verdict_or_turns",
+    "test_native_scoped_review.NativeScopeReviewTests.test_new_sessions_review_the_written_outcome_and_remove_only_extra_work"
+  ],
+  "criterion/2927/6/df87265081dc6adfb8e4655d1e64196f3d6f2e89b6e4fd35ebc79bfaa3579fe8": [
+    "test_worker_receipts.WorkerReceiptTests.test_signed_incidental_report_survives_settlement_without_changing_verdict_or_turns",
+    "test_debt_filing.DebtFilingTests.test_delayed_failed_backlog_filing_leaves_development_available_across_director_recovery",
+    "test_debt_placement.DebtPlacementTests.test_native_fields_for_debt_capacity_security_precedence_and_backlog"
+  ],
+  "criterion/2927/7/b96d4e6dab253215e90e49417fb8887dc1eb7b0b2462d52e70deee3a4154c4b0": [
+    "test_requirement_size.RequirementSizeTests.test_current_scope_comes_from_native_parent_only_within_the_hosted_iteration_window",
+    "test_planning_filing.PlanningFilingTests.test_current_iteration_accepts_only_the_direct_parents_live_signed_task_scope",
+    "test_task_create.TaskCreationTests.test_current_iteration_refuses_an_independent_outcome_before_issue_creation",
+    "test_task_create.TaskCreationTests.test_native_placement_rechecks_the_parent_iteration_before_reusing_the_created_task",
+    "test_requirement_links.ProjectLinkTests.test_native_task_filing_uses_the_original_parent_iteration_and_resumes_missing_blockers",
+    "test_debt_placement.DebtPlacementTests.test_native_fields_for_debt_capacity_security_precedence_and_backlog"
+  ],
+  "criterion/2933/1/68a6cb6f596c1bab4c94d9f82555569f7503697dccc8fef2d101f7c5fce85c4a": [
+    "test_debt_filing.HostedDebtTests.test_two_reports_leave_one_requirement_with_one_direct_task",
+    "test_debt_filing.DebtFilingTests.test_architect_cannot_add_a_blocker_or_choose_an_iteration",
+    "test_debt_placement.DebtPlacementTests.test_native_fields_for_debt_capacity_security_precedence_and_backlog"
+  ],
+  "criterion/2933/3/f54e28815ce3e9d8c658c1b95744c35fa328d25aef315cf62352c2abb08da676": [
+    "test_debt_placement.DebtPlacementTests.test_native_fields_for_debt_capacity_security_precedence_and_backlog",
+    "test_requirement_links.ProjectLinkTests.test_native_debt_filing_keeps_first_placement_when_a_retry_crosses_capacity"
+  ],
+  "criterion/2930/1/660deabf925edbe4acf1f163bf0678e0f6b86a58e60b9902ecb1e9c3f80fd00f": [
+    "test_debt_filing.HostedDebtTests.test_two_reports_leave_one_requirement_with_one_direct_task",
+    "test_debt_placement.DebtPlacementTests.test_native_fields_for_debt_capacity_security_precedence_and_backlog"
+  ],
+  "criterion/2930/2/9e3e8688e2a8a3b00f4a17b0221b481e3771d60ca7b784332a8fa70436a7726f": [
+    "test_debt_placement.DebtPlacementTests.test_native_fields_for_debt_capacity_security_precedence_and_backlog",
+    "test_debt_filing.HostedDebtTests.test_two_reports_leave_one_requirement_with_one_direct_task",
+    "test_debt_filing.DebtFilingTests.test_architect_cannot_add_a_blocker_or_choose_an_iteration"
+  ],
+  "criterion/2930/3/ed6f237cc48908a5b883d5a7f3dcb71b059e0980911dfbf66c9230151e72830f": [
+    "test_debt_filing.DebtFilingTests.test_reconcile_creation_and_repeated_finding_only_reference_the_original_requirement",
+    "test_debt_filing.DebtFilingTests.test_only_missing_children_are_created_and_an_interrupted_native_writer_finishes_placement"
+  ],
+  "criterion/2930/4/6f76ae6c1a23a12ccdd9825c818a0fa64404292212efaa19ca6d78711708cef9": [
+    "test_worker_receipts.WorkerReceiptTests.test_signed_incidental_report_survives_settlement_without_changing_verdict_or_turns",
+    "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly",
+    "test_debt_filing.DebtFilingTests.test_architect_cannot_add_a_blocker_or_choose_an_iteration"
+  ],
+  "criterion/2774/1/a423cac2961f7596ec42710ffc75e7e0d6f77f39b5ed2752e32ba1f6a47cd441": [
+    "test_requirement_size.RequirementSizeTests.test_eleventh_task_refused_while_question_and_repeated_link_do_not_use_a_slot",
+    "test_task_create.TaskCreationTests.test_creation_refusal_at_ten_leaves_no_issue_or_pending_write",
+    "test_requirement_links.ProjectLinkTests.test_interrupted_attachment_is_reconciled_before_a_competing_eleventh_task"
+  ],
+  "criterion/2787/1/cacae547f478d8fe34f9b20d10ff183b7c2d07126466b5a00165bfb23653744a": [
+    "test_requirement_links.ProjectLinkTests.test_new_requirement_with_eleven_planned_tasks_is_refused_before_tracker_access"
+  ],
+  "criterion/2787/2/9cfcb47bf12ab1d5a73058b94441ac721e401bfd33b9124177f896017dca2a15": [
+    "test_task_create.TaskCreationTests.test_creation_refusal_at_ten_leaves_no_issue_or_pending_write",
+    "test_task_create.TaskCreationTests.test_lost_tenth_creation_reply_is_recovered_before_a_link_or_another_creation",
+    "test_requirement_links.ProjectLinkTests.test_interrupted_attachment_is_reconciled_before_a_competing_eleventh_task",
+    "test_requirement_links.ProjectLinkTests.test_reparent_moves_the_existing_task_in_one_host_write",
+    "test_requirement_links.ProjectLinkTests.test_native_task_filing_uses_the_original_parent_iteration_and_resumes_missing_blockers"
+  ],
+  "criterion/2787/3/6a3bc63349e17d671023fe6096e24491daef628db5424b380c39e000f556d182": [
+    "test_requirement_size.RequirementSizeTests.test_eleventh_task_refused_while_question_and_repeated_link_do_not_use_a_slot",
+    "test_task_create.TaskCreationTests.test_simultaneous_creation_and_reparent_cannot_both_take_the_last_slot"
+  ],
+  "criterion/2772/1/bac5e6431cdb67847b00f08f2fcc6cde4fd5b9abf616cb1f91031e94c626fb44": [
+    "test_train_rollup.TrainRollupTests.test_cascade_preserves_other_dependencies_and_owner_done",
+    "retained.train-promote.Criteria1to6.test_train_rolls_up_all_merged_children_and_retries_partial_dependency_release"
+  ],
+  "criterion/2772/2/2d3a45b4f59a1c90c93b93e9e860a0cc75398221d493c7f3c26b2fbd89452271": [
+    "test_train_rollup.TrainRollupTests.test_unverified_merge_or_missing_sibling_never_promotes_ancestor",
+    "test_train_rollup.TrainRollupTests.test_missing_task_status_preserves_requirement_and_retry_finishes_the_cascade",
+    "retained.train-promote.Criteria1to6.test_train_rolls_up_all_merged_children_and_retries_partial_dependency_release"
+  ],
+  "criterion/2772/3/97eabc2e6b360655eb6e0aa6b792cf2930eb572aee3e7fdf21d3bdad13f274b9": [
+    "test_train_rollup.TrainRollupTests.test_feature_waits_for_its_last_requirement_and_resumes_after_partial_removal",
+    "retained.train-promote.Criteria1to6.test_train_rolls_up_all_merged_children_and_retries_partial_dependency_release"
+  ],
+  "criterion/2772/4/8e123a1551f5ef0c0213546348a3eb8b2de996f035029af3250e5df594d960eb": [
+    "test_train_rollup.TrainRollupTests.test_cascade_preserves_other_dependencies_and_owner_done",
+    "test_train_rollup.TrainRollupTests.test_retry_after_partial_edge_removal",
+    "retained.train-promote.Criteria1to6.test_train_rolls_up_all_merged_children_and_retries_partial_dependency_release"
+  ],
+  "criterion/2777/1/e1a907faa3107a9dc2c14f5e2d5cf8b37e6f3362c7c4899987d3d2eab396ed87": [
+    "test_train_rollup.TrainRollupTests.test_cascade_preserves_other_dependencies_and_owner_done",
+    "retained.train-promote.Criteria1to6.test_train_rolls_up_all_merged_children_and_retries_partial_dependency_release"
+  ],
+  "criterion/2777/2/5fbe953aefeccdf88ee19f5ebeb079a69a7164f47f7edc0eaa3d767de6804535": [
+    "test_train_rollup.TrainRollupTests.test_unverified_merge_or_missing_sibling_never_promotes_ancestor",
+    "test_train_rollup.TrainRollupTests.test_failed_task_status_readback_preserves_every_dependency",
+    "test_train_rollup.TrainRollupTests.test_graphql_rollup_refuses_an_incomplete_dependency_read_before_removal"
+  ],
+  "criterion/2777/3/93aa50440446360f021507df496c6a321286ee4d9b105835f3a07cf288eac7db": [
+    "test_train_rollup.TrainRollupTests.test_retry_after_partial_edge_removal",
+    "retained.train-promote.Criteria1to6.test_train_rolls_up_all_merged_children_and_retries_partial_dependency_release"
+  ],
+  "criterion/2780/1/880864426bdaf9e547f82b6c344dbf329e725cd2ca1fe96fd762151bf8d63459": [
+    "test_train_rollup.TrainRollupTests.test_unverified_merge_or_missing_sibling_never_promotes_ancestor"
+  ],
+  "criterion/2780/2/4b352441afa1e894e195d529403ddce03323d449b768bdd71e756f649b6cc189": [
+    "test_train_rollup.TrainRollupTests.test_missing_task_status_preserves_requirement_and_retry_finishes_the_cascade",
+    "retained.train-promote.Criteria1to6.test_train_rolls_up_all_merged_children_and_retries_partial_dependency_release"
+  ],
+  "criterion/2780/3/a71e806e2e3fc989e36b7182a51539b30e9c5f899bdaf6469293a83e85c1c38e": [
+    "test_train_rollup.TrainRollupTests.test_missing_task_status_preserves_requirement_and_retry_finishes_the_cascade",
+    "test_train_rollup.TrainRollupTests.test_retry_after_partial_edge_removal",
+    "test_train_rollup.TrainRollupTests.test_graphql_rollup_refuses_an_incomplete_dependency_read_before_removal"
+  ],
+  "criterion/2784/1/373568355c1a699288b70450c6e56ac7e35d09daaee2ff57bb323c15fc09eaf1": [
+    "test_train_rollup.TrainRollupTests.test_feature_waits_for_its_last_requirement_and_resumes_after_partial_removal"
+  ],
+  "criterion/2784/2/76ec3199d35a33590232273bda6b259f6a844f1a7d87a78ae43883e4e99529bc": [
+    "test_train_rollup.TrainRollupTests.test_feature_waits_for_its_last_requirement_and_resumes_after_partial_removal",
+    "retained.train-promote.Criteria1to6.test_train_rolls_up_all_merged_children_and_retries_partial_dependency_release"
+  ],
+  "criterion/2784/3/b9d759f3230c4252e1800ebfa75114a8e91b40f0c01c002109eb68947b46bcbf": [
+    "test_train_rollup.TrainRollupTests.test_cascade_preserves_other_dependencies_and_owner_done",
+    "test_train_rollup.TrainRollupTests.test_feature_waits_for_its_last_requirement_and_resumes_after_partial_removal"
+  ]
+}

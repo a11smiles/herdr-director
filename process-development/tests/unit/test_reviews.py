@@ -272,8 +272,8 @@ class CorrectionTests(unittest.TestCase):
             root = Path(tmp)
             box = root/"outbox"
             box.mkdir()
-            def retain(kind, *,plan="Remove the unused dependency.", **subject):
-                data = json.dumps(dict(kind=kind, expected="a", observed="b", **subject)).encode()
+            def retain(kind, *,plan="Remove the unused dependency.", observed="b", **subject):
+                data = json.dumps(dict(kind=kind, expected="a", observed=observed, **subject)).encode()
                 digest = hashlib.sha256(data).hexdigest()
                 (box/(digest+".finding")).write_bytes(data)
                 retain_finding(root,digest,["AC1"],plan)
@@ -284,6 +284,8 @@ class CorrectionTests(unittest.TestCase):
                 retain("criterion-gap",criterion="Unrelated improvement")
             with self.assertRaises(Refused):
                 retain("extra-step",step="Invent another step")
+            with self.assertRaises(Refused):
+                retain("criterion-gap",criterion="AC1",observed="a")
             quote="## Criterion 1\n> AC1\nFix the failure. Add a new dashboard.\n## Scope\n- `test.py`"
             self.assertEqual(retain("extra-step",step="Add a new dashboard.",plan=quote)["kind"],"extra-step")
             self.assertEqual(retain("extra-step",step="test.py",plan=quote)["kind"],"extra-step")

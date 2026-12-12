@@ -1,0 +1,32 @@
+{
+  "issue": 2869,
+  "requirement": 2869,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a decision to approve, dispatch, resume or report completion, when a premise could change that decision, then require a citation to the applicable owner ruling, exact source revision, live read-back or reproducible observation that establishes it. Label missing evidence unknown and route the smallest verification to its owner. Independent proven work remains eligible.",
+      "receiptKey": "criterion/2869/1/35eb151f5d23bb4fa2805ced289a0d1d76a2eb06e23f7e2453b34531372a78bf",
+      "scenarios": [
+        {
+          "case": "test_exact_case.CaseDecisionTests.test_2141_reindex_pair_and_2804_runner_require_the_measured_case_before_qa_approval",
+          "fixture": "tests/integration/test_exact_case.py"
+        },
+        {
+          "case": "test_completion_evidence.CompletionEvidenceTests.test_live_director_reports_pending_passed_and_changed_heads_without_dispatch",
+          "fixture": "tests/integration/test_completion_evidence.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given evidence for a neighboring case, when validating the premise, then reject it until the cited evidence exercises the claimed case. Replay #2141 with two reindex fixtures versus an ordinary fixture, and #2804 with an intended runner versus a same-name decoy. Record the exact predicate and observed result.",
+      "receiptKey": "criterion/2869/2/0c9416c53692774788376721148d7052dce1df5c45b492bcc5ba7360162c3353",
+      "scenarios": [
+        {
+          "case": "test_exact_case.CaseDecisionTests.test_2141_reindex_pair_and_2804_runner_require_the_measured_case_before_qa_approval",
+          "fixture": "tests/integration/test_exact_case.py"
+        }
+      ]
+    }
+  ]
+}

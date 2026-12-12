@@ -1,0 +1,7 @@
+{
+  "entry": ".claude/scripts/capture_screens.py",
+  "nativeSuite": "run_capture_screens.py",
+  "nativeCases": 29,
+  "invalidStatus": 64,
+  "usage": "usage: capture-screens.sh"
+}

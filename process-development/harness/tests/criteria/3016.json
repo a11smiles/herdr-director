@@ -1,0 +1,137 @@
+{
+  "issue": 3016,
+  "requirement": 3015,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given conflicting proposals, when invoked, then the Director receives one actionable ruling from Codex gpt-6.2-astra with the deciding criterion, evidence, next actor and closure condition. Prefer the smallest reversible option satisfying the criteria and required gates.",
+      "receiptKey": "criterion/3016/1/df160fd2886011d64cc1d758b81954245fc395fede81b85c6e4ee3d0b00beab0",
+      "scenarios": [
+        {
+          "case": "test_signed_governor.SignedGovernorTests.test_existing_codex_login_returns_an_attributable_ruling",
+          "fixture": "tests/provider/test_signed_governor.py"
+        },
+        {
+          "case": "test_governor.GovernorTests.test_deciding_evidence_is_returned_to_the_director_and_must_come_from_the_packet",
+          "fixture": "tests/unit/test_governor.py"
+        },
+        {
+          "case": "test_director_container.DirectorContainerTests.test_registered_owner_runs_start_and_recovers_after_service_restart",
+          "fixture": "tests/integration/test_director_container.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given the #1962 uncertainty, when a single check can settle it, then the ruling assigns the smallest check and specifies both outcomes without asking the owner. Given its result, the Director executes the matching outcome.",
+      "receiptKey": "criterion/3016/2/0d619a49656757a389659fac220ec8fd3b5214fa683691632f2acb059ad31816",
+      "scenarios": [
+        {
+          "case": "test_signed_governor.SignedGovernorTests.test_existing_codex_login_returns_an_attributable_ruling",
+          "fixture": "tests/provider/test_signed_governor.py"
+        },
+        {
+          "case": "test_governor_check.GovernorCheckTests.test_release_probe_exercises_both_nested_signal_cases",
+          "fixture": "tests/unit/test_governor_check.py"
+        },
+        {
+          "case": "test_governor_delivery.GovernorDeliveryTests.test_worker_reads_only_its_measured_branch_without_another_development_turn",
+          "fixture": "tests/unit/test_governor_delivery.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given a plan-review dispute, conformance conflict or general implementation choice, when routing it, then consult the Governor before an owner question or conflict-related Needs Review status. Escalate once only for a genuinely indeterminate outcome or high/critical decision impact (including the #3013 security exception). Application-feature questions follow the backlog Question workflow. A ruling cannot expand scope, create a blocker or waive a gate.",
+      "receiptKey": "criterion/3016/3/7f1c47c3c0941db72e1a9e6f76c61aef23682764fb622292bf6140fe347bcf08",
+      "scenarios": [
+        {
+          "case": "test_adjudication.AdjudicationTests.test_corrected_plan_is_governed_once_and_receives_one_permit",
+          "fixture": "tests/unit/test_adjudication.py"
+        },
+        {
+          "case": "test_adjudication.AdjudicationTests.test_conformance_ruling_receives_both_original_findings_and_refuses_a_hash_only_change",
+          "fixture": "tests/unit/test_adjudication.py"
+        },
+        {
+          "case": "test_implementation_choice.ImplementationChoiceTests.test_signed_worker_choice_returns_the_existing_stages_decision_and_replays_after_clear",
+          "fixture": "tests/unit/test_implementation_choice.py"
+        },
+        {
+          "case": "test_signed_governor.SignedGovernorTests.test_security_exception_replay_consults_live_governor_once_and_never_grants_an_override",
+          "fixture": "tests/provider/test_signed_governor.py"
+        },
+        {
+          "case": "test_governor.GovernorTests.test_refuses_risk_downgrade_and_out_of_scope_instruction",
+          "fixture": "tests/unit/test_governor.py"
+        },
+        {
+          "case": "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private",
+          "fixture": "tests/integration/test_owner_alert.py"
+        },
+        {
+          "case": "test_worker_receipts.WorkerReceiptTests.test_signed_incidental_report_survives_settlement_without_changing_verdict_or_turns",
+          "fixture": "tests/unit/test_worker_receipts.py"
+        },
+        {
+          "case": "test_product_question_writer.NativeQuestionTests.test_filing_sets_asked_and_parent_iteration_only_after_placement_passes",
+          "fixture": "tests/project_adoption/test_product_question_writer.py"
+        },
+        {
+          "case": "test_product_questions.HostedQuestionTests.test_lost_creation_reply_recovers_the_same_linked_question",
+          "fixture": "tests/hosted/test_product_questions.py"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "criterion": "Given a handoff or context reset, when resuming the same dispute, then reuse the durable ruling without another model call or duplicate owner question. Reopen only for material new evidence or changed owner direction. A failed invocation cannot be mistaken for a ruling.",
+      "receiptKey": "criterion/3016/4/ae40eadf4bb9134e04782f91d6a25bccd3427c64235a9208fff38514f33b5dfb",
+      "scenarios": [
+        {
+          "case": "test_implementation_choice.ImplementationChoiceTests.test_signed_worker_choice_returns_the_existing_stages_decision_and_replays_after_clear",
+          "fixture": "tests/unit/test_implementation_choice.py"
+        },
+        {
+          "case": "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private",
+          "fixture": "tests/integration/test_owner_alert.py"
+        },
+        {
+          "case": "test_governor_case.DurableCaseTests.test_new_evidence_consumes_remaining_capacity_without_reset",
+          "fixture": "tests/unit/test_governor_case.py"
+        },
+        {
+          "case": "test_governor_case.DurableCaseTests.test_interrupted_executor_refers_once_after_its_live_reservation_ends",
+          "fixture": "tests/unit/test_governor_case.py"
+        },
+        {
+          "case": "test_governor_case.DurableCaseTests.test_recovery_reads_the_original_decision_after_clear_without_new_inference",
+          "fixture": "tests/unit/test_governor_case.py"
+        }
+      ]
+    },
+    {
+      "number": 5,
+      "criterion": "Given a Governor journal entry or check result, when the Director resumes a case or records a check outcome on any machine, then journal entries and check results are authenticated through project-scoped state reachable from any machine (no user-hosted service, VM, personal key or hard-coded project, host or path); a forged, edited or caller-supplied entry is refused and nothing is dispatched. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/3016/5/fa3c0c4f46a8f620f125f521d65decdae8fc9577ad2a7999af9e4212b3ba21cc",
+      "scenarios": [
+        {
+          "case": "test_two_machine.TwoMachines.test_fifth_turn_competing_with_remote_machine",
+          "fixture": "tests/integration/test_two_machine.py"
+        },
+        {
+          "case": "test_signed_governor.SignedGovernorTests.test_existing_codex_login_returns_an_attributable_ruling",
+          "fixture": "tests/provider/test_signed_governor.py"
+        },
+        {
+          "case": "test_handoff.HandoffTests.test_successor_requires_every_journaled_governor_ruling_before_restoring",
+          "fixture": "tests/unit/test_handoff.py"
+        },
+        {
+          "case": "test_governor.GovernorTests.test_refuses_substitution_and_untrusted_source",
+          "fixture": "tests/unit/test_governor.py"
+        }
+      ]
+    }
+  ]
+}

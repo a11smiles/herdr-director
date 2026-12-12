@@ -1,0 +1,15 @@
+{
+  "entry": ".process/adapters/herdr/director_guards.py",
+  "kind": "guards",
+  "cases": [
+    {
+      "argv": [
+        "sessions",
+        "--worktrees",
+        "work trees"
+      ],
+      "status": 0,
+      "stdout": "3\n"
+    }
+  ]
+}

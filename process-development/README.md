@@ -21,3 +21,5 @@ The integration suite exercises independent project registration, broker recover
 Run these three groups together with `python3 process-development/run-tests.py --suite offline`.
 
 The provider suite uses your existing Claude, Codex, and Copilot CLI logins to verify real model responses, signed Governor decisions, and steering a running worker through Herdr. It sends synthetic assignments to the selected providers and can consume provider usage. Run it with `python3 process-development/run-tests.py --suite provider`. Use `--suite all` to run every group.
+
+The maintainer harness (release and qualification tooling, registers, and the project-adoption rehearsals against a sample adopting project) lives beside these tests; see `process-development/harness/README.md`. Its opt-in suite is `PROCESS_VETTING_MULTIPLI_CLONE=<checkout of the sample project> python3 process-development/run-tests.py --suite adoption`. It is not part of `offline` or `all` and never runs in CI.

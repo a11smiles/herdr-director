@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# List where the sources of a pull request body hold words that may support each owner-decision sentence, using a model
+# server chosen only by environment variables. Candidates for a reviewer, never a verdict and never a gate.
+# Usage: provenance-locate (--pr <n> | --claims <file>) [--json] [--max-chars <n>] [--timeout <s>]. Reads the repository
+# and the claims as provenance-check does (../project.json, gh and git).
+# The selection rule, the request, the checks and the exit codes are defined in provenance-locate.py's docstring.
+exec python3 -I -B "$(dirname "$0")/provenance-locate.py" "$@"

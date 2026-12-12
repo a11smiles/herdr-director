@@ -1,3 +1,4 @@
+import copy
 import subprocess
 from pathlib import Path
 import tempfile
@@ -58,6 +59,18 @@ class RequirementReviewTests(unittest.TestCase):
         self.assertEqual(assess(),([],[]))
         del question["answer"]["incorporated"]
         self.assertTrue(assess()[1])
+        self.ctx["requirement"]["criteria"].append("Archive an expired record.")
+        question["criteria"]=[1,2]
+        both=[dict(criterion=1,quote="Return the recorded value."),dict(criterion=2,quote="Archive an expired record.")]
+        for name,citations,reconciled in (("each affected criterion cited",both,True),
+                                          ("one affected criterion missing",both[:1],False),
+                                          ("an extra repeated citation",both+[dict(both[0])],False),
+                                          ("a criterion cited twice for another",[both[0],dict(both[0])],False),
+                                          ("an unaffected criterion cited",[both[0],dict(criterion=3,quote="Return")],False),
+                                          ("a quote the criterion does not hold",[both[0],dict(both[1],quote="Delete it")],False)):
+            with self.subTest(name):
+                question["answer"]["incorporated"]=citations
+                self.assertEqual(assess()==([],[]),reconciled)
 
     def test_requirement_split_preserves_closed_tasks_criteria_and_native_prerequisites(self):
         self.ctx["repository"]="o/r"
@@ -177,6 +190,13 @@ class RequirementReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused,"two distinct delivery Tasks"):
             evaluate(self.ctx,self.report,Mock())
         conflict["kind"]="contradiction"
+        first,second=conflict["citations"]
+        for name,citations,message in (("one criterion only",[first],"both affected criteria"),
+                                       ("the same criterion twice",[first,dict(first)],"citation differs")):
+            with self.subTest(name),self.assertRaisesRegex(Refused,message):
+                self.report["conflicts"]=[dict(conflict,citations=citations)]
+                evaluate(self.ctx,self.report,Mock())
+        self.report["conflicts"]=[conflict]
         self.ctx["tasks"][0]["criteria"][0]="Return the recorded value."
         with self.assertRaisesRegex(Refused,"citation differs"):
             evaluate(self.ctx,self.report,Mock())
@@ -187,6 +207,34 @@ class RequirementReviewTests(unittest.TestCase):
         invalid = dict(kind=["contradiction"], reason="The outcomes disagree", citations=[])
         with self.assertRaisesRegex(Refused, "scope conflict"):
             scope_conflicts({}, [invalid], {})
+
+    def test_independent_outcomes_are_refused_by_their_count_not_their_wording_for_a_requirement_and_a_task(self):
+        both=["Release the interrupted slow-driver runner.","Record the first stop signal."]
+        one=["Reject empty input and accept valid input with the same parser."]
+        wordings=[("original title with and","[tooling] Fix slow-runner cleanup and back-to-back stops",both),
+                  ("paraphrase without and","Correct interruption behavior.",both),
+                  ("comma","Release the runner, record the first signal.",both),
+                  ("plus","Runner release plus first-signal record.",both),
+                  ("bullet","- Release the runner\n- Record the first signal",both),
+                  ("separate criteria","Interruption behavior","separate"),
+                  ("one behavior, positive and negative cases","Reject empty input and accept valid input.",one)]
+        for position,issue in ((0,2),(1,3)):
+            for name,title,results in wordings:
+                with self.subTest(issue=issue,wording=name):
+                    ctx=copy.deepcopy(self.ctx)
+                    report=copy.deepcopy(self.report)
+                    ctx["requirement"]["title"]=ctx["tasks"][0]["title"]=title
+                    if results=="separate":
+                        results=both
+                        ctx["requirement"]["criteria"]=ctx["requirement"]["criteria"]+["Release the runner."]
+                        report["criteria"].append(dict(report["criteria"][0],criterion=2))
+                    report["outcomes"][position]["results"]=results
+                    verdict=evaluate(ctx,report,Mock())
+                    if results is one:
+                        self.assertTrue(verdict["ready"])
+                    else:
+                        self.assertEqual(verdict["gaps"],[dict(issue=issue,reason="split independent outcomes",outcomes=both)])
+                        self.assertFalse(verdict["ready"])
 
     def test_compound_results_missing_task_coverage_and_oversize_each_name_the_affected_issue(self):
         self.report["outcomes"][1]["results"]=["Release the interrupted slow-driver runner.","Honor the first signal."]

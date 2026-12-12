@@ -1,0 +1,58 @@
+{
+  "issue": 2796,
+  "requirement": 2793,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given an issue and a plan, when building the reviewer input, then include the current acceptance criteria, the proposed action and prerequisites per criterion, and an observable pass condition. Allow multiple criteria to cite the same check; keep generated inventories outside the narrative and verify their coverage by reference. Preserve the existing explicit file-scope gate.",
+      "receiptKey": "criterion/2796/1/f40b2b5d490d6a910f5499cc725069cb3b24cfac08c385202379e6c3424c0f52",
+      "scenarios": [
+        {
+          "case": "test_plans.PlanTests.test_review_index_locates_shared_acceptance_checks_without_reprinting_the_inventory",
+          "fixture": "tests/unit/test_plans.py"
+        },
+        {
+          "case": "test_plan_prerequisites.PlanPrerequisiteTests.test_2732_review_reports_both_failures_and_accepts_the_measured_admission_and_layouts",
+          "fixture": "tests/unit/test_plan_prerequisites.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given #2732-shaped fixtures, when reviewing a stream success case without admission or a project-side link that works only inside the authoring checkout, then identify the criterion, conflicting assumption, and minimal failing example. Given the lock-held success case, unlocked refusal case and links that resolve in both layouts, the corresponding objections clear.",
+      "receiptKey": "criterion/2796/2/0f7a6b9776dabedde6364db49ac6d8d5f88e13770404d62c4a592e062242a2f0",
+      "scenarios": [
+        {
+          "case": "test_plan_prerequisites.PlanPrerequisiteTests.test_2732_review_reports_both_failures_and_accepts_the_measured_admission_and_layouts",
+          "fixture": "tests/unit/test_plan_prerequisites.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given an out-of-scope enhancement or a long but consistent inventory, when deciding the verdict, then neither alone blocks an otherwise adequate plan. Exercise the real submit/prompt/parser path with a deterministic reviewer double and inspect its inputs; document the rubric used for judgment.",
+      "receiptKey": "criterion/2796/3/e6469cfa9db2f7a54ea5bd58a7181d7b452ac3cf71d85b3bbdf062b0a94daa6c",
+      "scenarios": [
+        {
+          "case": "test_plan_prerequisites.PlanPrerequisiteTests.test_2732_review_reports_both_failures_and_accepts_the_measured_admission_and_layouts",
+          "fixture": "tests/unit/test_plan_prerequisites.py"
+        },
+        {
+          "case": "test_scoped_plan_review.ScopedPlanTests.test_exact_plan_missing_criterion_and_independent_deliverable_get_their_scoped_verdicts",
+          "fixture": "tests/provider/test_scoped_plan_review.py"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "criterion": "Given a plan that relies on a platform-specific contract, when the first review checks feasibility, then derive the decision cases from the supported platform's authoritative interface and a minimal runtime observation before approving the algorithm. In the offline fixture, distinguish user membership from group containment, ordinary principals from the owning-group principal, and iterator exhaustion from a read error. Exercise verified, denied and unknown results. A guessed API contract must fail on the first review. Historical source: #1858. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2796/4/440216a4c1292f63090a641a860105fa0aa1a11061a7cd89e1a74b6475ae8f1d",
+      "scenarios": [
+        {
+          "case": "test_scoped_plan_review.ScopedPlanTests.test_first_review_distinguishes_guessed_and_observed_platform_contracts",
+          "fixture": "tests/provider/test_scoped_plan_review.py"
+        }
+      ]
+    }
+  ]
+}

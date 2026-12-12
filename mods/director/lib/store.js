@@ -915,7 +915,7 @@ export function sessionList() {
 export const isPlainTerminal = (s) => s.agents.length === 0 && s.kids.length === 0 && !s.issue;
 export const workSessions = () => sessionList().filter((s) => !isPlainTerminal(s));
 
-/** How a session reads in lists: "#412 Fix login" for an issue, else its name (repo or folder). */
+/** How a session reads in lists: "#123 Fix login" for an issue, else its name (repo or folder). */
 export const sessionLabel = (s) => (s.issue ? `#${s.issue} ${s.title}` : s.title || s.space?.name || "Session");
 /** The line under a session's name in lists: "claude, codex · mac-mini · 3 agents". */
 export function sessionMeta(s) {
@@ -1185,7 +1185,7 @@ async function copilotBudget() {
   for (const pl of places) {
     let list;
     try { list = JSON.parse(await gh(["api", `${pl.path}?per_page=100`])); } catch { denied += 1; continue; }
-    for (const b of list.budgets ?? list ?? []) {
+    for (const b of Array.isArray(list?.budgets) ? list.budgets : Array.isArray(list) ? list : []) {
       if (!isCopilot(b) && b.budget_type !== "BundlePricing") continue;
       if (b.budget_scope === "user" && ![b.budget_entity_name, b.user].includes(me)) continue;
       if (!["user", "organization", "enterprise", "multi_user_customer", "cost_center"].includes(b.budget_scope)) continue;

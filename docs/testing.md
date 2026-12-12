@@ -12,12 +12,17 @@ Run everything from the repository root. Nothing here depends on a particular pr
 | Integration | `python3 process-development/run-tests.py --suite integration` | Project registration, broker recovery, stage limits, signing, worker isolation, train assembly. Needs Git, OpenSSH, Node.js, Python 3, `hc` and a Docker engine, with the two disposable images built as `process-development/README.md` shows. |
 | Offline | `python3 process-development/run-tests.py --suite offline` | Unit, retained and integration together (the default). |
 | Provider | `python3 process-development/run-tests.py --suite provider` | Real model providers. It consumes provider usage, is never part of CI and never part of a pull request's evidence unless someone runs it deliberately. |
+| Adoption (opt-in) | `PROCESS_VETTING_MULTIPLI_CLONE=<checkout> python3 process-development/run-tests.py --suite adoption` | The maintainer harness: the project-adoption rehearsals (`process-development/harness/tests/project_adoption`) and the harness's own unit tests (`process-development/harness/tests/unit`), run in a harness root staged from this checkout. It replays a sample adopting project's pinned revision, so the variable must name a checkout of that project; it is never part of CI. The whole suite is longer than the runner's 55-minute budget (`test_matrix_tools` alone takes about 70 minutes), so split it with `--shard INDEX/TOTAL` (modules are dealt round-robin, slowest first) and run `test_matrix_tools` on its own from a root built with `stage-harness.py` (`PYTHONPATH=.:tests/project_adoption python3 -B -m unittest test_matrix_tools`). Reports go to `PROCESS_VETTING_DIR` (default: the git-ignored `process-development/vetting`). |
 
 To run one unit, integration or provider case, name it by module, class and method and repeat `--case` for several:
 
     python3 process-development/run-tests.py --suite unit --case test_dispatch.DispatchTests.test_five_per_stage
 
 The runner copies the shipped `.process` tree, the tests and the packaging into a temporary directory, gives the tests a disposable `HOME`, and runs them there, so a run never reads or writes your own `~/.process`. It has a 55-minute budget (`--timeout-seconds`, at most 3300).
+
+## The maintainer harness
+
+The release and qualification tooling (`release_snapshot.py`, `build-release.py`, `qualify.py`, `rehearse.py`, `report-release.py`, `distribution_evidence.py`) is in `process-development/`, with its registers (`harness/register`), audit programs (`harness/audit`), tests (`harness/tests`) and the adoption rehearsal fixtures (`harness/integration/multipli`, a sample adopting project's overlay; shared shipped code never depends on it). These tools expect one root holding `kit/`, `tests/`, `register/`, `integration/` and the scripts side by side. Build it from the checkout with `python3 process-development/stage-harness.py <new directory>`; `kit/` is a copy of this repository's `.process/`. Nothing reads from or writes to `~/.process`: the harness locates itself from its own files, the adopting project's checkout is the explicit `PROCESS_VETTING_MULTIPLI_CLONE`, and reports, scratch builds and packaged releases go to `PROCESS_VETTING_DIR` (default `process-development/vetting`, git-ignored).
 
 ## Measuring coverage
 

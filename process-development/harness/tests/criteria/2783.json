@@ -1,0 +1,94 @@
+{
+  "issue": 2783,
+  "requirement": 2773,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a task selected for dispatch, when the Director dispatches or the task is moved to In Progress through a supported entry point, then each entry point requires the current requirement coverage assessment and the task’s applicable Definition of Ready checks to pass.",
+      "receiptKey": "criterion/2783/1/a57e2f6797c1f8ccc414f9f52b115ad6845bde666363cbfb753233b0cc77579b",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_current_parent_coverage_holds_only_affected_work_and_changed_task_cannot_start_under_an_old_scope",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        },
+        {
+          "case": "test_task_start.ProjectStartTests.test_approved_plan_starts_the_task_and_ancestors_through_the_native_gate",
+          "fixture": "tests/project_adoption/test_task_start.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given an added Question, changed criterion, changed child-task coverage, failed size check or unreadable evidence since preparation, when start is attempted, then no developer starts and the status stays unchanged, with the failing condition and affected issue identified.",
+      "receiptKey": "criterion/2783/2/ad82658235c43aecfb146656ace91a7040d05dd13eb0e8178c50ed3945cfcaf6",
+      "scenarios": [
+        {
+          "case": "test_analyst.AnalystTests.test_signed_worker_gap_survives_restart_and_edited_scope_can_use_only_remaining_turns",
+          "fixture": "tests/unit/test_analyst.py"
+        },
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_current_parent_coverage_holds_only_affected_work_and_changed_task_cannot_start_under_an_old_scope",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        },
+        {
+          "case": "test_task_start.ProjectStartTests.test_approved_plan_starts_the_task_and_ancestors_through_the_native_gate",
+          "fixture": "tests/project_adoption/test_task_start.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given the gap is corrected, when readiness is checked again, then current evidence allows an otherwise eligible task to start. Exercise both the refusal and recovery through the normal start paths.",
+      "receiptKey": "criterion/2783/3/7f8d22300def2e1a1c3b70a8a6aa155a33dfbfdfc3c21d04805b68c742e1a714",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_current_parent_coverage_holds_only_affected_work_and_changed_task_cannot_start_under_an_old_scope",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        },
+        {
+          "case": "test_task_start.ProjectStartTests.test_approved_plan_starts_the_task_and_ancestors_through_the_native_gate",
+          "fixture": "tests/project_adoption/test_task_start.py"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "criterion": "Given a prerequisite created for current-iteration work, when checking dispatch eligibility, then read back its native parent type, actual iteration and blocking edge. A body saying MVP1 does not establish placement. If the intended parent is at its child limit, do not silently file beneath an incompatible parent. Route any reserved placement decision to its authorized owner; keep independent work eligible. Exercise the 100-child limit and current-iteration placement refusal with synthetic tracker data. Historical source: #2889. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2783/4/b41e54c02ea134289c058e9d6f66fd8ad0a596765b343ba53c5d58bb193fb2ac",
+      "scenarios": [
+        {
+          "case": "test_requirement_context.RequirementContextTests.test_prerequisite_placement_and_edge_are_read_from_the_tracker_even_when_the_body_claims_mvp1",
+          "fixture": "tests/unit/test_requirement_context.py"
+        },
+        {
+          "case": "test_requirement_size.RequirementSizeTests.test_native_parent_capacity_counts_every_child_but_existing_tasks_remain_eligible",
+          "fixture": "tests/unit/test_requirement_size.py"
+        },
+        {
+          "case": "test_task_create.TaskCreationTests.test_full_native_parent_routes_creation_and_linking_to_one_owner_decision_before_any_write",
+          "fixture": "tests/unit/test_task_create.py"
+        },
+        {
+          "case": "test_requirement_links.ProjectLinkTests.test_native_task_filing_uses_the_original_parent_iteration_and_resumes_missing_blockers",
+          "fixture": "tests/unit/test_requirement_links.py"
+        },
+        {
+          "case": "test_requirement_links.ProjectLinkTests.test_normal_edit_routes_only_requirement_task_links_through_the_broker",
+          "fixture": "tests/unit/test_requirement_links.py"
+        },
+        {
+          "case": "test_iteration.IterationAdmissionTests.test_resolves_the_configured_project_on_the_last_page_and_rejects_ambiguous_or_incomplete_reads",
+          "fixture": "tests/unit/test_iteration.py"
+        },
+        {
+          "case": "test_task_start.ProjectStartTests.test_approved_plan_starts_the_task_and_ancestors_through_the_native_gate",
+          "fixture": "tests/project_adoption/test_task_start.py"
+        },
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_current_parent_coverage_holds_only_affected_work_and_changed_task_cannot_start_under_an_old_scope",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        }
+      ]
+    }
+  ]
+}

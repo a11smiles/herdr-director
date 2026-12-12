@@ -24,7 +24,7 @@ class DirectorAskTests(unittest.TestCase):
             config=project/".process/project.json"
             config.parent.mkdir()
             config.write_text(json.dumps(dict(repository=dict(defaultBranch="trunk"))))
-            policy=project/"tools/review-dispositions.json"
+            policy=project/".process/project/review-dispositions.json"
             policy.parent.mkdir()
             policy.write_text('{"2359":42}')
             git("add",".")

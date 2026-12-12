@@ -1,0 +1,75 @@
+{
+  "issue": 2788,
+  "requirement": 2774,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a requirement, when its scope is assessed during refinement, then the analyst verifies a single minimal outcome and checks the complete task list, estimates, dependencies and available iteration capacity for fit within one iteration.",
+      "receiptKey": "criterion/2788/1/40250133f9c64575e2b2109e45c22c7fecb5a06e6205988fe00e0267831a25c3",
+      "scenarios": [
+        {
+          "case": "test_iteration_fit.IterationFitTests.test_capacity_counts_open_and_closed_tasks_across_the_board_without_charging_existing_members_twice",
+          "fixture": "tests/unit/test_iteration_fit.py"
+        },
+        {
+          "case": "test_iteration_fit.IterationFitTests.test_budget_distinguishes_measured_total_from_an_explicit_unmeasured_activity",
+          "fixture": "tests/unit/test_iteration_fit.py"
+        },
+        {
+          "case": "test_iteration_fit.IterationFitTests.test_dependency_estimate_uses_only_open_native_peers_and_keeps_unmeasured_durations_unknown",
+          "fixture": "tests/unit/test_iteration_fit.py"
+        },
+        {
+          "case": "test_requirement_context.RequirementContextTests.test_unrelated_capacity_changes_refresh_counts_without_using_another_analyst_turn",
+          "fixture": "tests/unit/test_requirement_context.py"
+        },
+        {
+          "case": "test_requirement_review.LiveRequirementReviewTests.test_2808_outcomes_survive_rewording_and_positive_negative_cases_stay_together",
+          "fixture": "tests/provider/test_requirement_review.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a requirement with more than ten direct Tasks, separable outcomes or work spanning iterations, when assessed, then the result identifies the reason, requires smaller sibling requirements and carries every criterion, Task and dependency into the revised hierarchy once.",
+      "receiptKey": "criterion/2788/2/34a3ceea0c7b10ec0f02939b0616793278f2ce40730ccfb5d39d749833fbda91",
+      "scenarios": [
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_requirement_split_preserves_closed_tasks_criteria_and_native_prerequisites",
+          "fixture": "tests/unit/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_eleven_tasks_under_one_criterion_split_using_only_existing_supporting_scope",
+          "fixture": "tests/unit/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_split.SiblingFilingTests.test_native_hierarchy_recovers_after_each_mutation_without_repeating_it",
+          "fixture": "tests/unit/test_requirement_split.py"
+        },
+        {
+          "case": "test_scope_amendment.NativeAmendmentTests.test_split_sibling_bodies_keep_the_original_criteria_in_the_native_requirement_template",
+          "fixture": "tests/project_adoption/test_scope_amendment.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given an oversized existing requirement or one that grew after preparation, when the shared sizing check is called by preparation or readiness, then it fails until every resulting requirement fits one iteration and has at most ten Tasks. A ten-Task requirement that otherwise fits passes. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2788/3/092b24f832cfcef9d4410e7e25b5746ba3c71467523161024272479e9e2bc36d",
+      "scenarios": [
+        {
+          "case": "test_requirement_split.SiblingFilingTests.test_later_oversized_sibling_fails_the_shared_preparation_and_prestart_check",
+          "fixture": "tests/unit/test_requirement_split.py"
+        },
+        {
+          "case": "test_requirement_size.RequirementSizeTests.test_eleventh_task_refused_while_question_and_repeated_link_do_not_use_a_slot",
+          "fixture": "tests/unit/test_requirement_size.py"
+        },
+        {
+          "case": "test_requirement_size.RequirementSizeTests.test_normal_prestart_uses_the_same_iteration_and_task_inventory_as_sizing",
+          "fixture": "tests/unit/test_requirement_size.py"
+        }
+      ]
+    }
+  ]
+}

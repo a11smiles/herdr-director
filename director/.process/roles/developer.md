@@ -6,10 +6,9 @@ guard, runs the unit tests of its task's streams, and hands the result to QA. Th
 definition of the role; every agent file, skill and harness points here, and
 keeps only the rules that belong to one language or tool.
 
-Product owner, approved at 19:34:30 EST on 2026-11-12 (I-qa-first): "Yes,
-tests should still run red-green, but developers should know exactly what the
-acceptance criteria is from the beginning. Developers should be building
-against the acceptance criteria and nothing more."
+Approved decision I-qa-first: tests still run red-green, but developers know
+exactly what the acceptance criteria are from the beginning. Developers build
+against the acceptance criteria and nothing more.
 
 ## Owns
 
@@ -196,22 +195,16 @@ evidence and returned for a full recheck.
 
 ## Sources
 
-- Build against the criteria, red-green and the matrix: the product owner,
-  approved at 19:34:30 EST on 2026-11-12 (I-qa-first, I-mutation and
-  I-dev-matrix; quoted above for I-qa-first).
-- Overlap with QA (section 6): the product owner, received by 20:05:52 EST on
-  2026-11-12: "from a process standpoint, i don't mind developers overlapping
-  with QA: developers start on new work while QA checks current work, as long
-  as it's efficient".
-- Generic wording: the product owner, received by 20:00:14 EST on 2026-11-12:
-  "make sure the instructions are clear but also can be applied to (and not
-  restrict) other projects that don't have the same constraints or
-  implications".
-- The rules in sections 2 to 4 and the delivery check: this repository's
+- Build against the criteria, red-green and the matrix: approved decisions
+  I-qa-first, I-mutation and I-dev-matrix (I-qa-first is quoted above).
+- Overlap with QA (section 6): developers may start new work while QA checks
+  current work, as long as it is efficient.
+- Generic wording: instructions stay clear and apply to other projects without
+  restricting them; a rule that needs an optional part of the configuration
+  applies only where the project has it.
+- The rules in sections 2 to 4 and the delivery check: the earlier
   `domain-rule-testing` skill, step 6, and its developer agents' self-check
   text, which this file replaces.
 - No heavy lane for `stream:tools` work without application code (section 4,
-  item 8): the product owner, received by 11:27:32 EST on 2026-11-24: "**WHY
-  ARE YOU RUNNING HEAVY TEST SLOTS!?!?!?!?** This isn't touching application
-  code!!!!!! `Stream:tools` does not require heavy test slots!!!!! I'm tired
-  of telling you this!!!!"
+  item 8): work that touches no application code does not require heavy test
+  slots.

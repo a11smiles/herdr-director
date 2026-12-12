@@ -1,0 +1,7 @@
+{
+  "entry": ".claude/scripts/rate-limit-wakeup.sh",
+  "observation": "--at-start",
+  "missingTimeStatus": 3,
+  "invalidBucketStatus": 2,
+  "workerOperation": "rate-limit"
+}

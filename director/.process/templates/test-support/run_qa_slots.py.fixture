@@ -443,7 +443,7 @@ class IssuerTests(SlotCase):
 
 
 class MatrixArgumentVectorTests(SlotCase):
-    """qa-matrix.sh --pool, --worker-metadata and --repository-metadata (#2301) leave the issuer's argument vector alone:
+    """qa-matrix.sh --pool, --worker-metadata and --repository-metadata leave the issuer's argument vector alone:
     a heavy row's admission reads the matrix process's complete vector, which must be eight words ending in the PR
     number (heavy-lock.py is_reviewer), so the options travel in the environment dictionary, never in that vector."""
     OPTIONS = ["--pool", "pool-1", "--worker-metadata", "/private/w.json", "--repository-metadata", "/private/r.json"]

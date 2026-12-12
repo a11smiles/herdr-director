@@ -1,0 +1,343 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "agent": "application-architect",
+  "env": {
+    "DOTNET_SYSTEM_NET_DISABLEIPV6": "1"
+  },
+  "sandbox": {
+    "excludedCommands": [
+      ".claude/scripts/heavy-lane.sh dotnet test *",
+      ".claude/scripts/heavy-lane.sh pnpm test",
+      ".claude/scripts/heavy-lane.sh pnpm test:e2e",
+      ".claude/scripts/heavy-lane.sh pnpm test:schema",
+      ".claude/scripts/heavy-lane.sh --load dotnet test *",
+      ".claude/scripts/heavy-lane.sh --load pnpm test",
+      ".claude/scripts/heavy-lane.sh --load pnpm test:e2e",
+      ".claude/scripts/heavy-lane.sh --load pnpm test:schema",
+      ".claude/scripts/run-checks.sh --e2e*",
+      "git pull --ff-only origin main"
+    ],
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": true,
+    "autoAllowBashIfSandboxed": true,
+    "filesystem": {
+      "denyRead": [
+        "/Users/**/.ssh",
+        "/Users/**/.azure"
+      ],
+      "denyWrite": [
+        "./.claude/hooks",
+        "./.claude/settings.json",
+        "./.claude/settings.local.json",
+        "./.githooks",
+        "./.github/workflows",
+        "./.github/workflows",
+        "./.claude/scripts",
+        "./.process/scripts",
+        "./.process/project.json",
+        "./.process/project",
+        "./.process/adapters",
+        "/Users/**/.dotnet/tools"
+      ],
+      "allowWrite": [
+        "/Users/**/Library/pnpm",
+        "/Users/**/Library/Caches/pnpm",
+        "/Users/**/.local/state/pnpm",
+        "/Users/**/.nuget/packages",
+        "/Users/**/.local/share/NuGet",
+        "/Users/**/.dotnet",
+        "/var/folders/pw/dzn8hvdn4d19fhj6cprdfp5r0000gn/T",
+        "/private/tmp/pnpm-store-operation-locks-501"
+      ]
+    },
+    "network": {
+      "allowedDomains": [
+        "github.com",
+        "api.github.com",
+        "codeload.github.com",
+        "objects.githubusercontent.com",
+        "registry.npmjs.org",
+        "api.nuget.org",
+        "www.nuget.org"
+      ],
+      "allowUnixSockets": [
+        "/Users/joshua/.docker/run/docker.sock"
+      ],
+      "allowLocalBinding": true,
+      "allowMachLookup": [
+        "com.apple.trustd.agent",
+        "com.apple.SecurityServer",
+        "com.apple.FSEvents"
+      ]
+    }
+  },
+  "permissions": {
+    "deny": [
+      "Edit(/.claude/hooks/**)",
+      "Edit(/.claude/settings.json)",
+      "Edit(/.claude/scripts/**)",
+      "Edit(/.process/scripts/**)",
+      "Edit(/.process/project.json)",
+      "Edit(/.process/project/**)",
+      "Edit(/.process/adapters/**)",
+      "Edit(/.claude/settings.local.json)",
+      "Edit(/.githooks/**)",
+      "Edit(/.github/workflows/**)",
+      "Read(~/.ssh/**)",
+      "Read(~/.azure/**)"
+    ],
+    "ask": [
+      "Bash(gh issue close *)",
+      "Bash(gh issue delete *)",
+      "Bash(gh issue transfer *)",
+      "Bash(gh pr merge *)",
+      "Bash(gh pr close *)",
+      "Bash(gh stack merge *)",
+      "Bash(gh stack unstack *)",
+      "Bash(gh repo delete *)",
+      "Bash(gh repo edit *)",
+      "Bash(gh release create *)",
+      "Bash(gh release delete *)",
+      "Bash(gh release edit *)",
+      "Bash(gh release upload *)",
+      "Bash(gh secret set *)",
+      "Bash(gh secret delete *)",
+      "Bash(gh auth login *)",
+      "Bash(gh auth logout *)",
+      "Bash(gh auth refresh *)",
+      "Bash(gh auth token *)",
+      "Bash(gh workflow *)",
+      "Bash(gh run cancel *)",
+      "Bash(gh run rerun *)",
+      "Bash(gh run delete *)",
+      "Bash(gh variable *)",
+      "Bash(gh ruleset *)",
+      "Bash(gh cache delete *)",
+      "Bash(gh project delete *)",
+      "Bash(gh project item-delete *)",
+      "Bash(gh project field-delete *)",
+      "Bash(gh label delete *)",
+      "Bash(gh api *-X DELETE*)",
+      "Bash(gh api *-XDELETE*)",
+      "Bash(gh api *--method DELETE*)",
+      "Bash(gh api *--method=DELETE*)",
+      "Bash(gh api *-X PUT*)",
+      "Bash(gh api *-XPUT*)",
+      "Bash(gh api *--method PUT*)",
+      "Bash(gh api *--method=PUT*)",
+      "Bash(gh api *-f state=closed*)",
+      "Bash(gh api *-F state=closed*)",
+      "Bash(gh api *--field state=closed*)",
+      "Bash(gh api *--raw-field state=closed*)",
+      "Bash(gh api *closeIssue*)",
+      "Bash(gh api *deleteIssue*)",
+      "Bash(gh api *transferIssue*)",
+      "Bash(gh api *closePullRequest*)",
+      "Bash(gh api *mergePullRequest*)",
+      "Bash(gh api *updateRef*)",
+      "Bash(gh api *deleteRef*)",
+      "Bash(gh api *deleteProjectV2*)",
+      "Bash(gh api *archiveProjectV2Item*)",
+      "Bash(gh api *deleteLabel*)",
+      "Bash(gh api *createBranchProtectionRule*)",
+      "Bash(gh api *updateBranchProtectionRule*)",
+      "Bash(gh api *deleteBranchProtectionRule*)",
+      "Bash(gh api *createRepositoryRuleset*)",
+      "Bash(gh api *updateRepositoryRuleset*)",
+      "Bash(gh api *deleteRepositoryRuleset*)",
+      "Bash(git push * main)",
+      "Bash(git push *:main)",
+      "Bash(git push *:refs/heads/main)",
+      "Bash(git push origin main)",
+      "Bash(git push --delete *)",
+      "Bash(git push * --delete *)",
+      "Bash(git push -d *)",
+      "Bash(git push * -d *)",
+      "Bash(git push * :refs/*)",
+      "Bash(git push * :issue-*)",
+      "Bash(git push * :main)",
+      "Bash(git push --mirror *)",
+      "Bash(git clean *)",
+      "Bash(git checkout .)",
+      "Bash(git checkout -f *)",
+      "Bash(git switch -f *)",
+      "Bash(git switch --discard-changes *)",
+      "Bash(git stash drop *)",
+      "Bash(git stash clear)",
+      "Bash(git worktree remove --force *)",
+      "Bash(git worktree remove -f *)",
+      "Bash(git gc --prune*)",
+      "Bash(git filter-repo *)",
+      "Bash(git update-ref *)",
+      "Bash(git reflog expire *)",
+      "Bash(git tag -d *)",
+      "Bash(docker system prune *)",
+      "Bash(docker volume prune *)",
+      "Bash(docker container prune *)",
+      "Bash(docker image prune *)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/session-state.sh",
+            "timeout": 5,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guardrail-integrity.sh",
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/launch.sh review-limit block",
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/no-scripted-replace.sh",
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guardrail-integrity.sh",
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "Agent|SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/message-times.sh",
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/brief-checked.sh",
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/launch.sh command-guard block",
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/launch.sh dispatch-status block",
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Agent|SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/registry-reminder.sh",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guardrail-integrity.sh",
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guardrail-integrity.sh",
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/launch.sh reply-times open",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/launch.sh registry-retire open",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

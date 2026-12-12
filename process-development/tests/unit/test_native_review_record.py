@@ -42,8 +42,8 @@ class NativeWriterTests(unittest.TestCase):
             git = ["git", "-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost",
                    "-c", "core.hooksPath=/dev/null"]
             subprocess.run([*git, "init", "-q"], check=True)
-            moved = root / "tools/review-dispositions.json"
-            moved.parent.mkdir()
+            moved = root / ".process/project/review-dispositions.json"
+            moved.parent.mkdir(parents=True)
             moved.write_text('{"42":4}')
             subprocess.run([*git, "add", "."], check=True)
             subprocess.run([*git, "commit", "-qm", "Project ruling"], check=True)

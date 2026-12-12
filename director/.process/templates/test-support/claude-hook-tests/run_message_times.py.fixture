@@ -1,6 +1,6 @@
 """Tests for ../message-times.sh, the PreToolUse (Agent|SendMessage) hook that refuses an "about HH:MM" time in a
-message or prompt (#433, P1-75), and a "received by HH:MM" time written after an agent message arrived without a new
-lone `date` call (#453, P1-77, P1-78). Each test runs the hook with CLAUDE_PROJECT_DIR set to a fresh temporary
+message or prompt, and a "received by HH:MM" time written after an agent message arrived without a new
+lone `date` call. Each test runs the hook with CLAUDE_PROJECT_DIR set to a fresh temporary
 directory, never the live repository, and with synthetic transcripts only. Each TestCase class covers one function of
 message-times.py (or the launcher, or the settings entry), named in its docstring. Tests labeled "mutation-red" are
 pass cases, shown to fail against a core that always exits 2, unless the label names another mutant.
@@ -47,7 +47,7 @@ ENTRY = {"matcher": "Agent|SendMessage",
                     "timeout": 10, "onFailure": "block"}]}
 MISSING = object()
 # `python3 -I -B -c FROZEN_CLOCK <core>` runs the core as launch.sh does, with time.monotonic fixed at 0, so the
-# core's own deadline (message-times.py DEADLINE) can't expire on a loaded machine's elapsed time (#1256).
+# core's own deadline (message-times.py DEADLINE) can't expire on a loaded machine's elapsed time.
 FROZEN_CLOCK = "import runpy, sys, time\ntime.monotonic = lambda: 0\nrunpy.run_path(sys.argv[1], run_name='__main__')\n"
 Result =collections.namedtuple("Result", "code out err seconds cpu_seconds", defaults=(None,))
 
@@ -164,7 +164,7 @@ def children_cpu():
 
 
 class HookCase(unittest.TestCase):
-    """The shared hook test helpers (N1 a). Another runner subclasses this and sets hook (the launcher), prefix (of
+    """The shared hook test helpers. Another runner subclasses this and sets hook (the launcher), prefix (of
     the temp folder), Result (a namedtuple of some of code, out, err, seconds and cpu_seconds) and message
     (assert_refused's default err), as run_brief_checked.py does."""
     hook = hook
@@ -496,7 +496,7 @@ class ReadInputTests(HookCase):
     """read_input: anything but a JSON object with an object tool_input exits 2 (R-FIELDS)."""
 
     def test_unreadable_input_exits_2(self):
-        # A valid object, so only the except clause refuses it (TD-3): 5,000,000 levels inside the prompt.
+        # A valid object, so only the except clause refuses it: 5,000,000 levels inside the prompt.
         deep = b'{"tool_name": "Agent", "tool_input": {"prompt": ' + b"[" * 5000000 + b"]" * 5000000 + b"}}"
         with self.subTest(row="deeply nested raises RecursionError under this interpreter"):
             with self.assertRaises(RecursionError):

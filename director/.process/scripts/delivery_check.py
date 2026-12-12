@@ -1,13 +1,13 @@
-"""Check a task PR's delivery text and commit messages before it is set Complete (#1481). Run through
+"""Check a task PR's delivery text and commit messages before it is set Complete. Run through
 delivery-check.sh.
 
 The PR is read with `gh pr view <pr> --repo <registered-repository>` (body, head branch, head commit and
 closingIssuesReferences); its head branch must be `issue-<n>-<name>`. Its commits and their messages come from git,
 never from gh's commits list, which holds only the oldest 100. The task is the issue the PR closes: its one
-closingIssuesReferences entry, or for a queued PR, which has none (#1486), the one closing keyword on its body's own
-closing line (set_status.closing_lines, #2330); any other count is a problem, and the branch's number is never used (a task branch may carry its parent's). The task's REST
+closingIssuesReferences entry, or for a queued PR, which has none, the one closing keyword on its body's own
+closing line (set_status.closing_lines); any other count is a problem, and the branch's number is never used (a task branch may carry its parent's). The task's REST
 issue gives its Lane line and parent. Commits named in the body are looked up with git in the current folder, which must hold the PR's head commit.
-Before any other check (#2340), each issue the PR names as its own task must be of the issue type Task: its closing
+Before any other check, each issue the PR names as its own task must be of the issue type Task: its closing
 target (above), and each `Refs #<n>` issue that isn't a parent reference (an ancestor, by the parent chain, of a Task
 the PR names). One line is printed for each that isn't, `PR #<pr>: #<n> is a <Type>; PRs are opened only against
 Tasks: ...` (naming the type and the Task path; an issue with no type says so), and the run exits 2 at once; an
@@ -17,13 +17,13 @@ issue type that can't be read exits 3. Then one line is printed for each problem
   an ancestor of the head, unless it is a merge commit in main's history (main's head from `gh api`);
 - the body holds an absolute local path (/Users/, /private/, /tmp/), a file:/// URL's included;
 - the body doesn't hold exactly one closing keyword, for the task, on its own closing line (set_status.body_refusal and
-  closing_lines, ruling Q6, #2330); the message names the line it counted and the rule, rule 7 of
+  closing_lines); the message names the line it counted and the rule, rule 7 of
   .process/workflows/branching-and-queue.md, "One PR, one task";
 - the body has no `Lane:` line matching the task's, or no `Refs #<parent>` line when the task has a parent;
 - a commit message of the PR's own has no `Lane:` line matching the task's, no `Refs #<task>` line, or holds a
   closing keyword. Its own commits are those in its head that git can't reach from main's head. Other open PRs,
   including trains containing this task, never exclude its commits. A commit that would be blamed is first
-  compared, by `git patch-id --stable`, with commits git reaches from main's head but not from this PR's (#1779):
+  compared, by `git patch-id --stable`, with commits git reaches from main's head but not from this PR's:
   one whose patch matches is main's, such as the old commit
   of a PR whose history was rebuilt, and needs no Lane or Refs line; its closing keyword is still checked. A merge
   commit matches by its first-parent diff, taken from the matching first parent (carried). A merge of main that adds
@@ -71,7 +71,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import set_status  # noqa: E402  (gh, body_refusal, CLOSING, Failure and reported; python3 -I leaves this folder off sys.path)
 
 USAGE = "usage: delivery-check.sh <pr-number> [--red <red-sha> -- <test-command>...]"
-# #2340: PRs are opened only against issues of the type Task. TASK_ONLY_RULE names the one rule's place (the other
+#: PRs are opened only against issues of the type Task. TASK_ONLY_RULE names the one rule's place (the other
 # documents point to it), and TASK_PATHS the Task path for each other type (any other type: a Task under it).
 TASK_TYPE = "Task"
 TASK_ONLY_RULE = '.process/workflows/branching-and-queue.md, rule 7, "One PR, one task"'
@@ -136,7 +136,7 @@ PASSED = "PR #%d: no delivery problems found (head %s)"
 # The product owner's exemption comment (.process/project/delivery-exemptions.md): its heading, the closing line of its
 # block of entries, the quote with its received-by time, a link, and an entry, which names one commit and one
 # per-commit check (a missing Refs #<task> line, or a missing or mismatched Lane line) and is nothing else.
-# The heading's text and the two exemptable entry forms, as a person reads them, are this file's alone (#2324): a script
+# The heading's text and the two exemptable entry forms, as a person reads them, are this file's alone: a script
 # that writes the comment or names the forms takes them from here.
 EXEMPTION_HEADING_TEXT = "Product-owner delivery exemption"
 WIKI_ENTRY_LABEL = "**Wiki entry:**"
@@ -149,7 +149,7 @@ EXEMPTION_HEADING = re.compile(r"#{1,6}[ \t]+" + re.escape(EXEMPTION_HEADING_TEX
 FENCE_CLOSE = re.compile(r"`{3,}[ \t]*")
 QUOTE = re.compile(r'"[^"\n]+",? received by (?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9] EST')
 LINK = re.compile(r"https://\S+")
-# A line that points at the exemption's wiki entry (the wiki link check, #2333). Its URL is context, never the
+# A line that points at the exemption's wiki entry (the wiki link check). Its URL is context, never the
 # comment's own link: the wiki grants nothing, so parse_exemption leaves every line that starts with the label out when
 # it looks for the link, whatever the value after the label is (group 1; the wiki check judges it).
 WIKI_ENTRY = re.compile(re.escape(WIKI_ENTRY_LABEL) + r"(.*)")
@@ -470,11 +470,11 @@ def closing_keywords(body):
 
 
 def closed_task(pr):
-    """The issue the PR closes: its one closingIssuesReferences entry, or, when it has none (a queued PR, #1486), the
-    one closing keyword on its body's own closing line (set_status.closing_lines, #2330, not queued_prs' whole-body
+    """The issue the PR closes: its one closingIssuesReferences entry, or, when it has none (a queued PR), the
+    one closing keyword on its body's own closing line (set_status.closing_lines, not queued_prs' whole-body
     rule); None for any other count, or for an
     issue outside set_status.REPOSITORY. Never the head branch's number: a task branch may carry its parent's
-    (issue-173-membership-endpoint is #778)."""
+    (issue-173-membership-endpoint is)."""
     references, keywords = pr["closingIssuesReferences"], closing_keywords(pr["body"])
     if len(references) == 1:
         reference = references[0]
@@ -813,7 +813,7 @@ def task_type_refusal(number, issue):
 
 def closing_targets(pr):
     """The issues in this repository that the PR closes, in order and without repeats: each closingIssuesReferences
-    entry (a queued PR has none, #1486), then each issue the body's own closing lines close (closing_keywords)."""
+    entry (a queued PR has none), then each issue the body's own closing lines close (closing_keywords)."""
     numbers = [reference["number"] for reference in pr["closingIssuesReferences"]
                if ("%s/%s" % (reference["repository"]["owner"]["login"], reference["repository"]["name"])).casefold()
                == set_status.REPOSITORY.casefold()]
@@ -840,7 +840,7 @@ def ancestors(number, cwd=None):
 
 def non_task_references(pr, cwd=None):
     """[(issue number, its type name or None), ...] for each issue the PR names as its own task that isn't a Task
-    (#2340): its closing targets (closing_targets), and each `Refs #<n>` issue that isn't a Task and isn't an ancestor
+: its closing targets (closing_targets), and each `Refs #<n>` issue that isn't a Task and isn't an ancestor
     of a Task the PR names, by Closes or by Refs, which is a parent reference, allowed whatever its type. The
     types come from one REST read per issue, and the ancestors from each anchor Task's parent chain; an unreadable
     type or read is a Failure. Never the branch's number."""
@@ -905,13 +905,13 @@ def check(number, red=None, command=None, expected_head=None, *, emit=print, cap
     for commit in own:
         blame = commit_problems(task, lane.group(1), commit)
         if blame and main_update(commit["oid"], main_head):
-            # A merge of main that adds nothing needs no Refs or Lane line (#1779).
+            # A merge of main that adds nothing needs no Refs or Lane line.
             blame = commit_problems(task, lane.group(1), commit, fields=False)
         if blame:
             # Only a commit that would be blamed is compared with main's commits.
             found = found or elsewhere(head, main_head)
             if carried(commit["oid"], found):
-                # Only its Lane and Refs lines are theirs; its closing keyword is still this PR's (#1779).
+                # Only its Lane and Refs lines are theirs; its closing keyword is still this PR's.
                 blame = commit_problems(task, lane.group(1), commit, fields=False)
         problems += [(text, commit["oid"]) for text in blame]
     if red is not None:

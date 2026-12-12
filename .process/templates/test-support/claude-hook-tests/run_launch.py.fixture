@@ -1,4 +1,4 @@
-"""Tests for ../launch.sh, the shared hook launcher (#460, TD-18): `launch.sh <hook> block|open` runs
+"""Tests for ../launch.sh, the shared hook launcher : `launch.sh <hook> block|open` runs
 `python3 -I -B <dir>/<hook>.py`, where <dir> is the launcher's own folder. Each test copies the launcher into a fresh
 temporary folder beside synthetic cores, with CLAUDE_PROJECT_DIR set to another temporary folder, never the live
 repository. Each TestCase class covers one step of launch.sh (or the one-line wrappers, the settings entries, or the
@@ -324,7 +324,7 @@ class EnvironmentTests(LaunchCase):
 
 
 class WrapperTests(LaunchCase):
-    """The one-line wrappers (#487): each of WRAPPERS runs `launch.sh <hook> block` from its own folder, and any
+    """The one-line wrappers: each of WRAPPERS runs `launch.sh <hook> block` from its own folder, and any
     failure to run the launcher exits 2."""
 
     def wrapper(self, name):
@@ -371,7 +371,7 @@ class WrapperTests(LaunchCase):
 
 
 class WrapperFormTests(unittest.TestCase):
-    """The one-line wrappers' text (#487): the shebang plus exactly the launcher line, beside the launcher."""
+    """The one-line wrappers' text: the shebang plus exactly the launcher line, beside the launcher."""
 
     def test_each_wrapper_is_the_shebang_plus_the_launcher_line(self):
         # Mutation-red: a /bin/sh shebang behaves the same on macOS, whose sh is bash and sets $BASH.

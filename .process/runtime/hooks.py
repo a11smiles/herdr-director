@@ -13,10 +13,12 @@ def hook_request(harness,event,payload):
     result={"harness":harness,"event":event,"operation":EVENTS[event]}
     if event=="SessionStart":
         result["reason"]=payload.get("source","startup")
-        if result["reason"] not in {"startup","resume","clear","compact"}:raise Refused("unknown recovery reason")
+        if result["reason"] not in {"startup","resume","clear","compact"}:
+            raise Refused("unknown recovery reason")
     elif event=="PreToolUse":
         tool=payload.get("tool_name")
-        if not isinstance(tool,str) or not tool or len(tool)>100:raise Refused("invalid tool name")
+        if not isinstance(tool,str) or not tool or len(tool)>100:
+            raise Refused("invalid tool name")
         result["tool"]=tool
         result["requiresBroker"]=True
     # User-provided tool output and large transcripts never enter the Director projection.

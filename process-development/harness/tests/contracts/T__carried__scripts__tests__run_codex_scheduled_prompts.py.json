@@ -1,0 +1,4 @@
+{
+  "entry": "scripts/tests/run_codex_scheduled_prompts.py",
+  "tests": 65
+}

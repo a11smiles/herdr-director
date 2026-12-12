@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Lease one of the project's SQL pools for one task, exclusively, while a command runs, and release it on exit,
+# failure or interrupt; or report whether a pool is free.
+# Usage: sql-lease run [--wait <seconds>] [--task <label>] <argument>... | sql-lease free
+# The pools are project.json sqlPools.pools, leased in turn: the first poolCount, never the reviewerPool. The machine
+# settings are sql-lease.json in the Director's settings folder, outside the repository: the folder that
+# DIRECTOR_SETTINGS_DIR names, else ~/.config/director; the folder must be an absolute path. The file is optional, may
+# override poolCount, reviewerPool and leaseDir (the lease folder), and is read again at every call. Without
+# sqlPools.pools, run runs the command with no lease. A pool is also held in project.json's own lease folder and
+# in the repository's common git folder (shared by every worktree), which no setting moves, so no leaseDir lets two
+# tasks in worktrees of one repository share a pool (separate clones share a lock only while their leaseDir settings
+# name one folder).
+# Exit codes: run, the command's own; 2 bad arguments, settings, project.json or lease folder; 3 no pool free.
+# The logic is in sql-lease.py; see its docstring.
+# -X pycache_prefix=<nowhere> makes Python ignore every __pycache__ in the checkout (-B only stops writing them).
+exec python3 -I -B -X pycache_prefix=/nonexistent/sql-lease-no-bytecode "$(dirname "$0")/sql-lease.py" "$@"

@@ -1,11 +1,11 @@
 """Tests for ../reply-times.py, the Stop hook core that refuses a stop when the architect's text this turn holds an
-"about HH:MM" time (#465, T10, T11). check() reports a match and main() prints the refusal; what check decides runs in
+"about HH:MM" time (T10, T11). check() reports a match and main() prints the refusal; what check decides runs in
 process, and main's output also runs through ../launch.sh, as settings.json does, and as the core alone. Each run sets
 CLAUDE_PROJECT_DIR to a fresh temporary directory, never the live repository, and every transcript is synthetic, in the
 shape of a real one: assistant text and tool_use on separate lines, a tool_result as a user line with the turn's
 promptId. Each TestCase class covers one function of reply-times.py (or the launcher), named in its docstring. Tests
 labeled "mutation-red" pass against the red stub, whose read_input, has_time and earlier_texts are already real. The
-temp folder, run_raw, the line builders and the time lists are run_message_times.py's (N1 a).
+temp folder, run_raw, the line builders and the time lists are run_message_times.py's.
 
 Usage: python3 -I -B run_reply_times.py
 """
@@ -32,7 +32,7 @@ run_message_times = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(run_message_times)
 
 ROOT = Path(__file__).resolve().parents[5]
-# The one rule on agreement openings and minimal replies (#2315), in CLAUDE.md and AGENTS.md alike.
+# The one rule on agreement openings and minimal replies, in CLAUDE.md and AGENTS.md alike.
 RULE_OPENING = 'Never open a reply with agreement or affirmation ("You\'re right.", "You\'re correct.", "Good point.").'
 RULE_SCOPE = "Answer only what is asked, keep output minimal,"
 RULE_AUDIENCE = "and tell the product owner only when direction is needed or a question is asked."
@@ -146,7 +146,7 @@ class HookCase(run_message_times.HookCase):
 
 
 class ReadInputTests(HookCase):
-    """read_input: route 1 (stdin isn't a JSON object) and route 2 (the event isn't exactly Stop) give None (S465-3)."""
+    """read_input: route 1 (stdin isn't a JSON object) and route 2 (the event isn't exactly Stop) give None."""
 
     def read(self, data):
         with unittest.mock.patch.object(self.core.sys, "stdin", io.TextIOWrapper(io.BytesIO(data))):
@@ -173,7 +173,7 @@ class ReadInputTests(HookCase):
 
 class HasTimeTests(HookCase):
     """has_time, seen through check: the core's result follows the library's pattern and fence rule, and it defines
-    neither (criterion c, S465-5)."""
+    neither (criterion c)."""
 
     def test_the_result_follows_the_library_pattern(self):
         with unittest.mock.patch.object(self.core.times, "PATTERN", re.compile("zebra")):
@@ -197,7 +197,7 @@ class HasTimeTests(HookCase):
 
 
 class TurnTextsTests(HookCase):
-    """turn_texts: where the current turn starts and ends, and which blocks count (criterion d, S465-1)."""
+    """turn_texts: where the current turn starts and ends, and which blocks count (criterion d)."""
 
     def test_the_turn_runs_from_the_first_line_with_the_id_to_the_end(self):
         rows = (("every text in order", [prompt(), said("a"), tool_call(), tool_result(), said("b")], ["a", "b"]),
@@ -248,8 +248,7 @@ class TurnTextsTests(HookCase):
 
 
 class EarlierTextsTests(HookCase):
-    """earlier_texts: routes 6 and 7 give nothing, a read error exits 1, and it reads once and never waits (S465-2,
-    S465-3)."""
+    """earlier_texts: routes 6 and 7 give nothing, a read error exits 1, and it reads once and never waits."""
 
     def read(self, payload):
         """earlier_texts(payload), failing on a second open or any sleep; (its value, each file it opened)."""
@@ -302,7 +301,7 @@ class EarlierTextsTests(HookCase):
 
 
 class CheckTests(HookCase):
-    """check: criteria (a), (b), (d) and routes 4, 5, 9 and 10, and the final message before the transcript (S465-4).
+    """check: criteria (a), (b), (d) and routes 4, 5, 9 and 10, and the final message before the transcript.
     Each row's expected value is a literal."""
 
     def test_a_time_outside_fenced_lines_matches(self):
@@ -362,8 +361,8 @@ class CheckTests(HookCase):
 
 
 class MainTests(HookCase):
-    """main: a match refuses with one exact line (D1 A, S465-6), a stop_hook_active stop is allowed at once (TD-5), and
-    every other route but a failure exits 0 silently (S465-3). Every row asserts exit 0 (TD-6)."""
+    """main: a match refuses with one exact line, a stop_hook_active stop is allowed at once, and
+    every other route but a failure exits 0 silently. Every row asserts exit 0."""
 
     def test_a_match_refuses_with_one_exact_line(self):
         rows = (("final match", stop(last_assistant_message=TIME), None),
@@ -399,7 +398,7 @@ class MainTests(HookCase):
                     self.assert_passed(self.run_hook(request, env=env, target=target))
 
     def test_one_run_reads_the_transcript_at_most_once_and_never_waits(self):
-        # Mutation-red, but for the active row: a sleep or a second read in check or main (S465-2), and Q14, Q15 and
+        # Mutation-red, but for the active row: a sleep or a second read in check or main, and Q14, Q15 and
         # Q35: a read through open or os.open, which open_regular's count alone wouldn't see.
         path = self.write_transcript([prompt(), said("a")])
         rows = (("a final match", TIME, PROMPT_ID, False, 0), ("the id is found", "done", PROMPT_ID, False, 1),
@@ -439,7 +438,7 @@ class BootstrapTests(HookCase):
 
 class LauncherTests(HookCase):
     """launch.sh reply-times open: a failure is exit 1 with no output from the core, never exit 2 and never its own
-    systemMessage, and launch.sh turns it into one line (route 8, S465-4)."""
+    systemMessage, and launch.sh turns it into one line (route 8)."""
 
     def test_a_failure_exits_1_and_launch_sh_prints_the_skip_line(self):
         fifo = os.path.join(self.tmp, "fifo")
@@ -453,14 +452,14 @@ class LauncherTests(HookCase):
         for name, path, env in rows:
             request = stop(transcript_path=path)
             with self.subTest(row=name, run="core"):
-                # Code and stdout only: S465-4 allows an uncaught exception, whose traceback goes to stderr.
+                # Code and stdout only: the contract allows an uncaught exception, whose traceback goes to stderr.
                 self.assertEqual(self.run_hook(request, env=env, target=CORE)[:2], (1, ""))
             with self.subTest(row=name, run="launch.sh"):
                 self.assertEqual(self.run_hook(request, env=env), (0, SKIP, ""))
 
 
 class DeadlineTests(unittest.TestCase):
-    """DEADLINE: 2 seconds from the hook's start, and the test variable can only shorten it (S465-4, TD-18)."""
+    """DEADLINE: 2 seconds from the hook's start, and the test variable can only shorten it."""
 
     def test_the_deadline_is_2_seconds_and_the_variable_only_shortens_it(self):
         # Mutation-red: a longer DEADLINE_SECONDS, or another variable. Seen under a fixed clock.
@@ -472,7 +471,7 @@ class DeadlineTests(unittest.TestCase):
 
 
 class AgreementOpeningTests(HookCase):
-    """agreement.opening: the phrase a text opens with (#2315, criterion 2)."""
+    """agreement.opening: the phrase a text opens with (criterion 2)."""
 
     def test_a_listed_phrase_opening_is_returned(self):
         # The last row is a phrase with nothing after it (QA G1); what may follow a phrase is may_follow's.
@@ -511,7 +510,7 @@ class AgreementOpeningTests(HookCase):
 
 
 class NormalizeTests(HookCase):
-    """agreement.normalize: a text read the way phrases are matched (#2315, criterion 6)."""
+    """agreement.normalize: a text read the way phrases are matched (criterion 6)."""
 
     def test_leading_whitespace_case_and_apostrophe_are_normalized(self):
         rows = (("  \n Good point", "good point"), ("YOU'RE RIGHT", "you're right"),
@@ -532,7 +531,7 @@ class NormalizeTests(HookCase):
 
 
 class MayFollowTests(HookCase):
-    """agreement.may_follow: whether the text after a phrase may follow it (#2315, criteria 2 and 3, QA F2 and G1).
+    """agreement.may_follow: whether the text after a phrase may follow it (criteria 2 and 3, QA F2 and G1).
     Each row is one class of text, all of it read in one assertion."""
 
     def check_rows(self, rows):
@@ -554,7 +553,7 @@ class MayFollowTests(HookCase):
 
 
 class OpeningPhraseTests(HookCase):
-    """opening_phrase: the phrase the final message or the turn's text opens with (#2315, criterion 2)."""
+    """opening_phrase: the phrase the final message or the turn's text opens with (criterion 2)."""
 
     def test_an_opening_of_the_final_message_or_first_block_is_returned(self):
         rows = (("final message", stop(last_assistant_message="You're right. Done."), "You're right"),
@@ -577,7 +576,7 @@ class OpeningPhraseTests(HookCase):
 
 
 class RefusalTests(HookCase):
-    """refusal: the reason a stop is refused, naming the matched phrase (#2315, criterion 2)."""
+    """refusal: the reason a stop is refused, naming the matched phrase (criterion 2)."""
 
     def test_the_reason_names_the_matched_phrase(self):
         rows = (("final message", stop(last_assistant_message="You're right. Done."), 'opens with "You\'re right"'),
@@ -590,7 +589,7 @@ class RefusalTests(HookCase):
 
 
 class RefusalLineTests(HookCase):
-    """refusal_line: the one JSON line that refuses a stop, carrying refusal's own reason (#2315, QA F1)."""
+    """refusal_line: the one JSON line that refuses a stop, carrying refusal's own reason (QA F1)."""
 
     def test_the_line_carries_the_reason_of_the_refusal(self):
         rows = (("an agreement opening", stop(last_assistant_message="You're right. Done."), AGREEMENT_REFUSAL.strip()),
@@ -602,7 +601,7 @@ class RefusalLineTests(HookCase):
 
 
 class InstructionRuleTests(unittest.TestCase):
-    """The rule on agreement openings and minimal replies in the agent instructions (#2315, criteria 1, 4 and 7); they
+    """The rule on agreement openings and minimal replies in the agent instructions (criteria 1, 4 and 7); they
     read the live CLAUDE.md and AGENTS.md of the repository, as run_project_keys.py reads its files."""
 
     def test_claude_md_states_the_rule(self):

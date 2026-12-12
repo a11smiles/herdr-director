@@ -220,6 +220,9 @@ class KitCase(unittest.TestCase):
         self.script = os.path.join(scripts, "qa-matrix.py")
         shutil.copy(SCRIPT, self.script)
         shutil.copy(os.path.join(here, "..", "heavy-lock.py"), scripts)
+        with open(os.path.join(scripts, "launch-rules.py"), "w") as rules:  # the full matrix reads the free memory here
+            rules.write("class Failure(Exception): pass\nclass STATE: Failure = Failure\n"
+                        "def free_memory(): return 1024.0\ndef settings(): return {'memoryFloorGiB': 1}\n")
         self.fake = os.path.join(self.tmp, "fake")
         self.bin = os.path.join(self.fake, "bin")
         os.makedirs(self.bin)
@@ -662,7 +665,7 @@ class BlockedTests(KitCase):
                 self.fake_file(name, value)
 
     def test_only_a_refusal_in_heavy_locks_refusal_file_blocks_a_heavy_row(self):
-        """The file heavy-lock writes decides (#1844), never the exit or the last line: a command's own exit 2, 3 or 127
+        """The file heavy-lock writes decides, never the exit or the last line: a command's own exit 2, 3 or 127
         with a heavy-lock: last line is a FAIL."""
         usage = "usage: heavy-lock [--wait <seconds>] <argument>..."
         cant = "heavy-lock: tool can't be run: Permission denied"
@@ -812,7 +815,7 @@ BILLING = ("The job was not started because recent account payments have failed 
 
 
 class ScanningRowTests(KitCase):
-    """The codeql row (`gh pr checks`) is decided by its CodeQL and Analyze checks alone (#1852)."""
+    """The codeql row (`gh pr checks`) is decided by its CodeQL and Analyze checks alone."""
 
     def codeql_row(self, checks, gh_exit):
         """(exit code, printed row, evidence summary, evidence result) of a codeql row whose fake `gh pr checks`
@@ -1126,7 +1129,7 @@ class MatrixRefusalTests(KitCase):
 
 
 class TrustedMatrixTests(KitCase):
-    """The PR form runs the matrix of the PR's base commit against its head (#1851): the head's project.json can't
+    """The PR form runs the matrix of the PR's base commit against its head: the head's project.json can't
     drop, empty, replace or add a row."""
 
     def block_rows(self, out):
@@ -2024,7 +2027,7 @@ class OriginTests(KitCase):
 
 
 REPOSITORY = os.path.normpath(os.path.join(here, "..", "..", ".."))
-# The `dotnet test` rows of the repository's matrix before #1997 scoped them (#1727's head 6acab566): the union of test
+# The `dotnet test` rows of the repository's matrix before they were scoped: the union of test
 # names they run is what the matrix must still run.
 MATRIX_BEFORE = [
     ["dotnet", "test", "-m:1", "shared/Shared.sln"],
@@ -2142,7 +2145,7 @@ def matrix_tests(commands):
 
 
 class MatrixScopeTests(unittest.TestCase):
-    """The repository's own matrix (#1997): scoping its rows loses no test name."""
+    """The repository's own matrix: scoping its rows loses no test name."""
 
     def test_the_matrix_runs_every_test_name_its_rows_ran_before_they_were_scoped(self):
         with open(os.path.join(REPOSITORY, ".process", "project.json"), encoding="utf-8") as f:
@@ -2218,7 +2221,7 @@ class PortabilityTests(unittest.TestCase):
                                       if term in text])
 
     def test_this_runner_splits_no_literal_to_hide_a_term_from_the_portability_scan(self):
-        """The project's own names come from .process/project.json, never from two literals joined (QA r2, N3)."""
+        """The project's own names come from .process/project.json, never from two literals joined."""
         with open(os.path.abspath(__file__), encoding="utf-8") as f:
             joined = [number for number, line in enumerate(f, 1) if re.search(r"[\"']\s*\+\s*[\"']", line)]
         self.assertEqual([], joined)
@@ -2243,7 +2246,7 @@ if sys.argv[1] == "provision":
     os.chmod(os.path.join(output, "environment.json"), 0o600)
 """
 
-# An adapter from before #2301: it takes only `provision|drop --repo <path> --output <path>` and exits 2 on any other word,
+# An adapter from before: it takes only `provision|drop --repo <path> --output <path>` and exits 2 on any other word,
 # as its argparse parser does, and reads the pool and the two metadata paths from the environment.
 FAKE_OLD_FIXTURE = FAKE_REF_FIXTURE.replace("# options: --pool --worker-metadata --repository-metadata\n", "").replace(
     'with open(os.path.join(fake, "calls"), "a") as f:',
@@ -2263,7 +2266,7 @@ PINNED_EVIDENCE = ["# QA matrix evidence", "", "PR 12 at head %s." % SHA, "Matri
 
 
 class RefFormTests(KitCase):
-    """`--ref <sha> --rows <id,...>` (#2361 criterion 2): chosen rows at a given commit, no gh call, no PR."""
+    """`--ref <sha> --rows <id,...>` : chosen rows at a given commit, no gh call, no PR."""
 
     def ref(self, rows, sha=SHA):
         return self.run_matrix(["--ref", sha, "--rows", rows])
@@ -2423,7 +2426,7 @@ class WrapperTests(KitCase):
 
 
 class FixtureArgumentTests(KitCase):
-    """--pool, --worker-metadata and --repository-metadata (#2301): qa-matrix.sh takes them in both usages, refuses a bad
+    """--pool, --worker-metadata and --repository-metadata: qa-matrix.sh takes them in both usages, refuses a bad
     value before any git, gh or adapter call, and fixture_stage forwards them to the project adapter, provision's three
     and drop's pool, so an agent types no variable. They beat the variables, which stay the fallbacks."""
     ALL = {"--pool": "pool-1", "--worker-metadata": "/private/w.json", "--repository-metadata": "/private/r.json"}
@@ -2444,7 +2447,7 @@ class FixtureArgumentTests(KitCase):
 # G5: L2000 -> L2002-L2002 ../qa-matrix.py:L719-L740
     def arguments(self, action):
         """Read the fake adapter's recorded arguments. Its option assertions check (run_qa_matrix.py:2002–2025) that
-        options never travel in it (Copilot r2, 4684016517)."""
+        options never travel in it."""
         return next(call["args"] for call in self.calls("fixture") if call["args"][0] == action)
 
     def forwarded(self, action):
@@ -2470,7 +2473,7 @@ class FixtureArgumentTests(KitCase):
             self.assertEqual(["--repo", "--output"], [word for word in self.arguments(action) if word.startswith("--")], action)
 
     def test_the_pool_reaches_every_row_and_the_adapter_in_their_environment(self):
-        """Copilot r1 (4683447320): --pool is also the pool variable of each child, a row that isn't a consumer included,
+        """--pool is also the pool variable of each child, a row that isn't a consumer included,
         with the variable unset in the caller."""
         self.matrix([row("sql-a", "0"), row("plain", "0")],
                     matrixFixture={"rows": ["sql-a"], "projectScript": "project/fixture.py"})
@@ -2484,7 +2487,7 @@ class FixtureArgumentTests(KitCase):
         self.assertEqual({None}, {e["pool"] for e in self.envs()})
 
     def test_an_adapter_from_before_the_options_gets_them_in_its_environment_only(self):
-        """Copilot r1 (4683447646): with --ref <older sha>, an adapter whose parser doesn't take the options is started
+        """with --ref <older sha>, an adapter whose parser doesn't take the options is started
         with its own arguments and finds the values in the environment."""
         executable(os.path.join(self.head, ".process", "project", "fixture.py"), FAKE_OLD_FIXTURE)
         for args in (["12"], ["--ref", SHA, "--rows", "sql-a"]):
@@ -2547,7 +2550,7 @@ class FixtureSpanTests(unittest.TestCase):
 # G5: L2104-L2105 -> L2106-L2112 ../qa-matrix.py:L699-L714,L688-L693,L768-L770
 class PooledEnvironmentTests(unittest.TestCase):
     def test_a_pool_given_to_a_kit_that_names_no_pool_variable_sets_no_variable(self):
-        """Mutation-red (#2640): pooled_environment gives None, never a variable named None, when --pool is given but
+        """Mutation-red: pooled_environment gives None, never a variable named None, when --pool is given but
         the kit's project.json names no variable for it."""
         module = load_module()
         environ = {module.OPTIONS_VARIABLE: json.dumps([["--pool", "pool-1"]])}
