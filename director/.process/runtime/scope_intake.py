@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import subprocess
 import time
 import uuid
 
@@ -16,7 +17,7 @@ from .migration_completion import eligible
 from .migration import history_baseline,inspect_existing_task
 from .plans import read_plan,save_bytes
 from .review_repair import RepairCriteriaMissing
-from .tracker import query,ready_in_checkout
+from .tracker import query,ready_in_checkout,task_readiness
 from .workflow import begin_task
 
 
@@ -99,7 +100,10 @@ def check_registration_target(binding,issue,observed,criteria,read=query):
         raise Refused("reconcile the Task's current closing PR before scope registration")
 
 
-def intake_start(store,machine,epoch,enabled,*,clock=lambda:datetime.now(timezone.utc),latest=latest_issue):
+ADOPTED=dict(issue=0,since="1970-01-01T00:00:00+00:00")
+
+
+def intake_start(store,machine,epoch,enabled,*,clock=lambda:datetime.now(timezone.utc),latest=latest_issue,hold_existing=False):
     for _ in range(8):
         tip,state=store.read()
         check_epoch(state,epoch)
@@ -107,7 +111,9 @@ def intake_start(store,machine,epoch,enabled,*,clock=lambda:datetime.now(timezon
             raise Refused("scope intake requires enabled dispatch and current ownership")
         if "scopeIntake" in state:
             return state["scopeIntake"]
-        cutoff=dict(issue=latest(state["project"]),since=clock().isoformat())
+        # The first start adopts the existing backlog (nothing predates the cutover) unless the project opts to hold it.
+        newest=latest(state["project"])
+        cutoff=dict(issue=newest,since=clock().isoformat()) if hold_existing else dict(ADOPTED,adoptedBacklog=newest)
         state["scopeIntake"]=cutoff
         try:
             store.append(tip,state)
@@ -145,6 +151,7 @@ class _Intake:
     initial={}
 
     def __init__(self,**fields):
+        self.unready=[]
         self.__dict__.update(fields)
 
 
@@ -300,7 +307,7 @@ def admit_sibling(ctx,row,task,criteria,sibling):
     if (datetime.fromisoformat(body["createdAt"].replace("Z","+00:00"))<=datetime.fromisoformat(ctx.cutoff["since"])
             or body["closedByPullRequestsReferences"]["totalCount"]):
         return _STOP
-    if not (ctx.coverage(number)["ready"] if ctx.coverage else ctx.ready(ctx.binding["root"],number)):
+    if not (ctx.coverage(number)["ready"] if ctx.coverage and number>ctx.cutoff.get("adoptedBacklog",0) else ctx.ready(ctx.binding["root"],number)):
         return _SKIP
     try:
         confirmed=ctx.observe(ctx.binding,sibling)
@@ -370,6 +377,7 @@ def register_candidates(ctx,issue,candidates):
         if capacity:
             entry["slotEpoch"]=epoch
             entry["startGroup"]=origin
+            entry["groupOrder"]=len(registered)
         entry.update(scope_evidence=evidence,historyBaseline=history_baseline({"newTask":True}),
                      resourceAssessment="await-draft",resources=dict(files=paths,sql=False,heavy=False))
         registered.append(dict(next="dispatch",issue=number,iteration=ctx.queue["iteration"],scope=evidence))
@@ -377,6 +385,14 @@ def register_candidates(ctx,issue,candidates):
         ctx.store.append(tip,state)
         return registered[0]
     return None
+
+
+def unready_gaps(root,issue):
+    """Why the Task cannot start, in the words of its readiness check."""
+    try:
+        return task_readiness(root,issue)["gaps"]
+    except (Refused,OSError,ValueError,subprocess.SubprocessError) as error:
+        return [dict(issue=issue,reason=str(error) or type(error).__name__)]
 
 
 def consider_row(ctx,row):
@@ -394,9 +410,13 @@ def consider_row(ctx,row):
             return reconcile_scope(ctx,row,task,criteria)
         ctx.legacy.append(issue)
         return None
-    if not ctx.coverage and not ctx.ready(ctx.binding["root"],issue):
+    # Tasks that existed when the project first started are adopted on their written readiness alone; later Tasks
+    # also need the Requirement review that the board policy asks for.
+    adopted=issue<=ctx.cutoff.get("adoptedBacklog",0)
+    if (not ctx.coverage or adopted) and not ctx.ready(ctx.binding["root"],issue):
+        ctx.unready.append(dict(issue=issue,gaps=unready_gaps(ctx.binding["root"],issue)))
         return None
-    if ctx.coverage:
+    if ctx.coverage and not adopted:
         review=ctx.coverage(issue)
         if not review["ready"]:
             ctx.pending.append(review)
@@ -418,6 +438,8 @@ def settle_scan(ctx):
             return reconcile_scope(ctx,row,*ctx.observe(ctx.binding,row))
     if ctx.legacy:
         return dict(next="reconcile-existing-task-history",iteration=queue["iteration"],count=len(ctx.legacy),issues=ctx.legacy[:5])
+    if ctx.unready:
+        return dict(next="correct-task-readiness",iteration=queue["iteration"],count=len(ctx.unready),items=ctx.unready[:5])
     if ctx.pending:
         return dict(next="await-requirement-review",iteration=queue["iteration"],count=len(ctx.pending),items=ctx.pending[:5])
     return dict(next="no-eligible-task",iteration=queue["iteration"])
@@ -442,11 +464,12 @@ def needs_qa_dispatch(state,issue,inventory):
 def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_scope,ready=ready_in_checkout,
                       inspect=inspect_existing_task,import_merge=import_landed_task,clock=time.time,origin=None,coverage=None,
                       repair_issue=None,capacity=None,refresh_pr=None):
-    cutoff=intake_start(store,cfg["machine"],epoch,enabled)
+    hold=binding.get("project",{}).get("director",{}).get("settings",{}).get("holdExistingBacklog") is True
+    cutoff=intake_start(store,cfg["machine"],epoch,enabled,hold_existing=hold)
     _,initial=store.read()
     ctx=_Intake(cfg=cfg,store=store,binding=binding,queue=queue,claimed=claimed,epoch=epoch,enabled=enabled,observe=observe,
                 ready=ready,inspect=inspect,import_merge=import_merge,clock=clock,origin=origin,coverage=coverage,
-                repair_issue=repair_issue,capacity=capacity,refresh_pr=refresh_pr,cutoff=cutoff,legacy=[],pending=[],
+                repair_issue=repair_issue,capacity=capacity,refresh_pr=refresh_pr,cutoff=cutoff,legacy=[],pending=[],unready=[],
                 initial=initial,receipts=initial.get("migrationInventory",{}))
     imported=import_finished_merge(ctx)
     if imported:

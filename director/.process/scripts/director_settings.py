@@ -39,7 +39,8 @@ SECRETS = (
 
 DEFAULTS = {"iteration": None, "openPrLimit": 3, "memoryFloorGiB": 8, "apiFloorPoints": 1000, "loadCeilings": [],
             "poolCount": 1, "reviewerPool": None, "archiveOnFinish": True, "adapter": "herdr",
-            "stallMinutes": 30, "stallCheckMinutes": 15, "sessionCap": 3}
+            "stallMinutes": 30, "stallCheckMinutes": 15, "sessionCap": 3,
+            "holdExistingBacklog": False}
 
 SHARED = {"loadCeilings": ("heavyRuns", "loadCeilings"), "poolCount": ("sqlPools", "poolCount"),
           "reviewerPool": ("sqlPools", "reviewerPool")}
@@ -97,6 +98,7 @@ RULES = {
     "stallCheckMinutes": (lambda value: whole(value, 1) and value <= MOST_CHECK_MINUTES,
                           "stallCheckMinutes must be a whole number from 1 to %d" % MOST_CHECK_MINUTES),
     "sessionCap": (lambda value: whole(value, 1), "sessionCap must be a whole number of at least 1"),
+    "holdExistingBacklog": (lambda value: isinstance(value, bool), "holdExistingBacklog must be true or false"),
     "acknowledgmentDeadlineSeconds": (lambda value: whole(value, 1), "acknowledgmentDeadlineSeconds must be a positive whole number"),
 }
 
