@@ -89,6 +89,17 @@ class PlanReviewBrokerTests(PlanReviewHarness):
         self.assertEqual(run.call_args.kwargs["timeout"], 60)
         self.assertNotIn("SSH_AUTH_SOCK", run.call_args.kwargs["env"])
 
+    def test_the_protected_path_adds_only_the_package_folders_this_machine_has(self):
+        layouts = {"mac": {"/usr/local/bin", "/opt/homebrew/bin"}, "linux": {"/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin"},
+                   "bare": set()}
+        for name, present in layouts.items():
+            with self.subTest(layout=name), patch("os.path.isdir", side_effect=lambda folder: folder in present), \
+                    patch.dict(os.environ, PATH="/caller/bin"):
+                found = self.p["protected_path"]()
+                self.assertTrue(found.startswith(os.defpath + os.pathsep) or not present and found == os.defpath)
+                self.assertEqual(set(found[len(os.defpath):].split(os.pathsep)) - {""}, present)
+                self.assertNotIn("/caller/bin", found)
+
     def test_a_review_permit_is_spent_only_when_the_protected_service_confirms_the_phase(self):
         permit, subject = self.p["protected_review"], {"issue": 3}
         for phase, status in (("inspect", "eligible"), ("hook", "checked"), ("launch", "spent"), ("ordinary", "charged")):
@@ -144,8 +155,8 @@ class PlanReviewBrokerTests(PlanReviewHarness):
         self.assertIsNone(self.hook("plan-review revise 3 %s" % plan))
 
     def test_asking_the_director_about_an_issue_with_a_recorded_ruling_is_refused(self):
-        (self.root / "tools").mkdir()
-        (self.root / "tools/review-dispositions.json").write_text('{"3": 1}')
+        (self.root / ".process/project").mkdir(parents=True)
+        (self.root / ".process/project/review-dispositions.json").write_text('{"3": 1}')
         self.git("add", "-A")
         self.git("-c", "user.name=T", "-c", "user.email=t@e.test", "commit", "-qm", "ruling")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")

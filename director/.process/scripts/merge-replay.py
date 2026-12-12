@@ -1,13 +1,13 @@
 """merge-replay: replay the merges that landed on the default branch since a base, in the order they landed, in a scratch
 repository under $TMPDIR, and report every applied merge and every skipped input with its reason. It changes no branch.
 The train uses it instead of merging each recorded PR head again: a PR that an earlier train already put in main is
-skipped, never reported as included (#2305). queue-sim is the other replay: it checks OPEN PRs for conflicts, before they
+skipped, never reported as included. queue-sim is the other replay: it checks OPEN PRs for conflicts, before they
 merge; this one never applies an open PR: it refuses one, because an open PR has no merge commit on main.
 
 Usage: merge-replay --base <ref> [--main <ref>] [<input>...]
   --base  the commit the replay starts from (the train's base).
   --main  the branch whose merges are replayed; default repository.defaultBranch in .process/project.json, else `main`.
-  input   a PR number (`2126` or `#2126`; all digits means a PR) or a commit SHA, full or abbreviated. With no input,
+  input   a PR number (`123` or `#123`; all digits means a PR) or a commit SHA, full or abbreviated. With no input,
           every first-parent merge on main after the base is an input.
 
 Rules (an input gets exactly one of them):
@@ -19,7 +19,7 @@ Rules (an input gets exactly one of them):
                oldest first, the heads that fast-forwarded onto the train (so have no merge commit) included, one for each
                PR the train took, and `#?` when no PR has that head.
   skipped, with one reason:
-  `already in base` the commit is reachable from the base. This is the false positive of #2347 and #2247: a head that an
+  `already in base` the commit is reachable from the base. This is a false positive: a head that an
                     earlier train promoted merges as `Already up to date.`, and is not an included PR.
   `contained in #<n>` the input came into main inside the PR merge #<n>: a commit given by its SHA, a PR merge that is on
                     main only through a train merge's second parent (it is not on main's first-parent line), or, for a PR

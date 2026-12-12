@@ -13,7 +13,7 @@ Verbs and their read-backs:
   milestone <n> <title>|none   `gh issue edit --milestone|--remove-milestone`: the title must be an open milestone (exit 2
                                otherwise, no write); reads the REST milestone back.
   iteration <n> <title>|none   sets or clears the project's Iteration with a GraphQL mutation and reads the item's Iteration
-                               back. Only a Task can inherit its direct Requirement's current iteration (#2337).
+                               back. Only a Task can inherit its direct Requirement's current iteration.
   status <n> <status>          set-status.sh's rules and read-back, the one Status path.
 sub-issue and blocked-by read both issues before any write, so a missing one exits 3 with nothing written.
 The text comes from the file, or from stdin for "-" (written to a temporary file for gh). It is read once as UTF-8; a

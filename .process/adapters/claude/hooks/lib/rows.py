@@ -1,4 +1,4 @@
-"""The STATE.md row format (#485): the title, the fixed sections and table columns, the line cap, reading and
+"""The STATE.md row format: the title, the fixed sections and table columns, the line cap, reading and
 rendering the file, table rows and cells, the atomic file replace, and the lock beside the file, with an optional
 timeout (locked() and Timeout). ../../scripts/state.py loads it through
 library.load("rows") and re-binds each name as its own global; its docstring holds the file's rules and exit codes.

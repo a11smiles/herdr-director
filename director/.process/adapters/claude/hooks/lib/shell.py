@@ -1,4 +1,4 @@
-"""The shell parser of no-scripted-replace (#484): POSIX-style tokens, heredoc bodies, and a simple command's program
+"""The shell parser of no-scripted-replace: POSIX-style tokens, heredoc bodies, and a simple command's program
 and arguments. Load it with library.load("shell"). It imports only the standard library and loads no other library
 module.
 
@@ -18,7 +18,7 @@ COMMENT_STARTERS = " \t\n;&|()<>"  # the characters after which a # starts a com
 OPERATOR = re.compile(r"[<>]\(|&>>|&>|<<<|<<|<>|<&|>&|>>|>\||\|\||&&|;;&?|;&|\|&|[;|&()<>]")
 REDIRECTIONS = {"&>>", "&>", "<<<", "<<", "<>", "<&", ">&", ">>", ">|", "<", ">"}  # every other operator separates
 QUOTED_MARKER = re.compile(r"<<(-?)[ \t]*(['\"\\]?)([^\s'\"\\;&|()<>]+)")  # a heredoc inside "$( )"
-ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")  # NAME=, NAME+= and NAME[i]= (#2301)
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")  # NAME=, NAME+= and NAME[i]=
 RESERVED = {"!", "{", "do", "then", "else", "elif", "if", "while", "until"}
 PREFIXES = {"sudo", "env", "command", "time", "nohup", "nice", "xargs"}
 # The prefix options that take the next word as their value, whatever it spells (QA F03). Another option's next word is
@@ -50,7 +50,7 @@ class Heredocs:
     def __init__(self, text):
         self.text, self.exact, self.stripped, self.unbroken = text, None, None, {}
         self.pending = []  # (delimiter, strips_tabs, quoted) of bodies that start at the next newline
-        self.expanded = []  # the text of each unquoted body the last skip passed, which Bash expands (#2301, QA r2 N4)
+        self.expanded = []  # the text of each unquoted body the last skip passed, which Bash expands (QA r2 N4)
 
     def skip(self, start):
         """The offset after the pending bodies that start at offset start. If any terminator is missing,
@@ -331,10 +331,10 @@ def tokens(text, deadline, literal="$", dollar_quotes=False, backticks=False, su
     F02); without it the $ stays a literal $, which no-scripted-replace's cases record. With marks, a tuple of three
     texts no command holds, the expansions are told apart by quoting: a $ or backquote in double quotes that expands
     becomes marks[0] or marks[2], and a backquote that single quotes or a backslash make literal becomes marks[1]; an
-    unquoted expansion stays $ or a backquote (command-guard, #2314). With backticks, an unquoted,
-    unescaped backtick is a ("s", "`") separator, as $( is one (command-guard, #2301); quoted ones stay text, and without
+    unquoted expansion stays $ or a backquote (command-guard). With backticks, an unquoted,
+    unescaped backtick is a ("s", "`") separator, as $( is one (command-guard); quoted ones stay text, and without
     it a backtick is a character of a word, which no-scripted-replace's cases record. With substitutions, each $( ) and
-    backtick pair inside a double-quoted word is also a command, as Bash runs it (command-guard, #2301, QA r1 F8): once
+    backtick pair inside a double-quoted word is also a command, as Bash runs it (command-guard, QA r1 F8): once
     the command that holds the word ends, its text is yielded between ("s", "$(") and ("s", ")") (or two ("s", "`")),
     read with the same options; so is each pair in the body of a heredoc whose delimiter has no quote or backslash (QA r2
     N4), right after the newline that ends the command holding the heredoc. Single quotes, an escaped $ or backtick, the

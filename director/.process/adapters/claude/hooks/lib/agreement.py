@@ -1,4 +1,4 @@
-"""The agreement phrases a reply must not open with (#2315). Load it with library.load("agreement"). It imports only
+"""The agreement phrases a reply must not open with. Load it with library.load("agreement"). It imports only
 the standard library and loads no other library module.
 
 PHRASES is the one list; add a phrase by adding a line to it.

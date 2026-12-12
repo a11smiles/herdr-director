@@ -58,7 +58,7 @@ reason or pool value makes a second line. `<tests>` below lists at most 10 names
 - `<row id>: <recorded result>`: an EXEMPT row, as recorded.
 - `baseline (fails on main <sha>): <tests> — #<issue>`: a BASELINE row's tests that one open Bug names; one line per Bug
   (lowest number first), `<tests>` the names joined by `, `.
-- `baseline (fails on main <sha>): <tests> — no open Bug`: the BASELINE row's tests no open Bug names (#2362 files them).
+- `baseline (fails on main <sha>): <tests> — no open Bug`: the BASELINE row's tests no open Bug names (baseline-bugs files them).
 - `<row id>: NEW: <tests>`, `<row id>: TRAIN-ONLY (passes on main <sha>)`, `<row id>: UNSETTLED: <reason>`.
 - `baseline-compare: resumed from <state file> (main <sha>)`: first line of a rerun that took the main run from the
   state of an earlier one.

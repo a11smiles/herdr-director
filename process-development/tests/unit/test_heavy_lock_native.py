@@ -80,6 +80,16 @@ class HeavyLockNativeProcessTests(HeavyLockKernelCase):
             with patch.dict(self.g, native_launch=lambda *a: None):
                 self.assertFalse(self.api["proves_launch"](60, 3, stat))
 
+    def test_trusted_python_installations_are_fixed_per_platform_and_never_environment_chosen(self):
+        paths = self.api["trusted_python_paths"]
+        for platform, homebrew in (("darwin", True), ("linux", False), ("freebsd", False)):
+            with self.subTest(platform=platform), patch.object(self.api["sys"], "platform", platform), \
+                    patch.dict(os.environ, {"PATH": "/agent/bin"}):
+                found = paths()
+                self.assertEqual("/opt/homebrew/bin/python3" in found, homebrew)
+                self.assertIn("/usr/bin/python3", found)
+                self.assertTrue(all(os.path.isabs(path) and not path.startswith("/agent") for path in found))
+
     def test_the_trusted_interpreters_and_the_broker_command_are_fixed_installations(self):
         trusted, broker, prefix = self.api["trusted_interpreters"], self.api["broker_command"], self.api["native_prefix"]
         trusted.cache_clear()

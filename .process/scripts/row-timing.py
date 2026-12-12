@@ -1,4 +1,4 @@
-"""Time each row of Codex's full matrix run and print the run's timing table (#2103). Run through row-timing:
+"""Time each row of Codex's full matrix run and print the run's timing table. Run through row-timing:
 
 row-timing run --record <file> [--output <file>] --row <id> -- <command...>
 row-timing table --record <file>
@@ -6,7 +6,7 @@ row-timing table --record <file>
 run opens the record first, then reads the clock (current_time, UTC, to the second) before and after the row's
 command, runs the command exactly as given from the current folder, its standard input inherited, appends one JSON
 line to the record, {"id", "start", "end", "wallSeconds", "exit"}, and exits with the command's own exit code, which
-the line's exit holds (#2104). Without --output the command's output and error are inherited; with it, both go through
+the line's exit holds. Without --output the command's output and error are inherited; with it, both go through
 one pipe, are copied to that file (made mode 0600, truncated, never through a link) and passed on to this process's
 standard output, so a caller that wraps run keeps the row's own output and exit apart from its own. A command that
 can't start is recorded too, with one line on stderr naming the row, and exits 127. The record is opened append-only,

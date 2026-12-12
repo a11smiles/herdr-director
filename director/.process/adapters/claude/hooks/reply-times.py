@@ -1,4 +1,4 @@
-"""Stop hook core: refuse a stop when the architect's text this turn holds an "about HH:MM" time (#465, D1 A, D7 B,
+"""Stop hook core: refuse a stop when the architect's text this turn holds an "about HH:MM" time (D1 A, D7 B,
 N3 b). Run through launch.sh reply-times open. check() reports a match; main() prints the refusal, one line of JSON
 with decision block, and exits 0, so the architect keeps going and sends a correction.
 

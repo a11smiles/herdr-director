@@ -11,7 +11,7 @@ Reads, read-only and line by line:
   model and effort from `turn_context`; usage from `token_usage_record` (one call per response), else from the
   growth of `token_count`'s `info.total_token_usage`; active time from `task_complete`'s duration; the agent from
   `agent_role` (a spawned thread's, else the session's). A spawned thread's agent_path and agent_nickname are names
-  its parent made up, never its agent (#2405).
+  its parent made up, never its agent.
 - Copilot CLI: `session-state/*/events.jsonl` under $COPILOT_HOME or ~/.copilot. Context from `session.start` or
   `session.resume`; model, effort, usage, duration and premium requests (`cost`) from `session.usage_record`; tool
   time from `tool.execution_start` and `tool.execution_complete`; the role from `subagent.selected`.
@@ -20,11 +20,11 @@ Writes one line per session per UTC day it was active to <out-dir>/<YYYY-MM-DD>.
 the window atomically, in the ledger format of the attribution contract. The default out-dir is <state>/ledger,
 where <state> is $PROCESS_STATE_DIR or ~/.process/state. Session hints the commit hook wrote under
 <state>/session-hints/<harness>/<session>.json (a `role` from PROCESS_ROLE, an `automation`) take precedence over
-the logs' agent; a Codex session writes its own with `agent-note declare <agent>` (adapters/codex/declare-agent.md,
-#2408), and each field a later write doesn't give is kept. Each row's `agent` is the session's effective agent exactly as recorded (only surrounding whitespace
+the logs' agent; a Codex session writes its own with `agent-note declare <agent>` (adapters/codex/declare-agent.md),
+and each field a later write doesn't give is kept. Each row's `agent` is the session's effective agent exactly as recorded (only surrounding whitespace
 stripped): its hint, else the agent its log records, else, for a session with a parent in the same harness, the
 parent's effective agent at any depth; a missing parent or a cycle gives none, and none is `unknown`. `role` is
-`agent` folded onto the kit's roles (normalize_role), so both come from one value (#2405). Token buckets are disjoint: `input` excludes cached input and cache writes, and `output` excludes
+`agent` folded onto the kit's roles (normalize_role), so both come from one value. Token buckets are disjoint: `input` excludes cached input and cache writes, and `output` excludes
 `reasoning`, whatever the harness folds together. `activeSeconds` is the sum of the recorded turn, call and tool
 durations; a session-day with none recorded uses the sum of gaps of at most 120 seconds between its events.
 
@@ -87,7 +87,7 @@ def day_of(seconds):
 
 def agent_name(name):
     """The agent's name exactly as the harness or hint records it, stripped of surrounding whitespace only;
-    "unknown" for a missing, non-string or blank name (#2405)."""
+    "unknown" for a missing, non-string or blank name."""
     return name.strip() if isinstance(name, str) and name.strip() else "unknown"
 
 
@@ -452,7 +452,7 @@ SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")
 def hint_path(harness, session):
     """The one place a session id becomes a path: ValueError for an id that isn't a plain session id (letters,
     digits, `_` and `-`: no separator, dot, NUL, space or empty id, and no non-string), so no id can name a file
-    outside the hints folder (#2408)."""
+    outside the hints folder."""
     if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
         raise ValueError("not a plain session id: %r" % (session,))
     return os.path.join(state_dir(), "session-hints", harness, "%s.json" % session)
@@ -470,7 +470,7 @@ def hint(harness, session):
 
 def merge_hint(existing, new, keep=()):
     """A hint file's content after `new`'s fields are written over `existing`'s: a field `new` doesn't give (None or
-    empty) keeps its old value, so a later `automation` never erases a declared `role` (#2408); a field named in
+    empty) keeps its old value, so a later `automation` never erases a declared `role`; a field named in
     `keep` that `existing` already holds is never replaced, so a later `PROCESS_ROLE` can't overwrite a declared
     agent."""
     old = existing if isinstance(existing, dict) else {}
@@ -490,7 +490,7 @@ def update_hint(harness, session, new, keep=()):
 
 
 def codex_agents(path=None):
-    """The names on project.json's `codex.agents` list, the one list of Codex agents the kit keeps (#2408), from
+    """The names on project.json's `codex.agents` list, the one list of Codex agents the kit keeps, from
     `path` or the project.json beside this script's folder; [] when the file or the list is missing, so no agent
     can be declared."""
     if path is None and os.environ.get("PROCESS_PROJECT_ROOT"):
@@ -582,8 +582,8 @@ def merge_sessions(parsed):
 def effective_agent(key, merged, seen=()):
     """The agent session `key` ran as. A spawned Codex session (one with a parent): the agent_role it was spawned with,
     else its parent's effective agent (`unknown` for a parent that has none), and only when the parent is missing or
-    in a cycle its own hint (#2408: its own hint never beats its parent). Any other session: its hint's role, else its recorded agent, else its parent's
-    effective agent in the same harness, to any depth; None for a missing parent or a cycle (#2405)."""
+    in a cycle its own hint (its own hint never beats its parent). Any other session: its hint's role, else its recorded agent, else its parent's
+    effective agent in the same harness, to any depth; None for a missing parent or a cycle."""
     if key in seen or key not in merged:
         return None
     item = merged[key]
@@ -638,7 +638,7 @@ def write_atomic(path, text):
 
 
 # The parsed sessions the index caches depend on the parsers: raise this whenever a parser changes what it records,
-# so an index an older parser wrote is discarded and every source is read again (2: #2405 stopped reading Codex's
+# so an index an older parser wrote is discarded and every source is read again (2: the parser stopped reading Codex's
 # made-up agent_path as the role).
 INDEX_VERSION = 2
 

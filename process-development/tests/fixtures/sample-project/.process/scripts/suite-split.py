@@ -1,5 +1,5 @@
 """Run one of Codex's slowest full matrix rows as workers inside its one matrix row, and check that every test ran
-exactly once across them (#2105). Run through suite-split, from the train checkout's root:
+exactly once across them. Run through suite-split, from the train checkout's root:
 
 suite-split run --row <id> --record <file> [--offsets <n,...>]
 suite-split check --row <id> --before <manifest> --worker <manifest>...

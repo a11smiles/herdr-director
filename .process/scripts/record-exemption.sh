@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Record a product-owner delivery exemption (PR comment and wiki entry, linked both ways), or verify one (#2334).
+# Record a product-owner delivery exemption (PR comment and wiki entry, linked both ways), or verify one.
 # Reached only through the record-exemption skill. Usage: record-exemption.sh record <pr> --quote <text> --received
 # "received by HH:MM:SS EST" --source <https url> --line <line> [--line <line>]... | record-exemption.sh verify <pr>
 # | record-exemption.sh ask <pr> | record-exemption.sh verify-train <pr>... [--apply --train <name>] [--report <file>].

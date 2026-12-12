@@ -30,7 +30,7 @@ first non-option argument is run.py or run_<name>.py directly inside a folder na
 submit (-R and --repo take the next word; any other -x or --x word is skipped). A --x=v option is one word.
 When both rules apply, the first violation in command order decides the message.
 Unreadable input, a command the tokenizer can't split, or a check past its 2 s deadline is blocked.
-The tokenizer runs in linear time; it is lib/shell.py (#484), which this core loads and passes its deadline.
+The tokenizer runs in linear time; it is lib/shell.py, which this core loads and passes its deadline.
 """
 import importlib.util
 import itertools

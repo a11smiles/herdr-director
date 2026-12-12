@@ -1,4 +1,4 @@
-"""Input, deadline, fault, project-folder, file and transcript helpers shared by the hook cores (#483). Load it with
+"""Input, deadline, fault, project-folder, file and transcript helpers shared by the hook cores. Load it with
 library.load("hookio").
 
 Every function takes the core's os, sys or time as an argument when it's called, so a core's module.os or

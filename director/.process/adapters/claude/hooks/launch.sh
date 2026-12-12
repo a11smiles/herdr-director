@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared hook launcher (#460, TD-18): `launch.sh <hook> block|open` runs `python3 -I -B <dir>/<hook>.py` on the hook's
+# Shared hook launcher (TD-18): `launch.sh <hook> block|open` runs `python3 -I -B <dir>/<hook>.py` on the hook's
 # stdin, where <dir> is this file's folder. -I ignores PYTHONPATH and the user site; -B writes no __pycache__.
 # - block (refusing guards): the core's exit 0 or 2 passes through with its stdout and stderr. python3 missing, a
 #   missing core not on PENDING, or any other core exit refuses: exit 2, no stdout, and a fixed line on stderr (after

@@ -18,14 +18,17 @@ class ObservedHead:
             previous=None
             if self.path.exists():
                 rec=json.loads(self.path.read_text())
-                if rec["project"]!=project:raise Refused("checkpoint project mismatch")
+                if rec["project"]!=project:
+                    raise Refused("checkpoint project mismatch")
                 previous=rec["head"]
-            if previous==head:return
+            if previous==head:
+                return
             if previous is None and head and not commission:
                 raise Refused("existing journal requires an independently verified commissioning head")
             if previous and (head is None or not is_ancestor(previous,head)):
                 raise Refused("shared journal rewound beyond trusted checkpoint")
-            if head is None:return
+            if head is None:
+                return
             with tempfile.NamedTemporaryFile(mode="w",dir=self.path.parent,delete=False) as f:
                 json.dump({"project":project,"head":head},f);f.flush();os.fsync(f.fileno())
                 tmp=f.name

@@ -1,4 +1,4 @@
-"""Run every row of Codex's full matrix run at the train head, rows that share no resource at the same time (#2104).
+"""Run every row of Codex's full matrix run at the train head, rows that share no resource at the same time.
 Run through row-runner, from the train checkout's root:
 
 row-runner run [--serial] [--whole] --record <file>
@@ -8,7 +8,7 @@ its `heavy` key, SQL from matrixFixture.rows; every row may bind ports. Each row
 its `heavy` key, SQL from matrixFixture.rows, split from codex.splitRows; every row may bind ports. Each row starts
 on one of four launch paths, every path absolute (the checkout's real path joined with the relative names below):
 
-- a split row (codex.splitRows, #2105): ROW_TIMING run --record <record> --output <row log> --row <id> -- SUITE_SPLIT
+- a split row (codex.splitRows): ROW_TIMING run --record <record> --output <row log> --row <id> -- SUITE_SPLIT
   run --row <id> --record <record> [--offsets <o1,...>], from the checkout, never itself through the heavy wrapper:
   suite-split runs its build and its workers, each through the wrapper on its own slot. It takes all heavy capacity
   (heavy_cap() units) while it runs and, when it isn't a SQL row, that many reviewer-band offsets, passed as
@@ -29,7 +29,7 @@ on one of four launch paths, every path absolute (the checkout's real path joine
   variables of codex.environment) and codex.portOffsetVariable, E2E_PORT and E2E_DEV_PORT for its reviewer-band
   offset in its environment.
 
-Order (the product owner's criterion 9 ruling on #2104): one queue per resource: heavy capacity, the reviewer-
+Order (the product owner's criterion 9 ruling on): one queue per resource: heavy capacity, the reviewer-
 band offsets and the task pools. Each pass takes the waiting rows in matrix order and starts each one whose every
 resource is free and has no earlier waiting row queued on it (a row that can't start queues on each resource it is
 short of); resources free only between passes, so rows sharing a resource start in matrix order among themselves
@@ -58,7 +58,7 @@ Exit codes: 0 when every row ran and passed; 1 when any row is FAIL or BLOCKED; 
 run, for a bad argument (USAGE), a project.json with no usable matrix, a head git can't name, or a record folder that
 isn't one.
 
-row-runner on-fixture [--in-place] -- <command>... (#2640), test-environment's command on the SQL path: runs the command
+row-runner on-fixture [--in-place] -- <command>..., test-environment's command on the SQL path: runs the command
 where qa-matrix's on_fixture puts a fixture row on the round fixture test-environment provisioned (FIXTURE_RUN names its
 run folder): the folder it was started from, relative to this checkout, in the fixture's clone, or with --in-place (a
 split row's SQL worker, built in the checkout) the folder it was started from; with the fixture's variables either way.
@@ -174,7 +174,7 @@ def heavy_cap(project, environ, lock=None):
 
 # G5: L167 -> L168-L168
 def fixture_step(checkout, in_place=False, checkout_tools=False):
-    """The words that run a command on test-environment's round fixture (#2640): row-runner on-fixture [--in-place] --."""
+    """The words that run a command on test-environment's round fixture: row-runner on-fixture [--in-place] --."""
     return [sql_tool(checkout, ROW_RUNNER, checkout_tools), "on-fixture"] + (["--in-place"] if in_place else []) + ["--"]
 
 

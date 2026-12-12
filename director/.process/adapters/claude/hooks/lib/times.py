@@ -1,4 +1,4 @@
-"""The message-times patterns (#483): an "about HH:MM" time, a "received by HH:MM" time and the fence lines that
+"""The message-times patterns: an "about HH:MM" time, a "received by HH:MM" time and the fence lines that
 exempt text. Load it with library.load("times"). It imports only the standard library and loads no other library
 module.
 """

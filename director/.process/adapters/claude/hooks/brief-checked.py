@@ -1,4 +1,4 @@
-"""PreToolUse hook core (Agent): refuse a brief whose prompt has no line beginning `Checked:` (#454, P1-81). Run
+"""PreToolUse hook core (Agent): refuse a brief whose prompt has no line beginning `Checked:` (P1-81). Run
 through brief-checked.sh.
 
 The input on stdin must be a JSON object with an object tool_input and a string tool_name; anything else exits 2 with

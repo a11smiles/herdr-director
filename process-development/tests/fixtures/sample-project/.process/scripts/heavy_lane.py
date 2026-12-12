@@ -1,9 +1,9 @@
 """Hold one of SLOTS machine-wide heavy-run slots while a command runs. Run through the shell script beside this file:
 <script>.sh [--wait <seconds>] [--load] [--pool <name>] <command> [<argument>...], --wait a whole number of seconds
 (default WAIT). --pool <name>, the reviewer's pool (the value codex.environment gives the pool variable), runs the command
-with exactly the variables codex.environment holds, over the caller's, so no variable is typed on the command (#2301).
+with exactly the variables codex.environment holds, over the caller's, so no variable is typed on the command.
 --port-offset <n> sets the project script's PORT_OFFSET variable to <n>, a whole number up to its largest and, with
---pool, from the reviewer's lowest (#2301); it also sets each variable of the script's PORT_BASES to its base plus <n>,
+--pool, from the reviewer's lowest; it also sets each variable of the script's PORT_BASES to its base plus <n>,
 so an explicit port left in the environment can't win over it. On a dotnet test command both may instead end it (dotnet test <project>
 --pool <name> --port-offset <n>), so the command matches a pattern that names the program first.
 
@@ -66,7 +66,7 @@ target, -m:1 say, counts as used), then --filter <expression> (letters, digits a
 heavyRuns.filterCharacters adds for that target only; never a space, quote, ; $ ( ) < > ` or backslash), --logger trx and --results-directory <relative path>, each at most once and in that order.
 
 A project's heavyRuns.suite (commands and use) lists the commands a Claude agent may not run, the whole suite and e2e
-(#2303): a caller with CLAUDE_CODE_SESSION_ID set, and neither CODEX_THREAD_ID nor CI, asking for one is refused, exit 2,
+: a caller with CLAUDE_CODE_SESSION_ID set, and neither CODEX_THREAD_ID nor CI, asking for one is refused, exit 2,
 naming heavyRuns.suite.use, before any settings read or slot. Codex, CI and a caller outside a Claude session are never
 refused. A project that leaves it out refuses nothing.
 
@@ -76,7 +76,7 @@ port offset). Once a command runs, a run ledger that slot reuse never overwrites
 session, the group leader's ID (pid), this process's (holder), the group G, the slot, the ports, the command and the
 leader's kernel start time (started). An entry is never removed or expired; a later run of the same group number G
 replaces it. The ledger is under the sandbox-writable lock root, so it is informational: it finds a run's slot and
-ports, and decides no ownership (#2647). A run's owning session and process group are the kernel process table's,
+ports, and decides no ownership. A run's owning session and process group are the kernel process table's,
 which the supervisor writes by forking the run and the run can't rewrite (a process's parent, group and start time are
 the kernel's): run_owner reads them, G's leader's kernel parent being this wrapper, which a heavy-lock admission
 started directly or through test-slot, and the owner the nearest session binary above that (session_binary). <script>.sh stop [--kill] <G> (stop)
@@ -137,7 +137,7 @@ PROJECT_FOLDER = "project"  # under KIT: the only folder heavyRuns.projectScript
 SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # a project name, or a pool value: one plain folder-name part
 SAFE_VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 PLACEHOLDER = "<relative path>"
-LOCK_SCRIPT = "heavy-lock"  # the kit's machine-wide heavy-run lock, beside this script's folder's others (#1751)
+LOCK_SCRIPT = "heavy-lock"  # the kit's machine-wide heavy-run lock, beside this script's folder's others
 HOLDER_VARIABLE = "HEAVY_LOCK_HOLDER"  # set by that lock, "<descriptor>:<pid>:<slot file>", for the run inside it
 PROOF = re.compile(r"([0-9]{1,10}):([0-9]{1,10}):(.+)")  # HOLDER_VARIABLE's whole value; a longer number is no proof
 MAX_STEPS = 4096  # parents is_ancestor walks up before it gives up (a real chain is a few dozen)
@@ -150,7 +150,7 @@ SKIPPED = []  # the optional parts project.json leaves out
 SLOTS = 1
 WAIT = DEFAULT_WAIT
 COMMANDS = ()  # each heavyRuns.commands row, as a list of words
-SUITE = ()  # each heavyRuns.suite.commands row: what a Claude agent may not run (#2303), as a list of words
+SUITE = ()  # each heavyRuns.suite.commands row: what a Claude agent may not run, as a list of words
 SUITE_USE = ""  # heavyRuns.suite.use: what it runs instead
 OPT_IN = {}  # target path -> frozenset of the build switches it may add
 FILTERS = {}  # target path -> the test its --filter value must pass (FILTER for a target not in it)
@@ -165,7 +165,7 @@ POOLS = {None: ""}
 POOL_REFUSED = None
 LOCK_NAME = ""  # the lock folder's name; LOCK_DIR itself, when a caller sets it, is that folder's path
 USAGE = "usage: %s.sh [--wait <seconds>] [--load] [--pool <name>] [--port-offset <n>] <command> [<argument>...]" % PROG
-STOP_WAIT = 10  # seconds stop waits for a run to end after each signal it sends (#2484)
+STOP_WAIT = 10  # seconds stop waits for a run to end after each signal it sends
 STOP_USAGE = "usage: %s.sh stop [--kill] <group>; waits up to %d s for the run to end after each signal" % (PROG, STOP_WAIT)
 STOP_POLL = 0.2  # seconds between stop's checks that the run has ended
 GROUP_NUMBER = re.compile(r"[0-9]{1,10}")  # stop's <group>: a whole number (above 1, so never this group or init's)
@@ -194,7 +194,7 @@ FILTER = re.compile(r"[A-Za-z0-9_.~=|!]+")  # --filter: names, ~ = != and | only
 DOTNET_OPTIONS = (("--filter", None), ("--logger", lambda value: value == "trx"),  # None: the target's own, FILTERS
                   ("--results-directory", relative_folder))
 REFUSED = "%s: refused %%s: not an allowed heavy command; allowed: %%s" % PROG
-# Bytes of a command line, as REFUSED would show it, above which it is refused with one bounded line (#1910): above the
+# Bytes of a command line, as REFUSED would show it, above which it is refused with one bounded line: above the
 # 200 KB command QA recorded, below macOS ARG_MAX (1,048,576).
 COMMAND_LINE_LIMIT = 262144
 # Prefer the owning Herdr terminal, then the individual harness session.
@@ -718,7 +718,7 @@ def matches(entry, command):
 
 def heavy(command):
     """Whether `command`, an argument list run as given and never through a shell, is one of the COMMANDS rows, or one
-    the project script's own `heavy` admits (this project's: the controlled BFF runner, #1819). The script is asked
+    the project script's own `heavy` admits (this project's: the controlled BFF runner). The script is asked
     only in a checkout whose settings pass protection_refusal, so an unprotected one never loads it and refuses the
     command as before; a script that fails to load admits nothing more."""
     if any(matches(entry, list(command)) for entry in COMMANDS):
@@ -745,7 +745,7 @@ def read_suite(runs):
 
 
 def suite_refusal(command, env):
-    """Why a Claude agent may not run `command` (#2303), or None. Only a caller in a Claude session (CLAUDE_CODE_SESSION_ID
+    """Why a Claude agent may not run `command`, or None. Only a caller in a Claude session (CLAUDE_CODE_SESSION_ID
     set) and not in a Codex one (CODEX_THREAD_ID) or in CI (CI) is refused, and only an exact heavyRuns.suite command: the
     whole suite and e2e stay with Codex, CI and train QA, and an agent runs the unit tests of its task's streams."""
     if not SUITE or not env.get("CLAUDE_CODE_SESSION_ID") or env.get("CODEX_THREAD_ID") or env.get("CI"):
@@ -1194,7 +1194,7 @@ def inherited_slots(load=False):
 def use_pool(name, prog=None):
     """None after giving this process, and so the command it runs and the heavy-lock it runs through, exactly the
     variables codex.environment holds, over the caller's and with the lock pool re-derived from them; else the one line,
-    led by `prog` (default PROG, the caller's own name), that refuses `name`, which isn't the reviewer's pool (#2301)."""
+    led by `prog` (default PROG, the caller's own name), that refuses `name`, which isn't the reviewer's pool."""
     global POOL, LOCK_NAME
     reviewer = [value for value in POOLS if value]
     if name not in reviewer:
@@ -1208,7 +1208,7 @@ def use_pool(name, prog=None):
 def use_port_offset(value, pool, prog=None):
     """None after giving this process, and so the command it runs, the project script's port-offset variable set to
     `value`; else the one line, led by `prog` (default PROG), that refuses it. `value` is a whole number from 0 to the
-    project's largest, and with a --pool `pool`, from the reviewer's lowest (#2301)."""
+    project's largest, and with a --pool `pool`, from the reviewer's lowest."""
     try:
         setting = hooks().get("PORT_OFFSET")
     except Failure as error:
@@ -1253,7 +1253,8 @@ def run_offset():
 
 
 CLAUDE_VERSIONS = os.path.join(".local", "share", "claude", "versions")  # Claude Code's binaries, in the account home
-CODEX_ROOT = "/opt/homebrew/Caskroom/codex"  # Codex's binaries: <version>/bin/<file>
+CODEX_ROOT = None  # a caller's (or a test's) Codex install folder, a path or a list of them, replacing CODEX_ROOTS
+CODEX_ROOTS = {"darwin": ("/opt/homebrew/Caskroom/codex", "/usr/local/Caskroom/codex")}  # by sys.platform: <version>/bin/<file>
 WRAPPER_SCRIPT = os.path.basename(__file__)  # this file's name, which both shell scripts run as the wrapper
 TEST_SLOT_SCRIPT = "test_slot.py"  # test-slot's Python file, which forks this wrapper on a heavy run
 WRAPPER_FLAGS = ["-I", "-B", "-X"]  # the interpreter flags both run it with, before pycache_prefix=/nonexistent/...
@@ -1264,13 +1265,23 @@ def account_home():
     return pwd.getpwuid(os.getuid()).pw_dir
 
 
+def codex_roots():
+    """The real paths of the folders Codex is installed under on this platform: CODEX_ROOT when a caller set it, else
+    CODEX_ROOTS' entries for sys.platform (none elsewhere: a Codex install this module can't name is never trusted as a
+    session). Never taken from the environment, which an agent could set."""
+    chosen = globals()["CODEX_ROOT"]
+    if chosen is None:
+        chosen = CODEX_ROOTS.get(sys.platform, ())
+    return {os.path.realpath(path) for path in ([chosen] if isinstance(chosen, str) else chosen)}
+
+
 def session_binary(executable, home):
     """Whether the kernel executable `executable` is a session binary: a file directly in `home`'s CLAUDE_VERSIONS
-    (Claude Code) or in a <version>/bin folder of CODEX_ROOT (Codex), neither writable from the agent sandbox."""
+    (Claude Code) or in a <version>/bin folder of one of codex_roots() (Codex), neither writable from the agent sandbox."""
     folder = os.path.dirname(os.path.realpath(executable))
     if folder == os.path.realpath(os.path.join(home, CLAUDE_VERSIONS)):
         return True
-    return os.path.basename(folder) == "bin" and os.path.dirname(os.path.dirname(folder)) == os.path.realpath(CODEX_ROOT)
+    return os.path.basename(folder) == "bin" and os.path.dirname(os.path.dirname(folder)) in codex_roots()
 
 
 def runs_script(lock, process, name):
@@ -1352,7 +1363,7 @@ def kernel_owner(pid, home=None):
 
 def run_owner(group, home=None):
     """The owning session of the heavy-lock run whose process group is `group`, from the kernel process table only
-    (#2647). The run must have a supported shape, each link a kernel parent: a heavy-lock admission (admission) ->
+. The run must have a supported shape, each link a kernel parent: a heavy-lock admission (admission) ->
     this wrapper (runs_script WRAPPER_SCRIPT) -> `group`'s leader, which leads its own group; or the same with
     test-slot (runs_script TEST_SLOT_SCRIPT) between the admission and the wrapper. The admission runs the shell
     script that execs test-slot, which forks the wrapper, or execs it in place inside a slot the outer run already
@@ -1700,10 +1711,10 @@ def still(entry, killed):
 
 
 def stop(args):
-    """The exit code of `stop [--kill] <G>` (#2484), which never takes a slot, runs no command and never goes through
+    """The exit code of `stop [--kill] <G>`, which never takes a slot, runs no command and never goes through
     heavy-lock. The run is the newest run-ledger entry for G (find_entry). Exit 2, signaling nothing, with one line
     on stderr: bad arguments (STOP_USAGE), no entry, a live run whose kernel owner (run_owner) isn't the caller's
-    (kernel_owner) or can't be read, checked after the ended check (the ledger's session decides nothing, #2647),
+    (kernel_owner) or can't be read, checked after the ended check (the ledger's session decides nothing),
     or a live group that isn't the run's
     (owns: the run's slot hold, held by a live member of G on the run's descriptor, and no live leader in G with
     another start time). A run that has ended (stopped) is `already stopped <G>`, exit 0. Else it gets SIGTERM; once it has
@@ -1734,7 +1745,7 @@ def stop(args):
     if stopped(entry):
         print("already stopped %d" % group)
         return 0
-    owner, caller = run_owner(group), kernel_owner(os.getpid())  # the kernel's; the ledger decides nothing (#2647)
+    owner, caller = run_owner(group), kernel_owner(os.getpid())  # the kernel's; the ledger decides nothing
     if owner is None or caller is None:
         print("%s: refused: group %d can't be verified as this session's %s run" % (PROG, group, PROG),
               file=sys.stderr)
@@ -1757,7 +1768,7 @@ def stop(args):
 
 
 def too_long_line(args, environ):
-    """The one stderr line refusing the too-long command line `args` (#1910): its byte size N and the limit, then at most
+    """The one stderr line refusing the too-long command line `args`: its byte size N and the limit, then at most
     its first 80 characters (cut at the first one that isn't printable) and `...`. The preview is dropped, leaving only
     the size, the limit and `...`, unless every occurrence of every non-empty value of `environ` in the line lies wholly
     inside the size-and-limit text, and no tail of the line before its `...` that reaches past that text starts a value."""
@@ -1812,7 +1823,7 @@ def main(args, lock=False, project_entry=False):
     if ERROR:
         print("%s: %s" % (PROG, ERROR), file=sys.stderr)
         return 2
-    # #1910: before --pool or --port-offset writes the environment (Copilot r1), any settings read, folder or slot.
+    #: before --pool or --port-offset writes the environment (Copilot r1), any settings read, folder or slot.
     if len(os.fsencode(shlex.join(args))) > COMMAND_LINE_LIMIT:
         sys.stderr.write(too_long_line(args, os.environ))
         return 2
@@ -1832,7 +1843,7 @@ def main(args, lock=False, project_entry=False):
         shown = shlex.join(args)
         print(REFUSED % (shown if shown.isprintable() else repr(shown), allowed()), file=sys.stderr)
         return 2
-    refusal = suite_refusal(args, os.environ)  # #2303: before any settings read or slot, as for a command not listed
+    refusal = suite_refusal(args, os.environ)  #: before any settings read or slot, as for a command not listed
     if refusal:
         print(refusal, file=sys.stderr)
         return 2
