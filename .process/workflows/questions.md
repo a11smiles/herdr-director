@@ -4,26 +4,24 @@ How a role asks the product owner a question through the backlog, follows up,
 and marks it closed. This file is the only definition; every role, skill and
 harness points here.
 
-The product owner answers questions in the backlog, not in conversation
-(received by 18:00:55 EST on 2026-11-11: "I cannot sit here an answer questions
-all day long nor can I track what questions the sessions have. Therefore, have
-sessions add questions to the backlog.").
+The product owner answers questions in the backlog, not in conversation: the
+product owner cannot answer questions all day nor track what questions each
+session has, so sessions add questions to the backlog.
 
 ## Statuses
 
 Where the project's tracker has statuses (`tracker.statuses` in
 `project.json`), a Question's status is only ever Asked, Answered or Resolved
-(product owner, received by 14:30:47 EST on 2026-11-12: "these are the only
-three that a BA may use for the Questions issue type"; received by 14:32:18
-EST: "I set it").
+(these are the only three statuses a BA may use for the Questions issue
+type).
 
 - The business analyst sets Asked and Resolved, using the project's status
   tool.
 - Only the product owner sets Answered; agents read it and never set it.
 - A Question is never planned, started, put In Progress, set Complete or
-  given an iteration for development (received by 14:38:23 EST: "questions can
-  **ONLY** have the three statuses i gave -- Asked, Answered, or Resolved. Work
-  can *Ref* questions, but questions are not planned or developed."). Work
+  given an iteration for development (a Question has only the three statuses
+  above; work can reference a Question, but a Question is not planned or
+  developed). Work
   refers to it with `Refs #<n>`; no change closes a Question.
 
 A project without `tracker.statuses` in `project.json` skips this section and
@@ -46,9 +44,8 @@ unchanged, and the comments still carry each answer, follow-up and
    its Feature, and a question about a bug goes under that Bug. Never under a
    Task.
    **Every Question meets all three, at filing and after any parent change**
-   (product owner, received by 18:39:53 EST: "Questions should have labels, be
-   assigned the same iterations as their parents, and be linked to their
-   parents."):
+   (a Question has labels, the same iteration as its parent, and a link to
+   its parent):
    - **Linked:** a sub-issue of that parent, using the tracker's sub-issue link. A body reference alone is
      not a link.
    - **Labeled:** the question label (`labels.question` in `project.json`,
@@ -65,17 +62,15 @@ unchanged, and the comments still carry each answer, follow-up and
      `.claude/scripts/iteration-cascade.sh <issue>` to apply permitted changes. A Question
      moving into the current iteration prevents the entire batch from running.
      A Question whose parent is in the
-     current iteration is refused by `new-issue.sh` (#2337, criterion 3): the
-     product owner, received by 18:57:09 EST on 2026-11-19: "No new work
-     except tasks (NOTHING) ever gets added to the current iteration."
+     current iteration is refused by `new-issue.sh`: no new work except Tasks
+     is ever added to the current iteration.
      If the Feature step would move an existing Question into the current
      iteration, it stops with exit 3 and names the Question and the created
      Requirement.
 
    The parent rule applies to new backlog items only: an existing Question
-   already under a Task stays where it is, at that Task's iteration (product
-   owner, received by 18:59:47 EST: "Q-1419-parent: stays as is. the rule only
-   applies to new backlog items").
+   already under a Task stays where it is, at that Task's iteration (the rule
+   applies only to new backlog items).
 
    File it with status Asked, and read all three and the status back. A
    question about a parentless Task goes under the Feature, Requirement or Bug
@@ -100,13 +95,11 @@ unchanged, and the comments still carry each answer, follow-up and
 7. **Questions come before work.** Questions are asked and answered before
    any work on a Requirement or Bug starts. No Task under a Requirement or
    Bug is started or dispatched while any Question under that Requirement or
-   Bug is open. An open Question doesn't hold back Complete (product owner,
-   received by 02:16:43 EST on 2026-11-12: "it's not before a PR starts,
-   it's before any work on the requirement starts. thereby, if work on the
-   requirement is prevented until all questions are answered, the blocking
-   of a Complete is a moot point"). This replaces the rule received by
-   18:03:01 EST on 2026-11-11 that held an item back from Complete while a
-   Question was open. When a Question counts as answered, and which Questions
+   Bug is open. An open Question doesn't hold back Complete (the gate is before any work on
+   the requirement starts, not before a PR starts; if work on the requirement
+   is prevented until all questions are answered, blocking a Complete is
+   moot). This replaces the earlier rule that held an item back from Complete
+   while a Question was open. When a Question counts as answered, and which Questions
    hold back a task, are defined in
    [definition-of-ready.md](../definitions/definition-of-ready.md), rule 1
    (architect defaults, time not given).
@@ -125,14 +118,10 @@ unchanged, and the comments still carry each answer, follow-up and
    ever asked, listed or mentioned to him in chat, a notification, a report or
    a decision queue. The only questions raised with him in a session are
    issue-infrastructure ones: closing an issue, merging, deleting and the
-   like (received by 18:54:21 EST: "i don't want you raising *ANY*--current
-   iteration or otherwise!!! ... If questions are categorized with the
-   correct iteration in the backlog, then I'll answer them. The only
-   questions that should be "raised" with me in the sessions themselves are
-   issue infrastructure questions. Otherwise, ALL questions--this iteration
-   or future--go on the backlog."; and received by 18:51:41 EST: "my only
-   focus is what's in this iteration. Other questions may not get answered
-   until later."). Work that depends on an open Question waits before it
+   like (every product question goes on the backlog, categorized with the
+   correct iteration, whether of this iteration or a future one; the product
+   owner's focus is the current iteration, and other questions may be answered
+   later). Work that depends on an open Question waits before it
    starts (rule 7).
 9. **Never wait at the screen.** Keep building whatever the question doesn't
    block. A blocking question is also linked as blocked-by on the issue it
@@ -147,14 +136,21 @@ other labels. Any role that finds a question routes it to them.
 
 ## Sources
 
-- Questions go in the backlog: the product owner, received by 18:00:55 EST on
-  2026-11-11, quoted above.
-- The three statuses: the product owner, received by 14:30:47, 14:32:18 and
-  14:38:23 EST on 2026-11-12, quoted above.
-- Labels, iteration and parent: the product owner, received by 18:39:53 EST
-  and 18:59:47 EST, quoted above. The workstream-label wording has no time.
-- Questions before work: the product owner, received by 02:16:43 EST on
-  2026-11-12, quoted above. The sweep bullet, and the hold-back defaults now
-  in definition-of-ready.md rule 1, are architect defaults (time not given).
-- Never raise a product question in a session: the product owner, received by
-  18:54:21 and 18:51:41 EST, quoted above.
+- Questions go in the backlog: the product owner cannot answer questions in
+  conversation all day nor track which questions each session has, so
+  sessions add them to the backlog.
+- The three statuses: a Question has only Asked, Answered or Resolved, and the
+  product owner sets Answered. Work can reference a Question, but a Question
+  is not planned or developed.
+- Labels, iteration and parent: a Question is labeled, takes its parent's
+  iteration and is linked to its parent. No new work except Tasks is added to
+  the current iteration. The workstream-label wording is an architect default.
+- Questions before work: Questions are answered before any work on the
+  requirement starts, so blocking a Complete on an open Question is moot. This
+  replaced the earlier rule that held an item back from Complete while a
+  Question was open. The sweep bullet, and the hold-back defaults now in
+  definition-of-ready.md rule 1, are architect defaults.
+- Never raise a product question in a session: only issue-infrastructure
+  questions (closing, merging, deleting) are raised in a session; every
+  product question goes on the backlog with the correct iteration, and the
+  product owner works through the current iteration first.

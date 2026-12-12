@@ -84,7 +84,7 @@ The project is trunk-based: one default branch (`repository.defaultBranch` in
    an issue with sub-issues cannot get a PR: open-pr.sh refuses it, and that
    is by design, not a defect to work around. When a guard or fix is needed for
    a task that has sub-issues, the work files a sub-task for that guard or
-   fix and opens the PR for that sub-task (the precedent is #2281 and #2283).
+   fix and opens the PR for that sub-task (a sub-task is filed for the guard or fix).
    PRs are opened only against Tasks, never against a Feature, Bug,
    Requirement or Question; open-pr.sh and delivery-check enforce it. A
    `Refs #<parent>` line to a Feature, Requirement or Bug stays allowed: a
@@ -97,34 +97,24 @@ The project is trunk-based: one default branch (`repository.defaultBranch` in
 
 ## Sources
 
-- No stacks (rule 2): the product owner, received by 22:18:39 EST on
-  2026-11-16: "I cannot have PRs building off each other"; the rulings on
-  #2456, received by 12:49 EST on 2026-11-24, which retire the stacking
-  rules, since the train owns merges. The train merge by Codex, the train
-  pull request's exemptions and the train branch's force-push (rules 6 and
-  7): the same rulings.
-- Merge commits and catch-up merges (rules 2 and 6): #1896,
-  acceptance criterion 3 and the product owner's words: "for 1759: I prefer
-  git merge commits, not rebase"; "Merge commits everywhere". Relayed by
-  session B; received by 00:10:12 EST on 2026-11-14 by session B and by
-  00:11:01 EST by the architect. These supersede the earlier rebase answers
-  retained in that issue's historical record.
-- Base always the default branch: the product owner, approved at 19:34:30
-  EST on 2026-11-12 under Q-branching: "branch from main unless the task needs
-  another open PR's code; base always main". Its exception for another open
-  PR's code is retired by the no-stacks ruling above.
-- Every pull request merges into the default branch: the product owner,
-  received by 14:19 EST on 2026-11-11: "The rule is that **EVERY** PR merges
-  into main".
-- Merging without conflict: the product owner, received by 21:49:57 EST on
-  2026-11-10: "Every PR must be able to merge WITHOUT conflict with the
-  previous PR in the queue".
+- No stacks (rule 2): a pull request never builds on another; the later
+  rulings retire the stacking rules, since the train owns merges. The train
+  merge by the reviewer, the train pull request's exemptions and the train
+  branch's force-push (rules 6 and 7) follow the same rulings.
+- Merge commits and catch-up merges (rules 2 and 6): merge commits are
+  preferred everywhere over rebasing. This supersedes the earlier rebase
+  answers retained in the historical record.
+- Base always the default branch: a branch starts from the default branch and
+  its pull request is based on it. The exception for another open PR's code is
+  retired by the no-stacks ruling above.
+- Every pull request merges into the default branch (trunk-based development).
+- Merging without conflict: every PR must be able to merge without conflict
+  with the previous PR in the queue.
 - The replay before Complete: condition 8 of
   [definition-of-complete.md](../definitions/definition-of-complete.md) and its
   sources.
-- One PR, one task (rule 7): issue #2331, the product owner's requirements,
-  received by 16:58:49 EST on 2026-11-19.
-- Generic wording: the product owner, received by 20:00:14 EST on 2026-11-12:
-  "make sure the instructions are clear but also can be applied to (and not
-  restrict) other projects that don't have the same constraints or
-  implications".
+- One PR, one task (rule 7): a pull request closes exactly one task, so a task
+  with sub-issues gets its PR through a sub-task.
+- Generic wording: instructions stay clear and apply to other projects without
+  restricting them; a rule that needs an optional part of the configuration
+  applies only where the project has it.

@@ -33,7 +33,7 @@ spec.loader.exec_module(run_message_times)
 TARGET = [launch, "dispatch-status", "block"]
 TIMEOUT = 10
 VARIABLE = "DISPATCH_STATUS_DEADLINE_SECONDS"
-REPOSITORY = "DiscipledChurch/multipli"
+REPOSITORY = "example-org/example-repo"
 DEVELOPERS = ("csharp-api-developer", "csharp-business-developer", "sql-developer", "typescript-developer")
 BRIEF = "Task: #501\nDo it.\nChecked: no file claims"
 NO_LINE = "Do it.\nChecked: no file claims"
@@ -42,11 +42,11 @@ NO_TASK = ("dispatch-status hook: a developer brief needs exactly one line that 
 NO_READ = "dispatch-status hook: can't read task #501's Status; blocking\n"
 # The one item project_item finds, In Progress, as a gh that also exits non-zero would print it.
 OPEN_ITEM = ('{"data": {"repository": {"issue": {"projectItems": {"nodes": [{"id": "PVTI_501", "project": {"number": '
-             '2, "owner": {"login": "DiscipledChurch"}}, "fieldValueByName": {"name": "In Progress"}}]}}}}}')
+             '2, "owner": {"login": "example-org"}}, "fieldValueByName": {"name": "In Progress"}}]}}}}}')
 MINIMAL = {"name": "x", "owners": {}, "labels": {}, "matrix": []}  # every required key, no optional one
-TRACKER = {"kind": "github-project", "owner": "DiscipledChurch", "number": 2, "statusField": "Status",
+TRACKER = {"kind": "github-project", "owner": "example-org", "number": 2, "statusField": "Status",
            "openStatuses": ["In Progress", "Not Ready"]}
-MULTIPLI = dict(MINIMAL, tracker=TRACKER, repository={"host": "github", "slug": REPOSITORY})
+EXAMPLE_PROJECT = dict(MINIMAL, tracker=TRACKER, repository={"host": "github", "slug": REPOSITORY})
 MISSING = run_message_times.MISSING
 payload = run_message_times.payload
 Result = collections.namedtuple("Result", "code out err seconds")
@@ -91,7 +91,7 @@ class HookCase(run_message_times.HookCase):
             os.symlink(shutil.which(tool, path="/usr/bin:/bin"), os.path.join(self.bin, tool))
         self.gh_state = os.path.join(self.tmp, "state.json")
         self.gh_log = os.path.join(self.tmp, "calls.jsonl")
-        self.write_project(MULTIPLI)
+        self.write_project(EXAMPLE_PROJECT)
 
     def write_project(self, values):
         """<project>/.process/project.json holding values, or no file when values is None; a string is written as is."""
@@ -208,7 +208,7 @@ class GhTests(HookCase):
         module = core()
         expired = subprocess.TimeoutExpired("gh", 5)
         with unittest.mock.patch.object(module.subprocess, "run", side_effect=expired) as run:
-            line = module.refusal(501, ("DiscipledChurch", "2", REPOSITORY, ["In Progress"], "Status"))
+            line = module.refusal(501, ("example-org", "2", REPOSITORY, ["In Progress"], "Status"))
         self.assertEqual(line + "\n", NO_READ)
         self.assertEqual(run.call_count, 1)
 
@@ -299,7 +299,7 @@ class ProjectTests(HookCase):
         self.assertIn("name=widgets", argv)
 
     def test_the_status_field_is_the_trackers_and_is_sent_as_a_variable(self):
-        node = {"id": "PVTI_2", "project": {"number": 2, "owner": {"login": "DiscipledChurch"}},
+        node = {"id": "PVTI_2", "project": {"number": 2, "owner": {"login": "example-org"}},
                 "fieldValueByName": {"name": "In Progress"}}
         body = ("echo \"$@\" > \"%s\"\n" % os.path.join(self.tmp, "argv.txt")
                 + "echo '" + json.dumps({"data": {"repository": {"issue": {"projectItems": {"nodes": [node]}}}}}) + "'")
@@ -330,7 +330,7 @@ class ProjectTests(HookCase):
                 ("number zero", dict(MINIMAL, tracker=dict(TRACKER, number=0), repository={"slug": REPOSITORY})),
                 ("number true", dict(MINIMAL, tracker=dict(TRACKER, number=True), repository={"slug": REPOSITORY})),
                 ("owner missing", dict(MINIMAL, tracker={"number": 2}, repository={"slug": REPOSITORY})),
-                ("over 1 MiB", json.dumps(MULTIPLI) + " " * (1024 * 1024)),
+                ("over 1 MiB", json.dumps(EXAMPLE_PROJECT) + " " * (1024 * 1024)),
                 ("NUL byte", "{\"a\": \"\x00\"}"), ("empty file", ""))
         for name, values in rows:
             with self.subTest(row=name):
@@ -350,7 +350,7 @@ class ProjectTests(HookCase):
                 else:
                     real = os.path.join(self.tmp, "real.json")
                     with open(real, "w", encoding="utf-8") as file:
-                        file.write(json.dumps(MULTIPLI))
+                        file.write(json.dumps(EXAMPLE_PROJECT))
                     os.symlink(real, path)
                 self.given(scenario("In Progress"))
                 self.assert_refused(self.run_agent(), err=refusal)

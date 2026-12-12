@@ -334,12 +334,10 @@ issue-creation script. This file names none of them.
 
 ## Sources
 
-- The two parts, their steps and the rules for both: the product owner's
-  Hourly Train Build and Twice-Daily Merge Train prompts and the rulings on
-  #2456, received by 12:40, 12:50 and 12:49 EST on 2026-11-24, which replace
-  the train run of #1761 (with #2103's row timing, #2104's concurrent rows,
-  #2105's split rows and #2305's replay) that this file takes over.
-- One rule in one file, with the values in `project/`: the agreed file
-  layout on #2456, received by 12:54 EST on 2026-11-24.
-- The baseline rule and its Bugs: #2361 and #2362.
+- The two parts, their steps and the rules for both: the project's hourly
+  build and twice-daily merge procedures and the later rulings that replaced
+  the earlier train run (with its row timing, concurrent rows, split rows and
+  replay), which this file takes over.
+- One rule in one file, with the values in `project/`.
+- The baseline rule and its recorded defects.
 - The promotion script and the merged status: `scripts/train-promote`.

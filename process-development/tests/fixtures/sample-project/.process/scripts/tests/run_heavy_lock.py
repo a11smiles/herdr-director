@@ -1574,7 +1574,7 @@ class WrapperInterruptTests(TreeCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "the configured wrapper starts through test-slot, whose "
                          "runner calls setsid(): on macOS that workload has left the run's session, criterion 1's "
-                         "documented limitation (#1902)")
+                         "documented limitation")
     def test_a_killed_heavy_lock_keeps_the_slot_for_a_nested_workload_group_on_the_configured_wrapper(self):
         """#1902: the synthetic pnpm, in the configured wrapper's workload group, starts a worker in it that keeps
         no slot descriptor, waits for a go file and exits 0. SIGKILL goes to heavy-lock's own pid only; once the leader,
@@ -1816,7 +1816,7 @@ os.getsid = fixture_getsid
         code = self.killed(process)
         self.assertEqual((-9,) + self.expected(process.pid, command), (code,) + self.outcome(worker, release))
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "the Linux keeper is the child subreaper (#1902)")
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the Linux keeper is the child subreaper")
     def test_on_linux_a_killed_heavy_lock_keeps_the_slot_for_a_worker_that_left_the_session(self):
         """The worker calls setsid() and closes its descriptors; heavy-lock is killed before the command exits, so the
         keeper's exit report fails, and the command is reaped first."""
@@ -1829,7 +1829,7 @@ os.getsid = fixture_getsid
         self.wait_gone(leader)
         self.assertEqual((-9,) + self.expected(process.pid, command), (code,) + self.outcome(worker, release))
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "the Linux keeper is outside the group stop() kills (#1902)")
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the Linux keeper is outside the group stop() kills")
     def test_on_linux_stop_kills_the_command_group_and_the_keeper_keeps_the_slot_for_a_nested_group(self):
         """The command ignores SIGTERM, so stop() reaches its group SIGKILL; its worker, in a nested group, ignores
         SIGTERM and survives. heavy-lock, still alive after stop() returns, is then killed by its pid."""

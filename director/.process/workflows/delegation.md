@@ -42,6 +42,6 @@ small. This applies to every agent in every run, including scheduled loops that 
 
 ## Sources
 
-- Local models take bounded reading work so paid agents spend fewer tokens; their output is checked by
-  the agent or a script, never used as finished work: the product owner's local-inference plan,
-  2026-11-20 (Claude Code session in herdr-director).
+- Local models take bounded reading work so paid agents spend fewer tokens;
+  their output is checked by the agent or a script, never used as finished
+  work.

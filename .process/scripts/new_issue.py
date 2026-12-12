@@ -214,8 +214,8 @@ PARENTED = ("Requirement", "Task", "Question")  # the kinds that need a parent; 
 TYPE_LABELS = {"Bug": "bug", "Question": set_status.QUESTION_LABEL}
 OPTIONS = ("--kind", "--milestone", "--label", "--parent", "--blocked-by", "--tasks")
 ITERATION = ("%s: the iteration is computed from the kind, labels and parent, never supplied; only the product owner "
-             "sets one by hand on the project (#2312, #2335); nothing but a Task of a Requirement under work is placed "
-             "in the current iteration (#2337)")
+             "sets one by hand on the project; nothing but a Task of a Requirement under work is placed "
+             "in the current iteration")
 NOT_PLAIN = ("%s %s is not a plain issue number of " + set_status.REPOSITORY
              + " (a URL, another repository or any other form is refused)")
 CREATED = "Created #%d: %s"
@@ -267,7 +267,7 @@ FEATURE_STEP = "a Feature's iteration is its furthest Requirement's"
 QUESTION_STEP = "a Question's iteration is its parent's"
 # The refusal of anything but a Task of a Requirement whose parent is in the current iteration (#2337).
 CURRENT_ONLY = ("%s of #%d: the parent's iteration %s is the current iteration; nothing but a Task of a Requirement "
-                "under work is placed in it, only the product owner adds anything else (#2337)")
+                "under work is placed in it, only the product owner adds anything else")
 QUESTION_STATUSES = "Asked, Answered or Resolved"  # the Status a Question holds on the project (.process/workflows/questions.md)
 FEATURE_ATTEMPTS = 3  # the most reads the Feature step makes of a Feature before it gives up (another run keeps changing it)
 SUB_ISSUES_QUERY = """query($owner: String!, $name: String!, $number: Int!, $after: String) {
@@ -1436,7 +1436,7 @@ def check_feature_target(issue, furthest, ordered):
     """Raise a Failure before a Feature-step write targeting the current iteration (#2337)."""
     if is_current(furthest, ordered, today()):
         fail("%s's furthest Requirement's iteration %s is the current iteration; new-issue.sh never writes it "
-             "(nothing but a Task of a Requirement under work is placed in the current iteration, #2337)"
+             "(nothing but a Task of a Requirement under work is placed in the current iteration)"
              % (issue, furthest))
 
 
@@ -1835,7 +1835,7 @@ def verify_iteration_lookup(supplied_field):
     if difference is not None:
         print("new-issue: --many lookups.iterationField does not match the project's Iteration field (%s); "
               "the current iteration comes from the project, and nothing but a Task of a Requirement under work "
-              "is placed in it (#2337)" % difference[1], file=sys.stderr)
+              "is placed in it" % difference[1], file=sys.stderr)
         return 2
     return 0
 

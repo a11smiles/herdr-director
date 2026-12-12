@@ -91,25 +91,20 @@ Lane: High
 
 ## Sources
 
-- The lanes, the table, the lane rules and the highest-lane rule: this
-  repository's team-orchestration skill, "Risk lanes" section, at default
-  branch commit `660d34bc`, lines 65-99, which this file replaces.
+- The lanes, the table, the lane rules and the highest-lane rule: the earlier
+  team-orchestration skill's "Risk lanes" section, which this file replaces.
 - The architect's self-check and QA by lane: the project's top-level
   instructions, "Operations" (checks follow risk lanes).
-- Q-trivial-matrix: the product owner, approved at 19:34:30 EST on
-  2026-11-12 ("Q-trivial-matrix: approved"); recorded in
-  the originating project’s `wiki/decisions/ADR-0015-Reusable-Process-Kit.md`, item 2.
+- Q-trivial-matrix: trivial changes skip the matrix; recorded in the
+  project's decision record for the reusable process kit.
 - The `Lane:` line's form: the delivery check's `LANE` pattern (an optional
   list bullet, `Lane:`, optional spaces or tabs, then the lane word), which
   the commit check, where the project has one, reads in the same form
-  (I-commit-check, approved at 19:34:30 EST on 2026-11-12).
-- The `coaching` key and naming the key each optional part depends on: the
-  architect's ruling on QA's finding F16, received by 04:21 EST on
-  2026-11-13.
-- The commit check having no `project.json` key yet: the architect's
-  ruling, received by 04:36 EST on 2026-11-13; the task that builds the
-  commit check (#1752) adds its key.
-- Generic wording: the product owner, received by 20:00:14 EST on
-  2026-11-12: "make sure the instructions are clear but also can be applied
-  to (and not restrict) other projects that don't have the same constraints
-  or implications".
+  (I-commit-check).
+- The `coaching` key and naming the key each optional part depends on: an
+  architect ruling.
+- The commit check having no `project.json` key yet: an architect ruling; the
+  task that builds the commit check adds its key.
+- Generic wording: instructions stay clear and apply to other projects without
+  restricting them; a rule that needs an optional part of the configuration
+  applies only where the project has it.

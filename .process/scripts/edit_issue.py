@@ -233,7 +233,7 @@ def check_iteration(ordered, title, day, number=None):
             if (parent["Type"] == "Requirement" and set_status.QUESTION_LABEL not in parent["Labels"]
                     and parent["Iteration"] == current):
                 return
-        raise new_issue.Refusal("%s is the current iteration; only the product owner puts work into it (#2337). Moving "
+        raise new_issue.Refusal("%s is the current iteration; only the product owner puts work into it. Moving "
                                 "an issue out of it is allowed" % title)
 
 

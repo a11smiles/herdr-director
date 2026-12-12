@@ -29,7 +29,7 @@ Done is set after Complete
    `project.json` has `codex` and the tracker has those statuses.
 3. **Finding a premature Done.** A Done item whose change isn't merged, or
    that has no change, is premature. Where `project.json` has `tracker`, the
-   kit's done-guard, `scripts/done-guard` (#1762), finds them. Report each one
+   kit's done-guard, `scripts/done-guard`, finds them. Report each one
    to the product owner.
 4. **Names come from `project.json`.** The product owner, the reviewer and
    every other role are named here by role. The people or harnesses that
@@ -49,27 +49,21 @@ Done is set after Complete
 ## Sources
 
 - Done means merged, set only by the product owner, and Ready as the
-  reviewer's acceptance (conditions 1 and 2, rule 2): this project's
+  reviewer's acceptance (conditions 1 and 2, rule 2): the earlier
   backlog-management skill, "Status", whose Done and Ready rows this file
   replaces, and its team-orchestration skill, step 10.
 - Done closes the item, so it comes only after the merge (rule 1): the
-  product owner's observation, relayed by the architect for this task.
-- Parents (condition 3): the product owner, received by 18:37:29 EST on
-  2026-11-12: "for future reference **NEVER** work on the parent issue
-  (Feature, Bug, Requirement, or Task). Always work on the child issues. The
-  parent is finished when the children are finished."
-- The done-guard (rule 3): the product owner, approved at 19:34:30 EST on
-  2026-11-12: "I-done-guard: approved", a check that lists Done items whose
-  change isn't merged.
-- The merge commit cited at Done, never required at Complete (condition 1):
-  the product owner, received by 12:18:59 EST on 2026-11-24: "it must be
-  Complete *before* it reaches the train. If it's not complete, the train
-  never picks it up" (#2450).
-- Merged, set only by Codex after the train merge is verified (rule 5): the
-  product owner's rulings on #2456, received by 12:49 EST on 2026-11-24; and
-  2026-11-17: "for all Ready issues that are successfully merged into
-  `main`, their status should be updated to "Merged"".
-- Generic wording: the product owner, received by 20:00:14 EST on
-  2026-11-12: "make sure the instructions are clear but also can be applied
-  to (and not restrict) other projects that don't have the same constraints
-  or implications".
+  product owner's observation, relayed by the architect.
+- Parents (condition 3): never work on the parent issue (Feature, Bug,
+  Requirement or Task); work on the child issues. The parent is finished when
+  the children are finished.
+- The done-guard (rule 3): a check that lists Done items whose change isn't
+  merged.
+- The merge commit cited at Done, never required at Complete (condition 1): an
+  item must be Complete before it reaches the train.
+- Merged, set only by the reviewer after the train merge is verified (rule 5):
+  for all Ready issues that are successfully merged into the default branch,
+  the status is updated to the merged status.
+- Generic wording: instructions stay clear and apply to other projects without
+  restricting them; a rule that needs an optional part of the configuration
+  applies only where the project has it.
