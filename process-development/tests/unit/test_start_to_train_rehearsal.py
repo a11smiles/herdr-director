@@ -47,7 +47,7 @@ def launches(rehearsal):
 
 class Journey(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir="/tmp")
+        self.temp = tempfile.TemporaryDirectory(dir="/tmp", ignore_cleanup_errors=True)
         self.addCleanup(self.temp.cleanup)
         self.rehearsal = Rehearsal(self.temp.name, SOURCE)
 
