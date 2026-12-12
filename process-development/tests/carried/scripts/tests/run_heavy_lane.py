@@ -1622,6 +1622,8 @@ class StopGuardTests(StopCase):
         self.ended("g")
         slot = os.path.join(self.lock_dir, "slot-1")
         held = [os.stat(slot).st_dev, os.stat(slot).st_ino]
+        keep = os.open(slot, os.O_RDONLY)  # the old file stays alive, so no filesystem can hand its inode to the successor
+        self.addCleanup(os.close, keep)
         os.unlink(slot)
         successor = self.detached("next", slot=1, session="session-2")
         descriptor = os.open(slot, os.O_WRONLY)
