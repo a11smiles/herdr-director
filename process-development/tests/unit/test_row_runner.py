@@ -48,7 +48,8 @@ class RowShapeTests(RowRunnerBase):
         project = {"heavyRuns": {"wrapper": "wrap"},
                    "codex": {"checkoutSqlRowTools": True, "portOffsetVariable": "OFFSET",
                              "exclusiveRowGroups": {"db": ["a", "b"], "ui": ["b"]}},
-                   "matrixFixture": {"projectScript": "tools/fixture"}}
+                   "matrixFixture": {"projectScript": "tools/fixture"},
+                   "testEnvironment": {"supervisor": "tools/test-environment"}}
         a = self.row("a", project, heavy=True, cwd="sub")
         self.assertEqual((a.wrapper, a.cwd, a.offset_variable, a.checkout_sql_tools), ("wrap", "sub", "OFFSET", False))
         self.assertEqual(a.test_environment, "tools/test-environment")
@@ -113,7 +114,8 @@ class LaunchPathTests(RowRunnerBase):
         step = [os.path.join(co, rr["ROW_RUNNER"]), "on-fixture", "--"]
         self.assertEqual(argv, ["/co/wrap", os.path.join(co, rr["TEST_ENVIRONMENT"]), "train", "--task", "db"] + step
                          + timed("db") + ["/co/wrap", "dbtest"])
-        local = dict(project, codex={"checkoutSqlRowTools": True}, matrixFixture={"projectScript": "tools/fixture"})
+        local = dict(project, codex={"checkoutSqlRowTools": True}, matrixFixture={"projectScript": "tools/fixture"},
+                     testEnvironment={"supervisor": "tools/test-environment"})
         argv, _, _ = rr["launch"](self.row("db2", local, sql=True, heavy=True, command=["t"]), co, record, None, {})
         self.assertEqual(argv[1:5], ["/co/tools/test-environment", "train", "--task", "db2"])
         self.assertEqual(argv[5:8], ["/co/.process/scripts/row-runner", "on-fixture", "--"])

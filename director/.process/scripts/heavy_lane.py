@@ -20,7 +20,7 @@ Because this script runs outside the sandbox, what it runs must not be writable 
 place what the harness settings (SETTINGS, fixed) must write-protect, and refuses, exit 2 naming each missing entry,
 running nothing and loading no project script, unless each is there (protection_refusal): its scripts folder, project.json
 and project folder under KIT, each in sandbox.filesystem.denyWrite with its Edit rule in permissions.deny, and a
-protected folder above every script path a listed command names (python3 tools/x.py). project.json can add entries
+protected folder above every script path a listed command names (python3 tools/x.py, tools being scripts.projectFolder). project.json can add entries
 (sandbox.writeProtected) and never remove one, and the check is never skipped. A wrapper at an old path execs this file
 in its own namespace with KIT set to the kit folder, FORCED_SCRIPT to the project script and EXTRA_PROTECTED to its own
 folder.
@@ -133,7 +133,8 @@ FORCED_SCRIPT = globals().get("FORCED_SCRIPT")  # a wrapper's project script, wh
 EXTRA_PROTECTED = globals().get("EXTRA_PROTECTED") or []  # entries a wrapper's own place needs protected too
 SETTINGS = ".claude/settings.json"  # the harness's settings file, fixed: project.json never names it
 SCRIPT_SUFFIX = re.compile(r"[^/]+\.(?:py|sh|js|mjs|cjs|rb|pl)")  # a bare word that names a script file
-PROJECT_FOLDER = "project"  # under KIT: the only folder heavyRuns.projectScript may name a file in
+PROJECT_FOLDER = "project"  # under KIT: a folder heavyRuns.projectScript may name a file in
+REPO_FOLDER = "tools"  # scripts.projectFolder of project.json: the repository folder of project-owned scripts, the other one
 SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # a project name, or a pool value: one plain folder-name part
 SAFE_VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 PLACEHOLDER = "<relative path>"
@@ -316,12 +317,22 @@ def read_sandbox(data):
     return list(entries)
 
 
+def read_repo_folder(data):
+    """scripts.projectFolder of project.json, the repository folder of project-owned scripts (default "tools"): one plain
+    folder name other than project; else a Failure."""
+    found = data.get("scripts")
+    name = found.get("projectFolder", "tools") if isinstance(found, dict) else "tools"
+    if not isinstance(name, str) or not RELATIVE.fullmatch(name) or "/" in name or name in (PROJECT_FOLDER, ".process", ".", ".."):
+        raise Failure("project.json scripts.projectFolder must be one plain folder name other than project")
+    return name
+
+
 def script_name(name):
     """`name`, heavyRuns.projectScript, when it is a relative path of plain parts under project/; else a Failure."""
     parts = name.split("/") if isinstance(name, str) else []
-    if (len(parts) < 2 or parts[0] not in (PROJECT_FOLDER, "tools") or not all(part and part not in (".", "..") for part in parts)
+    if (len(parts) < 2 or parts[0] not in (PROJECT_FOLDER, REPO_FOLDER) or not all(part and part not in (".", "..") for part in parts)
             or not RELATIVE.fullmatch(name)):
-        raise Failure("project.json heavyRuns.projectScript must be a file name under project/ or tools/")
+        raise Failure("project.json heavyRuns.projectScript must be a file name under project/ or %s/" % REPO_FOLDER)
     return name
 
 
@@ -331,7 +342,7 @@ def load_hooks(name):
     if name is None:
         return {}
     parts = name.split("/")
-    base = os.path.dirname(KIT) if parts[0] == "tools" else KIT
+    base = os.path.dirname(KIT) if parts[0] == REPO_FOLDER else KIT
     path = os.path.join(base, *parts)
     try:
         if os.path.realpath(path) != os.path.join(os.path.realpath(base), *parts) or not stat.S_ISREG(
@@ -357,8 +368,9 @@ def pool_lock_name(value):
 def configure(path=None):
     """Reads project.json (the one beside KIT's scripts, or `path`) into this module's state and returns ERROR: None
     when it is used, else why it isn't (nothing is changed then but ERROR)."""
-    global FILTERS, ERROR, SKIPPED, SLOTS, WAIT, COMMANDS, OPT_IN, WRITE_PROTECTED, SCRIPT, HOOKS, POOL_VARIABLE, POOL, POOLS
+    global FILTERS, ERROR, SKIPPED, SLOTS, WAIT, COMMANDS, OPT_IN, WRITE_PROTECTED, SCRIPT, HOOKS, POOL_VARIABLE, POOL, POOLS, REPO_FOLDER
     global POOL_REFUSED, LOCK_NAME, NAME, SUITE, SUITE_USE, REVIEWER_ENV
+    previous_folder = REPO_FOLDER
     try:
         suite = (), ""
         data = read_json(path or os.path.join(KIT, "project.json"))
@@ -377,6 +389,7 @@ def configure(path=None):
         name = data.get("name", slug.rsplit("/", 1)[-1] if isinstance(slug, str) else None)
         if not isinstance(name, str) or not SAFE_NAME.fullmatch(name):
             raise Failure("project.json name must be a plain name of letters, digits, - and _")
+        REPO_FOLDER = read_repo_folder(data)
         runs = section(data, "heavyRuns")
         skipped, script = [], FORCED_SCRIPT
         if runs is None:
@@ -393,6 +406,7 @@ def configure(path=None):
             skipped.append("codex.environment")
         protected = read_sandbox(data)
     except Failure as error:
+        REPO_FOLDER = previous_folder
         ERROR = str(error)
         return ERROR
     NAME, ERROR, SKIPPED, SLOTS, WAIT, COMMANDS, OPT_IN, WRITE_PROTECTED = name, None, skipped, slots, wait, commands, \
@@ -930,7 +944,7 @@ def required():
     kit = os.path.basename(KIT)
     pairs = [("./%s/scripts" % kit, "Edit(/%s/scripts/**)" % kit), ("./%s/project.json" % kit, "Edit(/%s/project.json)" % kit),
              ("./%s/project" % kit, "Edit(/%s/project/**)" % kit)]
-    if SCRIPT and SCRIPT.startswith("tools/"):
+    if SCRIPT and SCRIPT.startswith(REPO_FOLDER + "/"):
         installed = os.path.dirname(SCRIPT_FOLDER)
         pairs = [("./%s/project.json" % kit, "Edit(/%s/project.json)" % kit),
                  (installed, "Edit(/%s/**)" % installed)]
@@ -984,7 +998,7 @@ def protection_refusal():
             denied = denied + listed(local, "sandbox", "filesystem", "denyWrite")
             rules = rules + listed(local, "permissions", "deny")
     pairs = required()
-    if SCRIPT and SCRIPT.startswith("tools/"):
+    if SCRIPT and SCRIPT.startswith(REPO_FOLDER + "/"):
         pairs.append(("./" + SCRIPT, "Edit(/" + SCRIPT + ")"))
     missing = ["%s in sandbox.filesystem.denyWrite" % entry for entry, rule in pairs if entry not in denied]
     missing += ["%s in permissions.deny" % rule for entry, rule in pairs if rule and rule not in rules]
@@ -1008,7 +1022,7 @@ def readonly_worker_files():
     project = "/workspace"
     names = {KIT + "/project.json", "/run/process-kit", SCRIPT_FOLDER}
     if SCRIPT:
-        names.add(os.path.join(project if SCRIPT.startswith("tools/") else KIT, script_name(SCRIPT)))
+        names.add(os.path.join(project if SCRIPT.startswith(REPO_FOLDER + "/") else KIT, script_name(SCRIPT)))
     names.update(os.path.join(project, name) for name in command_paths())
     for entry in list(EXTRA_PROTECTED) + list(WRITE_PROTECTED):
         if entry.startswith("./"):
