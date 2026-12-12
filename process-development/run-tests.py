@@ -75,7 +75,7 @@ def main():
         shutil.copytree(source.parent/".process",root/"kit")
         shutil.copytree(source/"tests",root/"tests",ignore=shutil.ignore_patterns("__pycache__","*.pyc"))
         shutil.copytree(source/"packaging",root/"packaging")
-        if args.suite in ("integration","offline","all"):
+        if args.suite in ("unit","integration","offline","all"):
             (root/"director/bin").mkdir(parents=True)
             for helper in ("director-start", "director-session", "director-ask"):
                 shutil.copy2(source.parent/"director/bin"/helper, root/"director/bin"/helper)
