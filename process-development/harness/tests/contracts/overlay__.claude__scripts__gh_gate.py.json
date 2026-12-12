@@ -1,0 +1,7 @@
+{
+  "entry": ".claude/scripts/gh_gate.py",
+  "nativeSuite": "run_gh_gate.py",
+  "nativeCases": 278,
+  "unavailableStatus": 127,
+  "unavailableMessage": "gh-gate: gh not found"
+}

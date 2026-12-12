@@ -1,0 +1,7 @@
+{
+  "entry": ".claude/scripts/capture_screens.mjs",
+  "nativeSuite": "run_capture_screens.py",
+  "nativeCases": 29,
+  "invalidStatus": 64,
+  "usage": "usage: node capture_screens.mjs"
+}

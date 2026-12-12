@@ -1,0 +1,59 @@
+{
+  "issue": 2818,
+  "requirement": 2817,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a pinned source tree, when comparing the generated map to actual paths in both layouts, then detect missing, duplicate or lost retained entries, missing delegates, wrong config selection and stale-pin changes.",
+      "receiptKey": "criterion/2818/1/c82dce11bbd07d00d8260a724c88ac5eee14649d98946c930c0610a35ae09943",
+      "scenarios": [
+        {
+          "case": "test_move_inventory.MoveInventoryTests.test_project_move_map_and_relocated_archives_pass_their_native_checks",
+          "fixture": "tests/project_adoption/test_move_inventory.py"
+        },
+        {
+          "case": "test_audit_sources.MigrationAuditTests.test_inventory_captures_both_git_revisions_and_the_literal_caller",
+          "fixture": "tests/project_adoption/test_audit_sources.py"
+        },
+        {
+          "case": "test_plan_prerequisites.PlanPrerequisiteTests.test_2732_review_reports_both_failures_and_accepts_the_measured_admission_and_layouts",
+          "fixture": "tests/unit/test_plan_prerequisites.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a relocated archive, when running extraction from the documented directory, then the original member extracts the expected bytes; changing only the member fails. Preserve archive hashes.",
+      "receiptKey": "criterion/2818/2/385d990bcead3a460667a83d1ea07b143211cd74cc8e42978927a064cced46cc",
+      "scenarios": [
+        {
+          "case": "test_move_inventory.MoveInventoryTests.test_documented_extraction_selects_the_original_member_and_checks_its_bytes",
+          "fixture": "tests/project_adoption/test_move_inventory.py"
+        },
+        {
+          "case": "test_move_inventory.MoveInventoryTests.test_project_move_map_and_relocated_archives_pass_their_native_checks",
+          "fixture": "tests/project_adoption/test_move_inventory.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given a migrated approval for an exact renamed path, when running conform, gate and preflight, then that edit succeeds and an unrelated edit fails. Verify legacy histories, detached checkout, old links and admission behavior using the corresponding #2794/#2732 regression fixtures. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2818/3/19bf31ab84f8efe7988e3358dc218331476d8b6f994a4af5b136fe77ec673eca",
+      "scenarios": [
+        {
+          "case": "test_move_inventory.MoveInventoryTests.test_old_approval_authorizes_only_the_committed_move_through_conform_gate_and_preflight",
+          "fixture": "tests/project_adoption/test_move_inventory.py"
+        },
+        {
+          "case": "test_plan_prerequisites.PlanPrerequisiteTests.test_2732_review_reports_both_failures_and_accepts_the_measured_admission_and_layouts",
+          "fixture": "tests/unit/test_plan_prerequisites.py"
+        },
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_existing_task_without_a_pr_recovers_the_native_record_without_spending_a_review",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        }
+      ]
+    }
+  ]
+}

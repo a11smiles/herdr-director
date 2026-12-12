@@ -1,0 +1,9 @@
+{
+  "entry": ".claude/scripts/export-tree.sh",
+  "argv": [
+    "--unknown"
+  ],
+  "status": 2,
+  "channel": "stderr",
+  "usage": "usage: export-tree.sh"
+}

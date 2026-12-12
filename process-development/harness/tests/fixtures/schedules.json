@@ -1,0 +1,35 @@
+{
+  "policy": {
+    "timezone": "America/Los_Angeles",
+    "jobs": {
+      "train-promotion": {
+        "group": "train",
+        "hours": [
+          1
+        ],
+        "minutes": [
+          30
+        ],
+        "oncePerWallTime": true
+      }
+    }
+  },
+  "instants": [
+    {
+      "utc": "2026-11-01T08:30:00+00:00",
+      "jobs": [
+        "train-promotion"
+      ]
+    },
+    {
+      "utc": "2026-11-01T09:30:00+00:00",
+      "jobs": []
+    },
+    {
+      "utc": "2026-11-02T09:30:00+00:00",
+      "jobs": [
+        "train-promotion"
+      ]
+    }
+  ]
+}

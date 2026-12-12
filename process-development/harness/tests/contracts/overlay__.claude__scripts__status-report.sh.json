@@ -1,0 +1,9 @@
+{
+  "entry": ".claude/scripts/status-report.sh",
+  "argv": [
+    "--unknown"
+  ],
+  "status": 1,
+  "channel": "stderr",
+  "usage": "usage: status-report.sh"
+}

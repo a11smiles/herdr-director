@@ -1,0 +1,17 @@
+{
+  "issue": 3024,
+  "requirement": 3024,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given `.process/scripts/governor decide` with a Codex run that emits `thread.started` and then exceeds the Governor's timeout, when the command fails as unavailable, then the session hint for that thread ID names `codex-governor`, and no ruling is recorded.",
+      "receiptKey": "criterion/3024/1/0c7f3467cb324c335839c642466d2cb500314889cd58d7e373aeffd48ab6d109",
+      "scenarios": [
+        {
+          "case": "test_native_governor.PublicGovernorTests.test_timeout_keeps_session_attribution_without_a_case_ruling",
+          "fixture": "tests/unit/test_native_governor.py"
+        }
+      ]
+    }
+  ]
+}

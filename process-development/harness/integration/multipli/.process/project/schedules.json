@@ -1,0 +1,13 @@
+{
+  "timezone": "America/New_York",
+  "jobs": {
+    "completed-work-review": {"group":"train","minutes":[0]},
+    "train-build": {"group":"train","minutes":[17]},
+    "train-promotion": {"group":"train","minutes":[30],"hours":[1,13],"oncePerWallTime":true},
+    "review-repair": {"group":"session-timers","minutes":[11,41]},
+    "progress": {"group":"session-timers","minutes":[17]},
+    "coaching": {"group":"session-timers","minutes":[43],"hours":[9]},
+    "question-sweep": {"group":"session-timers","minutes":[53]},
+    "stall-watchdog": {"group":"session-timers","minutes":[7,37]}
+  }
+}

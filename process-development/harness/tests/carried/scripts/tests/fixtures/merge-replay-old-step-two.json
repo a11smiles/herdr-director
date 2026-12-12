@@ -1,0 +1,225 @@
+{
+  "about": "A recorded run of the pre-change workflow, step 2 of .process/adapters/codex/full-matrix.md at 33eec02ea, on the recorded cases: create the train branch from the main branch's current head, merge each recorded PR head onto it in turn, list each PR as included. Every merge said `Already up to date.` (exit 0), and every head was still listed as included: the false positive of #2347, #2247 and #2185. TestPreChangeWorkflow reruns the procedure and compares it with this file.",
+  "command": [
+    "git checkout -b <train branch> <the main branch's current head>",
+    "git merge --no-edit <recorded PR head>   (once per recorded head, in order)"
+  ],
+  "cases": [
+    {
+      "id": "PR #2347",
+      "train_before": "main already holds train #2346",
+      "merges": [
+        {
+          "pr": 2123,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2124,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2126,
+          "exit": 0,
+          "output": "Already up to date."
+        }
+      ],
+      "included": [
+        2123,
+        2124,
+        2126
+      ]
+    },
+    {
+      "id": "PR #2247",
+      "train_before": "main already holds train #2230",
+      "merges": [
+        {
+          "pr": 2056,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2058,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2069,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2112,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2120,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2144,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2202,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2203,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2206,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2215,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2225,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2234,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2235,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2236,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2238,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2239,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2245,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2246,
+          "exit": 0,
+          "output": "Already up to date."
+        }
+      ],
+      "included": [
+        2056,
+        2058,
+        2069,
+        2112,
+        2120,
+        2144,
+        2202,
+        2203,
+        2206,
+        2215,
+        2225,
+        2234,
+        2235,
+        2236,
+        2238,
+        2239,
+        2245,
+        2246
+      ]
+    },
+    {
+      "id": "PR #2185",
+      "train_before": "main already holds train #2140",
+      "merges": [
+        {
+          "pr": 2053,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2054,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2057,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2073,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2082,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2083,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2092,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2095,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2111,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2121,
+          "exit": 0,
+          "output": "Already up to date."
+        },
+        {
+          "pr": 2127,
+          "exit": 0,
+          "output": "Already up to date."
+        }
+      ],
+      "included": [
+        2053,
+        2054,
+        2057,
+        2073,
+        2082,
+        2083,
+        2092,
+        2095,
+        2111,
+        2121,
+        2127
+      ]
+    }
+  ]
+}

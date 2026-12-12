@@ -1,0 +1,7 @@
+{
+  "entry": ".claude/scripts/delivery-check.sh",
+  "argv": [],
+  "status": 1,
+  "channel": "stderr",
+  "usage": "usage: delivery-check.sh"
+}

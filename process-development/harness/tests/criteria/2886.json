@@ -1,0 +1,78 @@
+{
+  "issue": 2886,
+  "requirement": 2885,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given an authorized standing direction, when the Director accepts it, then persist its exact instruction, source, scope, effective order and supersession in an authoritative project-owned location discoverable from the Director entry. A one-task authorization remains limited to its specified action. Verify the write by reading it back.",
+      "receiptKey": "criterion/2886/1/a05dab25ead5b066b638c4eefe3dab11c6fdf3fa1f8f3d9d9f8533d4f1853280",
+      "scenarios": [
+        {
+          "case": "test_directions.DirectionTests.test_owner_can_supersede_only_the_named_scope_and_retry_the_same_write",
+          "fixture": "tests/unit/test_directions.py"
+        },
+        {
+          "case": "test_directions.DirectionTests.test_host_entry_reads_back_signed_project_instruction_after_a_fresh_invocation",
+          "fixture": "tests/unit/test_directions.py"
+        },
+        {
+          "case": "test_director_channel.DirectorChannelTests.test_director_can_read_but_cannot_author_an_owner_instruction",
+          "fixture": "tests/unit/test_director_channel.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given the current Director role, project config, tracker procedures, operational briefs, coaching and active written owner rulings, when reconciling existing instructions, then give each applicable instruction one canonical source or a sourced supersession. Record any unresolved conflict for authorized disposition without inventing a rule. A fresh session enforces the effective instructions with prior chat and temporary briefs unavailable.",
+      "receiptKey": "criterion/2886/2/a1625cce2630716dfe4e7ba9dd2c1180a92c12bc7d55988b21b8d6ff0bfb6418",
+      "scenarios": [
+        {
+          "case": "test_director_container.DirectorContainerTests.test_registered_owner_runs_start_and_recovers_after_service_restart",
+          "fixture": "tests/integration/test_director_container.py"
+        },
+        {
+          "case": "test_instruction_sources.InstructionSourceTests.test_cold_worker_receives_published_sources_and_enforces_protected_files_and_test_admission",
+          "fixture": "tests/integration/test_instruction_sources.py"
+        },
+        {
+          "case": "test_directions.DirectionTests.test_conflicting_scoped_sources_require_owner_supersession_before_dispatch",
+          "fixture": "tests/unit/test_directions.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given an isolated checkout with no original sessions or live backlog, when running the incident fixtures, then record a baseline failing assertion and passing candidate using the normal entry point. Include launch mode, slot limits, test admission, review authority, protected files, owner holds and release conditions. Check the effective values against source decisions. Generate worker briefs from those effective instructions.",
+      "receiptKey": "criterion/2886/3/8194cc564f527bf6139f0dabe2c5417d0886a31839df26abb5a9278f8cb296b7",
+      "scenarios": [
+        {
+          "case": "test_director_container.DirectorContainerTests.test_registered_owner_runs_start_and_recovers_after_service_restart",
+          "fixture": "tests/integration/test_director_container.py"
+        },
+        {
+          "case": "test_instruction_sources.InstructionSourceTests.test_cold_worker_receives_published_sources_and_enforces_protected_files_and_test_admission",
+          "fixture": "tests/integration/test_instruction_sources.py"
+        },
+        {
+          "case": "test_director_launch_recovery.DirectorLaunchRecoveryTests.test_resume_reconciles_before_and_after_transport_without_a_second_worker",
+          "fixture": "tests/integration/test_director_launch_recovery.py"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "criterion": "Given a durable handoff that records a one-use review authorization and an unresolved placement decision, when a fresh Director starts after the review has been consumed and placement has been verified, then issue zero duplicate review calls and zero requests for the settled decision. Use the persisted review history and the tracker read-back as evidence. Keep the original decision in history. A separate owner hold with an unmet release condition must still be enforced. Run this fixture twice through the normal resume entry with empty chat history. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2886/4/5211d4974695d82d9138c1ea2aa1e6ef9e566fbd307c8da909fb3f247415d06b",
+      "scenarios": [
+        {
+          "case": "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+          "fixture": "tests/integration/test_director_split.py"
+        },
+        {
+          "case": "test_task_create.TaskCreationTests.test_full_native_parent_routes_creation_and_linking_to_one_owner_decision_before_any_write",
+          "fixture": "tests/unit/test_task_create.py"
+        }
+      ]
+    }
+  ]
+}

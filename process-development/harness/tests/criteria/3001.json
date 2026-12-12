@@ -1,0 +1,36 @@
+{
+  "issue": 3001,
+  "requirement": 3001,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a `revise` that is recording a review, when `plan-review finding` or `conform` runs concurrently for the same issue, then both changes are in the record afterwards.",
+      "receiptKey": "criterion/3001/1/3e04761e43e4e1a856e3a7ed916b891054308e70ee9368e95f2c6656c2f3474d",
+      "scenarios": [
+        {
+          "case": "test_native_review_record.NativeWriterTests.test_mutating_commands_share_the_plan_review_issue_lock",
+          "fixture": "tests/unit/test_native_review_record.py"
+        },
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_native_slow_revision_preserves_racing_finding_conformance_and_final_rejection",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given an issue whose fifth revision was just rejected, when a concurrent `finding` or `conform` write races that record write, then the rejection is still in the record and the next attempt escalates without asking Codex.",
+      "receiptKey": "criterion/3001/2/45f30aa696a71831518daa6ab4f7b0ced1b73cdea3e02fa6ba8824744b9f0021",
+      "scenarios": [
+        {
+          "case": "test_native_review_record.NativeWriterTests.test_mutating_commands_share_the_plan_review_issue_lock",
+          "fixture": "tests/unit/test_native_review_record.py"
+        },
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_native_slow_revision_preserves_racing_finding_conformance_and_final_rejection",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# File a Bug and a Task child per failing test for each baseline failure that no open Bug tracks, from baseline-compare's
+# --json file. Usage: baseline-bugs --detail <baseline-compare --json file> [--json <file>]
+# The logic is in baseline-bugs.py; its docstring is the only definition (inputs, output lines, checks, exit codes).
+exec python3 -I -B "$(dirname "$0")/baseline-bugs.py" "$@"

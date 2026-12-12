@@ -1,0 +1,32 @@
+---
+paths:
+  - "api/**/*.cs"
+  - "shared/**/*.cs"
+  - "**/*.csproj"
+  - "**/*.sln"
+  - "**/*.slnx"
+  - "**/Directory.Build.props"
+  - "**/Directory.Build.targets"
+  - "**/Directory.Packages.props"
+---
+
+- Follow the red-green-refactor steps in `CLAUDE.md`.
+- Every class and method has a single responsibility. Split any that do more than one thing. Never mix business rules, persistence, HTTP and provider calls.
+- Don't duplicate code. Reuse or extract shared logic instead of copying it. Entitlements, pricing, license capacity and error codes each have one implementation in `shared/`; search before writing.
+- Functions in `api/` only bind, validate, authorize and call `shared/`. multipli business rules and their Dapper, Cosmos DB and Redis implementations live in `shared/`.
+- `shared/` never references `api/`.
+- Target `net10.0`. Name namespaces and projects `Multipli.*`.
+- Add a variant (content type, code type, access source, provider) as a new implementation, not a new `switch` or `if` branch.
+- Never throw `NotImplementedException` or `NotSupportedException` from an interface member.
+- Interfaces contain only the members their consumers call.
+- Business rules define their interfaces (clock, payments, identity, repositories, cache) and never reference Azure Functions, HTTP, Dapper, Cosmos DB, Redis, Stytch or payment SDK types. Use constructor injection only.
+- Dapper queries are parameterized and list columns explicitly. Never build SQL by concatenation or interpolation, and never `SELECT *`. Wrap related writes in one transaction.
+- Data with invariants across records (licenses, orders, codes) lives in Azure SQL. Cosmos DB holds unstructured data only.
+- Never authorize, check license capacity or make payment decisions from Redis. Scope cache keys to the user or group, and invalidate on write.
+- Unit tests have no I/O: use a fake clock and in-memory fakes. HTTP, authorization and persistence get integration tests.
+- Name tests `{MethodUnderTest}_{WhatIsBeingTested}_{ExpectedResultOrAction}`, for example `CorrelationContext_Create_WithoutId_GeneratesId`:
+  - Always all three parts, never two (`SomeSetter_IsNotSet_ReturnsNull`).
+  - `MethodUnderTest` matches the method name exactly, including `Async`.
+  - A unit test covers exactly one method. A test that exercises several methods is an integration test; split such unit tests and fix their harnesses.
+  - No tracking tags (issue, task or designer references) in names.
+- Never bind persistence entities from request data. Never log tokens, card details or private content.

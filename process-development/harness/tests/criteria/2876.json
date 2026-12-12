@@ -1,0 +1,62 @@
+{
+  "issue": 2876,
+  "requirement": 2875,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given an approved plan, when conformance identifies a defect covered by its criteria and approved files, then route the concrete failing check to the implementation owner under that approval. Refuse creation of a newer plan version for an evidence clarification or an in-scope fix.",
+      "receiptKey": "criterion/2876/1/fd5b4e6c726d4ea7bab8a6804a106a0cd40598132aa0e222d0f7adb29c03f910",
+      "scenarios": [
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_2804_evidence_clarification_keeps_v4_and_the_corrected_generator_reaches_conformance",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        },
+        {
+          "case": "test_broker.BrokerTests.test_governor_return_needs_independent_current_evidence_before_one_new_correction",
+          "fixture": "tests/unit/test_broker.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given an actual change to accepted scope, when replacing the plan, then require an explicit recorded scope decision before submitting a successor. A rejected successor never authorizes delivery or silently reactivates an earlier approval. Existing inconsistent histories enter a recorded recovery decision.",
+      "receiptKey": "criterion/2876/2/35f07b3004498ac86efab1808c04a2498aec677b2dbc3213d114d46553014568",
+      "scenarios": [
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_2804_evidence_clarification_keeps_v4_and_the_corrected_generator_reaches_conformance",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        },
+        {
+          "case": "test_broker.BrokerTests.test_scope_authority_can_replace_only_materially_changed_scope_and_retains_the_fifth_turn_limit",
+          "fixture": "tests/unit/test_broker.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given the incident regression, when exercising the normal entry point, then capture the failing behavior before implementation and the passing result afterward. Replay #2804 from approved v4. Show an in-scope generator correction can reach conformance without v5. Show a real scope change needs a successor. Replay the existing rejected-v5 history and assert the gate fails closed until authorized recovery.",
+      "receiptKey": "criterion/2876/3/a3bf8f67db6328340686db8d4759984efae0459e0433bb9f1290101d40942218",
+      "scenarios": [
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_2804_evidence_clarification_keeps_v4_and_the_corrected_generator_reaches_conformance",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        },
+        {
+          "case": "test_broker.BrokerTests.test_scope_authority_can_replace_only_materially_changed_scope_and_retains_the_fifth_turn_limit",
+          "fixture": "tests/unit/test_broker.py"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "criterion": "Given a reviewer-requested proof under an approved plan, when the Director assigns that proof, then explicitly record whether it is a disposable reproduction or a permanent regression required by an existing criterion. Keep the red/green evidence. A temporary deadline used to bound the probe cannot silently become a product timing requirement in the final diff. A genuinely required retained test still goes through conformance. Exercise both paths with the #2808 pipe-timeout scenario. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2876/4/f81340d457528627f35d7639251ce710b13934416a7fd86fd19f6271acdce4de",
+      "scenarios": [
+        {
+          "case": "test_worker_receipts.WorkerReceiptTests.test_2808_pipe_proof_preserves_the_temporary_deadline_or_delivers_the_required_regression",
+          "fixture": "tests/unit/test_worker_receipts.py"
+        }
+      ]
+    }
+  ]
+}

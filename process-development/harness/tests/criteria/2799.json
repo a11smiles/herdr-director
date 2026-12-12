@@ -1,0 +1,82 @@
+{
+  "issue": 2799,
+  "requirement": 2793,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given two rejections or an unavailable verdict, when any caller attempts another automatic review, then stop before the reviewer call and transfer the actual evidence to the Director for active resolution. Verify one acknowledged recovery assignment even after retries or restart.",
+      "receiptKey": "criterion/2799/1/1d1b6f7f7f1d2d6d88d99e393aa5ce9a9893425bf96b163b38ef8004e121c439",
+      "scenarios": [
+        {
+          "case": "test_adjudication.AdjudicationTests.test_director_cli_accepts_governed_rejection_once_and_preserves_the_last_plan",
+          "fixture": "tests/unit/test_adjudication.py"
+        },
+        {
+          "case": "test_monitor.MonitorTests.test_finished_reviewer_without_verdict_assigns_one_decision_without_another_turn",
+          "fixture": "tests/unit/test_monitor.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a Director-authorized bounded correction, when its review completes, then deliver the result to the decision owner exactly once. On rejection, immediately activate scope adjudication. Route an independent split to its actual worker or a reserved decision to the authorized decision-maker. The issue always retains an accountable next action.",
+      "receiptKey": "criterion/2799/2/7fc768f298e07763023f123aebc5f3c46686f1ff3f798541e73ea3945c13d984",
+      "scenarios": [
+        {
+          "case": "test_director_split.DirectorSplitTests.test_director_selects_the_runner_fix_and_inventory_under_the_original_limits",
+          "fixture": "tests/integration/test_director_split.py"
+        },
+        {
+          "case": "test_owner_alert.OwnerAlertTests.test_one_real_alert_survives_restart_and_keeps_the_answer_private",
+          "fixture": "tests/integration/test_owner_alert.py"
+        },
+        {
+          "case": "test_adjudication.AdjudicationTests.test_director_cli_accepts_governed_rejection_once_and_preserves_the_last_plan",
+          "fixture": "tests/unit/test_adjudication.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given concurrent workers, retries, restart, branch rename or a new handoff, when exercising submit/revise/start/delivery, then pending work cannot reset the allowance, duplicate a handoff or enter implementation without approval. Preserve the cumulative #2791 escalation. Verify first-pass and corrected approvals still proceed.",
+      "receiptKey": "criterion/2799/3/b9195f62912aa27ca2cb50eff72f93882a5581dc847546751517a03c6427344c",
+      "scenarios": [
+        {
+          "case": "test_racing_reviewers.RacingReviewerTests.test_two_hosts_compete_for_last_slot",
+          "fixture": "tests/integration/test_racing_reviewers.py"
+        },
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_1962_pinned_native_history_preserves_its_rejections_across_approval_and_restart",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        },
+        {
+          "case": "test_workflow.WorkflowTests.test_cannot_reset_task_or_skip_stage",
+          "fixture": "tests/unit/test_workflow.py"
+        },
+        {
+          "case": "test_plan_limit.PlanLimitTests.test_approval_on_final_turn_advances_while_rejection_cannot_reserve_a_sixth",
+          "fixture": "tests/unit/test_plan_limit.py"
+        },
+        {
+          "case": "test_adjudication.AdjudicationTests.test_formatting_only_revision_queues_original_receipt_across_restart",
+          "fixture": "tests/unit/test_adjudication.py"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "criterion": "Given the #2868 decision allowing one review of v7, when the normal CLI or any other caller tries v8 after rejection, then refuse before invoking the reviewer. Bind the decision to the issue, rejected predecessor, correction digest and authorized next attempt. Consume it atomically. Exercise two callers plus a restart and verify exactly one reviewer invocation. The Director receives the actual rejection and owns its disposition. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2799/4/1c3754bfd84ccbb44ead9a004b979bfa8c03242a9c76eecd679f9e5fec027d98",
+      "scenarios": [
+        {
+          "case": "test_adjudication.AdjudicationTests.test_director_cli_accepts_governed_rejection_once_and_preserves_the_last_plan",
+          "fixture": "tests/unit/test_adjudication.py"
+        },
+        {
+          "case": "test_reviews.CorrectionTests.test_rejection_of_one_governed_attempt_binds_scope_adjudication_across_restart",
+          "fixture": "tests/unit/test_reviews.py"
+        }
+      ]
+    }
+  ]
+}

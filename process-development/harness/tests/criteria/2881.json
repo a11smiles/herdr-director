@@ -1,0 +1,44 @@
+{
+  "issue": 2881,
+  "requirement": 2881,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a fresh Director opened through the normal Herdr role entry with empty chat history, when the owner types only “start”, then load authoritative project instructions and live state through the entry point and perform the first permitted operational action without asking for an operating brief.",
+      "receiptKey": "criterion/2881/1/dd234e16de55aec6a6aa14cd3e16129c0cd27c8fdac65c5379db70a4b4cd17fe",
+      "scenarios": [
+        {
+          "case": "test_director_container.DirectorContainerTests.test_registered_owner_runs_start_and_recovers_after_service_restart",
+          "fixture": "tests/integration/test_director_container.py"
+        },
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        },
+        {
+          "case": "test_bootstrap.DirectorBootstrapTests.test_empty_queue_restores_one_due_check_in_a_fresh_broker_and_repeated_start_reuses_it",
+          "fixture": "tests/unit/test_bootstrap.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given dry-run substitutes for the tracker, transport and clock, when booting fixtures for runnable work, existing sessions, a full cap, an owner hold or an empty queue, then follow the applicable routing and capacity rules. Restore required watchers exactly once and observe the actual first action, including the next scheduled check on an empty queue. Repeating start creates zero duplicate assignments or timers.",
+      "receiptKey": "criterion/2881/2/5b276d4dcf6922bb2a723e60c178fda41c72e086e0c310c88ee4a2779aa0a3e3",
+      "scenarios": [
+        {
+          "case": "test_bootstrap.DirectorBootstrapTests.test_empty_queue_restores_one_due_check_in_a_fresh_broker_and_repeated_start_reuses_it",
+          "fixture": "tests/unit/test_bootstrap.py"
+        },
+        {
+          "case": "test_bootstrap.DirectorBootstrapTests.test_existing_session_full_capacity_and_owner_hold_each_prevent_a_new_assignment",
+          "fixture": "tests/unit/test_bootstrap.py"
+        },
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        }
+      ]
+    }
+  ]
+}

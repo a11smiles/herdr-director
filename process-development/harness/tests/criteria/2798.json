@@ -1,0 +1,70 @@
+{
+  "issue": 2798,
+  "requirement": 2793,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a rejected plan with multiple findings, when revising, then give each finding a stable reference, criterion and concrete failing case; show its proposed resolution, relevant change and current plan context to the reviewer. Reuse the stored earlier version and keep original verdicts available for audit.",
+      "receiptKey": "criterion/2798/1/98807bbe9161199f125bb300417fab3ffa9998a6e593580fefbcec3f6e54b8d8",
+      "scenarios": [
+        {
+          "case": "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly",
+          "fixture": "tests/integration/test_worker_checkout.py"
+        },
+        {
+          "case": "test_reviews.CorrectionTests.test_revision_diff_keeps_original_finding_references_and_measures_shared_callers",
+          "fixture": "tests/unit/test_reviews.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given one fixed finding and one renamed, moved or contradicted elsewhere, when the reviewer checks the candidate, then only the verified fix clears. Preserve the unresolved finding identity; identify genuinely new in-scope findings separately. Approval requires all blocking findings resolved with evidence.",
+      "receiptKey": "criterion/2798/2/794611b2693e1cbd85fc1233ff39b3703d5d1cb0fe1263c94f10cc5119c692d3",
+      "scenarios": [
+        {
+          "case": "test_plan_prerequisites.PlanPrerequisiteTests.test_worker_and_broker_require_a_scoped_origin_for_each_revised_blocker",
+          "fixture": "tests/unit/test_plan_prerequisites.py"
+        },
+        {
+          "case": "test_reviews.CorrectionTests.test_revision_diff_keeps_original_finding_references_and_measures_shared_callers",
+          "fixture": "tests/unit/test_reviews.py"
+        },
+        {
+          "case": "test_reviews.CorrectionTests.test_signed_resolution_must_cover_each_original_finding_on_the_revised_plan",
+          "fixture": "tests/unit/test_reviews.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given a pre-change history, interrupted review, repeated request or unavailable reviewer, when resuming, then retain the last authoritative verdict and approval rules. Exercise these through submit/revise with deterministic responses and a multi-version fixture; do not use a giant copy of the #2732 ledger as a fixture.",
+      "receiptKey": "criterion/2798/3/59d06b94d54c1351760e63f5e5c6488dfcd2d533d1a806898b9840d1cb4a282e",
+      "scenarios": [
+        {
+          "case": "test_adjudication.AdjudicationTests.test_unavailable_revised_verdict_preserves_the_authoritative_rejection_after_restart",
+          "fixture": "tests/unit/test_adjudication.py"
+        },
+        {
+          "case": "test_monitor.MonitorTests.test_finished_reviewer_without_verdict_assigns_one_decision_without_another_turn",
+          "fixture": "tests/unit/test_monitor.py"
+        },
+        {
+          "case": "test_plan_limits.HistoricalPlanLimitsTests.test_existing_task_without_a_pr_recovers_the_native_record_without_spending_a_review",
+          "fixture": "tests/project_adoption/test_plan_limits.py"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "criterion": "Given a synthetic approved baseline with an enumerated expected output, when revising one rule, then check all producer, rendered and consumer representations against the same value and retain the independent expected output. Fail before reviewer invocation if the revision silently removes the reference set or leaves conflicting rule values. Exercise a passing correction, a stale renderer, and one omitted expected entry through the normal revision path. Historical example: #2804. Use only checked-in synthetic fixtures. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2798/4/e5caa5de77b38aab4b0d29091d4b9a439fc3e9c0f4d66c7fedeaab7b8ce04adc",
+      "scenarios": [
+        {
+          "case": "test_plan_prerequisites.PlanPrerequisiteTests.test_2804_signed_revision_retains_expected_entries_and_checks_each_representation_before_dispatch",
+          "fixture": "tests/unit/test_plan_prerequisites.py"
+        }
+      ]
+    }
+  ]
+}

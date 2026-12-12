@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""A fake `gh` for run_plan_review.py. It never reaches GitHub. It answers:
+- `gh issue view <n> --repo <slug> --json title,body`, from the JSON file named by FAKE_GH_ISSUE, <slug> being
+  FAKE_GH_REPO ({"title": ..., "body": ...});
+- the issue-comment calls plan-review makes (#2791), against the JSON list of {"id", "body"} in the file named by
+  FAKE_GH_COMMENTS, changed under a lock so several clones can share it:
+  `gh api --paginate repos/<slug>/issues/<n>/comments --jq '.[] | @json'` prints one comment per line;
+  `gh api user --jq .login` prints the authenticated login, FAKE_GH_LOGIN (default plan-review-bot);
+  `gh api -X POST repos/<slug>/issues/<n>/comments --input -` adds stdin's {"body"} with the next id and that login
+  as {"user": {"login"}}, and prints it;
+  with FAKE_GH_POST_BARRIER (a folder), it then waits until two posts have been made there, up to 20 seconds;
+  `gh api -X DELETE repos/<slug>/issues/comments/<id>` removes that comment, or exits 1 with `HTTP 404` when it is
+  gone; with FAKE_GH_DELETE_GONE set it removes it and still answers `HTTP 404`.
+It appends each call's arguments as one JSON line to the file named by FAKE_GH_LOG. With FAKE_GH_FAIL set, it prints
+that text to stderr and exits 1. Any other command exits 2, so a test sees it."""
+import fcntl
+import json
+import os
+import sys
+import time
+
+args = sys.argv[1:]
+with open(os.environ["FAKE_GH_LOG"], "a") as log:
+    log.write(json.dumps(args) + "\n")
+if os.environ.get("FAKE_GH_FAIL"):
+    sys.stderr.write(os.environ["FAKE_GH_FAIL"] + "\n")
+    sys.exit(1)
+repo = os.environ["FAKE_GH_REPO"]
+login = os.environ.get("FAKE_GH_LOGIN", "plan-review-bot")
+
+
+def unsupported():
+    sys.stderr.write("fake gh: unsupported command %r\n" % args)
+    sys.exit(2)
+
+
+def changed(change):
+    """Run `change` on the stored comments under the store's lock and write them back; its result."""
+    store = os.environ["FAKE_GH_COMMENTS"]
+    with open(store + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        comments = []
+        if os.path.exists(store):
+            with open(store, encoding="utf-8") as f:
+                comments = json.load(f)
+        result = change(comments)
+        with open(store, "w", encoding="utf-8") as f:
+            json.dump(comments, f)
+        return result
+
+
+if args[:2] == ["issue", "view"]:
+    if args[3:] != ["--repo", repo, "--json", "title,body"]:
+        unsupported()
+    with open(os.environ["FAKE_GH_ISSUE"], encoding="utf-8") as issue:
+        sys.stdout.write(issue.read())
+elif args == ["api", "user", "--jq", ".login"]:
+    print(login)
+elif args[:2] == ["api", "--paginate"] and len(args) == 5 and args[3:] == ["--jq", ".[] | @json"] \
+        and args[2].startswith("repos/%s/issues/" % repo) and args[2].endswith("/comments"):
+    for comment in changed(lambda comments: list(comments)):
+        print(json.dumps(comment))
+elif args[:3] == ["api", "-X", "POST"] and args[4:] == ["--input", "-"] and args[3].startswith("repos/%s/issues/" % repo):
+    text = json.load(sys.stdin)["body"]
+
+    def add(comments):
+        comment = {"id": max([c["id"] for c in comments] + [0]) + 1, "body": text, "user": {"login": login}}
+        comments.append(comment)
+        return comment
+    print(json.dumps(changed(add)))
+    barrier = os.environ.get("FAKE_GH_POST_BARRIER")
+    if barrier:
+        open(os.path.join(barrier, str(os.getpid())), "w").close()
+        deadline = time.time() + 20
+        while len(os.listdir(barrier)) < 2 and time.time() < deadline:
+            time.sleep(0.02)
+elif args[:3] == ["api", "-X", "DELETE"] and len(args) == 4 and args[3].startswith("repos/%s/issues/comments/" % repo):
+    ident = int(args[3].rsplit("/", 1)[1])
+
+    def remove(comments):
+        found = [c for c in comments if c["id"] == ident]
+        for comment in found:
+            comments.remove(comment)
+        return bool(found)
+    if not changed(remove) or os.environ.get("FAKE_GH_DELETE_GONE"):
+        sys.stderr.write("gh: Not Found (HTTP 404)\n")
+        sys.exit(1)
+else:
+    unsupported()

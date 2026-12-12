@@ -1,0 +1,5 @@
+{
+  "entry": ".githooks/commit-msg",
+  "runner": ".claude/scripts/tests/run_githooks.py",
+  "tests": 24
+}

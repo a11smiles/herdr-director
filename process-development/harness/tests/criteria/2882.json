@@ -1,0 +1,59 @@
+{
+  "issue": 2882,
+  "requirement": 2881,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a fresh Director opened through the normal Herdr role entry with empty chat history, when the owner types only “start”, then load authoritative project instructions and live state through the entry point and perform the first permitted operational action without asking for an operating brief.",
+      "receiptKey": "criterion/2882/1/dd234e16de55aec6a6aa14cd3e16129c0cd27c8fdac65c5379db70a4b4cd17fe",
+      "scenarios": [
+        {
+          "case": "test_director_container.DirectorContainerTests.test_registered_owner_runs_start_and_recovers_after_service_restart",
+          "fixture": "tests/integration/test_director_container.py"
+        },
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        },
+        {
+          "case": "test_bootstrap.DirectorBootstrapTests.test_empty_queue_restores_one_due_check_in_a_fresh_broker_and_repeated_start_reuses_it",
+          "fixture": "tests/unit/test_bootstrap.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given dry-run substitutes for the tracker, transport and clock, when booting fixtures for runnable work, existing sessions, a full cap, an owner hold or an empty queue, then follow the applicable routing and capacity rules. Restore required watchers exactly once and observe the actual first action, including the next scheduled check on an empty queue. Repeating start creates zero duplicate assignments or timers.",
+      "receiptKey": "criterion/2882/2/f3add7885ee0eae7638f7d65649c2256d57f28d1dd68e417652514063e5bcc2f",
+      "scenarios": [
+        {
+          "case": "test_bootstrap.DirectorBootstrapTests.test_empty_queue_restores_one_due_check_in_a_fresh_broker_and_repeated_start_reuses_it",
+          "fixture": "tests/unit/test_bootstrap.py"
+        },
+        {
+          "case": "test_bootstrap.DirectorBootstrapTests.test_existing_session_full_capacity_and_owner_hold_each_prevent_a_new_assignment",
+          "fixture": "tests/unit/test_bootstrap.py"
+        },
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given an isolated checkout with no original sessions or live backlog, when running the incident fixtures, then record a baseline failing assertion and passing candidate using the normal entry point. Reuse the existing Director role, launch rules and director-state. Test the role’s actual bootstrap, with no pasted brief, previous terminal, user-supplied filenames or historical issue IDs. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2882/3/76da220af141875aea19626a0f752a729a2c65794744d4ade2628145281a0431",
+      "scenarios": [
+        {
+          "case": "test_director_container.DirectorContainerTests.test_registered_owner_runs_start_and_recovers_after_service_restart",
+          "fixture": "tests/integration/test_director_container.py"
+        },
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        }
+      ]
+    }
+  ]
+}

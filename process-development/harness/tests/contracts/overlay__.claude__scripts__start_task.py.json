@@ -1,0 +1,5 @@
+{
+  "entry": ".claude/scripts/start_task.py",
+  "argv": [],
+  "usage": "usage: start-task.sh <task-number>"
+}

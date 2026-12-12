@@ -1,0 +1,6 @@
+{
+  "entry": ".claude/scripts/director-log.sh",
+  "nativeSuite": "run_director_activity.py",
+  "nativeCases": 18,
+  "event": "fixture progress recorded"
+}

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Check each provenance claim of a pull request body against its source: VERIFIED, FAILED or UNVERIFIABLE.
+# Usage: provenance-check (--pr <n> | --claims <file>) [--json]. Reads provenance-claims' JSON; checks it in the current
+# folder's git repository and through gh. Location only: authorship is not checked.
+# The logic is in provenance-check.py; see its docstring for the checks, the output and the exit codes.
+exec python3 -I -B "$(dirname "$0")/provenance-check.py" "$@"

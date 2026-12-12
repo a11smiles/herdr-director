@@ -1,0 +1,71 @@
+{
+  "issue": 2773,
+  "requirement": 2773,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given a requirement, when its scope is reviewed, then every acceptance criterion has a verifiable outcome, its needed decisions have recorded answers and its child tasks collectively cover implementation and verification.",
+      "receiptKey": "criterion/2773/1/191790e99eb4e80b2316bbc93f2160a2c13660b07bc2aa8e698c90f82d9acc46",
+      "scenarios": [
+        {
+          "case": "test_requirement_context.RequirementContextTests.test_complete_hierarchy_separates_direct_decisions_from_feature_questions_and_ignores_qa_ticks",
+          "fixture": "tests/unit/test_requirement_context.py"
+        },
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_one_behavior_with_positive_and_negative_cases_passes_and_an_applicable_unanswered_question_is_named",
+          "fixture": "tests/unit/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_compound_results_missing_task_coverage_and_oversize_each_name_the_affected_issue",
+          "fixture": "tests/unit/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_stale_context_is_rejected_and_already_delivered_work_needs_current_code_and_verification",
+          "fixture": "tests/unit/test_requirement_review.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given a missing decision, uncovered criterion, stale scope assessment or failed sizing check, when readiness is evaluated, then the issue and reason are reported and development cannot start.",
+      "receiptKey": "criterion/2773/2/4fc9b6031527f95597e602c60f4b0ada7f0dbbc72e964e155738a6435aef3686",
+      "scenarios": [
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_compound_results_missing_task_coverage_and_oversize_each_name_the_affected_issue",
+          "fixture": "tests/unit/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_stale_context_is_rejected_and_already_delivered_work_needs_current_code_and_verification",
+          "fixture": "tests/unit/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_current_parent_coverage_holds_only_affected_work_and_changed_task_cannot_start_under_an_old_scope",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        },
+        {
+          "case": "test_task_start.ProjectStartTests.test_approved_plan_starts_the_task_and_ancestors_through_the_native_gate",
+          "fixture": "tests/project_adoption/test_task_start.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given changed criteria, tasks or Questions after preparation, when the Director starts work, then current evidence must pass the same rules before dispatch or the In Progress transition.",
+      "receiptKey": "criterion/2773/3/3a3f5cd554edde8f55ddea3aae03f423d650d435a70381b9f19ed4997029433d",
+      "scenarios": [
+        {
+          "case": "test_analyst.AnalystTests.test_signed_worker_gap_survives_restart_and_edited_scope_can_use_only_remaining_turns",
+          "fixture": "tests/unit/test_analyst.py"
+        },
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_current_parent_coverage_holds_only_affected_work_and_changed_task_cannot_start_under_an_old_scope",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        },
+        {
+          "case": "test_task_start.ProjectStartTests.test_approved_plan_starts_the_task_and_ancestors_through_the_native_gate",
+          "fixture": "tests/project_adoption/test_task_start.py"
+        }
+      ]
+    }
+  ]
+}

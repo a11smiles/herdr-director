@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Record the agent session that made HEAD as a git note on refs/notes/agent, or share those notes with a remote.
+# Usage: agent-note record [--json] | agent-note detect [--json] | agent-note push-notes <remote> | agent-note declare <agent>.
+# The git hooks call it; the logic is in agent_note.py; see its docstring for detection and the exit codes.
+exec python3 -I -B "$(dirname "$0")/agent_note.py" "$@"

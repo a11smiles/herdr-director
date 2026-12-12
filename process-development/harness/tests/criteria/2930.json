@@ -1,0 +1,113 @@
+{
+  "issue": 2930,
+  "requirement": 2933,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given an incidental finding during current-iteration work, when routed, then the relevant Feature has one Todo Requirement labeled debt citing the originating task and a testable outcome. Verify that its project placement matches the normal new-issue rules for its labels and capacity, including the unscheduled backlog fallback. It must be outside the current iteration.",
+      "receiptKey": "criterion/2930/1/660deabf925edbe4acf1f163bf0678e0f6b86a58e60b9902ecb1e9c3f80fd00f",
+      "scenarios": [
+        {
+          "case": "test_debt_filing.HostedDebtTests.test_two_reports_leave_one_requirement_with_one_direct_task",
+          "fixture": "tests/hosted/test_debt_filing.py"
+        },
+        {
+          "case": "test_debt_placement.DebtPlacementTests.test_native_fields_for_debt_capacity_security_precedence_and_backlog",
+          "fixture": "tests/project_adoption/test_debt_placement.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given that Requirement, when filing finishes, then its linked atomic Todo Tasks have observable acceptance criteria and inherit its placement. The source task's iteration cannot determine placement.",
+      "receiptKey": "criterion/2930/2/9e3e8688e2a8a3b00f4a17b0221b481e3771d60ca7b784332a8fa70436a7726f",
+      "scenarios": [
+        {
+          "case": "test_debt_placement.DebtPlacementTests.test_native_fields_for_debt_capacity_security_precedence_and_backlog",
+          "fixture": "tests/project_adoption/test_debt_placement.py"
+        },
+        {
+          "case": "test_debt_filing.HostedDebtTests.test_two_reports_leave_one_requirement_with_one_direct_task",
+          "fixture": "tests/hosted/test_debt_filing.py"
+        },
+        {
+          "case": "test_debt_filing.DebtFilingTests.test_architect_cannot_add_a_blocker_or_choose_an_iteration",
+          "fixture": "tests/unit/test_debt_filing.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given a duplicate report or an interrupted filing, when retried, then the original Requirement is reused and only missing child Tasks are created.",
+      "receiptKey": "criterion/2930/3/ed6f237cc48908a5b883d5a7f3dcb71b059e0980911dfbf66c9230151e72830f",
+      "scenarios": [
+        {
+          "case": "test_debt_filing.DebtFilingTests.test_reconcile_creation_and_repeated_finding_only_reference_the_original_requirement",
+          "fixture": "tests/unit/test_debt_filing.py"
+        },
+        {
+          "case": "test_debt_filing.DebtFilingTests.test_only_missing_children_are_created_and_an_interrupted_native_writer_finishes_placement",
+          "fixture": "tests/unit/test_debt_filing.py"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "criterion": "Given either an isolated incidental finding or a mixed verdict, when the originating task proceeds, then only an unmet criterion or removal of extra planned work can require revision; filing creates no blocker.",
+      "receiptKey": "criterion/2930/4/6f76ae6c1a23a12ccdd9825c818a0fa64404292212efaa19ca6d78711708cef9",
+      "scenarios": [
+        {
+          "case": "test_worker_receipts.WorkerReceiptTests.test_signed_incidental_report_survives_settlement_without_changing_verdict_or_turns",
+          "fixture": "tests/unit/test_worker_receipts.py"
+        },
+        {
+          "case": "test_worker_checkout.WorkerCheckoutTests.test_review_receives_only_committed_contents_and_is_readonly",
+          "fixture": "tests/integration/test_worker_checkout.py"
+        },
+        {
+          "case": "test_debt_filing.DebtFilingTests.test_architect_cannot_add_a_blocker_or_choose_an_iteration",
+          "fixture": "tests/unit/test_debt_filing.py"
+        }
+      ]
+    },
+    {
+      "number": 5,
+      "criterion": "Given a finding with separable outcomes, more than ten needed direct Tasks or more than one iteration of work, when scoped at preparation or pre-start readiness, then apply #2774 before planning or starting. Split it into sibling Requirements with acceptance criteria, Task ownership and explicit dependencies. Count open and closed Tasks, exclude Questions, and refuse creation or linking of an eleventh direct Task. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2930/5/c5ca552357908ee5f4a17eb1dbedba123b71df916c3da64dd1d454c017711d54",
+      "scenarios": [
+        {
+          "case": "test_requirement_context.RequirementContextTests.test_split_of_existing_debt_preserves_native_debt_placement_classification",
+          "fixture": "tests/unit/test_requirement_context.py"
+        },
+        {
+          "case": "test_requirement_split.SiblingFilingTests.test_signed_debt_split_requires_the_parent_classification_before_sibling_creation",
+          "fixture": "tests/unit/test_requirement_split.py"
+        },
+        {
+          "case": "test_requirement_split.SiblingFilingTests.test_native_hierarchy_recovers_after_each_mutation_without_repeating_it",
+          "fixture": "tests/unit/test_requirement_split.py"
+        },
+        {
+          "case": "test_requirement_split.SiblingFilingTests.test_later_oversized_sibling_fails_the_shared_preparation_and_prestart_check",
+          "fixture": "tests/unit/test_requirement_split.py"
+        },
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_requirement_split_preserves_closed_tasks_criteria_and_native_prerequisites",
+          "fixture": "tests/unit/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_review.RequirementReviewTests.test_suggested_split_cannot_leave_the_retained_requirement_over_its_measured_duration",
+          "fixture": "tests/unit/test_requirement_review.py"
+        },
+        {
+          "case": "test_requirement_size.RequirementSizeTests.test_eleventh_task_refused_while_question_and_repeated_link_do_not_use_a_slot",
+          "fixture": "tests/unit/test_requirement_size.py"
+        },
+        {
+          "case": "test_task_create.TaskCreationTests.test_creation_refusal_at_ten_leaves_no_issue_or_pending_write",
+          "fixture": "tests/unit/test_task_create.py"
+        }
+      ]
+    }
+  ]
+}

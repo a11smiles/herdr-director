@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Run one of Codex's slowest full matrix rows as workers inside its one row, and check that every test ran exactly once
+# (#2105). Usage, from the train checkout's root: suite-split run --row <id> --record <file> [--offsets <n,...>] |
+# suite-split check --row <id> (--before <manifest> --worker <manifest>... | --list). The rules and exit codes are in
+# suite-split.py. -B and the pycache prefix keep Python from writing or loading bytecode in the checkout.
+exec python3 -I -B -X pycache_prefix=/nonexistent/suite-split-no-bytecode "$(dirname "$0")/suite-split.py" "$@"

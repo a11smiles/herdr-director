@@ -1,0 +1,47 @@
+{
+  "issue": 2785,
+  "requirement": 2776,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given initial dispatch or a newly available slot, when the Director pulls work, then it uses the shared selector against current tracker state, preserves active assignments and prioritizes newly unblocked siblings.",
+      "receiptKey": "criterion/2785/1/5630c4f0780c5983e3ea4b8b61d6506740d7c2342d2d49c397870932d4cc2bd9",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given concurrent pulls, when assignments start, then existing start guards revalidate claims, readiness and remaining capacity so a task starts once and the cap holds.",
+      "receiptKey": "criterion/2785/2/ce5d5acdf58fc4c1cbf5103e795032a86f4c3fad624c17bba3f1b2b9234e01f5",
+      "scenarios": [
+        {
+          "case": "test_machine_admission.MachineAdmissionTests.test_manual_resume_and_refill_compete_for_slot_five_and_loser_stays_eligible",
+          "fixture": "tests/integration/test_machine_admission.py"
+        },
+        {
+          "case": "test_admission.AdmissionTests.test_admission_measures_signed_resources_and_respects_cross_machine_hot_file_claims",
+          "fixture": "tests/unit/test_admission.py"
+        },
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "Given serial siblings and another eligible requirement, when the documented Director workflow dispatches and refills, then independent work uses spare slots and the focused requirement regains priority as soon as its next sibling can start. | The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated.",
+      "receiptKey": "criterion/2785/3/0ae1844ae1d2d708fba48798c3bce45650f6fe5634a4e56c1ed95f78ee172035",
+      "scenarios": [
+        {
+          "case": "test_requirement_refill.RequirementRefillTests.test_newly_unblocked_sibling_wins_the_next_free_slot_and_existing_receipts_survive",
+          "fixture": "tests/integration/test_requirement_refill.py"
+        }
+      ]
+    }
+  ]
+}

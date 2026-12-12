@@ -1,0 +1,40 @@
+{
+  "issue": 2885,
+  "requirement": 2885,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "Given an authorized standing direction, when the Director accepts it, then persist its exact instruction, source, scope, effective order and supersession in an authoritative project-owned location discoverable from the Director entry. A one-task authorization remains limited to its specified action. Verify the write by reading it back.",
+      "receiptKey": "criterion/2885/1/a05dab25ead5b066b638c4eefe3dab11c6fdf3fa1f8f3d9d9f8533d4f1853280",
+      "scenarios": [
+        {
+          "case": "test_directions.DirectionTests.test_owner_can_supersede_only_the_named_scope_and_retry_the_same_write",
+          "fixture": "tests/unit/test_directions.py"
+        },
+        {
+          "case": "test_directions.DirectionTests.test_host_entry_reads_back_signed_project_instruction_after_a_fresh_invocation",
+          "fixture": "tests/unit/test_directions.py"
+        },
+        {
+          "case": "test_director_channel.DirectorChannelTests.test_director_can_read_but_cannot_author_an_owner_instruction",
+          "fixture": "tests/unit/test_director_channel.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "Given the current Director role, project config, tracker procedures, operational briefs, coaching and active written owner rulings, when reconciling existing instructions, then give each applicable instruction one canonical source or a sourced supersession. Record any unresolved conflict for authorized disposition without inventing a rule. A fresh session enforces the effective instructions with prior chat and temporary briefs unavailable.",
+      "receiptKey": "criterion/2885/2/d02917c7d59f21d298cbb55a0a4732c6f8032456252f27e09401528742885ca4",
+      "scenarios": [
+        {
+          "case": "test_instruction_sources.InstructionSourceTests.test_cold_worker_receives_published_sources_and_enforces_protected_files_and_test_admission",
+          "fixture": "tests/integration/test_instruction_sources.py"
+        },
+        {
+          "case": "test_directions.DirectionTests.test_conflicting_scoped_sources_require_owner_supersession_before_dispatch",
+          "fixture": "tests/unit/test_directions.py"
+        }
+      ]
+    }
+  ]
+}

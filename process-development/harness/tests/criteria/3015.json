@@ -1,0 +1,67 @@
+{
+  "issue": 3015,
+  "requirement": 3015,
+  "criteria": [
+    {
+      "number": 1,
+      "criterion": "A dispute within an existing task produces an executable ruling based on its written criteria, owner rulings and observations, regardless of which role proposed an option. Replay #1962 without an owner question.",
+      "receiptKey": "criterion/3015/1/7f96e6969fc06afce40cfad0607c57b8abc140dbcff5b93a4ab036013686b5f5",
+      "scenarios": [
+        {
+          "case": "test_signed_governor.SignedGovernorTests.test_existing_codex_login_returns_an_attributable_ruling",
+          "fixture": "tests/provider/test_signed_governor.py"
+        },
+        {
+          "case": "test_governor.GovernorTests.test_conditional_provider_schema_can_select_only_the_registered_check_or_abstain",
+          "fixture": "tests/unit/test_governor.py"
+        },
+        {
+          "case": "test_implementation_choice.ImplementationChoiceTests.test_signed_worker_choice_returns_the_existing_stages_decision_and_replays_after_clear",
+          "fixture": "tests/unit/test_implementation_choice.py"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "criterion": "The Governor handles plan-review disputes, conformance conflicts and general implementation choices. An indeterminate, high-impact or critical-impact choice goes to the owner once through the Director. Replay #3013 without granting an override. Application-feature questions go to the backlog as Questions.",
+      "receiptKey": "criterion/3015/2/b56d8074cd4491844c35efd9527348d30d48135af6da216cae6a42340d8faa69",
+      "scenarios": [
+        {
+          "case": "test_adjudication.AdjudicationTests.test_corrected_plan_is_governed_once_and_receives_one_permit",
+          "fixture": "tests/unit/test_adjudication.py"
+        },
+        {
+          "case": "test_adjudication.AdjudicationTests.test_conformance_ruling_receives_both_original_findings_and_refuses_a_hash_only_change",
+          "fixture": "tests/unit/test_adjudication.py"
+        },
+        {
+          "case": "test_signed_governor.SignedGovernorTests.test_existing_codex_login_returns_an_attributable_ruling",
+          "fixture": "tests/provider/test_signed_governor.py"
+        },
+        {
+          "case": "test_signed_governor.SignedGovernorTests.test_security_exception_replay_consults_live_governor_once_and_never_grants_an_override",
+          "fixture": "tests/provider/test_signed_governor.py"
+        },
+        {
+          "case": "test_product_questions.QuestionFilingTests.test_native_placement_precedes_creation_and_retries_preserve_the_answered_issue",
+          "fixture": "tests/unit/test_product_questions.py"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "criterion": "A resumed Director reuses the recorded ruling. Only materially new evidence or a changed owner requirement reopens it. Ordinary work does not invoke the Governor.",
+      "receiptKey": "criterion/3015/3/efe26090969eb589552bc7f04d808a9918e56953d4a6e7cf8ebbe97c2ae9e5d8",
+      "scenarios": [
+        {
+          "case": "test_implementation_choice.ImplementationChoiceTests.test_signed_worker_choice_returns_the_existing_stages_decision_and_replays_after_clear",
+          "fixture": "tests/unit/test_implementation_choice.py"
+        },
+        {
+          "case": "test_governor_case.DurableCaseTests.test_new_evidence_consumes_remaining_capacity_without_reset",
+          "fixture": "tests/unit/test_governor_case.py"
+        }
+      ]
+    }
+  ]
+}
