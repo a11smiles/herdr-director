@@ -29,6 +29,9 @@ function countEvent(harness, event, questions) {
   } else if (harness === "codex") {
     if (event.type === "event_msg" && event.payload?.type === "user_message") counts.messages++;
     if (event.type === "response_item" && ["function_call","custom_tool_call"].includes(event.payload?.type)) counts.toolCalls++;
+    if (event.type === "item.started" && event.item?.type === "mcp_tool_call") counts.toolCalls++;
+    if (event.type === "item.completed" && event.item?.type === "mcp_tool_call" &&
+        (event.item.error || event.item.status === "failed" || event.item.result?.isError)) counts.failedTools++;
   } else {
     if (event.type === "tool.execution_start") counts.toolCalls++;
     if (event.type === "tool.execution_complete" && event.data?.success === false) counts.failedTools++;
@@ -86,4 +89,31 @@ async function collect(home, harness) {
   return result;
 }
 
+// Persist only counters from this one hosted action, in its broker-owned read-only grant.
+async function captureHosted(grant, harness) {
+  const name = "hosted-metrics.json";
+  const source = createHash("sha256").update(path.resolve(grant)).digest("hex");
+  const rows = new Map(), questions = new Set();
+  let unread = 0;
+  for await (const line of readline.createInterface({input:process.stdin,crlfDelay:Infinity})) {
+    process.stdout.write(line + "\n");
+    try {
+      const event = JSON.parse(line);
+      const stamp = Math.floor(Date.now()/1000);
+      const counts = countEvent(harness,event,questions);
+      const current = rows.get(stamp);
+      if (current) {
+        for (const key of Object.keys(counts)) current[key] += counts[key];
+      } else rows.set(stamp,counts);
+    } catch { unread++; }
+    const record = {harness,unread,sessions:[{source,nested:false,unread:0,rows:[...rows]}]};
+    const tmp = path.join(grant,name+".new");
+    fs.writeFileSync(tmp,JSON.stringify(record),{mode:0o644});
+    fs.renameSync(tmp,path.join(grant,name));
+  }
+}
+
 module.exports = {collect};
+if (require.main === module) {
+  captureHosted(process.argv[2],process.argv[3]).catch(error => {console.error(error.message); process.exitCode=1;});
+}

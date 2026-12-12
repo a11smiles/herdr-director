@@ -52,6 +52,8 @@ class ApprovedMoveTests(unittest.TestCase):
             manifest = root / "tools/approved-path-moves.json"
             def commit(moves):
                 manifest.write_text(json.dumps({"moves": moves}))
+                (root / ".process").mkdir(exist_ok=True)
+                (root / ".process/project.json").write_text(json.dumps({"review": {"approvedMovesFile": "tools/approved-path-moves.json"}}))
                 git("add", ".")
                 git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "Move inventory")
                 git("update-ref", "refs/remotes/origin/main", "HEAD")

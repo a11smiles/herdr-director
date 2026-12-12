@@ -58,8 +58,27 @@ mkdir "$PROCESS_PROJECT_ROOT/.process"
 git -C "$source" show "$base:.process/project.json" > "$source/.process/project.json"
 lease=
 if [ -n "${PROCESS_MATRIX_JOB_ROOT:-}" ]; then
-    lease_path=.process/project/test-environment
-    entry=$(git -C "$source" ls-tree "$base" -- "$lease_path")
+    # testEnvironment.supervisor of the base policy names a supervisor inside the repository (or @process/scripts/<name>);
+    # a testEnvironment without one opts in to the kit's own scripts/test-environment; no testEnvironment, no lease.
+    supervisor=$(python3 -IB -c '
+import json, sys
+with open(sys.argv[1]) as stream:
+    found = json.load(stream).get("testEnvironment")
+print("-" if not isinstance(found, dict) else found.get("supervisor", "@process/scripts/test-environment"))
+' "$source/.process/project.json") || exit 2
+    lease_path=
+    case "$supervisor" in
+        -) ;;
+        @process/scripts/*) lease_path=$kit/scripts/${supervisor#@process/scripts/} ;;
+        *) lease_path=$supervisor ;;
+    esac
+    entry=
+    if [ -n "$lease_path" ]; then
+        case "$lease_path" in
+            /*) entry="100755 blob kit" ;;
+            *) entry=$(git -C "$source" ls-tree "$base" -- "$lease_path") ;;
+        esac
+    fi
     if [ -n "$entry" ]; then
         needs_lease=$(python3 -IB -c '
 import json, sys
@@ -70,8 +89,11 @@ print(int(bool(set(selected).intersection(fixture_rows))))
 ' "$source/.process/project.json" "$mode" "$rows")
         if [ "$needs_lease" = 1 ]; then
             case "$entry" in "100755 blob "*) ;; *) exit 2 ;; esac
-            git -C "$source" worktree add --quiet --detach "$job/lease-source" "$base"
-            lease="$job/lease-source/$lease_path"
+            case "$lease_path" in
+                /*) lease=$lease_path ;;
+                *) git -C "$source" worktree add --quiet --detach "$job/lease-source" "$base"
+                   lease="$job/lease-source/$lease_path" ;;
+            esac
         fi
     fi
 fi

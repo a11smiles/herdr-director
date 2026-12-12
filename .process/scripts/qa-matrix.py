@@ -894,13 +894,26 @@ def cell(text):
         "\r", "\\r").replace("\n", "\\n")
 
 
+PROJECT_FOLDER = "tools"  # scripts.projectFolder of project.json: the repository folder of project-owned scripts
+
+
+def set_project_folder(project):
+    """Reads scripts.projectFolder (default "tools"), the repository folder matrixFixture.projectScript may name a file
+    in besides project/; a Failure when it isn't a plain folder name."""
+    global PROJECT_FOLDER
+    name = (project.get("scripts") or {}).get("projectFolder", "tools") if isinstance(project.get("scripts"), dict) else "tools"
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", name) or name in ("project", ".process"):
+        raise Failure("qa-matrix: scripts.projectFolder must be one plain folder name")
+    PROJECT_FOLDER = name
+
+
 def fixture_path(clone, script):
     """Resolve a project tool in the selected revision, including pre-migration checkouts."""
-    if not isinstance(script, str) or not re.fullmatch(r"(?:tools|project)/[A-Za-z0-9_-]+\.py", script):
-        raise Failure("qa-matrix: matrixFixture projectScript must name a Python file under tools/ or project/")
+    if not isinstance(script, str) or not re.fullmatch(r"(?:%s|project)/[A-Za-z0-9_-]+\.py" % re.escape(PROJECT_FOLDER), script):
+        raise Failure("qa-matrix: matrixFixture projectScript must name a Python file under %s/ or project/" % PROJECT_FOLDER)
     folder, filename = script.split("/")
     root = os.path.realpath(clone)
-    parent = os.path.join(root, "tools") if folder == "tools" else os.path.join(root, ".process", "project")
+    parent = os.path.join(root, PROJECT_FOLDER) if folder == PROJECT_FOLDER else os.path.join(root, ".process", "project")
     source = os.path.join(parent, filename)
     if os.path.commonpath([os.path.realpath(source), parent]) != parent:
         raise Failure("qa-matrix: matrixFixture projectScript resolves outside " + folder + "/")
@@ -1267,6 +1280,7 @@ def run_matrix(number, environ, ref=None):
                 project, where = read_project(clone), "at the head"
             else:
                 project, where = read_base_project(clone, base), "at the base %s" % base
+            set_project_folder(project)
             entries = read_matrix(project, where)
             fixture = read_fixture(project, entries, clone)
             if fixture and fixture["rows"] and os.path.lexists(os.path.join(path, "fixture")):

@@ -81,7 +81,7 @@ PROJECT = os.path.join(".process", "project.json")
 LOCAL_KIT = os.path.basename(os.path.dirname(HERE)) == ".process" and not os.path.isfile(os.path.join(HERE, "..", "release-manifest.json"))
 COMMANDS = os.path.join(".process", "scripts") if LOCAL_KIT else HERE
 ROW_RUNNER = os.path.join(COMMANDS, "row-runner")
-TEST_ENVIRONMENT = os.path.join(".process", "project", "test-environment")
+TEST_ENVIRONMENT = os.path.join(COMMANDS, "test-environment")  # the kit's own supervisor, unless testEnvironment.supervisor names another
 ROW_TIMING = os.path.join(COMMANDS, "row-timing")
 SUITE_SPLIT = os.path.join(COMMANDS, "suite-split")
 REVIEWER_BAND = tuple(10500 + 50 * step for step in range(12))  # the reviewer's 10500..11050
@@ -102,8 +102,15 @@ class Refusal(Exception):
 
 
 def fixture_supervisor(project):
-    fixture = (project.get("matrixFixture") or {}).get("projectScript", "")
-    return "tools/test-environment" if fixture.startswith("tools/") else TEST_ENVIRONMENT
+    """The SQL row's supervisor: testEnvironment.supervisor of project.json (a path inside the checkout, or
+    @process/scripts/<name> for a kit script) when it names one, else the kit's own test-environment."""
+    named = (project.get("testEnvironment") or {}).get("supervisor")
+    if named is None:
+        return TEST_ENVIRONMENT
+    if (not isinstance(named, str) or not re.fullmatch(r"(?:@process/scripts/)?[A-Za-z0-9_.][A-Za-z0-9_./-]*", named)
+            or any(part in ("", ".", "..") for part in named.split("/"))):
+        raise Refusal("project.json testEnvironment.supervisor must be a relative path inside the checkout or @process/scripts/<name>")
+    return os.path.join(COMMANDS, named[len("@process/scripts/"):]) if named.startswith("@process/scripts/") else named
 
 # G5: L25 -> L245-L249; L29 -> L250-L271; L51-L52 -> L506-L512,L557-L589,L611-L628; L53 -> L506-L512,L557-L589,L611-L628 L506-L512,L557-L589,L616-L633
 # G5: L61-L64 -> L171-L224,L644-L656; L65 -> L171-L224,L644-L656 L171-L224,L644-L654; L85 -> L86

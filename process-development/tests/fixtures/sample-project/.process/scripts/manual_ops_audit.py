@@ -47,8 +47,10 @@ Exit codes: 0 every occurrence covered and no stale entry (scan) or every row pa
 2 bad arguments, configuration or root.
 """
 import collections
+from functools import lru_cache
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -61,6 +63,8 @@ USAGE = """usage: manual-ops-audit scan [--root DIR] [--gh]
 CONFIG = os.path.join(".process", "project", "manual-ops.json")
 PROJECT = os.path.join(".process", "project.json")
 GATE = ".process/scripts/manual-ops-audit"
+KIT = Path(HERE).parent
+KIT_PREFIXES = ("/run/process-kit/", "$HOME/.process/")
 SKILL_FILE = ".claude/skills/%s/SKILL.md"  # a skill's own file names that skill by being it
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -466,7 +470,8 @@ def occurrences(text, file):
 
 
 def load_config(root):
-    path = os.path.join(root, CONFIG)
+    relocated = os.path.join(root, ".process-records", "notes", "manual-ops.json")
+    path = relocated if os.path.isfile(relocated) else os.path.join(root, CONFIG)
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
@@ -490,17 +495,78 @@ def load_config(root):
     return data["folders"], entries
 
 
-def tracked(root, folders):
-    listing = git(root, "ls-files", "-z", "--", *folders).stdout
-    return sorted(p for p in listing.split("\0") if p)
+def installed_name(path):
+    for prefix in KIT_PREFIXES:
+        if path.startswith(prefix):
+            name = path[len(prefix):]
+            if not name or any(part in ("", ".", "..") for part in name.split("/")):
+                return None
+            return name
+    return None
+
+
+@lru_cache(maxsize=1)
+def installed_files():
+    try:
+        records = json.loads((KIT / "release-manifest.json").read_text(encoding="utf-8"))["files"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise Refused("cannot read installed release manifest: %s" % error)
+    if not isinstance(records, dict):
+        raise Refused("invalid installed release manifest file list")
+    return records
+
+
+def installed_file(name, executable=False):
+    record = installed_files().get(name)
+    path = KIT / name
+    if not isinstance(record, dict) or path.resolve() != path or not path.is_file():
+        return None
+    if executable and not (type(record.get("mode")) is int and record["mode"] & 0o111 and os.access(path, os.X_OK)):
+        return None
+    return path
+
+
+def inventory(root, folders):
+    paths, project_folders = {}, []
+    for folder in folders:
+        name = installed_name(folder)
+        if name in ("roles", "workflows"):
+            for entry in installed_files():
+                if entry.startswith(name + "/"):
+                    logical = folder + entry[len(name):]
+                    path = installed_file(entry) if installed_name(logical) == entry else None
+                    if path is None:
+                        raise Refused("missing or invalid installed inventory file: " + logical)
+                    paths[logical] = path
+        elif os.path.isabs(folder) or folder.startswith(("$", "~")) or ".." in folder.split("/"):
+            raise Refused("unsupported inventory folder: " + folder)
+        else:
+            project_folders.append(folder)
+    if project_folders:
+        listing = git(root, "ls-files", "-z", "--", *project_folders).stdout
+        paths.update((path, os.path.join(root, path)) for path in listing.split("\0") if path)
+    return paths
+
+
+def script_names(root, script):
+    name = installed_name(script)
+    if name is not None:
+        if re.fullmatch(r"(?:scripts|adapters/codex/scripts)/[\w.-]+", name) and installed_file(name, True):
+            return [prefix + name for prefix in KIT_PREFIXES]
+    elif not os.path.isabs(script) and not script.startswith(("$", "~")) and ".." not in script.split("/"):
+        path = Path(root, script).resolve()
+        if Path(root).resolve() in path.parents and path.is_file():
+            return [script]
+    return []
 
 
 def scan_tree(root, folders):
     """([Occurrence], [binary file], {file: text}, [file]) of every tracked file under the folders."""
     found, binary, texts = [], [], {}
-    files = tracked(root, folders)
+    paths = inventory(root, folders)
+    files = sorted(paths)
     for file in files:
-        text = read_text(os.path.join(root, file))
+        text = read_text(paths[file])
         if text is None:
             binary.append(file)
             continue
@@ -621,12 +687,15 @@ def row_problem(row, texts, files, root):
     if line < 1 or line > length:
         return "line %d is past the end of %s (%d lines)" % (line, file, length)
     if script:
-        if not os.path.exists(os.path.join(root, script)):
+        names = script_names(root, script)
+        if not names:
             return "script %s does not exist" % script
-        if not os.path.isdir(os.path.join(root, ".claude", "skills", skill)):
+        local_skill = os.path.isdir(os.path.join(root, ".claude", "skills", skill))
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", skill) or not (local_skill or (
+                installed_name(script) and installed_file("skills/%s/SKILL.md" % skill))):
             return "skill %s does not exist" % skill
         text = unit_at(texts, file, line)
-        if script not in text:
+        if not any(name in text for name in names):
             return "line %d of %s does not name %s" % (line, file, script)
         if skill not in text and file != SKILL_FILE % skill:
             return "line %d of %s does not name the skill %s" % (line, file, skill)
@@ -670,7 +739,8 @@ def checklist(path, root, use_gh, train, out):
                 len(texts[file].split("\n")) - (1 if texts[file].endswith("\n") else 0))
             if size != expected:
                 fail(number, "%s holds %s, not %s" % (file, expected, size))
-            if quiet and script != GATE:
+            if quiet and script != GATE and not (installed_name(script) == "scripts/manual-ops-audit"
+                                                  and script_names(root, script)):
                 fail(number, "a file with no manual step is checked by `%s`" % GATE)
             why = merged_problem(root, checked, tail, train)
             if why:

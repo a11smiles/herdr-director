@@ -1,4 +1,4 @@
-"""Acceptance criteria as checkboxes that only QA ticks (#2316). Run through the `criteria` wrapper beside it (or `python3 -I -B criteria.py`).
+"""Acceptance criteria as checkboxes that only QA ticks. Run through the `criteria` wrapper beside it (or `python3 -I -B criteria.py`).
 
 A task's criteria are the `- [ ] <n>. <text>` lines under its `### Acceptance criteria` heading. Only QA ticks or unticks
 a box, and only through `tick` or `untick`, which also record who ticked, the evidence and a hash of the criterion's
@@ -158,7 +158,7 @@ def current_numbers(body):
     return [c["number"] for c in parse(body)]
 
 
-def problems(body):
+def problems(body, *, require_ticked=True):
     """Each reason the task's criteria don't yet hold Complete: none found, a criterion missing or mangled, an unticked
     one, or a tick QA didn't make."""
     found = parse(body)
@@ -172,7 +172,8 @@ def problems(body):
     for criterion in found:
         number, entry = criterion["number"], entries.get(str(criterion["number"]))
         if not criterion["ticked"]:
-            out.append("criterion %d isn't ticked: QA hasn't validated it" % number)
+            if require_ticked:
+                out.append("criterion %d isn't ticked: QA hasn't validated it" % number)
         elif not isinstance(entry, dict):
             out.append("criterion %d is ticked but QA didn't record it (QA ticks with criteria tick; %s)"
                        % (number, ONLY_QA))

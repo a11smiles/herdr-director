@@ -809,24 +809,31 @@ def escalate(root, number, record):
                   % (number, count, status), ESCALATED)
 
 
+APPROVED_MOVES_FILE = ".process/project/approved-path-moves.json"  # unless project.json's review.approvedMovesFile names one
 DISPOSITIONS_FILE = ".process/project/review-dispositions.json"  # unless project.json's review.dispositionsFile names one
+
+
+def review_path(root, ref, key, default):
+    """A repository path the project names in review.<key> of project.json at `ref`, else `default`. A value that is not a
+    plain relative path inside the repository is refused."""
+    if not git_output(root, "--no-replace-objects", "ls-tree", ref, "--", PROJECT_FILE):
+        return default
+    try:
+        project = json.loads(git_output(root, "--no-replace-objects", "show", ref + ":" + PROJECT_FILE))
+    except (ValueError, UnicodeError):
+        return default
+    review = project.get("review") if isinstance(project, dict) else None
+    path = review.get(key, default) if isinstance(review, dict) else default
+    parts = path.split("/") if isinstance(path, str) else []
+    if not parts or path.startswith("/") or "\\" in path or any(part in ("", ".", "..", ".git") for part in parts):
+        raise Refused("plan-review: review.%s must be a relative path inside the repository" % key)
+    return path
 
 
 def dispositions_file(root, ref):
     """The project's ruling file, a path inside the repository: review.dispositionsFile of project.json at `ref`, else
-    DISPOSITIONS_FILE. A value that is not a plain relative path inside the repository is refused."""
-    if not git_output(root, "--no-replace-objects", "ls-tree", ref, "--", PROJECT_FILE):
-        return DISPOSITIONS_FILE
-    try:
-        project = json.loads(git_output(root, "--no-replace-objects", "show", ref + ":" + PROJECT_FILE))
-    except (ValueError, UnicodeError):
-        return DISPOSITIONS_FILE
-    review = project.get("review") if isinstance(project, dict) else None
-    path = review.get("dispositionsFile", DISPOSITIONS_FILE) if isinstance(review, dict) else DISPOSITIONS_FILE
-    parts = path.split("/") if isinstance(path, str) else []
-    if not parts or path.startswith("/") or "\\" in path or any(part in ("", ".", "..", ".git") for part in parts):
-        raise Refused("plan-review: review.dispositionsFile must be a relative path inside the repository")
-    return path
+    DISPOSITIONS_FILE."""
+    return review_path(root, ref, "dispositionsFile", DISPOSITIONS_FILE)
 
 
 def review_dispositions(root):
@@ -1213,7 +1220,7 @@ def relocated_scope(root, allowed):
     if not project_paths:
         return allowed
     base=git_output(root,"merge-base","HEAD",default_ref(root)).decode().strip()
-    manifests={"tools/approved-path-moves.json",".process/project/approved-path-moves.json"}
+    manifests={review_path(root,base,"approvedMovesFile",APPROVED_MOVES_FILE)}
     def tracked(paths):
         rows=git_output(root,"--no-replace-objects","ls-tree","-z",base,"--",
                         *[":(literal)"+path for path in sorted(paths)])

@@ -222,13 +222,19 @@ class SerialTests(unittest.TestCase):
                                                 [entry["id"] for entry in sorted(sim.runs, key=lambda e: e["start"])]))
 
 
+def port_bases():
+    """The base of every port the project's testEnvironment.ports lists, [] when it lists none."""
+    with open(os.path.join(KIT, "project.json")) as f:
+        found = json.load(f)
+    return [entry["base"] for entry in (found.get("testEnvironment") or {}).get("ports", [])]
+
+
 class PortProfileTests(unittest.TestCase):
     """Every offset the run can hand out, the reviewer band's and every pool band's, gives a port profile that shares
-    no port with another offset's (test_environment.py's PORTS)."""
+    no port with another offset's (the project's testEnvironment.ports)."""
 
     def test_no_two_offsets_share_a_port(self):
-        environment = runpy.run_path(os.path.join(KIT, "project", "test_environment.py"))
-        bases = [base for base, _ in environment["PORTS"]]
+        bases = port_bases()
         offsets = list(runner.REVIEWER_BAND) + [1000 * place + 50 * step for place in range(1, 6) for step in range(20)]
         seen = {}
         for offset in offsets:
@@ -649,6 +655,7 @@ class Checkout(unittest.TestCase):
         for folder in (".process/scripts", ".process/project", "tools", "settings", "run"):
             os.makedirs(os.path.join(self.root, folder))
         project = {"matrix": matrix, "matrixFixture": {"rows": list(sql), "projectScript": "project/x.py"},
+                   "testEnvironment": {"supervisor": ".process/project/test-environment"},
                    "codex": {"heavyRows": 2, "splitRows": split or {}},
                    "heavyRuns": {"slots": 3, "wrapper": "tools/row-wrapper"}}
         project.update(extra or {})
@@ -904,14 +911,14 @@ class AdmissionOrderTests(Checkout):
 
 
 LEASING = FIXTURE_PRELUDE + r'''import json, os, runpy, subprocess, sys, time
-# test-environment's stand-in that leases through the real test_environment.py and sql-lease.py copied into this
+# test-environment's stand-in that leases through the kit's test_environment.py and sql-lease.py copied into this
 # checkout (synthetic pools, lease folders in it, no server): train --task <id> <command>...; after its lease it makes
 # its own fixture folder, fixtures/<row>-<pool>-<pid> with a manifest.json, and gives the command every variable
 # variables.json names (the suite's) set to that manifest; it runs the command, then writes the row, the pool it
 # held and the command's start and end to pools.log and the row, pool and fixture to fixtures.log, and releases the pool.
 args = sys.argv[1:]
 row, rest = args[2], args[3:]
-kit = runpy.run_path(os.path.join(os.getcwd(), ".process", "project", "test_environment.py"))
+kit = runpy.run_path(os.path.join(os.getcwd(), ".process", "scripts", "test_environment.py"))
 environ = dict(os.environ, DIRECTOR_SETTINGS_DIR=os.path.join(os.getcwd(), "settings"))
 try:
     pools, settings, _ = kit["configure"](environ, args[0])
@@ -944,7 +951,7 @@ class Leasing(Checkout):
         pools = {"variable": "SYNTHETIC_POOL", "namePattern": "^[a-z0-9][a-z0-9-]{0,31}$",
                  "containerPattern": "x-<pool>-<kind>", "sessions": [], "pools": ["p1", "p2", "p3", "p4", "p5", "rv"],
                  "poolCount": 5, "reviewerPool": "rv"}
-        self.make(matrix, sql=sql, environment=LEASING, copies=("project/test_environment.py", "scripts/sql-lease.py"))
+        self.make(matrix, sql=sql, environment=LEASING, copies=("scripts/test_environment.py", "scripts/sql-lease.py"))
         path = os.path.join(self.root, ".process", "project.json")
         with open(path) as f:
             project = json.load(f)
@@ -1013,7 +1020,7 @@ with open("offsets.log", "a") as log:
 
 class OffsetTests(Checkout):
     """Inside the two-heavy-row cap, a SQL row, another heavy row and the plain rows running beside them hold pairwise
-    distinct offsets and disjoint port profiles (test_environment.py's PORTS), read from what each child recorded."""
+    distinct offsets and disjoint port profiles (the project's testEnvironment.ports), read from what each child recorded."""
 
     def test_rows_running_at_once_record_distinct_offsets_and_disjoint_ports(self):
         self.make([{"id": "sql", "command": offset_span("sql"), "heavy": True},
@@ -1021,7 +1028,7 @@ class OffsetTests(Checkout):
                    {"id": "p1", "command": offset_span("p1")}, {"id": "p2", "command": offset_span("p2")}],
                   sql=["sql"], behaviors={"sql": "band"}, wrapper=OFFSET_WRAPPER)
         self.run_all()
-        bases = [base for base, _ in runpy.run_path(os.path.join(KIT, "project", "test_environment.py"))["PORTS"]]
+        bases = port_bases()
         ports = lambda offset: {base + int(offset) for base in bases} if offset.isdigit() else set()
         with open(os.path.join(self.root, "offsets.log")) as f:
             spans = [(row, offset, float(start), float(end)) for row, offset, start, end in

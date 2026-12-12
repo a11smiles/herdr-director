@@ -24,6 +24,7 @@ import concurrent.futures
 import contextlib
 import functools
 import importlib.util
+import json
 import os
 import re
 import signal
@@ -40,7 +41,22 @@ if os.path.basename(os.path.dirname(HERE))!=".process" or os.path.isfile(os.path
     from train_project import checkout_for
     CHECKOUT=checkout_for(HERE)
 TEST_SLOT = os.path.join(HERE, "test-slot")  # the kit's test entry point, beside this script
-project_tools = os.path.join(CHECKOUT, "tools", "check_runtime.py")
+def project_folder():
+    """scripts.projectFolder of the project's project.json (default "tools"): the repository folder of project-owned scripts."""
+    path = os.path.join(CHECKOUT, ".process", "project.json")
+    if not os.path.isfile(path):  # a missing file or a FIFO is refused later, with its own message
+        return "tools"
+    try:
+        with open(path) as stream:
+            found = json.load(stream)
+        found = found.get("scripts") if isinstance(found, dict) else None
+        name = found.get("projectFolder", "tools") if isinstance(found, dict) else "tools"
+    except (OSError, ValueError):
+        return "tools"
+    return name if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_-]+", name) else "tools"
+
+
+project_tools = os.path.join(CHECKOUT, project_folder(), "check_runtime.py")
 runtime_path = project_tools if os.path.isfile(project_tools) else os.path.join(CHECKOUT, ".process", "project", "check_runtime.py")
 try:
     for name, path in (("preflight", os.path.join(CHECKOUT, ".claude", "scripts", "preflight.py")),
