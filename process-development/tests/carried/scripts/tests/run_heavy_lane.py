@@ -722,6 +722,43 @@ class CommandTests(LaneCase):
         self.three_holders()
 
 
+class PublicRefusalCleanupTests(CommandGroupCase):
+    """run: a command that can't be started (exec fails) is refused, exit 127, and its slot is freed at once; a command
+    that meets such a failure itself and then waits on a child it started keeps its slot, and heavy-lane keeps running,
+    until that child ends, and only then exits with the command's own code and frees the slot."""
+
+    def test_a_command_whose_interpreter_is_missing_is_refused_and_frees_its_slot(self):
+        broken = os.path.join(self.tmp, "broken-tool")
+        with open(broken, "w") as f:
+            f.write("#!/missing-refusal-test-interpreter\n")
+        os.chmod(broken, 0o700)
+        code, _, err = self.finish(self.start(["--wait", "0", broken]))
+        self.assertEqual((127, ["heavy-lane: %s can't be run: No such file or directory" % broken]),
+                         (code, err.splitlines()))
+        self.assertTrue(os.path.isfile(os.path.join(self.lock_dir, "slot-1")))
+        self.assertFalse(self.slot_held())
+
+    def test_a_command_waiting_on_a_child_after_its_own_refusal_keeps_the_slot_until_the_child_ends(self):
+        self.names.append("child")
+        fixture = os.path.join(self.tmp, "refusing.py")
+        with open(fixture, "w") as f:
+            f.write("import subprocess, sys\n"
+                    "try:\n"
+                    "    subprocess.run([sys.argv[1]], check=True)\n"
+                    "except FileNotFoundError:\n"
+                    "    subprocess.run(sys.argv[2:], check=True)\n"
+                    "    raise SystemExit(127)\n"
+                    "raise SystemExit('the fixture was expected to be refused')\n")
+        process = self.start(["--wait", "0", sys.executable, "-I", fixture, os.path.join(self.tmp, "absent")]
+                             + self.hold_command("child"))
+        self.assertTrue(wait_for(lambda: self.ran("child")), "the child never ran: %r" % process.poll())
+        self.assertEqual((None, True), (process.poll(), self.slot_held()))
+        open(self.marker("child", "release"), "w").close()
+        code, _, _ = self.finish(process)
+        self.assertEqual(127, code)
+        self.assertFalse(self.slot_held())
+
+
 class FolderCase(LaneCase):
     def refused(self, folder, prepare, message, patch=ANY_COMMAND):
         """With LOCK_DIR `folder`, after prepare(), heavy-lane, after the code `patch`, exits 2 with the one line
@@ -1546,10 +1583,133 @@ class AlreadyStoppedTests(StopCase):
         self.assert_already_stopped_twice(group)
 
 
+class LedgerPredicateTests(unittest.TestCase):
+    """The ledger's predicates, each with its dependencies replaced in the loaded module: owns, member_holds,
+    signal_run, members (Linux's proc and Darwin's libproc) and ports."""
+
+    def setUp(self):
+        self.api = runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(script)), "heavy_lane.py"))
+        self.patch = self.api["owns"].__globals__
+
+    def test_ownership_requires_both_slot_evidence_and_the_matching_live_leader(self):
+        for leader in (False, True):
+            for birth in (False, True):
+                for held in (False, True):
+                    for member in (False, True):
+                        with self.subTest(leader=leader, birth=birth, held=held, member=member), mock.patch.dict(
+                                self.patch, leader_in_group=lambda e: leader, leads=lambda e: birth,
+                                holds_slot=lambda e: held, member_holds=lambda e: member):
+                            self.assertIs(self.api["owns"]({}), (not leader or birth) and held and member)
+
+    def test_only_live_processes_with_the_expected_descriptor_identity_hold_the_slot(self):
+        entry = dict(group=8, descriptor=6, file=[5, 7])
+        lock = mock.Mock(Failure=RuntimeError)
+        for records, replies, expected, checked in (
+            (None, [], False, []), ([(2, False)], [], False, []),
+            ([(1, True)], [(0, 0, 0, 0, None)], False, [1]),
+            ([(1, True)], [(0, 0, 0, 0, (5, 8))], False, [1]),
+            ([(1, True), (2, True)], [OSError(), (0, 0, 0, 0, (5, 7))], True, [1, 2]),
+        ):
+            with self.subTest(records=records, replies=replies), mock.patch.dict(
+                    self.patch, lock_module=lambda: lock, members=lambda group: records):
+                lock.native_process = mock.Mock(side_effect=replies)
+                self.assertIs(self.api["member_holds"](entry), expected)
+                self.assertEqual(lock.native_process.call_args_list, [mock.call(pid, 6) for pid in checked])
+        with mock.patch.dict(self.patch, lock_module=lambda: None, members=mock.Mock()) as dependencies:
+            self.assertFalse(self.api["member_holds"](entry))
+            dependencies["members"].assert_not_called()
+
+    def test_signal_requires_verified_ownership_and_rechecks_permission_denial(self):
+        for live, owned, fault, sent, refusal, calls in (
+            ([False], False, None, False, False, 0), ([True], False, None, False, True, 0),
+            ([True], True, None, True, False, 1), ([True], True, ProcessLookupError(), True, False, 1),
+            ([True, True], True, PermissionError(1, "denied"), False, True, 1),
+            ([True, False], True, PermissionError(1, "denied"), True, False, 1),
+        ):
+            with self.subTest(live=live, owned=owned, fault=fault), mock.patch.dict(
+                    self.patch, group_alive=mock.Mock(side_effect=live), owns=lambda e: owned), \
+                    mock.patch.object(os, "killpg", side_effect=fault) as signal_group:
+                actual, message = self.api["signal_run"]({"group": 117}, signal.SIGTERM)
+                self.assertEqual((actual, bool(message)), (sent, refusal))
+                self.assertEqual(signal_group.call_args_list, [mock.call(117, signal.SIGTERM)] * calls)
+
+    def test_synthetic_proc_distinguishes_other_groups_invalid_records_and_zombies(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(self.patch, PROC=temp):
+            for pid, text in (("1", "1 (strange) name) Z 9 8"), ("2", "2 (app) S 9 8"),
+                              ("3", "3 (other) S 9 88"), ("4", "bad"), ("+5", "5 (not a pid entry) S 9 8")):
+                target = Path(temp) / pid
+                target.mkdir()
+                (target / "stat").write_text(text)
+            self.assertEqual(sorted(self.api["members"](8)), [(1, False), (2, True)])
+            with mock.patch.object(os, "listdir", side_effect=PermissionError()):
+                self.assertIsNone(self.api["members"](8))
+
+    def test_darwin_enumeration_distinguishes_failed_queries_empty_slots_and_process_states(self):
+        import ctypes
+        processes = [0, -1, 11, 12, 13, 14]
+        lock = mock.Mock(Failure=RuntimeError)
+        lock.native_process_info.side_effect = [(0, 0, False), (0, 0, True), ProcessLookupError(), PermissionError()]
+
+        def list_group(kind, group, target, size):
+            self.assertEqual((kind, group), (2, 8))
+            if target is not None:
+                for i, pid in enumerate(processes):
+                    target[i] = pid
+            return ctypes.sizeof(ctypes.c_int) * len(processes)
+        api = self.api["members"]
+        with mock.patch.dict(self.patch, PROC="/dev/null", lock_module=lambda: lock), \
+                mock.patch.object(sys, "platform", "darwin"), mock.patch.object(ctypes, "CDLL") as load:
+            lib = load.return_value
+            lib.proc_listpids.side_effect = list_group
+            self.assertEqual(api(8), [(11, True), (12, False), (13, False), (14, True)])
+            for outcomes in ([-1], [4, -1], [OSError()]):
+                with self.subTest(outcomes=outcomes):
+                    lib.proc_listpids.side_effect = outcomes
+                    self.assertIsNone(api(8))
+            with mock.patch.dict(self.patch, lock_module=lambda: None):
+                self.assertIsNone(api(8))
+            with mock.patch.object(sys, "platform", "other"):
+                self.assertIsNone(api(8))
+
+    def test_ports_prefer_valid_environment_values_and_use_the_offset_for_other_values(self):
+        bases = {"TEST_A": 9000, "TEST_B": 9100, "TEST_C": 9200}
+        with mock.patch.dict(self.patch, hook=lambda name: bases), \
+                mock.patch.dict(os.environ, {"TEST_A": "0", "TEST_B": "bad"}, clear=True):
+            self.assertEqual(self.api["ports"](3), [0, 9103, 9203])
+        with mock.patch.dict(self.patch, hook=lambda name: None):
+            self.assertEqual(self.api["ports"](3), [])
+        with mock.patch.dict(self.patch, hook=mock.Mock(side_effect=self.api["Failure"]("unavailable"))):
+            self.assertEqual(self.api["ports"](3), [])
+
+
 class StopGuardTests(StopCase):
     """stop's identity and ledger guards, each shown by the one case that tells it apart (the mutant table of #2484):
     the leader's group, both fields of the slot hold, the entry's group, its private folder, the newest entry, and the
     run's port offset in the ledger."""
+
+    def test_run_entry_requires_a_single_link_to_the_ledger_file(self):
+        group = self.detached("g", slot=1)
+        entry = self.entry(group)
+        os.link(entry, entry + ".alias")
+        self.assertEqual((2, "", "heavy-lane: refused: no heavy-lane run of this user records group %d\n" % group),
+                         self.stop(str(group)))
+        self.assertTrue(self.alive(group))
+
+    def test_group_less_holder_record_is_valid_only_for_the_outer_slot(self):
+        slot = os.path.join(self.lock_dir, "slot-1")
+        with open(slot, "w") as held:
+            json.dump({"pid": os.getpid()}, held)
+            held.flush()
+            fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+            identity = os.stat(slot)
+            entry = dict(path=slot, file=[identity.st_dev, identity.st_ino], holder=os.getpid(), group=12345)
+            api = runpy.run_path(self.module)
+            self.assertTrue(api["holds_slot"](dict(entry, outer=True)))
+            self.assertFalse(api["holds_slot"](dict(entry, outer=False)))
+            held.seek(0)
+            held.truncate()
+            self.assertTrue(api["holds_slot"](dict(entry, outer=True)))
+            self.assertFalse(api["holds_slot"](dict(entry, outer=False)))
 
     def test_a_leader_that_left_its_group_does_not_establish_ownership(self):
         group = self.detached("g", flags=("member", "leave=%d" % os.getpgrp()))
