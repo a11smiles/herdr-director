@@ -883,7 +883,6 @@ caller	target	proof
 .process/project.json	.process/adapters/claude/hooks/tests/run_kit_hooks.py	static reference; execution pending
 .process/project.json	.process/adapters/claude/hooks/tests/run_review_limit.py	static reference; execution pending
 .process/project.json	.process/adapters/codex/scripts/loop-usage.py	static reference; execution pending
-.process/project.json	.process/adapters/herdr/herdr-adapter.py	static reference; execution pending
 .process/project.json	.process/adapters/pane/pane-adapter.py	static reference; execution pending
 .process/project.json	.process/evidence/2197-runtime-contracts/DELIVERY.md	static reference; execution pending
 .process/project.json	.process/project.json	static reference; execution pending

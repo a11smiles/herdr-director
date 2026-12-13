@@ -132,7 +132,17 @@ def main():
                            cwd=root,env=native,check=True)
 
 
+# test_matrix_tools alone takes about 70 minutes, so it runs as this many slices of its cases (PROCESS_TEST_SHARD).
+ADOPTION_SLICES = {"test_matrix_tools": 4}
 ADOPTION_SLOWEST = ("test_matrix_tools", "test_task_start", "test_orchestration_rules", "test_claude_hooks", "test_move_inventory")
+
+
+def adoption_slices(name):
+    """The (label, environment) pairs a module runs as: one plain run, or one per slice of a long module."""
+    count = ADOPTION_SLICES.get(name, 1)
+    if count == 1:
+        return [("", {})]
+    return [(f" [{index}/{count}]", {"PROCESS_TEST_SHARD": f"{index}/{count}"}) for index in range(1, count + 1)]
 
 
 def adoption(source, root, env, args):
@@ -149,10 +159,11 @@ def adoption(source, root, env, args):
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PROCESS_VETTING_MULTIPLI_CLONE=clone)
     env.pop("PROCESS_VETTING_DIR", None)  # unit tests that build their own roots must not inherit a reports folder
     reports = dict(env, PROCESS_VETTING_DIR=os.environ.get("PROCESS_VETTING_DIR", str(source/"vetting")))
-    commands = [(name, [sys.executable, "-B", "-m", "unittest", name],
-                 dict(reports, PYTHONPATH=os.pathsep.join((".", "tests/project_adoption"))))
+    commands = [(name + label, [sys.executable, "-B", "-m", "unittest", name],
+                 dict(reports, PYTHONPATH=os.pathsep.join((".", "tests/project_adoption")), **extra))
                 for name in sorted((path.stem for path in (harness/"tests/project_adoption").glob("test_*.py")),
-                           key=lambda n: (n not in ADOPTION_SLOWEST, n))]
+                                   key=lambda n: (n not in ADOPTION_SLOWEST, n))
+                for label, extra in adoption_slices(name)]
     commands.append(("harness unit tests", [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests/unit"],
                      dict(env, PYTHONPATH=os.pathsep.join((".", "tests/unit")))))
     if args.shard:  # slowest modules first, dealt round-robin

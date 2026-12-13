@@ -62,7 +62,7 @@
         "www.nuget.org"
       ],
       "allowUnixSockets": [
-        "/Users/joshua/.docker/run/docker.sock"
+        "/var/run/docker.sock"
       ],
       "allowLocalBinding": true,
       "allowMachLookup": [

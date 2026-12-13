@@ -7,7 +7,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 
 source = Path(__file__).resolve().parents[2]
 runtime = Path(sys.argv[1]).resolve()
@@ -161,43 +160,6 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert "covers every acceptance criterion" in call([planner,"check","19",project/"plan"],cwd,env)
                 assert "no approved plan" in call([planner,"gate","19"],cwd,env,2)
                 cases.append(dict(issue=2843,layout=layout,project=project.name,cwd=place,result="checked plan and refused unapproved gate"))
-                inbox, replies = project/"requests",project/"replies"
-                inbox.mkdir(exist_ok=True)
-                replies.mkdir(exist_ok=True)
-                operations = []
-                stop = threading.Event()
-                def broker():
-                    while not stop.wait(.015):
-                        incoming = inbox/"request"
-                        if not incoming.exists():
-                            continue
-                        packet=json.loads(incoming.read_bytes())
-                        incoming.unlink()
-                        operation=packet["operation"]
-                        operations.append(operation)
-                        result={"brief":{"project":"org/"+project.name,"owner":{"terminal":"t1"}}}
-                        if operation=="dispatch":
-                            assert packet["issue"]==19
-                            result={"id":"a"*64,"terminal":"t2","status":"delivered"}
-                        reply=replies/packet["nonce"]
-                        temp=replies/"writing"
-                        temp.write_text(json.dumps(dict(nonce=packet["nonce"],accepted=True,result=result)))
-                        temp.replace(reply)
-                thread=threading.Thread(target=broker,daemon=True)
-                thread.start()
-                try:
-                    args=[kit/"adapters/herdr/herdr-adapter","start","--repo",os.path.relpath(project,cwd),
-                          "--name","issue-19-fixture","--session","org/"+project.name,"--agent","claude",
-                          "--prompt-file",project/"body"]
-                    host=dict(env,PROCESS_DIRECTOR_REQUESTS=str(inbox),PROCESS_DIRECTOR_REPLIES=str(replies))
-                    assert json.loads(call(args,cwd,host))["delivery"]=="delivered"
-                    args[args.index("--session")+1]="org/"+other.name
-                    assert "different project" in call(args,cwd,host,3)
-                    assert operations==["resume","dispatch","resume"]
-                finally:
-                    stop.set()
-                    thread.join()
-                cases.append(dict(issue=2859,layout=layout,project=project.name,cwd=place,result="dispatched owned issue and refused other project"))
             assert snapshot(kit)==before_kit
             assert snapshot(other)==before_other
 print(f"{len(cases)} verified entry-point cases")

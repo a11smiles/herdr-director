@@ -80,10 +80,7 @@ def main(argv=None):
     initialize.add_argument("--project", type=Path, required=True)
     initialize.add_argument("--repo", required=True)
     public_entries={
-        "director-adapter":"adapters/herdr/herdr-adapter.py",
         "director-state":"scripts/director-state","director-state.py":"scripts/director-state.py",
-        "director-guards":"adapters/herdr/director-guards","director_guards.py":"adapters/herdr/director_guards.py",
-        "herdr-adapter":"adapters/herdr/herdr-adapter","herdr-adapter.py":"adapters/herdr/herdr-adapter.py",
     }
     entry=commands.add_parser("entry",help="run an installed project compatibility entry")
     entry.add_argument("name",choices=public_entries)
@@ -219,8 +216,6 @@ def main(argv=None):
             if target.resolve(strict=True)!=target or not target.is_file():
                 raise Refused("invalid installed entry")
             program=[sys.executable,"-IB",str(target)] if target.suffix==".py" else [str(target)]
-            if args.name == "director-adapter":
-                program.append("--check-selector")
             with subprocess.Popen([*program,*args.arguments]) as child:
                 previous = {}
                 try:

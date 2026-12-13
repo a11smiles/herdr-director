@@ -422,15 +422,13 @@ const packet: unknown = readLocalDevelopmentPacket('fixture');"""
         with staged_project(DEVELOPMENT,self.root,BASELINE) as project:
             adapters = project / ".process/adapters"
             self.assertFalse(any(path.is_file() for path in (adapters/"pane").rglob("*")))
-            for name in ("director-adapter.py","tests/run_director_adapter.py"):
+            for name in ("director-adapter","director-adapter.py","tests/run_director_adapter.py","herdr/README.md",
+                         "herdr/director-guards","herdr/director_guards.py","herdr/herdr-adapter","herdr/herdr-adapter.py",
+                         "herdr/tests/run_director_guards.py","herdr/tests/run_herdr_adapter.py"):
                 self.assertFalse((adapters/name).exists(),name)
-            self.assertTrue(os.access(adapters/"director-adapter",os.X_OK))
-            self.assertTrue(os.access(adapters/"herdr/herdr-adapter",os.X_OK))
             self.assertFalse((project/".process/workflows/task-pane.md").exists())
             self.assertTrue((project/".process/workflows/herdr-task-session.md").is_file())
-            for name in ("README.md","director-adapter","herdr/herdr-adapter","herdr/herdr-adapter.py"):
-                text = (adapters/name).read_text()
-                self.assertNotRegex(text,r"(?i)runpane|adapters/pane|PANE_SESSION_(?:ID|DIR)")
+            self.assertNotRegex((adapters/"README.md").read_text(),r"(?i)runpane|adapters/pane|PANE_SESSION_(?:ID|DIR)")
 
     def test_assembled_project_retains_each_registered_archive_blob_and_mode(self):
         with (DEVELOPMENT / "register/migration.tsv").open() as stream:

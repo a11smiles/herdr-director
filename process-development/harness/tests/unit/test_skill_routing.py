@@ -22,7 +22,7 @@ class SkillTests(unittest.TestCase):
             self.assertTrue((folder/"pr-metadata-rubric.md").is_file())
             self.assertEqual(template.stat().st_mode & 0o222,0)
             for adapter, entry in (("codex","codex-review.md"),("claude","README.md"),
-                                   ("copilot","copilot-instructions.md"),("herdr","README.md")):
+                                   ("copilot","copilot-instructions.md")):
                 manual = folder/"adapters"/adapter/entry
                 self.assertTrue(manual.is_file(), adapter)
                 self.assertEqual(manual.stat().st_mode & 0o222,0)
