@@ -1,12 +1,14 @@
 import json
 import subprocess
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock,patch
 
 from kit.runtime.director import (active_director_program,archive_stopped_jobs,caller_identity,claim,
                                   finished_local_director,finished_local_launch,next_bootstrap_cycle,occupied_issues,
                                   open_session,retire,available_slots)
 from kit.runtime.dispatch import Refused
+from kit.runtime.herdr import live_terminals
 from kit.runtime.journal import Conflict
 from test_effects import MemoryStore
 
@@ -213,6 +215,33 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual(got,{1,8,12,13,14,15})
         state["directorHandoffs"]={"2":{"e":"already-finished"}}
         self.assertNotIn(15,occupied_issues(state,Terminals({"t5","t6"})))
+        with self.subTest("a repaired issue retains its slot until its publication is settled"):
+            repair=dict(id="repair",epoch=1,issue=413,repairPr=440,status="settled",
+                        terminal="qa-repair",repairPublication="pending")
+            actions={str(n):dict(epoch=1,issue=n,status="acknowledged") for n in (412,415)}
+            state=dict(epoch=1,actions=dict(actions,repair=repair))
+            for terminals in (set(),{"qa-repair"}):
+                self.assertEqual(occupied_issues(state,terminals),{412,413,415})
+            for final in ("published","superseded"):
+                repair["repairPublication"]=final
+                self.assertEqual(occupied_issues(state,{"qa-repair"}),{412,415})
+        with self.subTest("a waiting architect releases its slot for its split child and a worker shares its slot with its pending launch"):
+            state={"epoch":1,"tasks":{"7":{"stage":"await-split-delivery","slotEpoch":1}},
+                   "actions":{"lead":{"issue":7,"stage":"issue-team","status":"acknowledged","epoch":1,"terminal":"t4"}}}
+            self.assertEqual(occupied_issues(state,{"t4"}),set())
+            state["tasks"]["7"]["stage"]="complete"
+            self.assertEqual(occupied_issues(state,{"t4"}),{7})
+            state["issueTeams"]={"7":"lead"}
+            state["actions"]["lead"].update(status="settled",readyReceipt="hourly-verdict")
+            state["actions"]["filing"]=dict(issue=7,stage="backlog-filing",status="acknowledged",epoch=1,terminal="t5")
+            self.assertEqual(occupied_issues(state,{"t4","t5"}),set())
+            receipt="a"*64
+            state={"epoch":1,"actions":{receipt:{"issue":745,"status":"reserved","transport":"send-claimed","epoch":1}}}
+            def observe(argv,**kwargs):
+                addresses={"process.project=org/project":["t1","t2"],"process.action="+receipt:["t1"]}[argv[-1]]
+                return SimpleNamespace(stdout=json.dumps({"terminals":[{"address":terminal} for terminal in addresses]}))
+            terminals=live_terminals("org/project",observe,state=state)
+            self.assertEqual(occupied_issues(state,terminals),{745,"t2"})
         with self.assertRaises(Refused):
             available_slots([],[],0)
         self.assertEqual(available_slots(["a","b"],["b","c"],5),2)

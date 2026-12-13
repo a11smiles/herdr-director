@@ -8,7 +8,12 @@ from test_effects import MemoryStore
 
 
 class AdmittedWorkerLaunchTests(unittest.TestCase):
-    def test_parallel_recovery_dispatches_only_issues_already_admitted_to_this_project(self):
+    def test_parallel_recovery_dispatches_only_admitted_issues_and_only_when_the_project_allows_parallel_workers(self):
+        for scenario in (self.dispatches_only_admitted_issues, self.single_issue_project_launches_nothing):
+            with self.subTest(scenario.__name__):
+                scenario()
+
+    def dispatches_only_admitted_issues(self):
         channel = Mock()
         channel.broker.capacity.return_value = (3, {41, 42, 44})
         state = {"epoch": 1, "owner": {"machine": "host", "terminal": "director"}}
@@ -20,7 +25,7 @@ class AdmittedWorkerLaunchTests(unittest.TestCase):
             self.assertEqual(launch_admitted(channel, "/requests", state, pending), {"41": True, "42": True})
         self.assertCountEqual([call.args[-1]["issue"] for call in launch.call_args_list], [41, 42])
 
-    def test_a_project_configured_for_one_issue_does_not_launch_parallel_recovery_workers(self):
+    def single_issue_project_launches_nothing(self):
         channel = Mock()
         channel.broker.capacity.return_value = (1, {41, 42})
         pending = {str(issue): {"issue": issue, "next": "dispatch"} for issue in (41, 42)}

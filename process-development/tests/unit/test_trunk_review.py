@@ -16,7 +16,7 @@ class TrunkReviewTests(unittest.TestCase):
         self.assertEqual(review_trunk({"project":{}},413,440,self.head,run=run),{"required":False})
         run.assert_not_called()
 
-    def test_trunk_verdict_uses_the_assigned_task_pr_and_revision(self):
+    def test_trunk_verdict_uses_the_assigned_task_pr_and_revision_and_refuses_another_revision(self):
         report=dict(task=413,pr=440,head=self.head)
         for code in (0,2,4):
             with self.subTest(code=code):
@@ -25,7 +25,7 @@ class TrunkReviewTests(unittest.TestCase):
                 self.assertEqual(verdict,dict(required=True,passed=code==0,exit=code,report=report))
                 self.assertEqual(run.call_args.args[0][1:],["440","--task","413","--json"])
 
-    def test_success_on_a_previous_revision_cannot_satisfy_the_current_trunk_gate(self):
+        # Success on a previous revision cannot satisfy the current trunk gate.
         report=dict(task=413,pr=440,head="b"*40)
         run=Mock(return_value=subprocess.CompletedProcess([],0,json.dumps(report)))
         with self.assertRaisesRegex(Refused,"another Task, PR or head"):

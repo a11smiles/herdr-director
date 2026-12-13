@@ -101,13 +101,14 @@ class ImplementationChoiceTests(unittest.TestCase):
             self.assertEqual(store.state["actions"][case_id]["status"],"settled")
             self.assertEqual(json.loads((new_area/"grant"/("choice-"+digest+".json")).read_bytes())["choice"],"reuse")
             model.assert_called_once()
-            direction=record_direction(cfg,store,dict(instruction="Use the certified source for this decision.",
+            instruction="Use the certified source for this decision."
+            recorded=record_direction(cfg,store,dict(instruction=instruction,
                 source="recorded owner instruction",scope=dict(issue=11,action="implementation/"+successor["id"]),
                 supersedes=None))
             handle_choices(cfg,store,Mock(),model)
             self.assertEqual(model.call_count,2)
-            self.assertIn(direction["instruction"],model.call_args.args[0]["evidence"])
+            self.assertIn(instruction,model.call_args.args[0]["evidence"])
             handle_choices(cfg,store,Mock(),model)
             self.assertEqual(model.call_count,2)
             updated=json.loads(subprocess.check_output([new_area/"grant/process-worker","decision",digest],env=new_env,text=True))
-            self.assertEqual(updated["directions"],[direction["id"]])
+            self.assertEqual(updated["directions"],[recorded["id"]])

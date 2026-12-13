@@ -92,7 +92,7 @@ class PreparationInventoryTests(unittest.TestCase):
         self.assertEqual(result["gaps"],[dict(issue=3,parent=99,reason="native parent is absent from the registered project")])
         self.assertEqual([g["issue"] for g in result["historicalObservations"]],[6])
 
-    def test_refused_family_does_not_hide_independent_task_evidence_or_capacity(self):
+    def test_refused_family_or_unmeasurable_tasks_do_not_hide_independent_task_evidence_or_capacity(self):
         db=MemoryStore()
         db.state.update(project="o/r",owner=dict(machine="m",terminal="t1"))
         self.binding["root"]="checkout"
@@ -116,37 +116,47 @@ class PreparationInventoryTests(unittest.TestCase):
         self.assertEqual(db.state["actions"],{})
         self.assertEqual([r["ready"] for r in result["taskReadiness"]],[False,True])
         self.assertEqual(result["existingOwners"],[dict(task=8,owners={"11":[17]})])
+        # Unmeasurable tasks are reported without hiding the rest of the iteration.
+        db = MemoryStore()
+        db.state.update(project="o/r", owner=dict(machine="m"))
+        with self.assertRaisesRegex(Refused, "outside the selected iteration"):
+            preparation_reviews(dict(machine="m"), db, self.binding, "MVP1", lambda: True, Mock(), task=99, read=self.read)
+        ready = Mock(side_effect=lambda _, n: dict(issue=n + 1, ready=True, gaps=[]))
+        with patch("kit.runtime.preparation.open_work", return_value=("revision", [])), \
+                patch("kit.runtime.preparation.preparation_task", side_effect=lambda b, s, n, **kw: dict(task=n)):
+            result = preparation_reviews(dict(machine="m"), db, self.binding, "MVP1", lambda: True, Mock(), task=3,
+                                         read=self.read, assess=Mock(side_effect=Refused("held")), ready=ready,
+                                         review=Mock(side_effect=Refused("evidence changed")))
+        stages = {(row["issue"], row["stage"]) for row in result["evidenceGaps"]}
+        self.assertLessEqual({(3, "readiness"), (3, "prior-work-review"), (2, "requirement-review")}, stages)
+        self.assertEqual(result["taskReadiness"], [])
+        self.assertEqual(result["conflicts"], dict(ready=False, next="run-full-iteration-before-publication"))
 
-    def test_prepare_resumes_signed_filing_before_another_analyst_turn(self):
-        db=MemoryStore()
+    def test_preparation_resumes_signed_filing_or_an_interrupted_native_hierarchy_before_another_review(self):
         self.binding["root"]="checkout"
-        db.state.update(project="o/r",owner=dict(machine="m"),stages={"2/requirement-review":["signed"]},
-                        plannedTaskBatches={"2":dict(receipt="signed",status="pending")})
-        assess=Mock()
-        filing=Mock(return_value=[20,21,22])
-        with patch("kit.runtime.preparation.open_work",side_effect=Refused("fixture")):
-            result=preparation_reviews(dict(machine="m"),db,self.binding,"MVP1",lambda:True,Mock(),
-                                       task=3,read=self.read,assess=assess,filing=filing,
-                                       ready=Mock(return_value=dict(issue=3,ready=True,gaps=[])))
-        assess.assert_not_called()
-        filing.assert_called_once()
-        self.assertEqual(result["requirements"],[dict(requirement=2,ready=False,next="verify-filed-coverage",filedTasks=[20,21,22])])
-
-    def test_preparation_resumes_an_interrupted_native_hierarchy_before_requesting_another_review(self):
-        db=MemoryStore()
-        self.binding["root"]="checkout"
-        db.state.update(project="o/r",owner=dict(machine="m"),
-                        requirementSplits={"2":dict(receipt="signed",status="transferring",tasks=[3,8])})
-        assess=Mock()
-        groups=[dict(requirement=2,tasks=[3],originalCriteria=[1]),dict(requirement=20,tasks=[8],originalCriteria=[2])]
-        finish=Mock(return_value=groups)
-        with patch("kit.runtime.preparation.open_work",side_effect=Refused("fixture")):
-            result=preparation_reviews(dict(machine="m"),db,self.binding,"MVP1",lambda:True,Mock(),
-                                       task=3,read=self.read,assess=assess,split_filing=finish,
-                                       ready=Mock(return_value=dict(issue=3,ready=False,gaps=[])))
-        assess.assert_not_called()
-        finish.assert_called_once()
-        self.assertEqual(result["requirements"],[dict(requirement=2,ready=False,next="verify-sibling-hierarchy",siblings=groups)])
+        for scenario in ("signed filing","interrupted hierarchy"):
+            with self.subTest(scenario):
+                db=MemoryStore()
+                assess=Mock()
+                if scenario=="signed filing":
+                    db.state.update(project="o/r",owner=dict(machine="m"),stages={"2/requirement-review":["signed"]},
+                                    plannedTaskBatches={"2":dict(receipt="signed",status="pending")})
+                    resumed=Mock(return_value=[20,21,22])
+                    extra=dict(filing=resumed,ready=Mock(return_value=dict(issue=3,ready=True,gaps=[])))
+                    expected=[dict(requirement=2,ready=False,next="verify-filed-coverage",filedTasks=[20,21,22])]
+                else:
+                    db.state.update(project="o/r",owner=dict(machine="m"),
+                                    requirementSplits={"2":dict(receipt="signed",status="transferring",tasks=[3,8])})
+                    groups=[dict(requirement=2,tasks=[3],originalCriteria=[1]),dict(requirement=20,tasks=[8],originalCriteria=[2])]
+                    resumed=Mock(return_value=groups)
+                    extra=dict(split_filing=resumed,ready=Mock(return_value=dict(issue=3,ready=False,gaps=[])))
+                    expected=[dict(requirement=2,ready=False,next="verify-sibling-hierarchy",siblings=groups)]
+                with patch("kit.runtime.preparation.open_work",side_effect=Refused("fixture")):
+                    result=preparation_reviews(dict(machine="m"),db,self.binding,"MVP1",lambda:True,Mock(),
+                                               task=3,read=self.read,assess=assess,**extra)
+                assess.assert_not_called()
+                resumed.assert_called_once()
+                self.assertEqual(result["requirements"],expected)
 
     def test_prepare_routes_feature_coverage_to_native_filing_without_returning_full_proposals(self):
         db=MemoryStore()

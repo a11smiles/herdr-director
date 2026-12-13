@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock, patch
-from kit.runtime.manual_merge import inspect_manual_merge, import_landed_task, Refused
 from kit.runtime.workflow import begin_task
+from kit.runtime.manual_merge import inspect_manual_merge, import_landed_task, Refused
 from kit.runtime.dispatch import reserve
 
 

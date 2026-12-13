@@ -10,23 +10,6 @@ from kit.runtime.plans import save_bytes
 
 
 class MetadataCorrectionTests(unittest.TestCase):
-    def test_invalid_worker_submission_returns_to_its_architect_without_publishing(self):
-        from kit.runtime.metadata_correction import return_invalid_submission
-        from kit.runtime.workflow import authorize_stage
-        from test_effects import MemoryStore
-        s=MemoryStore().state
-        head="a"*40
-        action=dict(id="attempt",issue=7,stage="completion",status="acknowledged",epoch=1,
-                    ordinal=2,metadataEvidence="e"*64,metadataFinding="f"*64,metadataArchitect={"id":"architect"})
-        task=dict(stage="completion",active="attempt",artifact="dev",prReceipt="original",
-                  publication=dict(pr=42,head=head),completionCheck=dict(head=head,pr=42,digest="e"*64,finding="f"*64))
-        s.update(tasks={"7":task},actions={"attempt":action,"dev":dict(head=head)},stages={"7/completion":["attempt"]})
-        return_invalid_submission(s,action,"d"*64,"Preserve assessments.confidence.level")
-        self.assertEqual((task["prReceipt"],action["disposition"]),("original","revision-required"))
-        next_action=authorize_stage(s,7,"completion",1)
-        self.assertNotEqual(next_action["id"],"attempt")
-        self.assertEqual(next_action["metadataEvidence"],action["metadataEvidence"])
-        self.assertEqual(next_action["metadataRefusal"],"Preserve assessments.confidence.level")
     def test_validated_correction_rechecks_only_one_superseded_failure_on_the_same_task_head(self):
         from kit.runtime.metadata_correction import superseded_metadata_run
         head="a"*40

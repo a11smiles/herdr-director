@@ -11,7 +11,9 @@ from unittest.mock import patch
 from kit.runtime.dispatch import Refused
 from kit.runtime.worker_receipts import (ReceiptCollector, action_area, issue_grant, load_review, receive, source_for,
                                          verify_pr_handoff, verify_qa_report)
+
 from test_effects import MemoryStore
+
 
 PLAN = b"## Scope\n\n- `a.py`\n\n## Criterion 1\n\n> Do the one thing.\n\nEdit a.py to do it.\n"
 CRITERIA = ["Do the one thing."]

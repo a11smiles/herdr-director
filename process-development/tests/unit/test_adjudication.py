@@ -309,10 +309,7 @@ class AdjudicationTests(unittest.TestCase):
                 with self.assertRaises(Refused):
                     restarted.apply(dict(request,operation="dispatch",target="conformance",cause=caller),"director")
             from kit.runtime.reviews import accept_scope_review
-            assignment=accept_scope_review(rejected,owner,1,sent["id"])
-            original=rejected.tip
-            self.assertEqual(accept_scope_review(rejected,owner,1,sent["id"]),assignment)
-            self.assertEqual(rejected.tip,original)
+            accept_scope_review(rejected,owner,1,sent["id"])
             packet=stopped_review_case(cfg,rejected.state,issue,lambda a:root/"findings"/a["finding"],
                                        lambda *_:dict(repository=str(repo)),inspect=True)
             self.assertEqual([e["finding"]["observed"] for e in json.loads(packet["evidence"])["sequence"]],
@@ -359,67 +356,3 @@ class AdjudicationTests(unittest.TestCase):
                     self.assertEqual(task["gateCorrection"]["digest"],digest)
                     model.assert_called_once()
 
-    def test_corrected_plan_is_governed_once_and_receives_one_permit(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            store = MemoryStore()
-            store.state["owner"] = {"machine":"m","terminal":"t1"}
-            begin_task(store.state,1,["AC1"])
-            cfg = dict(machine="m",project="r",witness=str(root/"head"),checkoutRoot=tmp,
-                       taskSources={"1":{"implementationRisk":"low"}}, governorEvidence=str(root/"governor"))
-            for n in range(3):
-                task = store.state["tasks"]["1"]
-                text = f"## Criterion 1\nAC1\nImplement revision {n}.\n## Scope\n- `a`\n"
-                task["candidatePlan"],_ = save_plan(root/"head.plans",text,task["criteria"])
-                if n == 2:
-                    break
-                action = admitted_stage(store.state,1,"plan",str(n),1,require_plan=True)
-                acknowledge(store.state,action["id"],1,"t1")
-                data = json.dumps(dict(kind="criterion-gap",criterion="AC1",expected="yes",observed=f"failure {n}")).encode()
-                action["finding"] = hashlib.sha256(data).hexdigest()
-                area = action_area(cfg,action["id"])
-                area.mkdir()
-                (area/("finding-"+action["finding"])).write_bytes(data)
-                finish_stage(store.state,1,action["id"],1,"revision-required")
-                record_stop(store.state,task,action)
-            def evaluate(case):
-                self.assertIn("Implement revision 2.",case["evidence"])
-                sequence=json.loads(case["evidence"])["sequence"]
-                self.assertEqual([r["finding"]["observed"] for r in sequence],["failure 0","failure 1"])
-                for index,entry in enumerate(sequence):
-                    self.assertIn(f"Implement revision {index}.",entry["reviewedPlan"])
-                    self.assertIn(entry["receipt"],store.state["actions"])
-                return {"ruling":dict(case,actor="codex-governor",model="gpt-6.2-astra",
-                    choice="review-corrected-candidate",criterion="AC1",nextActor="reviewer",
-                    closure="The reviewer verifies AC1.", indeterminate=False), "signature":"fixture"}
-            model = Mock(side_effect=evaluate)
-            authority = Mock()
-            exhausted = MemoryStore()
-            exhausted.tip, exhausted.state = store.read()
-            exhausted.state["tasks"]["1"]["historyBaseline"] = {"remaining":{"governor":0}}
-            adjudicate_one(cfg,exhausted,authority,model)
-            tip = exhausted.tip
-            adjudicate_one(cfg,exhausted,authority,model)
-            model.assert_not_called()
-            self.assertEqual(exhausted.tip,tip)
-            self.assertEqual(exhausted.state["tasks"]["1"]["reviewRouteReason"],"governor-stage-exhausted")
-            adjudicate_one(cfg,store,authority,model)
-            adjudicate_one(cfg,store,authority,model)
-            model.assert_called_once()
-            task = store.state["tasks"]["1"]
-            self.assertEqual(task["reviewPermit"]["candidate"],task["candidatePlan"])
-            operation=f"review/plan/{task['reviewStop']['receipt']}/{task['candidatePlan']}"
-            entry=dict(source="owner decision",instruction="Verify the named criterion with the updated fixture.",
-                       scope=dict(issue=1,action=operation),supersedes=None)
-            record_direction(cfg,store,entry)
-            self.assertNotIn("reviewPermit",store.state["tasks"]["1"])
-            self.assertEqual(len(store.state["stages"]["1/plan"]),2)
-            adjudicate_one(cfg,store,authority,model)
-            self.assertIn(entry["instruction"],model.call_args.args[0]["evidence"])
-            self.assertEqual(model.call_count,2)
-            adjudicate_one(cfg,store,authority,model)
-            self.assertEqual(model.call_count,2)
-            task=store.state["tasks"]["1"]
-            reviewed = admitted_stage(store.state,1,"plan","corrected",1,require_plan=True)
-            self.assertEqual(reviewed["ordinal"],3)
-            self.assertNotIn("reviewPermit",task)

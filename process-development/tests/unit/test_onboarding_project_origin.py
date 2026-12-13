@@ -13,12 +13,13 @@ class OnboardingProjectOriginTests(unittest.TestCase):
             with self.subTest(remote=remote), patch("kit.runtime.registration.git", return_value=remote):
                 self.assertEqual(registered_remote(self.binding, {}), remote)
 
-    def test_private_git_transport_uses_the_registered_projects_admin_configuration(self):
-        remote = "ssh://git.internal/team/glory"
-        with patch("kit.runtime.registration.git", return_value=remote):
-            self.assertEqual(registered_remote(self.binding, {"projectRemotes":{"org/glory":remote}}), remote)
-
-    def test_another_projects_registered_transport_cannot_onboard_this_checkout(self):
-        remote = "ssh://git.internal/team/multipli"
-        with patch("kit.runtime.registration.git", return_value=remote), self.assertRaises(Refused):
-            registered_remote(self.binding, {"projectRemotes":{"org/multipli":remote}})
+    def test_private_git_transport_is_this_projects_own_admin_configuration_never_another_projects(self):
+        cases = [("org/glory", "ssh://git.internal/team/glory", None), ("org/multipli", "ssh://git.internal/team/multipli", Refused)]
+        for registered, remote, refusal in cases:
+            with self.subTest(registered=registered), patch("kit.runtime.registration.git", return_value=remote):
+                config = {"projectRemotes": {registered: remote}}
+                if refusal:
+                    with self.assertRaises(refusal):
+                        registered_remote(self.binding, config)
+                else:
+                    self.assertEqual(registered_remote(self.binding, config), remote)

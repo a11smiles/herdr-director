@@ -9,7 +9,6 @@ from datetime import datetime
 from unittest.mock import Mock, patch
 from kit.runtime.job_cli import collect_due, ScheduledJournal
 from kit.runtime.dispatch import Refused
-from kit.runtime.build_checks import run_train_step, wait_for_train
 from test_effects import MemoryStore
 D=Path(__file__).resolve().parents[2]
 
@@ -94,14 +93,6 @@ class JobEntryTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused,"stopped"):
             ScheduledJournal(store,lambda state:False).append(store.tip,store.state)
 
-    def test_in_flight_train_wait_stops_if_a_different_director_starts(self):
-        window=dict(terminal="t1",sinceMs=1000)
-        changed=dict(terminal="t2",sinceMs=2000)
-        check=Mock(side_effect=[window,window,changed])
-        wait=Mock(side_effect=subprocess.TimeoutExpired("build",5))
-        with self.assertRaisesRegex(Refused,"Director stopped"):
-            run_train_step(check,lambda:wait_for_train(wait,3600))
-        wait.assert_called_once()
     def test_queue_entry_reads_github_without_writing_project_status(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

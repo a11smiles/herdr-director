@@ -102,34 +102,6 @@ class SiblingFilingTests(unittest.TestCase):
             self.reserve(proposal)
         self.assertFalse(self.native)
 
-    def test_sibling_batch_recovers_the_issued_number_after_losing_the_hosted_reply(self):
-        sends=[]
-        def write(source,receipt,spec,kind,feature,row,*,check_only=False,planning):
-            if check_only:
-                return
-            proposal=dict(title=row["title"],body=row["body"],feature=feature,labels=spec["labels"],
-                          milestone=spec["milestone"],tasks=len(spec["tasks"]),iteration="future")
-            n=self.reserve(proposal)["number"]
-            sends.append(n)
-            if len(sends)==1:
-                raise OSError("lost hosted reply")
-            return n
-        def run():
-            return file_siblings(self.cfg,self.store,self.binding,2,"signed",lambda:True,observe=self.observe,
-                checkout=lambda _:nullcontext(dict(root="fixture")),children=lambda *_:self.native,
-                write=write,ownership=lambda *_:None)
-        with patch("kit.runtime.train_source.git",return_value="a"*40):
-            with self.assertRaisesRegex(OSError,"lost hosted"):
-                run()
-            self.assertEqual([r["requirement"] for r in run()],[2,9])
-            self.assertEqual([r["tasks"] for r in run()],[[3],[4]])
-        self.assertEqual(len(self.native),1)
-        self.assertEqual(sends,[9,9])
-        self.assertEqual(self.store.state["requirementSplits"]["2"]["status"],"siblings-filed")
-        binding=dict(self.binding,project=dict(tracker={}))
-        self.assertEqual(task_review(self.cfg,self.store,binding,4,lambda:True,None)["next"],"reconcile-sibling-hierarchy")
-        self.assertTrue(task_review(self.cfg,self.store,binding,12,lambda:True,None)["ready"])
-
     def test_native_hierarchy_recovers_after_each_mutation_without_repeating_it(self):
         context,scopes,_=signed_siblings(self.cfg,self.store,self.binding,"signed",lambda:True,self.observe)
         source=dict(number=2,kind="Requirement",parent=1,title="Release runner and keep first signal",iteration="current",
@@ -222,20 +194,49 @@ class SiblingFilingTests(unittest.TestCase):
                 attempt(base)
         self.assertEqual(self.store.state.get("requirementSplits",{}),{})
 
-    def test_later_oversized_sibling_fails_the_shared_preparation_and_prestart_check(self):
-        binding=dict(self.binding,root="fixture",project=dict(tracker=dict(requirementCoverage=True)))
-        self.store.state["requirementSplitGroups"]={"first":[2,9]}
-        self.store.state["requirementSplits"]={"9":dict(status="complete",numbers=[12],tasks=[32],receipt="second")}
-        rows={2:dict(self.context,size=dict(ready=True,proposedCount=10,otherIteration=[])),
-              9:dict(size=dict(ready=True,proposedCount=2,otherIteration=[])),
-              12:dict(size=dict(ready=False,proposedCount=11,otherIteration=[]))}
-        def review(cfg,store,b,n,enabled,capacity):
-            return assess(cfg,store,b,n,enabled,capacity,observe=lambda _,i:rows[i])
-        result=review(self.cfg,self.store,binding,2,lambda:True,0)
-        self.assertEqual([r["issue"] for r in result["gaps"]],[12])
-        result=task_review(self.cfg,self.store,binding,3,lambda:True,0,review=review,
-                           ready=lambda *_:dict(ready=True,size=dict(requirement=2)))
-        self.assertEqual(result["next"],"resize-sibling-requirement")
-        from kit.runtime.sibling_hierarchy import sizing_gaps
-        rows[12]["size"]["proposedCount"]=10
-        self.assertEqual(sizing_gaps(self.store.state,binding,2,rows[2],lambda _,n:rows[n]),[])
+    def test_sibling_filing_recovers_a_lost_reply_and_a_later_oversized_sibling_fails_the_shared_checks(self):
+        with self.subTest(case="lost hosted reply"):
+            sends=[]
+            def write(source,receipt,spec,kind,feature,row,*,check_only=False,planning):
+                if check_only:
+                    return
+                proposal=dict(title=row["title"],body=row["body"],feature=feature,labels=spec["labels"],
+                              milestone=spec["milestone"],tasks=len(spec["tasks"]),iteration="future")
+                n=self.reserve(proposal)["number"]
+                sends.append(n)
+                if len(sends)==1:
+                    raise OSError("lost hosted reply")
+                return n
+            def run():
+                return file_siblings(self.cfg,self.store,self.binding,2,"signed",lambda:True,observe=self.observe,
+                    checkout=lambda _:nullcontext(dict(root="fixture")),children=lambda *_:self.native,
+                    write=write,ownership=lambda *_:None)
+            with patch("kit.runtime.train_source.git",return_value="a"*40):
+                with self.assertRaisesRegex(OSError,"lost hosted"):
+                    run()
+                self.assertEqual([r["requirement"] for r in run()],[2,9])
+                self.assertEqual([r["tasks"] for r in run()],[[3],[4]])
+            self.assertEqual(len(self.native),1)
+            self.assertEqual(sends,[9,9])
+            self.assertEqual(self.store.state["requirementSplits"]["2"]["status"],"siblings-filed")
+            binding=dict(self.binding,project=dict(tracker={}))
+            self.assertEqual(task_review(self.cfg,self.store,binding,4,lambda:True,None)["next"],"reconcile-sibling-hierarchy")
+            self.assertTrue(task_review(self.cfg,self.store,binding,12,lambda:True,None)["ready"])
+        self.setUp()
+        with self.subTest(case="oversized sibling"):
+            binding=dict(self.binding,root="fixture",project=dict(tracker=dict(requirementCoverage=True)))
+            self.store.state["requirementSplitGroups"]={"first":[2,9]}
+            self.store.state["requirementSplits"]={"9":dict(status="complete",numbers=[12],tasks=[32],receipt="second")}
+            rows={2:dict(self.context,size=dict(ready=True,proposedCount=10,otherIteration=[])),
+                  9:dict(size=dict(ready=True,proposedCount=2,otherIteration=[])),
+                  12:dict(size=dict(ready=False,proposedCount=11,otherIteration=[]))}
+            def review(cfg,store,b,n,enabled,capacity):
+                return assess(cfg,store,b,n,enabled,capacity,observe=lambda _,i:rows[i])
+            result=review(self.cfg,self.store,binding,2,lambda:True,0)
+            self.assertEqual([r["issue"] for r in result["gaps"]],[12])
+            result=task_review(self.cfg,self.store,binding,3,lambda:True,0,review=review,
+                               ready=lambda *_:dict(ready=True,size=dict(requirement=2)))
+            self.assertEqual(result["next"],"resize-sibling-requirement")
+            from kit.runtime.sibling_hierarchy import sizing_gaps
+            rows[12]["size"]["proposedCount"]=10
+            self.assertEqual(sizing_gaps(self.store.state,binding,2,rows[2],lambda _,n:rows[n]),[])

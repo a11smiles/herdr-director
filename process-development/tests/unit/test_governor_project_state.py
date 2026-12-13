@@ -63,7 +63,7 @@ class GovernorProjectStateTests(unittest.TestCase):
         shutil.copytree(self.evidence,evidence,dirs_exist_ok=True)
         return self.machine("second"),evidence
 
-    def test_a_second_machine_recovers_the_ruling_from_the_journal_and_public_keys_without_a_new_inference(self):
+    def test_a_second_machine_recovers_the_ruling_from_the_journal_and_public_keys_and_a_forged_edited_or_caller_supplied_case_is_refused_without_a_new_inference(self):
         store,evidence=self.second_machine()
         _,state=store.read()
         digest,=state["governorCases"]
@@ -72,35 +72,35 @@ class GovernorProjectStateTests(unittest.TestCase):
         self.evaluate.assert_called_once()
         with self.assertRaisesRegex(ValueError,"signing authority required"):
             store.append(store.read()[0],state)
+        with self.subTest("forged, edited or caller-supplied cases are refused"):
+            store,evidence=self.second_machine()
+            tip,state=store.read()
+            digest,=state["governorCases"]
+            record=json.loads((evidence/digest).read_text())
+            def edited_evidence():
+                (evidence/digest).write_text(json.dumps(dict(record,ruling=dict(record["ruling"],choice="right"))))
+            def forged_signature():
+                forged=dict(record["ruling"],choice="right")
+                raw=json.dumps(dict(ruling=forged,signature=self.authority.sign(forged,self.keys["forger"]))).encode()
+                (evidence/digest).write_bytes(raw)
+                state["actions"][state["governorCases"][digest]]["evidence"]=hashlib.sha256(raw).hexdigest()
+            def caller_supplied_case():
+                state["governorCases"]={"f"*64:state["governorCases"][digest]}
+                shutil.copy2(evidence/digest,evidence/("f"*64))
+            cases=[("edited evidence",edited_evidence,digest,Refused,"differs from the project journal"),
+                   ("forged signature behind a rewritten digest",forged_signature,digest,InvalidSignature,""),
+                   ("caller-supplied case identity",caller_supplied_case,"f"*64,Refused,"belongs to another case")]
+            for name,tamper,case,error,message in cases:
+                with self.subTest(name):
+                    tamper()
+                    with self.assertRaisesRegex(error,message):
+                        read_case(state,case,evidence,self.authority)
+                    state=store.read()[1]
+                    shutil.copy2(self.evidence/digest,evidence/digest)
+            with self.assertRaisesRegex(Refused,"unknown project Governor case"):
+                read_case(state,"e"*64,evidence,self.authority)
+            self.evaluate.assert_called_once()
 
-    def test_a_forged_edited_or_caller_supplied_case_is_refused_and_no_route_is_returned(self):
-        store,evidence=self.second_machine()
-        tip,state=store.read()
-        digest,=state["governorCases"]
-        record=json.loads((evidence/digest).read_text())
-        def edited_evidence():
-            (evidence/digest).write_text(json.dumps(dict(record,ruling=dict(record["ruling"],choice="right"))))
-        def forged_signature():
-            forged=dict(record["ruling"],choice="right")
-            raw=json.dumps(dict(ruling=forged,signature=self.authority.sign(forged,self.keys["forger"]))).encode()
-            (evidence/digest).write_bytes(raw)
-            state["actions"][state["governorCases"][digest]]["evidence"]=hashlib.sha256(raw).hexdigest()
-        def caller_supplied_case():
-            state["governorCases"]={"f"*64:state["governorCases"][digest]}
-            shutil.copy2(evidence/digest,evidence/("f"*64))
-        cases=[("edited evidence",edited_evidence,digest,Refused,"differs from the project journal"),
-               ("forged signature behind a rewritten digest",forged_signature,digest,InvalidSignature,""),
-               ("caller-supplied case identity",caller_supplied_case,"f"*64,Refused,"belongs to another case")]
-        for name,tamper,case,error,message in cases:
-            with self.subTest(name):
-                tamper()
-                with self.assertRaisesRegex(error,message):
-                    read_case(state,case,evidence,self.authority)
-                state=store.read()[1]
-                shutil.copy2(self.evidence/digest,evidence/digest)
-        with self.assertRaisesRegex(Refused,"unknown project Governor case"):
-            read_case(state,"e"*64,evidence,self.authority)
-        self.evaluate.assert_called_once()
 
     def test_a_ruling_signed_by_another_key_is_never_dispatched_and_a_foreign_journal_entry_is_unreadable_anywhere(self):
         self.signing=self.keys["forger"]

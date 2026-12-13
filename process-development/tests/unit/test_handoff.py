@@ -61,7 +61,17 @@ class HandoffTests(unittest.TestCase):
             restore_retirement(self.a, self.state, record, home=self.root)
         self.assertEqual(read_plan(self.root / "first.plans", sha), b"approved plan")
 
-    def test_failed_proof_leaves_original_evidence_intact(self):
+    def test_restore_refuses_a_tampered_or_incomplete_archive_and_leaves_evidence_intact(self):
+        cases = (self._case_failed_proof_leaves_original_evidence_intact,
+                 self._case_successor_requires_every_journaled_governor_ruling,
+                 self._case_transfer_requires_both_the_owner_question_and_its_recorded_answer)
+        for number, case in enumerate(cases):
+            with self.subTest(case.__name__):
+                if number:
+                    self.setUp()  # each case starts from a fresh fixture
+                case()
+
+    def _case_failed_proof_leaves_original_evidence_intact(self):
         sha=save_bytes(self.root/"first.plans",b"original")
         record=package(self.a,self.state,"c"*40,"second")
         path=self.root/"first.handoffs"/record["sha256"]
@@ -128,7 +138,7 @@ class HandoffTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused,"before retirement"):
             package(self.a,self.state,"a"*40,"second")
 
-    def test_successor_requires_every_journaled_governor_ruling_before_restoring(self):
+    def _case_successor_requires_every_journaled_governor_ruling(self):
         save_bytes(self.root/"first.plans",b"original")
         record=package(self.a,self.state,"c"*40,"second")
         self.state["governorCases"]={"a"*64:"b"*64}
@@ -137,7 +147,7 @@ class HandoffTests(unittest.TestCase):
             restore(self.b,self.state,record,self.root/"first.handoffs"/record["sha256"])
         self.assertFalse((self.root/"second.plans").exists())
 
-    def test_transfer_requires_both_the_owner_question_and_its_recorded_answer(self):
+    def _case_transfer_requires_both_the_owner_question_and_its_recorded_answer(self):
         area=self.root/"first.alerts"
         details=save_bytes(area,b"Which option satisfies AC1?")
         question=dict(state="open",details=details)

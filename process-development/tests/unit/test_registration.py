@@ -26,26 +26,26 @@ class RegistrationTests(unittest.TestCase):
                     self.assertEqual(json.loads(path.read_text()), current)
                     owner_window.assert_not_called()
 
-    def test_shared_security_model_allows_project_and_profile_overrides(self):
-        profile = {"harnesses": {"claude": {}, "codex": {}, "copilot": {}}}
-        self.assertEqual(worker_targets(profile, {})["security"]["model"], "gpt-6.2-sol")
-        profile["stageTargets"] = {"security": {"model": "machine-model"}}
-        self.assertEqual(worker_targets(profile, {})["security"]["model"], "machine-model")
-        project = {"stageTargets": {"security": {"model": "project-model"}}}
-        self.assertEqual(worker_targets(profile, project)["security"]["model"], "project-model")
-
-    def test_default_issue_team_authors_have_the_december_2_model_at_launch(self):
-        profile={"harnesses":{"claude":{},"codex":{},"copilot":{}}}
-        stages=("refinement","development","completion")
-        targets=worker_targets(profile,{})
-        self.assertEqual([targets[s].get("model") for s in stages],["claude-opus-5-5"]*3)
-        targets=worker_targets(profile,{"stageTargets":{"development":{"harness":"copilot"}}})
-        self.assertNotIn("model",targets["development"])
-        profile["harnesses"]["claude"]={"localInference":{}}
-        self.assertNotIn("model",worker_targets(profile,{})["development"])
-        profile["harnesses"]["claude"]={"model":"machine-selected"}
-        targets=worker_targets(profile,{"stageTargets":{"development":{"model":"project-selected"}}})
-        self.assertEqual([targets[s]["model"] for s in stages],["machine-selected","project-selected","machine-selected"])
+    def test_the_security_and_issue_team_models_follow_defaults_machine_and_project_selection(self):
+        with self.subTest("security model"):
+            profile = {"harnesses": {"claude": {}, "codex": {}, "copilot": {}}}
+            self.assertEqual(worker_targets(profile, {})["security"]["model"], "gpt-6.2-sol")
+            profile["stageTargets"] = {"security": {"model": "machine-model"}}
+            self.assertEqual(worker_targets(profile, {})["security"]["model"], "machine-model")
+            project = {"stageTargets": {"security": {"model": "project-model"}}}
+            self.assertEqual(worker_targets(profile, project)["security"]["model"], "project-model")
+        with self.subTest("issue team models"):
+            profile={"harnesses":{"claude":{},"codex":{},"copilot":{}}}
+            stages=("refinement","development","completion")
+            targets=worker_targets(profile,{})
+            self.assertEqual([targets[s].get("model") for s in stages],["claude-opus-5-5"]*3)
+            targets=worker_targets(profile,{"stageTargets":{"development":{"harness":"copilot"}}})
+            self.assertNotIn("model",targets["development"])
+            profile["harnesses"]["claude"]={"localInference":{}}
+            self.assertNotIn("model",worker_targets(profile,{})["development"])
+            profile["harnesses"]["claude"]={"model":"machine-selected"}
+            targets=worker_targets(profile,{"stageTargets":{"development":{"model":"project-selected"}}})
+            self.assertEqual([targets[s]["model"] for s in stages],["machine-selected","project-selected","machine-selected"])
 
     def test_sharing_endpoints_alone_never_creates_a_broker_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -59,30 +59,31 @@ class RegistrationTests(unittest.TestCase):
             self.assertEqual(catalog.read_bytes(),before)
             self.assertFalse((home/"broker-profile.json").exists())
 
-    def test_switching_harness_inherits_its_own_model_including_provenance(self):
-        profile = dict(harnesses={"claude":{"model":"claude-default"},"codex":{},"copilot":{}},
-                       stageTargets={"development":{"harness":"copilot","model":"copilot-dev"},
-                                     "train-provenance":{"model":"machine-train"}})
-        project = {"stageTargets":{"development":{"harness":"claude"},
-                                   "delivery-review":{"model":"project-review"}}}
-        targets = worker_targets(profile,project)
-        self.assertEqual(targets["development"]["model"],"claude-default")
-        self.assertEqual(targets["train-provenance"]["model"],"project-review")
-        self.assertEqual(worker_targets(profile,{})["train-provenance"]["model"],"machine-train")
+    def test_harness_switches_and_project_overrides_choose_each_stage_target_independently(self):
+        with self.subTest("switching harness"):
+            profile = dict(harnesses={"claude":{"model":"claude-default"},"codex":{},"copilot":{}},
+                           stageTargets={"development":{"harness":"copilot","model":"copilot-dev"},
+                                         "train-provenance":{"model":"machine-train"}})
+            project = {"stageTargets":{"development":{"harness":"claude"},
+                                       "delivery-review":{"model":"project-review"}}}
+            targets = worker_targets(profile,project)
+            self.assertEqual(targets["development"]["model"],"claude-default")
+            self.assertEqual(targets["train-provenance"]["model"],"project-review")
+            self.assertEqual(worker_targets(profile,{})["train-provenance"]["model"],"machine-train")
+        with self.subTest("project overrides"):
+            profile=dict(harnesses={"claude":{},"codex":{},"copilot":{}},stageTargets={"development":{"model":"machine-default"}})
+            assignments={"development":{"model":"project-dev"},"security":{"harness":"claude","model":"security-model"},
+                         "plan":{"harness":"copilot","model":"review-model"},
+                         "coaching":{"harness":"codex","model":"coach-model"},
+                         "train-provenance":{"harness":"claude","model":"build-model"},
+                         "promotion-provenance":{"harness":"copilot","model":"promotion-model"}}
+            targets=worker_targets(profile,{"stageTargets":assignments})
+            for stage,fields in assignments.items():
+                self.assertEqual({k:targets[stage][k] for k in fields},fields)
+            self.assertEqual(targets["plan"]["role"],"copilot-plan-reviewer")
+            self.assertEqual(targets["security"]["role"],"claude-reviewer")
+            self.assertEqual(targets["train-provenance"]["role"],"claude-reviewer")
 
-    def test_project_overrides_choose_each_review_and_provenance_target_independently(self):
-        profile=dict(harnesses={"claude":{},"codex":{},"copilot":{}},stageTargets={"development":{"model":"machine-default"}})
-        assignments={"development":{"model":"project-dev"},"security":{"harness":"claude","model":"security-model"},
-                     "plan":{"harness":"copilot","model":"review-model"},
-                     "coaching":{"harness":"codex","model":"coach-model"},
-                     "train-provenance":{"harness":"claude","model":"build-model"},
-                     "promotion-provenance":{"harness":"copilot","model":"promotion-model"}}
-        targets=worker_targets(profile,{"stageTargets":assignments})
-        for stage,fields in assignments.items():
-            self.assertEqual({k:targets[stage][k] for k in fields},fields)
-        self.assertEqual(targets["plan"]["role"],"copilot-plan-reviewer")
-        self.assertEqual(targets["security"]["role"],"claude-reviewer")
-        self.assertEqual(targets["train-provenance"]["role"],"claude-reviewer")
     def test_copilot_development_and_governor_have_separate_registered_harnesses(self):
         profile = dict(harnesses={"copilot":{},"codex":{},"claude":{}},stageTargets={"development":{"harness":"copilot"}})
         targets = worker_targets(profile,{"prMetadata":{"security":{"intermediateModel":"gpt-6.2-sol"}}})

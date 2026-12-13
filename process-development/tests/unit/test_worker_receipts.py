@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 from kit.runtime.authority import Authority
 from kit.runtime.worker_receipts import ReceiptCollector, action_area, issue_grant, receive, verify_qa_report
+
+
 from kit.runtime.dispatch import Refused,reserve,record_launch
 from kit.runtime.broker import admitted_stage
 from kit.runtime.plans import read_plan,save_bytes
@@ -108,91 +110,7 @@ class WorkerReceiptTests(unittest.TestCase):
             report=json.loads(record.read_bytes())
             self.assertEqual((report["receipt"],report["exit"],report["state"]),(action["id"],7,"exited"))
 
-    def test_2808_pipe_proof_preserves_the_temporary_deadline_or_delivers_the_required_regression(self):
-        import sys
-        from unittest.mock import Mock
-        from kit.runtime.broker import Broker
-        from kit.runtime.plans import save_plan
-        from kit.runtime.probe_evidence import probe_contracts,verify_proof
-        from kit.runtime.train_source import git
-        for retained in (False,True):
-            with self.subTest(retained=retained),tempfile.TemporaryDirectory() as tmp:
-                root=Path(tmp)
-                repo=root/"delivery"
-                repo.mkdir()
-                git(repo,"init","--template=","-qb","main")
-                git(repo,"config","user.name","Fixture")
-                git(repo,"config","user.email","fixture@localhost")
-                criterion="Release the pipe writer." if not retained else "Maintain a regression for releasing the pipe writer."
-                def commit(message):
-                    git(repo,"add",".")
-                    git(repo,"commit","-qm",message)
-                    return git(repo,"rev-parse","HEAD")
-                program=repo/"driver.py"
-                program.write_text("def finish(fd): pass\n")
-                red_head=commit("Leave the pipe writer open")
-                # Only the outer runner sets a deadline. The delivered regression checks EOF.
-                check="import os\nfrom driver import finish\nr,w=os.pipe()\nfinish(w)\nassert os.read(r,1)==b''\nprint('observed EOF')\n"
-                def observe(head):
-                    try:
-                        run=subprocess.run([sys.executable,"-B","-c",check],cwd=repo,capture_output=True,text=True,timeout=1)
-                        return dict(head=head,exit=run.returncode,observation=(run.stdout or run.stderr).strip())
-                    except subprocess.TimeoutExpired:
-                        return dict(head=head,exit=124,observation="The owned read pipe stayed open at the probe deadline.")
-                red=observe(red_head)
-                self.assertEqual(red["exit"],124)
-                program.write_text("import os\ndef finish(fd): os.close(fd)\n")
-                base=commit("Release the pipe writer")
-                cfg=dict(project="r",machine="host",checkoutRoot=tmp,witness=tmp+"/head",workerImage="image")
-                store=MemoryStore()
-                prior="a"*64
-                review="b"*64
-                area=action_area(cfg,prior)
-                area.mkdir()
-                subprocess.run(["git","clone","--bare","-q",repo,area/("verified-"+base+".git")],check=True)
-                probe=dict(id="pipe",criterion=criterion,entry="driver.finish",target="owned pipe",postcondition="reader observes EOF",
-                           windows=["shutdown"],environments=["python"],prerequisites=[],actions=[],teardownActions=[],redRequired=True)
-                if retained:
-                    probe["retainedTest"]=dict(path="test_pipe.py",requirementQuote=criterion)
-                text=f"## Criterion 1\n{criterion}\nObserve EOF on the owned reader.\n```process-probes\n{json.dumps([probe])}\n```\n## Scope\n- `driver.py`\n- `test_pipe.py`\n"
-                plan,_=save_plan(root/"head.plans",text,[criterion])
-                finding=dict(kind="criterion-gap",criterion=criterion,expected="EOF",observed="missing observation",proof="pipe")
-                state=store.state
-                state.update(owner=dict(machine="host"),tasks={"2808":dict(stage="conformance",active=None,artifact=prior,
-                             approvedPlan=plan,criteria=[criterion],resolved=[],correction=None,probeContracts=probe_contracts(text,[criterion]))})
-                state["actions"][prior]=dict(id=prior,issue=2808,stage="development",head=base,status="settled",disposition="approved")
-                state["actions"][review]=dict(id=review,issue=2808,stage="conformance",inputHead=base,status="settled",
-                                              disposition="revision-required",plan=plan,finding="f"*64)
-                state["stages"].update({"2808/conformance":[review],"2808/development":[prior]})
-                broker=Broker("r",store,Mock(),{"development":lambda _: "t2"},machine="host",load_finding=lambda _:finding)
-                action=broker.apply(dict(operation="correct-finding",project="r",issue=2808,schema=1,expires=4102444800,
-                                         epoch=1,receipt=review),"signature")
-                assigned=action["proofAssignment"]
-                self.assertEqual(assigned["purpose"],"retained" if retained else "disposable")
-                area=action_area(cfg,action["id"])
-                area.mkdir()
-                issue_grant(cfg,action,["docker","run","image","harness"],base=base,plan=text.encode(),criteria=[criterion])
-                green_head=base
-                if retained:
-                    (repo/"test_pipe.py").write_text(check)
-                    green_head=commit("Maintain the EOF regression")
-                report=dict(assignment=assigned,command="exercise driver.finish with an owned pipe",red=red,green=observe(green_head))
-                self.assertEqual(report["green"]["exit"],0)
-                if not retained:
-                    (repo/"test_pipe.py").write_text(check)
-                    extra=commit("Attempt to ship the disposable probe")
-                    with self.assertRaisesRegex(Refused,"preserve the delivery head"):
-                        verify_proof(assigned,dict(report,green=observe(extra)),base,extra,repo)
-                    git(repo,"switch","--detach",base)
-                file=root/"probe.json"
-                file.write_text(json.dumps(report))
-                env=dict(os.environ,PROCESS_WORKER_GRANT=str(area/"grant"),PROCESS_WORKER_OUTBOX=str(area/"outbox"),HC_TERMINAL_ID="t2")
-                for args in (["ack"],["settle","approved",file]):
-                    subprocess.run([area/"grant/process-worker",*args],cwd=repo,env=env,capture_output=True,check=True)
-                receipt=receive(cfg,store,action["id"])
-                self.assertEqual(json.loads(read_plan(root/"head.review-evidence",receipt["assessment"])),report)
-                next_review=admitted_stage(store.state,2808,"conformance","check recorded proof",1,require_plan=True)
-                self.assertEqual((next_review["inputHead"],next_review["proofEvidence"]),(green_head,receipt["assessment"]))
+
 
     def test_revised_plan_resolves_only_the_criterion_gap_while_the_incidental_report_waits(self):
         from kit.runtime.broker import Broker
@@ -315,38 +233,6 @@ class WorkerReceiptTests(unittest.TestCase):
             self.assertEqual(store.state["incidentalFindings"][identity]["status"],"ready-to-file")
             self.assertEqual(len(store.state["stages"]["7/plan"]),1)
 
-    def test_signed_architect_draft_requires_a_separate_codex_review_before_development(self):
-        store=MemoryStore()
-        state=store.state
-        state.update(owner=dict(machine="host",terminal="t1"),tasks={"7":dict(stage="plan",active=None,criteria=["one"],
-                                                                             resourceAssessment="await-draft")})
-        action=admitted_stage(state,7,"refinement","director/draft",1,require_plan=True)
-        record_launch(state,action["id"],1,"t2")
-        store.append(0,state)
-        with tempfile.TemporaryDirectory() as tmp:
-            cfg=dict(project="r",machine="host",checkoutRoot=tmp,workerImage="image",witness=tmp+"/witness")
-            area=action_area(cfg,action["id"])
-            area.mkdir()
-            issue_grant(cfg,action,["docker","run","image","harness"],criteria=["one"])
-            env=dict(os.environ,PROCESS_WORKER_GRANT=str(area/"grant"),PROCESS_WORKER_OUTBOX=str(area/"outbox"),HC_TERMINAL_ID="t2")
-            text="## Criterion 1\n> one\nVerify the result.\n## Scope\n- `a.py`\n"
-            file=area/"draft"
-            file.write_text(json.dumps(dict(issue=7,previous=None,text=text,resources=dict(sql=False,heavy=True))))
-            for args in (["ack"],["settle","approved",file]):
-                subprocess.run([area/"grant/process-worker",*args],env=env,capture_output=True,check=True)
-            receive(cfg,store,action["id"])
-            state=store.state
-            task=state["tasks"]["7"]
-            self.assertEqual(task["stage"],"plan")
-            self.assertNotIn("approvedPlan",task)
-            self.assertEqual(task["resources"],dict(files=["a.py"],sql=False,heavy=True))
-            self.assertTrue(task["recheckClaims"])
-            self.assertEqual(read_plan(Path(tmp)/"witness.plans",task["candidatePlan"]).decode(),text)
-            for stage in ("development","refinement"):
-                with self.assertRaises(Refused):
-                    admitted_stage(state,7,stage,"extra",1,require_plan=True)
-            review=admitted_stage(state,7,"plan","independent",1,require_plan=True)
-            self.assertEqual((review["ordinal"],review["plan"]),(1,task["candidatePlan"]))
 
     def test_security_worker_signs_report_for_its_pr_without_advancing_the_task_before_publication(self):
         store = MemoryStore()

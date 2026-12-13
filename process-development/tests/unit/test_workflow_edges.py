@@ -29,7 +29,7 @@ class WorkflowEdgeTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "criteria changed"):
             begin_task(self.state, 31, ["different"])
         self.state["taskIntakePaused"] = True
-        with self.assertRaisesRegex(Refused, "paused"):
+        with self.assertRaisesRegex(Refused, "assignments are paused"):
             begin_task(self.state, 32, ["new"])
         begin_task(self.state, 31, ["AC-1"])
         self.state["splitReviewStops"] = {"33": dict(stage="plan", receipt="r" * 64)}
@@ -136,6 +136,22 @@ class WorkflowEdgeTests(unittest.TestCase):
         self.assertEqual((action["metadataFinding"], action["cause"]), ("f", "recheck/chk"))
         self.assertNotIn("metadataCorrection", self.task)
         self.assertEqual(self.task["rechecks"], {})
+        # An invalid worker submission returns to its architect without publishing and is authorized as a fresh turn.
+        from kit.runtime.metadata_correction import return_invalid_submission
+        from test_effects import MemoryStore
+        s = MemoryStore().state
+        head = "a" * 40
+        attempt = dict(id="attempt", issue=7, stage="completion", status="acknowledged", epoch=1,
+                       ordinal=2, metadataEvidence="e" * 64, metadataFinding="f" * 64, metadataArchitect={"id": "architect"})
+        task = dict(stage="completion", active="attempt", artifact="dev", prReceipt="original",
+                    publication=dict(pr=42, head=head), completionCheck=dict(head=head, pr=42, digest="e" * 64, finding="f" * 64))
+        s.update(tasks={"7": task}, actions={"attempt": attempt, "dev": dict(head=head)}, stages={"7/completion": ["attempt"]})
+        return_invalid_submission(s, attempt, "d" * 64, "Preserve assessments.confidence.level")
+        self.assertEqual((task["prReceipt"], attempt["disposition"]), ("original", "revision-required"))
+        next_action = authorize_stage(s, 7, "completion", 1)
+        self.assertNotEqual(next_action["id"], "attempt")
+        self.assertEqual(next_action["metadataEvidence"], attempt["metadataEvidence"])
+        self.assertEqual(next_action["metadataRefusal"], "Preserve assessments.confidence.level")
 
     def test_stage_cause_prefers_gate_then_recheck_then_successor_then_repetition(self):
         self.task.update(artifact="art", correction="dg")

@@ -34,10 +34,9 @@ class HostedBillingCompletionTests(unittest.TestCase):
         self.assertEqual(report["verifiedBillingChecks"], observed["verifiedBillingChecks"])
         self.assertFalse(hosted_checks_failed(observed))
 
-    def test_a_genuine_failed_status_context_with_the_same_name_still_blocks_completion(self):
+    def test_a_genuine_failed_context_a_different_run_or_an_unconfigured_project_cannot_borrow_the_billing_exception(self):
         other = dict(__typename="StatusContext", id="another", context="CodeQL", state="FAILURE")
-        self.assertTrue(hosted_checks_failed(self.observation(extra=other)))
-
-    def test_a_different_run_or_an_unconfigured_project_cannot_borrow_the_billing_exception(self):
-        self.assertTrue(hosted_checks_failed(self.observation(rest_id=99)))
-        self.assertTrue(hosted_checks_failed(self.observation(enabled=False)))
+        for name, kwargs in (("same-name status context", dict(extra=other)), ("different run", dict(rest_id=99)),
+                             ("unconfigured project", dict(enabled=False))):
+            with self.subTest(name):
+                self.assertTrue(hosted_checks_failed(self.observation(**kwargs)))

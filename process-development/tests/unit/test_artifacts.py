@@ -102,8 +102,21 @@ class DeveloperArtifactTests(unittest.TestCase):
         history = subprocess.check_output(["git","-C",dest,"log","--format=%s",head],text=True).splitlines()
         self.assertEqual(history,["green","red","base"])
 
-    def test_refuses_unrelated_commit_even_when_its_objects_are_valid(self):
+    def test_refuses_unapproved_files_and_unrelated_or_invalid_heads_even_when_objects_are_valid(self):
+        (self.repo/"extra").write_text("change")
+        self.git("add","extra")
+        self.git("commit","-qm","extra")
+        head,_ = self.pack()
+        with self.assertRaisesRegex(Refused,"scope"):
+            import_head(self.root,self.source,head,scope=["intended"])
+        with self.assertRaisesRegex(Refused,"project-protected"):
+            import_head(self.root,self.source,head,scope=["extra"],protected=["extra"])
+        self.assertFalse((self.root/("verified-"+head+".git")).exists())
+        import_head(self.root,self.source,head,scope=["extra"])
+        with self.assertRaisesRegex(Refused,"project-protected"):
+            import_head(self.root,self.source,head,scope=["extra"],protected=["extra"])
         self.git("checkout","--orphan","foreign")
+        self.git("read-tree","--empty")
         self.git("commit","--allow-empty","-qm","unrelated")
         head, _ = self.pack()
         with self.assertRaises(Refused):
@@ -117,20 +130,6 @@ class DeveloperArtifactTests(unittest.TestCase):
         (self.root/"outbox"/(blob+".pack")).write_bytes(packet)
         with self.assertRaisesRegex(Refused,"must name a commit"):
             import_head(self.root,self.source,blob,scope=[])
-
-    def test_valid_commit_with_an_unapproved_file_is_refused(self):
-        (self.repo/"extra").write_text("change")
-        self.git("add","extra")
-        self.git("commit","-qm","extra")
-        head,_ = self.pack()
-        with self.assertRaisesRegex(Refused,"scope"):
-            import_head(self.root,self.source,head,scope=["intended"])
-        with self.assertRaisesRegex(Refused,"project-protected"):
-            import_head(self.root,self.source,head,scope=["extra"],protected=["extra"])
-        self.assertFalse((self.root/("verified-"+head+".git")).exists())
-        import_head(self.root,self.source,head,scope=["extra"])
-        with self.assertRaisesRegex(Refused,"project-protected"):
-            import_head(self.root,self.source,head,scope=["extra"],protected=["extra"])
 
     def test_accepts_signed_notes_only_for_commits_created_in_this_round(self):
         self.git("commit","--allow-empty","-qm","implementation")

@@ -73,7 +73,7 @@ class ScopeIntakeTests(unittest.TestCase):
         check({})
 
     def test_terminal_tracker_transition_imports_a_verified_existing_merge_without_granting_a_turn(self):
-        from kit.runtime.context import recovery_brief
+        from kit.runtime.context import existing_work_rows
         store=MemoryStore()
         store.state.update(owner=dict(machine="m"),scopeIntake=dict(issue=15,since="2026-12-01T00:00:00+00:00"),
                            migrationInventory={"7":dict(pr=81,head="a"*40)})
@@ -92,13 +92,13 @@ class ScopeIntakeTests(unittest.TestCase):
         first=imports(import_merge=imported)
         self.assertEqual((first["next"],first["status"]),("imported-merge","Done"))
         self.assertIsNone(imports([7]))
-        self.assertEqual(recovery_brief(store.state)["existing_work"],[])
+        self.assertEqual(existing_work_rows(store.state,5),[])
         self.assertFalse(store.state["actions"])
         inspect.assert_called_once()
 
     def test_in_progress_pr_survives_restart_and_cannot_receive_fresh_review_or_development(self):
         from kit.runtime.broker import Broker
-        from kit.runtime.context import recovery_brief
+        from kit.runtime.context import existing_work_rows
         store=MemoryStore()
         store.state.update(owner=dict(machine="m"),scopeIntake=dict(issue=15,since="2026-12-01T00:00:00+00:00"))
         row=dict(issue=7,status="In Progress",parent=9)
@@ -115,7 +115,7 @@ class ScopeIntakeTests(unittest.TestCase):
             self.assertEqual(advance()["head"],head)
             self.assertEqual(advance()["next"],"no-eligible-task")
             inspect.assert_called_once()
-            saved=recovery_brief(store.read()[1])["existing_work"][0]
+            saved=existing_work_rows(store.read()[1],5)[0]
             self.assertEqual((saved["pr"],saved["minimumSpent"]),(81,dict(plan=6,conformance=12)))
             self.assertFalse(store.state["actions"])
             broker=Broker("r",store,Mock(),{},lambda:100,machine="m")

@@ -12,7 +12,7 @@ from unittest.mock import patch
 from kit.runtime.analyst import assess
 from kit.runtime.authority import canonical
 from kit.runtime.dispatch import Refused
-from kit.runtime.handoff import required_members
+from kit.runtime.handoff import action_evidence_members
 from kit.runtime.worker_receipts import action_area,issue_grant,receive
 from test_effects import MemoryStore
 
@@ -91,7 +91,7 @@ class AnalystTests(unittest.TestCase):
                 subprocess.run([program,"ack"],check=True,env=env,capture_output=True)
                 subprocess.run([program,"settle","approved",file],check=True,env=env,capture_output=True)
                 signed=receive(cfg,store,receipt)
-                self.assertIn("requirement-evidence/"+signed["assessment"],required_members(store.state))
+                self.assertIn("requirement-evidence/"+signed["assessment"],action_evidence_members(store.state))
                 measured=review()
                 self.assertEqual(measured["ready"],ordinal>=3,measured)
                 if ordinal==1:

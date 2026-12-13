@@ -46,48 +46,62 @@ class TrainRollupTests(unittest.TestCase):
         self.assertNotIn((2, 10), tracker.links)
         self.assertIn((3, 10), tracker.links)
 
-    def test_failed_task_status_readback_preserves_every_dependency(self):
-        tracker=TrackerFixture()
-        initial=set(tracker.links)
-        tracker.set_merged=lambda *args,**kwargs:None
-        with self.assertRaisesRegex(Refused,"status write"):
+    def test_a_failed_or_missing_task_status_readback_preserves_dependencies_and_retry_finishes(self):
+        with self.subTest('failed task status readback preserves every dependency'):
+            tracker=TrackerFixture()
+            initial=set(tracker.links)
+            tracker.set_merged=lambda *args,**kwargs:None
+            with self.assertRaisesRegex(Refused,"status write"):
+                reconcile_verified_merge(tracker,1,verified=True)
+            self.assertEqual(tracker.links,initial)
+            self.assertEqual(tracker.status[1],"Ready")
+        with self.subTest('missing task status preserves requirement and retry finishes the cascade'):
+            tracker=TrackerFixture()
+            tracker.status[4]=None
+            with self.assertRaisesRegex(Refused,"incomplete child status"):
+                reconcile_verified_merge(tracker,1,verified=True)
+            self.assertEqual(tracker.writes,[1])
+            self.assertIn((2,10),tracker.links)
+            tracker.status[4]="Done"
             reconcile_verified_merge(tracker,1,verified=True)
-        self.assertEqual(tracker.links,initial)
-        self.assertEqual(tracker.status[1],"Ready")
+            self.assertEqual(tracker.writes,[1,2,3])
+            self.assertEqual(tracker.status[4],"Done")
 
-    def test_missing_task_status_preserves_requirement_and_retry_finishes_the_cascade(self):
-        tracker=TrackerFixture()
-        tracker.status[4]=None
-        with self.assertRaisesRegex(Refused,"incomplete child status"):
+    def test_partial_edge_removal_resumes_on_retry_and_the_feature_waits_for_its_last_requirement(self):
+        with self.subTest('feature waits for its last requirement and resumes after partial removal'):
+            tracker=TrackerFixture()
+            tracker.status[5]="Ready"
             reconcile_verified_merge(tracker,1,verified=True)
-        self.assertEqual(tracker.writes,[1])
-        self.assertIn((2,10),tracker.links)
-        tracker.status[4]="Done"
-        reconcile_verified_merge(tracker,1,verified=True)
-        self.assertEqual(tracker.writes,[1,2,3])
-        self.assertEqual(tracker.status[4],"Done")
-
-    def test_feature_waits_for_its_last_requirement_and_resumes_after_partial_removal(self):
-        tracker=TrackerFixture()
-        tracker.status[5]="Ready"
-        reconcile_verified_merge(tracker,1,verified=True)
-        self.assertEqual(tracker.writes,[1,2])
-        self.assertEqual(tracker.status[3],"In Progress")
-        self.assertIn((3,10),tracker.links)
-        tracker.status[5]="Done"
-        remove=tracker.remove_block
-        def fail(source,target):
-            if source==3:
-                raise ConnectionError("unconfirmed removal")
-            remove(source,target)
-        tracker.remove_block=fail
-        with self.assertRaises(ConnectionError):
+            self.assertEqual(tracker.writes,[1,2])
+            self.assertEqual(tracker.status[3],"In Progress")
+            self.assertIn((3,10),tracker.links)
+            tracker.status[5]="Done"
+            remove=tracker.remove_block
+            def fail(source,target):
+                if source==3:
+                    raise ConnectionError("unconfirmed removal")
+                remove(source,target)
+            tracker.remove_block=fail
+            with self.assertRaises(ConnectionError):
+                reconcile_verified_merge(tracker,1,verified=True)
+            tracker.remove_block=remove
             reconcile_verified_merge(tracker,1,verified=True)
-        tracker.remove_block=remove
-        reconcile_verified_merge(tracker,1,verified=True)
-        self.assertEqual(tracker.writes,[1,2,3])
-        self.assertEqual(tracker.links,{(99,10)})
-        self.assertEqual(tracker.status[5],"Done")
+            self.assertEqual(tracker.writes,[1,2,3])
+            self.assertEqual(tracker.links,{(99,10)})
+            self.assertEqual(tracker.status[5],"Done")
+        with self.subTest('retry after partial edge removal'):
+            tracker = TrackerFixture()
+            actual_remove = tracker.remove_block
+            def interrupted(source, target):
+                actual_remove(source, target)
+                raise ConnectionError("lost receipt")
+            tracker.remove_block = interrupted
+            with self.assertRaises(ConnectionError):
+                reconcile_verified_merge(tracker, 1, verified=True)
+            tracker.remove_block = actual_remove
+            reconcile_verified_merge(tracker, 1, verified=True)
+            self.assertEqual(tracker.writes, [1, 2, 3])
+            self.assertEqual(tracker.links, {(99, 10)})
 
     def test_non_task_sibling_does_not_hold_requirement_rollup(self):
         tracker = TrackerFixture()
@@ -150,17 +164,3 @@ class TrainRollupTests(unittest.TestCase):
         orphan.status[2] = "Merged"
         reconcile_verified_merge(orphan, 1, verified=True)
         self.assertEqual(orphan.writes, [1])
-
-    def test_retry_after_partial_edge_removal(self):
-        tracker = TrackerFixture()
-        actual_remove = tracker.remove_block
-        def interrupted(source, target):
-            actual_remove(source, target)
-            raise ConnectionError("lost receipt")
-        tracker.remove_block = interrupted
-        with self.assertRaises(ConnectionError):
-            reconcile_verified_merge(tracker, 1, verified=True)
-        tracker.remove_block = actual_remove
-        reconcile_verified_merge(tracker, 1, verified=True)
-        self.assertEqual(tracker.writes, [1, 2, 3])
-        self.assertEqual(tracker.links, {(99, 10)})

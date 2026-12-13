@@ -88,59 +88,59 @@ class ProtectJournalTests(unittest.TestCase):
             self.assertEqual(registration.protect_journal(SLUG, api, previous=proof),
                              dict(ruleset=5, updatedAt="2026-01-01"))
 
-    def test_an_existing_effective_ruleset_is_adopted_and_otherwise_one_is_created_and_verified(self):
-        api = FakeGitHub(effective=protection("deletion", ruleset=9) + protection("non_fast_forward", "deletion"),
-                         details={5: journal_detail()})
-        self.assertEqual(registration.protect_journal(SLUG, api), dict(ruleset=5, updatedAt="2026-01-01"))
-        self.assertFalse(any(body for _, body in api.calls))
-        # an effective ruleset that is not repository-owned, not active or bypassable is not trusted
-        api = FakeGitHub(effective=protection("non_fast_forward", "deletion"), details={5: journal_detail(source="other/repo")})
-        api.effective = protection("non_fast_forward", "deletion")
-        self.assertEqual(registration.protect_journal(SLUG, api)["ruleset"], 5)
-        self.assertEqual(sum(1 for _, body in api.calls if body), 1)  # a foreign ruleset is never adopted
-        for name, detail in (("target", journal_detail(target="tag")),
-                             ("enforcement", journal_detail(enforcement="evaluate")),
-                             ("bypass", journal_detail(bypass_actors=[1])), ("stamp", journal_detail(updated_at=""))):
-            with self.subTest(name):
-                api = FakeGitHub(effective=protection("non_fast_forward", "deletion"), details={5: detail})
-                with self.assertRaises(Refused):
+    def test_an_existing_ruleset_is_adopted_created_or_refused_and_a_previous_proof_is_kept_only_while_verified(self):
+        with self.subTest('an existing effective ruleset is adopted'):
+            api = FakeGitHub(effective=protection("deletion", ruleset=9) + protection("non_fast_forward", "deletion"),
+                             details={5: journal_detail()})
+            self.assertEqual(registration.protect_journal(SLUG, api), dict(ruleset=5, updatedAt="2026-01-01"))
+            self.assertFalse(any(body for _, body in api.calls))
+            # an effective ruleset that is not repository-owned, not active or bypassable is not trusted
+            api = FakeGitHub(effective=protection("non_fast_forward", "deletion"), details={5: journal_detail(source="other/repo")})
+            api.effective = protection("non_fast_forward", "deletion")
+            self.assertEqual(registration.protect_journal(SLUG, api)["ruleset"], 5)
+            self.assertEqual(sum(1 for _, body in api.calls if body), 1)  # a foreign ruleset is never adopted
+            for name, detail in (("target", journal_detail(target="tag")),
+                                 ("enforcement", journal_detail(enforcement="evaluate")),
+                                 ("bypass", journal_detail(bypass_actors=[1])), ("stamp", journal_detail(updated_at=""))):
+                with self.subTest(name):
+                    api = FakeGitHub(effective=protection("non_fast_forward", "deletion"), details={5: detail})
+                    with self.assertRaises(Refused):
+                        registration.protect_journal(SLUG, api)
+                    self.assertEqual(sum(1 for _, body in api.calls if body), 1)
+            # a missing ruleset is created with the append-only rules, then its details and effect are verified
+            api = FakeGitHub(details={5: journal_detail()})
+            original = api.__call__
+            def apply(path, body=None):
+                result = original(path, body)
+                if body is not None:
+                    api.effective = protection("non_fast_forward", "deletion")
+                return result
+            self.assertEqual(registration.protect_journal(SLUG, apply), dict(ruleset=5, updatedAt="2026-01-01"))
+            created = next(body for _, body in api.calls if body)
+            self.assertEqual(created["rules"], [{"type": "non_fast_forward"}, {"type": "deletion"}])
+            self.assertEqual((created["bypass_actors"], created["conditions"]), ([], POLICY_CONDITIONS))
+        with self.subTest('unverifiable or ambiguous'):
+            existing = lambda ident, **over: dict(id=ident, name="Herdr process journal", source_type="Repository", source=SLUG, **over)
+            cases = (
+                ("race lost", FakeGitHub(fail_create=True), "already exists"),
+                ("ambiguous", FakeGitHub(rulesets=[existing(5), existing(6)]), "one identifiable"),
+                ("drift", FakeGitHub(rulesets=[existing(5)], details={5: journal_detail(enforcement="disabled")}),
+                 "active, branch-specific"),
+                ("not applied", FakeGitHub(rulesets=[existing(5)], details={5: journal_detail()}), "has not applied"),
+                ("no revision", FakeGitHub(rulesets=[existing(5)], effective=protection("non_fast_forward", "deletion"),
+                                           details={5: journal_detail(updated_at=None)}), "did not identify"),
+            )
+            for name, api, message in cases:
+                with self.subTest(name), self.assertRaisesRegex(Refused, message):
                     registration.protect_journal(SLUG, api)
-                self.assertEqual(sum(1 for _, body in api.calls if body), 1)
-        # a missing ruleset is created with the append-only rules, then its details and effect are verified
-        api = FakeGitHub(details={5: journal_detail()})
-        original = api.__call__
-        def apply(path, body=None):
-            result = original(path, body)
-            if body is not None:
-                api.effective = protection("non_fast_forward", "deletion")
-            return result
-        self.assertEqual(registration.protect_journal(SLUG, apply), dict(ruleset=5, updatedAt="2026-01-01"))
-        created = next(body for _, body in api.calls if body)
-        self.assertEqual(created["rules"], [{"type": "non_fast_forward"}, {"type": "deletion"}])
-        self.assertEqual((created["bypass_actors"], created["conditions"]), ([], POLICY_CONDITIONS))
-
-    def test_unverifiable_or_ambiguous_journal_protection_is_refused(self):
-        existing = lambda ident, **over: dict(id=ident, name="Herdr process journal", source_type="Repository", source=SLUG, **over)
-        cases = (
-            ("race lost", FakeGitHub(fail_create=True), "already exists"),
-            ("ambiguous", FakeGitHub(rulesets=[existing(5), existing(6)]), "one identifiable"),
-            ("drift", FakeGitHub(rulesets=[existing(5)], details={5: journal_detail(enforcement="disabled")}),
-             "active, branch-specific"),
-            ("not applied", FakeGitHub(rulesets=[existing(5)], details={5: journal_detail()}), "has not applied"),
-            ("no revision", FakeGitHub(rulesets=[existing(5)], effective=protection("non_fast_forward", "deletion"),
-                                       details={5: journal_detail(updated_at=None)}), "did not identify"),
-        )
-        for name, api, message in cases:
-            with self.subTest(name), self.assertRaisesRegex(Refused, message):
-                registration.protect_journal(SLUG, api)
-        # a concurrent creator is accepted when the rule now exists
-        racing = FakeGitHub(rulesets=[], effective=protection("non_fast_forward", "deletion"), details={5: journal_detail()})
-        def create(path, body=None):
-            if body is not None:
-                racing.rulesets.append(existing(5))
-                raise Refused("created elsewhere")
-            return racing(path, body)
-        self.assertEqual(registration.protect_journal(SLUG, create)["ruleset"], 5)
+            # a concurrent creator is accepted when the rule now exists
+            racing = FakeGitHub(rulesets=[], effective=protection("non_fast_forward", "deletion"), details={5: journal_detail()})
+            def create(path, body=None):
+                if body is not None:
+                    racing.rulesets.append(existing(5))
+                    raise Refused("created elsewhere")
+                return racing(path, body)
+            self.assertEqual(registration.protect_journal(SLUG, create)["ruleset"], 5)
 
 
 class ProtectWriterTests(unittest.TestCase):

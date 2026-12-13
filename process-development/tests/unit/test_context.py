@@ -21,7 +21,7 @@ class ContextTests(unittest.TestCase):
         task["stage"] = "owner-decision"
         self.assertEqual(stop_guidance(state,4)["next"], "route-owner-decision")
 
-    def test_bounded_recoverable_identity(self):
+    def test_bounded_recoverable_identity_and_an_invalid_limit_is_refused(self):
         s = new_state("abc")
         s["epoch"] = 1
         for n in range(1, 15):
@@ -34,8 +34,6 @@ class ContextTests(unittest.TestCase):
         acknowledge(s, a["receipt"], 1, "t1")
         settle(s, a["receipt"], 1, "approved")
         self.assertEqual(recovery_brief(s)["open_count"], 13)
-
-    def test_invalid_limit(self):
         with self.assertRaises(Refused):
             recovery_brief(new_state("abc"), limit=0)
 

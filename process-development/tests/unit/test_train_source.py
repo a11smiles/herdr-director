@@ -18,7 +18,7 @@ def git(repo, *args):
 
 
 class TrainSourceTests(unittest.TestCase):
-    def test_registered_heavy_build_waits_for_executor_load_before_running_once(self):
+    def test_registered_heavy_build_waits_for_executor_load_before_running_once_and_a_stopped_train_cannot_launch(self):
         from kit.runtime import build_checks as build
         policy = self.repo / ".process/project.json"
         policy.parent.mkdir()
@@ -39,9 +39,6 @@ class TrainSourceTests(unittest.TestCase):
         self.assertEqual(load.call_count,3)
         self.assertEqual([w["load"] for w in result["checks"][0]["admissionWaits"]],[49,49])
         self.assertNotIn("admissionWaits",result["checks"][1])
-
-    def test_stopped_train_cannot_launch_after_load_wait(self):
-        from kit.runtime import build_checks as build
         owner = ["session"]
         def attempt():
             with build.train_admission("image",["compile"],48):

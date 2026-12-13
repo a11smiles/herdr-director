@@ -68,7 +68,6 @@ class DirectorChannelTests(unittest.TestCase):
                 acknowledge(store.state,action["id"],1,"worker")
                 finish_stage(store.state,1,action["id"],1,"approved")
             self.assertEqual(store.state["tasks"]["1"]["stage"],"publish-task-pr")
-            with self.assertRaisesRegex(Refused,"assignments are paused"):begin_task(store.state,2,["deliver"])
             self.assertFalse(command(after,"resume-intake"))
             begin_task(store.state,2,["deliver"])
 

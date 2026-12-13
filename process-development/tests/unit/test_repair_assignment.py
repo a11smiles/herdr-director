@@ -32,19 +32,23 @@ class RepairAdmissionTests(unittest.TestCase):
         self.state.update(epoch=1, migrationInventory={"413":self.observation}, repairQueue=dict(epoch=1, routes=[
             dict(issue=413, next="verify-existing-pr", trainRejection=self.rejection)]))
 
-    def test_repeated_delivery_uses_the_same_development_turn(self):
-        from kit.runtime.review_repair import admit_repair
-        first = admit_repair(self.state, 413, self.rejection, 1)
-        self.assertEqual(admit_repair(self.state, 413, self.rejection, 1)["id"], first["id"])
-        self.assertEqual(self.state["stages"]["413/development"], [first["id"]])
-        self.assertEqual(first["inputHead"], self.observation["head"])
-
-    def test_unrelated_rejection_cannot_open_a_development_turn(self):
+    def test_repeated_delivery_uses_the_same_turn_and_an_unrelated_rejection_opens_none(self):
         from kit.runtime.dispatch import Refused
         from kit.runtime.review_repair import admit_repair
         with self.assertRaises(Refused):
             admit_repair(self.state, 413, dict(self.rejection, record="c"*64), 1)
         self.assertEqual(self.state["actions"], {})
+        first = admit_repair(self.state, 413, self.rejection, 1)
+        self.assertEqual(admit_repair(self.state, 413, self.rejection, 1)["id"], first["id"])
+        self.assertEqual(self.state["stages"]["413/development"], [first["id"]])
+        self.assertEqual(first["inputHead"], self.observation["head"])
+        # A retry after another build supplies a newer record but resumes the original pending repair.
+        later = dict(self.rejection, record="e"*64)
+        self.state["repairQueue"]["routes"][0]["trainRejection"] = later
+        for supplied in (self.rejection, later):
+            resumed = admit_repair(self.state, 413, supplied, 1)
+            self.assertEqual((resumed["id"], resumed["trainRejection"]), (first["id"], self.rejection))
+        self.assertEqual(len(self.state["actions"]), 1)
 
     def test_verified_repair_settles_without_restarting_the_legacy_task(self):
         from unittest.mock import Mock

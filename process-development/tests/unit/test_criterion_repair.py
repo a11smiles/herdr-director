@@ -63,7 +63,7 @@ class DeliveryCorrectionTests(RepairFixture):
         self.assertTrue(kwargs["writable"])
         self.assertIn("Include exactly one Lane: lane-x", args[6][1])
 
-    def test_a_moved_pr_head_or_unapproved_plan_refuses_before_any_developer_is_launched(self):
+    def test_a_moved_pr_head_unapproved_plan_or_lost_project_owner_refuses_before_any_developer_is_launched(self):
         self.pulls = [dict(pr=8, head="b" * 40, state="OPEN")]
         with self.assertRaisesRegex(Refused, "rejected PR head"):
             delegate_criterion_repair(self.channel, 7, self.verdict)
@@ -77,8 +77,8 @@ class DeliveryCorrectionTests(RepairFixture):
         inspect.assert_called_once()
         self.assertEqual(gate.call_args.args[2]["delivery"], dict(base="c" * 40))
         self.assertEqual(self.sent, [])
-
-    def test_a_lost_project_owner_between_reading_and_reserving_refuses_the_correction(self):
+        self.pulls = [dict(pr=8, head=self.head, state="OPEN")]
+        self.store.state["migrationInventory"]["7"]["planGate"] = self.gate
         self.enabled = False
         with self.assertRaisesRegex(Refused, "lost its owning issue"):
             delegate_criterion_repair(self.channel, 7, self.verdict)
@@ -96,32 +96,38 @@ class NativeAndQaCorrectionTests(RepairFixture):
                 "kit.runtime.pull_review.task_evidence": dict(return_value=dict(base="c" * 40, criteria=[dict(text="one")]))}.items():
             self.stack.enter_context(patch(target, **kwargs))
 
-    def test_conformance_correction_stops_at_the_fifth_review_and_refuses_an_unmeasured_base(self):
-        self.verdict["ordinal"] = 5
-        decision = delegate_criterion_repair(self.channel, 7, self.verdict)
-        self.assertEqual((decision["next"], decision["stage"], decision["receipt"]), ("route-owner-decision", "conformance", "verdict"))
-        self.verdict["ordinal"] = 1
-        self.packet = dict(publication=dict(self.publication, base="d" * 40))
-        with self.assertRaisesRegex(Refused, "measured publication and base"):
-            delegate_criterion_repair(self.channel, 7, self.verdict)
-        self.assertEqual(self.sent, [])
-
-    def test_conformance_correction_is_assigned_with_the_measured_criteria(self):
-        action = delegate_criterion_repair(self.channel, 7, self.verdict)
-        self.assertEqual((action["conformanceRejection"], action["criteria"]), ("verdict", ["one"]))
-        self.assertIn("conformance", json.loads(self.sent[0][0][7]["packet.json"]))
-
-    def test_qa_with_only_unverified_criteria_is_rechecked_by_qa_unless_the_finding_was_lost(self):
-        self.verdict.update(stage="qa")
-        with patch("kit.runtime.reviewer_launch.verify_existing_qa", return_value="recheck"):
+    def test_conformance_and_qa_corrections_are_assigned_stopped_or_refused_by_review_state(self):
+        def fifth():
+            self.verdict["ordinal"] = 5
             decision = delegate_criterion_repair(self.channel, 7, self.verdict)
-            self.assertEqual((decision["next"], decision["role"], decision["head"]), ("dispatch-role", "qa", self.head))
-            self.assertEqual(self.store.state["actions"]["verdict"]["qaFollowup"], "recheck")
-            self.store.state["actions"]["verdict"] = dict(self.verdict, disposition="changed")
-            with self.assertRaisesRegex(Refused, "QA recheck lost"):
+            self.assertEqual((decision["next"], decision["stage"], decision["receipt"]), ("route-owner-decision", "conformance", "verdict"))
+            self.verdict["ordinal"] = 1
+            self.packet = dict(publication=dict(self.publication, base="d" * 40))
+            with self.assertRaisesRegex(Refused, "measured publication and base"):
                 delegate_criterion_repair(self.channel, 7, self.verdict)
-        with patch("kit.runtime.reviewer_launch.verify_existing_qa", return_value="repair"):
-            self.store.state["actions"]["verdict"] = self.verdict
-            self.verdict["criteria"] = ["q1"]
+            self.assertEqual(self.sent, [])
+
+        def assigned():
             action = delegate_criterion_repair(self.channel, 7, self.verdict)
-        self.assertEqual(action["criteria"], ["q1"])
+            self.assertEqual((action["conformanceRejection"], action["criteria"]), ("verdict", ["one"]))
+            self.assertIn("conformance", json.loads(self.sent[0][0][7]["packet.json"]))
+
+        def qa():
+            self.verdict.update(stage="qa")
+            with patch("kit.runtime.reviewer_launch.verify_existing_qa", return_value="recheck"):
+                decision = delegate_criterion_repair(self.channel, 7, self.verdict)
+                self.assertEqual((decision["next"], decision["role"], decision["head"]), ("dispatch-role", "qa", self.head))
+                self.assertEqual(self.store.state["actions"]["verdict"]["qaFollowup"], "recheck")
+                self.store.state["actions"]["verdict"] = dict(self.verdict, disposition="changed")
+                with self.assertRaisesRegex(Refused, "QA recheck lost"):
+                    delegate_criterion_repair(self.channel, 7, self.verdict)
+            with patch("kit.runtime.reviewer_launch.verify_existing_qa", return_value="repair"):
+                self.store.state["actions"]["verdict"] = self.verdict
+                self.verdict["criteria"] = ["q1"]
+                action = delegate_criterion_repair(self.channel, 7, self.verdict)
+            self.assertEqual(action["criteria"], ["q1"])
+
+        for scenario in (fifth, assigned, qa):
+            with self.subTest(scenario.__name__):
+                self.setUp()
+                scenario()

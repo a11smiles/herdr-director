@@ -22,11 +22,7 @@ class DirectionReadbackTests(unittest.TestCase):
     def test_recovered_direction_preserves_the_exact_owner_instruction_and_its_order(self):
         self.assertEqual(direction_text(self.cfg, self.row), dict(self.payload, id=self.row["id"], order=3))
 
-    def test_a_direction_for_one_project_cannot_be_reused_by_another_director(self):
-        with self.assertRaisesRegex(Refused, "does not match"):
-            direction_text(dict(self.cfg, project="another/project"), self.row)
-
-    def test_a_stage_specific_hold_cannot_be_widened_or_reinterpreted_on_readback(self):
-        for change in ({"scope": "project"}, {"effect": "release"}):
-            with self.subTest(change=change), self.assertRaisesRegex(Refused, "does not match"):
-                direction_text(self.cfg, dict(self.row, **change))
+    def test_a_direction_cannot_be_reused_by_another_project_or_widened_or_reinterpreted_on_readback(self):
+        for cfg_change, change in (({"project": "another/project"}, {}), ({}, {"scope": "project"}), ({}, {"effect": "release"})):
+            with self.subTest(cfg=cfg_change, change=change), self.assertRaisesRegex(Refused, "does not match"):
+                direction_text(dict(self.cfg, **cfg_change), dict(self.row, **change))

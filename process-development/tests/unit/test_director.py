@@ -119,59 +119,78 @@ class DirectorTests(unittest.TestCase):
         info["foreground"]=dict(pid=12,argv=["/bin/zsh","-l"])
         self.assertFalse(active_director_program(info,receipt))
 
-    def test_unclaimed_launch_replaced_once_after_terminal_disappears(self):
-        store=MemoryStore()
-        prior=dict(machine="mac",state="launched",terminal="t1",id="a"*64)
-        store.state["directorLaunch"]=prior
-        launch=Mock(return_value="t2")
-        observe=Mock(side_effect=AssertionError("already recorded"))
-        finished=lambda record: record["id"]==prior["id"]
-        replacement=open_session(store,"mac",launch,observe,finished=finished)
-        self.assertEqual(replacement["terminal"],"t2")
-        self.assertNotEqual(replacement["id"],prior["id"])
-        self.assertEqual(open_session(store,"mac",launch,observe,finished=finished),replacement)
-        launch.assert_called_once_with(replacement["id"])
+    def test_a_director_launch_is_opened_once_and_replaced_only_when_unclaimed_and_gone(self):
+        with self.subTest('unclaimed launch replaced once after terminal disappears'):
+            store=MemoryStore()
+            prior=dict(machine="mac",state="launched",terminal="t1",id="a"*64)
+            store.state["directorLaunch"]=prior
+            launch=Mock(return_value="t2")
+            observe=Mock(side_effect=AssertionError("already recorded"))
+            finished=lambda record: record["id"]==prior["id"]
+            replacement=open_session(store,"mac",launch,observe,finished=finished)
+            self.assertEqual(replacement["terminal"],"t2")
+            self.assertNotEqual(replacement["id"],prior["id"])
+            self.assertEqual(open_session(store,"mac",launch,observe,finished=finished),replacement)
+            launch.assert_called_once_with(replacement["id"])
+        with self.subTest('lost director reply requires readback and never launches a second'):
+            db = MemoryStore()
+            calls = []
+            def lost(receipt):
+                calls.append(receipt)
+                raise ConnectionError("reply was lost")
+            with self.assertRaises(ConnectionError):
+                open_session(db,"mac",lost,lambda _:None)
+            waiting = open_session(db,"mac",lost,lambda _:None)
+            with self.assertRaises(Refused):
+                claim(db.read()[1],"other","t4")
+            self.assertEqual(waiting["state"],"reserved")
+            self.assertEqual(open_session(db,"other",lost,lambda _:"t4"),waiting)
+            self.assertEqual(open_session(db,"mac",lost,lambda _:"t2")["terminal"],"t2")
+            tip, state = db.read()
+            claim(state,"mac","t2")
+            db.append(tip,state)
+            self.assertEqual(open_session(db,"mac",lost,lambda _:None)["state"],"owned")
+            self.assertEqual(len(calls),1)
 
-    def test_reused_address_is_not_the_previous_director(self):
-        owner = dict(machine="mac",terminal="t1")
-        state = dict(owner=owner,directorLaunch=dict(owner,state="launched",id="a"*64))
-        cfg = dict(machine="mac",worktree="/project")
-        caller = dict(address="t1",state="live",cwd="/project",labels={},keep=True)
-        for matches in ([],[{"address":"t2"}]):
-            run = Mock(side_effect=[subprocess.CompletedProcess([],0,stdout=json.dumps(reply))
-                                    for reply in (caller,dict(terminals=matches))])
-            self.assertEqual(finished_local_director(cfg,state,run),not matches)
-
-    def test_removed_owner_requires_exact_not_found_and_absent_launch_receipt(self):
-        owner = dict(machine="mac",terminal="t3yn")
-        state = dict(owner=owner,directorLaunch=dict(owner,state="launched",id="a"*64))
-        cfg = dict(machine="mac",worktree="/project")
-        def missing(kind):
-            return subprocess.CalledProcessError(3,["hc","get"],stderr=json.dumps(
-                {"error":{"kind":kind,"message":'no terminal "t3yn"'}}))
-        for terminals in ([],[{"address":"t3yw"}]):
-            run = Mock(side_effect=[missing("not_found"),subprocess.CompletedProcess([],0,
-                stdout=json.dumps({"terminals":terminals}))])
-            self.assertEqual(finished_local_director(cfg,state,run),terminals == [])
-            self.assertEqual(run.call_args.args[0],["hc","ls","--json","--label","process.director="+"a"*64])
-        with self.assertRaises(subprocess.CalledProcessError):
-            finished_local_director(cfg,state,Mock(side_effect=missing("unavailable")))
-
-    def test_automation_needs_the_live_started_director_for_the_exact_project(self):
-        cfg=dict(project="r",machine="mac",worktree="/project")
-        owner=dict(machine="mac",terminal="t2")
-        launch=dict(owner,state="launched",id="a"*64)
-        state=dict(project="r",owner=owner,directorLaunch=launch)
-        info=dict(address="t2",cwd="/project",state="live",labels={"process.director":"a"*64})
-        def observe(*args,**kwargs):
-            return subprocess.CompletedProcess(args,0,stdout=json.dumps(info))
-        self.assertIsNone(automation_window(cfg,state,observe))
-        launch["startedAtMs"]=123
-        self.assertEqual(automation_window(cfg,state,observe),dict(terminal="t2",sinceMs=123))
-        for override in (dict(cwd="/another"),dict(labels={}),dict(state="finished"),dict(address="t4"),dict(keep=True)):
-            with self.subTest(override=override),patch.dict(info,override):
-                self.assertIsNone(automation_window(cfg,state,observe))
-                self.assertEqual(finished_local_director(cfg,state,observe),override==dict(state="finished"))
+    def test_a_launch_is_finished_only_for_the_exact_live_director(self):
+        with self.subTest('reused address is not the previous director'):
+            owner = dict(machine="mac",terminal="t1")
+            state = dict(owner=owner,directorLaunch=dict(owner,state="launched",id="a"*64))
+            cfg = dict(machine="mac",worktree="/project")
+            caller = dict(address="t1",state="live",cwd="/project",labels={},keep=True)
+            for matches in ([],[{"address":"t2"}]):
+                run = Mock(side_effect=[subprocess.CompletedProcess([],0,stdout=json.dumps(reply))
+                                        for reply in (caller,dict(terminals=matches))])
+                self.assertEqual(finished_local_director(cfg,state,run),not matches)
+        with self.subTest('removed owner requires exact not found and absent launch receipt'):
+            owner = dict(machine="mac",terminal="t3yn")
+            state = dict(owner=owner,directorLaunch=dict(owner,state="launched",id="a"*64))
+            cfg = dict(machine="mac",worktree="/project")
+            def missing(kind):
+                return subprocess.CalledProcessError(3,["hc","get"],stderr=json.dumps(
+                    {"error":{"kind":kind,"message":'no terminal "t3yn"'}}))
+            for terminals in ([],[{"address":"t3yw"}]):
+                run = Mock(side_effect=[missing("not_found"),subprocess.CompletedProcess([],0,
+                    stdout=json.dumps({"terminals":terminals}))])
+                self.assertEqual(finished_local_director(cfg,state,run),terminals == [])
+                self.assertEqual(run.call_args.args[0],["hc","ls","--json","--label","process.director="+"a"*64])
+            with self.assertRaises(subprocess.CalledProcessError):
+                finished_local_director(cfg,state,Mock(side_effect=missing("unavailable")))
+        with self.subTest('automation needs the live started director for the exact project'):
+            cfg=dict(project="r",machine="mac",worktree="/project")
+            owner=dict(machine="mac",terminal="t2")
+            launch=dict(owner,state="launched",id="a"*64)
+            state=dict(project="r",owner=owner,directorLaunch=launch)
+            info=dict(address="t2",cwd="/project",state="live",labels={"process.director":"a"*64})
+            def observe(*args,**kwargs):
+                return subprocess.CompletedProcess(args,0,stdout=json.dumps(info))
+            self.assertIsNone(automation_window(cfg,state,observe))
+            launch["startedAtMs"]=123
+            self.assertEqual(automation_window(cfg,state,observe),dict(terminal="t2",sinceMs=123))
+            for override in (dict(cwd="/another"),dict(labels={}),dict(state="finished"),dict(address="t4"),dict(keep=True)):
+                with self.subTest(override=override),patch.dict(info,override):
+                    self.assertIsNone(automation_window(cfg,state,observe))
+                    self.assertEqual(finished_local_director(cfg,state,observe),override==dict(state="finished"))
 
     def test_same_machine_restart_archives_stale_train_only_after_confirmed_director_exit(self):
         store=MemoryStore()
@@ -200,25 +219,6 @@ class DirectorTests(unittest.TestCase):
         self.assertEqual(store.state["owner"],owner)
         self.assertEqual(store.state["epoch"],repair["epoch"])
         self.assertEqual(store.state["actions"],{"repair":repair})
-    def test_lost_director_reply_requires_readback_and_never_launches_a_second(self):
-        db = MemoryStore()
-        calls = []
-        def lost(receipt):
-            calls.append(receipt)
-            raise ConnectionError("reply was lost")
-        with self.assertRaises(ConnectionError):
-            open_session(db,"mac",lost,lambda _:None)
-        waiting = open_session(db,"mac",lost,lambda _:None)
-        with self.assertRaises(Refused):
-            claim(db.read()[1],"other","t4")
-        self.assertEqual(waiting["state"],"reserved")
-        self.assertEqual(open_session(db,"other",lost,lambda _:"t4"),waiting)
-        self.assertEqual(open_session(db,"mac",lost,lambda _:"t2")["terminal"],"t2")
-        tip, state = db.read()
-        claim(state,"mac","t2")
-        db.append(tip,state)
-        self.assertEqual(open_session(db,"mac",lost,lambda _:None)["state"],"owned")
-        self.assertEqual(len(calls),1)
     def test_retirement_fences_outgoing_actor_until_designated_successor_claims(self):
         state = new_state("p")
         claim(state, "old", "t1")

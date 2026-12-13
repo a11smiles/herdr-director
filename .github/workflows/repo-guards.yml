@@ -37,3 +37,14 @@ jobs:
         run: python3 -B scripts/verify-process-bundle.py director
       - name: Tracked process files equal the manifest entries
         run: python3 -B scripts/check-process-tracked.py
+
+  test-rule:
+    name: test-rule
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: At most three direct unit tests per shipped function
+        run: python3 -B scripts/check-test-rule.py

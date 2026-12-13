@@ -9,7 +9,9 @@ import unittest
 from kit.runtime.dispatch import Refused
 from kit.runtime.prior_work import compare_task,observe_search,prime_sources,review_task
 from kit.runtime.worker_receipts import action_area,issue_grant,receive
-from kit.runtime.handoff import required_members
+
+
+from kit.runtime.handoff import action_evidence_members
 from kit.runtime.feature_review import review_feature
 from kit.runtime.iteration_conflicts import review_iteration
 from test_effects import MemoryStore
@@ -191,7 +193,7 @@ class PriorWorkTests(unittest.TestCase):
             for args in (["ack"],["settle","approved",file]):
                 subprocess.run([area/"grant/process-worker",*args],check=True,env=env,capture_output=True)
             signed=receive(cfg,db,receipt)
-            self.assertIn("prior-work-evidence/"+signed["assessment"],required_members(db.state))
+            self.assertIn("prior-work-evidence/"+signed["assessment"],action_evidence_members(db.state))
             self.assertEqual(review()["criteria"],self.report["criteria"])
             self.assertEqual(len(calls),ordinal)
         self.context["digest"]="6"*64
@@ -212,7 +214,7 @@ class PriorWorkTests(unittest.TestCase):
         for args in (["ack"],["settle","approved",file]):
             subprocess.run([area/"grant/process-worker",*args],check=True,env=env,capture_output=True)
         signed=receive(cfg,db,receipt)
-        self.assertIn("requirement-evidence/"+signed["assessment"],required_members(db.state))
+        self.assertIn("requirement-evidence/"+signed["assessment"],action_evidence_members(db.state))
         self.assertEqual(inspect_feature()["mappings"],[mapping])
         self.assertEqual(len(calls),6)
         cross=dict(anchor=9,iterationKey="4"*64,iteration="s1",revision=self.context["revision"],digest="5"*64,
@@ -228,7 +230,7 @@ class PriorWorkTests(unittest.TestCase):
         for args in (["ack"],["settle","approved",file]):
             subprocess.run([area/"grant/process-worker",*args],check=True,env=env,capture_output=True)
         signed=receive(cfg,db,receipt)
-        self.assertIn("requirement-evidence/"+signed["assessment"],required_members(db.state))
+        self.assertIn("requirement-evidence/"+signed["assessment"],action_evidence_members(db.state))
         self.assertTrue(inspect_iteration()["ready"])
         self.assertEqual(len(calls),7)
 
