@@ -20,7 +20,7 @@ class WrapperTests(unittest.TestCase):
         result = subprocess.run([sys.executable, "-IB", fixture, SCRIPTS.parent],
                                 capture_output=True, text=True, timeout=180)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("48 verified entry-point cases", result.stdout)
+        self.assertIn("40 verified entry-point cases", result.stdout)
 
     def test_row_runner_executes_offline_script_through_the_offline_store(self):
         with tempfile.TemporaryDirectory() as tmp:

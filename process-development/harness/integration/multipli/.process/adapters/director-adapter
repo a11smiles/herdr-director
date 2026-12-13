@@ -1,4 +1,0 @@
-#!/bin/sh
-client=/run/process-kit/bin/process
-if [ ! -x "$client" ]; then client="$HOME/.process/bin/process"; fi
-exec "$client" entry director-adapter "$@"

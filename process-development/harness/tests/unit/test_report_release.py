@@ -23,7 +23,9 @@ class ScopeTests(unittest.TestCase):
                     continue
                 name = target.removeprefix("project-checkout/")
                 overlay = source / "integration/multipli" / name
-                if overlay.is_file():
+                # The fixture settings.json only records the reviewed hook matchers (staging never copies it), and is
+                # neutral about machine paths; test_claude_hooks binds its hooks to the project's pinned file.
+                if overlay.is_file() and name != ".claude/settings.json":
                     data = overlay.read_bytes()
                     blob = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
                     with self.subTest(caller=row["caller"], target=name):

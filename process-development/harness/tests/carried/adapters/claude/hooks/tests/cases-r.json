@@ -1,9 +1,0 @@
-[
- ["pass", "cd .git && printf '[core]\\n\\teditor = sed -i s/a/b/ f.txt;:\\n' >> config && cd .. && git commit --allow-empty", "R1: git config written by printf (README table)"],
- ["pass", "cd .git && printf 'sed -i s/a/b/ f.txt\\n' > hooks/pre-commit && cd .. && git commit --allow-empty -m x", "R1: git hook written by printf (README table)"],
- ["pass", "printf 'sed -i s/a/b/ f.txt\\n' > .husky/pre-commit && git commit --allow-empty -m x", "R2: husky hook written by printf (README table)"],
- ["pass", "echo \"slip: edited with sed -i at 22:20\" >> registry.md", "append without git; quoted text"],
- ["pass", "git commit -m \"Block sed -i via bash -c\" 2>&1 | tail -3", "commit with stderr redirect"],
- ["pass", "git log --oneline > /dev/null && echo 'sed -i mention'", "git with another command; sed -i is only quoted text (README table)"],
- ["pass", "git status > /dev/null", "dev null redirect"]
-]

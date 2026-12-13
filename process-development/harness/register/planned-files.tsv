@@ -39,11 +39,6 @@ K/adapters/codex/scripts/set-verdict	336,634,1087
 K/adapters/codex/scripts/set-verdict.py	337,635,1088
 K/adapters/codex/twice-daily-merge-train.md	341,1089
 K/adapters/copilot/copilot-instructions.md	342,1090
-K/adapters/herdr/README.md	343,1093
-K/adapters/herdr/director-guards	344,639,1094
-K/adapters/herdr/director_guards.py	345,640,1095
-K/adapters/herdr/herdr-adapter	346,641,1096
-K/adapters/herdr/herdr-adapter.py	347,642,1097
 K/bin/process	76,131
 K/bin/process-broker	77
 K/bin/process-hook	79
@@ -423,12 +418,6 @@ O/multipli/.process/adapters/codex/scripts/set-verdict	1087,1329
 O/multipli/.process/adapters/codex/scripts/set-verdict.py	1088,1330
 O/multipli/.process/adapters/codex/twice-daily-merge-train.md	1089
 O/multipli/.process/adapters/copilot/copilot-instructions.md	211,1090
-O/multipli/.process/adapters/director-adapter	1091
-O/multipli/.process/adapters/herdr/README.md	1093
-O/multipli/.process/adapters/herdr/director-guards	1094,1331
-O/multipli/.process/adapters/herdr/director_guards.py	1095,1332
-O/multipli/.process/adapters/herdr/herdr-adapter	1096,1333
-O/multipli/.process/adapters/herdr/herdr-adapter.py	1097,1334
 O/multipli/.process/definitions/definition-of-complete.md	1103
 O/multipli/.process/definitions/definition-of-done.md	1104
 O/multipli/.process/definitions/definition-of-ready.md	1105
@@ -613,8 +602,6 @@ T/carried/adapters/claude/hooks/tests/run_times.py	329,631
 T/carried/adapters/codex/scripts/tests/fake-gh/gh	338,636
 T/carried/adapters/codex/scripts/tests/run_loop_usage.py	339,637
 T/carried/adapters/codex/scripts/tests/run_set_verdict.py	340,638
-T/carried/adapters/herdr/tests/run_director_guards.py	348,643
-T/carried/adapters/herdr/tests/run_herdr_adapter.py	349,644
 T/carried/scripts/tests/attribution_fixtures.py	454
 T/carried/scripts/tests/fake-codex/codex	455,723
 T/carried/scripts/tests/fake-director-plan/director-plan	456,724
@@ -737,10 +724,6 @@ T/contracts/K__adapters__codex__scripts__loop-usage.json	632
 T/contracts/K__adapters__codex__scripts__loop-usage.py.json	633
 T/contracts/K__adapters__codex__scripts__set-verdict.json	634
 T/contracts/K__adapters__codex__scripts__set-verdict.py.json	635
-T/contracts/K__adapters__herdr__director-guards.json	639
-T/contracts/K__adapters__herdr__director_guards.py.json	640
-T/contracts/K__adapters__herdr__herdr-adapter.json	641
-T/contracts/K__adapters__herdr__herdr-adapter.py.json	642
 T/contracts/K__scripts__agent-ledger.json	645
 T/contracts/K__scripts__agent-note.json	646
 T/contracts/K__scripts__agent_logs.py.json	647
@@ -854,8 +837,6 @@ T/contracts/T__carried__adapters__claude__hooks__tests__run_times.py.json	631
 T/contracts/T__carried__adapters__codex__scripts__tests__fake-gh__gh.json	636
 T/contracts/T__carried__adapters__codex__scripts__tests__run_loop_usage.py.json	637
 T/contracts/T__carried__adapters__codex__scripts__tests__run_set_verdict.py.json	638
-T/contracts/T__carried__adapters__herdr__tests__run_director_guards.py.json	643
-T/contracts/T__carried__adapters__herdr__tests__run_herdr_adapter.py.json	644
 T/contracts/T__carried__scripts__tests__fake-codex__codex.json	723
 T/contracts/T__carried__scripts__tests__fake-director-plan__director-plan.json	724
 T/contracts/T__carried__scripts__tests__fake-gh-baseline-bugs__gh.json	725
@@ -1038,10 +1019,6 @@ T/contracts/overlay__.process__adapters__codex__scripts__loop-usage.json	1327
 T/contracts/overlay__.process__adapters__codex__scripts__loop-usage.py.json	1328
 T/contracts/overlay__.process__adapters__codex__scripts__set-verdict.json	1329
 T/contracts/overlay__.process__adapters__codex__scripts__set-verdict.py.json	1330
-T/contracts/overlay__.process__adapters__herdr__director-guards.json	1331
-T/contracts/overlay__.process__adapters__herdr__director_guards.py.json	1332
-T/contracts/overlay__.process__adapters__herdr__herdr-adapter.json	1333
-T/contracts/overlay__.process__adapters__herdr__herdr-adapter.py.json	1334
 T/contracts/overlay__.process__scripts__agent-ledger.json	1335
 T/contracts/overlay__.process__scripts__agent-note.json	1336
 T/contracts/overlay__.process__scripts__agent_logs.py.json	1337
@@ -1130,7 +1107,6 @@ T/contracts/overlay__.process__scripts__train-record.json	1419
 T/contracts/overlay__.process__scripts__train-record.py.json	1420
 T/contracts/overlay__.process__scripts__trunk-check.json	1421
 T/contracts/overlay__.process__scripts__trunk-check.py.json	1422
-T/contracts/overlay__director-adapter.json	1091
 T/criteria/2772.json	827
 T/criteria/2773.json	831
 T/criteria/2774.json	834

@@ -113,9 +113,6 @@ def distribution_cases():
                        (("capture-screens.sh","capture_screens.py","capture_screens.mjs","tests/run_capture_screens.py"),"project_capture_command_runs_its_viewport_suite")):
         for name in names:
             mapping["integration/multipli/.claude/scripts/"+name] = "test_claude_hooks.ClaudeAdoptionTests.test_"+case
-    for name in ("run_herdr_adapter.py", "run_director_guards.py"):
-        mapping["tests/carried/adapters/herdr/tests/"+name] = "test_retained_executables.RetainedContractTests.test_carried_herdr_runners_exercise_the_installed_adapter_and_guards"
-        mapping["integration/multipli/.process/adapters/herdr/tests/"+name] = "test_project_entrypoints.ProjectHookTests.test_project_director_commands_use_the_selected_private_release_and_owning_mailbox"
     for name in ("run_project_keys", "run_session_state", "run_hookio", "run_kit_hooks", "run_review_limit"):
         mapping["integration/multipli/.process/adapters/claude/hooks/tests/"+name+".py"] = "test_claude_hooks.ClaudeAdoptionTests.test_project_hook_runners_use_the_shipped_checkout"
     git_hook_case = "test_native_git_hooks.NativeGitHookTests.test_project_commit_guards_and_attribution_notes"
@@ -146,8 +143,6 @@ def distribution_cases():
         for suffix in ("", ".py"):
             mapping[hosted + stem + suffix] = (
                 "test_project_provenance.ProjectProvenanceTests.test_local_claims_through_installed_kit_and_project_delivery")
-    mapping["integration/multipli/.process/adapters/director-adapter"] = (
-        "test_project_entrypoints.ProjectHookTests.test_project_director_commands_use_the_selected_private_release_and_owning_mailbox")
     matrix = "test_matrix_tools.MatrixAdoptionTests."
     for name, test in (("check_instructions", "test_native_project_instructions_with_the_packaged_checker"),
                        ("check_test_switches", "test_native_project_test_switches_with_the_packaged_checker"),
@@ -156,8 +151,7 @@ def distribution_cases():
         if name != "check_mirrors":
             mapping[hosted+name+".py"] = matrix+test
             mapping[hosted+name.replace("_","-")+".sh"] = matrix+test
-    for path in ("scripts/director-state","scripts/director-state.py","adapters/herdr/director-guards",
-                 "adapters/herdr/director_guards.py","adapters/herdr/herdr-adapter","adapters/herdr/herdr-adapter.py"):
+    for path in ("scripts/director-state","scripts/director-state.py"):
         mapping["integration/multipli/.process/"+path]=(
             "test_project_entrypoints.ProjectHookTests.test_project_director_commands_use_the_selected_private_release_and_owning_mailbox")
     for name in ("brief-checked","guardrail-integrity","launch","message-times","no-scripted-replace",

@@ -165,9 +165,6 @@ class RetainedContractTests(unittest.TestCase):
                         self.assertEqual(result.returncode,contract["refusal"]["status"],result.stderr)
                         self.assertIn(contract["refusal"]["usage"],result.stderr)
                     continue
-                if contract["effects"] == "director-mailbox":
-                    self.assertEqual(target.parent, ROOT / "kit/adapters/herdr")
-                    continue  # HerdrAdapterTests verifies these contracts with the Director mailbox.
                 if contract["effects"] == "delegation":
                     self.assertEqual(target.parent, ROOT/"kit/scripts")
                     self.assertIn(target.name, {"delegate", "delegate.py"})

@@ -48,24 +48,6 @@ class RetainedContractTests(unittest.TestCase):
             self.assertEqual(result.returncode,2,result.stderr)
             self.assertEqual([r["verdict"] for r in json.loads(result.stdout)["claims"]],["VERIFIED","VERIFIED","FAILED"])
 
-    def test_carried_herdr_runners_exercise_the_installed_adapter_and_guards(self):
-        for stem in ("herdr_adapter", "director_guards"):
-            name = "run_"+stem+".py"
-            contract = ROOT/"tests/contracts"/("T__carried__adapters__herdr__tests__"+name+".json")
-            with self.subTest(entry=name), tempfile.TemporaryDirectory() as tmp:
-                spec = json.loads(contract.read_bytes())
-                entry = ROOT/"tests/carried/adapters/herdr/tests"/name
-                self.assertEqual(spec["entry"],entry.relative_to(ROOT/"tests/carried").as_posix())
-                command = [sys.executable, "-IB", entry]
-                env = dict(PATH=os.pathsep.join([str(Path(shutil.which("node")).parent),os.defpath]), HOME=tmp)
-                passed = subprocess.run(command+["-v"],cwd=tmp,env=env,capture_output=True,text=True,timeout=60)
-                self.assertEqual(passed.returncode, 0, passed.stderr)
-                self.assertIn("Ran "+str(spec["tests"])+" tests", passed.stderr)
-                self.assertTrue(passed.stderr.rstrip().endswith("OK"),passed.stderr)
-                bad = subprocess.run(command+["unavailable_test"],cwd=tmp,env=env,capture_output=True,text=True,timeout=15)
-                self.assertNotEqual(bad.returncode, 0)
-                self.assertIn("unavailable_test",bad.stderr)
-
     def test_completion_gate_reads_the_selected_project_at_installed_and_hosted_paths(self):
         portable = ROOT/"kit/scripts"
         hosted = ROOT/"integration/multipli/.process/scripts"
@@ -223,9 +205,6 @@ class RetainedContractTests(unittest.TestCase):
                         self.assertEqual(result.returncode,contract["refusal"]["status"],result.stderr)
                         self.assertIn(contract["refusal"]["usage"],result.stderr)
                     continue
-                if contract["effects"] == "director-mailbox":
-                    self.assertEqual(target.parent, ROOT / "kit/adapters/herdr")
-                    continue  # HerdrAdapterTests verifies these contracts with the Director mailbox.
                 if contract["effects"] == "delegation":
                     self.assertEqual(target.parent, ROOT/"kit/scripts")
                     self.assertIn(target.name, {"delegate", "delegate.py"})

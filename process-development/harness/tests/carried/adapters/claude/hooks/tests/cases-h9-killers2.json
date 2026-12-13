@@ -1,6 +1,0 @@
-[
-  ["pass", "perl - -i f.txt", "qa-h9 killers2#0: perl - (program on stdin) ends switches"],
-  ["pass", "'2'>/dev/null sed -i 's/a/b/' f.txt", "qa-h9 killers2#1: a quoted 2 is the program word, not a file descriptor"],
-  ["pass", "cat <<EOF\nsed -i x f \\\\\nEOF", "qa-h9 killers2#2: an even backslash count doesn't continue the line"],
-  ["pass", "x=\"$( (true) && cat <<'EOF'\nUse 2\" margins; sed -i x f\nEOF\n)\"", "qa-h9 killers2#3: ( inside $( ) keeps the depth"]
-]

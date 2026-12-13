@@ -46,6 +46,24 @@ class RetainedCommandTests(unittest.TestCase):
             result=subprocess.run([sys.executable,runner,"--suite",suite,"--shard",value],capture_output=True,text=True)
             self.assertEqual(result.returncode,2)
 
+    def test_long_adoption_module_runs_as_slices_that_partition_its_cases(self):
+        runner = runpy.run_path(str(Path(__file__).resolve().parents[1]/"run-tests.py"))
+        support = runpy.run_path(str(Path(__file__).resolve().parents[1]/"harness/tests/project_adoption/shard_support.py"))
+        slices = runner["adoption_slices"]("test_matrix_tools")
+        self.assertEqual(runner["adoption_slices"]("test_task_start"), [("", {})])
+        self.assertGreater(len(slices), 1)
+        class Cases(unittest.TestCase):
+            def test_a(self): pass
+            def test_b(self): pass
+            def test_c(self): pass
+            def test_d(self): pass
+            def test_e(self): pass
+        whole = unittest.defaultTestLoader.loadTestsFromTestCase(Cases)
+        picked = [[case.id() for case in support["select"](whole, extra["PROCESS_TEST_SHARD"])] for _, extra in slices]
+        self.assertCountEqual(sum(picked, []), [case.id() for case in whole])
+        with self.assertRaises(ValueError):
+            support["select"](whole, "5/4")
+
     def test_shared_deadline_reaps_a_nested_process_without_retry(self):
         import shutil
         with tempfile.TemporaryDirectory() as temporary:

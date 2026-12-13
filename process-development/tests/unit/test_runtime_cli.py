@@ -398,12 +398,12 @@ class MainEntryTests(unittest.TestCase):
         child.wait.return_value = 7
         with patch.object(cli.subprocess, "Popen", return_value=child) as popen, \
                 patch.object(cli.signal, "signal") as handler:
-            code, out, _ = run(["entry", "director-adapter", "--flag", "x"])
+            code, out, _ = run(["entry", "director-state.py", "--flag", "x"])
         self.assertEqual((code, out), (7, ""))
         command = popen.call_args.args[0]
         self.assertEqual(command[:2], [sys.executable, "-IB"])
-        self.assertTrue(command[2].endswith("adapters/herdr/herdr-adapter.py"))
-        self.assertEqual(command[3:], ["--check-selector", "--flag", "x"])
+        self.assertTrue(command[2].endswith("scripts/director-state.py"))
+        self.assertEqual(command[3:], ["--flag", "x"])
         installed = [call.args for call in handler.call_args_list]
         self.assertEqual(len(installed), 6)
         forward = installed[0][1]

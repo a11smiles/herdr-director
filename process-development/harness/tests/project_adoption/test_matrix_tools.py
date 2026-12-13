@@ -21,6 +21,7 @@ if not os.environ.get("PROCESS_VETTING_MULTIPLI_CLONE"):
     raise RuntimeError("set PROCESS_VETTING_MULTIPLI_CLONE to a checkout of the sample adopting project "
                        "(the rehearsal fixtures replay its pinned baseline revision)")
 from release_snapshot import vetting_dir
+import shard_support
 
 
 class MatrixAdoptionTests(unittest.TestCase):
@@ -1031,3 +1032,8 @@ sys.exit(0 if cmd["run_runner"]("process/"+name,runner,log) else 1)
 
     def test_provenance_locate(self):
         self.run_project_suite("run_provenance_locate.py",70)
+
+
+def load_tests(loader, tests, pattern):
+    """This module alone outlasts one hosted job; PROCESS_TEST_SHARD=INDEX/TOTAL runs a slice of its cases."""
+    return shard_support.select(tests)

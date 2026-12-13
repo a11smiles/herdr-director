@@ -145,7 +145,6 @@ class LaunchersFollowTheRule(unittest.TestCase):
             with self.subTest(file=relative):
                 self.assertIn("declare-agent.md", read(os.path.join(KIT, *relative.split("/"))))
         self.assertIn("signed",read(os.path.join(KIT,"workflows","plan-approval.md")))
-        self.assertIn("/run/process-kit/adapters/herdr/README.md",read(os.path.join(KIT,"adapters","herdr","README.md")))
 
 
 if __name__ == "__main__":

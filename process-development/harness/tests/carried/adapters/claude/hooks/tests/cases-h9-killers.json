@@ -1,5 +1,0 @@
-[
-  ["BLOCK", "sed -nEi 's/a/b/p' f.txt", "qa-h9 killers#0 (q1): i third in a cluster"],
-  ["pass", "cat <<-EOF\n EOF\nsed -i 's/a/b/' f.txt\nEOF", "qa-h9 killers#1 (q2): <<- strips tabs only, so ' EOF' isn't the terminator"],
-  ["BLOCK", "perl -0pi -e 's/a/b/' f.txt", "qa-h9 killers#2 (q3): -0 before p and i"]
-]

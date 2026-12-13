@@ -7,7 +7,6 @@ import shutil
 import subprocess
 import tempfile
 import sys
-import threading
 import unittest
 
 
@@ -19,9 +18,7 @@ class ProjectHookTests(unittest.TestCase):
     def test_project_forwarder_suites_pass_in_an_account_without_a_release(self):
         project = SOURCE / "integration/multipli/.process"
         with tempfile.TemporaryDirectory() as home:
-            for runner in (project/"scripts/tests/run_director_state.py",
-                           project/"adapters/herdr/tests/run_director_guards.py",
-                           project/"adapters/herdr/tests/run_herdr_adapter.py"):
+            for runner in (project/"scripts/tests/run_director_state.py",):
                 with self.subTest(runner=runner.name):
                     result = subprocess.run([sys.executable, "-IB", runner, "-v"], cwd=home,
                                             env=dict(os.environ, HOME=home), capture_output=True, text=True)
@@ -112,97 +109,45 @@ class ProjectHookTests(unittest.TestCase):
             private=home/".process"
             payload=private
             shutil.copytree(SOURCE/"kit",payload,ignore=shutil.ignore_patterns("__pycache__"))
-            for relative in ("scripts/director-state.md","adapters/herdr/README.md"):
+            for relative in ("scripts/director-state.md",):
                 project_guide = SOURCE/"integration/multipli/.process"/relative
                 self.assertIn("(/run/process-kit/"+relative+")",project_guide.read_text())
                 self.assertEqual((payload/relative).read_bytes(),(SOURCE/"kit"/relative).read_bytes())
             checkout=home/"checkout"
             checkout.mkdir()
             (checkout/"task state.json").write_text('{"version":1,"actions":[],"assignments":[]}')
-            box=home/"in"
-            out=home/"out"
-            box.mkdir()
-            out.mkdir()
-            env=dict(os.environ,HOME=tmp,PROCESS_DIRECTOR_REQUESTS=str(box),PROCESS_DIRECTOR_REPLIES=str(out))
-            stop=threading.Event()
-            calls=[]
-            def relay():
-                while not stop.wait(.01):
-                    pending=box/"request"
-                    if pending.exists():
-                        packet=json.loads(pending.read_bytes())
-                        pending.unlink()
-                        calls.append(packet["operation"])
-                        answers = {"sessions":{"live":3,"cap":3}, "session":{"herdr":"live"}}
-                        reply=dict(nonce=packet["nonce"],accepted=packet["operation"] in answers,
-                                   result=answers.get(packet["operation"]))
-                        (out/"tmp").write_text(json.dumps(reply))
-                        (out/"tmp").replace(out/"response")
-            worker=threading.Thread(target=relay)
-            worker.start()
-            try:
-                specs=sorted(CONTRACTS.glob("overlay__.process__*.json"))
-                covered = set()
-                for file in specs:
-                    spec=json.loads(file.read_bytes())
-                    if spec.get("kind") not in {"trace","session","guards"}:continue
-                    covered.add(spec["entry"])
-                    entry=checkout/spec["entry"]
-                    entry.parent.mkdir(parents=True,exist_ok=True)
-                    shutil.copy2(SOURCE/"integration/multipli"/spec["entry"],entry)
-                    for case in spec["cases"]:
-                        with self.subTest(entry=entry.name):
-                            cmd=[sys.executable,"-IB",entry] if entry.suffix==".py" else [entry]
-                            result=subprocess.run([*cmd,*case["argv"]],cwd=checkout,env=env,timeout=10,text=True,capture_output=True)
-                            self.assertEqual(result.returncode,case["status"],result.stderr)
-                            if "stdout" in case:self.assertEqual(result.stdout,case["stdout"])
-                            if "stderrIncludes" in case:self.assertIn(case["stderrIncludes"],result.stderr)
-                self.assertEqual(covered, {
-                    ".process/scripts/director-state", ".process/scripts/director-state.py",
-                    ".process/adapters/herdr/director-guards", ".process/adapters/herdr/director_guards.py",
-                    ".process/adapters/herdr/herdr-adapter", ".process/adapters/herdr/herdr-adapter.py",
-                })
-                self.assertEqual(calls,["sessions","sessions"])
-                spec = json.loads((CONTRACTS/"T__carried__scripts__tests__run_director_state.py.json").read_bytes())
-                runner = checkout/".process"/spec["entry"]
-                runner.parent.mkdir(parents=True,exist_ok=True)
-                shutil.copy2(SOURCE/"integration/multipli/.process"/spec["entry"],runner)
-                self.assertEqual(runner.read_bytes(),(SOURCE/"tests/carried"/spec["entry"]).read_bytes())
-                folder = Path(".process/adapters/herdr/tests")
-                shutil.copytree(SOURCE/"integration/multipli"/folder, checkout/folder)
-                suite = subprocess.run([sys.executable,"-IB",runner],env=env,cwd=checkout,
-                                       capture_output=True,text=True,timeout=60)
-                self.assertEqual(suite.returncode,0,suite.stderr)
-                self.assertIn(f"Ran {spec['tests']} tests",suite.stderr)
-                self.assertEqual(calls,["sessions","sessions"])
-                selector = json.loads((CONTRACTS / "overlay__director-adapter.json").read_bytes())
-                for test in ("run_director_guards.py", "run_herdr_adapter.py"):
-                    verified = subprocess.run([sys.executable, "-IB", checkout/folder/test],
-                                              cwd=checkout, env=env, capture_output=True, text=True, timeout=45)
-                    self.assertEqual(verified.returncode, 0, verified.stderr)
-                    self.assertIn("Ran 1 test", verified.stderr)
-                shim = checkout / selector["entry"]
-                shutil.copy2(SOURCE / "integration/multipli" / selector["entry"], shim)
-                settings = home / "Director settings.json"
-                for case in selector["settings"]:
-                    if case["input"] is not None:
-                        settings.write_text(json.dumps(case["input"]))
-                    before = len(calls)
-                    result = subprocess.run([shim,*selector["operation"]],cwd=checkout,
-                                            env=dict(env,DIRECTOR_SETTINGS=str(settings)),
-                                            capture_output=True,text=True,timeout=10)
-                    self.assertEqual(result.returncode, case["status"], result.stderr)
-                    if case["status"] == 0:
-                        self.assertEqual(calls[before:],["session"])
-                        self.assertTrue(json.loads(result.stdout)["alive"])
-                    else:
-                        self.assertEqual(calls[before:],[])
-                        self.assertIn("adapter must be herdr",result.stderr)
-                denied=subprocess.run([private/"bin/process","entry","../../bin/process-broker"],env=env,capture_output=True)
-                self.assertEqual(denied.returncode,2)
-            finally:
-                stop.set()
-                worker.join()
+            env=dict(os.environ,HOME=tmp)
+            specs=sorted(CONTRACTS.glob("overlay__.process__*.json"))
+            covered = set()
+            for file in specs:
+                spec=json.loads(file.read_bytes())
+                if spec.get("kind") not in {"trace","session"}:continue
+                covered.add(spec["entry"])
+                entry=checkout/spec["entry"]
+                entry.parent.mkdir(parents=True,exist_ok=True)
+                shutil.copy2(SOURCE/"integration/multipli"/spec["entry"],entry)
+                for case in spec["cases"]:
+                    with self.subTest(entry=entry.name):
+                        cmd=[sys.executable,"-IB",entry] if entry.suffix==".py" else [entry]
+                        result=subprocess.run([*cmd,*case["argv"]],cwd=checkout,env=env,timeout=10,text=True,capture_output=True)
+                        self.assertEqual(result.returncode,case["status"],result.stderr)
+                        if "stdout" in case:self.assertEqual(result.stdout,case["stdout"])
+                        if "stderrIncludes" in case:self.assertIn(case["stderrIncludes"],result.stderr)
+            self.assertEqual(covered, {".process/scripts/director-state", ".process/scripts/director-state.py"})
+            spec = json.loads((CONTRACTS/"T__carried__scripts__tests__run_director_state.py.json").read_bytes())
+            runner = checkout/".process"/spec["entry"]
+            runner.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(SOURCE/"integration/multipli/.process"/spec["entry"],runner)
+            self.assertEqual(runner.read_bytes(),(SOURCE/"tests/carried"/spec["entry"]).read_bytes())
+            folder = Path(".process/adapters/herdr/tests")
+            shutil.copytree(SOURCE/"integration/multipli"/folder, checkout/folder)
+            suite = subprocess.run([sys.executable,"-IB",runner],env=env,cwd=checkout,
+                                   capture_output=True,text=True,timeout=60)
+            self.assertEqual(suite.returncode,0,suite.stderr)
+            self.assertIn(f"Ran {spec['tests']} tests",suite.stderr)
+            denied=subprocess.run([private/"bin/process","entry","../../bin/process-broker"],env=env,capture_output=True)
+            self.assertEqual(denied.returncode,2)
+
     def test_installed_hooks_preserve_project_events_and_missing_install_behavior(self):
         for fixture in sorted(CONTRACTS.glob("overlay__.claude__hooks__*.json")):
             case = json.loads(fixture.read_text())
