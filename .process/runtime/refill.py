@@ -401,7 +401,7 @@ def refill(channel,area,receipt,owner,epoch):
             dependency=row.get("dependencies") or {}
             leaves=set(dependency.get("leaves",()))-{row["issue"]}
             choice=channel.select((),claimed,active,epoch,origin=origin,eligible=leaves) if leaves else None
-            if not choice or choice["next"]=="no-eligible-task":
+            if not choice or choice["next"] in {"no-eligible-task","correct-task-readiness"}:
                 choice=channel.select((),claimed,active,epoch,origin=origin)
             if choice["next"]!="dispatch":
                 return

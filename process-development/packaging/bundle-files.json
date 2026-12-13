@@ -244,6 +244,7 @@
   "runtime/native_governor.py",
   "runtime/governor_check.py",
   "runtime/governor_delivery.py",
+  "runtime/doctor.py",
   "runtime/harness.py",
   "runtime/herdr.py",
   "runtime/hooks.py",

@@ -53,6 +53,9 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
         return missing(error)
     if not measured["ready"]:
         return dict(issue=issue,ready=False,next="correct-task-readiness",gaps=measured["gaps"])
+    if issue<=(state.get("scopeIntake") or {}).get("adoptedBacklog",0):
+        # Work that existed when the project first started is adopted on its written readiness; no analyst session is needed.
+        return dict(issue=issue,ready=True,next="adopted-task-ready")
     parent=measured["size"]
     if parent is None:
         return dict(issue=issue,ready=True,next="bug-task-ready")

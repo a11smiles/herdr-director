@@ -147,10 +147,10 @@ class ScopeIntakeTests(unittest.TestCase):
         store=MemoryStore()
         store.state["owner"]=dict(machine="m")
         since=datetime(2026,12,1,tzinfo=timezone.utc)
-        cutoff=intake_start(store,"m",1,lambda:True,clock=lambda:since,latest=lambda _:3)
+        cutoff=intake_start(store,"m",1,lambda:True,clock=lambda:since,latest=lambda _:3,hold_existing=True)
         self.assertEqual(intake_start(store,"m",1,lambda:True,clock=Mock(side_effect=AssertionError)),cutoff)
         board=dict(iteration="current",issues=[dict(issue=i,status="Planned",parent=9) for i in (3,4)])
-        binding=dict(slug="r",root="/checkout")
+        binding=dict(slug="r",root="/checkout",project=dict(director=dict(settings=dict(holdExistingBacklog=True))))
         def observe(_,row):
             day=1 if row["issue"]==3 else 2
             return dict(createdAt=f"2026-12-0{day}T00:00:00Z",closedByPullRequestsReferences=dict(totalCount=0)),["one"]

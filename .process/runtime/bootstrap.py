@@ -1,8 +1,8 @@
 """Perform and recover the first operational action of a project Director."""
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 
 from .broker import CapacityFull,require_capacity
 from .admission import LaunchHeld
@@ -99,10 +99,13 @@ def recovery_owns_stage(state,number,task):
 
 
 def dispatch_start_group(channel,area,state,selected,origin):
-    members={int(key):task["registrationOrigin"] for key,task in state.get("tasks",{}).items()
-             if task.get("startGroup")==origin and task.get("slotEpoch")==state["epoch"]
-             and task["stage"]=="plan" and not task.get("active") and not task.get("candidatePlan")}
-    members[selected]=origin
+    group={int(key):task for key,task in state.get("tasks",{}).items()
+           if task.get("startGroup")==origin and task.get("slotEpoch")==state["epoch"]
+           and task["stage"]=="plan" and not task.get("active") and not task.get("candidatePlan")}
+    # Launch in selection order: the selected Task, then its siblings in the order they were registered.
+    members={issue:task["registrationOrigin"] for issue,task in sorted(group.items(),key=lambda row:(row[1].get("groupOrder",0),row[0]))}
+    members.pop(selected,None)
+    members={selected:origin,**members}
     def launch(issue,nonce):
         _,live=channel.store.read()
         if live["owner"]!=state["owner"] or live["epoch"]!=state["epoch"] or not channel.enabled():
@@ -110,6 +113,7 @@ def dispatch_start_group(channel,area,state,selected,origin):
         return initial_worker(live,issue,nonce) or channel.dispatch(area,dict(issue=issue,nonce=nonce),live)
     if len(members)==1:
         return launch(selected,origin)
+    # Concurrent on purpose (one slow architect must not delay the others), submitted in selection order.
     with ThreadPoolExecutor(max_workers=len(members)) as pool:
         jobs={issue:pool.submit(launch,issue,nonce) for issue,nonce in members.items()}
         for issue,job in jobs.items():
@@ -227,7 +231,7 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
                     receipt=dispatch_start_group(channel,area,current,selected,origin)
                 action=dict(next="dispatched",issue=selected,receipt=receipt["id"],stage=receipt["stage"])
             else:
-                wait=action["next"] in {"no-eligible-task","refresh-selection","await-requirement-review","await-existing-pr-ci"}
+                wait=action["next"] in {"no-eligible-task","refresh-selection","await-requirement-review","correct-task-readiness","await-existing-pr-ci"}
         except CapacityFull:
             action=dict(next="observe-capacity")
             wait=True
