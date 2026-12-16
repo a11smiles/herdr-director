@@ -101,7 +101,7 @@ class MainTests(unittest.TestCase):
     def main(self, argv, answer=None, ruled=None, env=None):
         out, err = io.StringIO(), io.StringIO()
         ns = self.ns
-        patches = [patch.dict(os.environ, env if env is not None else {"HC_TERMINAL_ID": "t1"}),
+        patches = [patch.dict(os.environ, env if env is not None else {"HC_TERMINAL_ID": "t1"}, clear=True),
                    patch.dict(ns["main"].__globals__, check_disposition=Mock(side_effect=ruled) if isinstance(ruled, Exception)
                               else Mock(return_value=ruled),
                               read_answer=lambda n, show: (show(), answer)[1], report=Mock()),
