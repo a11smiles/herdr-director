@@ -102,6 +102,31 @@ class RouteTests(RouteBase):
         self.assertEqual(json.loads(applied[1]["input"]), {"request": request, "signature": "sig"})
         self.assertEqual(self.calls[-1][0], ["hc", "send", "t3", "start"])
 
+    def test_a_retirement_that_loses_the_journal_race_is_signed_again_at_the_new_revision(self):
+        replies = self.launch_replies()
+        replies[1] = {"state": {"owner": {"terminal": "t1", "machine": "local"}}, "revision": 4}
+        lost = subprocess.CalledProcessError(3, "process-broker apply")
+        replies[2:2] = [lost, {"state": {"owner": {"terminal": "t1", "machine": "local"}}, "revision": 5}, {}]
+        replies.append("")  # hc send
+        self.replies = replies
+
+        def command(argv, **kwargs):
+            self.calls.append((argv, kwargs))
+            reply = self.replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return json.dumps(reply)
+        authority = Mock()
+        authority.sign.return_value = "sig"
+        self.cfg["allowedSigners"] = str(self.root / "keys/signers")
+        with patch.dict(self.route.__globals__, command=command), \
+                patch.dict(self.route.__globals__["time"].__dict__, sleep=lambda _: None), \
+                patch("runtime.director.finished_local_director", return_value=True), \
+                patch("runtime.authority.Authority", return_value=authority):
+            self.assertEqual(self.route(self.root, "t2"), "Start delivered to org/test Director (t3).")
+        self.assertEqual([c.args[0]["revision"] for c in authority.sign.call_args_list], [4, 5])
+        self.assertEqual(len([c for c in self.calls if "apply" in c[0]]), 2)
+
     def test_launch_confirmation_failures_and_self_start_are_refused(self):
         replies = self.launch_replies()
         replies[2] = {"machine": "remote", "state": "owned", "terminal": "t3"}

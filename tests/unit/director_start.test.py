@@ -175,6 +175,21 @@ class StartRoutingTests(unittest.TestCase):
         self.assertEqual(invoke.call_args.kwargs["env"]["PROCESS_DIRECTOR_REQUESTS"],str(box/"requests"))
         self.assertFalse(any(call.args[0][:2]==["hc","send"] for call in self.command.call_args_list))
 
+    def test_a_start_waiting_on_existing_work_hands_the_recovery_to_the_director_agent(self):
+        launch = {"caller": "identity","terminal":"t2","id":"receipt"}
+        self.replies = [self.caller, {"state":{"owner":None}}, {"machine":"local","state":"owned","terminal":"t2"},
+                        {"state":{"directorLaunch":launch}}, dict(self.caller,labels={"process.director":"receipt"}), ""]
+        self.enter(patch("runtime.director_channel.mailbox", return_value=self.root/"box"))
+        invoke = self.enter(patch("subprocess.run"))
+        invoke.return_value.returncode=0
+        invoke.return_value.stdout=json.dumps({"bootstrap":{"action":{"next":"reconcile-existing-action","stage":"qa"}}})
+        message=self.route(self.root,"t2")
+        self.assertIn("asked to recover the stalled work",message)
+        sent=self.command.call_args_list[-1].args[0]
+        self.assertEqual(sent[:3],["hc","send","t2"])
+        self.assertIn("process-director resume",sent[3])
+        self.assertNotEqual(sent[3].strip().casefold(),"start")
+
     def test_a_refused_start_reports_the_directors_reason(self):
         launch = {"caller": "identity","terminal":"t2","id":"receipt"}
         self.replies = [self.caller, {"state":{"owner":None}}, {"machine":"local","state":"owned","terminal":"t2"},
