@@ -168,7 +168,14 @@ class CorrectionTests(unittest.TestCase):
                 adjudicate_one(cfg,exhausted,authority,model)
                 model.assert_not_called()
                 self.assertEqual(exhausted.tip,tip)
-                self.assertEqual(exhausted.state["tasks"]["1"]["reviewRouteReason"],"governor-stage-exhausted")
+                # A referral to the owner never waits on a person: the corrected plan is permitted and no Alert is queued.
+                referred=exhausted.state["tasks"]["1"]
+                self.assertEqual(referred["reviewRouteReason"],"The Governor referred this review to the owner "
+                                 "(governor-stage-exhausted). The corrected candidate is reviewed within the stage's turn budget.")
+                self.assertEqual((referred["reviewRoute"],referred["adjudicatedCandidate"],referred["reviewPermit"]),
+                                 ("review-corrected-candidate",referred["candidatePlan"],
+                                  dict(candidate=referred["candidatePlan"],receipt=referred["reviewStop"]["receipt"])))
+                self.assertFalse(exhausted.state.get("questions"))
                 adjudicate_one(cfg,store,authority,model)
                 adjudicate_one(cfg,store,authority,model)
                 model.assert_called_once()

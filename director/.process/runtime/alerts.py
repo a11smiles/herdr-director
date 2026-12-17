@@ -116,9 +116,22 @@ def recovery_question_stale(state,rec,details):
                 or details["action"]!="task-recovery/"+assignment(state,number,task)["source"])
 
 
+def review_question_stale(state,rec,details):
+    """A review referral is current only while its answer could still route this exact candidate."""
+    if not details["action"].startswith("review/"):
+        return False
+    task=state.get("tasks",{}).get(str(rec["issue"])) or {}
+    stop=task.get("reviewStop")
+    if not stop or task.get("stage")!=stop["stage"] or task.get("reviewRoute")!="owner":
+        return True
+    return details["action"]!=f"review/{stop['stage']}/{stop['receipt']}/{candidate(state,rec['issue'],stop['stage'])}"
+
+
 def question_is_stale(state,rec,details):
     action=details["action"]
     if action.startswith("task-recovery/") and recovery_question_stale(state,rec,details):
+        return True
+    if review_question_stale(state,rec,details):
         return True
     return action.startswith("overdue-review/") and not current_assignment(state,action.split("/",1)[1])
 
@@ -276,11 +289,23 @@ def advance_question(cfg,store,key,run=subprocess.run):
             launched(run(cmd,text=True,capture_output=True,timeout=30,check=True).stdout)
             continue
         terminal = find_launch(key,rec["parent"],cfg["worktree"],run)
+        settled = review_question_stale(state,rec,json.loads(read_plan(root,rec["details"])))
         if not terminal:
+            if settled and supersede_question(store,tip,state,rec,reason="the review moved forward without an answer"):
+                return rec
+            if settled:
+                continue
             return rec
         if rec.get("terminal") and rec["terminal"] != terminal:
             raise Refused("question terminal changed")
         info = json.loads(run(["hc","get","--json",terminal],text=True,capture_output=True,timeout=15,check=True).stdout)
+        if info.get("state") == "live" and settled:
+            # The process already took the forward route, so its own unanswered Alert is withdrawn.
+            for verb in ("kill","rm"):
+                run(["hc",verb,terminal],text=True,capture_output=True,timeout=15)
+            if supersede_question(store,tip,state,rec,terminal=terminal,reason="the review moved forward without an answer"):
+                return rec
+            continue
         if info.get("state") == "live":
             if rec.get("terminal"):
                 return rec
