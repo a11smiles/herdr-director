@@ -96,7 +96,18 @@ def route(cwd, source, *, mailbox_only=False):
         prefix=f"Director {cfg['project']} in {terminal}."
         if route_name=="route-owner-decision":
             return f"{prefix} Task #{issue} requires an owner decision ({action.get('reason','see the signed decision request')})."
-        return f"{prefix} Queue status: {route_name or 'awaiting first dispatch'}. {action.get('reason','')}".rstrip()
+        result=f"{prefix} Queue status: {route_name or 'awaiting first dispatch'}. {action.get('reason','')}".rstrip()
+        if route_name=="reconcile-existing-action":
+            # The hook consumed the person's prompt, so the Director's own agent never saw this start.
+            # Hand it the work only that agent can do: recovering the stalled or absent workers.
+            try:
+                command(["hc","send",terminal,f"Director start result: {result} As the project Director, run "
+                         "`process-director resume`, recover each stalled or absent worker it lists "
+                         "(for example `process-director dispatch <issue>`), and report what you did."])
+                result+=" The Director agent was asked to recover the stalled work."
+            except (OSError,subprocess.SubprocessError):
+                result+=" The Director agent could not be notified; ask it to run process-director resume."
+        return result
     if terminal == source:
         raise ValueError("Use process-director start inside the managed Director")
     command(["hc","send",terminal,"start"])
