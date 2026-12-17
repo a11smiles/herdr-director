@@ -56,6 +56,14 @@ class RequirementSizeTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused,"incomplete"):
             size()
 
+    def test_a_requirement_the_owner_made_larger_still_measures_ready_but_agents_cannot_add_to_it(self):
+        self.children=[self.issue(n,"Task") for n in range(2,14)]
+        def size(adding=None):
+            return requirement_size(self.binding,1,adding=adding,read=self.read)
+        self.assertEqual((size()["proposedCount"],size()["overLimit"],size()["ready"]),(12,True,True))
+        self.assertTrue(size(2)["ready"])
+        self.assertEqual((size("new")["proposedCount"],size("new")["ready"]),(13,False))
+
     def test_current_scope_comes_from_native_parent_only_within_the_hosted_iteration_window(self):
         def measure(start):
             def read(args):

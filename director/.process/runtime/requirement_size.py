@@ -147,6 +147,9 @@ def requirement_size(binding,number,*,adding=None,read=query):
     placement=None
     if adding is not None and adding not in tasks and len(children)>=100:
         placement=dict(parent=number,children=len(children),limit=100,owner="product-owner")
+    # The limit of 10 binds agents that add a Task. The product owner may create more by hand, and measuring
+    # such a Requirement without an addition must not block the work already under it.
+    added=adding is not None and adding not in tasks
     return dict(requirement=number,iteration=target,tasks=sorted(tasks),questions=questions,proposedCount=count,
                 overLimit=count>10,otherIteration=mismatched,placementDecision=placement,
-                ready=bool(target) and 0<count<=10 and not mismatched and placement is None,**scope)
+                ready=bool(target) and count>0 and (count<=10 or not added) and not mismatched and placement is None,**scope)
