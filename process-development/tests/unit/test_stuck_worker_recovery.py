@@ -14,20 +14,21 @@ from test_effects import MemoryStore
 
 class ExistingPullAdmissionTests(unittest.TestCase):
     def test_a_registered_pull_request_resumes_without_a_requirement_review(self):
+        from kit.runtime.admission import LaunchHeld
         store = MemoryStore()
         store.state.update(project="o/r", owner=dict(machine="m"), migrationInventory={"7": dict(next="resume-existing-pr", pr=4)})
         binding = dict(slug="o/r", root=".", project=dict(tracker=dict(requirementCoverage=True)))
         review = Mock()
         ready = Mock(return_value=dict(ready=True, size=dict(requirement=2), gaps=[]))
-        result = analyst.task_review(dict(machine="m"), store, binding, 7, lambda: True, None, ready=ready, review=review)
-        self.assertEqual((result["ready"], result["next"]), (True, "existing-pr-ready"))
-        review.assert_not_called()
+        def admit():
+            return analyst.require_task_review(dict(machine="m"), store, binding, 7, lambda: True, None, ready=ready, review=review)
+        self.assertEqual(admit()["next"], "existing-pr-ready")
         ready.return_value = dict(ready=False, gaps=[dict(issue=2, reason="Requirement sizing failed (11 Tasks; other iteration [9])")])
-        self.assertEqual(analyst.task_review(dict(machine="m"), store, binding, 7, lambda: True, None, ready=ready,
-                                             review=review)["next"], "existing-pr-ready")
+        self.assertEqual(admit()["next"], "existing-pr-ready")
+        review.assert_not_called()
         ready.return_value = dict(ready=False, gaps=[dict(issue=7, reason="no lane"), dict(issue=2, reason="open blocker dependency")])
-        self.assertEqual(analyst.task_review(dict(machine="m"), store, binding, 7, lambda: True, None, ready=ready,
-                                             review=review)["next"], "correct-task-readiness")
+        with self.assertRaisesRegex(LaunchHeld, "correct-task-readiness .*no lane.*open blocker"):
+            admit()
 
 
 class AbsentQaWorkerTests(unittest.TestCase):
