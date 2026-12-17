@@ -81,6 +81,15 @@ def pull_files(binding, number, *, read=None):
         page += 1
 
 
+def correction_scope(files):
+    """The paths a correction of a PR without a plan may change: its files and the packages they belong to."""
+    roots=set()
+    for name in files:
+        parts=PurePosixPath(name).parts
+        roots.add(name if len(parts)==1 else str(PurePosixPath(*parts[:2 if len(parts)>2 else 1])))
+    return sorted(set(files)|roots)
+
+
 def legacy_plan(record,issue,branch):
     if (record.get("schema")!=1 or record.get("issue")!=issue or record.get("branch")!=branch
             or not isinstance(record.get("versions"),list)):

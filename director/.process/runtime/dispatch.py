@@ -152,6 +152,9 @@ def reopens(state, issue, stage, cause, previous, *, backlog, approved_correctio
         reopen=True
     if existing_qa and stage=="qa" and previous.get("existingPr") and approved:
         reopen = adopted_qa_reopens(state, issue, cause, previous, existing_qa)
+    if qa_repair and stage=="development" and previous.get("repairPr") and previous["disposition"]=="referred-to-owner":
+        # A referred correction is sent again on the same head once its obstacle is removed. The turn budget bounds it.
+        reopen = cause=="repair-recovery/"+previous["id"]
     if (train_repair or qa_repair) and stage=="development" and previous.get("repairPr") and approved:
         observed = state.get("migrationInventory", {}).get(str(issue), {})
         reopen = (previous["repairPr"] == observed.get("pr") and previous.get("head") == observed.get("head")

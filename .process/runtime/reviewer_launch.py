@@ -234,7 +234,10 @@ def delegate_existing_qa(channel,issue,*,expected=None):
            "Run /run/process-grant/process-worker ack. Check git rev-parse HEAD against the full assigned SHA. "
            "Read /run/process-grant/packet.json and guidance/worker.md under the grant. For pnpm projects use "
            "the image's /opt/process-pnpm-store offline cache as shown in /run/process-kit/scripts/pnpm-offline-check. Run the relevant tests "
-           "in the assigned checkout. Return issue, pr, head and criteria in order, each with criterion, "
+           "in the assigned checkout. The worker has no network and no database. packet.json hostedChecks "
+           "holds each hosted check that finished on this exact commit and the end of its log: a criterion that "
+           "needs infrastructure the worker lacks is verified from that log, quoted in your evidence. "
+           "Return issue, pr, head and criteria in order, each with criterion, "
            "result (passed, failed or unverified) and concrete evidence. Use process-worker settle approved "
            "with the JSON file only when all pass. Otherwise settle revision-required with that file. "
            "Use the process-worker executable under /run/process-grant. The broker records the result.")
@@ -258,7 +261,12 @@ def delegate_existing_qa(channel,issue,*,expected=None):
         def send(action):
             task_evidence(binding,issue,pr,head)
             command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
-            files={"packet.json":canonical(dict(**identity,criteria=criteria))}
+            from .review_repair import failed_check_logs
+            try:
+                hosted=failed_check_logs(binding,pr,every=True,limit=60000)
+            except (Refused,OSError,subprocess.SubprocessError):
+                hosted=[]
+            files={"packet.json":canonical(dict(**identity,criteria=criteria,hostedChecks=hosted))}
             return send_reviewer(cfg,store,channel.enabled,source,head,spec,command,files,action,writable=True)
         try:
             return handoff(deliver(store,issue,"qa",cause,state["epoch"],send,admit=admit))

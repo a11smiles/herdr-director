@@ -42,7 +42,8 @@ def import_head(area, source, head, *, scope,attribution=None,protected=()):
         files=[os.fsdecode(p) for p in changed.split(b"\0") if p]
         if protected and any(protected_path(name,protected) for name in files):
             raise Refused("developer changes include a project-protected path")
-        if any(name not in scope for name in files):
+        # A scope entry covers itself and, when it names a directory, everything inside it.
+        if any(name not in scope and not any(name.startswith(entry+"/") for entry in scope) for name in files):
             raise Refused("developer changes exceed the approved plan scope")
     if dest.exists():
         marker = dest/"process-attribution"

@@ -97,7 +97,8 @@ def admit_repair(state, issue, rejection, epoch):
 def repair_cause(state,issue,cause):
     for receipt in state["stages"].get(f"{issue}/development", []):
         previous = state["actions"][receipt]
-        if previous["cause"] == cause and previous.get("disposition") in {"interrupted", "revision-required", "not-delivered"}:
+        if previous["cause"] == cause and previous.get("disposition") in {"interrupted", "revision-required", "not-delivered",
+                                                                           "referred-to-owner"}:
             cause = "repair-recovery/" + receipt
     return cause
 
@@ -243,8 +244,8 @@ def delegate_criterion_repair(channel,issue,verdict):
         observed["delivery"]={"base":task_evidence(binding,issue,pull["pr"],pull["head"])["base"]}
         gate=existing_plan_gate(binding,issue,observed)
     if gate.get("reason")=="no-record":
-        from .migration import pull_files
-        files=pull_files(binding,pull["pr"])
+        from .migration import correction_scope,pull_files
+        files=correction_scope(pull_files(binding,pull["pr"]))
     elif gate.get("approved") and gate.get("files"):
         files=gate["files"]
     else:
@@ -275,8 +276,10 @@ def delegate_criterion_repair(channel,issue,verdict):
                "Run the affected tests and submit the corrected commit with process-worker settle approved. "
                "For pnpm projects use the image's /opt/process-pnpm-store offline cache as shown in "
                "/run/process-kit/scripts/pnpm-offline-check. The worker has no network. Nobody answers questions in "
-               "this terminal. When a finding cannot be corrected inside the file scope, or cannot be verified "
-               "here, settle referred-to-owner with a report that names each such finding and the reason.")
+               "this terminal, so never wait for an answer. A scope entry that names a directory covers every file "
+               "in it. When a check cannot run in this worker, deliver the correction and name that check in your "
+               "report: hosted CI and independent QA run it. Settle referred-to-owner only when a finding cannot be "
+               "corrected inside the file scope at all, with a report that names it and the reason.")
         brief+=commit_instructions(action.get("deliveryLane"),issue)
         command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         return send_reviewer(cfg,store,channel.enabled,source,action["inputHead"],spec,command,
@@ -285,22 +288,25 @@ def delegate_criterion_repair(channel,issue,verdict):
     return deliver(store,issue,"development",cause,state["epoch"],send,admit=admit)
 
 
-def failed_check_logs(binding,pr,*,run=None,limit=20000):
-    """The failed hosted checks of a PR with the end of each failing log. The worker has no network to read them."""
+def failed_check_logs(binding,pr,*,run=None,limit=20000,every=False):
+    """The failed hosted checks of a PR with the end of each failing log, or every finished check with the end of its
+    whole log. The worker has no network to read them."""
     import re
     import subprocess
     run = run or (lambda argv: subprocess.run(["gh",*argv],cwd=binding["root"],capture_output=True,text=True,timeout=180))
     listed = run(["pr","checks",str(pr),"--repo",binding["slug"],"--json","name,state,link"])
     try:
-        rows = [row for row in json.loads(listed.stdout) if row.get("state") in {"FAILURE","ERROR","TIMED_OUT","CANCELLED"}]
-    except ValueError:
+        rows = [row for row in json.loads(listed.stdout)
+                if row.get("state") in ({"SUCCESS","FAILURE","ERROR","TIMED_OUT","CANCELLED"} if every
+                                        else {"FAILURE","ERROR","TIMED_OUT","CANCELLED"})]
+    except (TypeError,ValueError):
         raise Refused("failed PR checks could not be read")
     if not rows:
         raise Refused("failed PR checks could not be read")
     report = []
     for row in rows:
         found = re.search(r"/actions/runs/(\d+)",row.get("link") or "")
-        log = run(["run","view",found.group(1),"--repo",binding["slug"],"--log-failed"]).stdout if found else ""
+        log = run(["run","view",found.group(1),"--repo",binding["slug"],"--log" if every else "--log-failed"]).stdout if found else ""
         report.append(dict(name=row["name"],state=row["state"],link=row.get("link"),log=log[-limit:]))
     return report
 
@@ -313,7 +319,7 @@ def delegate_ci_repair(channel,issue,*,logs=failed_check_logs):
     from .dispatch import reserve
     from .effects import deliver
     from .harness import launch_argv
-    from .migration import pull_files
+    from .migration import correction_scope,pull_files
     from .pull_review import inspect_pull,task_evidence
     from .reviewer_launch import send_reviewer
     from .scope_intake import commit_instructions,delivery_lane
@@ -333,7 +339,7 @@ def delegate_ci_repair(channel,issue,*,logs=failed_check_logs):
     if live_pulls[0]["draft"] or checks["pendingChecks"] or checks["checkRollup"] not in {"FAILURE","ERROR"}:
         raise Refused("existing PR evidence is delegated to QA")
     gate=pull.get("planGate") or {}
-    files=gate["files"] if gate.get("approved") and gate.get("files") else pull_files(binding,pull["pr"])
+    files=gate["files"] if gate.get("approved") and gate.get("files") else correction_scope(pull_files(binding,pull["pr"]))
     paths=resource_scope(dict(files=files,sql=False,heavy=False))["files"]
     criteria=[row["text"] for row in task_evidence(binding,issue,pull["pr"],pull["head"],require_ticked=False)["criteria"]]
     report=dict(issue=issue,pr=pull["pr"],head=pull["head"],checks=logs(binding,pull["pr"]))
@@ -359,8 +365,10 @@ def delegate_ci_repair(channel,issue,*,logs=failed_check_logs):
                "Run the affected checks and submit the corrected commit with process-worker settle approved. "
                "For pnpm projects use the image's /opt/process-pnpm-store offline cache as shown in "
                "/run/process-kit/scripts/pnpm-offline-check. The worker has no network. Nobody answers questions in "
-               "this terminal. When a failure cannot be corrected inside the file scope, settle referred-to-owner "
-               "with a report that names it and the reason.")
+               "this terminal, so never wait for an answer. A scope entry that names a directory covers every file "
+               "in it. When a check cannot run in this worker, deliver the correction and name that check in your "
+               "report. Settle referred-to-owner only when a failure cannot be corrected inside the file scope at "
+               "all, with a report that names it and the reason.")
         brief+=commit_instructions(action.get("deliveryLane"),issue)
         command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         return send_reviewer(cfg,store,channel.enabled,source,action["inputHead"],spec,command,

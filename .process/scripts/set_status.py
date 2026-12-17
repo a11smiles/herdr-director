@@ -320,7 +320,8 @@ EXEMPTION_REPORTS = [re.compile(pattern) for pattern in (
     r"exempt \(approved %s\): %s" % (_URL, _ENTRY), r"unused exemption \(%s\): %s" % (_URL, _ENTRY),
     r"ignored exemption %s by %s: not posted by %s" % (_URL, _LOGIN, _LOGIN),
     r"ignored exemption %s by %s: main's project\.json names no productOwnerLogin" % (_URL, _LOGIN),    r"refused exemption %s by %s: no (?:exempt lines|quote|link)" % (_URL, _LOGIN),
-    r"refused exemption entry \(%s\): \S.*" % _URL)]
+    r"refused exemption entry \(%s\): \S.*" % _URL,
+    r"tolerated record gap: \S.*")]
 
 
 def exemption_report(line):
@@ -1219,7 +1220,17 @@ def set_status(number, status,*,plan_if_todo=False):
                 print("Refused: #%d can't be %s until pr-metadata --validate can check PR #%d (exit %s)."
                       % (number, COMPLETE, pr, code), file=sys.stderr)
                 return 3
-            if failures:
+            if failures and os.environ.get("PROCESS_DELIVERY_RECORDS") == "tolerate":
+                # The broker verified this delivery itself. Gaps in the written record are reported to the program
+                # manager on the Task and never hold the status back.
+                note = "\n".join(["Set %s with gaps in the delivery record of PR #%d. Program manager: correct them."
+                                  % (COMPLETE, pr)] + failures)
+                print("\n".join("tolerated record gap: " + line for line in failures))
+                try:
+                    gh("issue", "comment", str(number), "--repo", REPOSITORY, "--body", note)
+                except Failure:
+                    pass
+            elif failures:
                 print("\n".join(["Refused: #%d can't be %s until pr-metadata --validate passes on PR #%d:"
                                  % (number, COMPLETE, pr)] + failures), file=sys.stderr)
                 return 2
@@ -1269,7 +1280,7 @@ def start_registered_task(number):
         current = (item or {}).get("status")
         kind = type_name(record, target)
         if target == number:
-            if kind != TASK_TYPE or record["state"] != "open" or current not in ("Planned", "Not Ready", IN_PROGRESS):
+            if kind != TASK_TYPE or record["state"] != "open" or current not in ("Todo", "Planned", "Not Ready", IN_PROGRESS):
                 raise Failure("#%d has no startable Task status" % number)
             if current != IN_PROGRESS:
                 refusal = cap_refusal(number)
@@ -1316,7 +1327,7 @@ def start_registered_task(number):
             raise Failure("#%d left the registered board before starting" % target)
         current = item.get("status")
         if target == number:
-            if current not in ("Planned", "Not Ready", IN_PROGRESS):
+            if current not in ("Todo", "Planned", "Not Ready", IN_PROGRESS):
                 raise Failure("Task #%d changed status before starting" % number)
             if current != IN_PROGRESS:
                 refusal = cap_refusal(number)

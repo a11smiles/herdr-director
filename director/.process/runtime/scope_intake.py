@@ -17,7 +17,7 @@ from .migration_completion import eligible
 from .migration import history_baseline,inspect_existing_task
 from .plans import read_plan,save_bytes
 from .review_repair import RepairCriteriaMissing
-from .tracker import query,ready_in_checkout,task_readiness
+from .tracker import STARTABLE,query,ready_in_checkout,task_readiness
 from .workflow import begin_task
 
 
@@ -101,6 +101,24 @@ def check_registration_target(binding,issue,observed,criteria,read=query):
 
 
 ADOPTED=dict(issue=0,since="1970-01-01T00:00:00+00:00")
+
+
+def holds_backlog(binding):
+    """Whether the project asks, in its own settings, to keep the backlog that predates the process from starting."""
+    return (binding or {}).get("project",{}).get("director",{}).get("settings",{}).get("holdExistingBacklog") is True
+
+
+def adopted_until(cutoff,binding=None):
+    """The newest issue that existed when the project joined the process. That backlog starts on its written readiness
+    unless the project holds it."""
+    cutoff=cutoff or {}
+    return cutoff.get("adoptedBacklog",0) if holds_backlog(binding) else max(cutoff.get("adoptedBacklog",0),cutoff.get("issue",0))
+
+
+def predates(ctx,issue,created):
+    """A Task the project holds because it existed before the process started."""
+    return holds_backlog(ctx.binding) and (issue<=ctx.cutoff["issue"] or
+        datetime.fromisoformat(created.replace("Z","+00:00"))<=datetime.fromisoformat(ctx.cutoff["since"]))
 
 
 def intake_start(store,machine,epoch,enabled,*,clock=lambda:datetime.now(timezone.utc),latest=latest_issue,hold_existing=False):
@@ -302,16 +320,15 @@ def admit_sibling(ctx,row,task,criteria,sibling):
     number=sibling["issue"]
     if number in ctx.claimed:
         return _SKIP
-    if number<=ctx.cutoff["issue"]:
+    if holds_backlog(ctx.binding) and number<=ctx.cutoff["issue"]:
         return _STOP
     try:
         body,written=ctx.observe(ctx.binding,sibling)
     except RepairCriteriaMissing:
         return _STOP
-    if (datetime.fromisoformat(body["createdAt"].replace("Z","+00:00"))<=datetime.fromisoformat(ctx.cutoff["since"])
-            or body["closedByPullRequestsReferences"]["totalCount"]):
+    if body["closedByPullRequestsReferences"]["totalCount"] or predates(ctx,number,body["createdAt"]):
         return _STOP
-    if not (ctx.coverage(number)["ready"] if ctx.coverage and number>ctx.cutoff.get("adoptedBacklog",0) else ctx.ready(ctx.binding["root"],number)):
+    if not (ctx.coverage(number)["ready"] if ctx.coverage and number>adopted_until(ctx.cutoff,ctx.binding) else ctx.ready(ctx.binding["root"],number)):
         return _SKIP
     try:
         confirmed=ctx.observe(ctx.binding,sibling)
@@ -330,13 +347,13 @@ def start_group(ctx,row,task,criteria):
     previously_waiting={review["issue"] for review in ctx.pending if review.get("next")=="await-requirement-review"}
     earlier=[]
     for previous in reversed(issues[:position]):
-        if previous.get("parent")!=row.get("parent") or previous["status"]!="Planned":
+        if previous.get("parent")!=row.get("parent") or previous["status"] not in STARTABLE:
             break
         if previous["issue"] in previously_waiting:
             earlier.append(previous)
     candidates=[]
     for sibling in [*reversed(earlier),*issues[position:]]:
-        if len(candidates)>=slots or sibling.get("parent")!=row.get("parent") or sibling["status"]!="Planned":
+        if len(candidates)>=slots or sibling.get("parent")!=row.get("parent") or sibling["status"] not in STARTABLE:
             break
         found=admit_sibling(ctx,row,task,criteria,sibling)
         if found is _STOP:
@@ -405,8 +422,9 @@ def consider_row(ctx,row):
     """Decide one queued Task: a result to return, or None to move on to the next row."""
     issue=row["issue"]
     task,criteria=ctx.observe(ctx.binding,row)
-    created=datetime.fromisoformat(task["createdAt"].replace("Z","+00:00"))
-    if (issue<=ctx.cutoff["issue"] or created<=datetime.fromisoformat(ctx.cutoff["since"]) or row["status"]!="Planned"
+    # Only a Task that already has a pull request carries earlier delivery to reconcile. Backlog that existed
+    # before the project joined the process starts like any other Task.
+    if (predates(ctx,issue,task["createdAt"]) or row["status"] not in STARTABLE
             or task["closedByPullRequestsReferences"]["totalCount"]!=0):
         previous=ctx.receipts.get(str(issue),{})
         if ctx.origin and row["status"]=="Not Ready" and needs_qa_dispatch(ctx.initial,issue,previous):
@@ -418,7 +436,7 @@ def consider_row(ctx,row):
         return None
     # Tasks that existed when the project first started are adopted on their written readiness alone; later Tasks
     # also need the Requirement review that the board policy asks for.
-    adopted=issue<=ctx.cutoff.get("adoptedBacklog",0)
+    adopted=issue<=adopted_until(ctx.cutoff,ctx.binding)
     if (not ctx.coverage or adopted) and not ctx.ready(ctx.binding["root"],issue):
         ctx.unready.append(issue)
         return None
@@ -473,7 +491,7 @@ def needs_qa_dispatch(state,issue,inventory):
 def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_scope,ready=ready_in_checkout,
                       inspect=inspect_existing_task,import_merge=import_landed_task,clock=time.time,origin=None,coverage=None,
                       repair_issue=None,capacity=None,refresh_pr=None):
-    hold=binding.get("project",{}).get("director",{}).get("settings",{}).get("holdExistingBacklog") is True
+    hold=holds_backlog(binding)
     cutoff=intake_start(store,cfg["machine"],epoch,enabled,hold_existing=hold)
     _,initial=store.read()
     ctx=_Intake(cfg=cfg,store=store,binding=binding,queue=queue,claimed=claimed,epoch=epoch,enabled=enabled,observe=observe,

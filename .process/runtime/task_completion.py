@@ -139,7 +139,8 @@ def run_status_writer(root,command,issue,status,head,fence):
         try:
             fence()
             return subprocess.run([command,str(issue),status],cwd=worktree,capture_output=True,stdin=subprocess.DEVNULL,
-                                  env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),timeout=900)
+                                  env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root),
+                                           PROCESS_DELIVERY_RECORDS="tolerate"),timeout=900)
         finally:
             git(root,"worktree","remove","--force",worktree)
 
@@ -152,7 +153,8 @@ def confirm_status_reply(reply,issue,status,pr=None):
             and all(line.startswith(prefix) for line in lines[1:])):
         raise DeliveryCheckFailed([line[len(prefix):] for line in lines[1:]])
     if reply.returncode or f"#{issue} Status: {status}" not in reply.stdout.decode().splitlines():
-        raise Refused(f"project Complete writer needs readback (exit {reply.returncode})")
+        said=" | ".join(lines[-6:])[:900] if isinstance(lines,list) else ""
+        raise Refused(f"project Complete writer needs readback (exit {reply.returncode})"+(": "+said if said else ""))
 
 
 def write_status(binding,issue,status,pr,head,fence):

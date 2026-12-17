@@ -201,6 +201,12 @@ def main_merge(sha, main_head):
     return len(parents) > 2 and is_ancestor(sha, main_head)
 
 
+# A missing Lane, Refs or Head line is a gap in the record, not in the delivered work.
+RECORD_GAP = re.compile(r"commit [0-9a-f]{8} has no (?:Refs #[1-9][0-9]*|Lane: [A-Za-z]+) line"
+                        r"|the body has no (?:Head: <sha>|Lane: [A-Za-z]+|Refs #[1-9][0-9]*) line")
+TOLERATED = "tolerated record gap: %s"
+
+
 def head_problems(body, head):
     """The body's Head line problems: none, or a SHA that isn't the head commit."""
     found = HEAD.findall(body)
@@ -919,8 +925,13 @@ def check(number, red=None, command=None, expected_head=None, *, emit=print, cap
         problems += [(text, None) for text in order]
         if green is not None:
             problems += [(text, None) for text in run_problems(red, head, command)]
+    tolerated = []
+    if os.environ.get("PROCESS_DELIVERY_RECORDS") == "tolerate":
+        # The broker finishes a delivery whose record keeping is incomplete and reports each gap for follow-up.
+        tolerated = [text for text, _ in problems if RECORD_GAP.fullmatch(text)]
+        problems = [(text, oid) for text, oid in problems if not RECORD_GAP.fullmatch(text)]
     lines, failing = exemption_report(problems, [commit["oid"] for commit in own], comments, owner)
-    for line in lines:
+    for line in [TOLERATED % text for text in tolerated] + lines:
         emit(line)
     if failing:
         return 2

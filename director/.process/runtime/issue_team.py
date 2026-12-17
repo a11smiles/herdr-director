@@ -378,7 +378,7 @@ def delegate_adopted_security(channel,state,issue,*,describe=None):
     def fence():
         _,current=channel.store.read()
         if (not channel.enabled() or current["owner"]!=state["owner"] or current["epoch"]!=state["epoch"]
-                or current["migrationInventory"].get(str(issue))!=entry):
+                or any(current["migrationInventory"].get(str(issue),{}).get(name)!=entry.get(name) for name in ("pr","head"))):
             raise Refused("existing PR security assignment changed")
     binding=project_binding(cfg["worktree"])
     fence()

@@ -9,7 +9,7 @@ from unittest.mock import Mock,patch
 
 from kit.runtime.requirement_size import requirement_size,task_sizing
 from kit.runtime.cli import main
-from kit.runtime.tracker import ready_in_checkout,Refused
+from kit.runtime.tracker import ready_in_checkout,Refused,task_readiness
 
 
 class RequirementSizeTests(unittest.TestCase):
@@ -92,7 +92,9 @@ class RequirementSizeTests(unittest.TestCase):
                     patch("kit.runtime.config.project_binding",return_value=self.binding), \
                     patch("kit.runtime.blockers.blocker_report",return_value=dict(relationships=[])) as dependencies, \
                     patch("kit.runtime.requirement_size.task_sizing",side_effect=measure):
-                self.assertFalse(ready_in_checkout(root,2))
+                # An oversized Requirement is a note for the analyst. It never holds its Tasks back.
+                self.assertTrue(ready_in_checkout(root,2))
+                self.assertIn("Requirement sizing failed",task_readiness(root,2)["notes"][0]["reason"])
                 self.children[1]=self.issue(3,"Task")
                 self.assertTrue(ready_in_checkout(root,2))
                 dependencies.return_value=dict(relationships=[dict(state="open",rule="same-parent-peer")])

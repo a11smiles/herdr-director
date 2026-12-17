@@ -26,7 +26,7 @@ def choose(
     eligible = [
         task
         for task in scoped
-        if task.status in {"Not Ready", "Planned"}
+        if task.status in {"Not Ready", "Planned", "Todo"}
         and task.number not in claimed
         and not task.blockers
     ]
