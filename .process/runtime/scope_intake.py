@@ -169,6 +169,7 @@ class _Intake:
     initial={}
 
     def __init__(self,**fields):
+        self.unreadable={}
         self.unready=[]
         self.__dict__.update(fields)
 
@@ -410,6 +411,8 @@ def register_candidates(ctx,issue,candidates):
 
 def unready_gaps(ctx,issue):
     """Why the Task cannot start, in the words of its readiness check (read again only for the Tasks being reported)."""
+    if issue in ctx.unreadable:
+        return [dict(issue=issue,reason=ctx.unreadable[issue])]
     if ctx.ready is not ready_in_checkout:
         return [dict(issue=issue,reason="the Task's readiness check failed")]
     try:
@@ -421,7 +424,13 @@ def unready_gaps(ctx,issue):
 def consider_row(ctx,row):
     """Decide one queued Task: a result to return, or None to move on to the next row."""
     issue=row["issue"]
-    task,criteria=ctx.observe(ctx.binding,row)
+    try:
+        task,criteria=ctx.observe(ctx.binding,row)
+    except Refused as error:
+        # One Task that cannot be read as written never stops the queue. It is reported and the next Task is tried.
+        ctx.unreadable[issue]=str(error)
+        ctx.unready.append(issue)
+        return None
     # Only a Task that already has a pull request carries earlier delivery to reconcile. Backlog that existed
     # before the project joined the process starts like any other Task.
     if (predates(ctx,issue,task["createdAt"]) or row["status"] not in STARTABLE

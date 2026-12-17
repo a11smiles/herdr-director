@@ -241,6 +241,27 @@ class Journey(unittest.TestCase):
         qa, _ = specialist("codex-qa-analyst", "qa")
         self.assertEqual(qa["inputHead"], head)
 
+    def test_a_backlog_with_every_gap_is_started_and_delivered_to_qa(self):
+        """Todo Tasks with no Lane line that are older than the process: start opens three teams and each delivers."""
+        def damage(board):
+            for row in board["issues"]:
+                if row["type"] == "Task":
+                    row.update(status="Todo", body=row["body"].replace("\nLane: Standard\n", ""))
+        rh = self.rehearsal.install(managed=True, dirty=damage, cutoff=dict(issue=99, since="2027-01-01T00:00:00+00:00"))
+        rh.serve()
+        self.addCleanup(rh.stop)
+        self.assertEqual(self.type_start().returncode, 0)
+        state = rh.wait(lambda s: sum(a["stage"] == "issue-team" and a["status"] == "launched" for a in s["actions"].values()) == 3 and s,
+                        "three launched architects", 400)
+        issues = sorted(a["issue"] for a in state["actions"].values() if a["stage"] == "issue-team")
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            for job in [pool.submit(self.deliver, rh, issue) for issue in issues]:
+                job.result()
+        final = rh.journal()
+        for issue in issues:
+            stages = [final["actions"][row["action"]]["stage"] for row in launches(rh) if row["issue"] == issue]
+            self.assertEqual(stages, ["issue-team", "plan", "development", "conformance", "qa"])
+
     def test_a_project_that_asks_to_hold_its_existing_backlog_gets_it_held(self):
         """Opt-in safety setting: with holdExistingBacklog the cutover records the newest issue, so older Tasks need a scope decision."""
         rh = self.rehearsal.install(hold=True)
