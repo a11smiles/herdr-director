@@ -303,7 +303,8 @@ class DirectorChannel:
                     raise Refused("existing PR conformance requires its assigned reviewer")
                 from .native_review_worker import delegate_adopted
                 return delegate_adopted(self,state,issue)
-            if packet.get("role")==self.cfg["targets"]["development"]["role"]:
+            developer=self.cfg["targets"].get("development",{}).get("role")
+            if developer and packet.get("role")==developer:
                 from .review_repair import delegate_ci_repair
                 return delegate_ci_repair(self,issue)
             if packet.get("role") not in (None,self.cfg["targets"]["qa"]["role"]):

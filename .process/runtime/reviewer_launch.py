@@ -226,7 +226,7 @@ def delegate_existing_qa(channel,issue,*,expected=None):
     if not pull["draft"] and not checks["pendingChecks"] and checks["checkRollup"] in {"FAILURE","ERROR"}:
         # QA never starts on a head whose hosted checks failed. The developer corrects it first.
         return dict(next="correct-existing-pr-ci",**identity,checks=checks["checkRollup"],
-                    role=cfg["targets"]["development"]["role"])
+                    role=cfg["targets"].get("development",{}).get("role"))
     if pull["draft"] or checks["checkRollup"]!="SUCCESS" or checks["pendingChecks"]:
         return dict(next="await-existing-pr-ci",**identity,checks=checks["checkRollup"],draft=pull["draft"])
     spec=cfg["targets"]["qa"]
