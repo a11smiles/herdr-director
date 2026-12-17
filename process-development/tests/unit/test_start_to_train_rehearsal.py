@@ -68,7 +68,12 @@ class Journey(unittest.TestCase):
         # (1) The person types start in an ordinary project session. The hook hands the request to a detached helper.
         reply = self.type_start()
         self.assertEqual(reply.returncode, 0, reply.stderr)
-        self.assertEqual(json.loads(reply.stdout), {"continue": False, "stopReason": "Director start submitted for project in t1."})
+        answer = json.loads(reply.stdout)
+        self.assertFalse(answer.pop("continue"))
+        self.assertEqual(answer.keys(), {"stopReason"})
+        # The hook opens a visible session that follows the start to its result.
+        self.assertRegex(answer["stopReason"],
+                         r"^Director start submitted for project in t1\. Progress and the result are in Herdr session t\w+\.$")
         state = rh.wait(lambda s: sum(a["stage"] == "issue-team" and a["status"] == "launched" for a in s["actions"].values()) == 3 and s,
                         "three launched architects", 400)
 

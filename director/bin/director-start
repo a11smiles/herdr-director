@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -103,10 +104,52 @@ def submit_start(cwd,source):
         except BlockingIOError:
             return f"Director start already pending for {project.name} in {source}."
         with log.open("w") as output:
-            subprocess.Popen([sys.executable,str(Path(__file__).resolve())],cwd=project,
-                             env=dict(os.environ,HC_TERMINAL_ID=source),stdin=subprocess.DEVNULL,
-                             stdout=output,stderr=subprocess.STDOUT,start_new_session=True,pass_fds=(lock.fileno(),))
-    return f"Director start submitted for {project.name} in {source}."
+            child=subprocess.Popen([sys.executable,str(Path(__file__).resolve())],cwd=project,
+                                   env=dict(os.environ,HC_TERMINAL_ID=source),stdin=subprocess.DEVNULL,
+                                   stdout=output,stderr=subprocess.STDOUT,start_new_session=True,pass_fds=(lock.fileno(),))
+    shown=open_status_session(project,log,child.pid)
+    if shown:
+        return f"Director start submitted for {project.name} in {source}. Progress and the result are in Herdr session {shown}."
+    return (f"Director start submitted for {project.name} in {source}, but no Herdr session could be opened. "
+            f"The result will be in {log}.")
+
+
+def open_status_session(project,log,pid):
+    """Open a visible Herdr session that follows one start request to its result."""
+    slug=re.sub(r"[^a-z0-9_-]+","-",project.name.casefold()).strip("-")[:24] or "project"
+    try:
+        helper=Path(__file__).resolve().with_name("director-session")
+        output=subprocess.run([str(helper),"--cwd",str(project),"--name","start-"+slug,"--",
+                               sys.executable,str(Path(__file__).resolve()),"--follow",str(log),str(pid)],
+                              capture_output=True,text=True,timeout=30,check=True).stdout
+        opened=json.loads(output)
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return None
+    if isinstance(opened,dict):
+        opened=opened.get("address") or opened.get("terminal") or opened.get("id")
+    return opened if isinstance(opened,str) and opened else None
+
+
+def follow(log,pid):
+    """Show a start request's log until its process ends, then its final result."""
+    print(f"Director start for {Path.cwd().name}. Waiting for the Director...",flush=True)
+    shown=0
+    while True:
+        try:
+            os.kill(pid,0)
+            running=True
+        except ProcessLookupError:
+            running=False
+        except PermissionError:
+            running=True
+        text=Path(log).read_text(errors="replace") if Path(log).exists() else ""
+        if len(text)>shown:
+            print(text[shown:],end="",flush=True)
+            shown=len(text)
+        if not running:
+            print("\nDirector start finished." if shown else "\nDirector start finished with no output.",flush=True)
+            return 0
+        time.sleep(1)
 
 
 def main():
@@ -119,6 +162,8 @@ def main():
             return 0
         cwd = event["cwd"]
     else:
+        if len(sys.argv)==4 and sys.argv[1]=="--follow" and sys.argv[3].isdigit():
+            return follow(sys.argv[2],int(sys.argv[3]))
         if sys.argv[1:]==["--caller-mailbox"] and source:
             print(route(os.getcwd(),source,mailbox_only=True))
             return 0

@@ -57,6 +57,8 @@ terminal=(root/"terminal").read_text()
 label=root/("receipt-"+terminal)
 op=sys.argv[1]
 with (root/"calls").open("a") as f: print(op,file=f)
+if op=="run":
+    with (root/"runs").open("a") as f: print(json.dumps(sys.argv[2:]),file=f)
 if op=="label": label.write_text(sys.argv[-1].split("=",1)[1])
 elif op=="ls":
     matches="--label" not in sys.argv or (label.exists() and sys.argv[-1]=="process.director="+label.read_text())
@@ -85,10 +87,12 @@ else: sys.exit(42)
                     (home/"terminal").write_text("t7")
                     def completed_start(response,terminal,cwd):
                         self.assertEqual(response.returncode,0,response.stderr)
-                        self.assertEqual(json.loads(response.stdout),{"continue":False,
-                            "stopReason":f"Director start submitted for {cwd.name} in {terminal}."})
                         key=hashlib.sha256(json.dumps([str(cwd.resolve()),terminal]).encode()).hexdigest()
                         log=kit/"state/start-requests"/(key+".log")
+                        # This fake hc cannot open the status session, so the hook names the log instead.
+                        self.assertEqual(json.loads(response.stdout),{"continue":False,
+                            "stopReason":f"Director start submitted for {cwd.name} in {terminal}, but no Herdr session "
+                                         f"could be opened. The result will be in {log}."})
                         deadline=time.monotonic()+35
                         while time.monotonic()<deadline:
                             if log.exists() and log.stat().st_size:
@@ -129,7 +133,10 @@ else: sys.exit(42)
                     status=subprocess.run([kit/"bin/process-director","intake-status"],env=env,cwd=project,
                                           capture_output=True,text=True,timeout=35)
                     self.assertEqual(status.returncode,0,status.stderr)
-                    self.assertNotIn("run",(home/"calls").read_text().splitlines())
+                    # The only hc run allowed is the start's status session, which follows the log; never an agent.
+                    runs=[json.loads(line) for line in (home/"runs").read_text().splitlines()] if (home/"runs").exists() else []
+                    for argv in runs:
+                        self.assertTrue(argv==["--help"] or "--follow" in argv,argv)
                 finally:
                     server.terminate()
 
