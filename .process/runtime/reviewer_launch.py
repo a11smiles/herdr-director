@@ -39,6 +39,7 @@ check performed or reused and explain any essential check you could not run. Ful
 Write assessment JSON with issue, pr, head, evidence from assignment-evidence.json, and criteria in Task order.
 Each criterion has number, result (passed, failed or unverified) and evidence. checks is a list of evidence
 statements. findings lists the specific unmet criteria or mandatory delivery gates and how to verify each.
+When packet.metadata.recordGaps is present, the validator lines are gaps in the written record, never findings.
 When packet.provenance.manual lists claims, supply provenance in that order with claim (one-based number),
 verified (boolean) and evidence for each manual check. Include the provenance counts and checker exit in checks.
 Submit with /run/process-grant/process-worker settle approved /tmp/assessment.json for Ready, or

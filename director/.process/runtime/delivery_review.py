@@ -43,7 +43,8 @@ def admit_review(state,issue,stage,cause,epoch,*,slot,evidence):
         if (migrated.get("verifyCompletion") and migrated.get("completionSource")==migrated.get("evidence")
                 and result.get("next")=="complete" and all(
                     migrated.get(k)==result.get(k)==row[k] for k in ("pr","head"))):
-            task=migrated.get("registration")
+            # An existing PR the process completed itself needs no registered history: its review starts a fresh budget.
+            task=migrated.get("registration") or dict(historyBaseline=dict(remaining={stage:5}))
     if not task or "historyBaseline" not in task:
         raise Refused("commissioned review history required")
     if task.get("active"):

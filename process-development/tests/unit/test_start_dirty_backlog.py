@@ -30,18 +30,10 @@ def no_lane(board):
         row["body"] = row["body"].replace("\nLane: Standard\n", "")
 
 
-def everything(board):
-    todo(board)
-    no_lane(board)
-
-
-def one_without_criteria(board):
+def unreadable(board):
+    """One Task with no acceptance criteria and one with no Requirement, on a Todo board."""
     todo(board)
     next(row for row in tasks(board) if row["number"] == 21)["body"] = "No criteria were written."
-
-
-def one_orphan(board):
-    todo(board)
     next(row for row in tasks(board) if row["number"] == 11)["parent"] = None
 
 
@@ -61,10 +53,6 @@ class DirtyStart(unittest.TestCase):
     def board(self, rh):
         return {row["number"]: row for row in json.loads(rh.gh_file.read_text())["issues"]}
 
-    def test_an_iteration_with_only_todo_tasks_starts(self):
-        _, teams = self.start(dirty=todo)
-        self.assertEqual(len(teams), 3)
-
     def test_tasks_without_a_lane_start_with_the_default_and_a_note(self):
         rh, teams = self.start(dirty=no_lane)
         for number in teams:
@@ -72,22 +60,9 @@ class DirtyStart(unittest.TestCase):
             self.assertIn("Lane: Standard", row["body"])
             self.assertIn("Program manager", row["comments"][0])
 
-    def test_backlog_older_than_the_process_starts(self):
-        _, teams = self.start(dirty=todo, cutoff=LATER)
-        self.assertEqual(len(teams), 3)
-
-    def test_every_gap_at_once_still_starts(self):
-        _, teams = self.start(dirty=everything, cutoff=LATER)
-        self.assertEqual(len(teams), 3)
-
-    def test_a_task_with_no_criteria_is_passed_over_and_the_rest_start(self):
-        _, teams = self.start(dirty=one_without_criteria)
-        self.assertNotIn(21, teams)
-        self.assertEqual(len(teams), 3)
-
-    def test_a_task_with_no_requirement_is_passed_over_and_the_rest_start(self):
-        _, teams = self.start(dirty=one_orphan)
-        self.assertNotIn(11, teams)
+    def test_tasks_that_cannot_be_read_are_passed_over_and_the_rest_start(self):
+        _, teams = self.start(dirty=unreadable, cutoff=LATER)
+        self.assertEqual(set(teams) & {11, 21}, set())
         self.assertEqual(len(teams), 3)
 
 

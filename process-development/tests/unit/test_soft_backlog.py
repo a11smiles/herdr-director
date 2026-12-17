@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import unittest
 
 from kit.runtime.migration import correction_scope
+from kit.runtime.pull_review import tolerate_unassessed
 from kit.runtime.scope_intake import adopted_until
 from kit.runtime.security_threads import resolve_advisory
 from kit.runtime.tracker import STARTABLE, assign_default_lane
@@ -68,6 +69,19 @@ class AdvisoryThreadTests(unittest.TestCase):
     def test_a_thread_of_another_review_stays_open(self):
         closed, calls = self.run_with(self.thread("78"))
         self.assertEqual((closed, len(calls)), (0, 2))
+
+
+class UnassessedRecordTests(unittest.TestCase):
+    def test_a_description_that_was_never_assessed_is_a_record_gap(self):
+        report = '- assessments.risk.level is "unknown"\n- assessments.risk.assessor "unknown" is neither an agents[].id nor human:@<handle>'
+        measured = tolerate_unassessed(dict(valid=False, current=False, validationReport=report))
+        self.assertEqual((measured["valid"], measured["current"], measured["validationReport"]), (True, True, report))
+        self.assertIn("program manager", measured["recordGaps"])
+
+    def test_an_assessed_description_that_fails_validation_still_fails(self):
+        failed = dict(valid=False, current=True, validationReport="- lane Standard is below High")
+        self.assertEqual(tolerate_unassessed(failed), failed)
+        self.assertEqual(tolerate_unassessed(dict(valid=True)), dict(valid=True))
 
 
 if __name__ == "__main__":

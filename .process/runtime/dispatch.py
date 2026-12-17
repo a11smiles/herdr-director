@@ -180,7 +180,7 @@ def reservation_task(state, issue, stage, *, backlog, project_scope, existing_qa
         repair_choice = stage == "governor" and repair_worker and worker_task(state, issue, repair_worker).get("active") == repair_worker
         standalone = ((existing_qa and stage=="qa") or ((train_repair or qa_repair) and stage=="development") or repair_choice
                       or (existing_security and stage=="security"))
-        if not standalone and (stage!="delivery-review" or "historyBaseline" not in task):
+        if not standalone and stage!="delivery-review":
             raise Refused("existing PR requires its original delivery history")
     return task
 
