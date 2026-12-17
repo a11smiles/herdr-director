@@ -182,12 +182,14 @@ class StartRoutingTests(unittest.TestCase):
         self.enter(patch("runtime.director_channel.mailbox", return_value=self.root/"box"))
         invoke = self.enter(patch("subprocess.run"))
         invoke.return_value.returncode=0
-        invoke.return_value.stdout=json.dumps({"bootstrap":{"action":{"next":"reconcile-existing-action","stage":"qa"}}})
+        invoke.return_value.stdout=json.dumps({"bootstrap":{"action":{"next":"reconcile-existing-action","stage":"qa"}},
+                                               "brief":{"stalled_workers":[{"issue":413,"stage":"qa"}]}})
         message=self.route(self.root,"t2")
         self.assertIn("asked to recover the stalled work",message)
         sent=self.command.call_args_list[-1].args[0]
         self.assertEqual(sent[:3],["hc","send","t2"])
-        self.assertIn("process-director resume",sent[3])
+        self.assertIn(str(self.root/".process/bin/process-director")+" resume",sent[3])
+        self.assertIn("Stalled: #413.",sent[3])
         self.assertNotEqual(sent[3].strip().casefold(),"start")
 
     def test_a_refused_start_reports_the_directors_reason(self):
