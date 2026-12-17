@@ -73,22 +73,55 @@ class StartPromptTests(unittest.TestCase):
 class StartSubmissionTests(unittest.TestCase):
     def test_slow_start_does_not_hold_the_prompt_or_spawn_a_second_request(self):
         helper=Path(__file__).resolve().parents[2]/"director/bin/director-start"
-        submit=runpy.run_path(str(helper))["submit_start"]
+        module=runpy.run_path(str(helper))
+        submit=module["submit_start"]
         with tempfile.TemporaryDirectory() as scratch, patch.object(Path,"home",return_value=Path(scratch)), \
+                patch.dict(submit.__globals__,open_status_session=Mock(return_value="t9")) as _, \
                 patch.object(subprocess,"Popen") as spawn:
             # Keep the child's inherited lock live until the second prompt has returned.
             held=[]
             def inherit(*args,pass_fds,**kwargs):
                 held.append(os.dup(pass_fds[0]))
+                return Mock(pid=1)
             spawn.side_effect=inherit
             try:
-                self.assertIn("submitted",submit(scratch,"t7"))
+                self.assertIn("Herdr session t9",submit(scratch,"t7"))
                 self.assertIn("already pending",submit(scratch,"t7"))
                 self.assertEqual(spawn.call_count,1)
                 self.assertTrue(spawn.call_args.kwargs["start_new_session"])
             finally:
                 for fd in held:
                     os.close(fd)
+
+
+class StartStatusSessionTests(unittest.TestCase):
+    def setUp(self):
+        helper=Path(__file__).resolve().parents[2]/"director/bin/director-start"
+        self.module=runpy.run_path(str(helper))
+
+    def test_the_start_opens_a_visible_session_that_follows_its_log(self):
+        with tempfile.TemporaryDirectory() as scratch, patch.dict(self.module["open_status_session"].__globals__,
+                subprocess=Mock(run=Mock(return_value=Mock(stdout='{"address":"t8"}')),SubprocessError=subprocess.SubprocessError)) as _:
+            shown=self.module["open_status_session"](Path(scratch),Path(scratch)/"log",123)
+            self.assertEqual(shown,"t8")
+            argv=self.module["open_status_session"].__globals__["subprocess"].run.call_args.args[0]
+            self.assertTrue(argv[0].endswith("director-session"))
+            self.assertEqual(argv[-3:],["--follow",str(Path(scratch)/"log"),"123"])
+
+    def test_a_session_that_cannot_open_is_reported_not_hidden(self):
+        with tempfile.TemporaryDirectory() as scratch, patch.object(Path,"home",return_value=Path(scratch)), \
+                patch.dict(self.module["submit_start"].__globals__,open_status_session=Mock(return_value=None)), \
+                patch.object(subprocess,"Popen",return_value=Mock(pid=1)):
+            self.assertIn("no Herdr session could be opened",self.module["submit_start"](scratch,"t7"))
+
+    def test_follow_prints_the_result_once_the_start_ends(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            log=Path(scratch)/"log"
+            log.write_text("Director org/test in t2. Queue status: reconcile-existing-action.\n")
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(self.module["follow"](str(log),2**22+1),0)
+            self.assertIn("reconcile-existing-action",output.getvalue())
+            self.assertIn("finished",output.getvalue())
 
 
 class StartRoutingTests(unittest.TestCase):
