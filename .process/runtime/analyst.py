@@ -123,7 +123,7 @@ gates, complementary work and separate resources do not establish duplicate owne
 When an open Task needs a peer Task's output, verify that input in the registered source. Include the actual
 native edge in prerequisites as {consumer,producer,needs,delivers,input,source}, using the two Task numbers,
 their verbatim written criteria, the concrete input, and a pinned source citation {path,blob,quote} showing use
-of that input. An unrelated experiment cannot delay a confirmed fix. Report an unsupported dependency as a
+of that input. The input must be text that appears character for character inside the quote, such as the identifier itself. An unrelated experiment cannot delay a confirmed fix. Report an unsupported dependency as a
 dependency conflict with both criterion citations. Independent work needs no prerequisite evidence.
 When context.filing has a milestone and labels and a Task genuinely lacks an owner, supply newTasks with
 {title,body,covers:[{criterion,role}]} for each missing atomic Task. Role is implementation or verification for

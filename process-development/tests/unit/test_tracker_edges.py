@@ -105,6 +105,29 @@ class TrackerEdgeTests(unittest.TestCase):
                 selection_queue(self.config, today, streams=["stream:tools"],
                                 read=Mock(side_effect=[{"id": "P"}, changed, [[dict(name="stream:tools")]]]))
 
+    def test_a_registered_not_ready_delivery_stays_queued_after_its_iteration_closes(self):
+        today = date(2026, 12, 3)
+        self.config["project"].update(labels=dict(stream=[]),
+                                      tracker=dict(self.config["project"]["tracker"], doneStatus="Done", openStatuses=["Planned"]),
+                                      train=dict(mergedStatus="Merged"))
+        pulls = dict(totalCount=1, nodes=[dict(number=90, updatedAt="x", headRefOid="a" * 40, state="OPEN")])
+        rows = [self.selection_row(4, status="Not Ready", iteration="Z", pulls=pulls),
+                self.selection_row(5, status="Not Ready", iteration="Z", pulls=pulls),
+                self.selection_row(6, status="Planned", iteration="Z", pulls=pulls),
+                self.selection_row(7, status="Not Ready", iteration="Z"),
+                self.selection_row(8)]
+        for index, response in enumerate(rows, 1):
+            node = response["data"]["node"]
+            node["iterationField"]["configuration"]["completedIterations"] = [dict(id="Z", title="Old", startDate="2026-11-01", duration=7)]
+            node["items"]["totalCount"] = len(rows)
+            node["items"]["pageInfo"].update(hasNextPage=index < len(rows), endCursor=f"c{index}")
+        def select(**options):
+            return selection_queue(self.config, today, read=Mock(side_effect=[{"id": "P"}, *rows]), **options)
+        carried = select(include_items=True, tracked={4, 6, 7})
+        self.assertEqual([(row["issue"], row["iteration"]) for row in carried["issues"]], [(4, "Z"), (8, "A")])
+        self.assertEqual(carried["iteration"], "A")
+        self.assertEqual([row["issue"] for row in select(tracked={4})["issues"]], [8])
+
     def test_readiness_without_a_measured_sizing_has_no_gaps(self):
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / ".process").mkdir()

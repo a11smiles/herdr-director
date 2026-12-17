@@ -76,14 +76,23 @@ def verify_prerequisites(dependencies, tasks, repository, verify_existing):
         if not isinstance(proof,dict) or set(proof)!={"consumer","producer","needs","delivers","input","source"}:
             raise Refused("a prerequisite must name the needed input, its source and both written outcomes")
         n,p=proof["consumer"],proof["producer"]
-        if (not description(repository) or type(n)!=int or type(p)!=int or n==p or n not in tasks or p not in tasks or (n,p) in verified
-                or proof["needs"] not in tasks[n]["criteria"] or proof["delivers"] not in tasks[p]["criteria"]
-                or not description(proof["input"]) or not isinstance(proof["source"],dict) or not description(proof["source"].get("quote"))
-                or proof["input"] not in proof["source"].get("quote","")
-                or not any(edge["number"]==p and edge["rule"]=="same-parent-peer"
-                           and edge["repository"].casefold()==repository.casefold()
-                           for edge in tasks[n].get("dependencies",[]))):
-            raise Refused("prerequisite evidence must match the native edge, both written criteria and observed input")
+        def refuse(detail):
+            raise Refused("prerequisite evidence must match the native edge, both written criteria and observed input: "+detail)
+        if not description(repository) or type(n)!=int or type(p)!=int or n==p or n not in tasks or p not in tasks or (n,p) in verified:
+            refuse("consumer and producer must be two distinct direct Tasks, each pair named once")
+        if proof["needs"] not in tasks[n]["criteria"]:
+            refuse(f"needs must copy one written criterion of #{n} exactly")
+        if proof["delivers"] not in tasks[p]["criteria"]:
+            refuse(f"delivers must copy one written criterion of #{p} exactly")
+        if not description(proof["input"]) or not isinstance(proof["source"],dict) or not description(proof["source"].get("quote")):
+            refuse("input and source.quote must each be written text")
+        if proof["input"] not in proof["source"].get("quote",""):
+            refuse("input must appear character for character inside source.quote; "
+                   "use the identifier or text the source line itself contains")
+        if not any(edge["number"]==p and edge["rule"]=="same-parent-peer"
+                   and edge["repository"].casefold()==repository.casefold()
+                   for edge in tasks[n].get("dependencies",[])):
+            refuse(f"#{n} has no native dependency on #{p}; report an unrecorded dependency in conflicts or gaps instead")
         verify_existing(proof["source"])
         verified.add((n,p))
 

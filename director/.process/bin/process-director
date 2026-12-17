@@ -68,7 +68,8 @@ async function main() {
     {flag: "wx", mode: 0o644});
   const requestName = process.env.PROCESS_ISSUE_TEAM_MAILBOX === "1" ? "request-" + nonce : "request";
   fs.renameSync(staged, path.join(inbox, requestName));
-  const end = Date.now() + (operation === "start" || operation === "resume" || selecting || splitReview || blockers ? 30 * 60000 : 60000);
+  // A dispatch replies after the broker has checked the Task and launched its worker, which takes minutes.
+  const end = Date.now() + (operation === "start" || operation === "resume" || selecting || splitReview || blockers ? 30 * 60000 : dispatch || roleDispatch ? 10 * 60000 : 60000);
   do {
     try {
       let bytes;
