@@ -75,8 +75,9 @@ class UnassessedRecordTests(unittest.TestCase):
     def test_a_description_that_was_never_assessed_is_a_record_gap(self):
         report = '- assessments.risk.level is "unknown"\n- assessments.risk.assessor "unknown" is neither an agents[].id nor human:@<handle>'
         measured = tolerate_unassessed(dict(valid=False, current=False, validationReport=report))
-        self.assertEqual((measured["valid"], measured["current"], measured["validationReport"]), (True, True, report))
+        self.assertEqual((measured["valid"], measured["current"], measured["validationReport"]), (True, True, ""))
         self.assertIn("program manager", measured["recordGaps"])
+        self.assertIn(report, measured["recordGaps"])
 
     def test_an_assessed_description_that_fails_validation_still_fails(self):
         failed = dict(valid=False, current=True, validationReport="- lane Standard is below High")

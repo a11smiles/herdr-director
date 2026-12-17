@@ -240,6 +240,8 @@ def carry_history(receipt,previous,inventory,pull,state,issue):
         receipt["securityFindings"]=previous["securityFindings"]
     if previous.get("securityReview") and previous["securityReview"].get("head")==receipt.get("head"):
         receipt["securityReview"]=previous["securityReview"]
+    if previous.get("gateRechecked") and previous.get("head")==receipt.get("head"):
+        receipt["gateRechecked"]=previous["gateRechecked"]
     if inventory["next"]=="resume-existing-pr":
         from .review_repair import rejection_for_assignment
         rejection = rejection_for_assignment(state, dict(receipt, issue=issue))

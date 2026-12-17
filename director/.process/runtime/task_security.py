@@ -63,10 +63,9 @@ def admit_security(state,issue,stage,cause,epoch,*,packet,evidence):
 def admit_adopted_security(state,issue,stage,cause,epoch,*,packet,evidence):
     """Reserve the security review an existing PR still owes before its completion can be verified."""
     entry = state.get("migrationInventory",{}).get(str(issue),{})
-    check = entry.get("completionCheck") or {}
+    from .migration_completion import owed_security
     pr,head = packet["pr"],packet["head"]
-    if (str(issue) in state.get("tasks",{}) or entry.get("next")!="resume-existing-pr"
-            or check.get("next")!="resolve-existing-pr-gates" or "security" not in check.get("failed",[])
+    if (str(issue) in state.get("tasks",{}) or not owed_security(entry)
             or (entry.get("pr"),entry.get("head"))!=(pr,head) or packet["issue"]!=issue
             or stage!="security" or cause!="security/"+evidence):
         raise Refused("security assignment differs from the registered existing PR")

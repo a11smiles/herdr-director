@@ -120,8 +120,25 @@ def remeasure_approved(cfg,store,binding,snapshot,enabled,*,clock=time.time,refr
 def owed_security(entry):
     """Whether this existing PR head still fails its completion on the security gate."""
     check=entry.get("completionCheck") or {}
-    return (entry.get("next")=="resume-existing-pr" and check.get("next")=="resolve-existing-pr-gates"
+    if entry.get("next")!="resume-existing-pr":
+        return False
+    passed=entry.get("securityReview") or {}
+    # A head that corrects earlier security findings is reviewed again before anything else is measured.
+    if entry.get("securityFindings") and (passed.get("verdict"),passed.get("head"))!=("pass",entry.get("head")) and (
+            passed.get("head")!=entry.get("head")):
+        return True
+    return (check.get("next")=="resolve-existing-pr-gates"
             and "security" in check.get("failed",[]) and (check.get("pr"),check.get("head"))==(entry.get("pr"),entry.get("head")))
+
+
+def returned_gate(snapshot,key,entry):
+    """The Not Ready verdict that passed every criterion of this completed head and has not been measured again."""
+    lead=snapshot["actions"].get(snapshot.get("issueTeams",{}).get(key),{})
+    verdict=lead.get("reviewVerdict") or {}
+    if ((entry.get("completionCheck") or {}).get("next")=="complete" and verdict.get("status")!="Ready" and verdict.get("action")
+            and (verdict.get("pr"),verdict.get("head"))==(entry.get("pr"),entry.get("head"))
+            and verdict["action"] not in (lead.get("criterionRejection"),lead.get("qaRecheck"),entry.get("gateRechecked"))):
+        return verdict["action"]
 
 
 def close_advisory(store,binding,snapshot,enabled,key,entry,*,inspect=inspect_pull,advise=None):
@@ -220,7 +237,10 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
         # A delivery that failed a gate is measured again every ten minutes: checks finish, threads resolve, rules change.
         failing=(entry.get("completionCheck") or {}).get("next")=="resolve-existing-pr-gates"
         retry=failing and time.time()-entry.get("completionCheckedAt",0)>=600
-        if entry.get("completionSource")==entry["evidence"] and not stale and not retry:
+        # A review that passed every criterion and still said Not Ready named a delivery gate. The completion is
+        # measured and written once more, so the next review sees the gates as they now stand.
+        returned=returned_gate(snapshot,key,entry)
+        if entry.get("completionSource")==entry["evidence"] and not stale and not retry and not returned:
             continue
         def fence():
             tip,state=store.read()
@@ -260,6 +280,8 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
                 tip,state=fence()
                 state["migrationInventory"][key].update(completionCheck=outcome,completionSource=entry["evidence"],
                                                         completionCheckedAt=int(time.time()))
+                if returned:
+                    state["migrationInventory"][key]["gateRechecked"]=returned
                 store.append(tip,state)
                 break
             except Conflict:
