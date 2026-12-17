@@ -127,6 +127,13 @@ class ConsiderRowTests(GroupFixture):
             return dict(FRESH, body="x" * len(reads)), WRITTEN
         ctx = self.ctx([row], observe=moving)
         self.assertEqual(consider_row(ctx, row), dict(next="refresh-selection", issue=41))
+        # The default lane that readiness wrote is the process's own edit and keeps the selection.
+        reads.clear()
+        def defaulted(binding, item):
+            reads.append(1)
+            return dict(FRESH, body="criteria" if len(reads) == 1 else "criteria\n- Lane: Standard"), WRITTEN
+        ctx = self.ctx([row], observe=defaulted)
+        self.assertNotEqual((consider_row(ctx, row) or {}).get("next"), "refresh-selection")
 
 
 class SettleScanTests(GroupFixture):

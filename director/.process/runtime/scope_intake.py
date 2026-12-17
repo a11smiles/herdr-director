@@ -468,8 +468,15 @@ def consider_row(ctx,row):
         if not review["ready"]:
             ctx.pending.append(review)
             return None
-    if ctx.observe(ctx.binding,row)!=(task,criteria):
-        return dict(next="refresh-selection",issue=issue)
+    latest=ctx.observe(ctx.binding,row)
+    if latest!=(task,criteria):
+        # Readiness writes the default lane onto a Task that has none. That is the process's own edit: the Task is
+        # taken as it now reads, with the same criteria, and the selection is not thrown away for it.
+        changed={key for key in set(task)|set(latest[0]) if task.get(key)!=latest[0].get(key)}
+        if (latest[1]!=criteria or changed-{"body","updatedAt"} or "- Lane: " in (task.get("body") or "")
+                or "- Lane: " not in (latest[0].get("body") or "")):
+            return dict(next="refresh-selection",issue=issue)
+        task=latest[0]
     candidates=start_group(ctx,row,task,criteria) if ctx.capacity and ctx.origin else [(row,task,criteria)]
     return register_candidates(ctx,issue,candidates)
 
