@@ -418,6 +418,8 @@ class TaskPublication:
 
     def _follow_up(self,binding,state):
         advance_migrations(self.cfg,self.store,binding,state,self.enabled)
+        from .owner_park import park_exhausted
+        park_exhausted(self.cfg,self.store,binding,self.store.read()[1],self.enabled)
         for parent,child in state.get("pendingTaskLinks",{}).items():
             link_task(self.cfg,self.store,binding,int(parent),child,self.enabled)
         for parent in state.get("pendingTaskCreates",{}):

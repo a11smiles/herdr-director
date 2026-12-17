@@ -4,13 +4,20 @@ import hashlib
 import json
 
 
+def owner_turns(state,issue,stage):
+    """Turns added to a stage of an existing PR each time its owner resumed it after the stage ran out."""
+    if str(issue) in state.get("tasks",{}):
+        return 0
+    return state.get("migrationInventory",{}).get(str(issue),{}).get("ownerTurns",{}).get(stage,0)
+
+
 def exhausted_stages(state,task,issue,stages):
     remaining=task.get("historyBaseline",{}).get("remaining",{})
     closed=[]
     for stage in stages:
         key=f"{issue}/{stage}"
         used=len(state.get("stages",{}).get(key,[]))+state.get("nativeReviewCharges",{}).get(key,0)
-        if used>=remaining.get(stage,5):
+        if used>=remaining.get(stage,5)+owner_turns(state,issue,stage):
             closed.append(stage)
     return closed
 
@@ -225,7 +232,7 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
         previous = state["actions"][history[-1]]
         if previous["status"] != "settled":
             raise Refused("prior delivery needs reconciliation")
-        if previous["disposition"] == "exhausted":
+        if previous["disposition"] == "exhausted" and not owner_turns(state,issue,stage):
             raise BudgetExhausted("stage limit reached")
         reopen = reopens(state, issue, stage, cause, previous, backlog=backlog, approved_correction=approved_correction,
                          new_governor_measurement=new_governor_measurement, verified_delivery_head=verified_delivery_head,
@@ -239,7 +246,8 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
                             repair_worker=repair_worker)
     # Each incidental finding has its own turns: a Task that reports many findings never closes filing for the rest.
     used=[key for key in history if state["actions"][key]["cause"]==cause] if backlog else history
-    if type(available)!=int or not 0<=available<=5 or len(used)>=available:
+    granted = 0 if backlog else owner_turns(state,issue,stage)
+    if type(available)!=int or not 0<=available<=5 or len(used)>=available+granted:
         raise BudgetExhausted("stage limit reached")
     action = {
         "id": action_id,

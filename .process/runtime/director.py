@@ -265,6 +265,7 @@ def claim(state, machine, terminal):
 
 
 def occupied_issues(state, terminals):
+    from .owner_park import parked
     occupied=set(terminals)
     for key,task in state.get("tasks",{}).items():
         if ("slotEpoch" in task and task["slotEpoch"]==state.get("epoch") and
@@ -295,6 +296,9 @@ def occupied_issues(state, terminals):
         if action.get("repairPr") and action.get("repairPublication")=="pending":
             continuing=True
         adopted=state.get("migrationInventory",{}).get(str(issue),{})
+        if not task and parked(adopted):
+            # An existing PR that waits for its owner holds no slot: its team was released.
+            continue
         if (action.get("existingPr") and adopted.get("pr")==action["existingPr"] and
                 (adopted.get("completionCheck") or {}).get("next")!="complete" and
                 state.get("directorHandoffs",{}).get(str(action.get("epoch")),{}).get(action["id"])!="already-finished"):

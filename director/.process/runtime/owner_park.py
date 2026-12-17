@@ -1,0 +1,161 @@
+"""Park an existing PR whose next stage has no turns left, so its team slot goes to other work."""
+import json
+import subprocess
+import sys
+import time
+
+from .dispatch import Refused,check_epoch,exhausted_stages
+from .journal import Conflict
+
+
+MARK="<!-- process-owner-decision pr=%d head=%s -->"
+WORK=("development","conformance","qa","security")
+
+
+def parked(entry):
+    """Whether this existing PR waits for its owner at the head it has now."""
+    own=(entry or {}).get("ownerDecision") or {}
+    return bool(own) and (own.get("pr"),own.get("head"))==(entry.get("pr"),entry.get("head"))
+
+
+def needed_stage(state,issue,entry):
+    """The stage this existing PR needs next, as the issue team reads it, or None when nothing is owed."""
+    from .issue_team import adopted_qa_recheck,rejected_criterion
+    from .migration_completion import owed_security
+    from .review_repair import rejection_for_assignment
+    if rejection_for_assignment(state,dict(entry,issue=issue)) or rejected_criterion(state,issue,entry):
+        return "development"
+    recheck=adopted_qa_recheck(state,issue,entry)
+    for receipt in state.get("stages",{}).get(f"{issue}/qa",[]):
+        row=state["actions"][receipt]
+        if ((row.get("existingPr"),row.get("inputHead"))==(entry.get("pr"),entry.get("head")) and row["status"]=="settled"
+                and row.get("disposition")=="approved" and (not recheck or row.get("recheckVerdict")==recheck)):
+            return "security" if owed_security(entry) else None
+    return "qa"
+
+
+def closed_stage(state,issue,entry):
+    """The needed stage when its turns are used up and no worker of this issue is still out."""
+    if any(row["issue"]==issue and row["stage"] in WORK and row["status"]!="settled" and row.get("epoch")==state["epoch"]
+           for row in state["actions"].values()):
+        return None
+    stage=needed_stage(state,issue,entry)
+    if not stage:
+        return None
+    history=state.get("stages",{}).get(f"{issue}/{stage}",[])
+    spent=bool(history) and state["actions"][history[-1]].get("disposition")=="exhausted"
+    return stage if spent or exhausted_stages(state,entry.get("registration",{}),issue,[stage]) else None
+
+
+def last_rejection(state,issue):
+    rows=[row for row in state["actions"].values() if row["issue"]==issue and row["stage"] in WORK
+          and row.get("status")=="settled" and row.get("disposition") in {"revision-required","exhausted"}]
+    return max(rows,key=lambda row:row.get("settledAt",0)) if rows else None
+
+
+def resume_turns(state,issue,entry):
+    """Give every used-up stage of a resumed existing PR five more turns and drop its park."""
+    entry.pop("ownerDecision",None)
+    turns=dict(entry.get("ownerTurns",{}))
+    for stage in WORK:
+        if exhausted_stages(state,entry.get("registration",{}),issue,[stage]):
+            used=len(state.get("stages",{}).get(f"{issue}/{stage}",[]))+state.get("nativeReviewCharges",{}).get(f"{issue}/{stage}",0)
+            frozen=entry.get("registration",{}).get("historyBaseline")
+            base=frozen["remaining"].get(stage,0) if frozen else 5
+            turns[stage]=max(turns.get(stage,0),used+5-base)
+    if turns:
+        entry["ownerTurns"]=turns
+
+
+def notice(entry,own,rejection):
+    head=own["head"]
+    lines=[MARK%(own["pr"],head),"",
+           f"Product owner: work on PR #{own['pr']} stopped at `{head[:12]}`. The {own['stage']} turn budget for this Task is used up "
+           f"({own['reason']})."]
+    if rejection:
+        review=(entry.get("securityReview") or {})
+        detail=f", review {review['review']}" if review.get("action")==rejection["id"] and review.get("review") else ""
+        lines.append(f"The last rejection came from {rejection['stage']} (receipt `{rejection['id'][:12]}`{detail}).")
+    lines.append("The team has been released and its slot went to other work. Pushing a new commit to the PR resumes this "
+                 "Task with five more turns in each used-up stage.")
+    return "\n".join(lines)
+
+
+def post_notice(binding,issue,body,*,run=subprocess.run):
+    """Post the notice unless a comment for this PR head is already on the Task."""
+    mark=body.splitlines()[0]
+    seen=run(["gh","issue","view",str(issue),"--repo",binding["slug"],"--json","comments"],cwd=binding["root"],
+             capture_output=True,text=True,timeout=180,stdin=subprocess.DEVNULL)
+    if seen.returncode:
+        raise Refused("the Task's comments could not be read")
+    if any(mark in (row.get("body") or "") for row in json.loads(seen.stdout).get("comments",[])):
+        return
+    sent=run(["gh","issue","comment",str(issue),"--repo",binding["slug"],"--body-file","-"],cwd=binding["root"],input=body,
+             capture_output=True,text=True,timeout=180)
+    if sent.returncode:
+        raise Refused("the owner-decision notice could not be posted")
+
+
+def live_head(binding,pr,*,run=subprocess.run):
+    seen=run(["gh","pr","view",str(pr),"--repo",binding["slug"],"--json","headRefOid,state"],cwd=binding["root"],
+             capture_output=True,text=True,timeout=180,stdin=subprocess.DEVNULL)
+    if seen.returncode:
+        raise Refused("the parked PR could not be read")
+    row=json.loads(seen.stdout)
+    return row["headRefOid"] if row.get("state")=="OPEN" else None
+
+
+def _write(store,snapshot,enabled,key,entry,change):
+    for _ in range(8):
+        tip,state=store.read()
+        check_epoch(state,snapshot["epoch"])
+        if not enabled() or state["owner"]!=snapshot["owner"] or state.get("migrationInventory",{}).get(key)!=entry:
+            return False
+        change(state,state["migrationInventory"][key])
+        try:
+            store.append(tip,state)
+            return True
+        except Conflict:
+            continue
+    return False
+
+
+def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=live_head,clock=time.time):
+    """Park each existing PR that has no turns left, tell its owner once, and resume one whose head moved."""
+    changed=False
+    for key,entry in snapshot.get("migrationInventory",{}).items():
+        if (entry.get("next")!="resume-existing-pr" or not entry.get("pr") or key in snapshot.get("tasks",{})
+                or key in snapshot.get("landedTasks",{})):
+            continue
+        issue=int(key)
+        try:
+            if parked(entry):
+                own=entry["ownerDecision"]
+                if not own.get("noticed"):
+                    post(binding,issue,notice(entry,own,snapshot["actions"].get(own.get("rejection"))))
+                    changed|=_write(store,snapshot,enabled,key,entry,lambda state,live:live["ownerDecision"].update(noticed=True))
+                elif clock()-own.get("checkedAt",own["at"])>=300:
+                    current=head(binding,entry["pr"])
+                    def move(state,live):
+                        if current and current!=entry["head"]:
+                            # The owner pushed: the park ends and intake measures the new head on its next pass.
+                            resume_turns(state,issue,live)
+                            live["row"]=dict(live.get("row") or {},resumedHead=current)
+                        else:
+                            live["ownerDecision"]["checkedAt"]=int(clock())
+                    changed|=_write(store,snapshot,enabled,key,entry,move)
+                continue
+            stage=closed_stage(snapshot,issue,entry)
+            if not stage:
+                continue
+            rejection=last_rejection(snapshot,issue)
+            def park(state,live):
+                live["ownerDecision"]=dict(pr=entry["pr"],head=entry["head"],stage=stage,reason="stage limit reached",
+                                           at=int(clock()),**({"rejection":rejection["id"]} if rejection else {}))
+                lead=state["actions"].get(state.get("issueTeams",{}).get(key))
+                if lead and lead["epoch"]==state["epoch"] and lead["status"]!="settled":
+                    lead.update(status="settled",disposition="owner-decision")
+            changed|=_write(store,snapshot,enabled,key,entry,park)
+        except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+            print(f"Existing Task #{key} owner decision pending: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
+    return changed
