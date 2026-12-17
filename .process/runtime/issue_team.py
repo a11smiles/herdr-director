@@ -172,7 +172,7 @@ def member_request(channel,area,state,lead,packet):
             result=delegate_security(channel,state,issue)
         else:
             result=channel.dispatch_member(area,packet,state)
-        if result.get("next")=="await-existing-pr-ci":
+        if result.get("next") in {"await-existing-pr-ci","await-existing-pr-ci-correction"}:
             from .worker_receipts import publish_grant_reply
             publish_grant_reply(area/"waiting-ci",dict(pr=result["pr"],head=result["head"],nonce=packet["nonce"]))
         elif area is not None:
@@ -257,7 +257,8 @@ def team_status(channel,state,issue):
         elif qa and (gate:=prior.get("planGate") or {}).get("approved") and gate.get("scope") and gate.get("conforms") is False:
             stage="conformance"
         else:
-            stage="await-publication-verification" if qa else "qa"
+            from .migration_completion import owed_security
+            stage="security" if qa and owed_security(prior) else "await-publication-verification" if qa else "qa"
     from .scope_intake import delivery_lane
     lane=delivery_lane(channel.cfg,task) if stage=="qa" and task else None
     local=bool(task and performs_in_lead(channel.cfg["targets"],stage,lane))
@@ -275,7 +276,8 @@ def team_status(channel,state,issue):
             stage,role="owner-decision",None
             next_action=dict(next="route-owner-decision",issue=issue,head=prior["head"],
                              stage="development",reason="development turn budget exhausted")
-    if not next_action and stage=="await-publication-verification" and prior.get("completionCheck",{}).get("next")=="resolve-existing-pr-gates":
+    if (not next_action and stage in {"await-publication-verification","security"} and not task
+            and prior.get("completionCheck",{}).get("next")=="resolve-existing-pr-gates"):
         next_action=prior["completionCheck"]
     if not next_action and stage=="development" and not task.get("active") and (task.get("launchAdmission") or {}).get("requiresStart"):
         next_action=development_handoff(task,issue,role)
@@ -353,7 +355,38 @@ def rejected_criterion(state,issue,pull):
     if (lead.get("criterionRejection") and lead["criterionRejection"]==verdict.get("action")
             and (verdict["pr"],verdict["head"])==(pull["pr"],pull["head"])):
         return state["actions"][verdict["action"]]
-    return rejected_qa(state,issue,pull)
+    return failed_security(state,pull) or rejected_qa(state,issue,pull)
+
+
+def failed_security(state,pull):
+    """The settled security review that found a blocking problem on this existing PR head."""
+    review=pull.get("securityReview") or {}
+    action=state["actions"].get(review.get("action"),{})
+    if (review.get("verdict")=="fail" and review.get("head")==pull.get("head") and action.get("stage")=="security"
+            and action.get("status")=="settled" and action.get("assessment") and action.get("head")==pull.get("head")):
+        return action
+
+
+def delegate_adopted_security(channel,state,issue,*,describe=None):
+    """Send an existing PR to the configured security reviewer on the architect's request."""
+    from .config import project_binding
+    if describe is None:
+        from .pull_review import refresh_attribution as describe
+    from .reviewer_launch import run_task_security
+    cfg=channel.cfg
+    entry=state["migrationInventory"][str(issue)]
+    def fence():
+        _,current=channel.store.read()
+        if (not channel.enabled() or current["owner"]!=state["owner"] or current["epoch"]!=state["epoch"]
+                or current["migrationInventory"].get(str(issue))!=entry):
+            raise Refused("existing PR security assignment changed")
+    binding=project_binding(cfg["worktree"])
+    fence()
+    # The reviewer is chosen against the measured authorship, which a PR opened before the process never recorded.
+    describe(binding,entry["pr"],entry["head"])
+    run_task_security(cfg,channel.store,channel.broker.capacity,channel.enabled,binding,
+                      state,issue,Path(cfg["witness"]).with_suffix(".pr-evidence"),fence,adopted=entry)
+    return dict(issue=issue,stage="security",pr=entry["pr"],head=entry["head"])
 
 
 def record_team_verdict(state,issue,receipt,*,approved):
@@ -382,7 +415,7 @@ def ci_wakeup(channel,area):
         pr=inspect_pull(project_binding(channel.cfg["worktree"]),wait["pr"],wait["head"])
     except ReviewTargetChanged:
         return wait["nonce"]
-    if not pr["draft"] and pr["checkRollup"]=="SUCCESS" and not pr["pendingChecks"]:
+    if not pr["draft"] and pr["checkRollup"] in {"SUCCESS","FAILURE","ERROR"} and not pr["pendingChecks"]:
         return wait["nonce"]
 
 
@@ -399,9 +432,18 @@ def wake_architect(channel,area,state,lead):
     task=state.get("tasks",{}).get(str(lead["issue"]),{})
     started=task.get("started") or {}
     wake=[receipts,lead.get("reviewVerdict"),started,task.get("stage"),(task.get("completionCheck") or {}).get("next")]
-    gate=state.get("migrationInventory",{}).get(str(lead["issue"]),{}).get("planGate")
+    adopted=state.get("migrationInventory",{}).get(str(lead["issue"]),{})
+    gate=adopted.get("planGate")
     if gate:
         wake.append(gate)
+    if adopted.get("completionCheck"):
+        # The gates an existing PR still fails are the architect's next work.
+        wake.append(adopted["completionCheck"])
+        from .migration_completion import owed_security
+        if owed_security(adopted):
+            wake.append("security")
+        if adopted.get("securityReview"):
+            wake.append(adopted["securityReview"])
     if ci:
         wake.append(ci)
     path=area/("wake-"+hashlib.sha256(canonical(wake)).hexdigest())

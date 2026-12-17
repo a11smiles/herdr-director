@@ -60,6 +60,26 @@ def admit_security(state,issue,stage,cause,epoch,*,packet,evidence):
     return action
 
 
+def admit_adopted_security(state,issue,stage,cause,epoch,*,packet,evidence):
+    """Reserve the security review an existing PR still owes before its completion can be verified."""
+    entry = state.get("migrationInventory",{}).get(str(issue),{})
+    check = entry.get("completionCheck") or {}
+    pr,head = packet["pr"],packet["head"]
+    if (str(issue) in state.get("tasks",{}) or entry.get("next")!="resume-existing-pr"
+            or check.get("next")!="resolve-existing-pr-gates" or "security" not in check.get("failed",[])
+            or (entry.get("pr"),entry.get("head"))!=(pr,head) or packet["issue"]!=issue
+            or stage!="security" or cause!="security/"+evidence):
+        raise Refused("security assignment differs from the registered existing PR")
+    for prior in state["stages"].get(f"{issue}/security",[]):
+        record = state["actions"][prior]
+        if record["head"]==head and record.get("reviewBase")==packet["base"] and record["cause"]!=cause:
+            raise Refused("the existing PR head already has a security assignment")
+    action = reserve(state,issue,stage,cause,epoch,verified_delivery_head=True,existing_security=True)
+    if "evidence" not in action:
+        action.update(pr=pr,head=head,evidence=evidence,reviewBase=packet["base"])
+    return action
+
+
 def admit_coaching_security(state,issue,stage,cause,epoch,*,packet,evidence):
     from .directions import require_released
     check_epoch(state,epoch)

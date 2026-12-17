@@ -138,7 +138,8 @@ def prepare_repair_checkout(cfg, action):
             or pulls[0]["head"]!=action["inputHead"] or pulls[0]["base"]!=binding["branch"]
             or (pulls[0]["headRepository"] or "").casefold()!=cfg["project"].casefold()):
         raise Refused("repair checkout requires the registered task's current PR head")
-    criterion_repair = bool(action.get("qaRejection") or action.get("deliveryRejection") or action.get("conformanceRejection"))
+    criterion_repair = bool(action.get("qaRejection") or action.get("deliveryRejection") or action.get("conformanceRejection")
+                            or action.get("securityRejection") or action.get("ciRejection"))
     task = task_evidence(binding, action["issue"], action["repairPr"], action["inputHead"], require_ticked=not criterion_repair)
     if task["criterionProblems"] or not task["criteria"]:
         raise RepairCriteriaMissing("repair requires the linked Task's written acceptance criteria")
@@ -192,7 +193,8 @@ def delegate_criterion_repair(channel,issue,verdict):
     pull=state["migrationInventory"][str(issue)]
     delivery=verdict["stage"]=="delivery-review"
     native=verdict["stage"]=="native-review"
-    storage=Path(cfg["witness"]).with_suffix({ "delivery-review":".review-evidence",
+    security=verdict["stage"]=="security"
+    storage=Path(cfg["witness"]).with_suffix({ "delivery-review":".review-evidence","security":".pr-evidence",
                 "native-review":".native-reviews","qa":".qa-evidence"}[verdict["stage"]])
     report=json.loads(read_plan(storage,verdict["assessment"]))
     if native:
@@ -208,6 +210,11 @@ def delegate_criterion_repair(channel,issue,verdict):
         if packet["publication"]!=verdict["adoptedConformance"] or task["base"]!=packet["publication"]["base"]:
             raise Refused("conformance correction requires the measured publication and base")
         criteria=[r["text"] for r in task["criteria"]]
+    elif security:
+        from .pull_review import task_evidence
+        from .task_security import verify_security
+        verify_security(json.loads(read_plan(storage,verdict["evidence"])),verdict,report,"revision-required")
+        criteria=[r["text"] for r in task_evidence(binding,issue,pull["pr"],pull["head"])["criteria"]]
     elif delivery:
         from .delivery_review import verify_assessment
         packet=json.loads(read_plan(storage,verdict["evidence"]))
@@ -235,12 +242,19 @@ def delegate_criterion_repair(channel,issue,verdict):
         observed["planRecords"]=inspect_plan_records(binding,observed,issue)
         observed["delivery"]={"base":task_evidence(binding,issue,pull["pr"],pull["head"])["base"]}
         gate=existing_plan_gate(binding,issue,observed)
-    if not gate.get("approved") or not gate.get("files"):
+    if gate.get("reason")=="no-record":
+        from .migration import pull_files
+        files=pull_files(binding,pull["pr"])
+    elif gate.get("approved") and gate.get("files"):
+        files=gate["files"]
+    else:
         raise Refused("QA correction requires the approved plan's file scope")
-    paths=resource_scope(dict(files=gate["files"],sql=False,heavy=False))["files"]
+    if not files:
+        raise Refused("QA correction requires the PR's changed files")
+    paths=resource_scope(dict(files=files,sql=False,heavy=False))["files"]
     from .scope_intake import commit_instructions,delivery_lane
     lane=delivery_lane(cfg,pull)
-    kind="conformance" if native else "delivery" if delivery else "qa"
+    kind="conformance" if native else "delivery" if delivery else "security" if security else "qa"
     cause=repair_cause(state,issue,kind+"-correction/"+verdict["id"])
     def admit(live,number,stage,reason,epoch):
         prior=live["migrationInventory"][str(number)]
@@ -258,12 +272,99 @@ def delegate_criterion_repair(channel,issue,verdict):
         spec=cfg["targets"]["development"]
         brief=("Acknowledge your assignment with process-worker ack. Read packet.json in the grant. "
                "Correct the failed criteria on the assigned PR branch within the approved file scope. "
-               "Run the affected tests and submit the corrected commit with process-worker settle approved.")
+               "Run the affected tests and submit the corrected commit with process-worker settle approved. "
+               "For pnpm projects use the image's /opt/process-pnpm-store offline cache as shown in "
+               "/run/process-kit/scripts/pnpm-offline-check. The worker has no network. Nobody answers questions in "
+               "this terminal. When a finding cannot be corrected inside the file scope, or cannot be verified "
+               "here, settle referred-to-owner with a report that names each such finding and the reason.")
         brief+=commit_instructions(action.get("deliveryLane"),issue)
         command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         return send_reviewer(cfg,store,channel.enabled,source,action["inputHead"],spec,command,
                              {"packet.json":canonical({"deliveryReview" if delivery else kind:report,
-                                                       "files":paths,"plan":gate["plan"]})},action,writable=True)
+                                                       "files":paths,"plan":gate.get("plan")})},action,writable=True)
+    return deliver(store,issue,"development",cause,state["epoch"],send,admit=admit)
+
+
+def failed_check_logs(binding,pr,*,run=None,limit=20000):
+    """The failed hosted checks of a PR with the end of each failing log. The worker has no network to read them."""
+    import re
+    import subprocess
+    run = run or (lambda argv: subprocess.run(["gh",*argv],cwd=binding["root"],capture_output=True,text=True,timeout=180))
+    listed = run(["pr","checks",str(pr),"--repo",binding["slug"],"--json","name,state,link"])
+    try:
+        rows = [row for row in json.loads(listed.stdout) if row.get("state") in {"FAILURE","ERROR","TIMED_OUT","CANCELLED"}]
+    except ValueError:
+        raise Refused("failed PR checks could not be read")
+    if not rows:
+        raise Refused("failed PR checks could not be read")
+    report = []
+    for row in rows:
+        found = re.search(r"/actions/runs/(\d+)",row.get("link") or "")
+        log = run(["run","view",found.group(1),"--repo",binding["slug"],"--log-failed"]).stdout if found else ""
+        report.append(dict(name=row["name"],state=row["state"],link=row.get("link"),log=log[-limit:]))
+    return report
+
+
+def delegate_ci_repair(channel,issue,*,logs=failed_check_logs):
+    """Send an existing PR whose hosted checks failed back to its developer with the failing logs."""
+    from .admission import check_files,resource_scope
+    from .broker import require_capacity
+    from .config import project_binding
+    from .dispatch import reserve
+    from .effects import deliver
+    from .harness import launch_argv
+    from .migration import pull_files
+    from .pull_review import inspect_pull,task_evidence
+    from .reviewer_launch import send_reviewer
+    from .scope_intake import commit_instructions,delivery_lane
+    cfg,store=channel.cfg,channel.store
+    binding=project_binding(cfg["worktree"])
+    _,state=store.read()
+    pull=state["migrationInventory"][str(issue)]
+    live_pulls=[p for p in linked_pull_inventory(binding,issue)["pulls"] if p["state"]=="OPEN"]
+    if len(live_pulls)!=1 or (live_pulls[0]["pr"],live_pulls[0]["head"])!=(pull["pr"],pull["head"]):
+        raise Refused("CI correction requires the registered PR head")
+    cause=repair_cause(state,issue,"ci-correction/"+pull["head"])
+    prior=next((a for a in state["actions"].values() if a["cause"]==cause and a["issue"]==issue),None)
+    if prior and prior.get("transport")!="not-sent":
+        return dict(next="await-existing-pr-ci-correction",issue=issue,pr=pull["pr"],head=pull["head"],
+                    receipt=prior["id"],status=prior["status"],terminal=prior.get("terminal"))
+    checks=inspect_pull(binding,pull["pr"],pull["head"])
+    if live_pulls[0]["draft"] or checks["pendingChecks"] or checks["checkRollup"] not in {"FAILURE","ERROR"}:
+        raise Refused("existing PR evidence is delegated to QA")
+    gate=pull.get("planGate") or {}
+    files=gate["files"] if gate.get("approved") and gate.get("files") else pull_files(binding,pull["pr"])
+    paths=resource_scope(dict(files=files,sql=False,heavy=False))["files"]
+    criteria=[row["text"] for row in task_evidence(binding,issue,pull["pr"],pull["head"],require_ticked=False)["criteria"]]
+    report=dict(issue=issue,pr=pull["pr"],head=pull["head"],checks=logs(binding,pull["pr"]))
+    digest=save_bytes(Path(cfg["witness"]).with_suffix(".pr-evidence"),canonical(report))
+    lane=delivery_lane(cfg,pull)
+    def admit(live,number,stage,reason,epoch):
+        current=live["migrationInventory"][str(number)]
+        if (not channel.enabled() or live["owner"]!=state["owner"]
+                or (current.get("pr"),current.get("head"))!=(pull["pr"],pull["head"])):
+            raise Refused("CI correction lost its owning issue or revision")
+        require_capacity(live,channel.broker.capacity,number)
+        claims,_=check_files(binding,live,number,paths)
+        action=reserve(live,number,stage,reason,epoch,qa_repair=True)
+        action.update(ciRejection=digest,repairPr=current["pr"],inputHead=current["head"],criteria=criteria,
+                      approvedRepairFiles=paths,repairFiles=claims,deliveryLane=lane)
+        return action
+    def send(action):
+        source=verified_repair_source(cfg,action)
+        spec=cfg["targets"]["development"]
+        brief=("Acknowledge your assignment with process-worker ack. Read packet.json in the grant. The hosted checks "
+               "failed on the assigned PR head. packet.json holds each failed check and the end of its log. Correct "
+               "the failures on the assigned PR branch within the approved file scope, without weakening a check. "
+               "Run the affected checks and submit the corrected commit with process-worker settle approved. "
+               "For pnpm projects use the image's /opt/process-pnpm-store offline cache as shown in "
+               "/run/process-kit/scripts/pnpm-offline-check. The worker has no network. Nobody answers questions in "
+               "this terminal. When a failure cannot be corrected inside the file scope, settle referred-to-owner "
+               "with a report that names it and the reason.")
+        brief+=commit_instructions(action.get("deliveryLane"),issue)
+        command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
+        return send_reviewer(cfg,store,channel.enabled,source,action["inputHead"],spec,command,
+                             {"packet.json":canonical({"ci":report,"files":paths})},action,writable=True)
     return deliver(store,issue,"development",cause,state["epoch"],send,admit=admit)
 
 

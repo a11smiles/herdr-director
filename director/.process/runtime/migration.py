@@ -38,6 +38,8 @@ def existing_delivery(binding, issue, pr, *, read=query):
 
 def existing_plan_gate(binding, issue, pr, *, review=False):
     records = pr["planRecords"]
+    if not records:
+        return dict(approved=False, scope=False, conforms=False, reason="no-record")
     if len(records) != 1:
         return dict(approved=False, scope=False, conforms=False, reason="no-unique-record")
     record = records[0]
@@ -62,6 +64,21 @@ def existing_plan_gate(binding, issue, pr, *, review=False):
         if result.returncode:
             raise Refused("existing native gate could not be verified on the pinned PR")
         return json.loads(result.stdout)
+
+
+def pull_files(binding, number, *, read=None):
+    """The paths an open PR changes. This is the correction scope of a PR opened before plan records existed."""
+    from .tracker import query
+    read = read or query
+    names, page = [], 1
+    while True:
+        rows = read(["api",f'repos/{binding["slug"]}/pulls/{number}/files?per_page=100&page={page}'])
+        if not isinstance(rows,list) or not all(isinstance(row.get("filename"),str) for row in rows):
+            raise Refused("PR file list unavailable")
+        names += [row["filename"] for row in rows]
+        if len(rows) < 100:
+            return sorted(set(names))
+        page += 1
 
 
 def legacy_plan(record,issue,branch):

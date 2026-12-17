@@ -217,6 +217,10 @@ def carry_history(receipt,previous,inventory,pull,state,issue):
                                  for stage in previous["minimumSpent"].keys() | measured.keys()}
     if "registration" in previous:
         receipt["registration"]=previous["registration"]
+    if previous.get("securityFindings"):
+        receipt["securityFindings"]=previous["securityFindings"]
+    if previous.get("securityReview") and previous["securityReview"].get("head")==receipt.get("head"):
+        receipt["securityReview"]=previous["securityReview"]
     if inventory["next"]=="resume-existing-pr":
         from .review_repair import rejection_for_assignment
         rejection = rejection_for_assignment(state, dict(receipt, issue=issue))

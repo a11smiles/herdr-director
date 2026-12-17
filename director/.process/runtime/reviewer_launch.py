@@ -223,6 +223,10 @@ def delegate_existing_qa(channel,issue,*,expected=None):
            for row in task["criteria"]) and not task["criterionProblems"]:
         return dict(next="resume-existing-pr",**identity,qa="verified")
     checks=inspect_pull(binding,pr,head)
+    if not pull["draft"] and not checks["pendingChecks"] and checks["checkRollup"] in {"FAILURE","ERROR"}:
+        # QA never starts on a head whose hosted checks failed. The developer corrects it first.
+        return dict(next="correct-existing-pr-ci",**identity,checks=checks["checkRollup"],
+                    role=cfg["targets"]["development"]["role"])
     if pull["draft"] or checks["checkRollup"]!="SUCCESS" or checks["pendingChecks"]:
         return dict(next="await-existing-pr-ci",**identity,checks=checks["checkRollup"],draft=pull["draft"])
     spec=cfg["targets"]["qa"]
@@ -398,9 +402,9 @@ def security_launch_allowed(state,issue):
     return bool(lead and (team_request.get() or {}).get("lead")==lead)
 
 
-def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fence,*,coaching_slot=None):
-    from .task_security import admit_coaching_security
-    publication = (state["tasks"][str(issue)]["publication"] if coaching_slot is None
+def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fence,*,coaching_slot=None,adopted=None):
+    from .task_security import admit_adopted_security,admit_coaching_security
+    publication = (adopted if adopted else state["tasks"][str(issue)]["publication"] if coaching_slot is None
                    else state["jobs"][coaching_slot]["published"])
     pr,head = publication["pr"],publication["head"]
     settings = binding["project"].get("prMetadata", {}).get("security", {})
@@ -455,7 +459,7 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
     packet = dict(issue=issue,pr=pr,head=head,base=base,model=model,harness=spec["harness"],patch=patch,blockAtLevel=settings.get("blockAtLevel","R3"))
     if coaching_slot:
         packet["slot"] = coaching_slot
-    prior=(prior_security_findings(state,issue,storage) if coaching_slot is None else
+    prior=([row for row in adopted.get("securityFindings",[]) if row["head"]!=head] if adopted else prior_security_findings(state,issue,storage) if coaching_slot is None else
            state["jobs"][coaching_slot].get("securityRechecks",[]))
     if prior:
         packet["rechecks"]=prior
@@ -466,7 +470,7 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
     def admit(live,*arguments):
         if live["owner"]!=state["owner"] or not enabled():
             raise Refused("security review ownership changed or dispatch paused")
-        reserve_security = admit_coaching_security if coaching_slot else admit_security
+        reserve_security = admit_coaching_security if coaching_slot else admit_adopted_security if adopted else admit_security
         return reserve_security(live,*arguments,packet=packet,evidence=evidence)
     files = {"packet.json":canonical(packet),"change.patch":read_plan(storage,patch["sha256"]),
              "assignment-evidence.json":canonical(dict(issue=issue,pr=pr,head=head,evidence=evidence))}
