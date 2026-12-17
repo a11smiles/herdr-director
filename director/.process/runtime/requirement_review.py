@@ -218,7 +218,7 @@ def evaluate(context,report,verify_existing,*,split_sources=()):
     partition=None
     if "requirementSplit" in report:
         from .requirement_split import check_partition,sibling_scopes
-        oversized=(size["proposedCount"]>10 or size["otherIteration"] or
+        oversized=((size["proposedCount"]>10 and not size["ready"]) or size["otherIteration"] or
                    capacity and (not capacity["fits"] or (work.get("longestKnownMinutes") or 0)>capacity["durationDays"]*24*60))
         partition=check_partition(context,report,criteria,outcomes[number]["results"],oversized)
         partition["siblings"]=sibling_scopes(context,partition)
