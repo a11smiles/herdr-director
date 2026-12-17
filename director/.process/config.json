@@ -4,7 +4,8 @@
     "refinement": {"harness": "claude", "model": "claude-opus-5-5", "hostedOnly": true},
     "development": {"harness": "claude", "model": "claude-opus-5-5", "hostedOnly": true},
     "completion": {"harness": "claude", "model": "claude-opus-5-5", "hostedOnly": true},
-    "security": {"harness": "codex", "model": "gpt-6.2-sol"}
+    "security": {"harness": "codex", "model": "gpt-6.2-sol"},
+    "principal-review": {"harness": "claude", "models": ["claude-fable-5-2", "claude-sonnet-5-5", "claude-opus-5-5"]}
   },
   "state": {"file": ".plans/STATE.md"},
   "legacyPlanDirectories": [".process-records/plans", ".process/plans"],

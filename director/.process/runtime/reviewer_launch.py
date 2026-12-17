@@ -506,8 +506,7 @@ def deliver_train_review(cfg,store,capacity,enabled,binding,args,admit,spec,brie
         if git(source["root"],"rev-parse","FETCH_HEAD")!=head:
             raise ReviewEvidenceChanged("train head advanced before worker review")
         def reserve(current,*arguments):
-            if not any(current["actions"][a]["cause"]==cause for a in current["stages"].get(f"{number}/{stage}",[])):
-                require_capacity(current,capacity,number)
+            # A train review is never held for a free issue slot: the teams that fill the slots wait on the train.
             return admit(current,*arguments)
         def send(action):
             return send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,writable=False)

@@ -77,6 +77,8 @@ class GateTests(StepCase):
     def test_every_preparation_step_has_one_handler_and_unknown_steps_have_none(self):
         service = self.service
         self.assertEqual(service.step_for("verify-train-matrix"), service.verify_train_matrix)
+        # A train that found no independent principal looks again on every pass.
+        self.assertEqual(service.step_for("select-independent-principal"), service.assess_principal)
         self.assertEqual(service.step_for("await-baseline-bugs"), service.verify_baseline_bugs)
         self.assertEqual(service.step_for("verify-promotion-exemptions"), service.screen_inventory)
         self.assertEqual(service.step_for("refresh-train-assembly"), service.publish_train)
