@@ -201,9 +201,13 @@ def delegate_existing_qa(channel,issue,*,expected=None):
     identity=dict(issue=issue,pr=pr,head=head)
     from .issue_team import adopted_qa_recheck
     recheck=adopted_qa_recheck(state,issue,identity)
-    cause="existing-pr-qa/"+hashlib.sha256(canonical(dict(**identity,criteria=criteria))).hexdigest()
-    if recheck:
-        cause+="/recheck/"+recheck
+    base="existing-pr-qa/"+hashlib.sha256(canonical(dict(**identity,criteria=criteria))).hexdigest()
+    suffix="/recheck/"+recheck if recheck else ""
+    cause=base+suffix
+    for receipt in state["stages"].get(f"{issue}/qa",[]):
+        # A turn whose worker vanished before reporting is replaced by one more turn on the same evidence.
+        if state["actions"][receipt]["cause"]==cause and state["actions"][receipt].get("disposition")=="interrupted":
+            cause=base+"/after/"+receipt+suffix
     if expected is not None and expected["cause"]!=cause:
         raise Refused("reserved QA candidate changed before recovery")
     def handoff(action):

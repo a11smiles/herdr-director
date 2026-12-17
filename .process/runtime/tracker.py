@@ -159,6 +159,7 @@ def selection_queue(binding,today,*,streams=(),active=(),read=query,include_item
     existing = []
     finished = []
     active_parents = set()
+    closed = {item["id"] for item in config["completedIterations"]}
     for row in rows:
         issue,parent = row["content"],row["content"].get("parent")
         parent_number = None
@@ -179,13 +180,17 @@ def selection_queue(binding,today,*,streams=(),active=(),read=query,include_item
                 and issue_stream_matches(binding["slug"],issue,streams,read)):
             existing.append(dict(issue=issue["number"],status=status,parent=parent_number,item=row["id"],
                                  project=project,iteration=current[0],**changes))
+        placed = (row["iteration"] or {}).get("iterationId")
+        # A registered delivery that was returned as Not Ready stays queued after its iteration closes.
+        carried = (include_items and issue["number"] in tracked and status == "Not Ready" and placed in closed
+                   and bool(changes))
         if (issue["state"] == "OPEN" and (issue["issueType"] or {}).get("name") == "Task"
-                and (row["iteration"] or {}).get("iterationId") == current[0]
+                and (placed == current[0] or carried)
                 and status in {"Not Ready","Planned"}
                 and issue_stream_matches(binding["slug"], issue, streams, read)):
             candidate=dict(issue=issue["number"],status=status,parent=parent_number)
             if include_items:
-                candidate.update(item=row["id"],project=project,iteration=current[0],**changes)
+                candidate.update(item=row["id"],project=project,iteration=placed,**changes)
             candidates.append((issue["createdAt"],candidate))
     def priority(entry):
         created,row=entry

@@ -44,5 +44,29 @@ class ReleaseWatchTests(unittest.TestCase):
         watch.poll()
 
 
+    def test_a_broker_running_from_its_startup_snapshot_watches_the_installed_release(self):
+        from kit.runtime import broker_cli
+        home = Path(self.manifest.parent)
+        (home / ".process").mkdir()
+        installed = home / ".process" / "release-manifest.json"
+        loaded = home / "loaded.json"
+        loaded.write_text("one")
+        installed.write_text("one")
+        with patch.object(broker_cli.Path, "home", return_value=home), patch("kit.runtime._snapshot", object()):
+            self.assertEqual(broker_cli.installed_manifest(loaded), installed)
+        with patch("kit.runtime._snapshot", None):
+            self.assertEqual(broker_cli.installed_manifest(loaded), loaded)
+        with patch.object(broker_cli, "installed_manifest", return_value=installed), \
+                patch.object(broker_cli, "__file__", str(home / "runtime" / "broker_cli.py")):
+            (home / "release-manifest.json").write_text("one")
+            watch = ReleaseWatch(clock=lambda: self.now[0], interval=5)
+        self.now[0] = 6
+        watch.poll()
+        installed.write_text("two")
+        self.now[0] = 12
+        with patch("sys.stderr"), self.assertRaises(SystemExit):
+            watch.poll()
+
+
 if __name__ == "__main__":
     unittest.main()

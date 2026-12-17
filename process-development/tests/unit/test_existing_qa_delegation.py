@@ -78,6 +78,15 @@ class DelegateExistingQaTests(unittest.TestCase):
         files = reviewer_launch.send_reviewer.call_args.args[7]
         self.assertEqual(files["packet.json"], canonical(dict(issue=7, pr=4, head=HEAD, criteria=CRITERIA)))
 
+    def test_a_turn_whose_worker_vanished_is_replaced_on_the_same_evidence(self):
+        self.delegate()
+        cause = self.delivered[0][1]
+        self.store.state["actions"]["gone"] = dict(id="gone", cause=cause, status="settled", disposition="interrupted",
+                                                   transport="send-claimed", issue=7, stage="qa")
+        self.store.state["stages"]["7/qa"] = ["gone"]
+        self.delegate()
+        self.assertEqual(self.delivered[1][1], cause + "/after/gone")
+
     def test_every_other_state_hands_the_task_back_without_reserving_a_worker(self):
         verified = dict(self.task, qaRecords={"1": dict(evidence=HEAD + " passed")})
         self.assertEqual(self.delegate(task=verified), dict(next="resume-existing-pr", issue=7, pr=4, head=HEAD, qa="verified"))

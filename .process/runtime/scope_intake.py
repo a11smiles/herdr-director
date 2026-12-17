@@ -460,6 +460,8 @@ def needs_qa_dispatch(state,issue,inventory):
     if not history:
         return True
     previous=state["actions"][history[-1]]
+    if previous.get("existingPr")==inventory["pr"] and previous.get("disposition")=="interrupted":
+        return True
     return (previous.get("existingPr")==inventory["pr"] and previous.get("disposition")=="approved"
             and previous.get("inputHead")!=inventory.get("head"))
 

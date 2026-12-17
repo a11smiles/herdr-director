@@ -194,7 +194,12 @@ def observe_missing_verdict(cfg,store,receipt,enabled,*,read=None,clock=None,pro
     if not awaiting():
         return
     info=(read or launch_info)(*terminal_identity(snapshot,receipt),cfg["worktree"])
-    if not info or info.get("address")!=row["terminal"]:
+    if not info:
+        # Herdr holds no terminal for this acknowledged adopted-PR QA: its worker is gone and cannot report.
+        if row.get("existingPr") and row["stage"]=="qa" and row["status"]=="acknowledged":
+            return release_absent_qa(cfg,store,receipt,pending,awaiting,clock)
+        return
+    if info.get("address")!=row["terminal"]:
         return
     stopped_test=None
     if row["stage"]=="qa" and info.get("state")=="live":
@@ -243,6 +248,25 @@ def observe_missing_verdict(cfg,store,receipt,enabled,*,read=None,clock=None,pro
         except Conflict:
             continue
     raise Conflict("review terminal readback changed")
+
+
+def release_absent_qa(cfg,store,receipt,pending,awaiting,clock):
+    """Close an adopted-PR QA turn whose worker terminal no longer exists, so the same evidence can be assigned again."""
+    from .worker_receipts import action_area
+    for _ in range(8):
+        tip,state=store.read()
+        if not pending(state) or not awaiting():
+            return
+        action=state["actions"][receipt]
+        action.update(status="settled",disposition="interrupted",settledAt=int(clock()),
+                      missingVerdict=dict(terminal=action["terminal"],absent=True,priorStatus=action["status"]))
+        try:
+            store.append(tip,state)
+        except Conflict:
+            continue
+        (action_area(cfg,receipt)/"grant/key").unlink(missing_ok=True)
+        return
+    raise Conflict("QA terminal readback changed")
 
 
 class DeliveryWatch:

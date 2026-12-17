@@ -507,6 +507,66 @@ def granted_launch(area, project, action_id):
         raise
 
 
+class SettlementRefused(Refused):
+    """The broker read a worker's settlement and its content failed validation; the worker must correct it."""
+
+
+def checked_assessment(cfg, area, state, action, digest, outcome):
+    try:
+        return assess_report(cfg,area,state,action,digest,outcome)
+    except SettlementRefused:
+        raise
+    except Refused as error:
+        raise SettlementRefused(str(error)) from error
+
+
+def return_settlement(cfg, store, area, action_id, reason, *, send=None, observe=None):
+    """Hand a refused settlement back: record the reason in the grant, free the outbox slot and tell the worker.
+
+    A reviewer whose terminal has ended cannot resubmit, so its Requirement review is closed as not delivered and
+    the next assessment assigns a fresh one."""
+    from .herdr import launch_info,terminal_identity
+    from .journal import Conflict
+    outbox=area/"outbox"
+    packet=read_outbox(area,"settle",action_id)
+    if packet is None:
+        return
+    raw=(outbox/"settle.json").read_bytes()
+    digest=hashlib.sha256(raw).hexdigest()
+    publish_grant_reply(area/"grant/settle-refused.json",dict(receipt=action_id,settlement=digest,
+                        assessment=packet["request"].get("assessment"),reason=reason))
+    os.replace(outbox/"settle.json",outbox/("refused-settle-"+digest+".json"))
+    _,state=store.read()
+    action=state["actions"][action_id]
+    try:
+        info=(observe or launch_info)(*terminal_identity(state,action_id),cfg["worktree"])
+    except (OSError,ValueError,KeyError,subprocess.SubprocessError):
+        return
+    if info and info.get("state")=="live" and info.get("address")==action.get("terminal"):
+        text=("The broker refused your settlement: "+" ".join(reason.split())[:600]+
+              " Read settle-refused.json under your process grant, correct the submission and run process-worker settle again.")
+        (send or notify_worker)(action["terminal"],text)
+        return
+    if action["stage"]!="requirement-review" or (info and info.get("state")!="finished"):
+        return
+    for _ in range(8):
+        tip,state=store.read()
+        action=state["actions"][action_id]
+        if action["status"]!="acknowledged" or (outbox/"settle.json").exists():
+            return
+        action.update(status="settled",disposition="not-delivered",refusedSettlement=digest)
+        try:
+            store.append(tip,state)
+        except Conflict:
+            continue
+        (area/"grant/key").unlink(missing_ok=True)
+        return
+
+
+def notify_worker(terminal, text):
+    subprocess.run(["hc","send",terminal,text],stdin=subprocess.DEVNULL,capture_output=True,timeout=15,check=True)
+
+
 def receive(cfg, store, action_id, *, enabled=None):
     area = action_area(cfg,action_id)
     _, state = store.read()
@@ -519,7 +579,7 @@ def receive(cfg, store, action_id, *, enabled=None):
                         cfg,area,state,action,head,attribution),
                     verify_finding=lambda state,action,digest:verify_worker_finding(cfg,area,state,action,digest),
                     verify_coaching=lambda action,digest:verify_worker_coaching(cfg,area,digest),
-                    verify_assessment=lambda action,digest,outcome:assess_report(cfg,area,state,action,digest,outcome),
+                    verify_assessment=lambda action,digest,outcome:checked_assessment(cfg,area,state,action,digest,outcome),
                     review_deadline=cfg.get("acknowledgmentDeadlineSeconds") or 1800,premise_config=cfg)
     for op in ("ack","settle"):
         if action["status"] == "settled" or (op == "ack" and action["status"] == "acknowledged"):
@@ -621,6 +681,13 @@ class ReceiptCollector:
                         if action["status"] == status:
                             (area/("received-" + marker)).touch(mode=0o600)
                 self.retry_after.pop(action_id, None)
+            except SettlementRefused as refusal:
+                self.retry_after[action_id] = now + 30
+                print("Worker settlement refused", action_id, file=sys.stderr, flush=True)
+                try:
+                    return_settlement(self.cfg, self.store, area, action_id, str(refusal))
+                except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                    print("Worker refusal pending", action_id, type(error).__name__, file=sys.stderr, flush=True)
             except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 # Diagnostics contain no worker-supplied text, signatures or credentials.
                 self.retry_after[action_id] = now + 30

@@ -51,8 +51,15 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
         measured=ready(binding["root"],issue)
     except (OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
         return missing(error)
-    if not measured["ready"]:
-        return dict(issue=issue,ready=False,next="correct-task-readiness",gaps=measured["gaps"])
+    # A Task whose pull request is already registered resumes that delivery, as selection does. Its parent
+    # Requirement's sizing and review govern only work that has not started.
+    resuming=state.get("migrationInventory",{}).get(str(issue),{}).get("next")=="resume-existing-pr"
+    gaps=[gap for gap in measured.get("gaps",[]) if not (resuming and gap["issue"]!=issue
+          and gap["reason"].startswith("Requirement sizing failed"))]
+    if gaps or not (measured["ready"] or resuming):
+        return dict(issue=issue,ready=False,next="correct-task-readiness",gaps=gaps)
+    if resuming:
+        return dict(issue=issue,ready=True,next="existing-pr-ready")
     if issue<=(state.get("scopeIntake") or {}).get("adoptedBacklog",0):
         # Work that existed when the project first started is adopted on its written readiness; no analyst session is needed.
         return dict(issue=issue,ready=True,next="adopted-task-ready")
@@ -99,7 +106,9 @@ and the default-branch checkout. Check each Task's recorded budget, actual depen
 placement. Use the measured iteration capacity when supplied. Assigned Tasks already occupy their slots.
 An explicitly unmeasured activity has no time estimate. A recorded unmeasured budget is valid.
 The size result establishes actual parent/Task iteration alignment. Capacity is optional for projects
-without a Task cap. A missing optional observation alone is no scope gap. Cite the issue and evidence
+without a Task cap. A missing optional observation alone is no scope gap. The ten-Task limit applies only to
+adding Tasks. A Requirement that already has more than ten direct Tasks is valid as it stands: its Task count
+and size.overLimit are never a gap and never a reason to split. Cite the issue and evidence
 for a scope or dependency that cannot fit. Never turn a slot count into a duration or invent a time estimate.
 Count independently deliverable behaviors. Group assertions that
 jointly establish one named postcondition, including the resources it owns, the cases verifying it,
@@ -117,7 +126,7 @@ gates, complementary work and separate resources do not establish duplicate owne
 When an open Task needs a peer Task's output, verify that input in the registered source. Include the actual
 native edge in prerequisites as {consumer,producer,needs,delivers,input,source}, using the two Task numbers,
 their verbatim written criteria, the concrete input, and a pinned source citation {path,blob,quote} showing use
-of that input. An unrelated experiment cannot delay a confirmed fix. Report an unsupported dependency as a
+of that input. The input must be text that appears character for character inside the quote, such as the identifier itself. An unrelated experiment cannot delay a confirmed fix. Report an unsupported dependency as a
 dependency conflict with both criterion citations. Independent work needs no prerequisite evidence.
 When context.filing has a milestone and labels and a Task genuinely lacks an owner, supply newTasks with
 {title,body,covers:[{criterion,role}]} for each missing atomic Task. Role is implementation or verification for
@@ -143,7 +152,7 @@ Each owner is {outcome,task,criteria:[{original,target}],evidence}. Number the o
 criteria from 1. Target is the written criterion number on the delivery Task. Cite the verification
 for the preserved behavior. Assign each original outcome to one distinct atomic Task and cover every
 original criterion. An absent owner or lost prerequisite keeps the split incomplete. Report only actual mappings.
-For a compound or oversized Requirement, supply requirementSplit when the observed work can be partitioned:
+For a compound Requirement, or one whose work cannot fit its iteration, supply requirementSplit when the observed work can be partitioned:
 one {outcome,criteria:[original criterion numbers],tasks:[existing direct Task numbers]} per sibling under the
 same Feature. Group zero or more Tasks, including closed ones, with the criteria they implement or verify.
 Assign every criterion and every Task exactly once. Keep same-parent Task prerequisites within one group.
