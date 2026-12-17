@@ -269,6 +269,26 @@ def release_absent_qa(cfg,store,receipt,pending,awaiting,clock):
     raise Conflict("QA terminal readback changed")
 
 
+def release_lost_send(cfg,store,receipt,*,find=find_launch,clock=time.time,grace=300):
+    """Close an existing-PR repair whose launch was claimed but never reached Herdr, so the architect can send it again."""
+    from .herdr import worker_launch_parent
+    for _ in range(8):
+        tip,state=store.read()
+        action=state["actions"].get(receipt,{})
+        if (action.get("status")!="reserved" or action.get("transport")!="send-claimed" or action.get("terminal")
+                or not action.get("repairPr") or action.get("epoch")!=state["epoch"]
+                or clock()<action.get("sendClaimedAt",0)+grace
+                or find(receipt,worker_launch_parent(state,receipt),cfg["worktree"]) is not None):
+            return False
+        action.update(status="settled",disposition="not-delivered",transport="exec-refused",settledAt=int(clock()))
+        try:
+            store.append(tip,state)
+            return True
+        except Conflict:
+            continue
+    raise Conflict("lost launch readback changed")
+
+
 class DeliveryWatch:
     def __init__(self,cfg,store,enabled,send,*,director=None,session_timers=None):
         self.cfg,self.store,self.enabled,self.send=cfg,store,enabled,send
@@ -322,6 +342,12 @@ class DeliveryWatch:
                     observe_missing_verdict(self.cfg,self.store,key,self.enabled)
                 except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
                     print("Reviewer readback pending",key,type(error).__name__,file=sys.stderr,flush=True)
+            if row["status"]=="reserved" and row.get("transport")=="send-claimed" and row.get("repairPr"):
+                try:
+                    if release_lost_send(self.cfg,self.store,key):
+                        print("Lost repair launch released",key,file=sys.stderr,flush=True)
+                except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
+                    print("Lost launch readback pending",key,type(error).__name__,file=sys.stderr,flush=True)
             started=row.get("reservedAt",row.get("firstObservedAt"))
             if (self.cfg.get("acknowledgmentDeadlineSeconds") and row["epoch"]==state["epoch"] and row["stage"]!="governor" and row["status"] in {"reserved","launched"} and
                     (started is None or time.time()>=started+self.cfg["acknowledgmentDeadlineSeconds"])):

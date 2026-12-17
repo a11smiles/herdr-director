@@ -29,7 +29,8 @@ class GroupFixture(unittest.TestCase):
         options.setdefault("observe", lambda binding, row: (dict(FRESH), list(WRITTEN)))
         options.setdefault("ready", lambda *_: True)
         options.setdefault("clock", lambda: 1000)
-        binding = options.pop("binding", dict(slug="r", root=self.root))
+        holding = dict(director=dict(settings=dict(holdExistingBacklog=True)))
+        binding = options.pop("binding", dict(slug="r", root=self.root, project=holding))
         return intake_context(dict(machine="m", witness=self.root + "/head"), self.store, binding,
                               dict(iteration="week", issues=rows), [], 1, lambda: True, **options)
 

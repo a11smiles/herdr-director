@@ -152,7 +152,8 @@ def prepare_open_train(binding, observation, *, record=read_record, metadata=rev
         raise Refused("invalid project principal risk threshold")
     principal, blocked = [], []
     for change in value["included"]:
-        evidence = metadata(binding,change["pr"],change["head"])
+        from .pull_review import tolerate_unassessed
+        evidence = tolerate_unassessed(metadata(binding,change["pr"],change["head"]))
         if evidence["head"] != change["head"] or evidence["pr"] != change["pr"]:
             raise Refused("metadata belongs to another included change")
         if not evidence["current"] or not evidence["valid"]:

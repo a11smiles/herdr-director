@@ -149,7 +149,7 @@ class ExistingPlanGateTests(unittest.TestCase):
 
     def test_records_without_a_unique_stored_approval_never_reach_the_verifier(self):
         run = Mock()
-        for records, reason in (([], "no-unique-record"), ([1, 2], "no-unique-record"),
+        for records, reason in (([], "no-record"), ([1, 2], "no-unique-record"),
                                 ([dict(storedApproval=None)], "latest-version-lacks-approval")):
             with self.subTest(reason):
                 result = existing_plan_gate({}, 3, dict(planRecords=records))

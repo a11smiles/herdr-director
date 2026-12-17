@@ -63,3 +63,30 @@ def resolve_verified(binding,action,packet,report,unresolved,fence,*,read=query)
         response=read(["api","graphql","-f","query="+RESOLVE,"-f","id="+thread])
         if response.get("errors") or not observe(thread)["isResolved"]:
             raise Refused("security thread resolution needs readback")
+
+
+ADVISORY=("Advisory finding of the security review that passed this pull request at %s. It does not hold the "
+          "delivery back. Program manager: file it in the backlog if it should be corrected.")
+
+
+def resolve_advisory(binding,pr,head,review,unresolved,fence,*,read=query):
+    """Close the threads a passing security review opened on the head it passed. They advise; they never block."""
+    caller=read(["api","user"])["login"]
+    closed=0
+    for row in unresolved:
+        reply=read(["api","graphql","-f","query="+THREAD,"-f","id="+row["thread"]])
+        node=(reply.get("data") or {}).get("node") or {}
+        pull=node.get("pullRequest") or {}
+        comments=(node.get("comments") or {}).get("nodes") or []
+        if (reply.get("errors") or node.get("isResolved") or not comments or pull.get("number")!=pr
+                or pull.get("headRefOid")!=head or (comments[0].get("author") or {}).get("login")!=caller
+                or str((comments[0].get("pullRequestReview") or {}).get("fullDatabaseId"))!=str(review)):
+            continue
+        fence()
+        if len(comments)==1:
+            read(["api","--method","POST",f'repos/{binding["slug"]}/pulls/{pr}/comments/{comments[0]["fullDatabaseId"]}/replies',
+                  "-f","body="+ADVISORY % head])
+        response=read(["api","graphql","-f","query="+RESOLVE,"-f","id="+row["thread"]])
+        if not response.get("errors"):
+            closed+=1
+    return closed

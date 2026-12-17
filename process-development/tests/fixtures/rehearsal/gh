@@ -208,6 +208,18 @@ def main(argv):
                 flags["--single-select-option-id"][4:].replace("_", " ")
             FIXTURE.write_text(json.dumps(current))
         reply(dict(id=flags["--id"]))
+    if argv[:2] in (["issue", "edit"], ["issue", "comment"]):
+        import fcntl
+        with (FIXTURE.parent / "gh.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            current = json.loads(FIXTURE.read_text())
+            row = next(r for r in current["issues"] if r["number"] == int(argv[2]))
+            if argv[1] == "edit":
+                row["body"] = sys.stdin.read()
+            else:
+                row.setdefault("comments", []).append(argv[argv.index("--body") + 1])
+            FIXTURE.write_text(json.dumps(current))
+        sys.exit(0)
     if argv[:2] == ["issue", "view"]:
         row = issue(int(argv[2]))
         reply(dict(title=row["title"], body=row["body"]))

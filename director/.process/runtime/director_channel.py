@@ -293,11 +293,20 @@ class DirectorChannel:
                     raise Refused("train conflict is delegated to the issue developer")
                 return delegate_repair(self,issue,rejection)
             from .issue_team import team_status
+            if team_status(self,state,issue)["stage"]=="security":
+                if packet.get("role")!=self.cfg["targets"]["security"]["role"]:
+                    raise Refused("existing PR security review requires the configured security role")
+                from .issue_team import delegate_adopted_security
+                return delegate_adopted_security(self,state,issue)
             if team_status(self,state,issue)["stage"]=="conformance":
                 if packet.get("role")!=self.cfg["targets"]["conformance"]["role"]:
                     raise Refused("existing PR conformance requires its assigned reviewer")
                 from .native_review_worker import delegate_adopted
                 return delegate_adopted(self,state,issue)
+            developer=self.cfg["targets"].get("development",{}).get("role")
+            if developer and packet.get("role")==developer:
+                from .review_repair import delegate_ci_repair
+                return delegate_ci_repair(self,issue)
             if packet.get("role") not in (None,self.cfg["targets"]["qa"]["role"]):
                 raise Refused("existing PR evidence is delegated to QA")
             from .reviewer_launch import delegate_existing_qa
@@ -376,7 +385,11 @@ class DirectorChannel:
                     lambda key,parent:find_launch(key,parent,self.cfg["worktree"]))
         if observed["status"]=="reserved" and observed.get("transport")=="not-sent" and self.enabled():
             finding=current.get("qaRejection") or current.get("deliveryRejection") or current.get("conformanceRejection")
-            if finding:
+            finding=finding or current.get("securityRejection")
+            if current.get("ciRejection"):
+                from .review_repair import delegate_ci_repair
+                delegate_ci_repair(self,current["issue"])
+            elif finding:
                 from .review_repair import delegate_criterion_repair
                 delegate_criterion_repair(self,current["issue"],state["actions"][finding])
             elif current.get("repairPr"):

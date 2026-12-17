@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 from .authority import canonical
 from .dispatch import Refused, check_epoch
@@ -15,7 +16,9 @@ from .task_completion import DeliveryCheckFailed, failed_completion_gates, task_
 
 def eligible(pull):
     gate, delivery = pull.get("planGate") or {}, pull.get("delivery") or {}
-    return (gate.get("approved") and gate.get("scope") and gate.get("conforms")
+    planned = gate.get("approved") and gate.get("scope") and gate.get("conforms")
+    # A PR opened before plan records existed has no plan to conform to. Its QA, review and checks still bind it.
+    return ((planned or gate.get("reason")=="no-record")
             and delivery.get("criteria",0)>0 and delivery.get("missingQa")==[]
             and delivery.get("qaWithoutExactHead")==[] and delivery.get("criterionProblems")==[]
             and delivery.get("reviewedHead") and delivery.get("unresolved")==[] and delivery.get("pendingChecks")==[]
@@ -46,6 +49,11 @@ def complete_existing(binding, issue, pull, storage, fence, *, measure=review_pa
             or hashlib.sha256(canonical(task)).hexdigest()!=pull["delivery"]["qaSnapshot"]):
         raise Refused("existing delivery measurements belong to another revision")
     failed = failed_completion_gates(packet)
+    # A PR opened before the process carries no plan, lanes or authorship notes, so its description cannot be
+    # validated after the fact. Its independent QA and security review are the signed actions in the journal.
+    planless = (pull.get("planGate") or {}).get("reason")=="no-record"
+    if planless and "metadata" in failed:
+        failed.remove("metadata")
     # The old workflow's checked criteria and required independent QA matrix are the original handoff.
     # Never synthesize a signed worker receipt from a historical assertion.
     signed=(proof.get("issue")==issue and proof.get("pr")==number and proof.get("head")==head and
@@ -56,7 +64,12 @@ def complete_existing(binding, issue, pull, storage, fence, *, measure=review_pa
             or any(not row["ticked"] or not (task["qaRecords"].get(str(row["number"])) or {}).get("evidence","").startswith(head+" ")
                    for row in task["criteria"])):
         failed.append("original-qa")
-    if packet["metadata"]["evidence"]["risk"]["intermediate"]["verdict"] not in {"passed","not required"}:
+    review = packet["metadata"]["evidence"]["risk"]["intermediate"]["verdict"]
+    recorded = pull.get("securityReview") or {}
+    if planless and review!="not required":
+        if (recorded.get("verdict"),recorded.get("head"),recorded.get("issue"))!=("pass",head,issue):
+            failed.append("security")
+    elif review not in {"passed","not required"}:
         failed.append("security")
     if packet.get("ownerReviewDependencies"):
         failed.append("dependencies")
@@ -80,12 +93,154 @@ def complete_existing(binding, issue, pull, storage, fence, *, measure=review_pa
     return dict(next="complete",pr=number,head=head,status=starting,evidence=receipt)
 
 
-def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_existing):
+def remeasure_approved(cfg,store,binding,snapshot,enabled,*,clock=time.time,refresh=None):
+    """Measure one QA-approved existing PR again, so a delivery that became verifiable is not left waiting."""
+    if refresh is None:
+        from .reviewer_launch import refresh_adopted_qa as refresh
+    waiting=[]
+    for key,entry in snapshot.get("migrationInventory",{}).items():
+        if (entry.get("next")!="resume-existing-pr" or entry.get("verifyCompletion") or key in snapshot.get("tasks",{})
+                or key in snapshot.get("landedTasks",{}) or clock()-entry.get("observedAt",0)<300):
+            continue
+        qa=next((snapshot["actions"][r] for r in reversed(snapshot.get("stages",{}).get(f"{key}/qa",[]))
+                 if (snapshot["actions"][r].get("existingPr"),snapshot["actions"][r].get("inputHead"))==(entry.get("pr"),entry.get("head"))),None)
+        if (qa and qa.get("epoch")==snapshot["epoch"] and qa.get("status")=="settled"
+                and qa.get("disposition")=="approved"):
+            waiting.append((entry.get("observedAt",0),key,qa))
+    if not waiting:
+        return None
+    _,key,qa=min(waiting,key=lambda row:row[:2])
+    try:
+        refresh(cfg,store,binding,qa,enabled)
+    except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+        print(f"Existing Task #{key} measurement pending: {type(error).__name__}",file=sys.stderr,flush=True)
+    return int(key)
+
+
+def owed_security(entry):
+    """Whether this existing PR head still fails its completion on the security gate."""
+    check=entry.get("completionCheck") or {}
+    if entry.get("next")!="resume-existing-pr":
+        return False
+    passed=entry.get("securityReview") or {}
+    # A head that corrects earlier security findings is reviewed again before anything else is measured.
+    if entry.get("securityFindings") and (passed.get("verdict"),passed.get("head"))!=("pass",entry.get("head")) and (
+            passed.get("head")!=entry.get("head")):
+        return True
+    return (check.get("next")=="resolve-existing-pr-gates"
+            and "security" in check.get("failed",[]) and (check.get("pr"),check.get("head"))==(entry.get("pr"),entry.get("head")))
+
+
+def returned_gate(snapshot,key,entry):
+    """The Not Ready verdict that passed every criterion of this completed head and has not been measured again."""
+    lead=snapshot["actions"].get(snapshot.get("issueTeams",{}).get(key),{})
+    verdict=lead.get("reviewVerdict") or {}
+    if ((entry.get("completionCheck") or {}).get("next")=="complete" and verdict.get("status")!="Ready" and verdict.get("action")
+            and (verdict.get("pr"),verdict.get("head"))==(entry.get("pr"),entry.get("head"))
+            and verdict["action"] not in (lead.get("criterionRejection"),lead.get("qaRecheck"),entry.get("gateRechecked"))):
+        return verdict["action"]
+
+
+def close_advisory(store,binding,snapshot,enabled,key,entry,*,inspect=inspect_pull,advise=None):
+    """After a security pass on this head, close the threads that review opened when they are all that fails."""
+    passed=entry.get("securityReview") or {}
+    check=entry.get("completionCheck") or {}
+    if (passed.get("verdict")!="pass" or passed.get("head")!=entry.get("head") or check.get("head")!=entry.get("head")
+            or check.get("failed")!=["threads"] or key in snapshot.get("tasks",{})):
+        return False
+    if advise is None:
+        from .security_threads import resolve_advisory as advise
+    def fence():
+        tip,state=store.read()
+        check_epoch(state,snapshot["epoch"])
+        if not enabled() or state["owner"]!=snapshot["owner"] or state["migrationInventory"].get(key,{}).get("head")!=entry["head"]:
+            raise Refused("existing PR security lost its owner or observed handoff")
+        return tip,state
+    try:
+        if not advise(binding,entry["pr"],entry["head"],passed["review"],inspect(binding,entry["pr"],entry["head"])["unresolved"],fence):
+            return False
+        for _ in range(8):
+            try:
+                tip,state=fence()
+                state["migrationInventory"][key].pop("completionSource",None)
+                store.append(tip,state)
+                return True
+            except Conflict:
+                continue
+    except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+        print(f"Existing Task #{key} advisory threads pending: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
+    return False
+
+
+def record_security(cfg,store,binding,snapshot,enabled,*,review=None,resolve=None,inspect=inspect_pull,advise=None):
+    """Publish each settled security verdict of an existing PR and let its completion be measured again."""
+    if review is None:
+        from .reviewer_launch import run_task_security as review
+    if resolve is None:
+        from .security_threads import resolve_verified as resolve
+    storage=Path(cfg["witness"]).with_suffix(".pr-evidence")
+    changed=False
+    for key,entry in snapshot.get("migrationInventory",{}).items():
+        issue=int(key)
+        settled=[snapshot["actions"][r] for r in snapshot.get("stages",{}).get(f"{key}/security",[])
+                 if snapshot["actions"][r].get("head")==entry.get("head") and snapshot["actions"][r]["status"]=="settled"]
+        changed=close_advisory(store,binding,snapshot,enabled,key,entry,inspect=inspect,advise=advise) or changed
+        if (not owed_security(entry) or key in snapshot.get("tasks",{}) or not settled
+                or ((entry.get("securityReview") or {}).get("action")==settled[-1]["id"]
+                    and (entry["securityReview"].get("verdict")!="fail" or entry.get("securityFindings")))):
+            continue
+        def fence():
+            tip,state=store.read()
+            check_epoch(state,snapshot["epoch"])
+            if not enabled() or state["owner"]!=snapshot["owner"] or state["migrationInventory"].get(key)!=entry:
+                raise Refused("existing PR security lost its owner or observed handoff")
+            return tip,state
+        try:
+            result=review(cfg,store,None,enabled,binding,snapshot,issue,storage,fence,adopted=entry).get("securityReview")
+            if not result:
+                continue
+            action=snapshot["actions"][result["action"]]
+            packet=json.loads(read_plan(storage,action["evidence"]))
+            report=json.loads(read_plan(storage,action["assessment"]))
+            found=[dict(id=action["id"]+"/"+str(index),review=result["review"],head=entry["head"],finding=row)
+                   for index,row in enumerate(report["findings"])]
+            if result["verdict"]=="pass" and packet.get("rechecks"):
+                resolve(binding,action,packet,report,inspect(binding,entry["pr"],entry["head"])["unresolved"],fence)
+            for _ in range(8):
+                try:
+                    tip,state=fence()
+                    state["migrationInventory"][key]["securityReview"]=result
+                    if found:
+                        state["migrationInventory"][key]["securityFindings"]=[*entry.get("securityFindings",[]),*found]
+                    state["migrationInventory"][key].pop("completionSource",None)
+                    store.append(tip,state)
+                    changed=True
+                    break
+                except Conflict:
+                    continue
+        except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+            print(f"Existing Task #{key} security publication pending: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
+    return changed
+
+
+def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_existing,secure=record_security):
     archive=Path(cfg["witness"]).with_suffix(".scope-evidence")
+    if remeasure_approved(cfg,store,binding,snapshot,enabled) is not None:
+        _,snapshot=store.read()
+    if secure(cfg,store,binding,snapshot,enabled):
+        _,snapshot=store.read()
     for key,entry in snapshot.get("migrationInventory",{}).items():
         if not entry.get("verifyCompletion") or key in snapshot.get("tasks",{}) or key in snapshot.get("landedTasks",{}):
             continue
-        if entry.get("completionSource")==entry["evidence"]:
+        passed=entry.get("securityReview") or {}
+        stale=owed_security(entry) and (passed.get("verdict"),passed.get("head"))==("pass",entry.get("head"))
+        # A delivery that failed a gate is measured again every ten minutes: checks finish, threads resolve, rules change.
+        failing=(entry.get("completionCheck") or {}).get("next")=="resolve-existing-pr-gates"
+        retry=failing and time.time()-entry.get("completionCheckedAt",0)>=600
+        # A review that passed every criterion and still said Not Ready named a delivery gate. The completion is
+        # measured and written once more, so the next review sees the gates as they now stand.
+        returned=returned_gate(snapshot,key,entry)
+        if entry.get("completionSource")==entry["evidence"] and not stale and not retry and not returned:
             continue
         def fence():
             tip,state=store.read()
@@ -113,15 +268,20 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
                     pull["signedQa"]=dict(issue=int(key),pr=pull["pr"],head=pull["head"],criteria=qa["criteria"],
                                           receipt=receipt,assessment=qa["assessment"])
                 break
+            if entry.get("securityReview"):
+                pull["securityReview"]=entry["securityReview"]
             outcome=complete(binding,int(key),pull,archive,fence)
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
             # Recovery must retry an interrupted status write even if the issue and PR timestamps did not change.
-            print(f"Existing Task #{key} verification pending: {type(error).__name__}",file=sys.stderr,flush=True)
+            print(f"Existing Task #{key} verification pending: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
             continue
         for _ in range(8):
             try:
                 tip,state=fence()
-                state["migrationInventory"][key].update(completionCheck=outcome,completionSource=entry["evidence"])
+                state["migrationInventory"][key].update(completionCheck=outcome,completionSource=entry["evidence"],
+                                                        completionCheckedAt=int(time.time()))
+                if returned:
+                    state["migrationInventory"][key]["gateRechecked"]=returned
                 store.append(tip,state)
                 break
             except Conflict:

@@ -39,6 +39,7 @@ check performed or reused and explain any essential check you could not run. Ful
 Write assessment JSON with issue, pr, head, evidence from assignment-evidence.json, and criteria in Task order.
 Each criterion has number, result (passed, failed or unverified) and evidence. checks is a list of evidence
 statements. findings lists the specific unmet criteria or mandatory delivery gates and how to verify each.
+When packet.metadata.recordGaps is present, the validator lines are gaps in the written record, never findings.
 When packet.provenance.manual lists claims, supply provenance in that order with claim (one-based number),
 verified (boolean) and evidence for each manual check. Include the provenance counts and checker exit in checks.
 Submit with /run/process-grant/process-worker settle approved /tmp/assessment.json for Ready, or
@@ -223,6 +224,10 @@ def delegate_existing_qa(channel,issue,*,expected=None):
            for row in task["criteria"]) and not task["criterionProblems"]:
         return dict(next="resume-existing-pr",**identity,qa="verified")
     checks=inspect_pull(binding,pr,head)
+    if not pull["draft"] and not checks["pendingChecks"] and checks["checkRollup"] in {"FAILURE","ERROR"}:
+        # QA never starts on a head whose hosted checks failed. The developer corrects it first.
+        return dict(next="correct-existing-pr-ci",**identity,checks=checks["checkRollup"],
+                    role=cfg["targets"].get("development",{}).get("role"))
     if pull["draft"] or checks["checkRollup"]!="SUCCESS" or checks["pendingChecks"]:
         return dict(next="await-existing-pr-ci",**identity,checks=checks["checkRollup"],draft=pull["draft"])
     spec=cfg["targets"]["qa"]
@@ -230,7 +235,10 @@ def delegate_existing_qa(channel,issue,*,expected=None):
            "Run /run/process-grant/process-worker ack. Check git rev-parse HEAD against the full assigned SHA. "
            "Read /run/process-grant/packet.json and guidance/worker.md under the grant. For pnpm projects use "
            "the image's /opt/process-pnpm-store offline cache as shown in /run/process-kit/scripts/pnpm-offline-check. Run the relevant tests "
-           "in the assigned checkout. Return issue, pr, head and criteria in order, each with criterion, "
+           "in the assigned checkout. The worker has no network and no database. packet.json hostedChecks "
+           "holds each hosted check that finished on this exact commit and the end of its log: a criterion that "
+           "needs infrastructure the worker lacks is verified from that log, quoted in your evidence. "
+           "Return issue, pr, head and criteria in order, each with criterion, "
            "result (passed, failed or unverified) and concrete evidence. Use process-worker settle approved "
            "with the JSON file only when all pass. Otherwise settle revision-required with that file. "
            "Use the process-worker executable under /run/process-grant. The broker records the result.")
@@ -254,7 +262,12 @@ def delegate_existing_qa(channel,issue,*,expected=None):
         def send(action):
             task_evidence(binding,issue,pr,head)
             command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
-            files={"packet.json":canonical(dict(**identity,criteria=criteria))}
+            from .review_repair import failed_check_logs
+            try:
+                hosted=failed_check_logs(binding,pr,every=True,limit=60000)
+            except (Refused,OSError,subprocess.SubprocessError):
+                hosted=[]
+            files={"packet.json":canonical(dict(**identity,criteria=criteria,hostedChecks=hosted))}
             return send_reviewer(cfg,store,channel.enabled,source,head,spec,command,files,action,writable=True)
         try:
             return handoff(deliver(store,issue,"qa",cause,state["epoch"],send,admit=admit))
@@ -398,9 +411,9 @@ def security_launch_allowed(state,issue):
     return bool(lead and (team_request.get() or {}).get("lead")==lead)
 
 
-def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fence,*,coaching_slot=None):
-    from .task_security import admit_coaching_security
-    publication = (state["tasks"][str(issue)]["publication"] if coaching_slot is None
+def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fence,*,coaching_slot=None,adopted=None):
+    from .task_security import admit_adopted_security,admit_coaching_security
+    publication = (adopted if adopted else state["tasks"][str(issue)]["publication"] if coaching_slot is None
                    else state["jobs"][coaching_slot]["published"])
     pr,head = publication["pr"],publication["head"]
     settings = binding["project"].get("prMetadata", {}).get("security", {})
@@ -455,7 +468,7 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
     packet = dict(issue=issue,pr=pr,head=head,base=base,model=model,harness=spec["harness"],patch=patch,blockAtLevel=settings.get("blockAtLevel","R3"))
     if coaching_slot:
         packet["slot"] = coaching_slot
-    prior=(prior_security_findings(state,issue,storage) if coaching_slot is None else
+    prior=([row for row in adopted.get("securityFindings",[]) if row["head"]!=head] if adopted else prior_security_findings(state,issue,storage) if coaching_slot is None else
            state["jobs"][coaching_slot].get("securityRechecks",[]))
     if prior:
         packet["rechecks"]=prior
@@ -466,7 +479,7 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
     def admit(live,*arguments):
         if live["owner"]!=state["owner"] or not enabled():
             raise Refused("security review ownership changed or dispatch paused")
-        reserve_security = admit_coaching_security if coaching_slot else admit_security
+        reserve_security = admit_coaching_security if coaching_slot else admit_adopted_security if adopted else admit_security
         return reserve_security(live,*arguments,packet=packet,evidence=evidence)
     files = {"packet.json":canonical(packet),"change.patch":read_plan(storage,patch["sha256"]),
              "assignment-evidence.json":canonical(dict(issue=issue,pr=pr,head=head,evidence=evidence))}

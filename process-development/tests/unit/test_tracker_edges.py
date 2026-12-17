@@ -137,4 +137,4 @@ class TrackerEdgeTests(unittest.TestCase):
                     patch("kit.runtime.settings.project_settings", return_value=dict(tracker=dict(requirementSizing=True))), \
                     patch("kit.runtime.config.project_binding", return_value=dict(slug="r")), \
                     patch("kit.runtime.requirement_size.task_sizing", return_value=None):
-                self.assertEqual(task_readiness(root, 7), dict(issue=7, ready=True, gaps=[], size=None))
+                self.assertEqual(task_readiness(root, 7), dict(issue=7, ready=True, gaps=[], notes=[], size=None))

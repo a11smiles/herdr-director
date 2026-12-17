@@ -201,7 +201,9 @@ class ScheduledReview:
             try:
                 progressed = self.future.result()
             except Exception as error:
-                print("Hourly review preparation pending",type(error).__name__,file=sys.stderr,flush=True)
+                # A refusal is worded by the process itself and names the cause. Other errors may carry private detail.
+                print("Hourly review preparation pending",type(error).__name__,
+                      *([str(error)[:400]] if isinstance(error,Refused) else []),file=sys.stderr,flush=True)
                 progressed = False
             self.future = None
             if not progressed:

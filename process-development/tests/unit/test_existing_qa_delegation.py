@@ -76,7 +76,7 @@ class DelegateExistingQaTests(unittest.TestCase):
         self.delegate(deliver=send_through)
         self.assertEqual(sent, ["terminal"])
         files = reviewer_launch.send_reviewer.call_args.args[7]
-        self.assertEqual(files["packet.json"], canonical(dict(issue=7, pr=4, head=HEAD, criteria=CRITERIA)))
+        self.assertEqual(files["packet.json"], canonical(dict(issue=7, pr=4, head=HEAD, criteria=CRITERIA, hostedChecks=[])))
 
     def test_a_turn_whose_worker_vanished_is_replaced_on_the_same_evidence(self):
         self.delegate()
@@ -90,7 +90,7 @@ class DelegateExistingQaTests(unittest.TestCase):
     def test_every_other_state_hands_the_task_back_without_reserving_a_worker(self):
         verified = dict(self.task, qaRecords={"1": dict(evidence=HEAD + " passed")})
         self.assertEqual(self.delegate(task=verified), dict(next="resume-existing-pr", issue=7, pr=4, head=HEAD, qa="verified"))
-        self.assertEqual(self.delegate(checks=dict(checkRollup="FAILURE", pendingChecks=[]))["next"], "await-existing-pr-ci")
+        self.assertEqual(self.delegate(checks=dict(checkRollup="FAILURE", pendingChecks=[]))["next"], "correct-existing-pr-ci")
         self.assertEqual(self.delegate(checks=dict(checkRollup="SUCCESS", pendingChecks=["QA"]))["next"],
                          "await-existing-pr-ci")
         draft = self.delegate(pulls=[pull(draft=True)])

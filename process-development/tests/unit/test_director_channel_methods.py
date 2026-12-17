@@ -57,8 +57,10 @@ class DispatchTests(ChannelCase):
                 patch("kit.runtime.reviewer_launch.delegate_existing_qa", return_value="qa-started") as qa:
             self.assertEqual(channel.dispatch_member(area, dict(issue=5, nonce="n", role="qa"), state), "qa-started")
             qa.assert_called_once_with(channel, 5)
-            with self.assertRaisesRegex(Refused, "delegated to QA"):
+            with patch("kit.runtime.review_repair.delegate_ci_repair", side_effect=Refused("existing PR evidence is delegated to QA")) as ci, \
+                    self.assertRaisesRegex(Refused, "delegated to QA"):
                 channel.dispatch_member(area, dict(issue=5, nonce="n", role="dev"), state)
+            ci.assert_called_once_with(channel, 5)
 
     def test_a_registered_stage_is_dispatched_with_a_signed_event_and_stops_are_honoured(self):
         channel, broker = self.channel, self.broker

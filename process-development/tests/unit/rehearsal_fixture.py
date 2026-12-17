@@ -61,7 +61,7 @@ class Rehearsal:
         self.env = {}
         self.server = None
 
-    def install(self, *, session_cap=None, cutoff=None, managed=False, hold=False):
+    def install(self, *, session_cap=None, cutoff=None, managed=False, hold=False, dirty=None):
         import datetime
         home, kit = self.home, self.kit
         kit.mkdir(parents=True)
@@ -70,7 +70,10 @@ class Rehearsal:
         self.tools.mkdir()
         for name in ("gh", "hc", "herdr-app"):
             (self.tools / name).symlink_to(FIXTURES / name)
-        self.gh_file.write_text(json.dumps(backlog(datetime.date.today())))
+        board = backlog(datetime.date.today())
+        if dirty:
+            dirty(board)  # the test's own damage to the board: missing lines, other statuses, blocked Tasks
+        self.gh_file.write_text(json.dumps(board))
         self.hc_file.write_text(json.dumps(dict(next=2, terminals=dict(t1=dict(
             address="t1", state="live", cwd=str(self.project), parent=None, name="session", labels={"herdr.space": "s1", "herdr.tab": "s1"},
             argv=["claude"], keep=True, pid=4242, foreground=dict(pid=4242, argv=["claude"]),

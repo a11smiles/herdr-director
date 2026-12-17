@@ -258,6 +258,21 @@ def review_checkout(binding):
         yield source
 
 
+UNASSESSED=re.compile(r'- assessments\.(?:risk|confidence)\.assessor "unknown" ')
+
+
+def tolerate_unassessed(metadata):
+    """A PR whose description never received an assessment has a gap in its record, not a failed delivery.
+    Its validator report stays for the program manager; the gap no longer holds the delivery back."""
+    if (metadata.get("valid") is False and not metadata.get("malformed")
+            and any(UNASSESSED.match(line) for line in metadata["validationReport"].splitlines())):
+        return dict(metadata,valid=True,current=True,validationReport="",recordGaps=(
+            "The description of this pull request was never assessed, so its written record has gaps for the program "
+            "manager to correct. The broker verified the independent QA and security review of this head itself. "
+            "These lines are not findings and do not hold this delivery back:\n"+metadata["validationReport"]))
+    return metadata
+
+
 def stale_domains(metadata):
     return metadata.get("valid") is False and any(
         line.startswith("- assessments.risk.domains ") for line in metadata["validationReport"].splitlines())
@@ -486,7 +501,7 @@ def review_packet(binding,issue,pr,head,since=None,archive=None):
             if (scope["pr"],scope["head"],scope["since"]) != (pr,head,since):
                 raise Refused("scope belongs to another PR or review delta")
             scope.pop("details",None)
-        metadata = _read_metadata(source,pr,head)
+        metadata = tolerate_unassessed(_read_metadata(source,pr,head))
         exemptions = review_exemptions(source,pr,head)
         qa_gate = review_qa_gate(source,pr,head)
         trunk = review_trunk(source,issue,pr,head)

@@ -152,6 +152,9 @@ def reopens(state, issue, stage, cause, previous, *, backlog, approved_correctio
         reopen=True
     if existing_qa and stage=="qa" and previous.get("existingPr") and approved:
         reopen = adopted_qa_reopens(state, issue, cause, previous, existing_qa)
+    if qa_repair and stage=="development" and previous.get("repairPr") and previous["disposition"]=="referred-to-owner":
+        # A referred correction is sent again on the same head once its obstacle is removed. The turn budget bounds it.
+        reopen = cause=="repair-recovery/"+previous["id"]
     if (train_repair or qa_repair) and stage=="development" and previous.get("repairPr") and approved:
         observed = state.get("migrationInventory", {}).get(str(issue), {})
         reopen = (previous["repairPr"] == observed.get("pr") and previous.get("head") == observed.get("head")
@@ -167,15 +170,17 @@ def reopens(state, issue, stage, cause, previous, *, backlog, approved_correctio
     return reopen
 
 
-def reservation_task(state, issue, stage, *, backlog, project_scope, existing_qa, train_repair, repair_worker, qa_repair=False):
+def reservation_task(state, issue, stage, *, backlog, project_scope, existing_qa, train_repair, repair_worker, qa_repair=False,
+                     existing_security=False):
     """The registered task whose frozen history bounds this reservation."""
     task = {} if backlog or project_scope else state.get("tasks", {}).get(str(issue), {})
     migrated=state.get("migrationInventory",{}).get(str(issue))
     if not backlog and not project_scope and not task and migrated:
         task=migrated.get("registration",{})
         repair_choice = stage == "governor" and repair_worker and worker_task(state, issue, repair_worker).get("active") == repair_worker
-        standalone = (existing_qa and stage=="qa") or ((train_repair or qa_repair) and stage=="development") or repair_choice
-        if not standalone and (stage!="delivery-review" or "historyBaseline" not in task):
+        standalone = ((existing_qa and stage=="qa") or ((train_repair or qa_repair) and stage=="development") or repair_choice
+                      or (existing_security and stage=="security"))
+        if not standalone and stage!="delivery-review":
             raise Refused("existing PR requires its original delivery history")
     return task
 
@@ -193,7 +198,8 @@ def stage_turns(state, stage, stage_key, task, *, existing_qa, train_repair, rep
 
 
 def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new_governor_measurement=False,
-            verified_delivery_head=False,iteration_key=None,existing_qa=False,train_repair=False,repair_worker=None,qa_repair=False):
+            verified_delivery_head=False,iteration_key=None,existing_qa=False,train_repair=False,repair_worker=None,qa_repair=False,
+            existing_security=False):
     check_epoch(state, epoch)
     finding=state.get("incidentalFindings",{}).get(cause) if stage=="backlog-filing" and isinstance(cause,str) else None
     backlog=bool(finding and finding["issue"]==issue and finding["status"]=="awaiting-architect")
@@ -227,7 +233,8 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
         if previous["disposition"] in TERMINAL and not reopen:
             raise Refused("stage is closed")
     task = reservation_task(state, issue, stage, backlog=backlog, project_scope=stage=="iteration-conflict-review",
-                            existing_qa=existing_qa, train_repair=train_repair, repair_worker=repair_worker, qa_repair=qa_repair)
+                            existing_qa=existing_qa, train_repair=train_repair, repair_worker=repair_worker, qa_repair=qa_repair,
+                            existing_security=existing_security)
     available = stage_turns(state, stage, stage_key, task, existing_qa=existing_qa, train_repair=train_repair,
                             repair_worker=repair_worker)
     if type(available)!=int or not 0<=available<=5 or len(history)>=available:

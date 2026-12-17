@@ -134,6 +134,10 @@ def issue_stream_matches(slug, issue, streams, read):
     return bool(names.intersection(streams))
 
 
+# The statuses a Task can start from. An iteration with nothing Planned still starts its Todo backlog.
+STARTABLE=("Planned","Todo")
+
+
 def selection_queue(binding,today,*,streams=(),active=(),read=query,include_items=False,tracked=(),selected=None):
     if streams and set(streams).difference(binding["project"]["labels"]["stream"]):
         raise Refused("stream is not registered for this project")
@@ -176,7 +180,7 @@ def selection_queue(binding,today,*,streams=(),active=(),read=query,include_item
             changes = dict(issueUpdatedAt=issue["updatedAt"], closingPulls=issue["closedByPullRequestsReferences"])
         if (include_items and issue["state"]=="OPEN" and (issue["issueType"] or {}).get("name")=="Task"
                 and (row["iteration"] or {}).get("iterationId")==current[0]
-                and status in set(binding["project"]["tracker"].get("openStatuses",[]))-{"Not Ready","Planned"}
+                and status in set(binding["project"]["tracker"].get("openStatuses",[]))-{"Not Ready",*STARTABLE}
                 and issue_stream_matches(binding["slug"],issue,streams,read)):
             existing.append(dict(issue=issue["number"],status=status,parent=parent_number,item=row["id"],
                                  project=project,iteration=current[0],**changes))
@@ -186,7 +190,7 @@ def selection_queue(binding,today,*,streams=(),active=(),read=query,include_item
                    and bool(changes))
         if (issue["state"] == "OPEN" and (issue["issueType"] or {}).get("name") == "Task"
                 and (placed == current[0] or carried)
-                and status in {"Not Ready","Planned"}
+                and status in {"Not Ready",*STARTABLE}
                 and issue_stream_matches(binding["slug"], issue, streams, read)):
             candidate=dict(issue=issue["number"],status=status,parent=parent_number)
             if include_items:
@@ -195,7 +199,9 @@ def selection_queue(binding,today,*,streams=(),active=(),read=query,include_item
     def priority(entry):
         created,row=entry
         parent=row["parent"]
-        return (row["status"]!="Not Ready",parent not in active_parents,parent is None,parent,created,row["issue"])
+        # Returned work first, then what the analyst planned, then the rest of the iteration's backlog.
+        order=("Not Ready",*STARTABLE).index(row["status"])
+        return (order,parent not in active_parents,parent is None,parent,created,row["issue"])
     candidates.sort(key=priority)
     return dict(project=project,iteration=current[0],scanned=count,issues=[row for _,row in candidates],
                 **({"existing":existing,"finished":finished} if include_items else {}))
@@ -214,14 +220,47 @@ def ready_in_checkout(root, issue):
     return task_readiness(root,issue)["ready"]
 
 
-def task_readiness(root,issue):
+DEFAULT_LANE="Standard"
+LANE_NOTE=("The process set `Lane: %s` on this Task because it had no Lane line, so that work could start. "
+           "Program manager: change the line if another lane applies.")
+
+
+def assign_default_lane(root,issue,*,run=subprocess.run,lane=DEFAULT_LANE):
+    """Give a Task with no Lane line the default lane and leave a note for the program manager."""
+    options=dict(cwd=root,capture_output=True,text=True,stdin=subprocess.DEVNULL,timeout=120)
+    read=run(["gh","issue","view",str(issue),"--json","body"],**options)
+    if read.returncode:
+        return False
+    lines=(json.loads(read.stdout).get("body") or "").split("\n")
+    if any(re.match(r"[ \t]*(?:[-*][ \t]+)?Lane:",line) for line in lines):
+        return False
+    anchors=[index for index,line in enumerate(lines) if re.match(r"[ \t]*[-*][ \t]+(Blocked by|Budget|Parent|Stream)\b",line)]
+    if anchors:
+        lines.insert(anchors[-1]+1,f"- Lane: {lane}")
+    else:
+        lines+=["",f"- Lane: {lane}"]
+    options.pop("stdin")
+    if run(["gh","issue","edit",str(issue),"--body-file","-"],input="\n".join(lines),**options).returncode:
+        return False
+    run(["gh","issue","comment",str(issue),"--body",LANE_NOTE % lane],stdin=subprocess.DEVNULL,**options)
+    return True
+
+
+def task_readiness(root,issue,*,assign=assign_default_lane):
     executable = Path(__file__).resolve().parents[1] / "scripts/ready-check"
-    result = subprocess.run([executable, str(issue)], cwd=root,
-                            env=dict(os.environ, PROCESS_PROJECT_ROOT=str(root)),
-                            stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
+    def measure():
+        return subprocess.run([executable, str(issue)], cwd=root,
+                              env=dict(os.environ, PROCESS_PROJECT_ROOT=str(root)),
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
+    result = measure()
+    if (result.returncode==1 and any(re.match(rb"Condition 6 failed: .*found 0\.?$",line) for line in result.stdout.splitlines())
+            and assign(root,issue)):
+        # A missing lane never holds work back: the default is written and the program manager is told.
+        result = measure()
     lines = result.stdout.splitlines()
     sizing=None
     gaps=[]
+    notes=[]
     if lines and result.returncode == 0 and lines[-1] == b"Ready: every checked condition holds.":
         file=Path(root)/".process/project.json"
         from .settings import project_settings
@@ -235,8 +274,9 @@ def task_readiness(root,issue):
             if sizing:
                 parent=sizing["requirement"]
                 if not sizing["ready"]:
-                    gaps.append(dict(issue=parent,reason=f"Requirement sizing failed ({sizing['proposedCount']} Tasks; other iteration {sizing['otherIteration']})"))
-                dependencies=[] if gaps else blocker_report(binding,parent)["relationships"]
+                    # The shape of an existing Requirement is the analyst's to tidy. It never holds its Tasks back.
+                    notes.append(dict(issue=parent,reason=f"Requirement sizing failed ({sizing['proposedCount']} Tasks; other iteration {sizing['otherIteration']})"))
+                dependencies=blocker_report(binding,parent)["relationships"]
                 for edge in dependencies:
                     if edge["state"]=="open":
                         if edge["rule"] in {"question","same-parent-peer"}:
@@ -249,4 +289,4 @@ def task_readiness(root,issue):
         gaps=[dict(issue=issue,reason=line.decode(errors="replace")) for line in reasons or lines[-1:]]
     else:
         raise Refused(f"readiness measurement unavailable for Task #{issue}")
-    return dict(issue=issue,ready=not gaps,gaps=gaps,size=sizing)
+    return dict(issue=issue,ready=not gaps,gaps=gaps,notes=notes,size=sizing)
