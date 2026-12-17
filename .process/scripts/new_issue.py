@@ -1634,8 +1634,7 @@ def new_issue(spec, filed=None,*,question=None):
                 expected["Status"]=actual["Status"]
                 print(CREATED % (number,url),flush=True)
                 return check_fields(number,url,expected,None if target is None else ids[0],target)
-            if actual["Status"] is not None:
-                raise Refusal("Question has an unexpected status")
+            # Any other Status is the board's default for a new item: the Question is finished as Asked below.
         elif spec.kind=="Requirement" and (os.environ.get("PROCESS_DEBT_FINDING") or os.environ.get("PROCESS_PLANNED_REQUIREMENT")):
             planning=os.environ.get("PROCESS_PLANNED_REQUIREMENT")
             record=(broker_requirement(spec,iteration,planning,"create-requirement") if planning else

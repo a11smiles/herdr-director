@@ -39,6 +39,26 @@ class QuestionUnderWorkTests(unittest.TestCase):
             self.place("Task", "Feature")
 
 
+class BoardDefaultTests(unittest.TestCase):
+    def test_a_question_the_board_gave_its_default_status_is_finished_as_asked(self):
+        scripts = Path(settings.__file__).resolve().parents[1] / "scripts"
+        with patch.object(sys, "path", sys.path.copy()), patch.dict(sys.modules):
+            writer = runpy.run_path(str(scripts / "new_issue.py"))
+        settle = Mock(return_value=0)
+        spec = SimpleNamespace(kind="Question", status="Asked", blockers=[], parent=32, body="Which?", body_file="/dev/null")
+        spec._replace = lambda **changed: spec
+        fakes = dict(train_merge_refusal=lambda *a: None, validate_remote=lambda *a: None, read_parent=lambda n: SimpleNamespace(kind="Requirement", number=32),
+                     read_blockers=lambda *a: ([], {}), plan_iteration=lambda *a: ("MVP2", "rule", ("f", "i"), [], None),
+                     removal_lines=lambda *a: [], expected_fields=lambda *a: {},
+                     broker_question=lambda *a: dict(number=518, token="c" * 48), read_back=lambda n: dict(Status="Todo"),
+                     settle=settle, make_links=lambda *a: None, iteration_moves=lambda *a: [])
+        with patch.dict(writer["new_issue"].__globals__, fakes), \
+                patch.object(writer["set_status"], "status_ids", return_value=("p", "s")), patch("builtins.print"):
+            self.assertEqual(writer["new_issue"](spec, question="q"), 0)
+        self.assertEqual(settle.call_args.args[0], 518)
+        self.assertEqual(settle.call_args.args[2].status, "Asked")
+
+
 class IdleLeadTests(unittest.TestCase):
     def test_a_security_verdict_recorded_after_the_lead_went_idle_resumes_it_once(self):
         state = new_state("org/repo")
