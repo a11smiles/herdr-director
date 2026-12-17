@@ -205,6 +205,15 @@ class IssueTeamTests(unittest.TestCase):
             with subprocess.Popen([sys.executable,"-c","import time; time.sleep(2)"]) as child:
                 self.assertEqual(wait_for_assignment(child,area),0)
                 self.assertLess(child.returncode,0)
+        # A team released because its PR waits for the owner gives its grant back the same way.
+        del lead["readyReceipt"]
+        lead["disposition"]="owner-decision"
+        with tempfile.TemporaryDirectory() as tmp,patch("kit.runtime.worker_receipts.release") as release:
+            self.channel.cfg["checkoutRoot"]=tmp
+            area=action_area(self.channel.cfg,lead["id"])
+            (area/"grant").mkdir(parents=True)
+            service(self.channel)
+            release.assert_called_once_with(area,"org/repo",lead["id"])
 
     def test_delayed_self_assignment_wakes_architect_before_any_specialist_settles(self):
         import tempfile
@@ -601,6 +610,18 @@ class TeamAdmissionTests(unittest.TestCase):
             old=admit_team(self.channel,self.state,7,2)
             record_team_verdict(self.state,7,dict(action="review",status="Ready"),approved=True)
             self.assertEqual(admit_team(self.channel,self.state,7,2)["id"],old["id"])
+        with self.subTest('a PR that waits for its owner gets no team until its head moves, then a new one'):
+            self.setUp()
+            del self.state["tasks"]["7"]
+            parked=dict(next="resume-existing-pr",pr=8,head="b"*40,ownerDecision=dict(pr=8,head="b"*40,stage="qa"))
+            self.state["migrationInventory"]={"7":parked}
+            self.state["actions"]["lead"]=dict(id="lead",epoch=2,issue=7,stage="issue-team",status="settled",disposition="owner-decision")
+            self.state["issueTeams"]={"7":"lead"}
+            with self.assertRaisesRegex(Refused,"waits for its owner"):
+                admit_team(self.channel,self.state,7,2)
+            parked.update(head="c"*40)
+            team=admit_team(self.channel,self.state,7,2)
+            self.assertEqual((team["status"],team["id"]!="lead",self.state["issueTeams"]["7"]),("reserved",True,team["id"]))
 
 
 class TeamMailboxTests(unittest.TestCase):

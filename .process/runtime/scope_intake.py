@@ -242,6 +242,14 @@ def carry_history(receipt,previous,inventory,pull,state,issue):
         receipt["securityReview"]=previous["securityReview"]
     if previous.get("gateRechecked") and previous.get("head")==receipt.get("head"):
         receipt["gateRechecked"]=previous["gateRechecked"]
+    if previous.get("ownerTurns"):
+        receipt["ownerTurns"]=previous["ownerTurns"]
+    if previous.get("ownerDecision"):
+        receipt["ownerDecision"]=previous["ownerDecision"]
+        from .owner_park import parked,resume_turns
+        if not parked(receipt):
+            # The head moved while the PR waited for its owner: the park ends with fresh turns.
+            resume_turns(state,issue,receipt)
     if inventory["next"]=="resume-existing-pr":
         from .review_repair import rejection_for_assignment
         rejection = rejection_for_assignment(state, dict(receipt, issue=issue))
@@ -438,6 +446,10 @@ def consider_row(ctx,row):
     if (predates(ctx,issue,task["createdAt"]) or row["status"] not in STARTABLE
             or task["closedByPullRequestsReferences"]["totalCount"]!=0):
         previous=ctx.receipts.get(str(issue),{})
+        from .owner_park import parked
+        if parked(previous) and previous.get("row")==row and not ctx.refresh_pr:
+            # An existing PR that waits for its owner is passed over until its head or its row moves.
+            return None
         if ctx.origin and row["status"]=="Not Ready" and needs_qa_dispatch(ctx.initial,issue,previous):
             return reconcile_scope(ctx,row,task,criteria)
         if task["closedByPullRequestsReferences"]["totalCount"] and (
@@ -512,17 +524,24 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
     imported=import_finished_merge(ctx)
     if imported:
         return imported
+    from .owner_park import parked
+    def waiting(result):
+        # A reconciled existing PR that still waits for its owner is never handed a team: the scan goes on.
+        return bool(result) and result.get("next")=="resume-existing-pr" and parked(result)
     for row in queue.get("existing",[]):
         issue=row["issue"]
         if issue not in claimed and ctx.receipts.get(str(issue),{}).get("row")!=row:
-            return reconcile_scope(ctx,row,*observe(binding,row))
+            result=reconcile_scope(ctx,row,*observe(binding,row))
+            if not waiting(result):
+                return result
     for row in queue["issues"]:
         if row["issue"] in claimed:
             continue
         result=consider_row(ctx,row)
-        if result:
+        if result and not waiting(result):
             return result
-    return settle_scan(ctx)
+    result=settle_scan(ctx)
+    return dict(next="no-eligible-task",iteration=queue["iteration"]) if waiting(result) else result
 
 
 def free_slots(state,capacity):

@@ -35,6 +35,9 @@ def admit_team(channel,state,issue,epoch):
     prior=state.get("migrationInventory",{}).get(str(issue),{})
     if not task.get("scope_evidence") and prior.get("next")!="resume-existing-pr":
         raise Refused("team assignment requires a selected issue")
+    from .owner_park import parked
+    if not task and parked(prior):
+        raise Refused("existing PR waits for its owner: its turn budget is used up")
     previous=state["actions"].get(state.get("issueTeams",{}).get(str(issue)),{})
     if (str(issue) in state.get("landedTasks",{}) or task.get("stage")=="done" or
             (task.get("stage")=="complete" and (previous.get("epoch")!=epoch or previous.get("readyReceipt")))):
@@ -50,6 +53,9 @@ def admit_team(channel,state,issue,epoch):
             key=hashlib.sha256(canonical([key,"transport-retry"])).hexdigest()
         if previous.get("status")=="settled" and previous.get("disposition")=="interrupted":
             key=hashlib.sha256(canonical([key,"replace-exited-lead"])).hexdigest()
+        if previous.get("status")=="settled" and previous.get("disposition")=="owner-decision":
+            # The owner resumed a parked PR: a new team takes the head that ended the park.
+            key=hashlib.sha256(canonical([key,"owner-resumed",prior.get("head")])).hexdigest()
         if previous.get("readyReceipt"):
             from .review_repair import rejection_for_assignment
             rejection=rejection_for_assignment(state,dict(prior,issue=issue))
@@ -476,7 +482,7 @@ def service(channel):
             del channel.mailbox_jobs[key]
     for key in (state or {}).get("issueTeams",{}).values():
         lead=state["actions"][key]
-        if lead.get("readyReceipt") and lead["status"]=="settled":
+        if (lead.get("readyReceipt") or lead.get("disposition")=="owner-decision") and lead["status"]=="settled":
             area=action_area(channel.cfg,key)
             if area.is_dir() and not (area/"received-settle").exists():
                 from .worker_receipts import release_worker_grant
