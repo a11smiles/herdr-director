@@ -22,7 +22,10 @@ class ExistingPullAdmissionTests(unittest.TestCase):
         result = analyst.task_review(dict(machine="m"), store, binding, 7, lambda: True, None, ready=ready, review=review)
         self.assertEqual((result["ready"], result["next"]), (True, "existing-pr-ready"))
         review.assert_not_called()
-        ready.return_value = dict(ready=False, gaps=[dict(issue=7, reason="no lane")])
+        ready.return_value = dict(ready=False, gaps=[dict(issue=2, reason="Requirement sizing failed (11 Tasks; other iteration [9])")])
+        self.assertEqual(analyst.task_review(dict(machine="m"), store, binding, 7, lambda: True, None, ready=ready,
+                                             review=review)["next"], "existing-pr-ready")
+        ready.return_value = dict(ready=False, gaps=[dict(issue=7, reason="no lane"), dict(issue=2, reason="open blocker dependency")])
         self.assertEqual(analyst.task_review(dict(machine="m"), store, binding, 7, lambda: True, None, ready=ready,
                                              review=review)["next"], "correct-task-readiness")
 

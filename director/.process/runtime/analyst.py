@@ -51,11 +51,14 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
         measured=ready(binding["root"],issue)
     except (OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
         return missing(error)
-    if not measured["ready"]:
-        return dict(issue=issue,ready=False,next="correct-task-readiness",gaps=measured["gaps"])
-    if state.get("migrationInventory",{}).get(str(issue),{}).get("next")=="resume-existing-pr":
-        # A Task whose pull request is already registered resumes that delivery, as selection does; the Requirement
-        # review governs only work that has not started.
+    # A Task whose pull request is already registered resumes that delivery, as selection does. Its parent
+    # Requirement's sizing and review govern only work that has not started.
+    resuming=state.get("migrationInventory",{}).get(str(issue),{}).get("next")=="resume-existing-pr"
+    gaps=[gap for gap in measured.get("gaps",[]) if not (resuming and gap["issue"]!=issue
+          and gap["reason"].startswith("Requirement sizing failed"))]
+    if gaps or not (measured["ready"] or resuming):
+        return dict(issue=issue,ready=False,next="correct-task-readiness",gaps=gaps)
+    if resuming:
         return dict(issue=issue,ready=True,next="existing-pr-ready")
     if issue<=(state.get("scopeIntake") or {}).get("adoptedBacklog",0):
         # Work that existed when the project first started is adopted on its written readiness; no analyst session is needed.

@@ -504,6 +504,12 @@ class BrokerRuntime:
 RELEASE_RELOAD_EXIT = 75
 
 
+def installed_manifest(loaded):
+    """The manifest a new release replaces: the installed one when this process runs from its startup snapshot."""
+    from . import _snapshot
+    return Path.home()/".process"/"release-manifest.json" if _snapshot is not None else loaded
+
+
 class ReleaseWatch:
     """End a long-running broker once a new process release is installed under it.
 
@@ -512,14 +518,16 @@ class ReleaseWatch:
     new release."""
 
     def __init__(self, manifest=None, clock=time.monotonic, interval=5):
-        self.manifest = Path(manifest) if manifest else Path(__file__).resolve().parents[1]/"release-manifest.json"
+        loaded = Path(__file__).resolve().parents[1]/"release-manifest.json"
+        self.manifest = Path(manifest) if manifest else installed_manifest(loaded)
         self.clock, self.interval = clock, interval
-        self.baseline = self.digest()
+        # The release this process runs is the one it loaded, which for an installed broker is a private snapshot.
+        self.baseline = self.digest(self.manifest if manifest else loaded)
         self.next_check = clock() + interval
 
-    def digest(self):
+    def digest(self, path=None):
         try:
-            return hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+            return hashlib.sha256((path or self.manifest).read_bytes()).hexdigest()
         except OSError:
             return None
 
