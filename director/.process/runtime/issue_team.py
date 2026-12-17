@@ -122,7 +122,10 @@ def assign(channel,issue,state):
                f"{issue} <role>. If the reply contains assignment, perform that stage yourself. Read its "
                "instructions file and use its grant, outbox and checkout for every stage command. "
                "Read returned evidence, route fixes to development and the corrected head "
-               "back to independent QA. When waiting for a worker, finish this response and stay available "
+               "back to independent QA. Nobody answers questions in this terminal. Send every rejection to "
+               "development again until the broker itself returns route-owner-decision; never hold for a decision "
+               "the broker has not asked for. After filing a product question, continue on its recommended default "
+               "and name that assumption in the plan. When waiting for a worker, finish this response and stay available "
                "for the broker's resume message. Never declare a result for a specialist.")
         args=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         image=cfg["workerImage"]
@@ -439,6 +442,8 @@ def wake_architect(channel,area,state,lead):
     if adopted.get("completionCheck"):
         # The gates an existing PR still fails are the architect's next work.
         wake.append(adopted["completionCheck"])
+    if adopted.get("pr"):
+        # A recorded security verdict opens the lead's next route even when the corrected head has no completion check.
         from .migration_completion import owed_security
         if owed_security(adopted):
             wake.append("security")

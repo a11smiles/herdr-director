@@ -396,7 +396,8 @@ class DebtService:
                 with review_checkout(binding) as source:
                     advance_question_filing(self.cfg,self.store,source,identity,self.enabled,file_native)
             except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
-                print("Product Question filing pending",identity,type(error).__name__,file=sys.stderr,flush=True)
+                print("Product Question filing pending",identity,type(error).__name__,*([str(error)] if isinstance(error,Refused) else []),
+                      file=sys.stderr,flush=True)
         for identity,item in state.get("incidentalFindings",{}).items():
             if item["status"]=="filed":
                 continue
@@ -412,7 +413,8 @@ class DebtService:
                 elif item["status"]=="awaiting-architect":
                     assign_filing(self.cfg,self.store,binding,identity,self.enabled,self.capacity)
             except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
-                print("Backlog filing pending",identity,type(error).__name__,file=sys.stderr,flush=True)
+                print("Backlog filing pending",identity,type(error).__name__,*([str(error)] if isinstance(error,Refused) else []),
+                      file=sys.stderr,flush=True)
 
     def poll(self):
         if time.monotonic()<self.next_at or (self.future and not self.future.done()):

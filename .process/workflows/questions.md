@@ -62,8 +62,8 @@ unchanged, and the comments still carry each answer, follow-up and
      `.claude/scripts/iteration-cascade.sh <issue>` to apply permitted changes. A Question
      moving into the current iteration prevents the entire batch from running.
      A Question whose parent is in the
-     current iteration is refused by `new-issue.sh`: no new work except Tasks
-     is ever added to the current iteration.
+     current iteration is filed there by `new-issue.sh`: a Question is not
+     work, and a Task under work must be able to ask.
      If the Feature step would move an existing Question into the current
      iteration, it stops with exit 3 and names the Question and the created
      Requirement.
