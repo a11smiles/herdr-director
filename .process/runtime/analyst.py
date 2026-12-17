@@ -54,9 +54,14 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
     # A Task whose pull request is already registered resumes that delivery, as selection does. Its parent
     # Requirement's sizing and review govern only work that has not started.
     resuming=state.get("migrationInventory",{}).get(str(issue),{}).get("next")=="resume-existing-pr"
+    # Questions come before work starts. One that is still open, or asked while the Task is under work, never
+    # holds a started Task back from its next stage or from Complete (workflows/questions.md, rule 7).
+    started=resuming or str(issue) in state.get("tasks",{})
+    def asked(gap):
+        return gap["reason"].startswith(("Condition 2 failed: open Questions","open question dependency"))
     gaps=[gap for gap in measured.get("gaps",[]) if not (resuming and gap["issue"]!=issue
-          and gap["reason"].startswith("Requirement sizing failed"))]
-    if gaps or not (measured["ready"] or resuming):
+          and gap["reason"].startswith("Requirement sizing failed")) and not (started and asked(gap))]
+    if gaps or not (measured["ready"] or started):
         return dict(issue=issue,ready=False,next="correct-task-readiness",gaps=gaps)
     if resuming:
         return dict(issue=issue,ready=True,next="existing-pr-ready")

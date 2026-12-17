@@ -24,9 +24,10 @@ class TrainReviewDispatchTests(unittest.TestCase):
 
     def dispatch(self):
         spec = {"harness": "codex", "role": "security", "model": "assigned-model"}
+        self.capacity, self.admit = Mock(return_value=(1, {4})), Mock(return_value={"id": "admitted"})
         return reviewer_launch.deliver_train_review(
-            {}, Mock(), Mock(), Mock(), self.binding, (19, "security", "receipt", 7),
-            Mock(), spec, "inspect the assigned PR", {}, self.head, self.fresh, pr=31)
+            {}, Mock(), self.capacity, Mock(), self.binding, (19, "security", "receipt", 7),
+            self.admit, spec, "inspect the assigned PR", {}, self.head, self.fresh, pr=31)
 
     def test_the_worker_reviews_the_verified_pr_ref_in_a_read_only_checkout(self):
         action = {"id": "assigned-action"}
@@ -37,6 +38,10 @@ class TrainReviewDispatchTests(unittest.TestCase):
         self.assertEqual(self.sender.call_args.args[3:5], (self.source, self.head))
         self.assertEqual(self.sender.call_args.args[-1], action)
         self.assertEqual(self.sender.call_args.kwargs, {"writable": False})
+        # Every issue slot is taken, and the train review is admitted all the same.
+        state = {"actions": {}, "stages": {}, "tasks": {}}
+        self.assertEqual(self.delivery.call_args.kwargs["admit"](state, 19, "security", "receipt", 7), {"id": "admitted"})
+        self.capacity.assert_not_called()
 
     def test_a_changed_pr_head_prevents_worker_reservation(self):
         self.git.side_effect = ["", "b" * 40]

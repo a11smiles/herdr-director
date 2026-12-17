@@ -20,7 +20,14 @@ def registered_models(spec):
     models = spec.get("alternateModels",[])
     if not isinstance(models,list) or any(not isinstance(model,str) or not model.strip() for model in models):
         raise Refused("invalid registered alternate principal models")
-    return list(dict.fromkeys(([spec["model"]] if spec.get("model") else [])+models))
+    found = list(dict.fromkeys(([spec["model"]] if spec.get("model") else [])+models))
+    if not found:
+        # A registration that names no principal model reviews with the shared defaults for its harness.
+        from .settings import shared_settings
+        default = shared_settings().get("stageDefaults",{}).get("principal-review",{})
+        if spec.get("harness") and spec.get("harness")==default.get("harness"):
+            found = list(dict.fromkeys(default.get("models",[])))
+    return found
 
 
 def principal_packet(binding,train,selected,spec,storage,*,read=query):

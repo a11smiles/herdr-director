@@ -25,6 +25,16 @@ class ExistingPullAdmissionTests(unittest.TestCase):
         self.assertEqual(admit()["next"], "existing-pr-ready")
         ready.return_value = dict(ready=False, gaps=[dict(issue=2, reason="Requirement sizing failed (11 Tasks; other iteration [9])")])
         self.assertEqual(admit()["next"], "existing-pr-ready")
+        # A Question asked after the work started never holds the started Task back.
+        asked = [dict(issue=7, reason="Condition 2 failed: open Questions: #9."), dict(issue=2, reason="open question dependency #9")]
+        ready.return_value = dict(ready=False, size=None, gaps=asked)
+        self.assertEqual(admit()["next"], "existing-pr-ready")
+        store.state.update(migrationInventory={}, tasks={"7": dict(stage="completion")})
+        self.assertEqual(admit()["next"], "bug-task-ready")
+        store.state.update(tasks={})
+        with self.assertRaisesRegex(LaunchHeld, "correct-task-readiness .*open Questions: #9"):
+            admit()
+        store.state.update(migrationInventory={"7": dict(next="resume-existing-pr", pr=4)})
         review.assert_not_called()
         ready.return_value = dict(ready=False, gaps=[dict(issue=7, reason="no lane"), dict(issue=2, reason="open blocker dependency")])
         with self.assertRaisesRegex(LaunchHeld, "correct-task-readiness .*no lane.*open blocker"):

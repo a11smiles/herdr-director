@@ -16,6 +16,12 @@ class RegisteredModelTests(unittest.TestCase):
         self.assertEqual(registered_models(dict(model="big", alternateModels=["alt", "big", "alt"])), ["big", "alt"])
         self.assertEqual(registered_models(dict(alternateModels=["alt"])), ["alt"])
         self.assertEqual(registered_models(dict(model="")), [])
+        # A registration with no principal model at all reviews with the shared defaults of its harness.
+        shared = registered_models(dict(harness="claude"))
+        self.assertGreaterEqual(len(shared), 2)
+        self.assertEqual(len(set(shared)), len(shared))
+        self.assertEqual(registered_models(dict(harness="codex")), [])
+        self.assertEqual(registered_models(dict(harness="claude", model="big")), ["big"])
         for bad in ("alt", [" "], [3]):
             with self.subTest(bad=bad), self.assertRaisesRegex(Refused, "invalid registered alternate"):
                 registered_models(dict(model="big", alternateModels=bad))

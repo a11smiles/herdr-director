@@ -519,6 +519,7 @@ class PromotionService:
         if name in {"screen-promotion-inventory","verify-promotion-exemptions"}:
             return self.screen_inventory
         return {"verify-train-matrix":self.verify_train_matrix,"assess-principal-security":self.assess_principal,
+                "select-independent-principal":self.assess_principal,
                 "review-principal-evidence":self.review_principal,"publish-principal-findings":self.publish_principal_findings,
                 "compare-matrix-baseline":self.compare_matrix_baseline,"resolve-matrix-failures":self.resolve_matrix_failures,
                 "verify-baseline-bugs":self.verify_baseline_bugs,"await-baseline-bugs":self.verify_baseline_bugs,
