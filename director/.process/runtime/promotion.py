@@ -179,7 +179,11 @@ def promotion_screen(binding,branch,included,lock,storage,*,queue=train_inventor
     selected = [dict(pr=row["pr"],head=row["head"]) for row in ready["candidates"]]
     with review_checkout(binding) as source:
         result = screen(source,branch,selected,lock) if selected else dict(joined=[],report=None)
-    matched = included==result["joined"]
+    # A rebuilt train keeps its members in the order they joined; the Ready inventory lists them by age. The train
+    # matches when it holds the same heads, in any order.
+    def members(rows):
+        return sorted((row["pr"],row["head"]) for row in rows)
+    matched = members(included)==members(result["joined"])
     return dict(matched=matched,evidence=save_bytes(storage,canonical(dict(ready=ready,screen=result))))
 
 

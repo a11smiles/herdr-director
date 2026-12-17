@@ -155,6 +155,15 @@ class PromotionTests(unittest.TestCase):
             passed = check()
             self.assertTrue(passed["matched"])
             screen.assert_called_once_with(self.binding,self.branch,included,9)
+            # A member that joined a rebuilt train later sits last in its record and first in the inventory.
+            older = dict(pr=3,head="e"*40)
+            screen.return_value = dict(joined=[older,*included],report="joined")
+            self.assertTrue(promotion_screen(self.binding,self.branch,[*included,older],9,Path(tmp),queue=queue,screen=screen)["matched"])
+            self.assertFalse(promotion_screen(self.binding,self.branch,[*included,dict(older,head="f"*40)],9,Path(tmp),
+                                              queue=queue,screen=screen)["matched"])
+            screen.reset_mock()
+            screen.return_value = dict(joined=included,report="joined")
+            check()
             screen.return_value = dict(joined=[],report="verification dropped #12")
             failed = check()
             self.assertFalse(failed["matched"])
