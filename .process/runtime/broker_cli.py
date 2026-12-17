@@ -501,6 +501,38 @@ class BrokerRuntime:
                       {k:destination(cfg,self.store,k) for k in cfg["targets"]}, machine=cfg["machine"], capacity=self.capacity, archive_plan=self.archive_plan, load_finding=self.finding, review_deadline=cfg.get("acknowledgmentDeadlineSeconds") or 1800, **self.evidence)
 
 
+RELEASE_RELOAD_EXIT = 75
+
+
+class ReleaseWatch:
+    """End a long-running broker once a new process release is installed under it.
+
+    The broker imports its runtime lazily and keeps modules loaded for days, so an installed fix would
+    otherwise never take effect. A non-zero exit makes the launch agent start the broker again on the
+    new release."""
+
+    def __init__(self, manifest=None, clock=time.monotonic, interval=5):
+        self.manifest = Path(manifest) if manifest else Path(__file__).resolve().parents[1]/"release-manifest.json"
+        self.clock, self.interval = clock, interval
+        self.baseline = self.digest()
+        self.next_check = clock() + interval
+
+    def digest(self):
+        try:
+            return hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+        except OSError:
+            return None
+
+    def poll(self):
+        if self.baseline is None or self.clock() < self.next_check:
+            return
+        self.next_check = self.clock() + self.interval
+        current = self.digest()
+        if current is not None and current != self.baseline:
+            print("Process release changed; restarting the broker on the new release", file=sys.stderr, flush=True)
+            raise SystemExit(RELEASE_RELOAD_EXIT)
+
+
 class ServeServices:
     """Every poller the serving broker runs, polled and closed in a fixed order."""
 
@@ -536,8 +568,10 @@ class ServeServices:
             return publish(cfg,store,train_enabled,slot,row,action_id)
         self.scheduled_reviews = ScheduledReview(cfg,store,train_enabled,launch=launch_hourly,publish=publish_hourly)
         self.adjudicator = ReviewService(cfg,store,rt.trust,rt.dispatch_on)
+        self.release = ReleaseWatch()
 
     def poll(self):
+        self.release.poll()
         self.collector.poll()
         self.delivery_watch.poll()
         self.director_channel.poll()
