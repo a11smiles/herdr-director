@@ -59,6 +59,13 @@ from .refill import legacy_signal
 from .interrupted_work import deliver as deliver_interrupted_work,verify as verify_interrupted_work
 
 
+# What every developer needs before the first check: the worker's limits and that nobody is watching its terminal.
+DEVELOPER_NOTE=(" The worker has no network. For pnpm projects install from the image's /opt/process-pnpm-store offline "
+                "cache as shown in /run/process-kit/scripts/pnpm-offline-check. Nobody answers questions in this "
+                "terminal, so never wait for an answer or for access. When a check cannot run in this worker, deliver "
+                "the work, settle, and name that check in your report: hosted CI and independent QA run it.")
+
+
 def destination(config,store,stage):
     spec=config["targets"][stage]
     def send(action):
@@ -79,6 +86,8 @@ def destination(config,store,stage):
                  "Provide kind=criterion-gap with the exact criterion or kind=extra-step with the corresponding "
                  "entry from /run/process-grant/review-steps.json, "
                  "plus distinct expected and observed results. Incidental findings go to the architect separately.")
+        if stage=="development":
+            brief+=DEVELOPER_NOTE
         correction = None
         proof_evidence=None
         if action.get("proofEvidence"):

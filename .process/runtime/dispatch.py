@@ -237,7 +237,9 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
                             existing_security=existing_security)
     available = stage_turns(state, stage, stage_key, task, existing_qa=existing_qa, train_repair=train_repair,
                             repair_worker=repair_worker)
-    if type(available)!=int or not 0<=available<=5 or len(history)>=available:
+    # Each incidental finding has its own turns: a Task that reports many findings never closes filing for the rest.
+    used=[key for key in history if state["actions"][key]["cause"]==cause] if backlog else history
+    if type(available)!=int or not 0<=available<=5 or len(used)>=available:
         raise BudgetExhausted("stage limit reached")
     action = {
         "id": action_id,
@@ -245,7 +247,7 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
         "issue": issue,
         "stage": stage,
         "cause": cause,
-        "ordinal": 5 - available + len(history) + 1,
+        "ordinal": 5 - available + len(used) + 1,
         "status": "reserved",
     }
     state["actions"][action_id] = action

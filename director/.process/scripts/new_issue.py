@@ -16,9 +16,9 @@ calendar date; its start day is inside, its end day is not); a date in none is r
 whenever a rule needs the current iteration. iteration_for(kind, labels, parent, ordered, day, counts, cap, tasks) reads
 nothing and returns (the iteration title or None for the backlog, the rule); its rules, first match wins: a Task or
 Question takes its Parent's iteration, whatever the parent's kind (the backlog when it has none), never refused for
-capacity, except that when the parent's iteration is the current one only a Task whose parent is a Requirement is
-placed in it and anything else is refused naming the rule, before the create (a day in no iteration has no
-current iteration, so the parent's iteration stands then); a Feature goes to the backlog (only the product owner
+capacity, except that when the parent's iteration is the current one a Task whose parent is not a Requirement is
+refused naming the rule, before the create (a Question is not work, so it follows its parent there too: a Task under
+work must be able to ask; a day in no iteration has no current iteration, so the parent's iteration stands then); a Feature goes to the backlog (only the product owner
 assigns it an iteration); a Bug goes to current + 2; a Requirement labeled `stream:security` goes to current + 1
 (even with `debt`); one labeled `debt` goes to current + 3; one whose parent is a Feature goes to the Feature's
 iteration when it is after the current one, else to current + 1 (nothing but a Task of a Requirement is added to the current
@@ -265,7 +265,7 @@ TASKS = re.compile(r"[1-9][0-9]{0,8}")
 NO_ROOM = "backlog, no iteration at or after it has room"
 FEATURE_STEP = "a Feature's iteration is its furthest Requirement's"
 QUESTION_STEP = "a Question's iteration is its parent's"
-# The refusal of anything but a Task of a Requirement whose parent is in the current iteration.
+# The refusal of a Task whose parent is in the current iteration and is not a Requirement.
 CURRENT_ONLY = ("%s of #%d: the parent's iteration %s is the current iteration; nothing but a Task of a Requirement "
                 "under work is placed in it, only the product owner adds anything else")
 QUESTION_STATUSES = "Asked, Answered or Resolved"  # the Status a Question holds on the project (.process/workflows/questions.md)
@@ -868,12 +868,12 @@ def iteration_for(kind, labels, parent, ordered, day, counts, cap, tasks):
     considered), the cap and the Tasks the Requirement or Bug holds (None for the other kinds). It reads nothing else:
     the parent and the iterations are read first. The rules, first match wins: a Task or Question takes its parent's
     iteration and is never refused for capacity, but a parent's iteration that is the current one (is_current) is a
-    Refusal naming the rule unless the issue is a Task whose parent is a Requirement; a Bug and each
+    Refusal naming the rule for a Task whose parent is not a Requirement (a Question follows its parent); a Bug and each
     Requirement go to the first iteration with room from their target (with_room); a Feature goes to the backlog."""
     if kind in ("Task", "Question"):
         if parent.iteration is None:
             return None, "%s of #%d, which has no iteration: backlog" % (kind, parent.number)
-        if not (kind == "Task" and parent.kind == "Requirement") and is_current(parent.iteration, ordered, day):
+        if kind == "Task" and parent.kind != "Requirement" and is_current(parent.iteration, ordered, day):
             raise Refusal(CURRENT_ONLY % (kind, parent.number, parent.iteration))
         return parent.iteration, "%s of #%d: the parent's iteration %s; never refused for capacity" % (
             kind, parent.number, parent.iteration)
@@ -1234,8 +1234,8 @@ def plan_iteration(spec, parent):
     project's iterations in order, and the Feature step or None), read before the create after the parent: the Iteration
     field is read once per run, whatever the kind, and its iterations are used unless the kind needs none (a Feature, or
     a Task or Question whose parent has no iteration). A date in no iteration is refused (a Refusal) by the rule that
-    needs the current iteration, before the create, and so is anything but a Task of a Requirement whose parent is in
-    the current iteration. The Feature step is for a Requirement of a Feature that gets an
+    needs the current iteration, before the create, and so is a Task whose parent is in the current iteration
+    and is not a Requirement. The Feature step is for a Requirement of a Feature that gets an
     iteration."""
     field = iteration_field()
     needs_field = not (spec.kind == "Feature" or (spec.kind in ("Task", "Question") and parent.iteration is None))
