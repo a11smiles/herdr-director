@@ -9,6 +9,7 @@ import time
 from .authority import canonical
 from .broker import CapacityFull
 from .dispatch import Refused,check_epoch
+from .journal import Conflict
 from .effects import deliver,send_herdr,team_request
 from .harness import launch_argv
 from .herdr import helper,launch_info,worker_launch_parent
@@ -478,7 +479,8 @@ def service(channel):
     for key,job in list(channel.mailbox_jobs.items()):
         if job.done():
             if job.exception():
-                print("Issue architect mailbox",key,type(job.exception()).__name__,file=sys.stderr,flush=True)
+                print("Issue architect mailbox",key,type(job.exception()).__name__,
+                      str(job.exception()) if isinstance(job.exception(),(Refused,Conflict)) else "",file=sys.stderr,flush=True)
             del channel.mailbox_jobs[key]
     for key in (state or {}).get("issueTeams",{}).values():
         lead=state["actions"][key]

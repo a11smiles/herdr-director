@@ -9,6 +9,12 @@ import re
 import secrets
 import shlex
 import subprocess
+import threading
+import time
+
+
+_HOLD = threading.local()
+HOLD_WAIT = 180
 
 
 class Conflict(RuntimeError):
@@ -173,6 +179,32 @@ class SignedJournal:
             fcntl.flock(lock,fcntl.LOCK_EX)
             yield
 
+    @contextmanager
+    def hold(self):
+        """Keep every other writer of this host out while one slow read, measurement and append runs. Each append
+        waits here, so a writer that measures for longer than the others take between writes still lands."""
+        if self.witness is None or getattr(_HOLD, "held", False):
+            yield
+            return
+        path = self.witness.path
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with path.with_name(path.name+".writer-lock").open("a+b") as lock:
+            # A holder that never returns must not stop the journal: after the wait the writer goes on unheld.
+            deadline = time.monotonic()+HOLD_WAIT
+            while True:
+                try:
+                    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.05)
+            _HOLD.held = True
+            try:
+                yield
+            finally:
+                _HOLD.held = False
+
     def read(self):
         with self._observation_order():
             return self._read_verified()
@@ -198,7 +230,7 @@ class SignedJournal:
         return head, event["state"]
 
     def append(self, parent, state):
-        with self._observation_order():
+        with self.hold(), self._observation_order():
             return self._append_verified(parent,state)
 
     def _append_verified(self, parent, state):

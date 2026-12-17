@@ -44,7 +44,7 @@ def bind_architect(state,action):
 
 def deliver(store, issue, stage, cause, epoch, send, *, admit=reserve,before_admit=None):
     # send is a privileged destination that must enforce epoch fencing at its boundary.
-    for _ in range(8):
+    def attempt():
         revision, state = store.read()
         if state is None:
             raise Refused("project not initialized")
@@ -54,19 +54,30 @@ def deliver(store, issue, stage, cause, epoch, send, *, admit=reserve,before_adm
                 try:
                     store.append(revision,state)
                 except Conflict:
-                    continue
+                    return None
                 raise Refused(refusal)
         existing_ids = set(state["actions"])
         action = admit(state, issue, stage, cause, epoch)
         if action["id"] in existing_ids:
-            break
+            return action
         bind_architect(state,action)
         action.update(transport="not-sent",reservedAt=int(time.time()))
         try:
             store.append(revision, state)
         except Conflict:
-            continue
-        break
+            return None
+        return action
+    hold = getattr(store, "hold", None)
+    for turn in range(8):
+        # An admission that measures for longer than other writers take between their writes never lands on its
+        # own. After one lost turn it keeps the other writers of this host waiting while it measures and writes.
+        if turn and hold:
+            with hold():
+                action = attempt()
+        else:
+            action = attempt()
+        if action is not None:
+            break
     else:
         raise Conflict("project journal busy")
     return send_reserved(store,action["id"],epoch,send)
