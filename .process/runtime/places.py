@@ -72,6 +72,42 @@ def queue_reason(state,route,cap=None,seated=()):
     return "its turn in the repair queue has not come"
 
 
+def ready_place(state,issue,pr,head):
+    """The place of a delivered pull request whose delivery review approved this head, or None when no review has.
+    It waits for the next hourly train build. Once a build that began after the approval has ended, it must be on a
+    train (said elsewhere), taken by that build, or left out of it with a recorded reason: anything else is a defect."""
+    from datetime import datetime,timedelta,timezone
+    approved=[action.get("settledAt") or 0 for action in state.get("actions",{}).values()
+              if action.get("issue")==issue and action.get("stage")=="delivery-review" and action.get("status")=="settled"
+              and action.get("disposition")=="approved" and (action.get("pr"),action.get("head"))==(pr,head)]
+    if not approved:
+        return None
+    since=max(approved)
+    builds=[]
+    for slot,job in state.get("jobs",{}).items():
+        if job.get("job")=="train-build":
+            try:
+                builds.append((datetime.fromisoformat(slot.rsplit("/",1)[-1]).astimezone(timezone.utc),job))
+            except ValueError:
+                continue
+    builds.sort(key=lambda pair:pair[0])
+    later=[(at,job) for at,job in builds if at.timestamp()>=since]
+    if not later:
+        due=(builds[-1][0]+timedelta(hours=1)).strftime(" (%H:%M UTC)") if builds else ""
+        return "ready","Ready: waits for the next train build"+due,None
+    at,job=later[-1]
+    clock=at.strftime("%H:%M UTC")
+    left=[row for row in job.get("excluded",[]) if row.get("pr")==pr or row.get("issue")==issue]
+    if left:
+        return "ready","Ready: left out of the %s train build (%s)"%(clock,left[0].get("reason") or "no reason recorded"),None
+    if any(row.get("pr")==pr for row in job.get("candidates",[])):
+        ended=job.get("result") or job.get("next") or "is under way"
+        return "ready","Ready: the %s train build took it (%s)"%(clock,ended),None
+    if job.get("state")!="complete":
+        return "ready","Ready: the %s train build is reading the board"%clock,None
+    return "none","Ready, and the %s train build neither took it nor recorded why it was left out"%clock,None
+
+
 def task_place(state,issue,*,cap=None,seated=None):
     """(place, detail, position) of one Task's open pull request, or ("none", why, None)."""
     from .director import teamed_issues
@@ -92,7 +128,9 @@ def task_place(state,issue,*,cap=None,seated=None):
         if released and issue in waiting:
             return "queued","released and waits for a free team slot",waiting.index(issue)+1
         if stage in {"complete","done"}:
-            return "delivered","Task complete: waits for its review, Ready and the next train",None
+            sent=task.get("publication") if isinstance(task.get("publication"),dict) else {}
+            return ready_place(state,issue,sent.get("pr"),sent.get("head")) or (
+                "delivered","Task complete: waits for its delivery review",None)
         if stage in PROCESS_STAGES:
             return "process","the process is at "+stage,None
         if issue in seated:
@@ -106,6 +144,10 @@ def task_place(state,issue,*,cap=None,seated=None):
             return "queued","resumed and waits for a free team slot",waiting.index(issue)+1
         if issue in seated:
             return "seated","its team resumes the existing pull request",None
+    done=(entry or {}).get("completionCheck") or {}
+    if entry and done.get("status")=="Complete" and (done.get("pr"),done.get("head"))==(entry.get("pr"),entry.get("head")):
+        return ready_place(state,issue,entry.get("pr"),entry.get("head")) or (
+            "delivered","existing pull request complete at this head: waits for its delivery review",None)
     for route in waiting_routes(state):
         if route["issue"]==issue:
             return "queued",queue_reason(state,route,cap,seated),waiting.index(issue)+1
