@@ -215,7 +215,8 @@ def delegate_security(channel,state,issue):
 def performs_in_lead(targets,stage,lane):
     if stage=="qa":
         return lane=="Trivial"
-    return stage in {"refinement","completion"} and all(
+    # A project that registers no such target runs the stage in its own worker; the lead path never fails on it.
+    return stage in {"refinement","completion"} and stage in targets and "refinement" in targets and all(
         targets[stage].get(field)==targets["refinement"].get(field) for field in ("role","harness","model"))
 
 

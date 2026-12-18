@@ -449,6 +449,9 @@ class ArchitectStageTests(unittest.TestCase):
         for lane in ("Standard","High",None):
             self.assertFalse(performs_in_lead(targets,"qa",lane))
         self.assertFalse(performs_in_lead(targets,"completion","Standard"))
+        # A project that registers no refinement or completion target runs the stage in its own worker.
+        self.assertFalse(performs_in_lead({},"completion","Standard"))
+        self.assertFalse(performs_in_lead(dict(completion={}),"completion","Standard"))
         targets["refinement"].update(harness="claude",model="architect-model")
         targets["completion"]=dict(targets["refinement"])
         self.assertTrue(performs_in_lead(targets,"completion","High"))
