@@ -546,8 +546,11 @@ def record_repair_publication(store, state, action, action_id, publication):
         if (publication=="published" and prior and
                 (prior.get("pr"),prior.get("head"))==(saved.get("repairPr"),saved.get("inputHead"))):
             prior["head"]=saved["head"]
-            prior.pop("planGate",None)
-            prior.pop("delivery",None)
+            # The process moved the head itself: everything measured on the old head goes with it, so the new head
+            # is reviewed and its completion measured from a new registration, never checked against the old archive.
+            from .migration_completion import MEASURED
+            for name in MEASURED:
+                prior.pop(name,None)
         try:
             store.append(tip, current)
             return
