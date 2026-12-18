@@ -13,6 +13,7 @@ from .director import next_bootstrap_cycle
 from .context import stop_guidance
 from .reviews import ReviewStopped
 from .herdr import find_launch,terminal_identity
+from .owner_stop import parked as task_parked
 
 
 def deliver_handoff(channel,owner,epoch,key):
@@ -176,7 +177,7 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
                    key=lambda r:(r.get("transport")!="not-sent",r["id"]))
     waiting=sorted((int(n),t) for n,t in tasks.items() if t.get("scope_evidence") and not t["active"]
                    and t["stage"] not in {"complete","done"} and n not in state.get("landedTasks",{})
-                   and not recovery_owns_stage(state,n,t))
+                   and not recovery_owns_stage(state,n,t) and not task_parked(t))
     wait=False
     if channel.enabled() and selected is None and ongoing and all(r.get("terminal") for r in ongoing):
         cap,live=channel.broker.capacity()

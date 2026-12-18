@@ -94,6 +94,22 @@ class ParkTests(unittest.TestCase):
                                      disposition="revision-required")
         self.assertEqual(closed_stage(state, 7, state["migrationInventory"]["7"]), "development")
 
+    def test_a_correction_the_developer_referred_without_a_change_is_parked_with_its_own_reason(self):
+        state = spent(self.store, stage="development", turns=2, disposition="referred-to-owner", repairPr=81, inputHead=HEAD)
+        entry = state["migrationInventory"]["7"]
+        entry["securityReview"] = dict(action="s", verdict="fail", head=HEAD)
+        state["actions"]["s"] = dict(id="s", issue=7, stage="security", status="settled", assessment="x", head=HEAD, epoch=1,
+                                     disposition="revision-required")
+        self.assertTrue(owner_park.referred(state, 7, entry, "development"))
+        self.assertFalse(owner_park.referred(state, 7, dict(entry, head=NEXT), "development"))
+        self.assertTrue(self.advance())
+        own = self.store.state["migrationInventory"]["7"]["ownerDecision"]
+        self.assertEqual((own["stage"], own["reason"]), ("development", owner_park.REFERRED))
+        self.assertEqual(self.store.state["actions"]["lead"]["disposition"], "owner-decision")
+        body = notice(entry, own, None)
+        self.assertIn("The development worker stopped: it referred the correction without delivering a change.", body)
+        self.assertNotIn("turn budget", body)
+
 
 class NoticeTests(unittest.TestCase):
     def test_the_notice_names_the_security_review_and_is_posted_once_per_head(self):

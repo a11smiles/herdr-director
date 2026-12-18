@@ -152,6 +152,10 @@ def correction_for_head(state,issue,task):
     history=state["stages"].get(f'{issue}/{task["stage"]}',[])
     if task["stage"] not in {"conformance","qa"} or not history or not task.get("artifact"):
         return None
+    from .workflow import carried_review
+    if carried_review(state,issue,task):
+        # The developer referred this rejection and its head goes to review again: it is not corrected a second time.
+        return None
     receipt=history[-1]
     head=state["actions"][task["artifact"]]["head"]
     measurement=task.get("currentMeasurement") or {}

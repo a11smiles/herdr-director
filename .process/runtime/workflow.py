@@ -181,6 +181,45 @@ def authorize_correction(state,issue,correction,head,authorized,epoch):
     return action
 
 
+def forward_referral(state,issue,action):
+    """Carry a development referral on to review when delivered work exists.
+
+    The developer changed nothing and could not show a check. The delivered head is reviewed again with that check
+    named, instead of the Task stopping for its owner. A first turn that delivered nothing, and a delivery-gate
+    correction, have no work to carry and return False."""
+    task=state["tasks"][str(issue)]
+    head=(state["actions"].get(task.get("artifact")) or {}).get("head")
+    if (action["stage"]!="development" or action.get("disposition")!="referred-to-owner" or not head
+            or action.get("inputHead") not in (None,head) or task.get("gateCorrection")
+            or any(row["receipt"]==action["id"] for row in task.get("unverifiedChecks",[]))):
+        return False
+    proof=action.get("proofAssignment") or {}
+    row=dict(receipt=action["id"],head=head,**{name:proof[name] for name in ("check","criterion") if proof.get(name)})
+    task.setdefault("unverifiedChecks",[]).append(row)
+    if task.get("correction"):
+        task.setdefault("resolved",[]).append(task["correction"])
+    task["rechecks"]={stage:action["id"] for stage in ("conformance","qa")}
+    if task.get("publication"):
+        task["rechecks"]["completion"]=action["id"]
+    task.update(stage=NEXT["development"],correction=None,active=None)
+    stop=task.get("reviewStop")
+    if stop and stop["stage"]==task["stage"]:
+        # The stopped review takes this same head once more, by the process's own forward default.
+        task.update(reviewPermit={"receipt":stop["receipt"],"candidate":head},forwardPermit=stop["receipt"])
+    restore_inherited_stop(state,issue)
+    state.get("reviewAssignments",{}).pop(action["id"],None)
+    return True
+
+
+def carried_review(state,issue,task):
+    """The checks a development referral carried to the review this Task's stage still owes on its delivered head."""
+    stage=task.get("stage")
+    receipt=task.get("rechecks",{}).get(stage) if stage in ("conformance","qa") else None
+    head=(state["actions"].get(task.get("artifact")) or {}).get("head")
+    rows=[row for row in task.get("unverifiedChecks",[]) if row["receipt"]==receipt and row.get("head")==head]
+    return dict(stage=stage,head=head,receipt=receipt,checks=rows) if rows and not task.get("active") else None
+
+
 def finish_stage(state,issue,action_id,epoch,outcome):
     task=current(state,issue)
     if task["active"]!=action_id:raise Refused("action is not the current stage")
@@ -195,5 +234,5 @@ def finish_stage(state,issue,action_id,epoch,outcome):
                 task["rechecks"]["completion"]=action_id
         task.update(stage=NEXT[action["stage"]],correction=None)
         restore_inherited_stop(state,issue)
-    elif action["disposition"] in ("exhausted","referred-to-owner"):
+    elif action["disposition"] in ("exhausted","referred-to-owner") and not forward_referral(state,issue,action):
         task["stage"]="owner-decision"

@@ -10,6 +10,8 @@ from .journal import Conflict
 
 MARK="<!-- process-owner-decision pr=%d head=%s -->"
 WORK=("development","conformance","qa","security")
+LIMIT="stage limit reached"
+REFERRED="it referred the correction without delivering a change"
 
 
 def parked(entry):
@@ -44,7 +46,15 @@ def closed_stage(state,issue,entry):
         return None
     history=state.get("stages",{}).get(f"{issue}/{stage}",[])
     spent=bool(history) and state["actions"][history[-1]].get("disposition")=="exhausted"
-    return stage if spent or exhausted_stages(state,entry.get("registration",{}),issue,[stage]) else None
+    return stage if spent or referred(state,issue,entry,stage) or exhausted_stages(state,entry.get("registration",{}),issue,[stage]) else None
+
+
+def referred(state,issue,entry,stage):
+    """Whether the developer referred the correction of this PR head without a change, which no further turn resolves."""
+    history=state.get("stages",{}).get(f"{issue}/{stage}",[])
+    last=state["actions"][history[-1]] if history else {}
+    return (stage=="development" and last.get("status")=="settled" and last.get("disposition")=="referred-to-owner"
+            and (last.get("repairPr"),last.get("inputHead"))==(entry.get("pr"),entry.get("head")))
 
 
 def last_rejection(state,issue):
@@ -70,8 +80,9 @@ def resume_turns(state,issue,entry):
 def notice(entry,own,rejection):
     head=own["head"]
     lines=[MARK%(own["pr"],head),"",
-           f"Product owner: work on PR #{own['pr']} stopped at `{head[:12]}`. The {own['stage']} turn budget for this Task is used up "
-           f"({own['reason']})."]
+           f"Product owner: work on PR #{own['pr']} stopped at `{head[:12]}`. "+
+           (f"The {own['stage']} turn budget for this Task is used up ({own['reason']})." if own["reason"]==LIMIT
+            else f"The {own['stage']} worker stopped: {own['reason']}.")]
     if rejection:
         review=(entry.get("securityReview") or {})
         detail=f", review {review['review']}" if review.get("action")==rejection["id"] and review.get("review") else ""
@@ -150,7 +161,8 @@ def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=li
                 continue
             rejection=last_rejection(snapshot,issue)
             def park(state,live):
-                live["ownerDecision"]=dict(pr=entry["pr"],head=entry["head"],stage=stage,reason="stage limit reached",
+                live["ownerDecision"]=dict(pr=entry["pr"],head=entry["head"],stage=stage,
+                                           reason=REFERRED if referred(state,issue,entry,stage) else LIMIT,
                                            at=int(clock()),**({"rejection":rejection["id"]} if rejection else {}))
                 lead=state["actions"].get(state.get("issueTeams",{}).get(key))
                 if lead and lead["epoch"]==state["epoch"] and lead["status"]!="settled":

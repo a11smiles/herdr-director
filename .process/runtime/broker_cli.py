@@ -5,6 +5,7 @@ import json
 import hashlib
 from pathlib import Path
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -63,7 +64,36 @@ from .interrupted_work import deliver as deliver_interrupted_work,verify as veri
 DEVELOPER_NOTE=(" The worker has no network. For pnpm projects install from the image's /opt/process-pnpm-store offline "
                 "cache as shown in /run/process-kit/scripts/pnpm-offline-check. Nobody answers questions in this "
                 "terminal, so never wait for an answer or for access. When a check cannot run in this worker, deliver "
-                "the work, settle, and name that check in your report: hosted CI and independent QA run it.")
+                "the work, settle, and name that check in your report: hosted CI and independent QA run it. A missing "
+                "tool, SDK, service or network is never a reason to settle referred-to-owner.")
+UNAVAILABLE_PROOF=(" When this worker cannot run that check at all, submit settle approved <proof.json> holding "
+                   "assignment, command and unavailable, one sentence naming what is missing here, in place of red "
+                   "and green. The reviewers receive it and the Task moves on.")
+UNAVAILABLE_REVIEW=(" When it holds unavailable in place of red and green, the developer's worker could not run the "
+                    "check. Run it when this worker can. Otherwise judge the criterion from the delivered change and "
+                    "the checks that do run, name the check as not run in your report, and never reject for the "
+                    "missing run alone: hosted CI and the release build run it.")
+
+
+def check_names(rows):
+    names=sorted({row["check"] for row in rows if re.fullmatch(r"[A-Za-z0-9._-]{1,80}",str(row.get("check") or ""))})
+    return "the check "+", ".join(names) if names else "the check the last review asked for"
+
+
+def unshown_note(rows):
+    """Tell a developer which check an earlier turn could not run here, so it corrects the finding and never refers."""
+    return (f" An earlier turn could not run {check_names(rows)} in this worker image, and the reviewers know. Correct "
+            "the assigned finding in the code and its tests, do not try to prove that check here, and never settle "
+            "referred-to-owner for it.")
+
+
+def unverified_note(rows):
+    """Tell a reviewer which checks the developer could not show, so the missing run is judged and never re-litigated."""
+    named=check_names(rows)
+    return (f" The developer's worker could not run {named}. Run it when this "
+            "worker can. Otherwise judge the criterion from the delivered change and the checks that do run, name the "
+            "check as not run in your report, and never reject for the missing run alone: hosted CI and the release "
+            "build run it.")
 
 
 def destination(config,store,stage):
@@ -93,9 +123,15 @@ def destination(config,store,stage):
         if action.get("proofEvidence"):
             proof_evidence=read_plan(Path(config["witness"]).with_suffix(".review-evidence"),action["proofEvidence"])
             brief+=" Read proof-evidence.json. Reproduce its observation on the assigned head. Keep any probe deadline separate from product behavior."
+            brief+=UNAVAILABLE_REVIEW
+        if stage in {"conformance","qa"} and action.get("unverifiedChecks"):
+            brief+=unverified_note(action["unverifiedChecks"])
+        if stage=="development" and action.get("unverifiedChecks"):
+            brief+=unshown_note(action["unverifiedChecks"])
         if action.get("proofAssignment"):
             purpose=action["proofAssignment"]["purpose"]
             brief+=f" Read proof-assignment.json. Its purpose is {purpose}. Submit settle approved <proof.json> with the red and green observations described in worker.md."
+            brief+=UNAVAILABLE_PROOF
         qa = None
         lane = None
         prior_handoff = None

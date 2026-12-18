@@ -39,6 +39,9 @@ def admit_team(channel,state,issue,epoch):
     from .owner_park import parked
     if not task and parked(prior):
         raise Refused("existing PR waits for its owner: its turn budget is used up")
+    from .owner_stop import parked as task_parked
+    if task_parked(task):
+        raise Refused("Task waits for its owner: its team was released")
     previous=state["actions"].get(state.get("issueTeams",{}).get(str(issue)),{})
     if (str(issue) in state.get("landedTasks",{}) or task.get("stage")=="done" or
             (task.get("stage")=="complete" and (previous.get("epoch")!=epoch or previous.get("readyReceipt")))):
@@ -212,7 +215,8 @@ def delegate_security(channel,state,issue):
 def performs_in_lead(targets,stage,lane):
     if stage=="qa":
         return lane=="Trivial"
-    return stage in {"refinement","completion"} and all(
+    # A project that registers no such target runs the stage in its own worker; the lead path never fails on it.
+    return stage in {"refinement","completion"} and stage in targets and "refinement" in targets and all(
         targets[stage].get(field)==targets["refinement"].get(field) for field in ("role","harness","model"))
 
 
@@ -289,6 +293,15 @@ def team_status(channel,state,issue):
     if (not next_action and stage in {"await-publication-verification","security"} and not task
             and prior.get("completionCheck",{}).get("next")=="resolve-existing-pr-gates"):
         next_action=prior["completionCheck"]
+    from .workflow import carried_review
+    carried=carried_review(state,issue,task) if task else None
+    if not next_action and carried:
+        names=", ".join(sorted(row["check"] for row in carried["checks"] if row.get("check"))) or "the check the last review asked for"
+        next_action=dict(next="dispatch-review-of-delivered-head",issue=issue,stage=carried["stage"],head=carried["head"],
+                         unverifiedChecks=carried["checks"],
+                         reason=f"The developer's worker could not run {names} and it delivered no further change. "
+                                f"Dispatch {carried['stage']} on this head now; do not dispatch development. The reviewer "
+                                "is told which check was not shown.")
     if not next_action and stage=="development" and not task.get("active") and (task.get("launchAdmission") or {}).get("requiresStart"):
         next_action=development_handoff(task,issue,role)
     return dict(issue=issue,stage=stage,role=role,
@@ -445,6 +458,17 @@ def wake_architect(channel,area,state,lead):
     if task.get("reviewRoute") or task.get("reviewPermit"):
         # A ruling on a stopped review, or a permit to review the corrected candidate, is the lead's cue to dispatch.
         wake.append([task.get("reviewRoute"),task.get("reviewPermit")])
+    from .workflow import carried_review
+    carried=carried_review(state,lead["issue"],task) if task else None
+    if carried:
+        # A referral carried forward is the lead's cue to dispatch the review of the delivered head.
+        wake.append(["carried-review",carried["stage"],carried["receipt"]])
+    elif task.get("unverifiedChecks") and not task.get("active"):
+        from .director_channel import correction_for_head
+        owed=correction_for_head(state,lead["issue"],task)
+        if owed:
+            # The carried head was rejected after all: the correction is the lead's cue to dispatch development.
+            wake.append(["correct-after-carried-review",owed])
     adopted=state.get("migrationInventory",{}).get(str(lead["issue"]),{})
     gate=adopted.get("planGate")
     if gate:
@@ -490,6 +514,11 @@ def service(channel):
         if (lead.get("readyReceipt") or lead.get("disposition")=="owner-decision") and lead["status"]=="settled":
             area=action_area(channel.cfg,key)
             if area.is_dir() and not (area/"received-settle").exists():
+                if lead.get("disposition")=="owner-decision":
+                    # A parked Task leaves no session open: its lead's terminal closes before the grant is released.
+                    from .owner_stop import close_lead
+                    if not close_lead(channel.cfg,state,lead):
+                        continue
                 from .worker_receipts import release_worker_grant
                 release_worker_grant(area,channel.cfg["project"],key)
                 (area/"received-settle").touch(mode=0o600)

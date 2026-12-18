@@ -1,0 +1,223 @@
+"""End every registered Task that reached owner-decision the same way.
+
+A development referral with delivered work goes on to review. Any other stop parks the Task: its lead is settled and
+its terminal closed, its slot goes to other work, the issue gets one notice, and one Alert asks its owner only when
+an answer is what resumes it."""
+import hashlib
+import subprocess
+import sys
+import time
+
+from .authority import canonical
+from .dispatch import Refused,check_epoch,exhausted_stages
+from .journal import Conflict
+from .owner_park import post_notice
+
+
+MARK="<!-- process-owner-stop receipt=%s -->"
+RESUME,HOLD="resume-with-five-more-turns","keep-parked"
+WORK=("refinement","plan","development","conformance","qa","completion")
+STOPPED=frozenset(("exhausted","referred-to-owner"))
+
+
+def parked(task):
+    """Whether this registered Task waits for its owner with its team released."""
+    return bool(task) and task.get("stage")=="owner-decision" and bool(task.get("ownerDecision"))
+
+
+def stopping_action(state,issue,task):
+    """The settled turn that stopped this Task, or None when no turn of its own did."""
+    named=state["actions"].get(task.get("exhaustedLaunch"))
+    if named:
+        return named
+    rows=[state["actions"][key] for stage in WORK for key in state.get("stages",{}).get(f"{issue}/{stage}",[])]
+    rows=[row for row in rows if row.get("status")=="settled" and row.get("disposition") in STOPPED]
+    return max(rows,key=lambda row:(row.get("settledAt",0),row.get("ordinal",0))) if rows else None
+
+
+def describe(state,issue,task,last,now):
+    """What stopped the Task, where it resumes, and whether an answer from its owner is what moves it."""
+    gate=task.get("gateDecision")
+    stage=last["stage"] if last else "plan" if not task.get("approvedPlan") else "development"
+    # A refinement draft is a turn of the plan stage.
+    back="plan" if stage=="refinement" else stage
+    receipt=last["id"] if last else hashlib.sha256(canonical([state["project"],issue,"owner-stop",state["epoch"]])).hexdigest()
+    if gate:
+        # The delivery gate has its own Alert, and a hold the owner chose stays until the owner moves the PR.
+        answered=bool(gate.get("ownerAnswer"))
+        reason="you kept the delivery hold" if answered else "the published delivery gate needs your decision: "+str(gate.get("reason"))
+        return dict(stage="completion",resume="completion",receipt=gate.get("digest") or receipt,reason=reason,ask=False,
+                    gate=True,at=now)
+    if not last:
+        reason="automatic plan review used all its turns" if stage=="plan" else "no turn is left to continue it"
+    elif last.get("disposition")=="referred-to-owner":
+        reason=("the reviewer session ended without a verdict" if last.get("missingVerdict")
+                else f"the {stage} worker referred it without delivering a change")
+    elif last.get("interruptedEvidence") or task.get("interruptedWorker")==last["id"]:
+        reason="the developer session was interrupted on its last turn"
+    elif task.get("exhaustedLaunch")==last["id"]:
+        reason=f"the {stage} worker could not be launched on its last turn"
+    else:
+        reason=f"the {stage} turn budget is used up"
+    return dict(stage=stage,resume=back,receipt=receipt,reason=reason,ask=True,at=now)
+
+
+def forward_or_park(state,issue,task,now):
+    """Carry the Task forward when its stop is a development referral with delivered work, else park it."""
+    from .workflow import forward_referral
+    last=stopping_action(state,issue,task)
+    if last and last["stage"]=="development" and last.get("disposition")=="referred-to-owner" and forward_referral(state,issue,last):
+        return
+    if (last and last.get("missingVerdict") and not task.get("gateDecision")
+            and not exhausted_stages(state,task,issue,[last["stage"]])):
+        # A reviewer session that ended without a verdict is no decision for the owner: the review runs again
+        # within the stage's turn budget.
+        task.update(stage=last["stage"],active=None,ownerReopened=[last["id"]])
+        state.get("reviewAssignments",{}).pop(last["id"],None)
+        return
+    own=task["ownerDecision"]=describe(state,issue,task,last,now)
+    # The Alert and the notice carry this stop; the Director is not reminded of a Task that has no team.
+    state.get("reviewAssignments",{}).pop(own["receipt"],None)
+    lead=state["actions"].get(state.get("issueTeams",{}).get(str(issue)))
+    if lead and lead["epoch"]==state["epoch"] and lead["status"]!="settled":
+        lead.update(status="settled",disposition="owner-decision")
+
+
+def notice(own):
+    lines=[MARK%own["receipt"],"",f"Product owner: work on this Task stopped at {own['stage']}: {own['reason']}.",
+           "The team has been released and its slot went to other work."]
+    if own.get("ask"):
+        lines.append("Answer the Alert for this Task in Herdr: one answer resumes it with five more turns in each used-up "
+                     "stage, the other keeps it parked.")
+    elif own.get("gate"):
+        lines.append("The delivery-gate decision for its PR moves it on.")
+    return "\n".join(lines)
+
+
+def packet(state,issue,task,own):
+    evidence=(f"Task #{issue} stopped at {own['stage']} (receipt {own['receipt'][:12]}). {RESUME} gives every used-up stage "
+              f"five more turns and assigns a new team. {HOLD} leaves it parked with no team.")
+    return dict(project=state["project"],issue=issue,action="owner-stop/"+own["receipt"],category="implementation",
+                criteria=task.get("criteria",[]),risk="unknown",options=[RESUME,HOLD],evidence=evidence,
+                measurement=hashlib.sha256(evidence.encode()).hexdigest())
+
+
+def question(cfg,store,state,issue,task,own):
+    from .alerts import queue_question
+    return queue_question(cfg,store,state["epoch"],packet(state,issue,task,own),
+                          dict(route="owner",reason=f"Task #{issue} is parked: {own['reason']}"))
+
+
+def stale(state,rec,details):
+    """An owner-stop Alert is current only while the Task is parked on the stop it names."""
+    if not details["action"].startswith("owner-stop/"):
+        return False
+    task=state.get("tasks",{}).get(str(rec["issue"])) or {}
+    own=task.get("ownerDecision") or {}
+    return not parked(task) or details["action"]!="owner-stop/"+str(own.get("receipt"))
+
+
+def resume(state,issue,task):
+    """Return a parked Task to the stage that stopped it, with five more turns in each used-up stage."""
+    own=task.pop("ownerDecision")
+    turns=dict(task.get("ownerTurns",{}))
+    reopened=[]
+    for stage in WORK:
+        key=f"{issue}/{stage}"
+        history=state.get("stages",{}).get(key,[])
+        last=state["actions"][history[-1]] if history else {}
+        if last.get("disposition") in STOPPED:
+            reopened.append(last["id"])
+        if last.get("disposition")=="exhausted" or exhausted_stages(state,task,issue,[stage]):
+            used=len(history)+state.get("nativeReviewCharges",{}).get(key,0)
+            base=task.get("historyBaseline",{}).get("remaining",{}).get(stage,5)
+            turns[stage]=max(turns.get(stage,0),used+5-base)
+    if turns:
+        task["ownerTurns"]=turns
+    task.update(stage=own.get("resume",own["stage"]),active=None,ownerReopened=reopened)
+    task.pop("exhaustedLaunch",None)
+    state.get("reviewAssignments",{}).pop(own["receipt"],None)
+    recall_team(state,issue)
+
+
+def recall_team(state,issue):
+    """Have the team service replace the released lead through the normal team admission."""
+    lead=state["actions"].get(state.get("issueTeams",{}).get(str(issue)))
+    if lead and lead["epoch"]==state["epoch"] and lead["status"]=="settled" and lead.get("disposition")=="owner-decision":
+        lead["disposition"]="interrupted"
+
+
+def moved_on(state,issue,task):
+    """Another route moved a parked Task on: its park ends and a later stop is described and told afresh."""
+    task.pop("ownerDecision",None)
+    recall_team(state,issue)
+
+
+def apply(state,rec,details,task,answer):
+    """Route the owner's answer to a parked Task: resume it, or record that it stays parked."""
+    if stale(state,rec,details) or not details["action"].startswith("owner-stop/") or answer not in details["options"]:
+        return
+    if answer==RESUME:
+        resume(state,rec["issue"],task)
+    else:
+        task["ownerDecision"]["held"]=True
+    rec["applied"]=True
+
+
+def close_lead(cfg,state,lead,*,run=subprocess.run):
+    """Close the released lead's own terminal, found by its launch label, so no session idles. True once none is open."""
+    from .herdr import launch_info,worker_launch_parent
+    try:
+        info=launch_info(lead["id"],worker_launch_parent(state,lead["id"]),cfg["worktree"],run)
+    except (OSError,KeyError,ValueError,RuntimeError,subprocess.SubprocessError):
+        return False
+    if info is None:
+        return True
+    if lead.get("terminal") not in (None,info["address"]):
+        return False
+    for verb in ("kill","rm") if info.get("state")!="finished" else ("rm",):
+        run(["hc",verb,info["address"]],text=True,capture_output=True,timeout=15)
+    return True
+
+
+def _write(store,snapshot,enabled,key,task,change):
+    for _ in range(8):
+        tip,state=store.read()
+        check_epoch(state,snapshot["epoch"])
+        if not enabled() or state["owner"]!=snapshot["owner"] or state.get("tasks",{}).get(key)!=task:
+            return False
+        change(state,state["tasks"][key])
+        try:
+            store.append(tip,state)
+            return True
+        except Conflict:
+            continue
+    return False
+
+
+def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,clock=time.time):
+    """Move every Task at owner-decision one step: forward or park it, post its notice, then queue its Alert."""
+    changed=False
+    for key,task in snapshot.get("tasks",{}).items():
+        issue=int(key)
+        try:
+            if task.get("stage")!="owner-decision":
+                if task.get("ownerDecision"):
+                    changed|=_write(store,snapshot,enabled,key,task,lambda state,live:moved_on(state,issue,live))
+                continue
+            if task.get("active") or key in snapshot.get("landedTasks",{}):
+                continue
+            own=task.get("ownerDecision")
+            if not own:
+                changed|=_write(store,snapshot,enabled,key,task,lambda state,live:forward_or_park(state,issue,live,int(clock())))
+            elif not own.get("noticed"):
+                post(binding,issue,notice(own))
+                changed|=_write(store,snapshot,enabled,key,task,lambda state,live:live["ownerDecision"].update(noticed=True))
+            elif own.get("ask") and not own.get("question"):
+                asked=ask(cfg,store,snapshot,issue,task,own)
+                if asked:
+                    changed|=_write(store,snapshot,enabled,key,task,
+                                    lambda state,live:live["ownerDecision"].update(question=asked))
+        except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+            print(f"Task #{key} owner decision pending: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
+    return changed

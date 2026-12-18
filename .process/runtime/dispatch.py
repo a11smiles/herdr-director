@@ -7,7 +7,8 @@ import json
 def owner_turns(state,issue,stage):
     """Turns added to a stage of an existing PR each time its owner resumed it after the stage ran out."""
     if str(issue) in state.get("tasks",{}):
-        return 0
+        # A registered Task its owner resumed from a park carries its own added turns.
+        return state["tasks"][str(issue)].get("ownerTurns",{}).get(stage,0)
     return state.get("migrationInventory",{}).get(str(issue),{}).get("ownerTurns",{}).get(stage,0)
 
 
@@ -173,6 +174,14 @@ def reopens(state, issue, stage, cause, previous, *, backlog, approved_correctio
             and approved):
         reopen=True
     if stage in REOPENING_REVIEWS and verified_delivery_head and approved:
+        reopen = True
+    if (approved_correction is True and stage=="development" and cause.startswith("correction/")
+            and previous["disposition"]=="referred-to-owner"
+            and any(row["receipt"]==previous.get("id") for row in task.get("unverifiedChecks",()))):
+        # The referral was carried to review. A later rejection is corrected like any other.
+        reopen = True
+    if previous.get("id") in task.get("ownerReopened",()):
+        # The owner resumed this parked Task: the turn that stopped it no longer closes its stage.
         reopen = True
     return reopen
 
