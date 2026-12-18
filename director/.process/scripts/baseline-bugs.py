@@ -39,8 +39,9 @@ covers and a Task body with `<!-- baseline-task row=<id> test=<name> -->`; the n
 backslash and every `--` (so `-->` too) written as an escape. A search (`repo:<slug> is:issue is:open label:"<bugLabel>"
 "<marker>"` for a Bug, the same without the label for a Task, the text cut as baseline-compare cuts a test name: quotes
 and control characters as spaces, the last 200 characters) finds the open issues; one counts only when its body holds the
-exact marker line (checked here, never trusted from the search). A test with such a Bug is cited, the lowest-numbered
-one; a cited Bug's test with no such Task gets a Task under it. Searches are read completely: an alias whose issueCount
+exact marker line (checked here, never trusted from the search). A test with such a Bug is cited: the Bug its Task is
+already under, else the lowest-numbered one that holds fewer than 10 Tasks; a cited Bug's test with no such Task gets a
+Task under it. A test whose Bugs all hold 10 Tasks is filed in a new Bug, never as an eleventh Task. Searches are read completely: an alias whose issueCount
 exceeds the nodes read is read on, 100 a page, from pageInfo.endCursor; a search whose issueCount is over 1,000, or whose
 pages end before the nodes read equal issueCount, can't be read completely, so the run files nothing and exits 3.
 
@@ -49,7 +50,8 @@ Streams and labels. A test's file is the part of its name before the first ` > `
 streamTests.pathBase has that folder and its slash removed, and the result is compared exactly to the manifest's files;
 the assignment's stream names the label of labels.stream that ends with it. A file outside the base, or one no
 assignment lists (every .NET name), takes labels.streamDefault. A row's tests are grouped by stream: one Bug per
-(row, stream) group. The area labels come from the newest open Bug of the stream (`... label:"<stream>" sort:created-desc`,
+(row, stream) group, and one more for each further 10 tests of the group (an agent files no more than 10 Tasks under
+one Bug, new_issue.TASK_LIMIT; such a Bug's title ends `, part <k> of <m>`). The area labels come from the newest open Bug of the stream (`... label:"<stream>" sort:created-desc`,
 first 1): its labels that are in labels.area. No open Bug in the stream, or a newest open Bug with none of
 labels.area, is reported (exit 2), never guessed, and only the stream label is set.
 
@@ -218,6 +220,7 @@ ADD_SUB_ISSUE = """mutation($issue: ID!, $sub: ID!) {
 }"""
 SEARCH_NODES = "issueCount pageInfo { hasNextPage endCursor } nodes { ... on Issue { %s } }"
 MARKER_FIELDS, FULL_FIELDS = "number state body", None  # FULL_FIELDS is set once new_issue is loaded
+SUB_ISSUES = "\n    subIssues(first: 100) { nodes { issueType { name } } }"  # read to count the Tasks a Bug holds
 
 
 class Stop(Exception):
@@ -700,7 +703,7 @@ class Run:
         self.new_issue = load(os.path.join(ROOT, os.path.dirname(self.config["newIssue"]), "new_issue.py"),
                               "new_issue")
         global FULL_FIELDS
-        FULL_FIELDS = self.new_issue.ISSUE_SELECTION
+        FULL_FIELDS = self.new_issue.ISSUE_SELECTION + SUB_ISSUES
         mapping = stream_mapping(self.config)
         self.stream_of = {(row, test): stream_of(self.config, mapping, test) for row, test in self.tests()}
         self.recover()
@@ -716,11 +719,14 @@ class Run:
             self.areas[stream] = [label for label in labels if label in self.config["areas"]] if nodes else None
             self.area_source[stream] = nodes[0]["number"] if nodes else None
         found = self.read_searches(data)
+        candidates = {}  # (row, test) -> the open Bugs whose body holds the test's marker
         for (kind, row, test), alias in self.pair_alias.items():
             mark = marker(kind, row, test)
             numbers = [node["number"] for node in found[alias] if node["state"] == "OPEN" and holds(node["body"], mark)]
-            if numbers:
-                (self.bug_num if kind == "Bug" else self.task_num).setdefault((row, test), min(numbers))
+            if numbers and kind == "Bug":
+                candidates[(row, test)] = set(numbers)
+            elif numbers:
+                self.task_num.setdefault((row, test), min(numbers))
         self.recovered_nodes = {}
         for record in self.recovered:
             if record["state"] == "created":
@@ -741,18 +747,52 @@ class Run:
         for record in self.recovered:
             if record["number"] is not None:
                 self.how[record["number"]] = "filed"
-                table = self.bug_num if record["kind"] == "Bug" else self.task_num
                 for test in record["tests"]:
-                    table[(record["row"], test)] = min(record["number"], table.get((record["row"], test),
-                                                                                   record["number"]))
+                    key = (record["row"], test)
+                    if record["kind"] == "Bug":
+                        candidates.setdefault(key, set()).add(record["number"])
+                    else:
+                        self.task_num[key] = min(record["number"], self.task_num.get(key, record["number"]))
+        wanted = sorted({n for numbers in candidates.values() for n in numbers} | set(self.task_num.values()))
+        self.nodes = dict(self.recovered_nodes)
+        self.nodes.update(self.issue_reads([n for n in wanted if n not in self.recovered_nodes]))
+        self.choose_bugs(candidates)
         cited = sorted({n for n in list(self.bug_num.values()) + list(self.task_num.values())
                         if n not in self.recovered_nodes})
         for number in cited:
             self.how[number] = "cited"
-        self.nodes = dict(self.recovered_nodes)
-        for number, node in self.issue_reads(cited).items():
-            self.nodes[number] = node
         return cited
+
+    def task_limit(self):
+        """The most Tasks an agent files under one Bug (new_issue.TASK_LIMIT)."""
+        return getattr(self.new_issue, "TASK_LIMIT", 10)
+
+    def choose_bugs(self, candidates):
+        """Fill self.bug_num, the Bug each test is cited under, from the open Bugs holding its marker: the Bug its Task
+        is already under; else the lowest-numbered one with room for another Task (fewer than the limit, counting the
+        Tasks this run adds under it). A test whose Bugs are all full is left without one, so a new Bug is filed for
+        it rather than one more Task under a full Bug."""
+        room = {}
+
+        def left(number):
+            if number not in room:
+                held = (self.nodes[number].get("subIssues") or {}).get("nodes") or []
+                room[number] = self.task_limit() - sum(
+                    1 for node in held if (node.get("issueType") or {}).get("name") == self.config["taskKind"])
+            return room[number]
+
+        for key in self.tests():
+            numbers = sorted(candidates.get(key, ()))
+            task = self.task_num.get(key)
+            if task is not None and numbers:
+                parent = (self.nodes[task].get("parent") or {}).get("number")
+                self.bug_num.setdefault(key, parent if parent in numbers else numbers[0])
+            elif task is None:
+                for number in numbers:
+                    if left(number) > 0:
+                        room[number] -= 1
+                        self.bug_num.setdefault(key, number)
+                        break
 
     def expected_iteration(self):
         """The title of the Iteration current + 2; a Stop (exit 1) when there is no current iteration or none two after."""
@@ -980,25 +1020,29 @@ class Run:
                     self.area_source[stream], stream))
             tests = [test for test in tests if (row, test) not in self.orphaned]  # nothing is filed for those
             fresh = [test for test in tests if (row, test) not in self.bug_num]
-            position = None
-            if fresh:
-                marks = [marker("Bug", row, test) for test in fresh]
-                title = "Baseline: %s fails on %s (%d tests)" % (row, branch, len(fresh))
-                self.add_entry(title, self.bug_body(row, stream, fresh, marks), "Bug", row, fresh, marks, labels, None)
-                position = len(self.entries)
+            # A Bug holds at most the limit of Tasks, so the tests with no Bug are filed in Bugs of that many, in order.
+            limit, position = self.task_limit(), {}
+            chunks = [fresh[start:start + limit] for start in range(0, len(fresh), limit)]
+            for index, chunk in enumerate(chunks):
+                marks = [marker("Bug", row, test) for test in chunk]
+                title = "Baseline: %s fails on %s (%d tests)" % (row, branch, len(chunk))
+                if len(chunks) > 1:
+                    title += ", part %d of %d" % (index + 1, len(chunks))
+                self.add_entry(title, self.bug_body(row, stream, chunk, marks), "Bug", row, chunk, marks, labels, None)
+                position.update((test, len(self.entries)) for test in chunk)
             for test in tests:
                 if (row, test) in self.task_num:
                     continue
                 parent = self.bug_num.get((row, test))
                 if parent in self.blocked:
                     continue
-                reference = "@%d" % position if parent is None else str(parent)
+                reference = "@%d" % position[test] if parent is None else str(parent)
                 mark = marker("Task", row, test)
                 title = ("%s passes on %s" % (escaped(test), branch))[-TITLE_WIDTH:]
                 body = self.task_body(row, stream, test, "#%s" % reference if parent else "the Bug filed in this run",
                                       mark)
                 self.add_entry(title, body, "Task", row, [test], [mark], labels,
-                               {"entry": position - 1} if parent is None else {"number": parent}, reference)
+                               {"entry": position[test] - 1} if parent is None else {"number": parent}, reference)
 
     def add_entry(self, title, body, kind, row, tests, marks, labels, parent, reference=None):
         index = len(self.entries) + 1
