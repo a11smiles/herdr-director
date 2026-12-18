@@ -12,6 +12,8 @@ import subprocess
 import threading
 import time
 
+from . import remote_retry
+
 
 _HOLD = threading.local()
 HOLD_WAIT = 180
@@ -21,11 +23,19 @@ class Conflict(RuntimeError):
     pass
 
 
+class RemoteUnavailable(RuntimeError):
+    """The journal's remote gave no answer after every retry."""
+
+
+# Git operations that open a connection to the remote.
+NETWORK = {"ls-remote", "fetch", "push"}
+
+
 REF = "refs/heads/process-state"
-# What Git and ssh say when no connection to the remote was made at all.
-UNREACHED = re.compile(r"Failed to connect to|Couldn't connect to server|Could not resolve host|Connection refused|"
-                       r"Connection timed out|Operation timed out|Network is unreachable|ssh: connect to host")
-REMOTE_TRIES = 6
+HEAD_RECORD = "process-head.json"
+# Seconds a head this host read or wrote is shared with every reader of the same cache when the remote is GitHub.
+# A broker and its tools asked the remote about once a second between them; GitHub refuses connections at that rate.
+SHARE_HEAD = 20
 
 
 class Journal:
@@ -41,6 +51,7 @@ class Journal:
         )
         if not (Path(remote).is_absolute() or github or rehearsal):
             raise ValueError("unsupported journal location")
+        self.share_head = SHARE_HEAD if github else 0
         self.cache.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (self.cache / "process-init.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -60,22 +71,16 @@ class Journal:
             "--git-dir=" + str(self.cache),
             *args,
         ]
-        p = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=60, env=env)
+        if args[0] in NETWORK:
+            # Asking for one ref takes under a second; one that has not answered in fifteen never reached the remote.
+            quick = args[0] == "ls-remote"
+            p = remote_retry.run(cmd, input=stdin, capture_output=True, text=True, timeout=15 if quick else 60,
+                                 timeouts=3 if quick else 1, env=env)
+        else:
+            p = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=60, env=env)
         if check and p.returncode:
             raise RuntimeError("journal Git operation failed: " + args[0])
         return p
-
-    def _remote(self, *args, env=None, pause=time.sleep):
-        """Run a Git command that talks to the remote, and run it again when the remote could not be reached at
-        all. A connection that was never made did nothing there, so repeating the command is safe; any other
-        failure is returned at once for the caller to judge."""
-        for attempt in range(REMOTE_TRIES):
-            result = self._run(*args, check=False, env=env)
-            words = getattr(result, "stderr", "")
-            words = words if isinstance(words, str) else ""
-            if not result.returncode or not UNREACHED.search(words) or attempt == REMOTE_TRIES - 1:
-                return result
-            pause(min(0.25 * 2 ** attempt, 2))
 
     def writer_transport(self, *, commissioning=False):
         """Use only the repository deploy credential in this broker's private cache."""
@@ -93,15 +98,59 @@ class Journal:
         slug = match[1].removesuffix(".git")
         return f"ssh://git@ssh.github.com:443/{slug}.git", {**os.environ, "GIT_SSH_COMMAND": shlex.join(ssh)}
 
-    def head(self):
-        probe = self._remote("ls-remote", "--exit-code", self.remote, REF)
+    def head(self, *, fresh=False):
+        """The journal's head. Every writer of this host records the head it wrote or read beside the cache, so a
+        reader within `share_head` seconds of that asks nobody. A write is still leased on its parent at the remote:
+        a head that some other host moved is refused there, and the refusal reads the remote again."""
+        if not fresh:
+            known = self._known_head()
+            if known is not None:
+                return known[0]
+        try:
+            probe = self._run("ls-remote", "--exit-code", self.remote, REF, check=False)
+        except subprocess.TimeoutExpired as error:
+            raise RemoteUnavailable("journal remote unavailable") from error
         if probe.returncode == 2:
+            self._record_head(None)
             return None
         if probe.returncode:
-            raise RuntimeError("journal remote unavailable")
+            raise RemoteUnavailable("journal remote unavailable")
         oid = probe.stdout.split()[0]
         self._validate_oid(oid)
+        self._record_head(oid)
         return oid
+
+    def _known_head(self):
+        """(head,) when this host recorded it within `share_head` seconds, else None."""
+        if not self.share_head:
+            return None
+        try:
+            record = json.loads((self.cache / HEAD_RECORD).read_text())
+            head, at = record["head"], record["at"]
+            if head is not None:
+                self._validate_oid(head)
+            if record["remote"] != self.remote or not 0 <= time.time() - at < self.share_head:
+                return None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return (head,)
+
+    def _record_head(self, head):
+        if not self.share_head:
+            return
+        try:
+            scratch = self.cache / (HEAD_RECORD + "." + secrets.token_hex(8))
+            scratch.write_text(json.dumps(dict(head=head, at=time.time(), remote=self.remote)))
+            os.replace(scratch, self.cache / HEAD_RECORD)
+        except OSError:
+            pass
+
+    def forget_head(self):
+        """Make the next read ask the remote."""
+        try:
+            (self.cache / HEAD_RECORD).unlink()
+        except OSError:
+            pass
 
     @staticmethod
     def _validate_oid(oid):
@@ -118,8 +167,7 @@ class Journal:
         # Fetch the exact observed commit without writing any mutable result ref.
         snapshot = self._run("show", oid + ":state.json", check=False)
         if snapshot.returncode:
-            if self._remote("fetch", "-q", "--no-tags", "--no-write-fetch-head", self.remote, oid).returncode:
-                raise RuntimeError("journal Git operation failed: fetch")
+            self._run("fetch", "-q", "--no-tags", "--no-write-fetch-head", self.remote, oid)
             snapshot = self._run("show", oid + ":state.json")
         return oid, json.loads(snapshot.stdout)
 
@@ -149,21 +197,22 @@ class Journal:
         # Expected-old lease also rejects stale initialization/rollback; the proposed commit's sole
         # parent is exactly that old ID. This cannot replace an unrelated successful writer.
         target, environment = self.writer_transport()
-        installed = self._remote(
+        installed = self._run(
             "push",
             "--porcelain",
             "--force-with-lease=" + REF + ":" + (parent or ""),
             target,
             proposal + ":" + REF,
-            env=environment,
+            check=False, env=environment,
         )
         if installed.returncode:
-            actual = self.head()
+            actual = self.head(fresh=True)
             if actual == proposal:
                 return proposal
             if actual != parent:
                 raise Conflict("journal changed; read and recompute")
             raise RuntimeError("journal write refused")
+        self._record_head(proposal)
         return proposal
 
 
@@ -267,6 +316,9 @@ class SignedJournal:
     def read_fresh(self):
         """Observe the journal now. For a reader whose shared read lacks a record another process has just written."""
         self._shared = None
+        forget = getattr(self.journal, "forget_head", None)
+        if forget:
+            forget()
         return self.read()
 
     def _read_verified(self):

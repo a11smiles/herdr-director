@@ -5,25 +5,24 @@ import os
 from pathlib import Path
 import stat
 import subprocess
-import time
 import tempfile
 
 from .delivery import SHA
 from .dispatch import Refused
+from . import remote_retry
 
 
-def git(repository, *args, pause=time.sleep):
-    from .journal import REMOTE_TRIES, UNREACHED
-    for attempt in range(REMOTE_TRIES):
-        result = subprocess.run(["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null",
-                                 "-C", repository, *args], stdin=subprocess.DEVNULL, capture_output=True,
-                                text=True, timeout=300)
-        words = result.stderr if isinstance(result.stderr, str) else ""
-        # A connection to the remote that was never made did nothing there: the command is simply run again.
-        if not result.returncode or not UNREACHED.search(words) or attempt == REMOTE_TRIES - 1:
-            break
-        pause(min(0.25 * 2 ** attempt, 2))
+class Unreachable(Refused):
+    """The remote gave no answer after every retry. Nothing about the repository was decided."""
+
+
+def git(repository, *args):
+    result = remote_retry.run(["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null",
+                               "-C", repository, *args], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=300)
     if result.returncode:
+        if remote_retry.unreachable(result.stderr):
+            raise Unreachable("the project's remote could not be reached; nothing was decided and the step runs again")
         raise Refused("unable to verify promotion Git source")
     return result.stdout.strip()
 

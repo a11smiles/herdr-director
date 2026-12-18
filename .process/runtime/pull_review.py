@@ -5,6 +5,7 @@ import os
 import re
 from pathlib import Path
 import subprocess
+from . import remote_retry
 import tempfile
 import runpy
 from contextlib import contextmanager
@@ -241,20 +242,6 @@ def review_metadata(binding, number, head):
         return _read_metadata(source,number,head)
 
 
-def clone_default(git,branch,origin,clone,*,run=subprocess.run,pause=None):
-    """Clone the default branch, again when the remote could not be reached at all. The last reply."""
-    import shutil,time
-    from .journal import REMOTE_TRIES,UNREACHED
-    for attempt in range(REMOTE_TRIES):
-        reply = run([*git,"clone","--no-local","--single-branch","--branch",branch,"--",origin,clone],
-                    stdin=subprocess.DEVNULL,capture_output=True,timeout=240)
-        words = reply.stderr.decode(errors="replace") if isinstance(reply.stderr,bytes) else ""
-        if not reply.returncode or not UNREACHED.search(words) or attempt == REMOTE_TRIES-1:
-            return reply
-        shutil.rmtree(clone,ignore_errors=True)
-        (pause or time.sleep)(min(0.25*2**attempt,2))
-
-
 @contextmanager
 def review_checkout(binding):
     """Keep scheduled Git fetches and default-branch tooling outside the owner's checkout."""
@@ -262,9 +249,11 @@ def review_checkout(binding):
         clone = Path(scratch)/"verification"
         git = ["git","-c","core.hooksPath=/dev/null","-C",binding["root"]]
         origin = subprocess.check_output([*git,"remote","get-url","origin"],text=True,timeout=30).strip()
-        reply = clone_default(git,binding["branch"],origin,clone)
+        reply = remote_retry.run([*git,"clone","--no-local","--single-branch","--branch",binding["branch"],
+                                "--",origin,clone],stdin=subprocess.DEVNULL,capture_output=True,timeout=240)
         if reply.returncode:
-            raise Refused("cannot clone the default branch for review")
+            raise Refused("the project's remote could not be reached; nothing was decided and the step runs again"
+                          if remote_retry.unreachable(reply.stderr) else "cannot clone the default branch for review")
         source = project_binding(clone)
         if (source["slug"],source["branch"]) != (binding["slug"],binding["branch"]):
             raise Refused("review configuration belongs to another repository or branch")

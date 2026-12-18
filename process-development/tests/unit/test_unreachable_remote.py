@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from kit.runtime import defects, director_channel, journal, pull_review, scope_intake, tracker, train_source
+from kit.runtime import defects, director_channel, scope_intake, tracker
 from kit.runtime.dispatch import Refused
 
 REFUSED = "fatal: unable to access 'https://github.com/o/r/': Failed to connect to github.com port 443 after 32 ms: Couldn't connect to server"
@@ -11,43 +11,6 @@ REFUSED = "fatal: unable to access 'https://github.com/o/r/': Failed to connect 
 
 def reply(code=0, out="", err=""):
     return SimpleNamespace(returncode=code, stdout=out, stderr=err)
-
-
-class JournalRemoteTests(unittest.TestCase):
-    def journal(self, replies):
-        book = journal.Journal.__new__(journal.Journal)
-        book.remote, book._run = "https://github.com/o/r", Mock(side_effect=replies)
-        return book
-
-    def test_a_remote_that_could_not_be_reached_is_asked_again_until_it_answers(self):
-        book = self.journal([reply(128, err=REFUSED), reply(128, err=REFUSED), reply(0, out="a" * 40 + "\trefs/heads/process-state\n")])
-        pauses = []
-        self.assertEqual(book._remote("ls-remote", pause=pauses.append).stdout[:40], "a" * 40)
-        self.assertEqual(pauses, [0.25, 0.5])
-        with patch.object(journal.time, "sleep"):
-            self.assertEqual(self.journal([reply(128, err=REFUSED), reply(0, out="b" * 40 + "\tref\n")]).head(), "b" * 40)
-
-    def test_any_other_failure_is_returned_at_once_and_an_unreachable_remote_ends_after_its_tries(self):
-        book = self.journal([reply(1, err="! [rejected] (stale info)")])
-        self.assertEqual(book._remote("push", pause=Mock(side_effect=AssertionError)).returncode, 1)
-        down = self.journal([reply(128, err=REFUSED)] * journal.REMOTE_TRIES)
-        self.assertEqual(down._remote("ls-remote", pause=lambda _: None).returncode, 128)
-        self.assertEqual(down._run.call_count, journal.REMOTE_TRIES)
-        no_ref = self.journal([reply(2)])
-        self.assertIsNone(no_ref.head())
-
-    def test_project_git_reads_and_the_review_clone_are_repeated_the_same_way(self):
-        answers = [reply(128, err=REFUSED), reply(0, out="sha\tref\n")]
-        with patch.object(train_source.subprocess, "run", Mock(side_effect=answers)) as run:
-            self.assertEqual(train_source.git("/r", "ls-remote", "origin", pause=lambda _: None), "sha\tref")
-        self.assertEqual(run.call_count, 2)
-        with patch.object(train_source.subprocess, "run", Mock(return_value=reply(128, err="fatal: bad object"))) as run:
-            with self.assertRaises(Refused):
-                train_source.git("/r", "show", "x")
-        self.assertEqual(run.call_count, 1)
-        cloned = Mock(side_effect=[SimpleNamespace(returncode=128, stderr=REFUSED.encode()), SimpleNamespace(returncode=0, stderr=b"")])
-        done = pull_review.clone_default(["git"], "main", "https://github.com/o/r", "/nowhere/clone", run=cloned, pause=lambda _: None)
-        self.assertEqual((done.returncode, cloned.call_count), (0, 2))
 
 
 class SelectionTests(unittest.TestCase):

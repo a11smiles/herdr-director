@@ -95,7 +95,8 @@ def main():
             shutil.copy2(source/helper,root/helper)
         home = root/"home"
         home.mkdir(mode=0o700)
-        env = dict(PATH=os.environ["PATH"],HOME=str(home),PYTHONDONTWRITEBYTECODE="1",GIT_CONFIG_NOSYSTEM="1")
+        env = dict(PATH=os.environ["PATH"],HOME=str(home),PYTHONDONTWRITEBYTECODE="1",GIT_CONFIG_NOSYSTEM="1",
+                   PROCESS_GITHUB_GATEWAY_UNPACED="1")
         # Every test writes its temporary files under one short folder of this run. It is removed with the run, and
         # the unit suite fails when a test leaves anything in it.
         scratch = Path(tempfile.mkdtemp(prefix="pt-",dir="/tmp" if os.path.isdir("/tmp") else None))
