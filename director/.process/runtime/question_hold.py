@@ -215,7 +215,7 @@ def apply_answer(state,identity,direction,now):
     row=state["productQuestions"][identity]
     if row.get("applied"):
         return False
-    row.update(applied=True,appliedAt=now,**({"answer":direction} if direction else {}))
+    row.update(applied=True,appliedAt=now,fullText=True,**({"answer":direction} if direction else {}))
     issue=int(row["issue"])
     task=state.get("tasks",{}).get(str(issue))
     if task and held(task):
@@ -241,7 +241,107 @@ def instruction(answer,parent):
             "answer is a binding requirement of this Task and replaces the Question's recommended default. Build and "
             "judge the Task against it. Work the answer needs outside this Task's written scope is never added to "
             f"this Task: report it as a finding so it is filed as its own Task under #{parent} that blocks this one. "
-            "The owner's words: "+text)
+            +WORDS+text)
+
+
+WORDS="The owner's words: "
+FILED=("Question","Why it matters","Options")
+
+
+def question_sections(body):
+    """The filed Question's own sections, in order: the question, why it matters and the options."""
+    parts=re.split(r"(?m)^### +(.+?)[ \t]*\n",body or "")
+    found=dict(zip((name.strip() for name in parts[1::2]),(text.strip() for text in parts[2::2])))
+    return [(name,found[name]) for name in FILED if found.get(name)]
+
+
+def named_option(options,words):
+    """The numbered option the owner's words name, as (number, its text as filed), or None. Never a paraphrase."""
+    named=re.search(r"(?i)\boption\s*#?(\d+)\b",words) or re.match(r"\s*(\d+)[.)](?:\s|$)",words)
+    if not named:
+        return None
+    for chunk in re.split(r"(?m)^(?=\d+\.\s)",options):
+        entry=re.match(r"(\d+)\.\s+(.*)",chunk,re.S)
+        if entry and entry[1]==named[1]:
+            return int(entry[1])," ".join(re.split(r"(?mi)^recommended default",entry[2])[0].split())
+    return None
+
+
+def full_answer(lead,number,report,words,limit=12000):
+    """The answer as every reader of it gets it: the Question in full as filed, then the owner's words verbatim."""
+    sections=dict(question_sections(report["body"]))
+    text=[lead.rstrip(),"",f"Question #{number} as filed: {' '.join(report['title'].split())}"]
+    for name,content in sections.items():
+        if name=="Options":
+            content=re.sub(r"(?mi)^recommended default\s*:",
+                           "Recommended default (not chosen unless the owner's words below say so):",content)
+        text+=["",name+":",content[:limit]]
+    chosen=named_option(sections.get("Options",""),words)
+    if chosen:
+        text+=["",f"The owner's words name option {chosen[0]}. As filed, option {chosen[0]} is: {chosen[1]}"]
+    text+=["","The owner's words, verbatim: "+words]
+    return "\n".join(text)
+
+
+def with_question(cfg,state,direction):
+    """An answer instruction with its Question added in full. Any other instruction is returned as it is."""
+    scope=direction.get("scope")
+    if not isinstance(scope,dict) or scope.get("action")!=SCOPE or WORDS not in direction.get("instruction",""):
+        return direction
+    row=next((row for row in state.get("productQuestions",{}).values() if row.get("answer")==direction.get("id")),None)
+    if not row:
+        return direction
+    from .product_questions import report_for
+    try:
+        report=report_for(cfg,row)
+    except (OSError,KeyError,TypeError,ValueError,RuntimeError):
+        return direction
+    lead,words=direction["instruction"].split(WORDS,1)
+    return dict(direction,instruction=full_answer(lead,row["number"],report,words))
+
+
+def untold(state):
+    """The answered Questions whose answer first went out without the Question's text."""
+    return {identity:row for identity,row in state.get("productQuestions",{}).items()
+            if row.get("applied") and row.get("answer") and not row.get("fullText")}
+
+
+def retell(state,identity,now):
+    """An answer first delivered without its Question: note since when it is delivered in full, and undo a park that
+    a reviewer caused meanwhile by referring the Task for the missing text. Its turn is not counted and it runs again."""
+    row=state["productQuestions"][identity]
+    since=row.setdefault("fullTextAt",now)
+    issue=int(row["issue"])
+    task=state.get("tasks",{}).get(str(issue))
+    if not task or task.get("stage") in FINISHED or str(issue) in state.get("landedTasks",{}):
+        row["fullText"]=True
+        return True
+    from .owner_stop import stopping_action
+    last=stopping_action(state,issue,task) if task.get("stage")=="owner-decision" and not task.get("active") else None
+    if (last and last["stage"] in ("conformance","qa") and last.get("disposition")=="referred-to-owner"
+            and row.get("appliedAt",0)<=last.get("settledAt",0) and last.get("reservedAt",0)<since
+            and not held(task) and not blocked(task) and not task.get("gateDecision")):
+        task.pop("ownerDecision",None)
+        task.pop("spentStage",None)
+        turns=dict(task.get("ownerTurns",{}))
+        turns[last["stage"]]=turns.get(last["stage"],0)+1
+        task.update(stage=last["stage"],active=None,ownerTurns=turns,
+                    ownerReopened=[*task.get("ownerReopened",[]),*([] if last["id"] in task.get("ownerReopened",[]) else [last["id"]])])
+        state.get("reviewAssignments",{}).pop(last["id"],None)
+        last["retold"]=True
+        # The Task keeps the seat it held: its lead is replaced without waiting in the slot queue.
+        recall_team(state,issue)
+        return True
+    running=[key for name in ("conformance","qa","development") for key in state.get("stages",{}).get(f"{issue}/{name}",[])
+             if state["actions"][key].get("status")!="settled" and state["actions"][key].get("reservedAt",0)<since]
+    referred=[key for name in ("conformance","qa") for key in state.get("stages",{}).get(f"{issue}/{name}",[])
+              if state["actions"][key].get("disposition")=="referred-to-owner" and not state["actions"][key].get("retold")
+              and row.get("appliedAt",0)<=state["actions"][key].get("settledAt",0) and state["actions"][key].get("reservedAt",0)<since]
+    if not running and not referred and since!=now:
+        # Every turn briefed without the Question has ended and none referred the Task: nothing is left to undo.
+        row["fullText"]=True
+        return True
+    return since==now
 
 
 SCOPE_MARK="answer scope:"
@@ -613,6 +713,8 @@ class QuestionHolds(OwnerStops):
         if binding["slug"]!=state["project"]:
             raise Refused("Question holds belong to another registered checkout")
         adopt_filed(self.store,state,self.enabled,binding)
+        for identity in untold(state):
+            change(self.store,state,self.enabled,lambda live:identity in untold(live) and retell(live,identity,int(time.time())))
         board=self.look(binding,state)
         advance(self.cfg,self.store,binding,state,self.enabled,closed=self.closed,answered=self.answered,read=self.read)
         for issue,blockers in self.blockers.items():
