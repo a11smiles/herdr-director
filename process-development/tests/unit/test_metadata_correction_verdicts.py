@@ -54,7 +54,8 @@ class MetadataIdentityTests(CorrectionFixture):
                 row = architect_identity(dict(role="Application-Architect", harness=harness, model="GPT 5.5"))
                 self.assertEqual((row["harness"], row["model"]), (display, "GPT 5.5"))
                 self.assertRegex(row["id"], r"^application-architect-[a-z-]+-gpt-5\.5$")
-        self.assertEqual(architect_identity(dict(role="r", harness="codex"))["model"], "unknown")
+        self.assertEqual(architect_identity(dict(role="r", harness="codex"))["model"], "gpt-6.2-astra")
+        self.assertEqual(architect_identity(dict(role="r", harness="claude"))["model"], "default")
 
 
 class MetadataRefusalTests(CorrectionFixture):

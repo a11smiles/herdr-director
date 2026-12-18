@@ -25,7 +25,8 @@ def patched(function, **names):
 class PrMetadataArgumentTests(unittest.TestCase):
     def test_arguments_accept_the_documented_forms_and_refuse_every_bad_combination(self):
         arguments, usage = META["arguments"], META["USAGE"]
-        self.assertEqual(arguments(["12"]), dict(number=12, train=False, flags=set(), findings=None, expected=None))
+        self.assertEqual(arguments(["12"]), dict(number=12, train=False, flags=set(), findings=None, expected=None,
+                                                 assess=None))
         parsed = arguments(["--train", "12", "--write", "--json", "--expected-head", HEAD, "--security-findings", "f.json"])
         self.assertEqual((parsed["train"], parsed["flags"], parsed["findings"], parsed["expected"]),
                          (True, {"--write", "--json"}, "f.json", HEAD))

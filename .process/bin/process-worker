@@ -120,7 +120,24 @@ try {
   const planResolution = assignment.stage === "plan" && outcome === "approved" && fs.existsSync(historyFile);
   const assignedProof = assignment.stage === "development" && outcome === "approved" && fs.existsSync(path.join(grant,"proof-assignment.json"));
   const existingQa = assignment.stage==="qa" && assignment.pr !== undefined;
-  const assessing = existingQa || planResolution || assignedProof || ["security","delivery-review","train-provenance","promotion-provenance","principal-review","backlog-filing","question-sweep","coaching","coaching-qa","coaching-metadata","native-review","requirement-review","prior-work-review","iteration-conflict-review"].includes(assignment.stage)
+  // A conformance approval carries the reviewer's risk verdict when the assignment holds the matrix floor.
+  const riskFile = path.join(grant,"risk-evidence.json");
+  const riskVerdict = assignment.stage==="conformance" && outcome==="approved" && fs.existsSync(riskFile);
+  if (operation==="settle" && riskVerdict) {
+    const floor = JSON.parse(fs.readFileSync(riskFile,"utf8")).floor;
+    const levels = ["R0","R1","R2","R3"].slice(["R0","R1","R2","R3"].indexOf(floor));
+    const shape = `settle approved <risk.json> with {"risk":{"level":"${floor}","rationale":"<one sentence: why this level and not the next one up>"}}; level is one of ${levels.join(", ")}`;
+    if (!findingPath) throw Error("a conformance approval records the change's risk: " + shape);
+    let verdict;
+    try { verdict = JSON.parse(fs.readFileSync(findingPath,"utf8")); } catch { verdict = null; }
+    const risk = verdict && verdict.risk;
+    if (!risk || Object.keys(verdict).join() !== "risk" || Object.keys(risk).sort().join() !== "level,rationale" ||
+        !levels.includes(risk.level) || typeof risk.rationale !== "string" || !risk.rationale.trim() ||
+        risk.rationale.startsWith("<")) {
+      throw Error("the risk verdict is not accepted: " + shape);
+    }
+  }
+  const assessing = existingQa || planResolution || assignedProof || riskVerdict || ["security","delivery-review","train-provenance","promotion-provenance","principal-review","backlog-filing","question-sweep","coaching","coaching-qa","coaching-metadata","native-review","requirement-review","prior-work-review","iteration-conflict-review"].includes(assignment.stage)
     || (["refinement","qa","completion"].includes(assignment.stage) && outcome === "approved");
   if (findingPath && outcome !== "revision-required" && !assessing) {
     throw Error("unexpected settlement file");

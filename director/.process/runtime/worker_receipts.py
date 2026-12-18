@@ -89,7 +89,8 @@ def dispute_response(cfg, development):
 
 
 def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correction=None,qa=None,prior_handoff=None,
-                review_history=None,proof_evidence=None,cases=None,qa_commands=(),lane=None):
+                review_history=None,proof_evidence=None,cases=None,qa_commands=(),lane=None,risk=None,
+                confidence=False):
     area = action_area(cfg,action["id"])
     grant, out = area/"grant", area/"outbox"
     grant.mkdir(mode=0o755)
@@ -117,6 +118,15 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
     if action["stage"]=="qa":
         (grant/"qa-commands.json").write_text(json.dumps(qa_commands))
         (grant/"qa-commands.json").chmod(0o444)
+    if risk:
+        # The conformance approval of this turn carries a risk verdict; the floor and its sources are its evidence.
+        from .metadata_assessment import RISK_FILE
+        (grant/RISK_FILE).write_text(json.dumps(risk))
+        (grant/RISK_FILE).chmod(0o444)
+    if confidence:
+        from .metadata_assessment import CONFIDENCE_FILE,confidence_example
+        (grant/CONFIDENCE_FILE).write_text(json.dumps(confidence_example()))
+        (grant/CONFIDENCE_FILE).chmod(0o444)
     if cases:
         (grant/"case-evidence.json").write_text(json.dumps(cases))
         (grant/"case-evidence.json").chmod(0o444)
@@ -365,9 +375,32 @@ def assess_qa(env):
     case_file=env.area/"grant/case-evidence.json"
     from .carried_checks import carried
     task=state["tasks"][str(action["issue"])]
+    from .metadata_assessment import CONFIDENCE_FILE
     verify_qa_report(state,action,json.loads(raw),json.loads(case_file.read_bytes()) if case_file.exists() else None,
-                     {row["check"] for row in carried(cfg,state,action["issue"],task)})
+                     {row["check"] for row in carried(cfg,state,action["issue"],task)},
+                     confidence=(env.area/"grant"/CONFIDENCE_FILE).exists())
     return save_bytes(witness_area(cfg,".qa-evidence"),raw)
+
+
+def assess_conformance(env):
+    """A conformance approval carries the reviewer's risk verdict when its assignment asked for one."""
+    from .metadata_assessment import RISK_FILE,verify_risk
+    asked=env.area/"grant"/RISK_FILE
+    if env.outcome!="approved" or not asked.exists():
+        # A turn assigned before the risk verdict existed approves as it always did; the matrix floor stands in.
+        if env.digest is None:
+            return None
+        return save_bytes(witness_area(env.cfg,".review-evidence"),assessment_bytes(env.area,env.digest))
+    evidence=json.loads(asked.read_bytes())
+    if env.digest is None:
+        verify_risk(evidence,None)
+    raw=assessment_bytes(env.area,env.digest)
+    try:
+        report=json.loads(raw)
+    except ValueError:
+        report=None
+    verify_risk(evidence,report)
+    return save_bytes(witness_area(env.cfg,".review-evidence"),raw)
 
 
 def assess_completion(env):
@@ -421,6 +454,7 @@ def assess_principal(env):
 ASSESSORS = {"prior-work-review":assess_prior_work,"requirement-review":assess_requirement,
              "coaching":assess_coaching,"coaching-qa":assess_coaching_qa,"plan":assess_plan,
              "refinement":assess_refinement,"qa":assess_qa,"completion":assess_completion,
+             "conformance":assess_conformance,
              "security":assess_security,"principal-review":assess_principal,
              "train-provenance":assess_provenance,"promotion-provenance":assess_provenance,
              **{stage:assess_validated for stage in VALIDATED_STAGES}}
@@ -744,10 +778,15 @@ def verify_pr_handoff(state,action,report):
         raise Refused("architect PR handoff has an invalid branch name")
 
 
-def verify_qa_report(state,action,report,cases=None,carried=()):
+def verify_qa_report(state,action,report,cases=None,carried=(),confidence=False):
     task = state["tasks"][str(action["issue"])]
     head = state["actions"][task["artifact"]]["head"]
     fields={"issue","head","plan","criteria","report"}
+    if confidence or (isinstance(report,dict) and "confidence" in report):
+        # The approval records the analyst's confidence; a turn assigned before that field existed omits it.
+        from .metadata_assessment import verify_confidence
+        verify_confidence(report)
+        fields.add("confidence")
     if task.get("probeContracts"):
         fields.add("probes")
     required={p["id"] for p in task.get("probeContracts",[]) if "caseCheck" in p}
