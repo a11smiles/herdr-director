@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from .scheduler import due, latest_due
 from .config import broker_config, private_configuration, project_binding
@@ -85,7 +86,7 @@ class ScheduledJournal:
 
 def collect_due(cfg, store, now, read_queue=train_inventory, read_reviews=None, *,
                 job_name=None, since=None, observe=observe_train,read_questions=None,read_progress=progress_inventory,
-                director_window=automation_window):
+                director_window=automation_window,read_riders=None):
     train=cfg.get("trainEnabled") is True
     session=cfg.get("sessionTimersEnabled") is True
     if not train and not session:
@@ -115,11 +116,36 @@ def collect_due(cfg, store, now, read_queue=train_inventory, read_reviews=None, 
         if director_window(cfg,store.read()[1]) != window:
             break
         results.append(collect_job(cfg,store,state,binding,job,slot,now,read_queue=read_queue,read_reviews=read_reviews,
-                                   read_questions=read_questions,read_progress=read_progress,observe=observe))
+                                   read_questions=read_questions,read_progress=read_progress,observe=observe,
+                                   read_riders=read_riders or (riding_trains if read_queue is train_inventory else None)))
     return results
 
 
-def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,read_questions,read_progress,observe):
+def riding_trains(binding,state):
+    """The pull requests that already ride a train which may still merge. A failed read says so and holds nothing
+    back: the worst it costs is a pull request listed on two drafts, and the later draft is closed once it is empty."""
+    from .train_cleanup import riding
+    try:
+        return riding(binding,state)
+    except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+        print("Open train read pending",type(error).__name__,*([str(error)[:300]] if isinstance(error,Refused) else []),
+              file=sys.stderr,flush=True)
+        return {}
+
+
+def train_queue(state,binding,read_queue,read_riders=None):
+    """The Ready inventory a train may carry. A Task that waits on a Question is never delivered, so its pull request
+    stays out; for the hourly build, so does a pull request already on a train that may still merge."""
+    from .question_hold import without_held
+    from .train_cleanup import without_riding
+    observed = without_held(state,read_queue(binding, binding["project"]["train"]["readyStatus"]))
+    if read_riders and observed.get("candidates"):
+        observed = without_riding(observed,read_riders(binding,state))
+    return observed
+
+
+def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,read_questions,read_progress,observe,
+                read_riders=None):
     """Record one due slot of one managed job and return its journal record."""
     if job == "coaching":
         from .coaching import prepare_window
@@ -146,9 +172,7 @@ def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,r
             if read_reviews is not None:
                 return read_reviews(binding)
             return review_inventory(binding,Path(cfg["witness"]).with_suffix(".review-evidence"))
-        from .question_hold import without_held
-        # A Task that waits on a Question is never delivered: its pull request stays out of the train.
-        return without_held(state,read_queue(binding, binding["project"]["train"]["readyStatus"]))
+        return train_queue(state,binding,read_queue,read_riders if job == "train-build" else None)
     return collect_delivery_queue(store,cfg["machine"],state["epoch"],job,slot,load)
 
 

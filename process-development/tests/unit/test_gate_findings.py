@@ -173,8 +173,11 @@ class RouteTests(unittest.TestCase):
         thread = dict(thread="T1", path="a.ts", line=3, author="reviewer", body="Leaks the token.")
         changes, _ = routed(state_of(), self.storage, failed=("threads", "reviewed"), threads=[thread], evidence=evidence)
         packet = json.loads(read_plan(self.storage, changes["correction"]))
-        self.assertEqual((packet["gate"], packet["threads"], packet["checks"]), ("threads", [thread], []))
-        self.assertIn("review comments nobody resolved", packet["instruction"])
+        self.assertEqual((packet["gate"], packet["threads"], packet["checks"], packet["numbered"]),
+                         ("threads", [dict(thread, number=1)], [], True))
+        for words in ("review comments nobody resolved", "Thread <number>: corrected", "Thread <number>: not an issue",
+                      "A comment without its line stays open"):
+            self.assertIn(words, packet["instruction"])
         for held in (dict(active="a1"), dict(correction="c"), dict(gateCorrection=dict(digest="d")),
                      dict(publication=dict(pr=587, head="b" * 40)), dict(artifact="other")):
             with self.subTest(held=held):
@@ -248,17 +251,28 @@ class OwnerTests(unittest.TestCase):
 
     def test_review_comments_are_resolved_once_the_correction_is_the_published_head(self):
         from kit.runtime.plans import save_bytes
-        digest = save_bytes(self.storage, json.dumps(dict(head=HEAD, threads=[dict(thread="T1"), dict(thread="T2")])).encode())
-        run, fence = Mock(), Mock()
-        waiting = state_of(gateFindings=[digest], resolved=[digest])
-        self.assertIsNone(gates.resolve_threads(dict(slug="o/n"), waiting, 159, self.storage, fence, run=run))
-        published = state_of(gateFindings=[digest], resolved=[digest], publication=dict(pr=587, head="b" * 40))
-        self.assertEqual(gates.resolve_threads(dict(slug="o/n"), published, 159, self.storage, fence, run=run),
-                         dict(threadsResolved=[digest]))
-        self.assertEqual([call.args[0][-1] for call in run.call_args_list], ["id=T1", "id=T2"])
-        self.assertEqual(fence.call_count, 2)
-        done = state_of(gateFindings=[digest], resolved=[digest], threadsResolved=[digest], publication=dict(pr=587, head="b" * 40))
-        self.assertIsNone(gates.resolve_threads(dict(slug="o/n"), done, 159, self.storage, fence, run=run))
+        threads = [dict(thread="T1"), dict(thread="T2"), dict(thread="T3")]
+        digest = save_bytes(self.storage, json.dumps(dict(head=HEAD, threads=threads, numbered=True)).encode())
+        fence, read = Mock(), Mock(return_value=dict(status="behind"))
+        answers = {1: "corrected - the token is redacted", 2: "not an issue - the value is public"}
+        def state(**task):
+            held = state_of(gateFindings=[digest], resolved=[digest], **task)
+            held["stages"] = {"159/development": ["fix"]}
+            held["actions"]["fix"] = dict(gateEvidence=digest, status="settled", disposition="approved", inputHead=HEAD, head="b" * 40)
+            return held
+        with patch("kit.runtime.security_threads.developer_answers", return_value=answers), \
+                patch("kit.runtime.security_threads.resolve_answered", return_value=["T1"]) as resolve:
+            # the correction is not the published head yet
+            self.assertIsNone(gates.resolve_threads(dict(slug="o/n"), state(), 159, self.storage, fence, read=read))
+            resolve.assert_not_called()
+            published = state(publication=dict(pr=587, head="b" * 40))
+            self.assertEqual(gates.resolve_threads(dict(slug="o/n"), published, 159, self.storage, fence, read=read),
+                             dict(threadsResolved=[digest]))
+            # the comments go to the answer writer with the developer's lines; conformance has not confirmed the reason
+            self.assertEqual((resolve.call_args.args[1:5], resolve.call_args.kwargs["confirmed"]),
+                             ((587, "b" * 40, threads, answers), False))
+            done = state(threadsResolved=[digest], publication=dict(pr=587, head="b" * 40))
+            self.assertIsNone(gates.resolve_threads(dict(slug="o/n"), done, 159, self.storage, fence, read=read))
 
 
 class PublicationTests(unittest.TestCase):

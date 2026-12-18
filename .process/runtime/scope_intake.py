@@ -363,7 +363,7 @@ def admit_sibling(ctx,row,task,criteria,sibling):
 def start_group(ctx,row,task,criteria):
     """The Tasks to register together: the selected one, plus same-parent siblings while capacity allows."""
     issues=ctx.queue["issues"]
-    slots=free_slots(ctx.store.read()[1],ctx.capacity)
+    slots=free_slots(ctx.store.read()[1],ctx.capacity,row["issue"])
     position=issues.index(row)
     previously_waiting={review["issue"] for review in ctx.pending if review.get("next")=="await-requirement-review"}
     earlier=[]
@@ -396,7 +396,7 @@ def register_candidates(ctx,issue,candidates):
         raise Refused("scope registration lost its cutover or project owner")
     if origin and any(t.get("registrationOrigin")==origin for t in state.get("tasks",{}).values()):
         return dict(next="refresh-selection",issue=issue)
-    limit=free_slots(state,capacity) if capacity else 1
+    limit=free_slots(state,capacity,issue) if capacity else 1
     registered=[]
     for selected,body,written in candidates[:limit]:
         number=selected["issue"]
@@ -638,21 +638,32 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
     def waiting(result):
         # A reconciled existing PR that still waits for its owner is never handed a team: the scan goes on.
         return bool(result) and result.get("next")=="resume-existing-pr" and parked(result)
+    seen=set()
+    from .question_hold import task_blockers
+    listed={found["issue"]:found for found in [*queue.get("others",[]),*queue["issues"]]}
+    for number in task_blockers(initial):
+        # A Task that a held Task waits on starts before anything else, a queued existing PR included.
+        if number in listed and number not in claimed and number not in seen:
+            seen.add(number)
+            asked,passed=len(ctx.pending),len(ctx.passed)
+            result=consider_row(ctx,listed[number]) or work_blockers(ctx,listed[number],seen)
+            if result and not waiting(result):
+                lend_slot(ctx,number,None)
+                return selection_log(ctx,result)
+            # It cannot be seated in this pass: its slot is lent to the next Task in the queue instead of sitting
+            # empty, and it is considered first again on every later pass.
+            review=ctx.pending[asked] if len(ctx.pending)>asked else {}
+            reason=next((why for issue,why in ctx.passed[passed:] if issue==number),None) or review.get("next") or "not ready"
+            lend_slot(ctx,number,reason)
+        elif (number not in listed and number not in claimed and blockers is not None and not queue.get("filtered")
+              and refresh_pr is None and repair_issue is None):
+            # A blocker the project's own queue does not list cannot be selected at all: it keeps no slot empty.
+            lend_slot(ctx,number,"it is not in the selection queue")
     for row in queue.get("existing",[]):
         issue=row["issue"]
         if issue not in claimed and ctx.receipts.get(str(issue),{}).get("row")!=row:
             result=reconcile_scope(ctx,row,*observe(binding,row))
             if not waiting(result):
-                return selection_log(ctx,result)
-    seen=set()
-    from .question_hold import task_blockers
-    listed={found["issue"]:found for found in [*queue.get("others",[]),*queue["issues"]]}
-    for number in task_blockers(initial):
-        # A Task that a held Task waits on starts before anything else in the queue.
-        if number in listed and number not in claimed and number not in seen:
-            seen.add(number)
-            result=consider_row(ctx,listed[number]) or work_blockers(ctx,listed[number],seen)
-            if result and not waiting(result):
                 return selection_log(ctx,result)
     for row in queue["issues"]:
         if row["issue"] in claimed or row["issue"] in seen:
@@ -665,11 +676,46 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
     return selection_log(ctx,dict(next="no-eligible-task",iteration=queue["iteration"]) if waiting(result) else result)
 
 
-def free_slots(state,capacity):
+def lend_slot(ctx,number,reason,*,out=None):
+    """Record that the slot kept for a blocker is lent because the blocker is not startable, or with no reason that
+    the blocker is being seated and keeps its slot again. Said once for each blocker and reason."""
+    from .director import slot_queue
+    for _ in range(8):
+        tip,state=ctx.store.read()
+        lent=state.get("slotLent",{})
+        if (str(number) not in lent) if reason is None else (lent.get(str(number)) or {}).get("reason")==reason:
+            return
+        if state.get("epoch")!=ctx.epoch or not ctx.enabled():
+            return
+        if reason is None:
+            lent.pop(str(number))
+        else:
+            state.setdefault("slotLent",{})[str(number)]=dict(reason=reason,at=int(ctx.clock()))
+        try:
+            ctx.store.append(tip,state)
+        except Conflict:
+            continue
+        if reason:
+            waiting=slot_queue(state)
+            print(f"Slot kept for #{number} lent to "+(f"#{waiting[0]}" if waiting else "the next Task selected")
+                  +f": #{number} is not startable ({reason})",file=out or sys.stderr,flush=True)
+        return
+
+
+def free_slots(state,capacity,issue=None):
+    """How many new Tasks may be seated now, the named one first. The slots that released Tasks wait for and the
+    slot kept for a Task a held Task waits on are not counted, except for that Task itself."""
     from .broker import CapacityFull
-    from .director import occupied_issues
+    from .director import kept_slots,occupied_issues,require_slot,slot_queue
     cap,live=capacity()
-    count=cap-len(occupied_issues(state,live))
+    occupied=occupied_issues(state,live)
+    count=cap-len(occupied)
     if count<1:
         raise CapacityFull("project issue cap reached")
-    return count
+    if issue is None:
+        return count
+    require_slot(state,occupied,cap,issue)
+    kept=kept_slots(state,set(occupied))
+    if any(issue in numbers for numbers in kept.values()):
+        return 1
+    return max(1,count-len(slot_queue(state))-len(kept))

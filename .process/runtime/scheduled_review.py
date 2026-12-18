@@ -115,9 +115,27 @@ class ScheduledReview:
         issue = row["issue"]
         cause = review_cause(prepared)
         history = state["stages"].get(f"{issue}/delivery-review",[])
-        admitted = next((state["actions"][act] for act in history if state["actions"][act]["cause"]==cause),None)
+        from .delivery_review import AGAIN,RERUNS,rerun_owed,review_runs
+        runs = review_runs(state,issue,cause)
+        admitted = runs[-1] if runs else None
         if not admitted:
             return self.launch_review(state,slot,job,row,prepared,key,cause,history)
+        why = rerun_owed(state,issue,admitted,slot)
+        if why:
+            if len(runs)<=RERUNS:
+                said = self.__dict__.setdefault("rerunsSaid",set())
+                if admitted["id"] not in said:
+                    said.add(admitted["id"])
+                    print(f"Delivery review {admitted['id'][:12]} of Task #{issue} is run again by the process: {why}",
+                          file=sys.stderr,flush=True)
+                return self.launch_review(state,slot,job,row,prepared,key,cause+AGAIN+str(len(runs)),history)
+            said = self.__dict__.setdefault("rerunsSpent",set())
+            if admitted["id"] not in said:
+                said.add(admitted["id"])
+                print(f"Task #{issue} has no admissible next step at delivery-review: the review of PR #{row['pr']} "
+                      f"{str(row['head'])[:12]} was run {len(runs)} times and {why}. This is a defect in the process",
+                      file=sys.stderr,flush=True)
+            return False
         if self.publish and admitted["status"]=="settled" and str(issue) not in job.get("verdicts",{}):
             return self.publish_verdict(state,slot,job,row,prepared,key,admitted)
         return False

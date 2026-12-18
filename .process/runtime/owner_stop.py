@@ -10,7 +10,7 @@ import threading
 import time
 
 from .authority import canonical
-from .dispatch import Refused,check_epoch,exhausted_stages,last_turn,refunded_turns
+from .dispatch import Refused,check_epoch,exhausted_stages,last_turn,refunded_turns,turns_used
 from .journal import Conflict
 from .owner_park import post_notice
 
@@ -116,7 +116,8 @@ def restore_refunded(state,issue,task,last):
     """Return the Task to its review stage with that turn standing as the ordinary rejection it was."""
     from .reviews import record_stop
     last["disposition"]="revision-required"
-    task.update(stage=last["stage"],active=None)
+    # The Task gave its slot up when it parked: it takes the next free one in its turn, like a resumed Task.
+    task.update(stage=last["stage"],active=None,slotWait=int(time.time()))
     state.get("reviewAssignments",{}).pop(last["id"],None)
     record_stop(state,task,last)
     # A park already told and asked ends here: its Alert goes stale and the team service admits a lead again.
@@ -201,14 +202,15 @@ def resume(state,issue,task):
         if last.get("disposition") in STOPPED:
             reopened.append(last["id"])
         if last.get("disposition")=="exhausted" or exhausted_stages(state,task,issue,[stage]):
-            used=len(history)+state.get("nativeReviewCharges",{}).get(key,0)-refunded_turns(state,issue,stage)
+            used=turns_used(state,key)+state.get("nativeReviewCharges",{}).get(key,0)-refunded_turns(state,issue,stage)
             base=task.get("historyBaseline",{}).get("remaining",{}).get(stage,5)
             turns[stage]=max(turns.get(stage,0),used+5-base)
     if turns:
         task["ownerTurns"]=turns
     # A resumed Task waits for the next free team slot, ahead of any newly selected Task.
     kept=[key for key in task.get("ownerReopened",[]) if key not in reopened] if own.get("resume")=="conformance" else []
-    task.update(stage=own.get("resume",own["stage"]),active=None,ownerReopened=[*reopened,*kept],slotWait=int(time.time()))
+    task.update(stage=own.get("resume",own["stage"]),active=None,ownerReopened=[*reopened,*kept],slotWait=int(time.time()),
+                slotResumed=True)
     task.pop("exhaustedLaunch",None)
     task.pop("spentStage",None)
     state.get("reviewAssignments",{}).pop(own["receipt"],None)

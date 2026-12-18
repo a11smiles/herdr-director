@@ -119,6 +119,12 @@ class OrdinaryMetadataWorkflowTests(unittest.TestCase):
         self.assertTrue(accepts())
         pull["baseRef"]["target"]["oid"] = "c" * 40
         self.assertFalse(accepts())
+        # an existing PR the process adopted keeps its receipt on its inventory entry
+        pull["baseRef"]["target"]["oid"] = base
+        state = {"actions": {"a": action}, "migrationInventory": {"412": {"securityReview": receipt}}}
+        self.assertTrue(accepts())
+        receipt["head"] = "d" * 40
+        self.assertFalse(accepts())
 
     def test_staged_hosted_validator_routes_an_inherited_train_prefix_to_train_validation(self):
         with tempfile.TemporaryDirectory() as tmp:

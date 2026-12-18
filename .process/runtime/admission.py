@@ -15,6 +15,62 @@ class LaunchHeld(Refused):
     """A measured project condition prevents launch."""
 
 
+class FilesHeld(LaunchHeld):
+    """Another Task is editing files this launch would edit. The process sends the launch itself once they are free."""
+    def __init__(self,reason,files):
+        super().__init__(reason)
+        self.files=sorted(files)
+
+
+RELEASED=frozenset(("complete","done","owner-decision"))
+
+
+def releases(task):
+    """Whether this Task edits nothing now: it is complete, parked or held for its owner, or waits for a team slot.
+    Its file claims hold nobody back meanwhile; it claims them again when development next starts."""
+    return task.get("stage") in RELEASED or bool(task.get("slotWait"))
+
+
+def file_waits(state):
+    """The dispatches that wait for files, longest wait first, each while the lead that asked is still seated."""
+    rows=[]
+    for key,wait in state.get("fileWaits",{}).items():
+        lead=state.get("actions",{}).get(wait.get("lead")) or {}
+        if state.get("issueTeams",{}).get(key)==wait.get("lead") and lead.get("status")!="settled":
+            rows.append((wait.get("since",0),int(key),wait))
+    return [(issue,wait) for _,issue,wait in sorted(rows,key=lambda row:row[:2])]
+
+
+def waiting_ahead(state,issue,files):
+    """The Task that asked for some of these files earlier and still waits for them, or None. Files go to whoever
+    waited longest, so a launch that overlaps many Tasks is never passed again and again."""
+    for number,wait in file_waits(state):
+        if number==int(issue):
+            return None
+        if set(files).intersection(wait.get("files",[])):
+            return number
+    return None
+
+
+def claim_conflict(state,issue):
+    """Refuse development on files another Task took while this Task's claim was released."""
+    mine=set(claimed_files(state["tasks"][str(issue)]))
+    if not mine:
+        return
+    for number,task in state.get("tasks",{}).items():
+        if number==str(issue) or number in state.get("landedTasks",{}) or releases(task):
+            continue
+        if mine.intersection(claimed_files(task)):
+            raise FilesHeld(f"write scope overlaps task #{number}",mine)
+    for action in state.get("actions",{}).values():
+        if (action.get("repairPr") and action["status"]!="settled" and action["issue"]!=issue
+                and mine.intersection(action.get("repairFiles") or [])):
+            raise FilesHeld(f"write scope overlaps repair for task #{action['issue']}",mine)
+    ahead=waiting_ahead(state,issue,mine)
+    if ahead:
+        raise FilesHeld(f"write scope is next for task #{ahead}, which has waited for it longer",mine)
+
+
 def resource_scope(record):
     if (not isinstance(record,dict) or set(record) != {"files","sql","heavy"}
             or any(type(record[name]) is not bool for name in ("sql","heavy"))
@@ -59,22 +115,26 @@ def check_files(binding,state,issue,names):
             if claimed is None:
                 claimed = resolved(action["trainRejection"]["drop"]["files"])
             if files.intersection(claimed):
-                raise LaunchHeld(f"write scope overlaps repair for task #{action['issue']}")
+                raise FilesHeld(f"write scope overlaps repair for task #{action['issue']}",files)
     for number, task in state.get("tasks", {}).items():
         prior = task.get("launchAdmission") or {}
-        if str(issue)==number or number in state.get("landedTasks",{}):
+        if str(issue)==number or number in state.get("landedTasks",{}) or releases(task):
+            # A Task that is complete, parked, held or waiting for a slot edits nothing: its claims hold nobody back.
             continue
         if files.intersection(prior.get("hotFiles",[])):
-            raise LaunchHeld(f"hot-file claim held by task #{number}")
+            raise FilesHeld(f"hot-file claim held by task #{number}",files)
         prior_files=prior.get("writeFiles",[])
         active=state.get("actions",{}).get(task.get("active"),{})
         if ("writeFiles" not in prior and prior.get("policy")=="launch-rules" and active.get("stage")=="development"
                 and active.get("status")!="settled"):
             prior_files=resolved(task["resources"]["files"])
         if files.intersection(prior_files):
-            raise LaunchHeld(f"write scope overlaps task #{number}")
+            raise FilesHeld(f"write scope overlaps task #{number}",files)
         if not prior and files.intersection(resolved(task.get("declaredFiles",[]))):
-            raise LaunchHeld(f"write scope reserved by task #{number}")
+            raise FilesHeld(f"write scope reserved by task #{number}",files)
+    ahead=waiting_ahead(state,issue,files)
+    if ahead:
+        raise FilesHeld(f"write scope is next for task #{ahead}, which has waited for it longer",files)
     return sorted(files),sorted(wanted)
 
 

@@ -187,6 +187,19 @@ def refresh_adopted_qa(cfg,store,binding,action,enabled):
         raise Refused("QA ledger changed during migration readback")
 
 
+def review_comments(cfg,state,issue,identity,*,load=read_plan):
+    """The review comments this existing PR head answers, for its QA packet; empty when it answers none."""
+    from .review_repair import thread_correction
+    action=thread_correction(state,issue,identity)
+    if not action:
+        return {}
+    try:
+        packet=json.loads(load(Path(cfg["witness"]).with_suffix(".pr-evidence"),action["threadRejection"]))
+    except (OSError,ValueError):
+        return {}
+    return dict(reviewComments=[dict(row,number=index) for index,row in enumerate(packet.get("threads",[]),1)])
+
+
 def delegate_existing_qa(channel,issue,*,expected=None):
     from .issue_team import intake_blocks_member
     from .dispatch import reserve
@@ -268,6 +281,11 @@ def delegate_existing_qa(channel,issue,*,expected=None):
            "result (passed, failed or unverified) and concrete evidence. Use process-worker settle approved "
            "with the JSON file only when all pass. Otherwise settle revision-required with that file. "
            "Use the process-worker executable under /run/process-grant. The broker records the result.")
+    answered=review_comments(cfg,state,issue,identity)
+    if answered:
+        brief+=(" This head answers review comments: packet.json reviewComments lists them, and the head's commit "
+                "message holds the developer's 'Thread <number>:' line for each. An answer the code contradicts is "
+                "evidence against the criterion it bears on.")
     def admit(current,*args):
         if (current["owner"]!=state["owner"] or not channel.enabled() or intake_blocks_member(current,issue)
                 or current.get("migrationInventory",{}).get(str(issue),{}).get("pr")!=pr
@@ -293,7 +311,7 @@ def delegate_existing_qa(channel,issue,*,expected=None):
                 hosted=failed_check_logs(binding,pr,every=True,limit=60000)
             except (Refused,OSError,subprocess.SubprocessError):
                 hosted=[]
-            files={"packet.json":canonical(dict(**identity,criteria=criteria,hostedChecks=hosted))}
+            files={"packet.json":canonical(dict(**identity,criteria=criteria,hostedChecks=hosted,**answered))}
             return send_reviewer(cfg,store,channel.enabled,source,head,spec,command,files,action,writable=True)
         try:
             return handoff(deliver(store,issue,"qa",cause,state["epoch"],send,admit=admit))

@@ -1,0 +1,249 @@
+"""What the process leaves behind is removed once nothing uses it, and nothing else is touched."""
+import json
+import os
+import signal
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from kit.runtime import temp_cleanup as tc
+
+NOW = 2_000_000_000
+BEGUN, LATER = "Thu Jan 1 00:00:00 2015", "Fri Jan 1 00:00:00 2100"
+
+
+def aged(path, seconds):
+    for entry in [*Path(path).iterdir(), Path(path)]:
+        os.utime(entry, (NOW - seconds, NOW - seconds), follow_symlinks=False)
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve() / "T"
+        self.root.mkdir()
+        self.archive = self.root.parent / "state/recovered-conversations"
+
+    def folder(self, name, idle, *, files=("data",)):
+        folder = self.root / name
+        folder.mkdir()
+        for file in files:
+            (folder / file).parent.mkdir(parents=True, exist_ok=True)
+            (folder / file).write_text("x")
+        aged(folder, idle)
+        return folder
+
+    def sweep(self, live=None, docker=(set(), "", {}), dry=False):
+        removed, kept = tc.sweep_temp(self.root, self.archive, now=NOW, dry=dry, live=live or {}, docker=docker, measure=lambda path: 7)
+        return [name for name, _ in removed], dict(kept)
+
+
+class TempFolderTests(Case):
+    def test_only_our_unused_folders_go_and_a_folder_in_use_or_recently_changed_stays(self):
+        self.folder("process-build-p41-dead", 31 * 60)
+        self.folder("process-build-p42-alive", 5 * 3600)
+        self.folder("process-build-p41-recent", 29 * 60)
+        self.folder("process-review-legacy", 2 * 3600 + 60)
+        self.folder("process-review-young", 2 * 3600 - 60)
+        self.folder("process-assess-named", 9 * 3600)
+        self.folder("process-build-mounted", 9 * 3600)
+        self.folder("multipli-local-web-state-1", 9 * 3600)
+        self.folder("tmpabc123", 9 * 3600)
+        (self.root / "process-build-link").symlink_to(self.root / "tmpabc123")
+        (self.root / "process-build-file").write_text("x")
+        live = {42: (BEGUN, "python broker"), 43: (BEGUN, "codex --cd " + str(self.root / "process-assess-named"))}
+        docker = (set(), str(self.root / "process-build-mounted") + "/tree\n", {})
+        would, _ = self.sweep(live, docker, dry=True)
+        self.assertEqual(would, ["process-build-p41-dead", "process-review-legacy"])
+        self.assertTrue((self.root / "process-build-p41-dead").exists())
+        removed, kept = self.sweep(live, docker)
+        self.assertEqual(removed, ["process-build-p41-dead", "process-review-legacy"])
+        self.assertEqual(kept, {"process-build-p42-alive": "its maker is running", "process-build-p41-recent": "changed 29 minutes ago",
+                                "process-review-young": "changed 119 minutes ago", "process-build-link": "a link",
+                                "process-assess-named": "a live process or container uses it",
+                                "process-build-mounted": "a live process or container uses it",
+                                "process-build-file": "not a folder of this user"})
+        self.assertEqual(sorted(entry.name for entry in self.root.iterdir()),
+                         ["multipli-local-web-state-1", "process-assess-named", "process-build-file", "process-build-link",
+                          "process-build-mounted", "process-build-p41-recent", "process-build-p42-alive", "process-review-young", "tmpabc123"])
+        # a process that took the maker's id after the folder was made is not its maker
+        self.assertIn("process-build-p42-alive", self.sweep({42: (LATER, "python other")})[0])
+        # the record folder an earlier version left in the temporary folder goes with the first pass
+        (self.root / "process-owners").mkdir()
+        self.sweep(dry=True)
+        self.assertTrue((self.root / "process-owners").exists())
+        self.sweep()
+        self.assertFalse((self.root / "process-owners").exists())
+
+    def test_a_worker_home_keeps_its_transcript_and_stays_while_its_container_runs(self):
+        home = self.folder("process-hosted-one", 3 * 3600, files=("cid", ".claude/projects/-tmp-session/abc.jsonl", ".claude/plugins/big"))
+        (home / "cid").write_text("c1\n")
+        aged(home, 3 * 3600)
+        (home / "locked").mkdir(mode=0o500)
+        self.assertEqual(self.sweep(docker=({"c1"}, "", {}))[1], {"process-hosted-one": "its worker container is running"})
+        self.assertEqual(self.sweep()[0], ["process-hosted-one"])
+        self.assertFalse(home.exists())
+        self.assertEqual((self.archive / "process-hosted-one/projects/-tmp-session/abc.jsonl").read_text(), "x")
+        # a home whose transcript cannot be moved is not removed
+        other = self.folder("process-hosted-two", 3 * 3600, files=(".claude/projects/p/s.jsonl",))
+        with patch.object(tc.shutil, "move", side_effect=PermissionError("no")):
+            self.assertEqual(self.sweep(), ([], {"process-hosted-two": "its transcripts could not be moved (PermissionError)"}))
+        self.assertTrue((other / ".claude/projects/p/s.jsonl").exists())
+        self.assertEqual(tc.keep_conversations(self.folder("process-hosted-three", 1), self.archive), 0)
+
+    def test_a_kit_snapshot_made_before_records_is_kept_for_the_live_kit_process_that_started_with_it(self):
+        snapshot = self.folder("herdr-runtime-old", 9 * 3600)
+        begun = time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(snapshot.lstat().st_birthtime
+                                                                    if hasattr(snapshot.lstat(), "st_birthtime") else snapshot.lstat().st_ctime))
+        kit = str(Path.home() / ".process") + "/bin/process-broker serve"
+        self.assertEqual(self.sweep({7: (begun, kit)})[1], {"herdr-runtime-old": "a live kit process started when it was made"})
+        self.assertEqual(self.sweep({7: (begun, "python unrelated")})[0], ["herdr-runtime-old"])
+
+
+class OwnershipTests(Case):
+    def test_new_temporary_folders_carry_our_prefix_and_their_maker_and_nothing_is_written_beside_them(self):
+        plain = getattr(tempfile.mkdtemp, "plain", tempfile.mkdtemp)
+        self.addCleanup(setattr, tempfile, "mkdtemp", tempfile.mkdtemp)
+        tempfile.mkdtemp = plain
+        with patch.object(tempfile, "tempdir", str(self.root)):
+            tc.mark_new_folders()
+            marked = tempfile.mkdtemp
+            tc.mark_new_folders()
+            self.assertIs(tempfile.mkdtemp, marked)
+            mine = f"p{os.getpid()}-"
+            with tempfile.TemporaryDirectory() as unnamed, tempfile.TemporaryDirectory(prefix="process-build-") as named, \
+                    tempfile.TemporaryDirectory(prefix="other-") as foreign, tempfile.TemporaryDirectory(dir=self.root.parent) as placed:
+                self.assertTrue(Path(unnamed).name.startswith("process-scratch-" + mine))
+                self.assertTrue(Path(named).name.startswith("process-build-" + mine))
+                self.assertEqual((os.listdir(unnamed), sorted(os.listdir(self.root))), ([], sorted(Path(each).name for each in (unnamed, named, foreign))))
+                self.assertTrue(Path(foreign).name.startswith("other-") and mine not in Path(foreign).name)
+                self.assertFalse(Path(placed).name.startswith("process-"))
+                info, live = Path(named).lstat(), {os.getpid(): (BEGUN, "python")}
+                self.assertEqual([tc.maker_runs(Path(each), info, live) for each in (named, foreign)], [True, None])
+                self.assertIs(tc.maker_runs(Path(named), info, {}), False)
+                # a folder whose layout is ours holds the record itself
+                with patch.object(tc, "started", return_value=BEGUN):
+                    tc.claim(foreign)
+                self.assertEqual(json.loads((Path(foreign) / tc.MARKER).read_text())["pid"], os.getpid())
+                self.assertEqual([tc.maker_runs(Path(foreign), info, each) for each in (live, {os.getpid(): (LATER, "python")}, {})], [True, False, False])
+            self.assertEqual(os.listdir(self.root), [])
+
+    def test_a_stop_signal_leaves_through_the_exit_that_removes_the_folder(self):
+        # An earlier test may have left the signal held back; here it must arrive.
+        self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM}))
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        before = signal.getsignal(signal.SIGTERM)
+        with self.assertRaises(SystemExit) as stopped, patch.object(tc.subprocess, "run", return_value=SimpleNamespace(stdout="")):
+            with tempfile.TemporaryDirectory(dir=self.root) as folder, tc.ending_on_signals():
+                os.kill(os.getpid(), signal.SIGTERM)
+                time.sleep(5)
+        self.assertEqual(stopped.exception.code, 128 + signal.SIGTERM)
+        self.assertFalse(os.path.exists(folder))
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+
+
+class StateTests(Case):
+    def area(self, ident, *, age=3600, packs=(), verified=()):
+        area = self.root / ("p-" + ident)
+        (area / "checkout/src").mkdir(parents=True)
+        (area / "outbox").mkdir()
+        (area / "grant").mkdir()
+        (area / "outbox/settle.json").write_text("{}")
+        for head in packs:
+            (area / "outbox" / (head + ".pack")).write_text("pack")
+        for head in verified:
+            (area / ("verified-" + head + ".git")).mkdir()
+        os.utime(area, (NOW - age, NOW - age))
+        return area
+
+    def test_a_finished_turn_loses_its_working_tree_and_read_packs_and_keeps_its_records(self):
+        ids = {name: (letter * 64) for name, letter in dict(done="a", fresh="b", open="c", cut="d", needed="e", unknown="f", stale="9", used="8").items()}
+        for name, ident in ids.items():
+            self.area(ident, age=2 * 86400 if name == "stale" else 3600, packs=("h1", "h2", "h3"), verified=("h1",))
+        settled = dict(status="settled", disposition="approved", settledAt=NOW - 3600, head="h2")
+        state = dict(tasks={"5": dict(interruptedWorker=ids["needed"], active=None)}, actions={
+            ids["done"]: settled, ids["fresh"]: dict(settled, settledAt=NOW - 60), ids["open"]: dict(status="acknowledged"),
+            ids["cut"]: dict(settled, disposition="interrupted", settledAt=NOW - 6 * 86400), ids["needed"]: settled, ids["used"]: settled})
+        mounts = str(self.root / ("p-" + ids["used"])) + "/checkout"
+        would = tc.sweep_turns(self.root, "p-", state, now=NOW, dry=True, mounts=mounts, measure=lambda path: 3)
+        self.assertEqual(would, [(ids["stale"], 12), (ids["done"], 9)])
+        self.assertTrue((self.root / ("p-" + ids["done"]) / "checkout").exists())
+        self.assertEqual(tc.sweep_turns(self.root, "p-", state, now=NOW, mounts=mounts, measure=lambda path: 3), would)
+        done = self.root / ("p-" + ids["done"])
+        # the pack of the delivered head not yet read into verified commits stays, with the grant and the signed reports
+        self.assertEqual(sorted(str(path.relative_to(done)) for path in done.rglob("*")),
+                         ["grant", "outbox", "outbox/h2.pack", "outbox/settle.json", "verified-h1.git"])
+        for name in ("fresh", "open", "cut", "needed", "unknown", "used"):
+            self.assertTrue((self.root / ("p-" + ids[name]) / "checkout/src").is_dir(), name)
+        self.assertEqual(tc.sweep_turns(self.root, "p-", state, now=NOW, measure=lambda path: 3), [(ids["used"], 9)])
+        self.assertEqual(tc.sweep_turns(self.root / "absent", "p-", state), [])
+
+    def test_only_exited_containers_and_volumes_of_this_kit_are_removed(self):
+        workers = self.root.parent / "state/workers"
+        listing = "@@process-row@@".join("\t".join(row) for row in (
+            ("c-run", "running", '{"process.kit":"1"}', str(self.root / "process-hosted-live") + "\n"),
+            ("c-label", "exited", '{"process.kit":"1"}', ""),
+            ("c-build", "exited", "{}", "/private" + str(self.root / "process-build-x/tree") + "\n" if str(self.root).startswith("/var/") else str(self.root / "process-build-x/tree") + "\n"),
+            ("c-turn", "exited", "null", str(workers / "p-aaa/checkout") + "\n"),
+            ("c-sql", "exited", '{"multipli.fixture":"repos"}', "/Users/x/data\n"),
+            ("c-other", "exited", "{}", str(self.root / "multipli-local-web-state-1") + "\n")))
+        calls = []
+        def run(argv, **more):
+            calls.append(argv[1:])
+            out = {"ps": "c-run c-label c-build c-turn c-sql c-other", "inspect": listing, "volume": "v1\n" if argv[2] == "ls" else ""}.get(argv[1], "")
+            return SimpleNamespace(returncode=0, stdout=out)
+        with patch.object(tc.shutil, "which", return_value="docker"):
+            running, mounts, exited = tc.containers(run=run)
+            self.assertEqual((running, "process-hosted-live" in mounts, sorted(exited)), ({"c-run"}, True, ["c-build", "c-label", "c-other", "c-sql", "c-turn"]))
+            del calls[:]
+            self.assertEqual(tc.sweep_containers([self.root, workers], dry=True, docker=(running, mounts, exited), run=run),
+                             ["c-build", "c-label", "c-turn", "v1"])
+            self.assertEqual([call[0] for call in calls], ["volume"])
+            tc.sweep_containers([self.root, workers], docker=(running, mounts, exited), run=run)
+        self.assertIn(["rm", "-v", "c-build", "c-label", "c-turn"], calls)
+        self.assertIn(["volume", "rm", "v1"], calls)
+        self.assertEqual(calls[-2][:6], ["volume", "ls", "-q", "--filter", "dangling=true", "--filter"])
+        self.assertEqual(calls[-2][6], "label=process.kit=1")
+
+    def test_the_broker_sweeps_at_start_and_every_ten_minutes_and_logs_only_what_it_removed(self):
+        clock, passes = [100.0], []
+        result = dict(folders=[("process-hosted-a", 1048576), ("process-build-b", 524288)], kept=[], turns=[("t", 524288)], containers=["c1"])
+        def run(cfg, state):
+            passes.append(state)
+            return result if len(passes) == 1 else dict(folders=[], kept=[("x", "why")], turns=[], containers=[])
+        home = self.root.parent / "home/.process"
+        (home / "state").mkdir(parents=True)
+        cfg = dict(witness=str(home / "state/projects/p/head"))
+        sweeper = tc.Sweeper(cfg, SimpleNamespace(read=lambda: ("tip", "state")), clock=lambda: clock[0], run=run)
+        with patch.object(tc, "installed_home", return_value=home), patch("sys.stderr") as log:
+            for moment in (100.0, 101.0, 699.0, 700.0, 1299.0):
+                clock[0] = moment
+                sweeper.poll()
+                sweeper.close()
+            written = "".join(call.args[0] for call in log.write.call_args_list)
+        self.assertEqual(passes, ["state", "state"])
+        self.assertEqual(written, "Cleaned 3 folders (2.0 GB) and 1 exited worker containers or volumes\n")
+        self.assertIsNone(tc.summary(dict(folders=[], kept=[], turns=[], containers=[])))
+        # a pass that fails says so and the broker goes on
+        sweeper = tc.Sweeper(cfg, SimpleNamespace(read=lambda: 1 / 0), clock=lambda: 0.0, run=run)
+        with patch.object(tc, "installed_home", return_value=home), patch("sys.stderr") as log:
+            sweeper.poll()
+            sweeper.close()
+        self.assertIn("Cleanup pending: ZeroDivisionError", "".join(call.args[0] for call in log.write.call_args_list))
+        # a rehearsal or test broker, whose state is outside the account's process home, never sweeps
+        del passes[:]
+        sweeper = tc.Sweeper(dict(witness="/private/tmp/rehearsal/home/.process/state/projects/p/head"), SimpleNamespace(read=lambda: ("tip", "state")),
+                             clock=lambda: 0.0, run=run)
+        with patch.object(tc, "installed_home", return_value=home):
+            sweeper.poll()
+            sweeper.close()
+        self.assertEqual(passes, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
