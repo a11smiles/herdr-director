@@ -156,6 +156,12 @@ class DescriptorTests(unittest.TestCase):
             (area.stores / "disabled").touch()
             self.assertIsNone(area.describe())
             self.assertFalse((area.area / "conversation.json").exists())
+            # Turning it off also withdraws a record an earlier launch of the same action left.
+            (area.stores / "disabled").unlink()
+            area.describe()
+            (area.stores / "disabled").touch()
+            self.assertIsNone(area.describe())
+            self.assertIsNone(area.plan())
 
     def test_the_recap_lists_the_settled_turns_of_the_same_stage_in_order(self):
         actions = {"a": dict(id="a", ordinal=2, inputHead="h2", disposition="approved", status="settled"),

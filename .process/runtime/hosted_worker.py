@@ -37,12 +37,13 @@ def describe_conversation(area, root, *, project, issue, stage, role, harness, m
     """Name the conversation this turn continues, in the action's host folder only (never in the worker's mounts).
     A folder holding `disabled` beside the stores turns resumption off for the project."""
     root = Path(root)
+    path = Path(area)/"conversation.json"
+    path.unlink(missing_ok=True)
     if harness not in ("claude","codex") or type(issue) is not int or (root/"disabled").exists():
         return None
     key = conversation_key(project,issue,stage,role,harness,model)
     record = dict(schema=1,key=key,store=str(root/f"{issue}-{re.sub(r'[^A-Za-z0-9-]','-',stage)}-{key[:16]}"),
                   harness=harness,model=model or "",stage=stage,role=role,issue=issue,head=head,turns=turns[-10:])
-    path = Path(area)/"conversation.json"
     path.write_text(json.dumps(record))
     path.chmod(0o600)
     return key
