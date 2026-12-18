@@ -299,6 +299,13 @@ class DirectorChannel:
                 if packet.get("role") not in (None,self.cfg["targets"]["development"]["role"]):
                     raise Refused("train conflict is delegated to the issue developer")
                 return delegate_repair(self,issue,rejection)
+            developer=self.cfg["targets"].get("development",{}).get("role")
+            if developer and packet.get("role")==developer:
+                # A PR that conflicts with the default branch has that merge resolved before any review goes on.
+                from .review_repair import delegate_base_merge
+                merging=delegate_base_merge(self,issue)
+                if merging:
+                    return merging
             from .issue_team import team_status
             if team_status(self,state,issue)["stage"]=="security":
                 if packet.get("role")!=self.cfg["targets"]["security"]["role"]:
@@ -393,7 +400,10 @@ class DirectorChannel:
         if observed["status"]=="reserved" and observed.get("transport")=="not-sent" and self.enabled():
             finding=current.get("qaRejection") or current.get("deliveryRejection") or current.get("conformanceRejection")
             finding=finding or current.get("securityRejection")
-            if current.get("ciRejection"):
+            if current.get("baseMerge"):
+                from .review_repair import delegate_base_merge
+                delegate_base_merge(self,current["issue"])
+            elif current.get("ciRejection"):
                 from .review_repair import delegate_ci_repair
                 delegate_ci_repair(self,current["issue"])
             elif finding:

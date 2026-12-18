@@ -164,6 +164,12 @@ class MachineCapacityTests(unittest.TestCase):
         for key in ("lead3","qa3"):
             with self.subTest(key),self.assertRaisesRegex(Refused,"project issue cap"):
                 claim(key)
+        # A registered Task that kept its slot while its lead was interrupted gets its replacement lead.
+        state=store.read()[1]
+        state["tasks"]={"3":dict(stage="conformance",slotEpoch=1)}
+        store.store.state=state
+        claim("lead3")
+        self.assertEqual(store.read()[1]["actions"]["lead3"]["transport"],"send-claimed")
 
     def test_existing_reservation_cannot_send_into_a_newly_occupied_machine_slot(self):
         from kit.runtime.effects import send_reserved
