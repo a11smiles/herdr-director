@@ -323,6 +323,7 @@
   "runtime/review_repair.py",
   "runtime/scope_amendment.py",
   "runtime/review_wait.py",
+  "runtime/worker_tools.py",
   "runtime/coaching.py",
   "runtime/coaching_changes.py",
   "runtime/coaching_metadata.py",

@@ -15,7 +15,11 @@ was built for a different set of tools than the project needs now, so it is rebu
 
 The project declares its tools in .process/project.json:
 
-  "workerTools": {"terraform": {"versions": ["1.11.0", "1.15.1"]}}
+  "workerTools": {"terraform": {"versions": ["1.11.0", "1.15.1"]}, "limits": {"pids": 1024, "memoryMb": 4096}}
+
+`limits` raises what a worker of this project may use, for checks that need more than the usual 256 processes and
+1 GB. The build refuses limits above the ceiling in runtime/worker.py and writes them on the image, where the
+worker launcher reads them.
 
 Without a declaration they are read from the repository: the Terraform versions its workflows set up, the oldest
 version its modules allow, and the providers its lock files pin. The highest version is the one on PATH; each
@@ -38,14 +42,71 @@ VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 RELEASES = "https://releases.hashicorp.com/terraform"
 REGISTRY = "https://registry.terraform.io/v1/providers"
 LABEL = "process.worker-tools"
+BASE_LABEL = "process.worker-base"
+# Kept equal to runtime/worker.py, which applies them again when a worker starts.
+PIDS_CEILING, MEMORY_CEILING_MB = 4096, 8192
 # A worker's own restrictions (runtime/worker.py), so the preflight proves what a worker will meet.
 WORKER = ["--rm", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
           "--security-opt=no-new-privileges", "--user=65534:65534", "--pids-limit=256", "--cpus=1",
           "--env=HOME=/tmp", "--tmpfs=/tmp:rw,nosuid,nodev,size=512m"]
 
 
+# Installed in the image as `process-scratch`. A check that writes beside the files it reads cannot run in a
+# read-only checkout, and `terraform init` rewrites a lock file that records no checksum for this platform.
+SCRATCH = r'''#!/usr/bin/env python3
+"""process-scratch <path>...  Copy the named checkout paths to a scratch folder a check may write in, and print it.
+
+Run from the checkout. The copy is at /tmp/process-scratch with the same layout, so a script that finds its files
+from its own place works there. Each Terraform lock file in the copy gains this platform's checksum for the
+providers the image holds, so `terraform init` links them from the image's cache and changes nothing."""
+import json, re, shutil, sys
+from pathlib import Path
+
+def complete(lock, hashes):
+    text = lock.read_text()
+    def block(match):
+        body = match.group(0)
+        version = re.search(r'version\s*=\s*"([^"]+)"', body)
+        wanted = hashes.get(match.group(1)+" "+(version.group(1) if version else ""))
+        if not wanted or '"'+wanted+'"' in body:
+            return body
+        return re.sub(r'(hashes\s*=\s*\[\n)', lambda found: found.group(1)+'    "'+wanted+'",\n', body, count=1)
+    lock.write_text(re.sub(r'provider\s+"([^"]+)"\s*\{.*?\n\}', block, text, flags=re.S))
+
+def main(paths, target=Path("/tmp/process-scratch"), hashes=Path("/opt/process-tools/terraform-cache/hashes.json")):
+    if not paths:
+        sys.exit(__doc__)
+    known = json.loads(hashes.read_text()) if hashes.is_file() else {}
+    for name in paths:
+        source = Path(name)
+        if source.is_absolute() or ".." in source.parts or not source.exists():
+            sys.exit("process-scratch: name a path inside the checkout: "+name)
+        copy = target/source
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        if source.is_dir():
+            shutil.copytree(source, copy, symlinks=True, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns(".terraform", "node_modules", ".git"))
+        else:
+            shutil.copy2(source, copy)
+    for lock in target.rglob(".terraform.lock.hcl"):
+        complete(lock, known)
+    print(target)
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
+'''
+
+
 class Failure(Exception):
     pass
+
+
+def package_hash(folder):
+    """Terraform's `h1:` checksum of an unpacked provider package: the names and contents of its files."""
+    import base64
+    lines = "".join(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(folder).as_posix()}\n"
+                    for path in sorted(p for p in Path(folder).rglob("*") if p.is_file()))
+    return "h1:"+base64.b64encode(hashlib.sha256(lines.encode()).digest()).decode()
 
 
 def tracked(root, *patterns):
@@ -99,20 +160,28 @@ def needed(root):
     if declared is not None:
         terraform = declared.get("terraform") if isinstance(declared, dict) else None
         versions = (terraform or {}).get("versions", []) if isinstance(terraform, dict) or terraform is None else None
-        if (not isinstance(declared, dict) or set(declared)-{"terraform"} or versions is None or set(terraform or {})-{"versions"}
-                or not isinstance(versions, list) or any(not isinstance(v, str) or not VERSION.fullmatch(v) for v in versions)):
-            raise Failure('workerTools must read {"terraform": {"versions": ["<major.minor.patch>", ...]}}')
+        limits = declared.get("limits", {}) if isinstance(declared, dict) else None
+        if (not isinstance(declared, dict) or set(declared)-{"terraform", "limits"} or versions is None or set(terraform or {})-{"versions"}
+                or not isinstance(versions, list) or any(not isinstance(v, str) or not VERSION.fullmatch(v) for v in versions)
+                or not isinstance(limits, dict) or set(limits)-{"pids", "memoryMb"}
+                or any(type(v) is not int or v < 1 for v in limits.values())):
+            raise Failure('workerTools must read {"terraform": {"versions": ["<major.minor.patch>", ...]}, '
+                          '"limits": {"pids": <count>, "memoryMb": <megabytes>}}')
+        if limits.get("pids", 0) > PIDS_CEILING or limits.get("memoryMb", 0) > MEMORY_CEILING_MB:
+            raise Failure(f"workerTools limits exceed what a worker may have: at most {PIDS_CEILING} processes "
+                          f"and {MEMORY_CEILING_MB} MB")
         versions, origin = order(versions), "declared in .process/project.json"
     else:
-        versions, origin = detected_versions(root), "read from the repository's workflows and modules"
+        versions, origin, limits = detected_versions(root), "read from the repository's workflows and modules", {}
     providers = locked_providers(root) if versions else {}
-    return dict(origin=origin, terraform=versions,
+    return dict(origin=origin, terraform=versions, limits=limits,
                 providers=[dict(source=source, version=version, zips=zips) for (source, version), zips in providers.items()],
                 folders=locked_folders(root) if versions else [])
 
 
 def digest(tools, arch):
-    return hashlib.sha256(json.dumps([tools["terraform"], tools["providers"], arch], sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(json.dumps([tools["terraform"], tools["providers"], arch, tools.get("limits") or {}],
+                                     sort_keys=True).encode()).hexdigest()
 
 
 def fetch(url):
@@ -155,42 +224,54 @@ def stage(context, tools, arch, get=fetch):
         (target/"terraform").write_bytes(terraform_binary(version, arch, get))
         (target/"terraform").chmod(0o755)
     (context/"plugins").mkdir(exist_ok=True)
+    (context/"cache").mkdir(exist_ok=True)
+    hashes = {}
     for row in tools["providers"]:
         name, package = provider_package(row, arch, get)
         target = context/"plugins"/row["source"]
         target.mkdir(parents=True, exist_ok=True)
         (target/name).write_bytes(package)
+        # The same package unpacked, as Terraform's plugin cache: `init` links to it instead of unpacking a copy
+        # of each provider into every folder, so a check runs from a small scratch copy that need not allow
+        # execution.
+        cached = context/"cache"/row["source"]/row["version"]/f"linux_{arch}"
+        cached.mkdir(parents=True)
+        with zipfile.ZipFile(io.BytesIO(package)) as archive:
+            for member in archive.namelist():
+                if member.endswith("/") or member.startswith("/") or ".." in Path(member).parts:
+                    continue
+                (cached/member).parent.mkdir(parents=True, exist_ok=True)
+                (cached/member).write_bytes(archive.read(member))
+                (cached/member).chmod(0o755)
+        hashes[row["source"]+" "+row["version"]] = package_hash(cached)
+    (context/"cache"/"hashes.json").write_text(json.dumps(hashes, sort_keys=True))
+    (context/"process-scratch").write_text(SCRATCH)
+    (context/"process-scratch").chmod(0o755)
     # Only the mirror: a provider it lacks fails at once with its name, instead of waiting on a network that is not there.
     (context/"terraformrc").write_text(
         'provider_installation {\n  filesystem_mirror {\n    path = "/opt/process-tools/terraform-plugins"\n  }\n}\n')
 
 
 def preflight_script(tools):
-    """The shell a worker-restricted container runs: every version answers, and every locked folder initialises
-    and validates with no network. It works on a copy, as `terraform init` records this platform's package
-    checksum in a lock file that lacks it."""
+    """The shell a worker-restricted container runs with the checkout read-only, as QA and reviewers have it:
+    every version answers, and every locked folder initialises and validates from the scratch copy with no network
+    and nothing unpacked."""
     lines = ["set -eu", "command -v terraform", "terraform version"]
     for version in tools["terraform"]:
         lines.append(f'/opt/process-tools/terraform/{version}/terraform version | grep -F "Terraform v{version}"')
     tops = sorted({folder.split("/")[0] for folder in tools["folders"]})
-    lines.append("mkdir -p /work/src")
-    for top in tops:
-        lines.append('cp /workspace/*.tf /workspace/.terraform.lock.hcl /work/src/' if top == "." else
-                     f'cp -R "/workspace/{top}" /work/src/')
-    lines.append("find /work/src -name .terraform -type d -prune -exec rm -rf {} +")
+    lines.append("scratch=$(process-scratch "+" ".join(f'"{top}"' for top in tops)+")")
     for folder in tools["folders"]:
         lines += [f'echo "== {folder}: init and validate offline"',
-                  f'terraform -chdir="/work/src/{folder}" init -backend=false -input=false',
-                  f'terraform -chdir="/work/src/{folder}" validate',
-                  # One folder's unpacked providers at a time: seven copies do not fit a worker's scratch space.
-                  f'rm -rf "/work/src/{folder}/.terraform"']
+                  f'terraform -chdir="$scratch/{folder}" init -backend=false -input=false -lockfile=readonly',
+                  f'terraform -chdir="$scratch/{folder}" validate']
     return "\n".join(lines)+"\n"
 
 
 def preflight(image, root, tools, run=subprocess.run):
-    """Run the preflight under a worker's restrictions with the checkout read-only. The provider packages are
-    unpacked into a scratch folder that allows execution, as a worker's writable checkout does."""
-    argv = ["docker", "run", *WORKER, "--memory=1g", "--tmpfs=/work:rw,exec,nosuid,nodev,size=3g,uid=65534,gid=65534",
+    """Run the preflight under a worker's restrictions: no network, read-only root and checkout, and only the
+    worker's own small /tmp to write in."""
+    argv = ["docker", "run", *WORKER, "--memory=1g",
             "--mount", f"type=bind,source={Path(root).resolve()},target=/workspace,readonly",
             "--workdir=/workspace", image, "sh", "-c", preflight_script(tools)]
     result = run(argv, capture_output=True, text=True, timeout=1800)
@@ -206,10 +287,23 @@ def image_arch(image, run=subprocess.run):
     return {"aarch64": "arm64", "x86_64": "amd64"}.get(seen.stdout.strip(), seen.stdout.strip())
 
 
+def label(image, name, run=subprocess.run):
+    seen = run(["docker", "image", "inspect", "--format", "{{index .Config.Labels \""+name+"\"}}", image],
+               capture_output=True, text=True)
+    if seen.returncode:
+        raise Failure("the worker image is not present on this machine: "+image)
+    return seen.stdout.strip()
+
+
 def build(root, base, tag=None, *, get=fetch, run=subprocess.run, out=print):
     tools = needed(root)
     if not tools["terraform"]:
         raise Failure("the project needs no worker tools: its base image is its worker image")
+    # An image this script built is rebuilt from the image it was built on, never stacked on itself.
+    below = label(base, BASE_LABEL, run)
+    if re.fullmatch(r"sha256:[0-9a-f]{64}", below):
+        base = below
+    origin = base
     arch = image_arch(base, run)
     mark = digest(tools, arch)
     template = Path(__file__).resolve().parent.parent/"templates"/"worker-tools.Dockerfile"
@@ -225,7 +319,10 @@ def build(root, base, tag=None, *, get=fetch, run=subprocess.run, out=print):
         ids = Path(context)/"image-id"
         built = run(["docker", "build", "--pull=false", "--quiet", "--iidfile", str(ids),
                      "--build-arg", "BASE_IMAGE="+base, "--build-arg", "DEFAULT_TERRAFORM="+tools["terraform"][-1],
-                     "--build-arg", "WORKER_TOOLS="+mark, *(["--tag", tag] if tag else []), context],
+                     "--build-arg", "WORKER_TOOLS="+mark, "--label", BASE_LABEL+"="+origin,
+                     *(["--label", f"process.worker-pids={tools['limits']['pids']}"] if tools["limits"].get("pids") else []),
+                     *(["--label", f"process.worker-memory-mb={tools['limits']['memoryMb']}"] if tools["limits"].get("memoryMb") else []),
+                     *(["--tag", tag] if tag else []), context],
                     capture_output=True, text=True, timeout=3600)
         if built.returncode:
             raise Failure("the worker image did not build:\n"+built.stderr[-3000:])
@@ -246,11 +343,7 @@ def build(root, base, tag=None, *, get=fetch, run=subprocess.run, out=print):
 def check(root, image, run=subprocess.run):
     """Whether the image was built for the tools the project needs now: (current, reason)."""
     tools = needed(root)
-    seen = run(["docker", "image", "inspect", "--format", "{{index .Config.Labels \""+LABEL+"\"}}", image],
-               capture_output=True, text=True)
-    if seen.returncode:
-        raise Failure("the worker image is not present on this machine: "+image)
-    built_for = seen.stdout.strip()
+    built_for = label(image, LABEL, run)
     if not tools["terraform"]:
         return True, "the project's checks need no added tools"
     if built_for == digest(tools, image_arch(image, run)):

@@ -122,12 +122,13 @@ class StageTests(ProjectFixture):
 
 
 class BuildTests(ProjectFixture):
-    def docker(self, *, preflight=0, label=""):
+    def docker(self, *, preflight=0, label="", base=""):
         calls = []
         def run(argv, **options):
             calls.append(argv)
             if argv[:3] == ["docker", "image", "inspect"]:
-                return SimpleNamespace(returncode=0, stdout="arm64\n" if "Architecture" in argv[4] else label+"\n", stderr="")
+                reply = ("arm64" if "Architecture" in argv[4] else base if "process.worker-base" in argv[4] else label)
+                return SimpleNamespace(returncode=0, stdout=reply+"\n", stderr="")
             if argv[:2] == ["docker", "build"]:
                 Path(argv[argv.index("--iidfile")+1]).write_text("sha256:"+"a"*64)
                 self.context = sorted(str(p.relative_to(argv[-1])) for p in Path(argv[-1]).rglob("*") if p.is_file())
@@ -148,13 +149,32 @@ class BuildTests(ProjectFixture):
         self.assertIn("BASE_IMAGE=process-worker-base:"+"b"*12, build)  # a bare image ID is named before the build
         self.assertIn("DEFAULT_TERRAFORM=1.15.1", build)
         self.assertIn("WORKER_TOOLS="+worker_image.digest(worker_image.needed(self.root), "arm64"), build)
+        self.assertIn("process.worker-base=sha256:"+"b"*64, build)
+        self.assertNotIn("process.worker-pids", " ".join(build))
+        self.assertIn("process-scratch", self.context)
+        self.assertIn("cache/hashes.json", self.context)
         probe = next(c for c in calls if c[:2] == ["docker", "run"])
         for flag in ("--network=none", "--read-only", "--user=65534:65534", "--pids-limit=256", "--memory=1g"):
             self.assertIn(flag, probe)
+        self.assertTrue(any(part.endswith("target=/workspace,readonly") for part in probe))  # as QA has it
         script = probe[-1]
         self.assertIn('/opt/process-tools/terraform/1.11.0/terraform version | grep -F "Terraform v1.11.0"', script)
-        self.assertIn('terraform -chdir="/work/src/infra/modules/data" init -backend=false -input=false', script)
-        self.assertIn('terraform -chdir="/work/src/infra/modules/data" validate', script)
+        self.assertIn('scratch=$(process-scratch "infra")', script)
+        self.assertIn('terraform -chdir="$scratch/infra/modules/data" init -backend=false -input=false -lockfile=readonly', script)
+        self.assertIn('terraform -chdir="$scratch/infra/modules/data" validate', script)
+        # an image this script built is rebuilt from the image below it, with the limits the project declares
+        self.write(".process/project.json", json.dumps(dict(workerTools=dict(
+            terraform=dict(versions=["1.15.1"]), limits=dict(pids=2560, memoryMb=8192)))))
+        run, calls = self.docker(base="sha256:"+"c"*64)
+        worker_image.build(self.root, "sha256:"+"b"*64, get=self.host(), run=run, out=said.append)
+        build = next(c for c in calls if c[:2] == ["docker", "build"])
+        self.assertIn("BASE_IMAGE=process-worker-base:"+"c"*12, build)
+        self.assertIn("process.worker-pids=2560", build)
+        self.assertIn("process.worker-memory-mb=8192", build)
+        self.write(".process/project.json", json.dumps(dict(workerTools=dict(limits=dict(pids=5000)))))
+        with self.assertRaisesRegex(worker_image.Failure, "exceed what a worker may have"):
+            worker_image.needed(self.root)
+        (self.root/".process"/"project.json").unlink()
         # a failed preflight names no image and takes the tag away
         run, calls = self.docker(preflight=1)
         with self.assertRaisesRegex(worker_image.Failure, "failed its preflight and is not offered"):
@@ -170,6 +190,47 @@ class BuildTests(ProjectFixture):
         self.assertFalse(worker_image.check(self.root, "i", self.docker(label=current)[0])[0])  # a provider moved
         self.write(".process/project.json", json.dumps(dict(workerTools={})))
         self.assertTrue(worker_image.check(self.root, "i", self.docker(label="")[0])[0])
+
+
+class ScratchCopyTests(unittest.TestCase):
+    def test_a_scratch_copy_keeps_the_layout_and_its_lock_files_gain_the_images_checksum(self):
+        module = {"__name__": "scratch"}
+        exec(compile(worker_image.SCRATCH, "process-scratch", "exec"), module)
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout, target = Path(tmp)/"checkout", Path(tmp)/"scratch"
+            (checkout/"infra"/"modules"/"data"/".terraform").mkdir(parents=True)
+            (checkout/"infra"/"modules"/"data"/".terraform"/"big").write_text("unpacked")
+            (checkout/"infra"/".terraform.lock.hcl").write_text(LOCK % ("0"*64))
+            (checkout/"tools").mkdir()
+            (checkout/"tools"/"check.sh").write_text("#!/bin/sh\n")
+            hashes = Path(tmp)/"hashes.json"
+            hashes.write_text(json.dumps({"registry.terraform.io/hashicorp/azurerm 4.81.0": "h1:linux="}))
+            import contextlib, os
+            before = os.getcwd()
+            os.chdir(checkout)
+            try:
+                with contextlib.redirect_stdout(io.StringIO()) as said:
+                    module["main"](["infra", "tools/check.sh"], target=target, hashes=hashes)
+                    module["main"](["infra"], target=target, hashes=hashes)  # again changes nothing
+                with self.assertRaises(SystemExit):
+                    module["main"](["../outside"], target=target, hashes=hashes)
+            finally:
+                os.chdir(before)
+            self.assertEqual(said.getvalue().split()[0], str(target))
+            lock = (target/"infra"/".terraform.lock.hcl").read_text()
+            self.assertEqual(lock.count('"h1:linux=",'), 1)
+            self.assertIn('"h1:abc=",', lock)
+            self.assertTrue((target/"tools"/"check.sh").is_file())
+            self.assertFalse((target/"infra"/"modules"/"data"/".terraform").exists())
+            self.assertNotIn("h1:linux=", (checkout/"infra"/".terraform.lock.hcl").read_text())  # the checkout is untouched
+            # the checksum is Terraform's own: names and contents of the package's files
+            package = Path(tmp)/"package"
+            package.mkdir()
+            (package/"terraform-provider-x").write_bytes(b"binary")
+            import base64
+            line = hashlib.sha256(b"binary").hexdigest()+"  terraform-provider-x\n"
+            self.assertEqual(worker_image.package_hash(package),
+                             "h1:"+base64.b64encode(hashlib.sha256(line.encode()).digest()).decode())
 
 
 if __name__ == "__main__":
