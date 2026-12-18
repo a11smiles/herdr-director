@@ -396,6 +396,9 @@ def grant(state,issue,task,review,row):
     """Ruling (a): the loop runs on for a bounded number of turns, bound to the Governor's statement."""
     from .owner_stop import resume
     resume(state,issue,task,grant=GRANT)
+    # A ruling is no owner's answer: the Task joins the slot queue in the order of its wait, behind kept slots.
+    task.pop("slotResumed",None)
+    task["slotWait"]=row["at"]
     turns=dict(task.get("ownerTurns",{}))
     base=task.get("historyBaseline",{}).get("remaining",{})
     for stage in dict.fromkeys(("development","conformance",review["stage"])):
@@ -424,8 +427,9 @@ def dismiss(cfg,state,issue,task,review,row,finding):
         task.pop(field,None)
     state.get("reviewAssignments",{}).pop(review["id"],None)
     moved_on(state,issue,task)
-    # The Task takes the next free team slot in its turn, like any Task that comes back from a stop.
-    task.update(stage=NEXT[review["stage"]],correction=None,active=None,slotWait=row["at"],slotResumed=True)
+    # The Task joins the slot queue in the order of its wait: recording the ruling needs no seat.
+    task.update(stage=NEXT[review["stage"]],correction=None,active=None,slotWait=row["at"])
+    task.pop("slotResumed",None)
     restore_inherited_stop(state,issue)
 
 

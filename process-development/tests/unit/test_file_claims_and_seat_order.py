@@ -176,6 +176,10 @@ class SeatOrderTests(unittest.TestCase):
         state["actions"]["old"] = dict(id="old", issue=13, stage="qa", epoch=1, status="settled", disposition="approved", existingPr=40)
         # the settled review of this epoch still counts the PR as under way, which once let its lead past the cap rules
         self.assertEqual((seated(state), seat_held(state, 13), seat_held(state, 1)), ({1, 2, 13}, False, True))
+        with self.subTest("a Governor case is one hosted call: open or settled, it seats nobody"):
+            ruled = dict(state, actions=dict(state["actions"], case=dict(id="case", issue=99, stage="governor", epoch=1,
+                                                                         status="reserved")))
+            self.assertEqual((seated(ruled), seat_held(ruled, 99)), ({1, 2, 13}, False))
         channel = SimpleNamespace(enabled=lambda: True, cfg=dict(machine="host"), broker=SimpleNamespace(capacity=lambda: (3, set())))
         with self.assertRaises(CapacityFull) as kept:
             admit(channel, state, 13)
