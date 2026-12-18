@@ -18,6 +18,7 @@ from .scope_intake import check_registration_target
 from .config import board_action_enabled,broker_config,project_binding,private_configuration as configuration
 from .manual_merge import import_landed_task
 from .task_publication import TaskPublication
+from .context_meter import ContextMeter
 from .promotion import PromotionService
 from .assembly_service import AssemblyService
 from .scheduled_review import ScheduledReview
@@ -670,6 +671,7 @@ class ServeServices:
         self.scheduled_reviews = ScheduledReview(cfg,store,train_enabled,launch=launch_hourly,publish=publish_hourly)
         self.adjudicator = ReviewService(cfg,store,rt.trust,rt.dispatch_on)
         self.release = ReleaseWatch()
+        self.context = ContextMeter()
 
     def poll(self):
         self.release.poll()
@@ -682,6 +684,7 @@ class ServeServices:
         self.promotions.poll()
         self.assemblies.poll()
         self.scheduled_reviews.poll()
+        self.context.poll()
 
     def close(self):
         self.delivery_watch.close()
