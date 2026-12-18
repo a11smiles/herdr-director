@@ -30,6 +30,13 @@ class Folders(unittest.TestCase):
         store.parent.mkdir(parents=True, exist_ok=True)
         store.write_text(text)
 
+    def panel_stamp(self, age=0):
+        self.temp.mkdir(mode=0o700, exist_ok=True)
+        stamp = self.temp / ".panel-reads"
+        stamp.write_text("")
+        os.utime(stamp, (1000.5 - age, 1000.5 - age))
+        return stamp
+
     def hosted(self, name, *lines, log="s1"):
         home = self.root / ("process-hosted-" + name) / ".claude"
         project = home / "projects" / "session"
@@ -90,12 +97,24 @@ class DiscoveryTests(Folders):
         self.assertFalse(context_meter.private_folder(link))
         self.assertFalse(context_meter.private_folder(self.root / "missing" / "herdr-context"))
 
-    def test_an_installed_panel_that_names_the_temp_folder_ends_the_interim_and_only_the_meters_files_go(self):
-        self.assertFalse(context_meter.panel_reads_temp(self.env))
-        self.installed_panel("export async function refreshContext() {}")
-        self.assertFalse(context_meter.panel_reads_temp(self.env))
-        self.installed_panel('export const CONTEXT_TEMP_READS = "herdr-context";')
-        self.assertTrue(context_meter.panel_reads_temp(self.env))
+    def test_only_a_fresh_stamp_of_the_users_own_shows_a_panel_reading_the_temp_folder(self):
+        reads = lambda: context_meter.panel_reads_temp(self.temp, lambda: 1000.5)
+        self.assertFalse(reads())
+        stamp = self.panel_stamp()
+        self.assertTrue(reads())
+        self.panel_stamp(age=179)
+        self.assertTrue(reads())
+        for age in (181, -5):
+            self.panel_stamp(age=age)
+            self.assertFalse(reads())
+        self.panel_stamp()
+        with patch.object(context_meter.os, "getuid", return_value=os.getuid() + 1):
+            self.assertFalse(reads())
+        stamp.unlink()
+        stamp.symlink_to(self.panel)
+        self.assertFalse(reads())
+
+    def test_only_the_meters_own_files_are_removed_from_herdrs_folder(self):
         (self.panel / "t1.json").write_text(json.dumps(dict(pct=1, by="process")))
         (self.panel / "t2.json").write_text(json.dumps(dict(pct=1, source="claude-code")))
         (self.panel / "t3.json").write_text("[1]")
@@ -174,18 +193,37 @@ class SweepTests(Folders):
             self.assertEqual(json.loads((folder / "mac__t2.json").read_text())["window"], 1_000_000)
         self.assertEqual(self.temp.stat().st_mode & 0o777, 0o700)
 
-    def test_once_the_panel_reads_the_temp_folder_the_interim_copies_go_once_and_only_the_temp_folder_is_written(self):
+    def test_an_installed_panel_that_only_names_the_temp_folder_never_ends_the_copies_in_herdrs_folder(self):
+        # Herdr can keep running the panel it loaded earlier: what the installed file says is not what reads the folder.
         sessions = lambda run: [("t1", self.hosted("a", turn(50_000)))]
-        self.sweep({}, sessions)
-        (self.panel / "host.json").write_text(json.dumps(dict(pct=3, source="claude-code")))
-        self.installed_panel('const CONTEXT_TEMP_READS = "herdr-context";')
+        self.installed_panel('export const CONTEXT_TEMP_DIR = "herdr-context"; export const CONTEXT_TEMP_FILES = ""; '
+                             'export const CONTEXT_TEMP_READS = ""; export const CONTEXT_PANEL_ACK = ".panel-reads";')
         seen = {}
+        for _ in range(2):
+            self.assertEqual(self.sweep(seen, sessions), {"t1": 5.0})
+            self.assertEqual([path.name for path in self.panel.iterdir()], ["t1.json"])
+        self.panel_stamp(age=600)  # a panel that read the folder once and stopped
+        self.sweep(seen, sessions)
+        self.assertEqual([path.name for path in self.panel.iterdir()], ["t1.json"])
+
+    def test_while_the_running_panel_stamps_the_temp_folder_the_copies_go_and_they_return_when_it_stops(self):
+        sessions = lambda run: [("t1", self.hosted("a", turn(50_000)))]
+        seen = {}
+        self.sweep(seen, sessions)
+        (self.panel / "host.json").write_text(json.dumps(dict(pct=3, source="claude-code")))
+        self.panel_stamp()
         self.assertEqual(self.sweep(seen, sessions), {"t1": 5.0})
         self.assertEqual([path.name for path in self.panel.iterdir()], ["host.json"])
-        self.assertEqual([path.name for path in self.temp.iterdir()], ["t1.json"])
+        self.assertEqual(sorted(path.name for path in self.temp.iterdir()), [".panel-reads", "t1.json"])
         (self.panel / "late.json").write_text(json.dumps(dict(pct=1, by="process")))
-        self.sweep(seen, sessions)
+        self.sweep(seen, sessions)  # removed once: nothing is deleted again while the panel keeps reading
         self.assertTrue((self.panel / "late.json").exists())
+        self.panel_stamp(age=181)  # the panel stopped reading: the copies come back
+        self.sweep(seen, sessions)
+        self.assertEqual(sorted(path.name for path in self.panel.iterdir()), ["host.json", "late.json", "t1.json"])
+        self.panel_stamp()
+        self.sweep(seen, sessions)
+        self.assertEqual([path.name for path in self.panel.iterdir()], ["host.json"])
 
     def test_without_herdr_only_the_temp_folder_is_written_and_an_unsafe_one_is_never_written(self):
         sessions = lambda run: [("t1", self.hosted("a", turn(50_000)))]
