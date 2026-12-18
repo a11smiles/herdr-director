@@ -186,33 +186,22 @@ class OverdueAndPollingTests(unittest.TestCase):
             return adj.overdue_review(self.cfg, self.store, "rc", clock=lambda: 5)
 
     def test_overdue_review_stops_on_a_changed_owner_or_recorded_fallback_and_retries_a_busy_journal(self):
-        key = self.overdue()
-        self.assertEqual(self.store.state["reviewAssignments"]["rc"]["fallback"], key)
-        self.assertIsNone(adj.overdue_review(self.cfg, self.store, "rc", clock=lambda: 5))
-        del self.store.state["reviewAssignments"]["rc"]["fallback"]
-        self.store.state["questions"].clear()
-        self.store.after_read = None
-        reads = []
-        base = self.store.read
-        def racing():
-            reads.append(1)
-            if len(reads) == 3:
-                self.store.state["reviewAssignments"]["rc"]["fallback"] = key
-            return base()
-        with patch.object(self.store, "read", side_effect=racing):
-            self.assertIsNone(self.overdue())
-        reads.clear()
-        del self.store.state["reviewAssignments"]["rc"]["fallback"]
-        self.store.state["questions"].clear()
-        def departed():
-            reads.append(1)
-            if len(reads) == 3:
-                self.store.state["owner"] = dict(machine="other")
-            return base()
-        with patch.object(self.store, "read", side_effect=departed):
-            self.assertIsNone(self.overdue())
+        rows = lambda: self.store.state["reviewAssignments"]["rc"]
+        rows()["delivery"] = dict(state="sent", at=1)
+        self.assertIsNone(self.overdue())
+        # the unanswered assignment goes back to the Director on the same cadence, and nobody is asked
+        self.assertEqual((rows().get("delivery"), rows()["due"], rows()["redeliveries"]), (None, 1805, 1))
+        self.assertEqual(self.store.state.get("questions", {}), {})
+        tip = self.store.tip
+        self.overdue()
+        self.assertEqual(self.store.tip, tip)
+        for change in (dict(answer="a"), dict()):
+            rows().update(due=1, **change)
+            self.store.state["owner"] = dict(machine="m" if change else "other", terminal="t1")
+            self.overdue()
+            self.assertEqual(self.store.tip, tip)
+            rows().pop("answer", None)
         self.store.state["owner"] = dict(machine="m", terminal="t1")
-        self.assertNotIn("fallback", self.store.state["reviewAssignments"]["rc"])
         self.store.conflicts = 9
         with self.assertRaisesRegex(Conflict, "awaits journal reconciliation"):
             self.overdue()

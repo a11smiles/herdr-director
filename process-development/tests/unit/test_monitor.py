@@ -112,7 +112,8 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(accept_scope_review(store,owner,1,receipt),assignment)
                 self.assertEqual(current_review_assignments(store.state,5),[assignment])
                 self.assertEqual(store.state["actions"][receipt]["missingVerdict"]["exitCode"],1)
-                self.assertIsNotNone(overdue_review(cfg,store,receipt,clock=lambda:1900))
+                self.assertIsNone(overdue_review(cfg,store,receipt,clock=lambda:1900))
+                self.assertEqual((store.state["reviewAssignments"][receipt]["redeliveries"],store.state.get("questions",{})),(1,{}))
                 with self.assertRaises(Refused):
                     reserve(store.state,7,stage,"different handoff",1)
                 self.assertEqual(store.state["stages"]["7/"+stage],[receipt])

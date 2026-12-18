@@ -683,7 +683,8 @@ class ReceiptCollector:
                 self.retry_after.pop(action_id, None)
             except SettlementRefused as refusal:
                 self.retry_after[action_id] = now + 30
-                print("Worker settlement refused", action_id, file=sys.stderr, flush=True)
+                # The refusal is worded by the process itself and tells the worker what to correct.
+                print("Worker settlement refused", action_id, str(refusal)[:400], file=sys.stderr, flush=True)
                 try:
                     return_settlement(self.cfg, self.store, area, action_id, str(refusal))
                 except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:

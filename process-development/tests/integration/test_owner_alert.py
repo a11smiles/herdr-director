@@ -123,23 +123,14 @@ class OwnerAlertTests(unittest.TestCase):
                 self.assertEqual(notices[0], ["hc", "send", owner, "start"])
                 self.assertEqual(store.state["reviewAssignments"][receipt]["delivery"]["state"],"sent")
                 self.assertIsNone(overdue_review(cfg,store,receipt,clock=lambda:14))
-                overdue=overdue_review(cfg,store,receipt,clock=lambda:15)
-                fallback=advance_question(cfg,store,overdue,run)
-                for _ in range(80):
-                    if "Type a number" in hc("read",fallback["terminal"]):
-                        break
-                    time.sleep(.1)
-                hc("keys",fallback["terminal"],"2")
-                for _ in range(80):
-                    replied=advance_question(cfg,store,overdue,run)
-                    if replied["state"]=="answered":
-                        break
-                    time.sleep(.1)
-                self.assertTrue(replied["applied"])
-                self.assertEqual(store.state["tasks"]["7"]["scopeReview"]["receipt"],receipt)
-                self.assertEqual(store.state["reviewAssignments"][receipt]["answer"],replied["answer"])
+                # An overdue recovery goes back to the Director; no person is asked to referee it.
+                questions=dict(store.state["questions"])
+                self.assertIsNone(overdue_review(cfg,store,receipt,clock=lambda:15))
+                assigned=store.state["reviewAssignments"][receipt]
+                self.assertEqual((assigned["redeliveries"],"delivery" in assigned,store.state["questions"]),(1,False,questions))
+                deliver_review_assignment(cfg,store,receipt,clock=lambda:15,send=deliver,locate=locate)
+                self.assertEqual(notices,[["hc","send",owner,"start"]]*2)
                 self.assertNotIn("reviewPermit",store.state["tasks"]["7"])
-                self.assertTrue(advance_question(cfg,store,overdue,run)["released"])
                 cfg.update(workerImage="fixture",checkoutRoot=str(root/"workers"),governorEvidence=str(root/"rulings"),
                            targets={"development":dict(role="developer")},taskSources={"8":dict(repository=tmp,revision="a"*40)})
                 criterion="Apply the approved high-impact integration change."

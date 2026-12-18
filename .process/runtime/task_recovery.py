@@ -166,39 +166,24 @@ def qa_deferred(live,task,now):
     return progress.get("state")=="verified-test" and progress["checkAt"]>=now
 
 
-def escalate_fallback(channel,live,key,row,task,owner,epoch,now,deadline):
-    """Once a sent reminder stays unanswered, put the exact unresolved decision before the product owner."""
-    issue=row["issue"]
-    if (now<row["escalation"]["at"]+deadline or row.get("fallback")
-            or any(r.get("issue")==issue and r.get("fallback") for r in live.get("reviewAssignments",{}).values())):
+def escalate_fallback(channel,live,key,row,task,owner,epoch,now,deadline,send=None):
+    """A reminder that stays unanswered is delivered again on the same cadence. No person is asked to referee a
+    recovery: the entry ends by itself when the Task's next action moves."""
+    if now<row["escalation"]["at"]+deadline:
         return
-    from .alerts import queue_question
-    packet=dict(project=live["project"],issue=issue,action="task-recovery/"+row["source"],
-                category="implementation",risk="unknown",criteria=task["criteria"],
-                measurement=row["source"],evidence=f"Director recovery for {stage_name(row)} remains unverified after delivery.",
-                options=["Have the Director verify the recorded action.",
-                         "I will verify the recorded action."])
-    def eligible(current):
-        current_task=current.get("tasks",{}).get(key)
-        return (owned(channel,current) and current["epoch"]==epoch and current["owner"]==owner and current_task
-                and assignment(current,key,current_task)["source"]==row["source"])
-    question=queue_question(channel.cfg,channel.store,epoch,packet,dict(route="owner",
-                          reason="The original recovery owner did not verify the assigned action."),eligible=eligible)
-    tip,current=channel.store.read()
-    if question and eligible(current):
-        current["taskRecovery"][key]["fallback"]=question
-        channel.store.append(tip,current)
+    send_reminder(channel,key,row,owner,epoch,now,send,again=True)
 
 
-def send_reminder(channel,key,row,owner,epoch,now,send=None):
+def send_reminder(channel,key,row,owner,epoch,now,send=None,*,again=False):
     """Claim the reminder in the journal, deliver it to the Director, then record the delivery outcome."""
     tip,current=channel.store.read()
     record=current.get("taskRecovery",{}).get(key,{})
     if (not owned(channel,current) or current["owner"]!=owner or current["epoch"]!=epoch
-            or record.get("source")!=row["source"] or record.get("escalation")
+            or record.get("source")!=row["source"] or (record.get("escalation") and not again)
             or assignment(current,key,current["tasks"][key])["source"]!=row["source"]):
         return
     record["escalation"]=dict(state="claimed",at=now)
+    record["reminders"]=record.get("reminders",0)+1
     lead=current["actions"].get(current.get("issueTeams",{}).get(key),{})
     record["escalationOwner"]=(lead["terminal"] if lead.get("epoch")==epoch and
                                lead.get("status")=="acknowledged" else owner["terminal"])
@@ -231,9 +216,8 @@ def recover_task(channel,area,owner,epoch,key,row,now,deadline,attempted,send=No
     if row["next"]=="observe-owner-release" or qa_deferred(live,task,now) or row["due"]>now:
         return True
     if row.get("escalation"):
-        # A sent reminder keeps its original deadline. If the accountable
-        # Director never responds, the owner sees the exact unresolved decision.
-        escalate_fallback(channel,live,key,row,task,owner,epoch,now,deadline)
+        # A reminder that got no response is sent again after the same deadline.
+        escalate_fallback(channel,live,key,row,task,owner,epoch,now,deadline,send)
     else:
         send_reminder(channel,key,row,owner,epoch,now,send)
     return True

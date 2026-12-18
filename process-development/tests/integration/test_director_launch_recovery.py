@@ -87,8 +87,10 @@ class DirectorLaunchRecoveryTests(unittest.TestCase):
             clock[0]=32
             tick()
             state=store.read()[1]
-            fallback=state["taskRecovery"]["42"]["fallback"]
-            self.assertEqual(state["questions"][fallback]["state"],"pending")
+            # the unanswered reminder is delivered again; no owner question is opened
+            self.assertEqual((len(messages),messages[-1][-2:]),(2,["t2","resume"]))
+            self.assertNotIn("fallback",state["taskRecovery"]["42"])
+            self.assertEqual(state.get("questions",{}),{})
             self.assertEqual(state["taskRecovery"]["42"]["due"],20)
             tip,live=store.read()
             live["tasks"]["42"]["stage"]="complete"

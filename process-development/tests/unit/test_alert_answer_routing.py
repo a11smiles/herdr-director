@@ -5,7 +5,7 @@ from unittest.mock import Mock,patch
 from kit.runtime import alerts
 from kit.runtime.alerts import (apply_answer,apply_coaching_stop,apply_delivery_gate,apply_overdue_review,
                                 apply_review_route,apply_task_recovery,question_is_stale,question_text,
-                                recovery_question_stale,release_answered,supersede_question)
+                                release_answered,supersede_question)
 from kit.runtime.dispatch import Refused
 from kit.runtime.journal import Conflict
 from test_effects import MemoryStore
@@ -43,19 +43,9 @@ class QuestionLifecycleHelperTests(unittest.TestCase):
     def test_stale_questions_cover_recovery_tasks_and_overdue_reviews(self):
         state=dict(tasks={"7":dict(stage="development")},landedTasks={})
         rec=dict(issue=7)
-        with patch("kit.runtime.task_recovery.assignment",return_value=dict(source="s1")):
-            for label,change,action,expected in (
-                    ("current",{},"task-recovery/s1",False),("moved",{},"task-recovery/s0",True),
-                    ("landed",dict(landedTasks={"7":{}}),"task-recovery/s1",True),
-                    ("done",dict(tasks={"7":dict(stage="done")}),"task-recovery/s1",True),
-                    ("missing",dict(tasks={}),"task-recovery/s1",True)):
-                with self.subTest(label):
-                    live=dict(state,**change)
-                    self.assertIs(recovery_question_stale(live,rec,dict(action=action)),expected)
-                    self.assertIs(question_is_stale(live,rec,dict(action=action)),expected)
-        with patch.object(alerts,"current_assignment",side_effect=lambda live,receipt:receipt=="r1"):
-            self.assertFalse(question_is_stale(state,rec,dict(action="overdue-review/r1")))
-            self.assertTrue(question_is_stale(state,rec,dict(action="overdue-review/r2")))
+        # a recovery is carried forward by the process, so a question about one is always withdrawn
+        for action in ("task-recovery/s1","overdue-review/r1"):
+            self.assertTrue(question_is_stale(state,rec,dict(action=action)))
         self.assertFalse(question_is_stale(state,rec,dict(action="parent-capacity")))
 
     def test_question_text_inlines_short_evidence_and_points_to_long_evidence(self):

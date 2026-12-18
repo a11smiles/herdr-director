@@ -147,17 +147,12 @@ class AdjudicationTests(unittest.TestCase):
                     receipt=action["id"]
                     self.assertEqual(store.state["reviewAssignments"][receipt]["due"],4)
                     self.assertIsNone(overdue_review(cfg,store,receipt,clock=lambda:3))
-                    fallback=overdue_review(cfg,store,receipt,clock=lambda:4)
-                    self.assertEqual(list(store.state["questions"]),[fallback])
+                    self.assertIsNone(overdue_review(cfg,store,receipt,clock=lambda:4))
+                    # the overdue recovery is delivered again; no owner question is opened
+                    self.assertEqual((store.state["reviewAssignments"][receipt]["redeliveries"],store.state.get("questions",{})),(1,{}))
                     tip=store.tip
                     self.assertIsNone(overdue_review(cfg,store,receipt,clock=lambda:5))
                     self.assertEqual(store.tip,tip)
-                    question=store.state["questions"][fallback]
-                    from kit.runtime.plans import read_plan
-                    details=json.loads(read_plan(root/"head.alerts",question["details"]))
-                    evidence=json.loads(details["evidence"])
-                    self.assertEqual((evidence["receipt"],evidence["candidate"],evidence["finding"]["observed"]),
-                                     (receipt,plan,"failed v6"))
             for caller in ("branch-rename","different-worker"):
                 with self.assertRaises(Refused):
                     broker.apply(dict(event,cause=caller),"director")
