@@ -29,3 +29,13 @@ if _snapshot is not None:
     _kit = Path(_snapshot.name)/"kit"
     __path__ = [str(_kit/"runtime")]
     sys.path.insert(0, str(_kit))
+
+try:
+    # Every temporary folder this process makes from here on is named and recorded as ours, so that a sweep can
+    # remove it if the process is killed before it removes the folder itself.
+    from .temp_cleanup import claim as _claim, mark_new_folders as _mark_new_folders
+    _mark_new_folders()
+    if _snapshot is not None:
+        _claim(_snapshot.name)  # beside the snapshot's kit folder, never in it
+except Exception:  # cleanup bookkeeping never stops a kit program from starting
+    pass

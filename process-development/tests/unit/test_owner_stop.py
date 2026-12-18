@@ -302,8 +302,9 @@ class ParkTests(unittest.TestCase):
             self.exhaust()
             self.task["ownerDecision"] = dict(stage="conformance", resume="conformance", receipt="x")
             resume(self.state, 31, self.task)
-            self.exhaust()
-            with self.assertRaises(BudgetExhausted):
+            self.assertEqual(self.exhaust()["disposition"], "exhausted")
+            self.assertEqual(self.task["stage"], "owner-decision")
+            with self.assertRaises(Refused):
                 next_turn(self.state)
 
     def test_each_kind_of_stop_is_described_with_its_reason_resume_stage_and_whether_the_owner_is_asked(self):

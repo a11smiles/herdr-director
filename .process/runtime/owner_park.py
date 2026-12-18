@@ -5,7 +5,7 @@ import subprocess
 import sys
 import time
 
-from .dispatch import Refused,check_epoch,exhausted_stages
+from .dispatch import Refused,check_epoch,exhausted_stages,turns_used
 from .journal import Conflict
 
 
@@ -27,8 +27,10 @@ def needed_stage(state,issue,entry):
     """The stage this existing PR needs next, as the issue team reads it, or None when nothing is owed."""
     from .issue_team import adopted_qa_recheck,rejected_criterion
     from .migration_completion import owed_security
-    from .review_repair import rejection_for_assignment
+    from .review_repair import owed_threads,rejection_for_assignment
     if rejection_for_assignment(state,dict(entry,issue=issue)) or rejected_criterion(state,issue,entry):
+        return "development"
+    if owed_threads(state,issue,entry):
         return "development"
     recheck=adopted_qa_recheck(state,issue,entry)
     for receipt in state.get("stages",{}).get(f"{issue}/qa",[]):
@@ -44,6 +46,10 @@ def closed_stage(state,issue,entry):
     if any(row["issue"]==issue and row["stage"] in WORK and row["status"]!="settled" and row.get("epoch")==state["epoch"]
            for row in state["actions"].values()):
         return None
+    from .review_repair import thread_turn_due
+    if thread_turn_due(state,issue,entry):
+        # Review comments nobody has been sent yet get their one development turn before anything parks the PR.
+        return None
     if referred(state,issue,entry,"development"):
         # A correction of this head that its developer referred (failed hosted checks it cannot correct in scope, a
         # merge that needs a product decision) has no further turn to take, whatever stage the head needs next.
@@ -54,6 +60,18 @@ def closed_stage(state,issue,entry):
     history=state.get("stages",{}).get(f"{issue}/{stage}",[])
     spent=bool(history) and state["actions"][history[-1]].get("disposition")=="exhausted"
     return stage if spent or referred(state,issue,entry,stage) or exhausted_stages(state,entry.get("registration",{}),issue,[stage]) else None
+
+
+def unfounded(state,issue,entry):
+    """Whether this PR is parked for a used-up stage that, counted as every reader counts it, is not used up. A park
+    the owner chose to keep, one for a referred correction and one that waits on a Task all stand."""
+    own=entry.get("ownerDecision") or {}
+    if own.get("held") or own.get("waitsOnTasks"):
+        return False
+    from .review_repair import thread_turn_due
+    if thread_turn_due(state,issue,entry):
+        return True
+    return own.get("reason")==LIMIT and closed_stage(state,issue,{key:value for key,value in entry.items() if key!="ownerDecision"}) is None
 
 
 def referred(state,issue,entry,stage):
@@ -81,7 +99,7 @@ def resume_turns(state,issue,entry):
     turns=dict(entry.get("ownerTurns",{}))
     for stage in WORK:
         if exhausted_stages(state,entry.get("registration",{}),issue,[stage]):
-            used=len(state.get("stages",{}).get(f"{issue}/{stage}",[]))+state.get("nativeReviewCharges",{}).get(f"{issue}/{stage}",0)
+            used=turns_used(state,f"{issue}/{stage}")+state.get("nativeReviewCharges",{}).get(f"{issue}/{stage}",0)
             frozen=entry.get("registration",{}).get("historyBaseline")
             base=frozen["remaining"].get(stage,0) if frozen else 5
             turns[stage]=max(turns.get(stage,0),used+5-base)
@@ -144,6 +162,8 @@ def apply(state,rec,details,answer):
     if answer==RESUME:
         head=entry["head"]
         resume_turns(state,rec["issue"],entry)
+        # Its team was released: it takes the next free slot after the Tasks a held Task waits on.
+        entry.update(slotWait=int(time.time()),slotResumed=True)
         # Selection measures the PR again because its recorded row moved, as it does after a push.
         entry["row"]=dict(entry.get("row") or {},resumedHead=head,resumedBy=details["action"])
     else:
@@ -216,6 +236,39 @@ def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=li
                                 live["ciFailure"]=dict(head=entry["head"],outside=True,landed=True)
                         changed|=_write(store,snapshot,enabled,key,entry,release)
                     continue
+                if unfounded(snapshot,issue,entry):
+                    # The stage it was parked for has turns left after all: the park ends without asking anyone, and
+                    # its open Alert is withdrawn as stale. It takes the next free team slot.
+                    from .review_repair import thread_turn_due
+                    comments=thread_turn_due(snapshot,issue,entry)
+                    def unpark(state,live):
+                        live.pop("ownerDecision")
+                        if comments:
+                            # The comments' turn waits in the normal order, and is one turn more than the budget.
+                            live.update(slotWait=int(clock()))
+                            live.pop("slotResumed",None)
+                            turns=dict(live.get("ownerTurns",{}))
+                            for stage in exhausted_stages(state,live.get("registration",{}),issue,["development","qa","security"]):
+                                turns[stage]=turns.get(stage,0)+1
+                            if turns:
+                                live["ownerTurns"]=turns
+                        else:
+                            live.update(slotWait=int(clock()),slotResumed=True)
+                        live["row"]=dict(live.get("row") or {},resumedHead=entry["head"],
+                                         resumedBy="review-comments" if comments else "turns-recounted")
+                    if _write(store,snapshot,enabled,key,entry,unpark):
+                        changed=True
+                        if comments:
+                            from .review_threads import recorded
+                            print(f"Existing Task #{key} is no longer parked: PR #{entry['pr']} has "
+                                  f"{len(recorded(snapshot,entry['pr'],entry['head'])) or 'unresolved'} review comments no "
+                                  "developer has been sent. It waits for a team slot in the normal order",
+                                  file=sys.stderr,flush=True)
+                        else:
+                            print(f"Existing Task #{key} is no longer parked: {own['stage']} has turns left "
+                                  f"({turns_used(snapshot,key+'/'+own['stage'])} used); a launch that never started is not a turn",
+                                  file=sys.stderr,flush=True)
+                    continue
                 if not own.get("noticed"):
                     post(binding,issue,notice(entry,own,snapshot["actions"].get(own.get("rejection"))))
                     changed|=_write(store,snapshot,enabled,key,entry,lambda state,live:live["ownerDecision"].update(noticed=True))
@@ -240,6 +293,12 @@ def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=li
                 continue
             stage=closed_stage(snapshot,issue,entry)
             if not stage:
+                from .review_repair import thread_turn_due
+                lead=snapshot["actions"].get(snapshot.get("issueTeams",{}).get(key)) or {}
+                seated=lead.get("epoch")==snapshot["epoch"] and lead.get("status")!="settled"
+                if not seated and not entry.get("slotWait") and thread_turn_due(snapshot,issue,entry):
+                    # Nobody is seated for a PR whose comments are owed: it joins the queue for a team slot.
+                    changed|=_write(store,snapshot,enabled,key,entry,lambda state,live:live.update(slotWait=int(clock())))
                 continue
             rejection=last_rejection(snapshot,issue)
             def park(state,live):

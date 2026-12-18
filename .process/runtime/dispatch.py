@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import time
 
 
 def owner_turns(state,issue,stage):
@@ -50,6 +51,45 @@ def outage_turns(state,issue,stage):
     return sum(1 for record in closed if record.get("toolOutage") or record.get("question"))
 
 
+LAUNCH_WAITS=(0,30,60,120,300,900)
+LAUNCH_DEFECT=5
+
+
+def unstarted(action):
+    """A launch that failed before any worker started: no terminal ever carried it, so it is not a turn."""
+    return bool(action and action.get("status")=="settled" and action.get("disposition")=="not-delivered"
+                and action.get("transport")=="exec-refused" and not action.get("terminal"))
+
+
+def turns_used(state,stage_key):
+    """How many turns a stage has had: its recorded actions that reached a worker. This is the one count every
+    reader of a stage's budget uses, so a launch that never started is a turn nowhere."""
+    actions=state.get("actions",{})
+    return sum(1 for key in state.get("stages",{}).get(stage_key,[]) if not unstarted(actions.get(key)))
+
+
+def launch_wait(state,history,now):
+    """Refuse a new launch while the last ones failed before their worker started and the wait since the last has
+    not passed. The first retry is immediate, then the waits grow and stay at fifteen minutes; from the fifth
+    failure on it is named a process defect."""
+    failed=0
+    for key in reversed(history):
+        if not unstarted(state["actions"][key]):
+            break
+        failed+=1
+    if not failed:
+        return
+    last=state["actions"][history[-1]]
+    left=last.get("settledAt",0)+LAUNCH_WAITS[min(failed,len(LAUNCH_WAITS))-1]-int(now)
+    if left>0:
+        why=last.get("launchError") or "the worker's workspace could not be prepared"
+        defect=("This is a process defect, not a fault of the Task or of your dispatch: report it to the Director "
+                "as a blocker. " if failed>=LAUNCH_DEFECT else "")
+        raise LaunchWaits(f"the last {failed} launches of this stage failed before the worker started: {why}. None is "
+                          f"counted as a turn. {defect}The process allows the next launch in {left} seconds; "
+                          "dispatch again then, not sooner")
+
+
 def refunded_turns(state,issue,stage):
     """Turns of this stage that do not count against its limit: those spent on a finding the process overturned,
     those lost to an outage of the workspace tool and those ended for a Question."""
@@ -74,8 +114,45 @@ def overturned_turns(state,issue,stage):
 
 
 def last_turn(state,rec):
-    """Whether this action is the fifth counted turn of its stage."""
-    return rec["ordinal"]-refunded_turns(state,rec.get("issue"),rec["stage"])==5
+    """Whether this action is the last counted turn of its stage: the fifth, after the turns the process gave back
+    and the turns it added (an owner's resume, a gate correction, a new finding)."""
+    issue=rec.get("issue")
+    if unstarted(rec):
+        # A launch that never started is no turn, so it is never a stage's last.
+        return False
+    return rec["ordinal"]-refunded_turns(state,issue,rec["stage"])-owner_turns(state,issue,rec["stage"])==5
+
+
+EXTENSIONS=2
+EXTENDED=("development","conformance","qa","completion")
+
+
+def extend_for_finding(state,rec):
+    """Give a Task one more turn in each stage when the last turn of a review stage rejected something new.
+
+    A stage's limit stops a loop on one finding. A finding this stage has not rejected before, or a rejection of
+    work a gate correction of the process produced, is new engineering work: it returns to development uncharged.
+    Each extension is recorded on the Task, and a Task gets at most two."""
+    task=state.get("tasks",{}).get(str(rec.get("issue")))
+    if not task or rec["stage"] not in ("conformance","qa") or not rec.get("finding"):
+        return False
+    given=task.get("findingExtensions",[])
+    if len(given)>=EXTENSIONS:
+        return False
+    earlier={state["actions"][key].get("finding") for key in state["stages"].get(f"{rec['issue']}/{rec['stage']}",[])
+             if key!=rec["id"] and state["actions"][key].get("disposition") in {"revision-required","exhausted"}}
+    cause=str(rec.get("cause") or "")
+    corrected=state["actions"].get(cause[len("recheck/"):]) if cause.startswith("recheck/") else None
+    gate=bool(corrected and corrected.get("gateEvidence"))
+    if rec["finding"] in earlier and not gate:
+        return False
+    turns=dict(task.get("ownerTurns",{}))
+    for stage in EXTENDED:
+        turns[stage]=turns.get(stage,0)+1
+    task["ownerTurns"]=turns
+    task["findingExtensions"]=[*given,dict(receipt=rec["id"],stage=rec["stage"],finding=rec["finding"],
+                                           reason="gate-correction" if gate else "new-finding")]
+    return True
 
 
 def exhausted_stages(state,task,issue,stages):
@@ -83,7 +160,7 @@ def exhausted_stages(state,task,issue,stages):
     closed=[]
     for stage in stages:
         key=f"{issue}/{stage}"
-        used=len(state.get("stages",{}).get(key,[]))+state.get("nativeReviewCharges",{}).get(key,0)
+        used=turns_used(state,key)+state.get("nativeReviewCharges",{}).get(key,0)
         if used>=remaining.get(stage,5)+owner_turns(state,issue,stage)+refunded_turns(state,issue,stage):
             closed.append(stage)
     return closed
@@ -115,6 +192,10 @@ PROJECT_STAGES = frozenset(("coaching",))
 
 class Refused(ValueError):
     pass
+
+
+class LaunchWaits(Refused):
+    """The stage's last launches failed before a worker started; the next one waits."""
 
 
 class BudgetExhausted(Refused):
@@ -230,7 +311,9 @@ def reopens(state, issue, stage, cause, previous, *, backlog, approved_correctio
         reopen = adopted_qa_reopens(state, issue, cause, previous, existing_qa)
     if qa_repair and stage=="development" and previous.get("repairPr") and previous["disposition"]=="referred-to-owner":
         # A referred correction is sent again on the same head once its obstacle is removed. The turn budget bounds it.
-        reopen = cause=="repair-recovery/"+previous["id"]
+        # Review comments are another finding: their correction is not closed by the referral of an earlier one.
+        reopen = cause=="repair-recovery/"+previous["id"] or (
+            cause.startswith("thread-correction/") and not previous.get("threadRejection"))
     if (train_repair or qa_repair) and stage=="development" and previous.get("repairPr") and approved:
         observed = state.get("migrationInventory", {}).get(str(issue), {})
         reopen = (previous["repairPr"] == observed.get("pr") and previous.get("head") == observed.get("head")
@@ -243,6 +326,12 @@ def reopens(state, issue, stage, cause, previous, *, backlog, approved_correctio
         reopen=True
     if stage in REOPENING_REVIEWS and verified_delivery_head and approved:
         reopen = True
+    if stage=="delivery-review" and verified_delivery_head:
+        # The process extended the review past this turn: it gave no verdict, judged an earlier head, or named
+        # gates that were measured again since.
+        own=state.get("tasks",{}).get(str(issue)) or state.get("migrationInventory",{}).get(str(issue)) or {}
+        if previous.get("id") in own.get("reviewExtensions",()):
+            reopen = True
     if (approved_correction is True and stage=="development" and cause.startswith("correction/")
             and previous["disposition"]=="referred-to-owner"
             and any(row["receipt"]==previous.get("id") for row in task.get("unverifiedChecks",()))):
@@ -328,6 +417,9 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
                             repair_worker=repair_worker)
     # Each incidental finding has its own turns: a Task that reports many findings never closes filing for the rest.
     used=[key for key in history if state["actions"][key]["cause"]==cause] if backlog else history
+    # A launch that failed before its worker started is not a turn: it is tried again after a growing wait.
+    used=[key for key in used if not unstarted(state["actions"][key])]
+    launch_wait(state,history,time.time())
     # A turn spent on a finding the process later overturned is given back.
     granted = 0 if backlog else owner_turns(state,issue,stage)+refunded_turns(state,issue,stage)
     if type(available)!=int or not 0<=available<=5 or len(used)>=available+granted:
@@ -378,7 +470,7 @@ def settle(state, action_id, epoch, disposition):
     rec = state["actions"][action_id]
     if disposition not in TERMINAL | {"revision-required"}:
         raise Refused("invalid disposition")
-    if disposition == "revision-required" and last_turn(state,rec):
+    if disposition == "revision-required" and last_turn(state,rec) and not extend_for_finding(state,rec):
         disposition = "exhausted"
     if rec["status"] == "settled" and rec["disposition"] == disposition:
         return

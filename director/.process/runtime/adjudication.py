@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import time
 
-from .dispatch import BudgetExhausted, check_epoch
+from .dispatch import BudgetExhausted, check_epoch, turns_used
 from .governor import decide_case, governor_target, invoke
 from .governor_delivery import deliver_branches
 from .implementation_choice import handle_choices
@@ -146,7 +146,7 @@ def refer_stopped_coaching(cfg,store,state,slot):
     digest = job["stopEvidence"]
     evidence = read_plan(Path(cfg["witness"]).with_suffix(".coaching-evidence"),digest).decode()
     stages = [slot,*(slot+"/"+stage for stage in ("qa","security","metadata"))]
-    spent = {stage:len(state["stages"].get(stage,[])) for stage in stages}
+    spent = {stage:turns_used(state,stage) for stage in stages}
     if not any(count>=5 for count in spent.values()):
         decision = json.loads(evidence)
         if (decision.get("slot")!=slot or decision.get("head")!=(job.get("published") or {}).get("head")
@@ -424,6 +424,8 @@ class ReviewService:
             if state:
                 deliver_branches(self.cfg,state,self.authority)
             adjudicate_one(self.cfg,self.store,self.authority,evaluate)
+            from .convergence import rule
+            rule(self.cfg,self.store,self.authority)
             if self.cfg.get("worktree"):
                 from .config import project_binding
                 from .plan_limit import stopped,publish_limit

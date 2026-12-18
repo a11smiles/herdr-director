@@ -70,7 +70,7 @@ def _start_peer(secrets_dir, weights, model, ttl, token, settings, args,
     env_file.chmod(0o600)
     expires = int(time.time()) + ttl
     result = subprocess.run(["docker","run","--detach","--rm","--pull=never","--network=none",
-        "--label","process.project="+project,"--label","process.action="+action,
+        "--label","process.kit=1","--label","process.project="+project,"--label","process.action="+action,
         "--read-only","--cap-drop=ALL","--security-opt=no-new-privileges","--user=65534:65534",
         "--tmpfs=/tmp:rw,nosuid,nodev,size=64m","--memory=4g","--pids-limit=128","--cpus=4",
         "--mount",f"type=bind,source={weights},target=/model.gguf,readonly",

@@ -146,6 +146,13 @@ def unfinished_task(binding,row):
             and (row["status"] or {}).get("name") not in finished)
 
 
+def open_pull_adrift(issue,status):
+    """True for an open Task returned as Not Ready that an open pull request already closes."""
+    pulls=(issue.get("closedByPullRequestsReferences") or {}).get("nodes") or []
+    return (status=="Not Ready" and issue.get("state")=="OPEN" and (issue.get("issueType") or {}).get("name")=="Task"
+            and any(pull.get("state")=="OPEN" for pull in pulls))
+
+
 def working_iterations(binding,config,rows,today,selected=None):
     """The iterations selection draws from, earliest first. The first one is the working iteration.
 
@@ -189,9 +196,18 @@ def earlier_iterations(binding,config,rows,order,today):
     return report
 
 
-def open_iteration_report(earlier,chosen,claimed,gaps,*,limit=10):
+def unreached(chosen,result):
+    """Why a Task that is ready by its own check was not started: what selection did before it got that far."""
+    step=(result or {}).get("next")
+    if chosen is not None:
+        return f"ready by its own check; selection took #{chosen}"+(f" ({step})" if step else "")+" before reaching it"
+    return "ready by its own check; selection ended"+(f" with {step}" if step else "")+" before reaching it"
+
+
+def open_iteration_report(earlier,chosen,claimed,gaps,*,limit=10,waits=None,result=None):
     """The log lines for earlier iterations that selection moved past: each Task that holds one open and why.
-    Empty when the chosen Task belongs to the earliest open iteration, which is then simply being worked."""
+    Empty when the chosen Task belongs to the earliest open iteration, which is then simply being worked.
+    `waits` gives the reason selection recorded when it passed a Task over; a Task it never reached says so."""
     lines=[]
     for group in earlier:
         if any(task["issue"]==chosen for task in group["tasks"]):
@@ -204,7 +220,7 @@ def open_iteration_report(earlier,chosen,claimed,gaps,*,limit=10):
             elif status not in STARTABLE:
                 reason=f"status {status or 'unset'}"
             else:
-                reason=", ".join(gaps(issue)) or "ready by its own check, waiting for a review, an owner decision or a free file"
+                reason=", ".join(gaps(issue)) or (waits or {}).get(issue) or unreached(chosen,result)
             reasons.append(f"#{issue} {reason}")
         more=len(group["tasks"])-limit
         if more > 0:
@@ -254,6 +270,9 @@ def selection_queue(binding,today,*,streams=(),active=(),read=query,include_item
         # A registered delivery that was returned as Not Ready stays queued after its iteration closes.
         carried = (include_items and issue["number"] in tracked and status == "Not Ready" and placed in closed
                    and bool(changes))
+        # So does returned work that already has an open pull request, whichever iteration the board files it under:
+        # work under way is finished before new work starts, and an open pull request is never left out of the queue.
+        carried = carried or (include_items and selected is None and placed not in current and open_pull_adrift(issue,status))
         if (issue["state"] == "OPEN" and (issue["issueType"] or {}).get("name") == "Task"
                 and (placed in current or carried)
                 and status in {"Not Ready",*STARTABLE}

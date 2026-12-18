@@ -274,6 +274,9 @@ def verify_worker_finding(cfg, area, state, action, digest):
                 if key in action["priorPlanReviews"] or ref in inherited:
                     prior[ref]=row
     retain_finding(area,digest,state["tasks"][str(action["issue"])]["criteria"],text,stage=action["stage"],prior_findings=prior)
+    if action["stage"] in ("conformance","qa"):
+        from .convergence import check_review_finding
+        check_review_finding(cfg,state,action,json.loads((area/("finding-"+digest)).read_bytes()))
 
 
 def verify_worker_coaching(cfg, area, digest):
@@ -324,6 +327,9 @@ def assess_requirement(env):
     if env.action.get("planningSubject")=="description":
         from .description_rewrite import verify_rewrite
         return env.receive(".requirement-evidence",verify_rewrite)
+    if env.action.get("planningSubject")=="correction":
+        from .requirement_correction import verify_correction
+        return env.receive(".requirement-evidence",verify_correction)
     from .requirement_review import evaluate,verify_source
     def validate(packet,assigned,report,disposition):
         if (disposition!="approved" or packet["context"]["requirement"]["number"]!=assigned["issue"]

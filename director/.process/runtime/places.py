@@ -1,0 +1,316 @@
+"""Where every open pull request of the project stands: seated, queued, parked, on a train, or nowhere.
+
+The audit reads the open pull requests once and the journal once and writes nothing. A pull request the process
+owns that has no place is a defect, and it is said so. The same pass gives a Task that has no Lane line the default
+lane without a team slot, so that a missing lane never keeps a Task Not Ready while every worker is busy."""
+from datetime import date
+import re
+import sys
+import time
+
+from .dispatch import Refused
+from .owner_stop import OwnerStops
+
+BRANCH=re.compile(r"issue-(\d+)(?:-|$)")
+PROCESS_STAGES=frozenset({"publish-task-pr","verify-task-completion","parked","returned"})
+FIELDS="number,headRefName,headRefOid,baseRefName,isDraft,mergeable,closingIssuesReferences,body"
+AUDIT_SECONDS=600
+
+
+def open_pulls(binding,*,read=None):
+    if read is None:
+        from .tracker import query as read
+    return read(["pr","list","--repo",binding["slug"],"--state","open","--limit","200","--json",FIELDS])
+
+
+def task_of(state,row):
+    """The Task a pull request delivers: the one the journal ties it to, else the single issue it closes, else the
+    issue its branch names. None for a pull request that belongs to no Task."""
+    number=row["number"]
+    for key,task in state.get("tasks",{}).items():
+        if isinstance(task.get("publication"),dict) and task["publication"].get("pr")==number:
+            return int(key)
+    for key,entry in state.get("migrationInventory",{}).items():
+        if entry.get("pr")==number:
+            return int(key)
+    for route in (state.get("repairQueue") or {}).get("routes",[]):
+        if any(pull.get("pr")==number for pull in route.get("pulls",[])):
+            return route["issue"]
+    closing=[entry["number"] for entry in row.get("closingIssuesReferences") or []]
+    if len(closing)==1:
+        return closing[0]
+    named=BRANCH.match(row.get("headRefName") or "")
+    return int(named.group(1)) if named else None
+
+
+def waiting_routes(state):
+    """The existing pull requests the repair queue holds that no team has taken yet, in queue order. One that waits
+    for its owner is parked, not queued."""
+    from .owner_park import parked
+    queue=state.get("repairQueue") or {}
+    return [route for route in queue.get("routes",[])
+            if route.get("next")=="verify-existing-pr" and route.get("pulls") and not (route.get("selection") or {}).get("receipt")
+            and str(route["issue"]) not in state.get("tasks",{}) and str(route["issue"]) not in state.get("landedTasks",{})
+            and not parked(state.get("migrationInventory",{}).get(str(route["issue"])))]
+
+
+def line_up(state):
+    """The Tasks that wait for a team, in the order they are taken: those released to the next free slot, then the
+    existing pull requests of the repair queue."""
+    from .director import slot_queue
+    first=slot_queue(state)
+    return first+[route["issue"] for route in waiting_routes(state) if route["issue"] not in first]
+
+
+def queue_reason(state,route,cap=None,seated=()):
+    """Why a queued existing pull request has no team yet."""
+    selection=route.get("selection") or {}
+    if selection.get("next") and selection["next"]!="dispatched":
+        return "selection answered %s%s"%(selection["next"]," (%s)"%selection["reason"] if selection.get("reason") else "")
+    if cap is not None and len(seated)>=cap:
+        return "every team slot is taken (%d of %d: %s)"%(len(seated),cap,", ".join("#%d"%n for n in sorted(seated)))
+    return "its turn in the repair queue has not come"
+
+
+def ready_place(state,issue,pr,head):
+    """The place of a delivered pull request whose delivery review approved this head, or None when no review has.
+    It waits for the next hourly train build. Once a build that began after the approval has ended, it must be on a
+    train (said elsewhere), taken by that build, or left out of it with a recorded reason: anything else is a defect."""
+    from datetime import datetime,timedelta,timezone
+    approved=[action.get("settledAt") or 0 for action in state.get("actions",{}).values()
+              if action.get("issue")==issue and action.get("stage")=="delivery-review" and action.get("status")=="settled"
+              and action.get("disposition")=="approved" and (action.get("pr"),action.get("head"))==(pr,head)]
+    if not approved:
+        return None
+    since=max(approved)
+    builds=[]
+    for slot,job in state.get("jobs",{}).items():
+        if job.get("job")=="train-build":
+            try:
+                builds.append((datetime.fromisoformat(slot.rsplit("/",1)[-1]).astimezone(timezone.utc),job))
+            except ValueError:
+                continue
+    builds.sort(key=lambda pair:pair[0])
+    later=[(at,job) for at,job in builds if at.timestamp()>=since]
+    if not later:
+        due=(builds[-1][0]+timedelta(hours=1)).strftime(" (%H:%M UTC)") if builds else ""
+        return "ready","Ready: waits for the next train build"+due,None
+    at,job=later[-1]
+    clock=at.strftime("%H:%M UTC")
+    left=[row for row in job.get("excluded",[]) if row.get("pr")==pr or row.get("issue")==issue]
+    if left:
+        return "ready","Ready: left out of the %s train build (%s)"%(clock,left[0].get("reason") or "no reason recorded"),None
+    if any(row.get("pr")==pr for row in job.get("candidates",[])):
+        ended=job.get("result") or job.get("next") or "is under way"
+        return "ready","Ready: the %s train build took it (%s)"%(clock,ended),None
+    if job.get("state")!="complete":
+        return "ready","Ready: the %s train build is reading the board"%clock,None
+    return "none","Ready, and the %s train build neither took it nor recorded why it was left out"%clock,None
+
+
+def task_place(state,issue,*,cap=None,seated=None):
+    """(place, detail, position) of one Task's open pull request, or ("none", why, None)."""
+    from .director import teamed_issues
+    from .owner_park import parked
+    key=str(issue)
+    seated=teamed_issues(state) if seated is None else seated
+    task=state.get("tasks",{}).get(key)
+    entry=state.get("migrationInventory",{}).get(key)
+    waiting=line_up(state)
+    released=state.get("tasks",{}).get(key,{}).get("slotWait") or (entry or {}).get("slotWait")
+    if key in state.get("landedTasks",{}):
+        return "landed","its merge is recorded; the pull request is left for the host to close",None
+    if task:
+        stage=task.get("stage")
+        own=task.get("ownerDecision") or {}
+        if stage=="owner-decision" or (own and parked(task)):
+            if own.get("governor"):
+                return "parked","waits for the process, not the owner: "+str(own.get("reason")),None
+            return "parked","waits for the owner: "+str(own.get("reason") or own.get("question") or "an owner decision"),None
+        if released and issue in waiting:
+            return "queued","released and waits for a free team slot",waiting.index(issue)+1
+        if stage in {"complete","done"}:
+            sent=task.get("publication") if isinstance(task.get("publication"),dict) else {}
+            return ready_place(state,issue,sent.get("pr"),sent.get("head")) or (
+                "delivered","Task complete: waits for its delivery review",None)
+        if stage in PROCESS_STAGES:
+            return "process","the process is at "+stage,None
+        if issue in seated:
+            return "seated","its team is at "+str(stage),None
+        return "none","tracked at %s with no team seated in this epoch"%stage,None
+    if entry:
+        own=entry.get("ownerDecision") or {}
+        if parked(entry):
+            return "parked","waits for the owner: "+str(own.get("reason") or "an owner decision"),None
+        if released and issue in waiting:
+            return "queued","resumed and waits for a free team slot",waiting.index(issue)+1
+        if issue in seated:
+            return "seated","its team resumes the existing pull request",None
+    done=(entry or {}).get("completionCheck") or {}
+    if entry and done.get("status")=="Complete" and (done.get("pr"),done.get("head"))==(entry.get("pr"),entry.get("head")):
+        return ready_place(state,issue,entry.get("pr"),entry.get("head")) or (
+            "delivered","existing pull request complete at this head: waits for its delivery review",None)
+    for route in waiting_routes(state):
+        if route["issue"]==issue:
+            return "queued",queue_reason(state,route,cap,seated),waiting.index(issue)+1
+    for route in (state.get("repairQueue") or {}).get("routes",[]):
+        if route["issue"]==issue:
+            return "waiting","repair route "+str(route.get("next")),None
+    if entry:
+        return "none","measured as an existing pull request (%s) and in no queue"%(entry.get("next") or "no next step"),None
+    return "none","in no queue: the journal has no Task, no existing-PR record and no repair route for it",None
+
+
+def places(binding,state,rows,*,cap=None):
+    """One row per open pull request: dict(pr, issue, place, detail, position, defect)."""
+    from .director import teamed_issues
+    from .train_cleanup import members
+    prefix=((binding.get("project") or {}).get("train") or {}).get("branchPrefix")
+    trains={row["number"]:members(row.get("body")) for row in rows if prefix and row["headRefName"].startswith(prefix)}
+    riding={number:train for train,included in trains.items() for number in included}
+    seated=teamed_issues(state)
+    found=[]
+    for row in sorted(rows,key=lambda item:item["number"]):
+        number=row["number"]
+        if number in trains:
+            found.append(dict(pr=number,issue=None,place="train",position=None,defect=False,
+                              detail="%s train %s carrying %s"%("draft" if row.get("isDraft") else "promoted",row["headRefName"],
+                                                             ", ".join("#%d"%n for n in trains[number]) or "nothing")))
+            continue
+        issue=task_of(state,row)
+        if issue is None:
+            found.append(dict(pr=number,issue=None,place="outside",position=None,defect=False,
+                              detail="belongs to no Task: the process does not own it"))
+            continue
+        place,detail,position=task_place(state,issue,cap=cap,seated=seated)
+        if number in riding:
+            place,detail,position="train member","rides train #%d"%riding[number],None
+        if row.get("mergeable")=="CONFLICTING" and place!="train member":
+            detail+="; conflicts with "+str(row.get("baseRefName"))
+        found.append(dict(pr=number,issue=issue,place=place,detail=detail,position=position,defect=place=="none"))
+    return found
+
+
+def line(row):
+    """The log line for one pull request's place."""
+    name="PR #%d"%row["pr"]+(" (Task #%d)"%row["issue"] if row["issue"] is not None else "")
+    if row["defect"]:
+        return "Place defect: %s has no place: %s"%(name,row["detail"])
+    if row["place"]=="queued":
+        return "Existing %s waits: %s, position %d"%(name,row["detail"],row["position"])
+    return "Place: %s %s: %s"%(name,row["place"],row["detail"])
+
+
+def changed(rows,said):
+    """The lines to say now: one for each pull request whose place or reason changed, and one for each that left.
+    A queue position that moves alone is not said again. `said` is updated."""
+    lines=[]
+    for row in rows:
+        mark=(row["place"],row["detail"])
+        if said.get(row["pr"])!=mark:
+            said[row["pr"]]=mark
+            lines.append(line(row))
+    for number in sorted(set(said)-{row["pr"] for row in rows}):
+        del said[number]
+        lines.append("Place: PR #%d is no longer open"%number)
+    return lines
+
+
+def lane_targets(queue,claimed):
+    """The Tasks whose readiness the process keeps without a team: the returned Tasks that have a pull request, then
+    the unstarted Tasks of the working iteration, the earliest that is still open."""
+    returned=[row["issue"] for row in queue["issues"] if row["status"]=="Not Ready" and row.get("closingPulls")]
+    working=[row["issue"] for row in queue["issues"] if row.get("iteration")==queue["iteration"]]
+    return [issue for issue in dict.fromkeys([*returned,*working]) if issue not in claimed]
+
+
+def keep_lanes(root,targets,done,*,assign=None,log=None):
+    """Give each target that has no Lane line the default lane, once per Task. The Tasks written, in order."""
+    if assign is None:
+        from .tracker import assign_default_lane as assign
+    written=[]
+    for issue in targets:
+        if issue in done:
+            continue
+        try:
+            wrote=assign(root,issue)
+        except (OSError,ValueError) as error:
+            (log or print)("Lane check pending for Task #%d: %s"%(issue,str(error)[:200] or type(error).__name__))
+            continue
+        done.add(issue)
+        if wrote:
+            written.append(issue)
+            (log or print)("Task #%d had no Lane line: the process set the default lane and told the program manager"%issue)
+    return written
+
+
+def report(cfg,store,capacity=None,*,read=None):
+    """The audit as data, for the broker's read-only `places` command."""
+    from .config import project_binding
+    _,state=store.read()
+    binding=project_binding(cfg["worktree"])
+    if not state or binding["slug"]!=state.get("project"):
+        raise Refused("the place audit belongs to another registered checkout")
+    cap=None
+    if capacity is not None:
+        try:
+            cap=capacity()[0]
+        except Exception:
+            cap=None
+    rows=places(binding,state,open_pulls(binding,read=read),cap=cap)
+    from . import defects
+    lasting=defects.open_defects(cfg)
+    return dict(project=binding["slug"],epoch=state.get("epoch"),cap=cap,places=rows,
+                lines=[*(line(row) for row in rows),*(defects.line(row) for row in lasting)],
+                defects=[row["pr"] for row in rows if row["defect"]],processDefects=lasting)
+
+
+class PlaceAudit(OwnerStops):
+    """Every ten minutes, on its own thread: say what changed about the open pull requests' places and keep the
+    lanes of the Tasks that wait."""
+
+    def __init__(self,cfg,store,enabled,capacity=None,*,clock=time.monotonic,work=None,every=AUDIT_SECONDS):
+        super().__init__(cfg,store,enabled,clock=clock,work=work)
+        self.capacity,self.every=capacity,every
+        self.said,self.laned={},set()
+
+    def poll(self):
+        before=self.due
+        super().poll()
+        if self.due!=before:
+            self.due=self.clock()+self.every
+
+    def run(self):
+        try:
+            self.work()
+        except Exception as error:
+            print("Place audit pending",type(error).__name__," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
+
+    def sweep(self,*,queue=None,pulls=open_pulls,assign=None):
+        from .config import project_binding
+        if not self.enabled():
+            return
+        _,state=self.store.read()
+        if not state or (state.get("owner") or {}).get("machine")!=self.cfg["machine"]:
+            return
+        binding=project_binding(self.cfg["worktree"])
+        if binding["slug"]!=state["project"]:
+            raise Refused("the place audit belongs to another registered checkout")
+        say=lambda text:print(text,file=sys.stderr,flush=True)
+        cap=None
+        if self.capacity is not None:
+            try:
+                cap=self.capacity()[0]
+            except Exception:
+                cap=None
+        for text in changed(places(binding,state,pulls(binding),cap=cap),self.said):
+            say(text)
+        if not binding["project"].get("tracker"):
+            return
+        if queue is None:
+            from .iteration import selected_iteration
+            from .tracker import selection_queue
+            queue=lambda:selection_queue(binding,date.today(),include_items=True,selected=selected_iteration(binding),
+                                         tracked=set(map(int,state.get("migrationInventory",{}))))
+        claimed={int(key) for key in state.get("tasks",{})}|{int(key) for key in state.get("landedTasks",{})}
+        keep_lanes(binding["root"],lane_targets(queue(),claimed),self.laned,assign=assign,log=say)

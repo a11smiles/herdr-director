@@ -1,0 +1,293 @@
+"""Review comments on a pull request the process owns are an obligation from the moment they are posted.
+
+Every publication pass reads the unresolved review threads of each open pull request the process owns, a registered
+Task's and an existing one's, and records them against the head they were read on. A recorded comment is owed a
+correction as soon as no worker of that Task is out, whatever stage the Task is in. A comment is closed in one of
+two ways and no other: its developer corrected the code, and the process resolves the comment once that commit is on
+the pull request, without a reply; or its developer wrote why it is not an issue or where it is handled, a review
+confirmed that head, and the process posts that reason as the reply and resolves the comment. A comment with no
+answer line stays open, keeps the Task out of Ready and is owed again."""
+import json
+import re
+import subprocess
+import sys
+import time
+
+from .authority import canonical
+from .dispatch import Refused,check_epoch
+from .journal import Conflict
+from .plans import read_plan,save_bytes
+
+
+EVERY=120
+REVIEW_WAIT=1200
+FAILURES=(Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError)
+# A delivery review's finding, posted under the repository owner's login.
+FINDING=re.compile(r"\[R[1-3]\]")
+# Where a registered Task can sit with nobody out while its published head has comments.
+WAITING=("conformance","qa","completion","complete")
+THREADS="""query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){
+  pullRequest(number:$number){headRefOid state reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}
+  nodes{id isResolved path line originalLine comments(first:1){nodes{author{login} body}}}}}}}"""
+CORRECTED=re.compile(r"^(?:corrected|fixed)\b",re.I)
+REASONED=re.compile(r"^(?:not an issue|not applicable|false positive|handled elsewhere|already addressed)\b",re.I)
+ANSWER_FORMS=("In the commit message write one line for every comment, in the form 'Thread <number>: corrected - "
+              "<what changed>' when you changed the code for it, 'Thread <number>: not an issue - <why>' when the "
+              "comment is wrong, or 'Thread <number>: handled elsewhere - <where>' when the code already does what it "
+              "asks. A corrected comment is resolved by the process once your commit is on the pull request. For the "
+              "other two the process posts your reason as the reply and resolves the comment once a review has "
+              "confirmed your head, so the reason must stand on its own. A comment without its line stays open and "
+              "comes back to you. A comment that carries [R1], [R2] or [R3] is a delivery review's finding: correct "
+              "it unless the code already satisfies it.")
+
+
+def read_threads(binding,pr,*,read=None):
+    """The pull request's head, state and every unresolved review thread with who opened it."""
+    if read is None:
+        from .tracker import query as read
+    owner,repo=binding["slug"].split("/")
+    args=["api","graphql","-f","query="+THREADS,"-f","owner="+owner,"-f","repo="+repo,"-F","number="+str(pr)]
+    rows,cursor,cursors=[],None,set()
+    while True:
+        reply=read(args+(["-f","after="+cursor] if cursor else []))
+        if not isinstance(reply,dict) or reply.get("errors"):
+            raise Refused("GitHub returned incomplete review threads")
+        pull=((reply.get("data") or {}).get("repository") or {}).get("pullRequest")
+        page=pull.get("reviewThreads") if isinstance(pull,dict) else None
+        if (not isinstance(page,dict) or not isinstance(page.get("nodes"),list) or not isinstance(page.get("pageInfo"),dict)
+                or "headRefOid" not in pull or "state" not in pull):
+            raise Refused(f"GitHub answered without the review threads of pull request #{pr}")
+        for node in page["nodes"]:
+            if node["isResolved"]:
+                continue
+            first=((node.get("comments") or {}).get("nodes") or [{}])[0]
+            rows.append(dict(thread=node["id"],path=node["path"],
+                             line=node["line"] if node["line"] is not None else node["originalLine"],
+                             author=(first.get("author") or {}).get("login") or "a reviewer",
+                             finding=bool(FINDING.search(first.get("body") or ""))))
+        info=page["pageInfo"]
+        if info["hasNextPage"] is not True:
+            return dict(head=pull["headRefOid"],state=pull["state"],threads=rows)
+        cursor=info["endCursor"]
+        if not isinstance(cursor,str) or not cursor or cursor in cursors:
+            raise Refused("incomplete review thread pagination")
+        cursors.add(cursor)
+
+
+def owned(state):
+    """(Task, pull request) for every open pull request the process owns."""
+    landed=state.get("landedTasks",{})
+    rows=[(key,(task.get("publication") or {})["pr"]) for key,task in state.get("tasks",{}).items()
+          if (task.get("publication") or {}).get("pr") and not task["publication"].get("merged") and key not in landed]
+    rows+=[(key,entry["pr"]) for key,entry in state.get("migrationInventory",{}).items()
+           if entry.get("next")=="resume-existing-pr" and entry.get("pr") and key not in state.get("tasks",{})
+           and key not in landed]
+    return rows
+
+
+def recorded(state,pr,head=None):
+    """The unresolved comments recorded for this pull request, on this head when one is given."""
+    seen=(state.get("reviewThreads") or {}).get(str(pr)) or {}
+    return list(seen.get("threads",[])) if head is None or seen.get("head")==head else []
+
+
+def authors(rows):
+    names=sorted({row["author"] for row in rows})
+    return ", ".join(f"{name} {sum(1 for row in rows if row['author']==name)}" for name in names)
+
+
+def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=time.time,out=None):
+    """Read each owned pull request's unresolved comments, record them against the head, and say once what is new."""
+    changed=False
+    for key,pr in owned(snapshot):
+        if clock()-read_at.get(pr,0)<EVERY:
+            continue
+        read_at[pr]=clock()
+        try:
+            found=read(binding,pr)
+        except FAILURES as error:
+            print(f"PR #{pr} review comments not read: {type(error).__name__}: {error}",file=out or sys.stderr,flush=True)
+            continue
+        seen=(snapshot.get("reviewThreads") or {}).get(str(pr)) or {}
+        threads=found["threads"] if found["state"]=="OPEN" else []
+        ids={row["thread"] for row in threads}
+        fresh=[row for row in threads if row["thread"] not in seen.get("logged",[])]
+        record=dict(issue=int(key),head=found["head"],threads=threads,logged=sorted(ids))
+        if {name:seen.get(name) for name in record}==record or not (threads or seen):
+            continue
+        for _ in range(8):
+            tip,state=store.read()
+            check_epoch(state,snapshot["epoch"])
+            if not enabled() or state["owner"]!=snapshot["owner"]:
+                return changed
+            if threads:
+                state.setdefault("reviewThreads",{})[str(pr)]=dict(record,at=int(clock()))
+            else:
+                state.get("reviewThreads",{}).pop(str(pr),None)
+            try:
+                store.append(tip,state)
+                changed=True
+                break
+            except Conflict:
+                continue
+        if fresh:
+            print(f"PR #{pr} has {len(threads)} unresolved review comment{'' if len(threads)==1 else 's'} "
+                  f"({authors(threads)}) on {found['head'][:12]}: Task #{key} owes each a correction or a reason",
+                  file=out or sys.stderr,flush=True)
+    return changed
+
+
+def forget(state,pr,closed):
+    """Drop the comments the process just resolved from the record, so they are not owed again before the next read."""
+    seen=(state.get("reviewThreads") or {}).get(str(pr))
+    if seen:
+        seen["threads"]=[row for row in seen["threads"] if row["thread"] not in closed]
+        if not seen["threads"]:
+            state["reviewThreads"].pop(str(pr))
+
+
+def answer_case(text):
+    """How the developer's line answers a comment: 'corrected', 'reasoned', or None when it says neither."""
+    text=(text or "").strip()
+    return "corrected" if CORRECTED.match(text) else "reasoned" if REASONED.match(text) else None
+
+
+def owed_registered(state,key,task):
+    """The recorded comments on a registered Task's published head that nobody is correcting."""
+    published=task.get("publication") or {}
+    artifact=state.get("actions",{}).get(task.get("artifact")) or {}
+    if (not published.get("pr") or published.get("merged") or task.get("active") or task.get("ownerDecision")
+            or task.get("gateCorrection") or task.get("correction") or task.get("gateDecision")
+            or task.get("stage") not in WAITING or published.get("head")!=artifact.get("head")):
+        return []
+    return recorded(state,published["pr"],published["head"])
+
+
+def route_registered(binding,state,key,task,storage,*,comments=None):
+    """The journal changes that return a registered Task to development for the comments on its published head,
+    from whatever stage it waits in, or None."""
+    from . import gate_findings
+    rows=owed_registered(state,key,task)
+    if not rows:
+        return None
+    head=task["publication"]["head"]
+    evidence=save_bytes(storage,canonical(dict(pull=dict(unresolved=rows))))
+    extra=dict(comments=comments) if comments else {}
+    return gate_findings.route(binding,state,int(key),storage,dict(failed=["threads"],head=head,evidence=evidence),**extra)
+
+
+def ride(state,key,task,storage,*,comments=None,binding=None):
+    """The journal change that adds the published head's comments to a correction this Task's developer has not
+    started yet, so one development turn answers the finding and the comments. None when there is nothing to add."""
+    from . import gate_findings
+    published=task.get("publication") or {}
+    artifact=state.get("actions",{}).get(task.get("artifact")) or {}
+    if (task.get("stage")!="development" or task.get("active") or not task.get("correction") or task.get("threadRider")
+            or not published.get("pr") or published.get("head")!=artifact.get("head")):
+        return None
+    rows=recorded(state,published["pr"],published["head"])
+    known=set()
+    for digest in task.get("gateFindings",[]):
+        try:
+            known|={row["thread"] for row in json.loads(read_plan(storage,digest)).get("threads",[])}
+        except (OSError,ValueError):
+            pass
+    rows=[row for row in rows if row["thread"] not in known]
+    if not rows:
+        return None
+    threads=[dict(row,number=index) for index,row in enumerate((comments or gate_findings.thread_comments)(binding,rows),1)]
+    packet=dict(gate="threads",issue=int(key),pr=published["pr"],head=published["head"],checks=[],threads=threads,
+                numbered=True)
+    return dict(threadRider=save_bytes(storage,canonical(packet)))
+
+
+def answering_actions(state,issue,task,storage):
+    """(packet digest, packet, the approved development turn that answered it) for every set of comments this Task's
+    developer was sent and the process has not closed yet."""
+    done=task.get("threadsResolved",[])
+    rows=[]
+    for receipt in state.get("stages",{}).get(f"{issue}/development",[]):
+        action=state["actions"][receipt]
+        for digest in (action.get("gateEvidence"),action.get("threadEvidence")):
+            if (not digest or digest in done or action.get("status")!="settled" or action.get("disposition")!="approved"
+                    or not action.get("head")):
+                continue
+            try:
+                packet=json.loads(read_plan(storage,digest))
+            except (OSError,ValueError):
+                continue
+            if packet.get("threads"):
+                rows.append((digest,packet,action))
+    return rows
+
+
+def confirmed_head(state,issue,head):
+    """Whether conformance approved this head of a registered Task."""
+    return any(row.get("inputHead")==head and row.get("status")=="settled" and row.get("disposition")=="approved"
+               for row in (state["actions"][r] for r in state.get("stages",{}).get(f"{issue}/conformance",[])))
+
+
+def unpublished_answer(state,issue,task,storage):
+    """The head to publish now: a conformance-approved head that answers review comments and is not on the pull
+    request yet. Publishing it at this point lets GitHub mark the comments outdated and the process close them hours
+    before QA and the handoff finish, and the head has already been checked against the approved scope."""
+    published=task.get("publication") or {}
+    artifact=state.get("actions",{}).get(task.get("artifact")) or {}
+    head=artifact.get("head")
+    if (not published.get("pr") or published.get("merged") or not head or head in (published.get("head"),published.get("pushed"))
+            or not confirmed_head(state,issue,head)):
+        return None
+    return head if answering_actions(state,issue,task,storage) else None
+
+
+def contains(binding,older,newer,*,read=None):
+    """Whether the commit `older` is on the pull request whose head is `newer`."""
+    if older==newer:
+        return True
+    if read is None:
+        from .tracker import query as read
+    return read(["api",f'repos/{binding["slug"]}/compare/{older}...{newer}']).get("status") in ("ahead","identical")
+
+
+def close_registered(binding,state,issue,task,storage,fence,live_head,*,answers=None,resolve=None,read=None):
+    """Close the comments a registered Task's developer answered, once the answering commit is on the pull request.
+    Returns the journal change that records it, or None."""
+    from .security_threads import developer_answers,resolve_answered
+    published=task.get("publication") or {}
+    done=list(task.get("threadsResolved",[]))
+    closed=[]
+    for digest,packet,action in answering_actions(state,issue,task,storage):
+        if not contains(binding,action["head"],live_head,read=read):
+            continue
+        said=(answers or developer_answers)(binding,action["inputHead"],action["head"])
+        if not packet.get("numbered"):
+            # A correction sent before answer lines were asked for answered every comment with its one commit.
+            said={number:"corrected - the developer's correction "+action["head"][:12]
+                  for number in range(1,len(packet["threads"])+1)}
+        closed+=(resolve or resolve_answered)(binding,published["pr"],live_head,packet["threads"],said,fence,
+                                             confirmed=confirmed_head(state,issue,action["head"]))
+        done.append(digest)
+    if done==list(task.get("threadsResolved",[])):
+        return None
+    return dict(threadsResolved=done,closedThreads=closed)
+
+
+def ask_review(asked,head,now,request,say,what):
+    """Ask the code reviewer for its review of this head: once, once more after REVIEW_WAIT, and after another
+    REVIEW_WAIT say that the reviewer never answered. Ready stays held throughout. Returns the record to keep."""
+    asked=asked if (asked or {}).get("head")==head else dict(head=head,count=0,at=0)
+    if asked["count"]>=2:
+        if not asked.get("defect") and now-asked["at"]>=REVIEW_WAIT:
+            say(f"Process defect: {what} head {head[:12]} has no code review {int((now-asked['first'])//60)} minutes "
+                "after two requests. Ready stays held until the reviewer answers")
+            return dict(asked,defect=True)
+        return asked
+    if asked["count"] and now-asked["at"]<REVIEW_WAIT:
+        return asked
+    try:
+        name=request()
+        say(f"{what} head {head[:12]} has no review by {name}; the process requested it"
+            +(" again" if asked["count"] else ""))
+    except FAILURES as error:
+        say(f"{what} head {head[:12]} has no review by its code reviewer and the request failed: {error}")
+    return dict(asked,count=asked["count"]+1,at=int(now),first=asked.get("first") or int(now))

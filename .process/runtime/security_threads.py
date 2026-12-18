@@ -1,4 +1,6 @@
 """Resolve the original security thread only after a signed independent recheck at the corrected head."""
+import re
+
 from .dispatch import Refused
 from .tracker import query
 
@@ -89,4 +91,60 @@ def resolve_advisory(binding,pr,head,review,unresolved,fence,*,read=query):
         response=read(["api","graphql","-f","query="+RESOLVE,"-f","id="+row["thread"]])
         if not response.get("errors"):
             closed+=1
+    return closed
+
+
+TAIL="""query($id:ID!){node(id:$id){... on PullRequestReviewThread{id isResolved
+  pullRequest{number headRefOid state} first:comments(first:1){nodes{fullDatabaseId}}
+  last:comments(last:1){nodes{body author{login}}}}}}"""
+ANSWER=re.compile(r"^[ \t]*(?:[-*][ \t]+)?Thread[ \t]+#?([0-9]+)[ \t]*:[ \t]*(\S.*?)[ \t]*$",re.I|re.M)
+ANSWERED="The developer's answer at %s, which an independent review of that head confirmed: %s"
+
+
+def developer_answers(binding,base,head,*,read=query):
+    """The developer's line for each numbered review comment, from the commit messages of its correction."""
+    answers={}
+    for row in read(["api",f'repos/{binding["slug"]}/compare/{base}...{head}']).get("commits") or []:
+        for found in ANSWER.finditer((row.get("commit") or {}).get("message") or ""):
+            answers[int(found.group(1))]=found.group(2)[:1000]
+    return answers
+
+
+def resolve_answered(binding,pr,head,threads,answers,fence,*,read=query,confirmed=True,pending=None):
+    """Close each review comment the developer's correction answered, and return the threads that are resolved.
+
+    A comment answered 'corrected' is resolved without a reply: the commit on the pull request is its answer. A
+    comment answered with a reason (not an issue, handled elsewhere) gets that reason as its reply and is then
+    resolved, once a review has confirmed the head; until then it is added to `pending`. A comment with no answer
+    line, or a line that says neither, is never resolved. A comment that left this open PR head is passed over."""
+    from .review_threads import answer_case
+    caller=None
+    closed=[]
+    for number,row in enumerate(threads,1):
+        case=answer_case(answers.get(number))
+        if case is None:
+            continue
+        if case=="reasoned" and not confirmed:
+            if pending is not None:
+                pending.append(row["thread"])
+            continue
+        reply=read(["api","graphql","-f","query="+TAIL,"-f","id="+row["thread"]])
+        node=(reply.get("data") or {}).get("node") or {}
+        pull=node.get("pullRequest") or {}
+        opened=((node.get("first") or {}).get("nodes") or [{}])[0]
+        latest=((node.get("last") or {}).get("nodes") or [{}])[0]
+        if (reply.get("errors") or node.get("id")!=row["thread"] or pull.get("number")!=pr or pull.get("state")!="OPEN"
+                or pull.get("headRefOid")!=head or not opened.get("fullDatabaseId")):
+            continue
+        if not node["isResolved"]:
+            fence()
+            if case=="reasoned":
+                body=ANSWERED % (head,answers[number])
+                caller=caller or read(["api","user"])["login"]
+                if ((latest.get("author") or {}).get("login"),latest.get("body"))!=(caller,body):
+                    read(["api","--method","POST",f'repos/{binding["slug"]}/pulls/{pr}/comments/{opened["fullDatabaseId"]}/replies',
+                          "-f","body="+body])
+            if read(["api","graphql","-f","query="+RESOLVE,"-f","id="+row["thread"]]).get("errors"):
+                raise Refused("an answered review comment could not be resolved")
+        closed.append(row["thread"])
     return closed

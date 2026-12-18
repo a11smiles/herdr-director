@@ -3,7 +3,7 @@ import json
 from pathlib import Path,PurePosixPath
 import subprocess
 
-from .dispatch import Refused
+from .dispatch import Refused,unstarted
 from .delivery import SHA
 from .requirement_review import description,indexed,verify_source
 from .train_source import git
@@ -51,7 +51,8 @@ def planning_review(cfg,store,binding,packet,enabled,capacity,*,subject,stage,ar
     send=send or send_reviewer
     issue=packet[subject]
     archive=Path(cfg["witness"]).with_suffix("."+archive_name)
-    kind={"task":"prior-work","feature":"feature-coverage","anchor":"iteration-conflicts","description":"task-description"}[subject]
+    kind={"task":"prior-work","feature":"feature-coverage","anchor":"iteration-conflicts","description":"task-description",
+          "correction":"requirement-correction"}[subject]
     tip,state=owned_state(cfg,store,binding,enabled)
     iteration_key=packet["iterationKey"] if subject=="anchor" else None
     stage_key=f"iteration/{iteration_key}/{stage}" if iteration_key else f"{issue}/{stage}"
@@ -83,7 +84,7 @@ def planning_review(cfg,store,binding,packet,enabled,capacity,*,subject,stage,ar
     if last and last["contextDigest"]==packet["digest"] and last.get("assessment"):
         report=json.loads(read_plan(archive,last["assessment"]))
         return result("reviewed",last,digest=packet["digest"],**{k:report[k] for k in report_fields if k in report})
-    if last and (last["ordinal"]>=5 or (last["contextDigest"]==packet["digest"] and last["disposition"]!="not-delivered")):
+    if last and ((last["ordinal"]>=5 and not unstarted(last)) or (last["contextDigest"]==packet["digest"] and last["disposition"]!="not-delivered")):
         return result("resolve-"+kind+"-review",last)
     require_capacity(state,capacity,issue)
     proof=save_bytes(archive,canonical(packet))

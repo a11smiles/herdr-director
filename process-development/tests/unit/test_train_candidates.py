@@ -1,3 +1,4 @@
+import io
 import unittest
 from unittest.mock import Mock,patch
 from kit.runtime.train_candidates import train_inventory,Refused
@@ -18,10 +19,41 @@ class TrainCandidateTests(unittest.TestCase):
                     closedByPullRequestsReferences=dict(nodes=pulls,totalCount=len(pulls),
                                                         pageInfo=dict(hasNextPage=False,endCursor=None)))
 
-    def snapshot(self,nodes,more=(),**fields):
+    def snapshot(self,nodes,more=(),commented=(),**fields):
         board = dict(items=[dict(issue=node["number"],node=node["id"],**fields) for node in nodes],project="P",status="Ready")
         with patch("kit.runtime.train_candidates.status_queue",return_value=board):
-            return train_inventory(self.binding,"Ready",read=Mock(side_effect=[dict(data=dict(nodes=nodes)),*more]))
+            return train_inventory(self.binding,"Ready",read=Mock(side_effect=[dict(data=dict(nodes=nodes)),*more]),
+                                   comments=lambda binding,pr,read:2 if pr in commented else 0)
+
+    def test_a_pull_request_whose_comments_cannot_be_read_is_held_out_and_the_inventory_goes_on(self):
+        a,b = self.pull(9),self.pull(3)
+        nodes = [self.task(1,[a],["Ready at "+a["headRefOid"]]),self.task(2,[b],["Ready at "+b["headRefOid"]])]
+        board = dict(items=[dict(issue=node["number"],node=node["id"]) for node in nodes],project="P",status="Ready")
+        # the first pull request's threads come back without a repository; the second has none open
+        threads = dict(data=dict(repository=dict(pullRequest=dict(headRefOid=b["headRefOid"],state="OPEN",reviewThreads=dict(
+            pageInfo=dict(hasNextPage=False,endCursor=None),nodes=[])))))
+        out = io.StringIO()
+        with patch("kit.runtime.train_candidates.status_queue",return_value=board),patch("sys.stderr",out):
+            result = train_inventory(self.binding,"Ready",read=Mock(side_effect=[dict(data=dict(nodes=nodes)),dict(data={}),threads]))
+        self.assertEqual([row["pr"] for row in result["candidates"]],[3])
+        self.assertEqual(result["excluded"],[dict(issue=1,pr=9,head=a["headRefOid"],reason="review-comments-unreadable")])
+        self.assertIn("Task #1: PR #9 is held out of the train: its review comments could not be read (GitHub answered "
+                      "without the review threads of pull request #9)",out.getvalue())
+
+    def test_a_pull_request_with_an_unresolved_review_comment_joins_no_train(self):
+        a,b = self.pull(9),self.pull(3)
+        nodes = [self.task(1,[a],["Ready at "+a["headRefOid"]]),self.task(2,[b],["Ready at "+b["headRefOid"]])]
+        result = self.snapshot(nodes,commented=(9,))
+        self.assertEqual([row["pr"] for row in result["candidates"]],[3])
+        self.assertEqual(result["excluded"],[dict(issue=1,pr=9,head=a["headRefOid"],reason="unresolved-review-comments",comments=2)])
+        # a train built with it no longer matches the Ready inventory, so it is rebuilt without it
+        from kit.runtime.promotion import promotion_screen
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp, patch("kit.runtime.promotion.review_checkout") as checkout:
+            screened = promotion_screen(self.binding | dict(project=dict(train=dict(readyStatus="Ready"))),"train",
+                                        [dict(pr=9,head=a["headRefOid"]),dict(pr=3,head=b["headRefOid"])],None,tmp,
+                                        queue=lambda binding,ready:result,screen=lambda source,branch,selected,lock:dict(joined=selected))
+        self.assertFalse(screened["matched"])
 
     def test_requires_recorded_ready_head_sorts_and_keeps_exclusion_reasons(self):
         a,b = self.pull(9),self.pull(3)
@@ -78,7 +110,8 @@ class TrainCandidateTests(unittest.TestCase):
         board = dict(items=[dict(issue=1, node="I1")], project="P", status="Ready")
         def inventory(nodes, read=None, items=None):
             with patch("kit.runtime.train_candidates.status_queue", return_value=dict(board, items=items or board["items"])):
-                return train_inventory(self.binding, "Ready", read=read or Mock(return_value=dict(data=dict(nodes=nodes))))
+                return train_inventory(self.binding, "Ready", read=read or Mock(return_value=dict(data=dict(nodes=nodes))),
+                                       comments=lambda binding, pr, read: 0)
         cases = (
             ("graphql errors", lambda: inventory([], read=Mock(return_value=dict(errors=[dict(message="x")]))), "incomplete train candidate inventory"),
             ("duplicate comment ids", lambda: inventory([comments]), "duplicate or missing"),

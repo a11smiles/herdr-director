@@ -1073,7 +1073,8 @@ print(json.dumps(value))
             (root/".process/project.json").write_text('{"repository":{"slug":"example/demo"}}')
             nested = root/"nested"
             nested.mkdir()
-            env = dict(os.environ)
+            # train-record keeps each run's files under the temporary folder: this test's own, removed with it.
+            env = dict(os.environ,TMPDIR=str(root))
             env.pop("PROCESS_PROJECT_ROOT",None)
             record=dict(train="train/test",base="a"*40,head="b"*40,included=[],dropped=[],runs=[],matrix=None)
             source=root/"record.json"

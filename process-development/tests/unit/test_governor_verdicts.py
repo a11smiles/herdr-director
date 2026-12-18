@@ -82,6 +82,8 @@ class ProviderVerdictTests(unittest.TestCase):
         thinking = self.claude()
         thinking[1]["message"]["content"].insert(0, dict(type="thinking"))
         self.assertEqual(self.verdict("claude", thinking), DECISION)
+        fenced = self.claude(message=dict(content=[dict(type="text", text="```json\n" + json.dumps(DECISION, indent=1) + "\n```\n")]))
+        self.assertEqual(self.verdict("claude", fenced), DECISION)
         refusals = (
             ("Invalid Governor provider event".lower(), "claude", ["x"]),
             ("invalid governor provider event", "claude", [dict(type=1)]),

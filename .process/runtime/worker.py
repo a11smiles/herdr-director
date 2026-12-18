@@ -20,6 +20,8 @@ def worker_argv(image, command, *, terminal=False, browser=False, matrix=False):
         "docker",
         "run",
         "--rm",
+        # Names the container as this kit's, so one that outlives its run is recognised and removed.
+        "--label=process.kit=1",
         *(["--init"] if matrix else []),
         "--pull=never",
         "--network=none",

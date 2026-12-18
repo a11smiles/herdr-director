@@ -154,6 +154,9 @@ def criterion_delivery_gaps(number, index, row, tasks, retired, verify_existing)
     return gaps
 
 
+INDEPENDENT="holds independent outcomes; an existing Requirement or Task is never split"
+
+
 def evaluate(context,report,verify_existing,*,split_sources=()):
     root=context["requirement"]
     number=root["number"]
@@ -168,6 +171,8 @@ def evaluate(context,report,verify_existing,*,split_sources=()):
         fields.add("newTasks")
     if "requirementSplit" in report:
         fields.add("requirementSplit")
+    if "notes" in report:
+        fields.add("notes")
     if set(report) not in (fields,fields|{"splitCoverage"}):
         raise Refused("invalid coverage assessment fields")
     tasks={row["number"]:row for row in context["tasks"]}
@@ -200,9 +205,13 @@ def evaluate(context,report,verify_existing,*,split_sources=()):
             if assignment["issue"] not in owners:
                 transfers[assignment["issue"]]=sorted(owners)
         retired.update(transfers)
+    # An issue that exists keeps its shape: one that holds more than one outcome is said, never held back or split.
+    notes=[]
     for n,results in compound.items():
-        if n not in retired:
-            failures.append(dict(issue=n,reason="split independent outcomes" if results else "missing verifiable outcome",outcomes=results))
+        if n not in retired and results:
+            notes.append(dict(issue=n,reason=INDEPENDENT,outcomes=results))
+        elif n not in retired:
+            failures.append(dict(issue=n,reason="missing verifiable outcome",outcomes=results))
     criteria=indexed(report["criteria"],"criterion",range(1,len(root["criteria"])+1),"Requirement criterion")
     if not criteria:
         failures.append(dict(issue=number,reason="missing written acceptance criteria"))
@@ -219,6 +228,11 @@ def evaluate(context,report,verify_existing,*,split_sources=()):
                 or gap["issue"] not in items.keys()|question_ids or not description(gap["reason"])):
             raise Refused("analyst gaps must name an affected issue and its missing result or decision")
         failures.append(gap)
+    for note in report.get("notes",[]) if isinstance(report.get("notes",[]),list) else [None]:
+        if (not isinstance(note,dict) or set(note)!={"issue","reason"} or type(note["issue"])!=int
+                or note["issue"] not in items.keys()|question_ids or not description(note["reason"])):
+            raise Refused("analyst notes must name an issue and what was observed")
+        notes.append(note)
     failures.extend(split_failures)
     proposals=[]
     if report.get("newTasks") is not None:
@@ -236,9 +250,17 @@ def evaluate(context,report,verify_existing,*,split_sources=()):
                    capacity and (not capacity["fits"] or (work.get("longestKnownMinutes") or 0)>capacity["durationDays"]*24*60))
         partition=check_partition(context,report,criteria,outcomes[number]["results"],oversized)
         partition["siblings"]=sibling_scopes(context,partition)
+    delivers={}
+    for i,row in criteria.items():
+        for role in ("implementation","verification"):
+            for owner in row[role]:
+                delivers.setdefault(str(owner["task"]),set()).add(i)
     return dict(requirement=number,digest=context["digest"],ready=not failures,gaps=failures,
+                **({"delivers":{task:sorted(found) for task,found in sorted(delivers.items())}} if delivers and failures else {}),
+                **({"findings":list(gaps)} if gaps else {}),**({"notes":notes} if notes else {}),
                 **({"requirementSplit":partition} if partition else {}),
                 **({"taskProposals":len(proposals)} if may_file and not gaps else {}),
+                **({"proposedTasks":len(proposals)} if proposals else {}),
                 **({"questionRoutes":routes} if routes else {}),
                 **({"splitDeliveries":transfers} if transfers and not failures else {}))
 

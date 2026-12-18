@@ -64,8 +64,8 @@ class WorkingIterationTests(unittest.TestCase):
             dict(issue=412, status="Not Ready")])])
         gaps = {339: ["Condition 2 failed: open Questions #9"], 340: []}.get
         lines = open_iteration_report(earlier, 157, {341}, gaps, limit=3)
-        self.assertEqual(lines, ["Iteration MVP1 still open: #339 Condition 2 failed: open Questions #9; #340 ready by its own check, "
-                                 "waiting for a review, an owner decision or a free file; #341 under work; and 1 more"])
+        self.assertEqual(lines, ["Iteration MVP1 still open: #339 Condition 2 failed: open Questions #9; #340 ready by its own check; "
+                                 "selection took #157 before reaching it; #341 under work; and 1 more"])
         self.assertEqual(open_iteration_report(earlier, None, set(), lambda issue: [])[0].split("; ")[-1], "#412 status Not Ready")
         self.assertEqual(open_iteration_report(earlier, 339, set(), gaps), [])
 

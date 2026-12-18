@@ -1,6 +1,6 @@
 """Validate a signed, attributable implementation ruling against its original packet."""
 
-from .dispatch import Refused, acknowledge, check_epoch, reserve, settle
+from .dispatch import Refused, acknowledge, check_epoch, reserve, settle, turns_used
 from .authority import canonical
 from .journal import Conflict
 import hashlib
@@ -194,6 +194,12 @@ def decision_fields(text,classify):
     return decision
 
 
+def unfenced(text):
+    """A provider's one JSON answer without the code fence a model without an output schema puts around it."""
+    fenced=re.fullmatch(r"\s*```(?:json)?[ \t]*\n(.*?)\n```\s*",text,re.DOTALL)
+    return fenced[1] if fenced else text
+
+
 def provider_verdict(transcript,target,classify,*,native=False):
     events=[json.loads(line) for line in transcript.splitlines()]
     if any(not isinstance(e,dict) or not isinstance(e.get("type"),str) for e in events):
@@ -223,7 +229,8 @@ def provider_verdict(transcript,target,classify,*,native=False):
         answers=[m["content"] for m in turns if m.get("phase")=="final_answer"]
     if len(answers)!=1:
         raise Refused("Governor must return a single answer")
-    return json.loads(answers[0]) if native else decision_fields(answers[0],classify)
+    answer=unfenced(answers[0])
+    return json.loads(answer) if native else decision_fields(answer,classify)
 
 
 def record_session_hint(transcript,harness="codex"):
@@ -285,7 +292,8 @@ def provider_answer(cwd,target,prompt,contract,*,run=subprocess.run,timeout=120,
     if harness=="claude":
         from .worker_identity import session_variables
         env.update(session_variables(harness))
-        argv=["claude","-p","--tools","","--disable-slash-commands","--setting-sources","",
+        from .hosted_worker import claude_binary
+        argv=[claude_binary(env),"-p","--tools","","--disable-slash-commands","--setting-sources","",
               "--settings",'{"disableAllHooks":true}',"--system-prompt","Decide from the supplied evidence only.",
               "--no-session-persistence","--strict-mcp-config",
               "--mcp-config",'{"mcpServers":{}}',"--output-format","stream-json","--verbose","--max-turns","1",
@@ -390,7 +398,7 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,
         if packet.get("conditional"):
             stage=task["stage"]
             action["conditionalTask"]=dict(stage=stage,active=task["active"],plan=task.get("approvedPlan"),
-                artifact=task.get("artifact"),turns=len(state["stages"].get(f"{packet['issue']}/{stage}",[])))
+                artifact=task.get("artifact"),turns=turns_used(state,f"{packet['issue']}/{stage}"))
         action_id = action["id"]
         cases[digest] = action_id
         measurements[measurement_key] = action_id

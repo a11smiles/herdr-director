@@ -1,5 +1,6 @@
 """Run the shared runtime's tests from a clean checkout using its shipped payload."""
 import argparse
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -68,10 +69,20 @@ def retained_groups(names, shard):
     return sorted(groups[index-1])
 
 
+# The context panel's folder is one fixed, lasting folder that every broker makes, a test's broker included. It is
+# not a folder of one piece of work.
+LASTING = {"herdr-context"}
+
+
+def left_behind(scratch):
+    """The entries tests left in the run's temporary folder, in name order."""
+    return sorted(entry.name for entry in os.scandir(scratch) if entry.name not in LASTING)
+
+
 def main():
     args = arguments()
     source = Path(__file__).resolve().parent
-    with tempfile.TemporaryDirectory(prefix="process-tests-") as directory:
+    with tempfile.TemporaryDirectory(prefix="process-tests-") as directory, contextlib.ExitStack() as stack:
         root = Path(directory)
         shutil.copytree(source.parent/".process",root/"kit")
         shutil.copytree(source/"tests",root/"tests",ignore=shutil.ignore_patterns("__pycache__","*.pyc"))
@@ -85,6 +96,11 @@ def main():
         home = root/"home"
         home.mkdir(mode=0o700)
         env = dict(PATH=os.environ["PATH"],HOME=str(home),PYTHONDONTWRITEBYTECODE="1",GIT_CONFIG_NOSYSTEM="1")
+        # Every test writes its temporary files under one short folder of this run. It is removed with the run, and
+        # the unit suite fails when a test leaves anything in it.
+        scratch = Path(tempfile.mkdtemp(prefix="pt-",dir="/tmp" if os.path.isdir("/tmp") else None))
+        stack.callback(shutil.rmtree,scratch,ignore_errors=True)
+        env["TMPDIR"] = str(scratch)
         def run(*command):
             subprocess.run(command,cwd=root,env=env,check=True)
         def case_command(suite):
@@ -98,6 +114,9 @@ def main():
                 subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests",
                                 "-p", "test_public_runner.py", "-v"], cwd=source, env=env, check=True)
             run(*case_command("unit"))
+            left = left_behind(scratch)
+            if left:
+                raise SystemExit("The unit tests left "+str(len(left))+" temporary entries behind: "+", ".join(left[:40]))
         if args.suite in ("integration","offline","all"):
             # Keep Docker Desktop's selected endpoint and installed builder available
             # inside the test home without copying credentials or desktop settings.

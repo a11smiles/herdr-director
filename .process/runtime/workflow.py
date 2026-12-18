@@ -176,6 +176,9 @@ def authorize_stage(state,issue,stage,epoch):
         carry_failed_turn(task,failed,action)
     if gate:
         action["gateEvidence"]=gate["digest"]
+    if stage=="development" and task.get("threadRider"):
+        # The published head's review comments ride this correction: its commit answers both.
+        action["threadEvidence"]=task.pop("threadRider")
     finding=task.get("completionCheck") or {}
     if stage=="qa" and finding.get("next")=="correct-provenance-report" and recheck==finding["digest"]:
         action["gateEvidence"]=recheck
@@ -191,21 +194,63 @@ def authorize_stage(state,issue,stage,epoch):
     return action
 
 
-def stage_admitted(state,issue,stage):
-    """Whether a dispatch of this Task's stage would be admitted now: the admission itself, run on a scratch copy.
+def risk_recheck_owed(task,head):
+    """Whether this Task's conformance reviewer still owes the risk verdict the process asked for on `head`."""
+    asked=task.get("riskRecheck") or {}
+    return bool(asked.get("digest") and asked.get("head")==head and task.get("rechecks",{}).get("conformance")==asked["digest"])
+
+
+def reviewed_head(state,issue,stage,task):
+    """The reason a conformance or QA dispatch is refused because this delivered head and plan already have that
+    stage's verdict, or None. A head is judged once more when its developer disputed the finding, when a check it
+    could not show is named, when the owner reopened the turn, and when the process asks for the risk verdict
+    again."""
+    if stage not in ("conformance","qa") or not task.get("artifact") or (stage=="qa" and task.get("rechecks",{}).get("qa")):
+        return None
+    artifact=state["actions"][task["artifact"]]
+    head=artifact["head"]
+    if stage=="conformance" and risk_recheck_owed(task,head):
+        return None
+    plan=task.get("approvedPlan")
+    proof=artifact.get("assessment") if artifact.get("proofAssignment") else None
+    unshown=[dict(row) for row in task.get("unverifiedChecks",[]) if row.get("head")==head]
+    disputed=task.get("disputedReview") or {}
+    for prior in state["stages"].get(str(issue)+"/"+stage, []):
+        if disputed.get("stage")==stage and disputed.get("head")==head:
+            # The developer disputed the last finding without a change: this head is judged once more.
+            break
+        reviewed = state["actions"][prior]
+        if prior in task.get("ownerReopened",()):
+            # A turn that ended without a verdict, or that the owner resumed, never closes its head to review.
+            continue
+        if reviewed.get("inputHead") == head and reviewed.get("plan") == plan and reviewed.get("disposition")!="not-delivered":
+            # A check the developer could not show sends the same head to review once more, with the check named.
+            if ((not proof or reviewed.get("proofEvidence")==proof)
+                    and reviewed.get("unverifiedChecks",[])==unshown):
+                return "this head and plan already have a review receipt"
+    return None
+
+
+def stage_refusal(state,issue,stage):
+    """Why a dispatch of this Task's stage would be refused now, or None: the admission itself, run on a scratch
+    copy, and the rule that closes a head its stage already judged.
 
     What a lead is told to dispatch is checked with this, so the guidance and the admission cannot disagree."""
     import copy
     task=state.get("tasks",{}).get(str(issue))
     if not task or stage not in NEXT or task.get("stage")!=stage or task.get("active"):
-        return True
+        return None
     scratch=dict(state,actions=dict(state["actions"]),stages={key:list(rows) for key,rows in state["stages"].items()},
                  tasks=dict(state["tasks"],**{str(issue):copy.deepcopy(task)}))
     try:
         authorize_stage(scratch,issue,stage,state["epoch"])
-    except Refused:
-        return False
-    return True
+    except Refused as error:
+        return str(error)
+    return reviewed_head(state,issue,stage,task) if task.get("approvedPlan") else None
+
+
+def stage_admitted(state,issue,stage):
+    return stage_refusal(state,issue,stage) is None
 
 
 def authorize_correction(state,issue,correction,head,authorized,epoch):

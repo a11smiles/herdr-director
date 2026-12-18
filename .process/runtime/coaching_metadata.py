@@ -7,7 +7,7 @@ from .authority import canonical
 from .broker import require_capacity
 from .coaching_changes import metadata_rules
 from .directions import require_released
-from .dispatch import Refused,check_epoch
+from .dispatch import Refused,check_epoch,turns_used
 from .metadata_correction import architect_identity,merge_correction,split_block
 from .plans import read_plan,save_bytes
 
@@ -128,7 +128,7 @@ def correction_from_security(state,slot,review,storage,archive):
     digest = save_bytes(archive,canonical(dict(slot=slot,pr=action["pr"],head=action["head"],review=review,
                                                findings=findings,scope=job["publishedFiles"])))
     exhausted = [stage for stage in (slot,slot+"/qa",slot+"/security",slot+"/metadata")
-                 if len(state["stages"].get(stage,[]))>=5]
+                 if turns_used(state,stage)>=5]
     if exhausted or any(row["path"] not in job["publishedFiles"] for row in findings):
         return dict(state="adjudicate-coaching",stopEvidence=digest,securityReview=review)
     checks = [dict(id=digest+"/"+str(i),review=review["review"],head=action["head"],finding=row)

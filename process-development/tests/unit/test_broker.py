@@ -134,26 +134,37 @@ class BrokerTests(unittest.TestCase):
             with self.assertRaises(NotDelivered):
                 self.handle(broker,correction)
             action = self.handle(broker,correction)
-            self.assertEqual((action["ordinal"],action["status"]),(2,"launched"))
+            # the launch that never started was not a turn
+            self.assertEqual((action["ordinal"],action["status"]),(1,"launched"))
             self.assertEqual((action["inputHead"], action["measurement"]), (head, record["digest"]))
             self.assertEqual(self.handle(broker,correction)["id"], action["id"])
             self.assertEqual(self.destination.call_count,2)
 
-    def test_failed_plan_exec_is_replayable_and_stops_at_five_distinct_admissions(self):
+    def test_failed_plan_exec_is_replayable_counts_no_turn_and_is_tried_again_after_a_growing_wait(self):
+        from kit.runtime import dispatch
         from kit.runtime.effects import send_herdr,NotDelivered
         self.store.state["tasks"]["1"]["candidatePlan"]="approved-scope"
         self.broker.archive_plan=Mock()
         self.destination.side_effect=lambda row:send_herdr(["/nonexistent-herdr-vetting-fixture/hc"])
-        for attempt in range(1,6):
-            request=dict(self.r,cause=str(attempt))
-            with self.assertRaises(NotDelivered):
-                self.broker._dispatch(request)
-            replay=self.broker._dispatch(request)
-            self.assertEqual((replay["ordinal"],replay["disposition"]),(attempt,"not-delivered"))
-        self.assertEqual(self.store.state["tasks"]["1"]["stage"],"owner-decision")
-        with self.assertRaises(Refused):
-            self.broker._dispatch(dict(self.r,cause="sixth"))
-        self.assertEqual(self.destination.call_count,5)
+        clock=[1000.0]
+        with patch.object(dispatch.time,"time",lambda:clock[0]), patch("kit.runtime.effects.time.time",lambda:clock[0]):
+            for attempt in range(1,8):
+                request=dict(self.r,cause=str(attempt))
+                with self.assertRaises(NotDelivered):
+                    self.broker._dispatch(request)
+                replay=self.broker._dispatch(request)
+                # a launch that never started is not a turn: the stage stays at its first
+                self.assertEqual((replay["ordinal"],replay["disposition"]),(1,"not-delivered"))
+                self.assertIn("could not start the Herdr launch executable",replay["launchError"])
+                wait=dispatch.LAUNCH_WAITS[min(attempt,len(dispatch.LAUNCH_WAITS))-1]
+                if wait:
+                    clock[0]+=wait-1
+                    with self.assertRaisesRegex(dispatch.LaunchWaits,f"last {attempt} launches.*process defect.*in 1 seconds") if attempt>=5 \
+                            else self.assertRaisesRegex(dispatch.LaunchWaits,f"last {attempt} launches.*None is counted as a turn"):
+                        self.broker._dispatch(dict(self.r,cause="early"))
+                    clock[0]+=1
+        self.assertNotEqual(self.store.state["tasks"]["1"]["stage"],"owner-decision")
+        self.assertEqual(self.destination.call_count,7)
 
     def test_failed_review_launch_restores_only_the_permit_for_its_approved_candidate(self):
         from kit.runtime.effects import NotDelivered
@@ -168,7 +179,8 @@ class BrokerTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused,"adjudication"):
             self.broker._dispatch(dict(self.r,cause="changed"))
         current["candidatePlan"]="p"
-        self.assertEqual(self.broker._dispatch(dict(self.r,cause="retry"))["ordinal"],2)
+        # the launch that never started was not a turn
+        self.assertEqual(self.broker._dispatch(dict(self.r,cause="retry"))["ordinal"],1)
         self.assertNotIn("reviewPermit",self.store.state["tasks"]["1"])
 
     def setUp(self):

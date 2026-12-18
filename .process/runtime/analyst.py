@@ -7,7 +7,7 @@ import subprocess
 from .authority import canonical
 from .admission import LaunchHeld
 from .broker import CapacityFull,require_capacity
-from .dispatch import BudgetExhausted,Refused,reserve
+from .dispatch import BudgetExhausted,Refused,reserve,unstarted
 from .effects import deliver,send_reserved
 from .journal import Conflict
 from .harness import launch_argv
@@ -21,7 +21,7 @@ from .train_source import git
 from .tracker import task_readiness
 
 
-def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,review=None):
+def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,review=None,correct=None,file=None):
     from .scope_reconciliation import pending_scope
     def amendment(state):
         for parent,split in (state or {}).get("requirementSplits",{}).items():
@@ -72,13 +72,47 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
     parent=measured["size"]
     if parent is None:
         return dict(issue=issue,ready=True,next="bug-task-ready")
+    if correct is None and review is None:
+        from .requirement_correction import advance
+        correct=lambda verdict=None:advance(cfg,store,binding,parent["requirement"],enabled,verdict)
+    def correcting(verdict=None):
+        # A correct-requirement verdict is worked, not only recorded: the analyst writes the criteria it names.
+        try:
+            return correct(verdict) if correct else None
+        except LaunchHeld:
+            raise
+        except (Conflict,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+            import sys
+            print(f"Requirement #{parent['requirement']} correction did not advance: {error}",file=sys.stderr,flush=True)
+            return None
+    under_way=correcting()
+    if under_way:
+        from .requirement_correction import rewriting
+        if issue in rewriting(cfg,store.read()[1],parent["requirement"]):
+            return dict(issue=issue,requirement=parent["requirement"],ready=False,next=under_way,
+                        gaps=[dict(issue=issue,reason="the business analyst is correcting its written criteria")])
     try:
-        result=dict((review or assess)(cfg,store,binding,parent["requirement"],enabled,capacity),issue=issue)
+        result=dict(review(cfg,store,binding,parent["requirement"],enabled,capacity) if review else
+                    assess(cfg,store,binding,parent["requirement"],enabled,capacity,behalf=issue),issue=issue)
     except CapacityFull:
         raise
     except (OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
         return missing(error)
     digests=result.pop("taskCriteria",{})
+    if not result["ready"] and result.get("next")=="correct-requirement":
+        from .requirement_correction import blocking
+        verdict=result
+        if review is None and file is None:
+            from .planning_filing import file_proposed
+            file=lambda found:file_proposed(cfg,store,binding,parent["requirement"],found,enabled)
+        if file and verdict.get("proposedTasks"):
+            # Criteria nobody owns get their proposed Tasks filed: they hold the Requirement, not this Task.
+            file(verdict)
+        result=blocking(verdict,issue,digests)
+        # What the review found wrong with the written criteria is corrected whether or not it holds this Task.
+        step=correcting(verdict)
+        if step and not result["ready"]:
+            result=dict(result,next=step)
     if result["ready"]:
         _,state=store.read()
         previous=amendment(state) or transferred(state)
@@ -158,18 +192,17 @@ Each owner is {outcome,task,criteria:[{original,target}],evidence}. Number the o
 criteria from 1. Target is the written criterion number on the delivery Task. Cite the verification
 for the preserved behavior. Assign each original outcome to one distinct atomic Task and cover every
 original criterion. An absent owner or lost prerequisite keeps the split incomplete. Report only actual mappings.
-For a compound Requirement, or one whose work cannot fit its iteration, supply requirementSplit when the observed work can be partitioned:
-one {outcome,criteria:[original criterion numbers],tasks:[existing direct Task numbers]} per sibling under the
-same Feature. Group zero or more Tasks, including closed ones, with the criteria they implement or verify.
-Assign every criterion and every Task exactly once. Keep same-parent Task prerequisites within one group.
-Use the independently observed outcome wording. If the evidence cannot support such a split, identify the
-specific impediment in gaps. When an oversized single criterion needs supporting work, keep its actual
-implementation and verification with one owner. A distinct sibling may own part of the existing Task list
-using criteria:[] and supports:[{original,task,criterion}]. Cite only measured, distinct written Task
-criteria already named in the original coverage. Leave requirementSplit out of a single-outcome Requirement that fits."""
+A Requirement or Task that already exists keeps its shape: it is never split, merged, moved or replaced, and
+requirementSplit is never supplied for it. When one holds more than one independent outcome, list each outcome
+under outcomes and, if it is worth saying, add it to notes ([{issue,reason}]). Notes are reported and hold
+nothing back. Iteration capacity is the program manager's to settle: report work that does not fit the iteration in
+notes, never in gaps. Never write in gaps that an existing Requirement or Task should be split or restructured. Gaps are
+for written criteria that are missing, vague or wrong, for Tasks that are missing, and for rulings without a
+recorded answer."""
 
 
-def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_context,checkout=review_checkout,send=None):
+def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_context,checkout=review_checkout,send=None,
+           behalf=None):
     if send is None:
         from .reviewer_launch import send_reviewer
         send=send_reviewer
@@ -228,9 +261,10 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
             digests={str(r["number"]):hashlib.sha256(canonical(r["criteria"])).hexdigest() for r in context["tasks"]}
             return dict(result,receipt=last["id"],taskCriteria=digests,next="ready" if result["ready"] else "correct-requirement")
     failed_send=last and last.get("disposition")=="not-delivered"
-    if last and (last["ordinal"]>=5 or (last["contextDigest"]==context["digest"] and not changed_source and not failed_send)):
+    if last and ((last["ordinal"]>=5 and not unstarted(last)) or (last["contextDigest"]==context["digest"] and not changed_source and not failed_send)):
         return pending(last,"resolve-requirement-review")
-    require_capacity(state,capacity,number)
+    # A review asked for a Task that a held Task waits on takes the slot kept for that Task.
+    require_capacity(state,capacity,number,behalf=behalf)
     with checkout(binding) as source:
         head=git(source["root"],"rev-parse","HEAD")
         packet=dict(context=context,head=head)
@@ -245,7 +279,7 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
             current=live["stages"].get(f"{number}/{stage}",[])
             if current!=history and (not current or live["actions"][current[-1]]["cause"]!=cause):
                 raise Refused("Requirement assessment changed before dispatch")
-            require_capacity(live,capacity,number)
+            require_capacity(live,capacity,number,behalf=behalf)
             row=reserve(live,*args,verified_delivery_head=True)
             row.update(evidence=evidence,contextDigest=context["digest"],inputHead=head)
             return row

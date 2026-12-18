@@ -181,6 +181,15 @@ class DirectorCall:
         self.snapshot = None
 
 
+def seat_failure(error):
+    """Why a selected Task's team was not seated, in one line: what the refusal says, or the kind of failure and what
+    it says when the launch itself failed."""
+    text=" ".join(str(error).split())[:300]
+    if isinstance(error,Refused):
+        return text or type(error).__name__
+    return "its team could not be launched: "+type(error).__name__+(" "+text if text else "")
+
+
 class DirectorChannel:
     def __init__(self, cfg, store, broker, authority,*,enabled=None,on_start=None,inventory_capacity=None,team_transport=None):
         self.cfg, self.store = cfg, store
@@ -302,10 +311,18 @@ class DirectorChannel:
             developer=self.cfg["targets"].get("development",{}).get("role")
             if developer and packet.get("role")==developer:
                 # A PR that conflicts with the default branch has that merge resolved before any review goes on.
-                from .review_repair import delegate_base_merge
-                merging=delegate_base_merge(self,issue)
+                from .review_repair import delegate_base_merge,merge_referred,thread_turn_due
+                # A merge its developer referred to the owner is not prepared again while the head's review
+                # comments have not been sent to anyone: those are answered first.
+                merging=None if (merge_referred(state,issue,observation) and thread_turn_due(state,issue,observation)
+                                 ) else delegate_base_merge(self,issue)
                 if merging:
                     return merging
+                # Review comments nobody resolved are corrected before the head is reviewed for security.
+                from .review_repair import delegate_thread_repair
+                answering=delegate_thread_repair(self,issue)
+                if answering:
+                    return answering
             from .issue_team import team_status
             if team_status(self,state,issue)["stage"]=="security":
                 if packet.get("role")!=self.cfg["targets"]["security"]["role"]:
@@ -406,6 +423,9 @@ class DirectorChannel:
             elif current.get("ciRejection"):
                 from .review_repair import delegate_ci_repair
                 delegate_ci_repair(self,current["issue"])
+            elif current.get("threadRejection"):
+                from .review_repair import delegate_thread_repair
+                delegate_thread_repair(self,current["issue"])
             elif finding:
                 from .review_repair import delegate_criterion_repair
                 delegate_criterion_repair(self,current["issue"],state["actions"][finding])
@@ -547,18 +567,61 @@ class DirectorChannel:
             if binding["project"]["tracker"].get("requirementCoverage"):
                 from .analyst import task_review
                 options["coverage"]=lambda issue:task_review(self.cfg,self.store,binding,issue,self.enabled,self.broker.capacity)
-            result=register_selected(self.cfg,self.store,binding,queue,claimed,epoch,enabled,**options)
-            if eligible is None and required_status is None:
-                self.report_open_iterations(binding,queue,result,claimed)
-            if result["next"]=="resume-existing-pr":
-                assigned=self.assign_team(result["issue"],self.store.read()[1])
+            own=eligible is None and required_status is None
+            refused=[]
+            while True:
+                skipped={issue for issue,_ in refused}
+                result=register_selected(self.cfg,self.store,binding,queue,frozenset(claimed)|skipped,epoch,enabled,**options)
+                if own:
+                    self.report_open_iterations(binding,queue,result,claimed)
+                if result["next"]!="resume-existing-pr":
+                    break
+                try:
+                    assigned=self.assign_team(result["issue"],self.store.read()[1])
+                except (Refused,RuntimeError) as error:
+                    # One existing pull request that cannot be seated never keeps the seat from the next one. A
+                    # launch that failed is not a refusal, and it ends the pass no more than a refusal does.
+                    if not own or len(refused)>=3 or (isinstance(error,CapacityFull) and not self.seat_free()):
+                        raise
+                    refused.append((result["issue"],seat_failure(error)))
+                    continue
+                self.free_seat(None)
                 return dict(next="dispatched",issue=result["issue"],receipt=assigned["id"],
                             terminal=assigned.get("terminal"),stage=assigned["stage"])
+            if own:
+                self.free_seat(result,refused)
             return result
         result=recommend(queue, claimed, lambda issue: ready_in_checkout(binding["root"], issue))
         if eligible is None and required_status is None:
             self.report_open_iterations(binding,queue,result,claimed)
         return result
+
+    def seat_free(self):
+        """Whether a team seat is free right now. False when that cannot be measured."""
+        from .director import occupied_issues
+        if not self.broker.capacity:
+            return True
+        try:
+            cap,live=self.broker.capacity()
+            return len(occupied_issues(self.store.read()[1],live))<cap
+        except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+            return False
+
+    def free_seat(self,result,refused=(),*,out=None):
+        """Say once per change who was refused a team seat that is free, so an empty seat is never silent."""
+        line=None
+        if result is not None and result.get("next") not in {"dispatch","dispatched"}:
+            from .director import slot_queue
+            _,state=self.store.read()
+            if self.seat_free():
+                tried={issue for issue,_ in refused}
+                rows=[*refused,*((issue,"waits for its turn in the slot queue") for issue in slot_queue(state) if issue not in tried)]
+                answer=f"selection answered {result.get('next')}"+(f" ({result['reason']})" if result.get("reason") else "")
+                line="Seat free, nobody admitted: "+("; ".join(f"#{issue} {reason}" for issue,reason in rows)+"; " if rows else "")+answer
+        if line!=getattr(self,"free_seat_line",None):
+            self.free_seat_line=line
+            if line:
+                print(line,file=out or sys.stderr,flush=True)
 
     def report_open_iterations(self,binding,queue,result,claimed):
         """Say once which Tasks keep an earlier iteration open when selection moved on to a later one."""
@@ -575,7 +638,8 @@ class DirectorChannel:
                 return [gap["reason"] for gap in task_readiness(binding["root"],issue,assign=lambda *_:False)["gaps"]]
             except (Refused,OSError,subprocess.SubprocessError) as error:
                 return [str(error) or "readiness could not be measured"]
-        for line in open_iteration_report(earlier,result.get("issue"),claimed,gaps):
+        from .scope_intake import passed_over
+        for line in open_iteration_report(earlier,result.get("issue"),claimed,gaps,waits=passed_over(binding),result=result):
             print(line,file=sys.stderr,flush=True)
 
     def next_task(self, packet, state):
@@ -632,7 +696,11 @@ class DirectorChannel:
             try:
                 self.process(area)
             except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
-                print("Director request pending", type(error).__name__, file=sys.stderr, flush=True)
+                words=("Director request pending",type(error).__name__," ".join(str(error).split())[:300])
+                if words!=getattr(self,"request_words",None):
+                    # The same failure is met on every pass: it is said once, with what it says.
+                    self.request_words=words
+                    print(*filter(None,words),file=sys.stderr,flush=True)
 
     def process(self, area):
         call = self.receive(area)
@@ -659,8 +727,8 @@ class DirectorChannel:
             if isinstance(error,BudgetExhausted) and task and spent_correction(current,packet["issue"],task):
                 # The step the guidance names is the one refused: say so, and say what happens instead.
                 detail = dict(detail,next="route-owner-decision")
-                detail["reason"] = ("Development has no turn left for this correction. The broker parks this Task for "
-                                    "its owner; do not dispatch again.")
+                detail["reason"] = ("Development has no turn left for this correction. The Governor rules on the open "
+                                    "finding and the process carries the ruling out; do not dispatch again.")
             detail.setdefault("reason","The broker refused this dispatch: "+str(error)+".")
             reply = dict(nonce=packet["nonce"], accepted=False, stop=detail)
         except Refused as error:

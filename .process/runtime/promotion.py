@@ -674,12 +674,24 @@ class PromotionService:
         if self.future:
             if not self.future.done():
                 return
+            from .defects import Repeated
+            if not hasattr(self,"repeated"):
+                self.repeated = Repeated(self.cfg,"train-reconciliation","train reconciliation")
+            pace = 60
             try:
                 self.future.result()
+                self.repeated.passed()
             except Exception as error:
-                # A refusal or a lost revision is worded by the process itself and names the cause.
-                print("Train reconciliation pending",type(error).__name__,
-                      *([str(error)[:400]] if isinstance(error,(Refused,Conflict)) else []),file=sys.stderr,flush=True)
+                # A refusal or a lost revision is worded by the process itself and names the cause. The same failure
+                # is said once, tried less often as it repeats, and raised as a process defect when it lasts.
+                words = " ".join([type(error).__name__,*([str(error)[:400]] if isinstance(error,(Refused,RuntimeError)) else [])])
+                fresh,pace = self.repeated.failed(words)
+                if fresh:
+                    print("Train reconciliation pending",words,file=sys.stderr,flush=True)
+            self.next_at = time.monotonic()+pace
+            from .build_checks import run_train_step
+            self.future = self.pool.submit(run_train_step,self.enabled,self.advance)
+            return
         self.next_at = time.monotonic()+60
         from .build_checks import run_train_step
         self.future = self.pool.submit(run_train_step,self.enabled,self.advance)

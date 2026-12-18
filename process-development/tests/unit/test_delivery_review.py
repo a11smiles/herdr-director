@@ -201,6 +201,9 @@ class DeliveryReviewTests(unittest.TestCase):
                 verify_assessment(dict(packet,pull=dict(packet["pull"],unresolved=[{"thread":"x"}])),action,answer,"approved")
             with self.assertRaises(Refused):
                 verify_assessment(dict(packet,pull=dict(packet["pull"],checkRollup="ERROR")),action,answer,"approved")
+            # Ready needs the code reviewer's review of this head as well as no open comment.
+            with self.assertRaises(Refused):
+                verify_assessment(dict(packet,pull=dict(packet["pull"],reviewedHead=False)),action,answer,"approved")
             file = root/"assessment.json"
             file.write_text(json.dumps(answer))
             subprocess.run([worker,"settle","approved",file],env=env,check=True,capture_output=True)
