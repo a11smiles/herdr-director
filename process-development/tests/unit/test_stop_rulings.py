@@ -1,0 +1,294 @@
+"""A stop with no open review finding is decided by a Governor ruling: no turn budget or referral asks the owner."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from kit.runtime import convergence, owner_park, owner_stop, stop_rulings
+from kit.runtime.plans import read_plan, save_bytes
+from kit.runtime.stop_rulings import DISMISS, HOLD, PRODUCT, RESUME_TURNS
+from test_effects import MemoryStore
+from test_owner_park import HEAD, spent as spent_pr
+from test_spent_stage import spent
+
+REFERRAL = dict(thread=1, path="compose.dev.yml", line=5, comment="The description says CU28.",
+                reason="The description is not a file in my scope.")
+
+
+def harness(test, state):
+    folder = tempfile.TemporaryDirectory()
+    test.addCleanup(folder.cleanup)
+    root = Path(folder.name)
+    cfg = dict(machine="m", project="r", witness=str(root / "head"), governorEvidence=str(root / "evidence"),
+               targets=dict(convergence=dict(harness="claude", model="opus")))
+    store = MemoryStore()
+    store.state = state
+    return cfg, store
+
+
+def ruled(cfg, store, choice, *, closure="Answer the comment with its reason.", indeterminate=False, now=20, **options):
+    """Run the stop-ruling pass with a Governor that answers `choice`; returns the cases it was given."""
+    seen = []
+
+    def evaluate(case):
+        seen.append(dict(json.loads(case["evidence"]), options=case["options"], action=case["action"]))
+        ruling = dict(case, actor="claude-governor", model="opus", indeterminate=indeterminate, choice=choice,
+                      criterion=case["criteria"][0], nextActor="developer", closure=closure)
+        return dict(ruling=ruling, signature="signed")
+
+    words = lambda cfg, key: json.dumps(REFERRAL)
+    thread = lambda *args: stop_rulings.referred_thread(*args, words=words)
+    build = lambda *args, **more: stop_rulings.case(*args, **dict(more, words=words, load=lambda action: dict(observed="x")))
+    with patch("builtins.print"):
+        stop_rulings.rule(cfg, store, Mock(), evaluate=evaluate, clock=lambda: now, build=build,
+                          **dict(dict(thread=thread, binding=dict(slug="o/r")), **options))
+    return seen
+
+
+def stopped_task():
+    state = spent()
+    state["actions"]["c1"].pop("finding")
+    with patch("kit.runtime.director_channel.correction_for_head", return_value=dict(id="c1")):
+        owner_stop.route_spent(state, 7, state["tasks"]["7"], 9)
+    return state
+
+
+def referred_pr(test):
+    """Existing PR #81 of issue 7 parked because its developer referred one review comment without a change."""
+    store = MemoryStore()
+    state = spent_pr(store, stage="development", disposition="referred-to-owner", repairPr=81, inputHead=HEAD)
+    cfg, _ = harness(test, state)
+    threads = dict(threads=[dict(thread="T_1", path="compose.dev.yml", line=5, author="bot", body="The description says CU28.")])
+    last = state["actions"]["development4"]
+    last.update(threadRejection=save_bytes(Path(cfg["witness"]).with_suffix(".pr-evidence"), json.dumps(threads).encode()),
+                criteria=["AC1"])
+    state.update(project="r", epoch=1)
+    state["owner"]["terminal"] = "t1"
+    park(cfg, store)
+    return cfg, store
+
+
+def park(cfg, store, clock=10):
+    return owner_park.park_exhausted(cfg, store, dict(slug="o/r", root="."), store.read()[1], lambda: True, post=Mock(),
+                                     head=Mock(return_value=HEAD), clock=lambda: clock, ask=Mock(side_effect=AssertionError))
+
+
+class TaskStopTests(unittest.TestCase):
+    def test_a_task_stop_is_given_turns_with_a_statement_or_becomes_a_product_question(self):
+        cfg, store = harness(self, stopped_task())
+        seen = ruled(cfg, store, RESUME_TURNS, closure="Rename the header.")
+        task = store.state["tasks"]["7"]
+        self.assertEqual((seen[0]["options"], seen[0]["stop"]["stage"], len(seen[0]["turns"])), ([RESUME_TURNS, PRODUCT, HOLD], "development", 6))
+        self.assertIn("Nobody is asked to resume it", seen[0]["question"])
+        self.assertEqual((task["stage"], task["ownerTurns"]["development"], task["slotWait"], "slotResumed" in task, "ownerDecision" in task),
+                         ("conformance", stop_rulings.GRANT, 20, False, False))
+        self.assertEqual((task["governorBinding"]["kind"], task["governorBinding"]["statement"]), ("stop", "Rename the header."))
+        with self.subTest("a product decision is filed as a Question and the Task is held on it"):
+            cfg, store = harness(self, stopped_task())
+            ruled(cfg, store, PRODUCT, closure="May the header change?", parent=lambda issue: 9)
+            own = store.state["tasks"]["7"]["ownerDecision"]
+            row = store.state["productQuestions"][own["productQuestion"]]
+            self.assertEqual((row["status"], row["issue"], row["source"].startswith("governor-ruling/stop/task/c1/")), ("pending", 7, True))
+            self.assertEqual(ruled(cfg, store, RESUME_TURNS), [])
+        with self.subTest("a Question that cannot be filed is no ruling"):
+            cfg, store = harness(self, stopped_task())
+            ruled(cfg, store, PRODUCT, parent=Mock(side_effect=OSError))
+            self.assertNotIn("choice", store.state["tasks"]["7"]["governorRulings"][0])
+
+    def test_a_stop_the_governor_cannot_move_is_asked_again_later_then_held_as_a_defect_without_an_alert(self):
+        cfg, store = harness(self, stopped_task())
+        task = lambda: store.state["tasks"]["7"]
+        first = task()["ownerDecision"]["receipt"]
+        self.assertEqual(len(ruled(cfg, store, RESUME_TURNS, indeterminate=True)), 1)
+        own = task()["ownerDecision"]
+        self.assertEqual((len(task()["governorRulings"]), own["governor"], own["asked"], own["receipt"] != first), (1, "stop", "c1", True))
+        self.assertEqual(ruled(cfg, store, RESUME_TURNS, now=20 + stop_rulings.RETRY - 1), [])
+        now = 20
+        for count in range(2, stop_rulings.CASES + 1):
+            now += stop_rulings.RETRY
+            choice = HOLD if count % 2 else RESUME_TURNS
+            self.assertEqual(len(ruled(cfg, store, choice, indeterminate=choice != HOLD, now=now)), 1)
+        own = task()["ownerDecision"]
+        self.assertEqual((own["defect"], own["ask"], "noticed" in own, task()["stage"]), (True, False, False, "owner-decision"))
+        self.assertEqual(ruled(cfg, store, RESUME_TURNS, now=now + 10 * stop_rulings.RETRY), [])
+        self.assertTrue(stop_rulings.spent(task(), "stop/task/c1/"))
+        self.assertFalse(stop_rulings.spent(task(), "stop/task/another/"), "a later stop has its own bound")
+        self.assertEqual(store.state.get("questions", {}), {})
+        with self.subTest("a park an earlier release asked the owner about is withdrawn for the Governor"):
+            state = stopped_task()
+            task = state["tasks"]["7"]
+            task["ownerDecision"] = dict(stage="plan", resume="plan", receipt="p" * 64, reason="the plan turn budget is used up",
+                                         ask=True, at=1, noticed=True, question="q" * 64)
+            self.assertTrue(convergence.reroute(state, 7, task, 30))
+            own = task["ownerDecision"]
+            self.assertEqual((own["governor"], own["asked"], own["ask"], "question" in own), ("stop", "p" * 64, False, False))
+            self.assertTrue(owner_stop.stale(state, dict(issue=7), dict(action="owner-stop/" + "p" * 64)))
+            self.assertFalse(stop_rulings.asks_owner(own))
+
+
+class ExistingPrStopTests(unittest.TestCase):
+    def test_a_referred_comment_is_filed_as_debt_and_closed_or_sent_again_with_the_ruling(self):
+        cfg, store = referred_pr(self)
+        own = store.state["migrationInventory"]["7"]["ownerDecision"]
+        self.assertEqual((own["governor"], own["stopped"]), ("stop", owner_park.REFERRED))
+        close = Mock(return_value=True)
+        seen = ruled(cfg, store, DISMISS, closure="The description is corrected as its own work.", close=close)
+        entry = store.state["migrationInventory"]["7"]
+        self.assertEqual(seen[0]["options"], [RESUME_TURNS, DISMISS, PRODUCT, HOLD])
+        self.assertEqual((seen[0]["referredComment"]["path"], seen[0]["referredComment"]["developerReason"]),
+                         ("compose.dev.yml", REFERRAL["reason"]))
+        self.assertEqual(seen[0]["turns"][-1]["workerWrote"], json.dumps(REFERRAL))
+        self.assertEqual(close.call_args.args[1:], (81, HEAD, "T_1", "The description is corrected as its own work."))
+        debt, = store.state["incidentalFindings"].values()
+        self.assertEqual((debt["status"], debt["issue"], debt["source"]), ("awaiting-architect", 7, f"governor-ruling/stop/pr/81-{HEAD}/0"))
+        self.assertEqual((entry.get("ownerDecision"), entry["ruledReferral"], entry["slotWait"], "slotResumed" in entry,
+                          entry["ownerTurns"]["development"], entry["row"]["resumedBy"]),
+                         (None, "development4", 20, False, stop_rulings.GRANT, f"stop/pr/81-{HEAD}/0"))
+        governor, = [row for row in store.state["actions"].values() if row["stage"] == "governor"]
+        self.assertEqual((governor["issue"], governor["status"]), (7, "settled"))
+        self.assertFalse(park(cfg, store, clock=30), "the ruled referral does not park the head again")
+        with self.subTest("a comment that left the pull request is no ruling, and the next case waits"):
+            cfg, store = referred_pr(self)
+            ruled(cfg, store, DISMISS, close=Mock(return_value=False))
+            entry = store.state["migrationInventory"]["7"]
+            self.assertEqual((entry["ownerDecision"]["governor"], "choice" in entry["governorRulings"][0]), ("stop", False))
+            self.assertEqual(ruled(cfg, store, RESUME_TURNS, now=30), [])
+        with self.subTest("more turns carry the Governor's statement to the developer"):
+            cfg, store = referred_pr(self)
+            ruled(cfg, store, RESUME_TURNS, closure="Answer thread 1 as not an issue.")
+            entry = store.state["migrationInventory"]["7"]
+            self.assertEqual((entry["governorBinding"]["statement"], entry["governorBinding"]["head"], "ownerDecision" in entry),
+                             ("Answer thread 1 as not an issue.", HEAD, False))
+            self.assertFalse(park(cfg, store, clock=30))
+
+    def test_a_product_question_holds_the_pr_until_it_is_closed_and_the_bound_ends_in_a_defect(self):
+        cfg, store = referred_pr(self)
+        ruled(cfg, store, PRODUCT, closure="Is CU28 the supported update?")
+        entry = lambda: store.state["migrationInventory"]["7"]
+        identity = entry()["ownerDecision"]["productQuestion"]
+        row = store.state["productQuestions"][identity]
+        self.assertEqual((row["status"], row["issue"]), ("pending", 7))
+        closed = Mock(return_value=False)
+        self.assertEqual(ruled(cfg, store, RESUME_TURNS, closed=closed), [])
+        closed.assert_not_called()
+        store.state["productQuestions"][identity].update(status="filed", number=55)
+        ruled(cfg, store, RESUME_TURNS, closed=closed, now=400)
+        self.assertEqual((closed.call_args.args[1], entry()["ownerDecision"]["checkedAt"]), (55, 400))
+        ruled(cfg, store, RESUME_TURNS, closed=closed, now=500)
+        self.assertEqual(closed.call_count, 1)
+        closed.return_value = True
+        ruled(cfg, store, RESUME_TURNS, closed=closed, now=800)
+        self.assertEqual((entry().get("ownerDecision"), entry()["slotWait"], entry()["ruledReferral"]), (None, 800, "development4"))
+        with self.subTest("after the bound the head is held as a process defect and told once"):
+            cfg, store = referred_pr(self)
+            store.state["migrationInventory"]["7"]["row"].pop("parent")
+            ruled(cfg, store, PRODUCT)
+            entry = store.state["migrationInventory"]["7"]
+            self.assertIn("no recorded parent", entry["governorRulings"][0]["reason"])
+            entry["governorRulings"] = [dict(stage="stop", case=f"stop/pr/81-{HEAD}/{n}", at=n, choice=RESUME_TURNS)
+                                        for n in range(stop_rulings.RULINGS)]
+            entry["ownerDecision"] = stop_rulings.entry_stop(store.state, 7, entry, entry["ownerDecision"], 40)
+            own = entry["ownerDecision"]
+            self.assertEqual((own["defect"], "quiet" in own), (True, False))
+            self.assertEqual(ruled(cfg, store, RESUME_TURNS, now=9000), [])
+            self.assertIn("That is a defect in the process", owner_park.notice(entry, own, None))
+
+
+class ProcessOwedStageTests(unittest.TestCase):
+    def test_comments_owed_with_no_development_turn_left_stop_for_the_governor_and_its_turns_send_them(self):
+        store = MemoryStore()
+        state = spent_pr(store, stage="development")
+        state.update(project="r", epoch=1, reviewThreads={"81": dict(head=HEAD, threads=[dict(thread="T_1"), dict(thread="T_2")])})
+        state["owner"]["terminal"] = "t1"
+        state["actions"]["development4"]["criteria"] = ["AC1"]
+        cfg, _ = harness(self, state)
+        left = MemoryStore()
+        spent_pr(left, stage="development", turns=4).update(reviewThreads=state["reviewThreads"])
+        self.assertFalse(park(cfg, left), "with a turn left the comments go to development")
+        self.assertNotIn("ownerDecision", left.state["migrationInventory"]["7"])
+        self.assertTrue(park(cfg, store))
+        own = store.state["migrationInventory"]["7"]["ownerDecision"]
+        self.assertEqual((own["governor"], own["stopped"], store.state["actions"]["lead"]["disposition"]),
+                         ("stop", "the development turn budget is used up and 2 review comments on this head have not been sent to a developer",
+                          "owner-decision"))
+        self.assertFalse(park(cfg, store, clock=12), "it stays stopped until the ruling")
+        seen = ruled(cfg, store, RESUME_TURNS, closure="Answer both comments.")
+        entry = store.state["migrationInventory"]["7"]
+        self.assertEqual((seen[0]["options"], entry.get("ownerDecision"), entry["ownerTurns"], entry["slotWait"]),
+                         ([RESUME_TURNS, PRODUCT, HOLD], None, dict(development=stop_rulings.GRANT), 20))
+        self.assertFalse(park(cfg, store, clock=30))
+        self.assertNotIn("ownerDecision", store.state["migrationInventory"]["7"])
+
+    def test_a_delivery_review_and_qa_that_disagree_on_an_unchanged_head_stop_for_the_governor(self):
+        state = spent()
+        cfg, store = harness(self, state)
+        found = dict(pr=12, head=HEAD, criteria=[dict(number=1, result="passed", evidence="read"), dict(number=2, result="unverified", evidence="no plan run")],
+                     findings=["Criterion 2 lacks native Terraform evidence."])
+        digest = save_bytes(Path(cfg["witness"]).with_suffix(".review-evidence"), json.dumps(found).encode())
+        task = state["tasks"]["7"]
+        task.update(stage="complete", active=None, publication=dict(pr=12, head=HEAD))
+        state["actions"].update(r1=dict(id="r1", issue=7, stage="delivery-review", ordinal=1, status="settled", epoch=1,
+                                        disposition="revision-required", head=HEAD, assessment=digest),
+                                q2=dict(id="q2", issue=7, stage="qa", ordinal=2, status="settled", epoch=1, disposition="approved",
+                                        inputHead=HEAD, cause="recheck/r1"))
+        state["stages"].update({"7/delivery-review": ["r1"], "7/qa": ["q2"]})
+        self.assertEqual(stop_rulings.review_loop(state, 7, task)["id"], "r1")
+        for label, change in (("QA has not checked it again", lambda: state["actions"]["q2"].update(cause="initial")),
+                              ("the head moved", lambda: task["publication"].update(head="b" * 40)),
+                              ("the Task is at work", lambda: task.update(stage="qa"))):
+            with self.subTest(label):
+                before = (dict(state["actions"]["q2"]), dict(task["publication"]), task["stage"])
+                change()
+                self.assertIsNone(stop_rulings.review_loop(state, 7, task))
+                state["actions"]["q2"], task["publication"] = before[0], before[1]
+                task["stage"] = before[2]
+        post, ask = Mock(), Mock()
+        self.assertTrue(owner_stop.advance(cfg, store, None, store.read()[1], lambda: True, post=post, ask=ask))
+        task = store.state["tasks"]["7"]
+        own = task["ownerDecision"]
+        self.assertEqual((task["stage"], own["governor"], own["stage"], own["resume"], own["asked"], own["head"], own["ask"]),
+                         ("owner-decision", "stop", "delivery-review", "development", "r1", HEAD, False))
+        self.assertIn("The review found: Criterion 2 lacks native Terraform evidence.", own["stopped"])
+        self.assertEqual(store.state["actions"]["lead"]["disposition"], "owner-decision")
+        self.assertFalse(owner_stop.advance(cfg, store, None, store.read()[1], lambda: True, post=post, ask=ask))
+        self.assertEqual((post.call_count, ask.call_count), (0, 0))
+        packet = json.loads(read_plan(Path(cfg["witness"]).with_suffix(".pr-evidence"), own["correction"]))
+        self.assertEqual((packet["gate"], [row["number"] for row in packet["criteria"]], packet["findings"]),
+                         ("delivery-review", [2], found["findings"]))
+        ruled(cfg, store, RESUME_TURNS, closure="Run the root plans in hosted CI.")
+        task = store.state["tasks"]["7"]
+        self.assertEqual((task["stage"], task["correction"], task["gateCorrection"], task["governorBinding"]["statement"]),
+                         ("development", own["correction"], dict(head=HEAD, digest=own["correction"]), "Run the root plans in hosted CI."))
+
+
+class EvidenceTests(unittest.TestCase):
+    def test_the_referred_comment_is_found_by_its_number_or_as_the_only_one_and_closed_with_the_ruling(self):
+        cfg, store = referred_pr(self)
+        state, entry = store.state, store.state["migrationInventory"]["7"]
+        found = lambda text: stop_rulings.referred_thread(cfg, state, 7, entry, words=lambda cfg, key: text)
+        self.assertEqual(found(json.dumps(REFERRAL))[1]["thread"], "T_1")
+        self.assertEqual(found("It is not in my scope.")[2], dict(reason="It is not in my scope."))
+        self.assertIsNone(found(json.dumps(dict(REFERRAL, thread=2))))
+        self.assertIsNone(stop_rulings.referred_thread(cfg, state, 7, dict(entry, head="b" * 40), words=lambda cfg, key: "x"))
+        self.assertIsNone(stop_rulings.worker_words(dict(cfg, checkoutRoot=cfg["witness"]), "a" * 64))
+        calls = []
+        node = dict(id="T_1", isResolved=False, pullRequest=dict(number=81, headRefOid=HEAD, state="OPEN"),
+                    first=dict(nodes=[dict(fullDatabaseId=5)]), last=dict(nodes=[dict(body="The description says CU28.")]))
+
+        def read(argv):
+            calls.append(argv)
+            return dict(data=dict(node=node)) if "id=T_1" in argv and len(calls) == 1 else {}
+
+        self.assertTrue(stop_rulings.close_comment(dict(slug="o/r"), 81, HEAD, "T_1", "Decided.", read=read))
+        self.assertEqual(calls[1][:4], ["api", "--method", "POST", "repos/o/r/pulls/81/comments/5/replies"])
+        self.assertIn("Decided. The comment is filed as backlog debt.", calls[1][-1])
+        self.assertEqual(len(calls), 3)
+        node["pullRequest"]["headRefOid"] = "b" * 40
+        calls.clear()
+        self.assertFalse(stop_rulings.close_comment(dict(slug="o/r"), 81, HEAD, "T_1", "Decided.", read=read))
+        self.assertEqual(len(calls), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

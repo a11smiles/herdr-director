@@ -84,9 +84,11 @@ def describe(state,issue,task,last,now):
     if gate:
         # The delivery gate has its own Alert, and a hold the owner chose stays until the owner moves the PR.
         answered=bool(gate.get("ownerAnswer"))
-        reason="you kept the delivery hold" if answered else "the published delivery gate needs your decision: "+str(gate.get("reason"))
+        # A gate nobody answered is the process's own to move: it remeasures, corrects, or holds it as its defect.
+        reason=("you kept the delivery hold" if answered else
+                "the process holds its delivery gate and nobody is asked: "+str(gate.get("held") or gate.get("reason")))
         return dict(stage="completion",resume="completion",receipt=gate.get("digest") or receipt,reason=reason,ask=False,
-                    gate=True,at=now)
+                    gate=True,at=now,**({} if answered else {"process":True}))
     if not last:
         reason="automatic plan review used all its turns" if stage=="plan" else "no turn is left to continue it"
     elif last.get("disposition")=="referred-to-owner":
@@ -144,8 +146,15 @@ def forward_or_park(state,issue,task,now):
     from .convergence import ruling_stop
     # A loop that used its turns with a review finding open goes to the Governor, never to the owner.
     own=task["ownerDecision"]=ruling_stop(state,issue,task,last,now) or describe(state,issue,task,last,now)
+    if own.get("ask") and not own.get("governor"):
+        # No stop asks its owner to resume it: the Governor decides how it goes on.
+        from .stop_rulings import task_stop
+        own=task["ownerDecision"]=dict(task_stop(state,issue,task,own,now),noticed=True)
+        if own.get("defect"):
+            own.pop("noticed")
     # The Alert and the notice carry this stop; the Director is not reminded of a Task that has no team.
-    state.get("reviewAssignments",{}).pop(own["receipt"],None)
+    for key in (own["receipt"],own.get("asked")):
+        state.get("reviewAssignments",{}).pop(key,None)
     lead=state["actions"].get(state.get("issueTeams",{}).get(str(issue)))
     if lead and lead["epoch"]==state["epoch"] and lead["status"]!="settled":
         lead.update(status="settled",disposition="owner-decision")
@@ -163,6 +172,8 @@ def notice(own):
     if own.get("ask"):
         lines.append("Answer the Alert for this Task in Herdr: one answer resumes it with five more turns in each used-up "
                      "stage, the other keeps it parked.")
+    elif own.get("process"):
+        lines.append("No answer is needed.")
     elif own.get("gate"):
         lines.append("The delivery-gate decision for its PR moves it on.")
     return "\n".join(lines)
@@ -218,7 +229,8 @@ def resume(state,issue,task,*,grant=5):
                 slotResumed=True)
     task.pop("exhaustedLaunch",None)
     task.pop("spentStage",None)
-    state.get("reviewAssignments",{}).pop(own["receipt"],None)
+    for key in (own["receipt"],own.get("asked")):
+        state.get("reviewAssignments",{}).pop(key,None)
     reopen_rejection(state,task)
     recall_team(state,issue)
 
@@ -345,6 +357,7 @@ class OwnerStops:
 def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,clock=time.time):
     """Move every Task at owner-decision one step: forward or park it, post its notice, then queue its Alert."""
     from .convergence import owed_ruling,reroute
+    from .stop_rulings import park_review_loop,review_loop,review_words
     changed=False
     for key,task in snapshot.get("tasks",{}).items():
         issue=int(key)
@@ -360,6 +373,12 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
                     summary=summarize(cfg,review)
                     changed|=_write(store,snapshot,enabled,key,task,
                                     lambda state,live:route_spent(state,issue,live,int(clock()),summary))
+                elif key not in snapshot.get("landedTasks",{}) and (review:=review_loop(snapshot,issue,task)):
+                    # QA approved again the unchanged head a delivery review could not verify: no further review of
+                    # that head can differ, so the Governor decides and the seat is given up.
+                    said,correction=review_words(cfg,review)
+                    changed|=_write(store,snapshot,enabled,key,task,
+                                    lambda state,live:park_review_loop(state,issue,live,said,correction,int(clock())))
                 continue
             if task.get("active") or key in snapshot.get("landedTasks",{}):
                 continue

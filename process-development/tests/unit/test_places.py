@@ -61,6 +61,13 @@ class PlaceTests(unittest.TestCase):
                          ["seated", "delivered", "parked", "process", "none"])
         self.assertIn("no team seated", places.task_place(state, 161)[1])
         self.assertEqual(places.task_place(journal(landedTasks={"160": {}}), 160)[0], "landed")
+        with self.subTest("a park the Governor or the process decides does not wait for the owner"):
+            parked = dict(pr=440, head="h", ownerDecision=dict(pr=440, head="h", governor="stop", reason="it stopped, and the Governor decides"))
+            self.assertEqual(places.task_place(journal(migrationInventory={"413": parked}), 413)[1],
+                             "waits for the process, not the owner: it stopped, and the Governor decides")
+            gate = dict(stage="owner-decision", ownerDecision=dict(process=True, gate=True, reason="the process holds its delivery gate"))
+            self.assertEqual(places.task_place(journal(tasks={"160": gate}), 160)[1],
+                             "waits for the process, not the owner: the process holds its delivery gate")
 
     def test_a_queued_pull_request_says_why_it_has_no_team(self):
         full = places.queue_reason(journal(), route(446, 456), 2, {160, 412})

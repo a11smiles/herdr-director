@@ -81,7 +81,42 @@ def overdue_review(cfg,store,receipt,*,clock=time.time):
     raise Conflict("overdue review delivery awaits journal reconciliation")
 
 
-def adjudicate_gate(cfg,store,state,issue,authority,evaluate):
+GATE_CASES=3       # Governor cases for one delivery gate before the process takes its own forward default
+GATE_RETRY=600     # seconds between them
+GATE_HELD=("A required stage has spent its turns", "Independent remeasurement confirmed the same PR metadata finding",
+           "The Governor kept the delivery hold")
+
+
+def process_remeasures(decision):
+    """Whether the process measures this published-metadata finding again by itself: nothing in it is a choice."""
+    return (decision.get("gate")=="metadata" and not decision["exhausted"] and decision["reason"]!="stage limit"
+            and not decision.get("ownerAnswer"))
+
+
+def gate_owed(task):
+    """A delivery gate the process acts on itself although an earlier release left it with the owner."""
+    gate=task.get("gateDecision") or {}
+    return task.get("stage")=="owner-decision" and bool(gate) and not gate.get("ownerAnswer") and not gate.get("held")
+
+
+def repair_published(cfg,task):
+    """Before a remeasurement, undo what the process itself wrote wrongly into the description. 'repaired' when the
+    description was rewritten, False when the repair could not run and is tried again."""
+    from .config import project_binding
+    from .task_publication import repair_description
+    pr=(task.get("publication") or {}).get("pr")
+    try:
+        if pr and cfg.get("worktree") and repair_description(project_binding(cfg["worktree"]),pr):
+            print(f"PR #{pr} description repaired: a second Lane line the process kept below the handoff is removed",
+                  file=sys.stderr,flush=True)
+            return "repaired"
+    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+        print(f"PR #{pr} description repair pending: {type(error).__name__}",file=sys.stderr,flush=True)
+        return False
+    return True
+
+
+def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_published,clock=time.time):
     task=state["tasks"][str(issue)]
     decision=task["gateDecision"]
     evidence=read_plan(Path(cfg["witness"]).with_suffix(".pr-evidence"),decision["digest"]).decode()
@@ -97,25 +132,49 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate):
         options=["retain-delivery-hold"]
     elif metadata and not exhausted:
         options=["remeasure-published-metadata","retain-delivery-hold"]
+    cases=decision.get("cases",0)
+    if cases:
+        # A case the Governor returned without a ruling is followed by a new one, never by a question to the owner.
+        evidence=canonical(dict(gate=evidence,case=cases+1)).decode()
     packet=dict(project=state["project"],issue=issue,action="delivery-gate/"+decision["digest"],category="implementation",
                 criteria=task["criteria"],risk="unknown",options=options,
                 nextActors=["application-architect"] if metadata else ["developer","application-architect"],
                 evidence=evidence,measurement=hashlib.sha256(evidence.encode()).hexdigest())
+    again=None
+    if decision.get("held"):
+        return
     if exhausted:
-        result=dict(route="owner",reason="A required stage has spent its task-lifetime budget. Delivery needs independent resolution.")
-    elif metadata and decision["reason"]=="unchanged after remeasurement":
-        result=dict(route="owner",reason="Independent remeasurement confirmed the same PR metadata finding.")
+        result=dict(route="hold",reason=GATE_HELD[0])
+    elif process_remeasures(decision):
+        # A published-metadata finding the architect's fields cannot correct is the process's own to measure again.
+        repaired=repair(cfg,task)
+        if repaired is False:
+            return
+        if decision["reason"]=="unchanged after remeasurement" and repaired!="repaired":
+            # Measured again with nothing changed in between: another measurement cannot differ.
+            result=dict(route="hold",reason=GATE_HELD[1])
+        else:
+            result=dict(route="implement",choice="remeasure-published-metadata")
+    elif decision.get("gate")=="provenance":
+        result=dict(route="hold",reason="The delivery provenance gate failed")
     else:
+        if cases and clock()-decision.get("caseAt",0)<GATE_RETRY:
+            return
         try:
             result=decide_case(store,cfg["machine"],state["epoch"],packet,authority,cfg["governorEvidence"],evaluate,
                                target=governor_target(cfg))
         except BudgetExhausted:
             result=dict(route="owner",reason="governor-stage-exhausted")
-    if result["route"]=="await-evidence":
-        return
-    if result.get("choice")=="retain-delivery-hold":
-        result=dict(route="owner",reason=result.get("closure") or "The published delivery gate requires a decision.")
-    queue_question(cfg,store,state["epoch"],packet,result)
+        if result["route"]=="await-evidence":
+            return
+        if result.get("choice")=="retain-delivery-hold":
+            result=dict(route="hold",reason=GATE_HELD[2]+": "+str(result.get("closure") or "no reason given"))
+        elif result["route"]!="implement" and cases+1<GATE_CASES:
+            again=dict(decision,cases=cases+1,caseAt=int(clock()))
+        elif result["route"]!="implement":
+            # The Governor could not be reached or could not decide: the correction within the approved scope is the
+            # forward default, and its own turn budget bounds it.
+            result=dict(route="implement",choice="correct-within-approved-scope")
     for _ in range(8):
         tip,fresh=store.read()
         check_epoch(fresh,state["epoch"])
@@ -123,7 +182,9 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate):
         if (fresh["owner"]!=state["owner"] or current!=task or current["publication"]["head"]!=decision["head"]
                 or [r["id"] for r in applicable(fresh,issue,packet["action"])]!=[r["id"] for r in directions]):
             return
-        if metadata and result["route"]=="implement" and result["choice"]=="remeasure-published-metadata" and not exhausted:
+        if again:
+            current["gateDecision"]=again
+        elif metadata and result["route"]=="implement" and result["choice"]=="remeasure-published-metadata" and not exhausted:
             current.update(stage="verify-task-completion",metadataRemeasured=decision["digest"])
             current.pop("gateDecision")
         elif not metadata and result["route"]=="implement" and result["choice"]=="correct-within-approved-scope" and not exhausted:
@@ -131,7 +192,13 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate):
                            correction=decision["digest"])
             current.pop("gateDecision")
         else:
+            # No route is left that the process can take: the Task is held without a team and nobody is asked.
+            current["gateDecision"]=dict(decision,held=result.get("reason") or "no route is left")
             current["stage"]="owner-decision"
+            # What an earlier release told about this stop asked for a decision: it is described anew.
+            current.pop("ownerDecision",None)
+            print(f"Task #{issue} has no admissible next step at its delivery gate: {current['gateDecision']['held']}. "
+                  "This is a defect in the process",file=sys.stderr,flush=True)
         try:
             store.append(tip,fresh)
             return
@@ -343,6 +410,14 @@ def adjudicate_one(cfg, store, authority, evaluate):
         if task["stage"]=="adjudicate-delivery-gate":
             adjudicate_gate(cfg,store,state,int(issue_string),authority,evaluate)
             continue
+        if gate_owed(task):
+            # Left with the owner by an earlier release: taken back, and a failure here holds up no other Task.
+            try:
+                adjudicate_gate(cfg,store,state,int(issue_string),authority,evaluate)
+            except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+                print(f"Task #{issue_string} delivery gate pending: {type(error).__name__}: {' '.join(str(error).split())[:300]}",
+                      file=sys.stderr,flush=True)
+            continue
         if not task.get("reviewStop"):
             continue
         issue = int(issue_string)
@@ -426,6 +501,8 @@ class ReviewService:
             adjudicate_one(self.cfg,self.store,self.authority,evaluate)
             from .convergence import rule
             rule(self.cfg,self.store,self.authority)
+            from .stop_rulings import rule as rule_stops
+            rule_stops(self.cfg,self.store,self.authority)
             if self.cfg.get("worktree"):
                 from .config import project_binding
                 from .plan_limit import stopped,publish_limit

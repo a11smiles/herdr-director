@@ -357,6 +357,10 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,
         from .dispatch import worker_task
         worker = packet["action"].removeprefix("implementation/") if packet["action"].startswith("implementation/") else None
         task = worker_task(state, packet["issue"], successor or worker)
+        adopted = not task and packet["action"].startswith("stop/pr/") and str(packet["issue"]) in state.get("migrationInventory",{})
+        if adopted:
+            # The process's own case about an existing pull request it parked: the case carries that work's criteria.
+            task = dict(criteria=packet["criteria"],active=None,stage="owner-decision")
         if successor:
             reservation=state.get("governorCases",{}).get(digest)
             current=state["actions"].get(successor,{})
@@ -391,7 +395,7 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,
             raise Refused("existing governor case already owns this measurement")
         repair_worker = worker if state["actions"].get(worker, {}).get("repairPr") else None
         action = reserve(state, packet["issue"], "governor", digest, epoch, new_governor_measurement=True,
-                         repair_worker=repair_worker)
+                         repair_worker=repair_worker, process_case=bool(adopted))
         action["assignedAgent"]={key:target[key] for key in ("harness","model")}
         if packet["action"].startswith("implementation/"):
             action["workerReceipt"]=task["active"]
