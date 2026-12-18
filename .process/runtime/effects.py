@@ -3,7 +3,7 @@
 import time
 import subprocess
 from contextvars import ContextVar
-from .dispatch import Refused, check_epoch,record_launch, reserve
+from .dispatch import Refused, check_epoch,last_turn,record_launch, reserve
 from .journal import Conflict
 from .herdr import launched,name_desktop_worker,worker_launch_parent
 
@@ -125,7 +125,7 @@ def send_reserved(store,action_id,epoch,send):
                     task.update(reviewStop=authorization["stop"],reviewPermit=authorization["permit"])
                     if authorization.get("forward"):
                         task["forwardPermit"]=authorization["stop"]["receipt"]
-                if failed["ordinal"]==5:
+                if last_turn(state,failed):
                     task["stage"]="owner-decision"
                     task["exhaustedLaunch"]=action_id
                     from .reviews import assign_review

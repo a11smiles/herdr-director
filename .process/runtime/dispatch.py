@@ -12,13 +12,60 @@ def owner_turns(state,issue,stage):
     return state.get("migrationInventory",{}).get(str(issue),{}).get("ownerTurns",{}).get(stage,0)
 
 
+def overturned_reviews(state,issue):
+    """Rejections the process itself overturned, and the same-head reviews that overturned them.
+
+    A developer disputed the finding without a change and the same review stage then approved that head, or the
+    Governor dismissed the finding. Returns the overturned rejection receipts and the approving dispute reviews."""
+    rejected,reviews=set(),set()
+    def chain(receipt):
+        while receipt and receipt not in rejected:
+            rejected.add(receipt)
+            receipt=(state["actions"].get(receipt,{}).get("dispute") or {}).get("receipt")
+    for stage in ("conformance","qa"):
+        for key in state.get("stages",{}).get(f"{issue}/{stage}",[]):
+            row=state["actions"][key]
+            dispute=row.get("dispute")
+            if dispute and (row.get("disposition")=="approved" or dispute.get("dismissed")):
+                chain(dispute.get("receipt"))
+                if row.get("disposition")=="approved":
+                    reviews.add(key)
+    case=state.get("tasks",{}).get(str(issue),{}).get("disputeCase") or {}
+    if case.get("state")=="dismissed":
+        chain(case.get("receipt"))
+        chain(case.get("first"))
+    return rejected,reviews
+
+
+def refunded_turns(state,issue,stage):
+    """Turns of this stage that do not count against its limit, because a finding they served was overturned.
+
+    The overturned rejection and the review that overturned it are refunded to their review stage. The development
+    turn that answered an overturned finding without a change is refunded to development."""
+    if stage not in ("conformance","qa","development") or str(issue) not in state.get("tasks",{}):
+        return 0
+    rejected,reviews=overturned_reviews(state,issue)
+    if not rejected:
+        return 0
+    history=state.get("stages",{}).get(f"{issue}/{stage}",[])
+    if stage=="development":
+        return sum(1 for key in history if state["actions"][key].get("reviewReceipt") in rejected
+                   and state["actions"][key].get("head") and state["actions"][key].get("head")==state["actions"][key].get("inputHead"))
+    return sum(1 for key in history if key in rejected or key in reviews)
+
+
+def last_turn(state,rec):
+    """Whether this action is the fifth counted turn of its stage."""
+    return rec["ordinal"]-refunded_turns(state,rec.get("issue"),rec["stage"])==5
+
+
 def exhausted_stages(state,task,issue,stages):
     remaining=task.get("historyBaseline",{}).get("remaining",{})
     closed=[]
     for stage in stages:
         key=f"{issue}/{stage}"
         used=len(state.get("stages",{}).get(key,[]))+state.get("nativeReviewCharges",{}).get(key,0)
-        if used>=remaining.get(stage,5)+owner_turns(state,issue,stage):
+        if used>=remaining.get(stage,5)+owner_turns(state,issue,stage)+refunded_turns(state,issue,stage):
             closed.append(stage)
     return closed
 
@@ -241,7 +288,7 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
         previous = state["actions"][history[-1]]
         if previous["status"] != "settled":
             raise Refused("prior delivery needs reconciliation")
-        if previous["disposition"] == "exhausted" and not owner_turns(state,issue,stage):
+        if previous["disposition"] == "exhausted" and not owner_turns(state,issue,stage)+refunded_turns(state,issue,stage):
             raise BudgetExhausted("stage limit reached")
         reopen = reopens(state, issue, stage, cause, previous, backlog=backlog, approved_correction=approved_correction,
                          new_governor_measurement=new_governor_measurement, verified_delivery_head=verified_delivery_head,
@@ -255,7 +302,8 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
                             repair_worker=repair_worker)
     # Each incidental finding has its own turns: a Task that reports many findings never closes filing for the rest.
     used=[key for key in history if state["actions"][key]["cause"]==cause] if backlog else history
-    granted = 0 if backlog else owner_turns(state,issue,stage)
+    # A turn spent on a finding the process later overturned is given back.
+    granted = 0 if backlog else owner_turns(state,issue,stage)+refunded_turns(state,issue,stage)
     if type(available)!=int or not 0<=available<=5 or len(used)>=available+granted:
         raise BudgetExhausted("stage limit reached")
     action = {
@@ -304,7 +352,7 @@ def settle(state, action_id, epoch, disposition):
     rec = state["actions"][action_id]
     if disposition not in TERMINAL | {"revision-required"}:
         raise Refused("invalid disposition")
-    if disposition == "revision-required" and rec["ordinal"] == 5:
+    if disposition == "revision-required" and last_turn(state,rec):
         disposition = "exhausted"
     if rec["status"] == "settled" and rec["disposition"] == disposition:
         return
