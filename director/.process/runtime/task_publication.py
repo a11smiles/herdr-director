@@ -16,7 +16,7 @@ from .config import project_binding, registered_program
 from .journal import Conflict
 from .manual_merge import import_landed_task
 from .migration_completion import advance_migrations
-from .metadata_correction import architect_identity,editable_finding,merge_correction,verify_correction
+from .metadata_correction import BLOCK,architect_identity,editable_finding,merge_correction,verify_correction
 from .plans import read_plan,save_bytes
 from .pull_review import TASK,review_checkout,task_evidence
 from .tracker import query
@@ -65,10 +65,25 @@ def confirm_issue_target(binding,issue,existing,read=query):
         raise Refused("Task already has another closing PR or branch attribution changed")
 
 
-def amend_description(current,original,proposed):
-    """Apply only changes between the two signed handoffs, preserving other authors' additions."""
-    if current==original or current==proposed:
-        return proposed
+KEPT="<!-- description-edits: lines an editor added that overlapped a corrected handoff, kept by the process -->"
+
+
+def owned_sections(body):
+    """(text, kept edits, metadata tail) of a PR description. The process writes the last two itself after the
+    handoff text, so they are never another author's edit: the tail is the metadata block and what its writer
+    put after it."""
+    found=BLOCK.search(body)
+    tail=body[found.start():].rstrip() if found else ""
+    text,_,kept=(body[:found.start()] if found else body).partition(KEPT)
+    return text.rstrip(),[line for line in kept.splitlines() if line.strip()],tail
+
+
+def join_sections(text,kept,block):
+    return "\n\n".join(part for part in (text,"\n".join([KEPT,*kept]) if kept else "",block) if part)
+
+
+def merge_texts(current,original,proposed):
+    """The three-way merge of the handoff text, or None when the edits overlap."""
     with tempfile.TemporaryDirectory() as scratch:
         paths=[]
         for name,text in (("current",current),("original",original),("proposed",proposed)):
@@ -76,9 +91,33 @@ def amend_description(current,original,proposed):
             path.write_bytes(text.encode())
             paths.append(path)
         merged=subprocess.run(["git","merge-file","-p",*paths],capture_output=True,timeout=30)
-    if merged.returncode:
-        raise Refused("corrected handoff overlaps an independent PR description edit")
-    return merged.stdout.decode()
+    return None if merged.returncode else merged.stdout.decode()
+
+
+def amend_description(current,original,proposed,keep=""):
+    """Apply only the changes between the two signed handoffs. The metadata block and the kept edits are the
+    process's own sections: they are set aside and written back after the new handoff text. Another author's
+    additions survive the merge; where they overlap the correction, the handoff text wins and their lines are
+    kept in a section below it, so a description edit never holds the publication."""
+    if current==original or current==proposed:
+        return proposed
+    if not BLOCK.search(current) and KEPT not in current:
+        merged=merge_texts(current,original,proposed)
+        if merged is not None and keep in merged:
+            return merged
+    text,kept,block=owned_sections(current)
+    before,_,_=owned_sections(original)
+    after,_,revised=owned_sections(proposed)
+    if text in (before,after):
+        merged=after
+    else:
+        merged=merge_texts(text+"\n",before+"\n",after+"\n")
+        merged=merged.rstrip() if merged is not None and keep.strip() in merged else None
+    if merged is None:
+        signed=set(before.splitlines())|set(after.splitlines())|set(kept)
+        kept=kept+[line for line in dict.fromkeys(text.splitlines()) if line.strip() and line not in signed]
+        merged=after
+    return join_sections(merged,kept,revised or block)
 
 
 def update_description(binding,pr,text):
@@ -139,14 +178,14 @@ def republish_metadata(binding,issue,context,fence,*,lookup,verify,update):
     return dict(pr=existing["pr"],head=head,merged=False,handoff=action["assessment"])
 
 
-def corrected_description(existing,prior,handoff,issue,storage):
+def corrected_description(existing,prior,handoff,issue,storage,keep=""):
     """The open PR's description with the corrected handoff applied, once the handoff keeps task, branch and PR."""
     old=json.loads(read_plan(storage,prior["handoff"]))
     head,branch = handoff["head"],handoff["branch"]
     if (not existing or existing["pr"]!=prior["pr"] or old["issue"]!=issue or old["branch"]!=branch
             or old["head"]!=prior["head"] or existing["head"] not in {old["head"],head}):
         raise Refused("corrected handoff must retain the original task, branch and PR")
-    return amend_description(existing["body"],old["body"],handoff["body"])
+    return amend_description(existing["body"],old["body"],handoff["body"],keep)
 
 
 def push_task_branch(checkout,task,existing,correction,head,ref,fence):
@@ -222,7 +261,7 @@ def publish_task(binding,state,issue,source,storage,qa_storage,fence,*,lookup=br
                                                      storage=storage,correction=correction),
                                   fence,lookup=lookup,verify=verify,update=update)
     if correction:
-        amended=corrected_description(existing,prior,handoff,issue,storage)
+        amended=corrected_description(existing,prior,handoff,issue,storage,qa["report"])
     ref = "refs/heads/"+branch
     with review_checkout(binding) as trusted,tempfile.TemporaryDirectory() as tmp:
         if branch==trusted["branch"] or branch.startswith(trusted["project"].get("train",{}).get("branchPrefix","refs/")):
@@ -256,6 +295,9 @@ def publish_task(binding,state,issue,source,storage,qa_storage,fence,*,lookup=br
         result = dict(pr=current["pr"],head=head,merged=False,handoff=action["assessment"])
         if notes_warning:
             result["notesWarning"]=notes_warning
+        if correction and KEPT in amended and KEPT not in existing["body"]:
+            result["descriptionWarning"]=("PR #%d description was edited where the corrected handoff changed it; "
+                                          "the edited lines are kept below the handoff text"%current["pr"])
         return result
 
 
@@ -527,6 +569,8 @@ class TaskPublication:
             turn.fence()
             import_landed_task(self.store,self.cfg["machine"],turn.binding,turn.issue,receipt["pr"],receipt["head"])
             return None
+        if receipt.get("descriptionWarning"):
+            print("Task #%d: %s"%(turn.issue,receipt["descriptionWarning"]),file=sys.stderr,flush=True)
         return dict(publication=receipt,stage="verify-task-completion")
 
     def _record(self,turn,changes):

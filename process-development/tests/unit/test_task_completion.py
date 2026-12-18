@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from kit.runtime.plans import save_bytes
 from kit.runtime.task_completion import complete_task
-from kit.runtime.task_publication import TaskPublication,_Turn,amend_description
+from kit.runtime.task_publication import KEPT,TaskPublication,_Turn,amend_description
 from kit.runtime.dispatch import Refused
 from kit.runtime.workflow import authorize_stage
 from test_effects import MemoryStore
@@ -51,8 +51,9 @@ class TaskCompletionTests(unittest.TestCase):
                     self.assertEqual(set(store.state["stages"]),{"7/completion"})
 
     def test_overlapping_human_edit_is_preserved_on_corrected_handoff(self):
-        with self.assertRaisesRegex(Refused,"overlaps"):
-            amend_description("Owner's updated result\n","Original result\n","Corrected result\n")
+        corrected = amend_description("Owner's updated result\n","Original result\n","Corrected result\n")
+        self.assertEqual(corrected.splitlines(),["Corrected result","",KEPT,"Owner's updated result"])
+        self.assertEqual(amend_description(corrected,"Original result\n","Corrected result\n"),corrected)
 
     def test_metadata_repair_preserves_an_independent_owner_note_on_the_pr(self):
         original = "QA evidence pending\n\n## Details\n\nCloses #413\n"

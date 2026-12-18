@@ -282,7 +282,8 @@ def announce(line):
 
 def open_pulls(binding,state,*,read=None):
     """(pr, head, issue, train) of the project's open train PRs and Task PRs: a Task PR is one the process
-    published, or one into the default branch that closes exactly one issue."""
+    published, or one into the default branch that closes exactly one issue. A Task still being delivered is left
+    out: its publication writes the description, block included, until the Task completes."""
     if read is None:
         from .tracker import query as read
     rows=read(["pr","list","--repo",binding["slug"],"--state","open","--limit","100","--json",
@@ -297,6 +298,8 @@ def open_pulls(binding,state,*,read=None):
             continue
         closing=[entry["number"] for entry in row.get("closingIssuesReferences") or []]
         issue=tasks.get(row["number"]) or (closing[0] if len(closing)==1 else None)
+        if issue is not None and state.get("tasks",{}).get(str(issue),{}).get("stage","complete")!="complete":
+            continue
         if issue is not None and row["baseRefName"]==binding["branch"]:
             found.append((row["number"],row["headRefOid"],issue,False))
     return found
