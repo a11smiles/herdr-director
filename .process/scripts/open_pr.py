@@ -32,7 +32,8 @@ or on another open PR's head. The current branch must merge cleanly with the con
 (`git merge-tree --write-tree`). The opener passes that same base to `gh pr create` and prints the resulting
 base and mergeable state.
 
-Then the PR's closingIssuesReferences are read back: unless they are exactly the issues the body closes, in any order
+Then the PR's closingIssuesReferences are read back, and read again for up to half a minute (READBACK_WAITS) while the
+body closes an issue and GitHub lists none yet: unless they are exactly the issues the body closes, in any order
 and possibly none, the PR is left open, its number is printed and no task is set Complete. A PR
 with none is accepted too when, for each issue the body closes, it is open, based on another open PR's head branch,
 and its body closes that issue (set_status.queued_prs): GitHub fills closingIssuesReferences only for PRs based on the
@@ -71,6 +72,7 @@ import os
 import re
 import stat
 import sys
+import time
 from urllib.parse import quote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -393,6 +395,22 @@ def refused(reason):
     return 2
 
 
+# GitHub fills closingIssuesReferences a moment after a PR is opened. The readback waits this long, in turn, for them.
+READBACK_WAITS = (2, 4, 8, 16)
+
+
+def settled_pr(url, closed, read=None, refusal=None, sleep=time.sleep):
+    """The created PR, read again while its body closes an issue and GitHub lists no closing reference yet."""
+    read, refusal = read or created_pr, refusal or references_refusal
+    pr = read(url)
+    for wait in READBACK_WAITS:
+        if not closed or pr["closingIssuesReferences"] or refusal(closed, pr) is None:
+            break
+        sleep(wait)
+        pr = read(url)
+    return pr
+
+
 def open_pr(number, title, body, body_file):
     closed = set_status.closed_issues(body)
     reason = (set_status.closing_refusal(body) or reference_refusal(number, body, closed) or task_refusal(number)
@@ -407,7 +425,7 @@ def open_pr(number, title, body, body_file):
             return refused(reason)
         if out is None:
             merge = merge_state(url)
-    pr = created_pr(url)
+    pr = settled_pr(url, closed)
     print(message % (pr["number"], number, url))
     if merge:
         print(merge)
