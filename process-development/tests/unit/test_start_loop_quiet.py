@@ -1,8 +1,6 @@
-"""The start loop hands each Task out once: a launched lead is left alone and a repeated pass waits before the next."""
-from unittest.mock import Mock, patch
+"""The start loop hands each Task out once: a Task whose lead is launched is left alone on every later pass."""
 import unittest
 
-from kit.runtime import bootstrap
 from kit.runtime.workflow import begin_task
 from test_bootstrap_branches import BootstrapFixture
 
@@ -30,20 +28,17 @@ class QuietStartLoopTests(BootstrapFixture):
         again = self.start(clock=lambda: 101, wake=True)
         self.assertEqual((again["action"]["issue"], again["action"]["receipt"]), (12, "b" * 64))
 
-    def test_a_pass_that_only_finds_its_own_launched_worker_waits_before_looking_again(self):
+    def test_passes_beside_a_launched_lead_never_hand_its_task_out_again(self):
         self.seat(12, "lead12")
-        self.store.state["directorBootstrap"] = dict(epoch=1, cycle=4, pendingIssue=12, dispatchOrigin="o")
-        tip = self.store.tip
-        cycle = self.start(clock=lambda: 100)
-        self.assertEqual((cycle["action"]["receipt"], cycle["wakeAt"]), ("lead12", 100 + bootstrap.REPEAT_WAIT))
+        for now in (100, 160, 220):
+            self.store.state.get("directorBootstrap", {}).update(wakeAt=0)
+            cycle = self.start(clock=lambda: now, wake=True)
+            self.assertEqual(cycle["action"], dict(next="no-eligible-task"))
         self.channel.dispatch.assert_not_called()
-        self.assertEqual(self.store.tip, tip + 1)
-        # the serving loop looks again when that wait ends, and writes nothing until then
-        with patch("kit.runtime.director_channel.find_director", return_value="t1"):
-            self.channel.scheduled_bootstrap(101)
-            self.assertEqual((self.channel.boot_future, self.channel.boot_check_at), (None, 100 + bootstrap.REPEAT_WAIT))
-            self.channel.scheduled_bootstrap(103)
-        self.assertEqual(self.store.tip, tip + 1)
+        # a start whose result was lost still finds the worker it launched, and is due at once
+        self.store.state["directorBootstrap"] = dict(epoch=1, cycle=9, pendingIssue=12, dispatchOrigin="o")
+        recovered = self.start(clock=lambda: 300)
+        self.assertEqual((recovered["action"]["receipt"], recovered["wakeAt"]), ("lead12", 300))
 
 
 if __name__ == "__main__":

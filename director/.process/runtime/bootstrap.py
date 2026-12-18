@@ -86,10 +86,6 @@ def released_hold(cycle,enabled):
     return (cycle.get("action") or {}).get("next")=="observe-project-hold" and enabled()
 
 
-# Seconds before the queue is looked at again after a pass that only found a worker it had already launched.
-REPEAT_WAIT=5
-
-
 def initial_worker(state,issue,origin):
     receipt=state.get("issueTeams",{}).get(str(issue))
     action=state["actions"].get(receipt,{})
@@ -186,7 +182,6 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
                    and not recovery_owns_stage(state,n,t) and not task_parked(t)
                    and not initial_worker(state,int(n),None))
     wait=False
-    repeated=False
     if channel.enabled() and selected is None and ongoing and all(r.get("terminal") for r in ongoing):
         cap,live=channel.broker.capacity()
         from .director import occupied_issues
@@ -237,7 +232,6 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
                 if [r["id"] for r in effective(channel.cfg,current,None,None)]!=directions:
                     raise Refused("applicable project instructions changed during Director bootstrap")
                 receipt=initial_worker(current,selected,origin)
-                repeated=receipt is not None
                 if receipt is None:
                     receipt=dispatch_start_group(channel,area,current,selected,origin)
                 action=dict(next="dispatched",issue=selected,receipt=receipt["id"],stage=receipt["stage"])
@@ -260,9 +254,7 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
         prior["action"]=action
         prior["directions"]=directions
         finished_at=int(clock())
-        # A new launch looks for the next Task at once. Finding the same worker again started nothing, so the
-        # next look waits: a pass that repeats itself must not keep rewriting the journal.
-        prior["wakeAt"]=(finished_at+REPEAT_WAIT if repeated else finished_at) if launched_issue(action) else (finished_at//60+1)*60
+        prior["wakeAt"]=finished_at if launched_issue(action) else (finished_at//60+1)*60
         if wait and selected is not None:
             prior.update(pendingIssue=selected,dispatchOrigin=origin)
         else:
