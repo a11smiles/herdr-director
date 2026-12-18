@@ -570,9 +570,14 @@ class ServeServicesTests(unittest.TestCase):
             for name in names:
                 stack.enter_context(patch.object(broker_cli, name, service(name)))
             stack.enter_context(patch("kit.runtime.registration.activate_start_defaults"))
+            # Both sweeps run on their own threads against a real checkout and desktop, which this fixture has neither of.
+            threaded = [stack.enter_context(patch(name)) for name in (
+                "kit.runtime.owner_stop.OwnerStops", "kit.runtime.tab_names.TabNames")]
             services = broker_cli.ServeServices(rt, Mock())
             services.poll()
             services.close()
+        for each in threaded:
+            each.return_value.poll.assert_called_once_with()
         self.assertEqual(calls, [("poll", name) for name in (
             "ReleaseWatch", "ReceiptCollector", "DeliveryWatch", "DirectorChannel", "TaskPublication", "DebtService", "ReviewService",
             "PromotionService", "AssemblyService", "ScheduledReview", "ContextMeter")] + [("close", name) for name in (

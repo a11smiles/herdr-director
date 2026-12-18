@@ -823,8 +823,9 @@ class ReceiptCollector:
                 # Diagnostics contain no worker-supplied text, signatures or credentials.
                 self.retry_after[action_id] = now + 30
                 # A refusal is worded by the process itself and names the cause.
-                print("Worker receipt pending", action_id, type(error).__name__,
-                      *([str(error)[:400]] if isinstance(error, Refused) else []), file=sys.stderr, flush=True)
+                # One write, so nothing else printed at the same moment lands inside the line.
+                print(" ".join(["Worker receipt pending", action_id, type(error).__name__,
+                                *([str(error)[:400]] if isinstance(error, Refused) else [])]), file=sys.stderr, flush=True)
             if self.store is not None and not settled.exists() and now >= self.idle_check.get(action_id, 0):
                 self.idle_check[action_id] = now + 60
                 try:

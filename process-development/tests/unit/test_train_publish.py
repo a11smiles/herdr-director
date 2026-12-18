@@ -231,7 +231,8 @@ class TrainPublishTests(unittest.TestCase):
         self.assertEqual(self.remote_head(), self.head)
         code, out = self.publish()  # the remote already holds the head: no push runs
         self.assertIn("pushed %s..%s" % (self.head[:12], self.head[:12]), out)
-        git_log = next((self.dir / "process/train-publish").glob("*/git.log")).read_text()
+        # Run folders are named by the second: a rerun in the same second rewrites the log, a later one adds a folder.
+        git_log = sorted((self.dir / "process/train-publish").glob("*/git.log"))[-1].read_text()
         self.assertNotIn("git push", git_log)
         # the local branch moved on while the remote kept the old head: a forced replace needs --rebuilt-from
         (self.repo / "f").write_text("2")
