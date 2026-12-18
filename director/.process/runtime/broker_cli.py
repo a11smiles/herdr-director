@@ -44,7 +44,7 @@ from .machine_capacity import MachineJournal
 from .job_cli import collect_due
 from .receipts import ObservedHead
 from .worker import worker_argv
-from .hosted_worker import governed_command
+from .hosted_worker import describe_conversation, governed_command
 from .workspace import checkout, mount_checkout
 from .worker_receipts import ReceiptCollector, granted_launch, issue_grant, receive, source_for, load_review
 from .inference import provision, release
@@ -122,6 +122,19 @@ def unverified_note(rows):
             "worker can. Otherwise judge the criterion from the delivered change and the checks that do run, name the "
             "check as not run in your report, and never reject for the missing run alone: hosted CI and the release "
             "build run it.")
+
+
+CONVERSATION_STAGES=frozenset(("development","conformance","qa"))
+
+
+def earlier_turns(state,action):
+    """The settled turns of this action's stage on its issue, oldest first: what a role's fresh start is told when
+    its earlier conversation is not resumed."""
+    rows=[state["actions"][key] for key in state.get("stages",{}).get(f'{action["issue"]}/{action["stage"]}',[])
+          if key in state["actions"]]
+    return [dict(ordinal=row.get("ordinal"),head=row.get("inputHead"),disposition=row.get("disposition"))
+            for row in sorted(rows,key=lambda row:row.get("ordinal") or 0)
+            if row.get("status")=="settled" and row["id"]!=action["id"]]
 
 
 def destination(config,store,stage):
@@ -323,6 +336,17 @@ def destination(config,store,stage):
                 lead=state["actions"][action["architectRequest"]["lead"]]
                 attach_stage(action_area(config,lead["id"]),target.parent,action["id"],brief)
                 return lead["terminal"]
+            if stage in CONVERSATION_STAGES and spec.get("hostedWorker") and "localInference" not in spec:
+                try:
+                    # The role's next turn on this issue resumes its own conversation; a turn that cannot be
+                    # described simply starts fresh.
+                    describe_conversation(target.parent,Path(config["witness"]).with_suffix(".conversations"),
+                                          project=config["project"],issue=action["issue"],stage=stage,role=spec["role"],
+                                          harness=spec["harness"],model=spec.get("model"),
+                                          head=action.get("inputHead") or source["revision"],
+                                          turns=earlier_turns(state,action))
+                except (OSError,ValueError,KeyError,TypeError) as error:
+                    print("Worker conversation not described",action["id"],type(error).__name__,file=sys.stderr,flush=True)
             worker=governed_command(spec,worker,config["workerImage"],target.parent/"grant")
             from .tab_names import worker_name
             call=helper(worker_launch_parent(state,action["id"]),worker_name(spec["role"],action["issue"],action["id"],"task-"+action["id"][:20]),
