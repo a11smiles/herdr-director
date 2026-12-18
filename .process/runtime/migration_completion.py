@@ -51,10 +51,41 @@ def eligible(pull):
     return ((planned or gate.get("reason")=="no-record")
             and delivery.get("criteria",0)>0 and delivery.get("missingQa")==[]
             and delivery.get("qaWithoutExactHead")==[] and delivery.get("criterionProblems")==[]
-            and delivery.get("reviewedHead") and delivery.get("pendingChecks")==[])
-    # Open review threads and a conflict with the default branch do not end the handoff: the completion measures
-    # both as failed gates, and each has an owner (the developer's prepared merge, the security pass that closes
-    # advisory threads). Leaving them out here left a QA-approved PR with nobody owning its next step.
+            and delivery.get("pendingChecks")==[])
+    # Open review threads, a conflict with the default branch and a head the code reviewer has not reviewed do not
+    # end the handoff: the completion measures each as a failed gate, and each has an owner (the developer's
+    # prepared merge, the security pass that closes advisory threads, the review the process asks for). Leaving
+    # them out here left a QA-approved PR with nobody owning its next step: a corrected head waited on a review
+    # nobody had requested, and its security review waited on a completion that was never measured.
+
+
+def unmeasured(entry):
+    """Why an existing PR's completion is not being measured, from what its registration recorded."""
+    gate,delivery=entry.get("planGate") or {},entry.get("delivery") or {}
+    reasons=[]
+    if not ((gate.get("approved") and gate.get("scope") and gate.get("conforms")) or gate.get("reason")=="no-record"):
+        reasons.append("its plan gate is not approved")
+    if delivery.get("missingQa"):
+        reasons.append("criteria lack a QA record")
+    if delivery.get("qaWithoutExactHead"):
+        reasons.append("its QA records are for another head")
+    if delivery.get("checks") not in (None,"SUCCESS","FAILURE","ERROR"):
+        reasons.append("its hosted checks are still running")
+    return "; ".join(reasons) or "the measurement that registered it did not find it verifiable"
+
+
+def request_code_review(binding,pr,*,run=subprocess.run):
+    """Ask the project's configured code reviewer to review the pull request's current head. The reviewer's name."""
+    reviewer=(binding["project"].get("review") or {}).get("codeReviewer")
+    if not isinstance(reviewer,str) or not reviewer.strip():
+        raise Refused("project has no configured code reviewer")
+    last=None
+    for login in dict.fromkeys((reviewer,reviewer if reviewer.endswith("[bot]") else reviewer+"[bot]")):
+        last=run(["gh","api","--method","POST",f"repos/{binding['slug']}/pulls/{pr}/requested_reviewers",
+                  "-f","reviewers[]="+login,"--silent"],capture_output=True,text=True,stdin=subprocess.DEVNULL,timeout=90)
+        if last.returncode==0:
+            return reviewer
+    raise Refused("the code review could not be requested: "+" ".join(last.stderr.split())[:200])
 
 
 def complete_existing(binding, issue, pull, storage, fence, *, measure=review_packet, inspect=inspect_pull,
@@ -293,7 +324,8 @@ def record_security(cfg,store,binding,snapshot,enabled,*,review=None,resolve=Non
     return changed
 
 
-def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_existing,secure=record_security):
+def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_existing,secure=record_security,
+                       request=request_code_review):
     archive=Path(cfg["witness"]).with_suffix(".scope-evidence")
     if remeasure_approved(cfg,store,binding,snapshot,enabled) is not None:
         _,snapshot=store.read()
@@ -354,6 +386,19 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
             if entry.get("securityReview"):
                 pull["securityReview"]=entry["securityReview"]
             outcome=complete(binding,int(key),pull,archive,fence)
+            asked=None
+            if (outcome.get("next")=="resolve-existing-pr-gates" and "reviewed" in outcome.get("failed",[])
+                    and entry.get("reviewRequested")!=entry["head"]):
+                # Nobody owns a head its code reviewer has not reviewed: the process asks for that review, once.
+                try:
+                    fence()
+                    asked=request(binding,entry["pr"])
+                    print(f"Existing Task #{key}: PR #{entry['pr']} head {entry['head'][:12]} has no review by {asked}; "
+                          "the process requested it",file=sys.stderr,flush=True)
+                except (Refused,OSError,subprocess.SubprocessError) as error:
+                    asked=""
+                    print(f"Existing Task #{key}: PR #{entry['pr']} head {entry['head'][:12]} has no review by its code "
+                          f"reviewer and the request failed: {error}",file=sys.stderr,flush=True)
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
             # Recovery must retry an interrupted status write even if the issue and PR timestamps did not change.
             note_refusal(store,fence,key,entry,f"{type(error).__name__}: {error}")
@@ -364,6 +409,8 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
                 state["migrationInventory"][key].update(completionCheck=outcome,completionSource=entry["evidence"],
                                                         completionCheckedAt=int(time.time()))
                 state["migrationInventory"][key].pop("verificationRefusal",None)
+                if asked is not None:
+                    state["migrationInventory"][key]["reviewRequested"]=entry["head"]
                 if returned:
                     state["migrationInventory"][key]["gateRechecked"]=returned
                 store.append(tip,state)
