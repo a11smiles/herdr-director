@@ -202,8 +202,32 @@ def refer_stopped_coaching(cfg,store,state,slot):
         raise Conflict("coaching referral changed during handoff")
 
 
+FORWARD = "The Governor referred this review to the owner"
+
+
+def return_forwarded_scope(state):
+    """Put back in its stage each Task that a rejected forward-default review sent to scope adjudication."""
+    moved = []
+    for issue, task in state.get("tasks",{}).items():
+        scope = task.get("scopeReview") or {}
+        stop = task.get("reviewStop") or {}
+        action = state["actions"].get(scope.get("receipt"),{})
+        granted = action.get("reviewAuthorization") or {}
+        if (task.get("stage")!="adjudicate-review-scope" or scope.get("acceptedBy") or task.get("splitDelivery")
+                or scope.get("owner")!="director" or stop.get("receipt")!=scope.get("receipt") or stop.get("stage")!=scope.get("stage")
+                or not (granted.get("forward") or str(task.get("reviewRouteReason","")).startswith(FORWARD))
+                or not granted or action.get("disposition")!="revision-required"):
+            continue
+        # The lead corrects the cited finding again; the stage's own turn limit ends the cycle.
+        task["stage"] = scope["stage"]
+        for field in ("scopeReview","reviewRoute","reviewRouteReason","reviewPermit","forwardPermit"):
+            task.pop(field,None)
+        moved.append(int(issue))
+    return moved
+
+
 def forward_reason(reason=None):
-    text = "The Governor referred this review to the owner"
+    text = FORWARD
     if reason:
         text += " ("+reason+")"
     return text+". The corrected candidate is reviewed within the stage's turn budget."
@@ -216,7 +240,7 @@ def forward_owner_routes(cfg,store):
         tip, state = store.read()
         if not state or (state.get("owner") or {}).get("machine") != cfg["machine"]:
             return []
-        moved = []
+        moved = return_forwarded_scope(state)
         for issue, task in state.get("tasks",{}).items():
             stop = task.get("reviewStop")
             if (not stop or task["stage"]!=stop["stage"] or task.get("reviewRoute")!="owner" or task.get("reviewPermit")
@@ -237,7 +261,7 @@ def forward_owner_routes(cfg,store):
             elif stop["stage"]!="plan":
                 continue
             task.update(reviewRoute="review-corrected-candidate",reviewRouteReason=forward_reason(task.get("reviewRouteReason")),
-                        reviewPermit={"candidate":corrected,"receipt":stop["receipt"]})
+                        reviewPermit={"candidate":corrected,"receipt":stop["receipt"]},forwardPermit=stop["receipt"])
             moved.append(int(issue))
         if not moved:
             return []
@@ -303,6 +327,7 @@ def adjudicate_one(cfg, store, authority, evaluate):
                 if current.get("reviewStop")!=task["reviewStop"] or current["stage"]!=task["reviewStop"]["stage"]:
                     return
                 current["reviewPermit"] = {"candidate":corrected,"receipt":task["reviewStop"]["receipt"]}
+                current["forwardPermit"] = task["reviewStop"]["receipt"]
             current.update(adjudicatedCandidate=corrected,
                            reviewDirectionIds=direction_ids,
                            reviewRoute=result.get("choice") if result["route"]=="implement" else result["route"])

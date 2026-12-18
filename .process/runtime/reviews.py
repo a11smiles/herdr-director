@@ -88,6 +88,14 @@ def record_stop(state, task, action):
         task["reviewStop"] = {"stage":action["stage"], "receipt":action["id"], "finding":action["finding"]}
         task.pop("reviewPermit",None)
         task.pop("reviewRoute",None)
+    if (action.get("reviewAuthorization") or {}).get("forward") and action.get("disposition") in {"revision-required","exhausted"}:
+        # The process's own forward default permitted this review. Its rejection returns to the lead for another
+        # correction; the stage's turn limit, not a scope adjudication, ends the cycle (the last turn settles as
+        # exhausted and the Task is already at owner-decision).
+        task["reviewStop"] = {"stage":action["stage"],"receipt":action["id"],"finding":action["finding"]}
+        for field in ("reviewPermit","reviewRoute","reviewRouteReason"):
+            task.pop(field,None)
+        return
     if action.get("reviewAuthorization") and action.get("disposition") in {"revision-required","exhausted"}:
         task["reviewStop"] = {"stage":action["stage"],"receipt":action["id"],"finding":action["finding"]}
         task.update(stage="adjudicate-review-scope",scopeReview=dict(issue=action["issue"],stage=action["stage"],
