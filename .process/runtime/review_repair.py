@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import json
+import sys
 
 from .authority import canonical
 from .dispatch import Refused, check_epoch
@@ -140,7 +141,7 @@ def prepare_repair_checkout(cfg, action):
             or (pulls[0]["headRepository"] or "").casefold()!=cfg["project"].casefold()):
         raise Refused("repair checkout requires the registered task's current PR head")
     criterion_repair = bool(action.get("qaRejection") or action.get("deliveryRejection") or action.get("conformanceRejection")
-                            or action.get("securityRejection") or action.get("ciRejection"))
+                            or action.get("securityRejection") or action.get("ciRejection") or action.get("baseMerge"))
     task = task_evidence(binding, action["issue"], action["repairPr"], action["inputHead"], require_ticked=not criterion_repair)
     if task["criterionProblems"] or not task["criteria"]:
         raise RepairCriteriaMissing("repair requires the linked Task's written acceptance criteria")
@@ -375,6 +376,90 @@ def delegate_ci_repair(channel,issue,*,logs=failed_check_logs):
         command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         return send_reviewer(cfg,store,channel.enabled,source,action["inputHead"],spec,command,
                              {"packet.json":canonical({"ci":report,"files":paths})},action,writable=True)
+    return deliver(store,issue,"development",cause,state["epoch"],send,admit=admit)
+
+
+def existing_base_conflict(cfg,binding,issue,pull,*,measure=None):
+    """The prepared merge for an existing PR that no longer merges with the default branch, or None. A merge that
+    cannot be measured never holds the PR back: its review goes on and a train reports the conflict."""
+    import subprocess
+    if measure is None:
+        from .base_merge import adopted_conflict as measure
+    try:
+        return measure(cfg,binding,issue,pull["pr"],pull["head"])
+    except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
+        print(f"Existing PR #{pull['pr']} merge with {binding.get('branch')} not measured: {type(error).__name__}: {error}",
+              file=sys.stderr,flush=True)
+        return None
+
+
+def delegate_base_merge(channel,issue,*,measure=None):
+    """Send an existing PR that conflicts with the default branch back to its developer on the merge the process
+    prepared, as a registered Task is sent. None when the PR merges, so its caller goes on to the next correction."""
+    from .admission import check_files,resource_scope
+    from .base_merge import adopted_source
+    from .broker import require_capacity
+    from .config import project_binding
+    from .dispatch import reserve
+    from .effects import deliver
+    from .harness import launch_argv
+    from .migration import correction_scope,pull_files
+    from .pull_review import task_evidence
+    from .reviewer_launch import send_reviewer
+    from .scope_intake import commit_instructions,delivery_lane
+    cfg,store=channel.cfg,channel.store
+    binding=project_binding(cfg["worktree"])
+    _,state=store.read()
+    pull=state["migrationInventory"][str(issue)]
+    live_pulls=[p for p in linked_pull_inventory(binding,issue)["pulls"] if p["state"]=="OPEN"]
+    if len(live_pulls)!=1 or (live_pulls[0]["pr"],live_pulls[0]["head"])!=(pull["pr"],pull["head"]):
+        raise Refused("the merge with the default branch requires the registered PR head")
+    merge=existing_base_conflict(cfg,binding,issue,pull,measure=measure)
+    if not merge:
+        return None
+    cause=repair_cause(state,issue,f"base-merge/{pull['head']}/{merge['base']}")
+    prior=next((a for a in state["actions"].values() if a["cause"]==cause and a["issue"]==issue),None)
+    if prior and prior.get("transport")!="not-sent":
+        return dict(next="await-existing-pr-base-merge",issue=issue,pr=pull["pr"],head=pull["head"],
+                    receipt=prior["id"],status=prior["status"],terminal=prior.get("terminal"))
+    gate=pull.get("planGate") or {}
+    files=gate["files"] if gate.get("approved") and gate.get("files") else correction_scope(pull_files(binding,pull["pr"]))
+    paths=resource_scope(dict(files=sorted({*files,*merge["files"]}),sql=False,heavy=False))["files"]
+    criteria=[row["text"] for row in task_evidence(binding,issue,pull["pr"],pull["head"],require_ticked=False)["criteria"]]
+    lane=delivery_lane(cfg,pull)
+    record=dict(base=merge["base"],merge=merge["merge"],files=merge["files"],head=pull["head"])
+    def admit(live,number,stage,reason,epoch):
+        current=live["migrationInventory"][str(number)]
+        if (not channel.enabled() or live["owner"]!=state["owner"]
+                or (current.get("pr"),current.get("head"))!=(pull["pr"],pull["head"])):
+            raise Refused("the merge with the default branch lost its owning issue or revision")
+        require_capacity(live,channel.broker.capacity,number)
+        claims,_=check_files(binding,live,number,paths)
+        action=reserve(live,number,stage,reason,epoch,qa_repair=True)
+        action.update(baseMerge=record,repairPr=current["pr"],inputHead=current["head"],criteria=criteria,
+                      approvedRepairFiles=paths,repairFiles=claims,deliveryLane=lane)
+        return action
+    def send(action):
+        source=verified_repair_source(cfg,action)
+        start=adopted_source(cfg,action["baseMerge"])
+        spec=cfg["targets"]["development"]
+        branch=binding["branch"]
+        brief=("Acknowledge your assignment with process-worker ack. Read packet.json in the grant. "
+               f"{branch} moved and the assigned PR branch no longer merges with it. Your checkout is the merge commit "
+               "the process made, with the conflicts left marked in the files packet.json lists. Resolve every "
+               f"conflict so the task's delivered behaviour and {branch}'s changes both hold, remove every conflict "
+               "marker, run the affected checks, and commit the resolution as a new commit on top. Do not rebase, "
+               "amend or reset the merge commit, and change nothing else. Submit the corrected commit with "
+               "process-worker settle approved. For pnpm projects use the image's /opt/process-pnpm-store offline "
+               "cache as shown in /run/process-kit/scripts/pnpm-offline-check. The worker has no network. Nobody "
+               "answers questions in this terminal, so never wait for an answer. Settle referred-to-owner only when "
+               "a conflict cannot be resolved without a product decision, with a report that names it.")
+        brief+=commit_instructions(action.get("deliveryLane"),issue)
+        command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
+        packet=dict(gate="base-moved",issue=issue,pr=action["repairPr"],head=action["inputHead"],files=paths,
+                    **{key:action["baseMerge"][key] for key in ("base","merge")},conflicts=action["baseMerge"]["files"])
+        return send_reviewer(cfg,store,channel.enabled,dict(root=start["repository"],branch=source["branch"]),
+                             start["revision"],spec,command,{"packet.json":canonical(packet)},action,writable=True)
     return deliver(store,issue,"development",cause,state["epoch"],send,admit=admit)
 
 

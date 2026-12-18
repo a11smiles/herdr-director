@@ -235,6 +235,15 @@ def delegate_existing_qa(channel,issue,*,expected=None):
     if not recheck and all(row["ticked"] and task["qaRecords"].get(str(row["number"]),{}).get("evidence","").startswith(head+" ")
            for row in task["criteria"]) and not task["criterionProblems"]:
         return dict(next="resume-existing-pr",**identity,qa="verified")
+    from .review_repair import existing_base_conflict
+    conflict=existing_base_conflict(cfg,binding,issue,dict(pr=pr,head=head))
+    if conflict:
+        # QA never starts on a head that no longer merges with the default branch. The developer resolves the
+        # merge the process prepared, and the corrected head is what QA then verifies.
+        return dict(next="correct-existing-pr-base",**identity,base=conflict["base"],files=conflict["files"],
+                    role=cfg["targets"].get("development",{}).get("role"),
+                    reason=f"PR #{pr} no longer merges with {binding['branch']}: dispatch development to resolve the "
+                           "merge the process prepared in "+", ".join(conflict["files"]))
     checks=inspect_pull(binding,pr,head)
     if not pull["draft"] and not checks["pendingChecks"] and checks["checkRollup"] in {"FAILURE","ERROR"}:
         # QA never starts on a head whose hosted checks failed. The developer corrects it first.

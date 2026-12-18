@@ -146,6 +146,23 @@ def prepare(cfg,source,head,base,branch,trailer,*,cache=materialize_source):
             return dict(merge=merge,files=files)
 
 
+def adopted_conflict(cfg,binding,issue,pr,head,lane=None,*,head_of=default_head,make=prepare,cache=materialize_source):
+    """The prepared merge for an existing PR whose head no longer merges with the default branch, or None when it
+    merges. The same merge commit a registered Task is given: conflicts left marked, in a repository of its own."""
+    base=head_of(binding)
+    source=cache(cfg,dict(ref=f"refs/pull/{pr}/head",revision=head))
+    made=make(cfg,source,head,base,binding["branch"],trailer_for(issue,lane))
+    return dict(made,head=head,base=base) if made else None
+
+
+def adopted_source(cfg,merge):
+    """Where the developer who resolves an existing PR's merge starts, and what the corrected head is compared with."""
+    repository=store(cfg)/(merge["merge"]+".git")
+    if not repository.is_dir() or git(repository,"rev-parse","--verify",REF+"^{commit}")!=merge["merge"]:
+        raise Refused("the prepared merge of the default branch is missing")
+    return dict(repository=str(repository),revision=merge["merge"],verifiedHistory=True)
+
+
 def trailer_for(issue,lane):
     """The delivery lines every commit of a Task carries."""
     return f"Refs #{issue}\n"+(f"Lane: {lane}\n" if lane else "")

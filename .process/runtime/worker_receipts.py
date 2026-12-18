@@ -225,13 +225,17 @@ def verify_worker_head(cfg, area, state, action, head, attribution=None):
             raise Refused("repair settlement needs a corrected commit")
         source = materialize_source(cfg, dict(ref=f"refs/pull/{action['repairPr']}/head", revision=action["inputHead"]))
         scope = action["approvedRepairFiles"] if "approvedRepairFiles" in action else action["trainRejection"]["drop"]["files"]
+        if action.get("baseMerge"):
+            # The developer started on the merge the process prepared: the corrected head is compared with that commit.
+            from .base_merge import adopted_source
+            source = adopted_source(cfg, action["baseMerge"])
     else:
         text = read_plan(witness_area(cfg,".plans"),action["plan"]).decode()
         scope = extract_scope(text,state["tasks"][str(action["issue"])]["criteria"])
         source = source_for(cfg, state, action["issue"])
     from .base_merge import pending,unresolved
-    merge = None if action.get("repairPr") else pending(state["tasks"][str(action["issue"])])
-    if merge and action.get("gateEvidence")==merge["digest"]:
+    merge = action.get("baseMerge") if action.get("repairPr") else pending(state["tasks"][str(action["issue"])])
+    if merge and (action.get("repairPr") or action.get("gateEvidence")==merge["digest"]):
         # Resolving the merge touches exactly the files left in conflict, whatever the plan's scope names.
         scope = [*scope,*merge["files"]]
     else:
