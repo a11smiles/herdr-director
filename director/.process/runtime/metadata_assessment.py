@@ -159,9 +159,13 @@ def approver(cfg,stage,action):
 
 def recorded(cfg,state,issue,head,evidence,*,load=read_plan):
     """(the --assess content for a Task PR, notes): the recorded verdicts, and for a verdict that predates its
-    field the matrix floor and the ceiling, attributed to the roles that approved."""
+    field the matrix floor and the ceiling, attributed to the roles that approved. Empty when no role approved
+    this head: an assessment is never attributed to a role that did not make it."""
     witness=Path(cfg["witness"])
     found=approvals(state,issue,head)
+    if not found:
+        # No role approved this head here: the writer still gives the matrix level, and names no assessor.
+        return {},["no approval is recorded on this head"]
     floor,ceiling=evidence["risk"]["floor"],evidence["confidence"]["ceiling"]
     notes=[]
     risk=None
@@ -176,11 +180,11 @@ def recorded(cfg,state,issue,head,evidence,*,load=read_plan):
     if risk is None:
         risk=dict(level=floor,rationale=PREDATES_RISK)
         notes.append("risk from the matrix floor "+floor)
-    # A PR that never had a conformance turn (work adopted from before the process) was approved by its QA turn.
-    risk["assessor"]=(approver(cfg,"conformance",conformance) if conformance or not found.get("qa")
-                      else approver(cfg,"qa",found["qa"]))
-    level=None
+    # A PR that never had a conformance turn (work adopted from before the process) was approved by its QA turn,
+    # and one whose QA turn is not recorded on this head by its conformance turn.
     qa=found.get("qa")
+    risk["assessor"]=approver(cfg,"conformance",conformance) if conformance else approver(cfg,"qa",qa)
+    level=None
     if qa and qa.get("assessment"):
         try:
             level=json.loads(load(witness.with_suffix(".qa-evidence"),qa["assessment"]))["confidence"]["level"]
@@ -189,7 +193,8 @@ def recorded(cfg,state,issue,head,evidence,*,load=read_plan):
     if level not in CONFIDENCE:
         level=ceiling if ceiling in CONFIDENCE else "C0"
         notes.append("confidence from the ceiling "+level)
-    return dict(risk=risk,confidence=dict(level=level,assessor=approver(cfg,"qa",qa))),notes
+    confidence=dict(level=level,assessor=approver(cfg,"qa",qa) if qa else approver(cfg,"conformance",conformance))
+    return dict(risk=risk,confidence=confidence),notes
 
 
 def script(binding,number,head,*flags,run=subprocess.run):
@@ -231,6 +236,8 @@ def needs_writing(measurement,assess,body,notes=()):
     block is left alone where a person assessed it and where the process has only its own default to offer."""
     if unassessed(measurement):
         return True
+    if not assess:
+        return False
     found=re.search(r"<!-- pr-metadata:[ \t]*\r?\n(.*?)\r?\n[ \t]*-->",body or "",re.DOTALL)
     try:
         held=json.loads(found.group(1))["assessments"]

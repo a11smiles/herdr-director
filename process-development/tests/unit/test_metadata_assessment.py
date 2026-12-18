@@ -118,14 +118,17 @@ class RecordedTests(unittest.TestCase):
             state = dict(actions=dict(c=approved("conformance"), q=approved("qa", "qa")))
             assess, notes = verdicts(scratch, state, qa=dict(report="table"))
             adopted, _ = verdicts(scratch, dict(actions=dict(q=approved("qa", "qa"))), qa=dict(report="table"))
-            bare, _ = verdicts(scratch, dict(actions={}))
+            reviewed, _ = verdicts(scratch, dict(actions=dict(c=approved("conformance"))))
+            bare = verdicts(scratch, dict(actions={}))
         self.assertEqual(assess["risk"]["level"], "R1")
         self.assertEqual(assess["risk"]["rationale"], "matrix floor; reviewer verdict predates the risk field")
         self.assertEqual(assess["confidence"]["level"], "C3")
         self.assertEqual(notes, ["risk from the matrix floor R1", "confidence from the ceiling C3"])
         # Work adopted without a conformance turn was approved by its QA turn.
         self.assertEqual(adopted["risk"]["assessor"]["role"], "codex-qa-analyst")
-        self.assertEqual(bare["risk"]["assessor"]["role"], "codex-plan-reviewer")
+        self.assertEqual(reviewed["confidence"]["assessor"]["role"], "codex-plan-reviewer")
+        # A head no role approved here is never attributed to one.
+        self.assertEqual(bare, ({}, ["no approval is recorded on this head"]))
 
     def test_a_recorded_level_below_the_floor_is_raised_and_an_unknown_ceiling_gives_c0(self):
         with tempfile.TemporaryDirectory() as scratch:
@@ -136,6 +139,9 @@ class RecordedTests(unittest.TestCase):
                                                                            confidence=dict(ceiling="unknown")), load=load)
         self.assertEqual((assess["risk"]["level"], assess["confidence"]["level"]), ("R2", "C0"))
         self.assertEqual(notes, ["confidence from the ceiling C0"])
+
+
+APPROVED = dict(actions=dict(c=approved("conformance"), q=approved("qa")))
 
 
 def assess_task(hosted, measured, state, write):
@@ -151,7 +157,7 @@ class PublicationTests(unittest.TestCase):
 
     def test_an_unassessed_block_is_written_once_from_the_floor_and_logged_in_one_line(self):
         write = Mock(side_effect=lambda binding, pr, head, assess, write=True: "new description")
-        done, lines = assess_task(body(), measurement(self.unassessed), dict(actions={}), write)
+        done, lines = assess_task(body(), measurement(self.unassessed), APPROVED, write)
         self.assertTrue(done)
         self.assertEqual([call.kwargs.get("write", True) for call in write.call_args_list], [False, True])
         self.assertEqual(write.call_args.args[3]["risk"]["rationale"], assessment.PREDATES_RISK)
@@ -160,18 +166,20 @@ class PublicationTests(unittest.TestCase):
 
     def test_nothing_is_written_when_the_block_is_valid_or_the_writer_has_nothing_to_change(self):
         write = Mock(return_value=body())
-        self.assertEqual(assess_task(body("human:@owner", "human:@owner", "why"), measurement(), dict(actions={}), write),
+        self.assertEqual(assess_task(body("human:@owner", "human:@owner", "why"), measurement(), APPROVED, write),
+                         (False, []))
+        self.assertEqual(assess_task(body("architect", "architect", "why"), measurement(), APPROVED, write),
                          (False, []))
         self.assertEqual(assess_task(body("architect", "architect", "why"), measurement(), dict(actions={}), write),
                          (False, []))
         write.assert_not_called()
         # What the writer cannot change is left to the correction path, with no description written.
-        self.assertEqual(assess_task(body(), measurement(self.unassessed), dict(actions={}), write), (False, []))
+        self.assertEqual(assess_task(body(), measurement(self.unassessed), APPROVED, write), (False, []))
         self.assertEqual([call.kwargs for call in write.call_args_list], [dict(write=False)])
 
     def test_a_failed_write_is_logged_and_left_to_the_correction_path(self):
         write = Mock(side_effect=Refused("PR metadata could not be written (exit 3): gh"))
-        done, lines = assess_task(body(), measurement(self.unassessed), dict(actions={}), write)
+        done, lines = assess_task(body(), measurement(self.unassessed), APPROVED, write)
         self.assertFalse(done)
         self.assertEqual(lines, ["PR #12 metadata not written from the recorded verdicts: PR metadata could not be "
                                  "written (exit 3): gh"])
@@ -186,16 +194,17 @@ class PublicationTests(unittest.TestCase):
         self.assertFalse(needs(body("architect", "architect", "x"), ["risk from the matrix floor R0",
                                                                     "confidence from the ceiling C1"]))
         self.assertFalse(needs("no block"))
+        self.assertFalse(assessment.needs_writing(measurement(), {}, body("architect", "qa", "why")))
         lane = "- Refused: PR #12's lane Standard is below High, which risk R2 requires."
         self.assertTrue(assessment.needs_writing(measurement(lane), recorded, body("reviewer", "qa", "why")))
 
 
-def repair(measured, after=None, hosted="old", wanted="new", write=None):
+def repair(measured, after=None, hosted="old", wanted="new", write=None, state=APPROVED):
     lines = []
     reads = iter([measured, after or measured])
     write = write or Mock(side_effect=lambda binding, pr, head, assess, write=True: wanted)
     cfg = dict(witness="/nowhere/head", targets=TARGETS)
-    outcome = assessment.repair_pull(cfg, dict(actions={}), dict(root="/r", slug="o/n"), 12, HEAD, 7,
+    outcome = assessment.repair_pull(cfg, state, dict(root="/r", slug="o/n"), 12, HEAD, 7,
                                      measure=lambda *a: next(reads), write=write, log=lines.append,
                                      body=lambda binding, pr: hosted)
     return outcome, lines, write
@@ -209,7 +218,11 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(outcome, "repaired")
         self.assertEqual(lines, ["PR #12 metadata repaired: " + self.reason[2:]])
         self.assertEqual(len(write.call_args_list), 2)
+        self.assertEqual(write.call_args.args[3]["risk"]["assessor"]["role"], "codex-plan-reviewer")
         self.assertEqual(repair(measurement())[:2], ("valid", []))
+        # With no approval recorded the writer still gives the matrix level, and no role is named.
+        outcome, lines, write = repair(measurement(self.reason), measurement(self.reason), state=dict(actions={}))
+        self.assertEqual((outcome, write.call_args.args[3]), ("invalid", {}))
 
     def test_a_block_the_writer_cannot_repair_is_logged_with_its_first_reason(self):
         gate = "- assessments.risk.level R2 needs a completed security review; securityReview is not-performed"
