@@ -161,6 +161,9 @@ class PromotionTests(unittest.TestCase):
             self.assertTrue(promotion_screen(self.binding,self.branch,[*included,older],9,Path(tmp),queue=queue,screen=screen)["matched"])
             self.assertFalse(promotion_screen(self.binding,self.branch,[*included,dict(older,head="f"*40)],9,Path(tmp),
                                               queue=queue,screen=screen)["matched"])
+            # Work that became Ready after the train was built rides the next train; an empty train is rebuilt for it.
+            self.assertTrue(check()["matched"])
+            self.assertFalse(promotion_screen(self.binding,self.branch,[],9,Path(tmp),queue=queue,screen=screen)["matched"])
             screen.reset_mock()
             screen.return_value = dict(joined=included,report="joined")
             check()
