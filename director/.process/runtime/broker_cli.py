@@ -311,6 +311,14 @@ def destination(config,store,stage):
                           +" Change the code so the finding's expected result holds, and commit it.")
             elif "measurement" not in action and "gateEvidence" not in action:
                 brief += DISPUTE_CORRECTION
+        if action.get("threadEvidence"):
+            from .review_threads import ANSWER_FORMS
+            riding=json.loads(read_plan(Path(config["witness"]).with_suffix(".pr-evidence"),action["threadEvidence"]))
+            brief += ("\nThe published pull request also has review comments nobody resolved. They are listed under "
+                      "threads in /run/process-grant/correction.json with their number, file, line, author and text. "
+                      "Answer every one in the same commit as your correction. "+ANSWER_FORMS)
+            correction = dict(correction,threads=riding["threads"]) if isinstance(correction,dict) else dict(
+                finding=correction,threads=riding["threads"])
         directions=effective(config,state,action["issue"],action["stage"]+"/"+action["id"])
         if directions:
             brief+="\nRead the applicable owner instructions in /run/process-grant/directions.json."
@@ -518,7 +526,7 @@ def open_director(cfg, store):
 
 
 _PRINTED = object()
-OPERATIONS = ["apply","state","serve","reconcile","import-merge","link-task","create-task","create-debt","create-requirement","create-question","assess-requirement","task-ready","prepare-iteration","record-direction","consume-review-permit","native-review","review-onboarding","review-task-pr","receive-worker","prepare-start","open-director","govern","native-governor","inventory-due","commission-challenge","commission-enroll"]
+OPERATIONS = ["apply","state","places","serve","reconcile","import-merge","link-task","create-task","create-debt","create-requirement","create-question","assess-requirement","task-ready","prepare-iteration","record-direction","consume-review-permit","native-review","review-onboarding","review-task-pr","receive-worker","prepare-start","open-director","govern","native-governor","inventory-due","commission-challenge","commission-enroll"]
 
 
 def _parse(argv):
@@ -753,6 +761,8 @@ class ServeServices:
         self.question_holds = QuestionHolds(cfg,store,rt.dispatch_enabled)
         from .tab_names import TabNames
         self.tab_names = TabNames(cfg)
+        from .places import PlaceAudit
+        self.places = PlaceAudit(cfg,store,rt.dispatch_enabled,rt.capacity)
         from .temp_cleanup import Sweeper
         self.cleanup = Sweeper(cfg,store)
 
@@ -771,6 +781,7 @@ class ServeServices:
         self.scheduled_reviews.poll()
         self.context.poll()
         self.tab_names.poll()
+        self.places.poll()
         self.cleanup.poll()
 
     def close(self):
@@ -911,6 +922,15 @@ def _state(rt, args):
     return {"revision":revision,"state":state}
 
 
+def _places(rt, args):
+    """Read-only: every open pull request with its Task and its place, one line each, then the same as JSON."""
+    from .places import report
+    found=report(rt.cfg,rt.store,getattr(rt,"capacity",None))
+    for text in found["lines"]:
+        print(text,file=sys.stderr)
+    return found
+
+
 def _governed_case(rt, request):
     """The signed case, carrying any owner directions as measured evidence."""
     case=request["case"]
@@ -982,7 +1002,7 @@ HANDLERS = {"serve":_serve,"prepare-iteration":_prepare_iteration,"assess-requir
             "import-merge":_import_merge,"native-governor":_native_governor,"link-task":_link_task,
             "create-task":_create_filing,"create-debt":_create_filing,"create-question":_create_filing,"create-requirement":_create_filing,
             "inventory-due":_inventory_due,"open-director":_open_director,"prepare-start":_prepare_start,"reconcile":_reconcile,
-            "commission-challenge":_commission_challenge,"state":_state,"govern":_govern,"commission-enroll":_commission_enroll,
+            "commission-challenge":_commission_challenge,"state":_state,"places":_places,"govern":_govern,"commission-enroll":_commission_enroll,
             "apply":_apply}
 
 

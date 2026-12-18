@@ -176,6 +176,9 @@ def authorize_stage(state,issue,stage,epoch):
         carry_failed_turn(task,failed,action)
     if gate:
         action["gateEvidence"]=gate["digest"]
+    if stage=="development" and task.get("threadRider"):
+        # The published head's review comments ride this correction: its commit answers both.
+        action["threadEvidence"]=task.pop("threadRider")
     finding=task.get("completionCheck") or {}
     if stage=="qa" and finding.get("next")=="correct-provenance-report" and recheck==finding["digest"]:
         action["gateEvidence"]=recheck
