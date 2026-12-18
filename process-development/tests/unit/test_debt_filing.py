@@ -78,6 +78,17 @@ class DebtFilingTests(unittest.TestCase):
         item=self.store.state["incidentalFindings"][self.identity]
         self.assertEqual((item["status"],item["tasks"],calls),("filed",[13,14],["Result","Second","Second"]))
         self.assertFalse(self.store.state["actions"])
+        # a finding the architect closed without a filing is recorded as such and writes nothing
+        from kit.runtime.plans import save_bytes
+        from kit.runtime.authority import canonical
+        from pathlib import Path
+        closed=save_bytes(Path(self.cfg["witness"]).with_suffix(".incidental-evidence"),
+                          canonical(dict(finding=self.identity,notFiled="Already removed on main.")))
+        self.store.state["incidentalFindings"][self.identity]=dict(issue=7,status="ready-to-file",assessment=closed)
+        calls.clear()
+        advance()
+        item=self.store.state["incidentalFindings"][self.identity]
+        self.assertEqual((item["status"],item["notFiled"],calls),("filed","Already removed on main.",[]))
 
     def test_architect_cannot_add_a_blocker_or_choose_an_iteration(self):
         packet=dict(finding=self.identity,context=dict(source=dict(number=7),features=[dict(number=2)],
@@ -88,6 +99,12 @@ class DebtFilingTests(unittest.TestCase):
                       dict(labels=["debt","unregistered"]),dict(feature=99),dict(milestone="Closed")):
             with self.assertRaises(Refused):
                 verify_filing(packet,action,dict(self.spec,**extra),"approved")
+        # nothing to file is a complete answer when it names the finding and gives a one-line reason
+        verify_filing(packet,action,dict(finding=self.identity,notFiled="Already removed on main."),"approved")
+        for bad in (dict(finding="other",notFiled="x"),dict(finding=self.identity,notFiled=" "),
+                    dict(finding=self.identity,notFiled="two\nlines"),dict(finding=self.identity,notFiled=7)):
+            with self.assertRaises(Refused):
+                verify_filing(packet,action,bad,"approved")
 
     def test_delayed_failed_backlog_filing_leaves_development_available_across_director_recovery(self):
         begin_task(self.store.state,7,["Display the result."])

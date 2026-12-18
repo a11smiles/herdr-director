@@ -27,7 +27,8 @@ def deliver_review_assignment(cfg,store,receipt,*,clock=time.time,send=subproces
     owner=state.get("owner") or {}
     row=state.get("reviewAssignments",{}).get(receipt) or {}
     launch=state.get("directorLaunch") or {}
-    if (not current_assignment(state,receipt) or row.get("acceptedBy") or row.get("delivery")
+    # An accepted assignment is delivered again only after it ran past its deadline unanswered.
+    if (not current_assignment(state,receipt) or (row.get("acceptedBy") and not row.get("redeliveries")) or row.get("delivery")
             or owner.get("machine")!=cfg["machine"] or not launch.get("id") or launch.get("state")!="launched"):
         return
     try:
@@ -58,53 +59,26 @@ def deliver_review_assignment(cfg,store,receipt,*,clock=time.time,send=subproces
 
 
 def overdue_review(cfg,store,receipt,*,clock=time.time):
-    _,snapshot=store.read()
-    assignment=snapshot["reviewAssignments"][receipt]
-    issue=assignment["issue"]
-    def outstanding(state):
-        task=state.get("tasks",{}).get(str(issue),{})
-        return (current_assignment(state,receipt) and task.get("reviewRoute")!="owner"
-                and not state["reviewAssignments"][receipt].get("answer")
-                and state.get("planLimitHandoffs",{}).get(str(issue),{}).get("status")!="complete")
-    if (assignment["due"]>clock() or not outstanding(snapshot) or assignment.get("fallback")
-            or snapshot.get("planLimitHandoffs",{}).get(str(issue),{}).get("status")=="complete"):
-        return
-    if assignment["finding"]:
-        from .worker_receipts import load_review
-        finding=load_review(cfg,snapshot["actions"][receipt])
-    else:
-        from .reviews import last_authoritative_review
-        from .worker_receipts import load_review
-        action=snapshot["actions"][receipt]
-        finding=dict(result=action["disposition"],reason="No authoritative reviewer verdict.",
-                     observation=action.get("missingVerdict"),stage=action["stage"],ordinal=action["ordinal"],
-                     previousVerdict=last_authoritative_review(snapshot,action,lambda prior:load_review(cfg,prior)))
-    evidence=canonical(dict(receipt=receipt,candidate=assignment["candidate"],finding=finding)).decode()
-    packet=dict(project=cfg["project"],issue=issue,action="overdue-review/"+receipt,category="implementation",
-                criteria=snapshot["tasks"][str(issue)]["criteria"],risk="unknown",evidence=evidence,
-                measurement=hashlib.sha256(evidence.encode()).hexdigest(),
-                options=(["Return the cited criterion to the Director for an evidenced correction.",
-                          "Assign the cited criterion for scope adjudication."] if assignment["finding"] else
-                         ["Assign the Director to recover the original review evidence.",
-                          "Retain the approval hold pending an authorized decision."]))
-    key=queue_question(cfg,store,snapshot["epoch"],packet,dict(route="owner",reason="The review recovery decision exceeded its deadline."),
-                       eligible=outstanding)
-    if key:
-        for _ in range(8):
-            tip,state=store.read()
-            check_epoch(state,snapshot["epoch"])
-            if state.get("owner")!=snapshot.get("owner") or not outstanding(state):
-                return
-            row=state["reviewAssignments"][receipt]
-            if row.get("fallback")==key:
-                return
-            row["fallback"]=key
-            try:
-                store.append(tip,state)
-                return key
-            except Conflict:
-                continue
-        raise Conflict("overdue review delivery awaits journal reconciliation")
+    """A review recovery nobody took up by its deadline is delivered to the Director again. No person is asked:
+    the assignment ends by itself when the review moves."""
+    now=int(clock())
+    deadline=cfg.get("acknowledgmentDeadlineSeconds") or 1800
+    for _ in range(8):
+        tip,state=store.read()
+        row=state.get("reviewAssignments",{}).get(receipt) or {}
+        issue=str(row.get("issue"))
+        if (not row or row["due"]>now or not current_assignment(state,receipt) or row.get("answer")
+                or (state.get("owner") or {}).get("machine")!=cfg["machine"]
+                or state.get("planLimitHandoffs",{}).get(issue,{}).get("status")=="complete"):
+            return
+        row.pop("delivery",None)
+        row.update(due=now+deadline,redeliveries=row.get("redeliveries",0)+1)
+        try:
+            store.append(tip,state)
+            return
+        except Conflict:
+            continue
+    raise Conflict("overdue review delivery awaits journal reconciliation")
 
 
 def adjudicate_gate(cfg,store,state,issue,authority,evaluate):

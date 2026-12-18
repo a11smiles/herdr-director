@@ -28,3 +28,6 @@ class FilingRetryBudgetTests(unittest.TestCase):
             check_capacity.assert_not_called()
             self.assertEqual(set(db.state["stages"]), {"413/backlog-filing"})
             self.assertEqual(len(db.state["actions"]), 5)
+            # the spent finding is closed with that record instead of waiting for a filing that never comes
+            finding = db.state["incidentalFindings"]["finding"]
+            self.assertEqual((finding["status"], finding["notFiled"]), ("filed", "five filing turns ended without a filing"))

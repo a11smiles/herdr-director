@@ -42,6 +42,13 @@ def filing_context(binding,source,read=query):
 
 
 def verify_filing(packet,action,spec,outcome):
+    if outcome=="approved" and isinstance(spec,dict) and set(spec)=={"finding","notFiled"}:
+        # Nothing to file is a complete answer: the finding is already resolved, a duplicate or not reproducible.
+        reason=spec["notFiled"]
+        if (action["cause"]!=spec["finding"] or spec["finding"]!=packet["finding"] or not isinstance(reason,str)
+                or not reason.strip() or "\n" in reason.strip() or len(reason)>400):
+            raise Refused("a finding closed without a filing needs its identity and a one-line reason in notFiled")
+        return
     if outcome!="approved" or not isinstance(spec,dict) or set(spec)!={"finding","feature","milestone","labels","requirement","tasks"}:
         raise Refused("architect must provide a scoped debt Requirement with child Tasks")
     context=packet["context"]
@@ -56,21 +63,44 @@ def verify_filing(packet,action,spec,outcome):
         raise Refused(refusal)
 
 
-def observe_filing_exit(cfg, store, observed, enabled, *, read=launch_info):
+def idle_past_bound(cfg, observed, info, outbox, now):
+    """A filing worker that sits at its prompt with nothing submitted, past the deadline every assignment has."""
+    limit = cfg.get("acknowledgmentDeadlineSeconds") or 1800
+    since = observed.get("sendClaimedAt") or observed.get("reservedAt")
+    if (not info or info.get("state") != "live" or info.get("address") != observed.get("terminal") or since is None
+            or (outbox / "settle.json").exists()):
+        return False
+    waiting = (info.get("status") or {}).get("state") == "done"
+    return now >= since + (limit if waiting else 3 * limit)
+
+
+def observe_filing_exit(cfg, store, observed, enabled, *, read=launch_info, clock=time.time, run=subprocess.run):
     from .worker_receipts import action_area, release_worker_grant
     tip, state = store.read()
     receipt = observed["id"]
     owner = state.get("owner") or {}
     if (not enabled() or state["project"] != cfg["project"] or owner.get("machine") != cfg["machine"]
             or state["epoch"] != observed["epoch"] or state["actions"].get(receipt) != observed
-            or observed["stage"] != "backlog-filing" or observed["status"] != "launched"):
+            or observed["stage"] != "backlog-filing" or observed["status"] not in {"launched","acknowledged"}):
         return
     outbox = action_area(cfg, receipt) / "outbox"
-    if not outbox.is_dir() or (outbox / "ack.json").exists():
+    if not outbox.is_dir():
         return
     action = state["actions"][receipt]
     if not action.get("filingExitConfirmed"):
         info = read(receipt, worker_launch_parent(state, receipt), cfg["worktree"])
+        if idle_past_bound(cfg, observed, info, outbox, int(clock())) and enabled():
+            # An idle session is never left open: the turn ends, its terminal closes and the next turn starts.
+            for verb in ("kill", "rm"):
+                run(["hc", verb, info["address"]], text=True, capture_output=True, timeout=15)
+            release_worker_grant(outbox.parent, cfg["project"], receipt)
+            action.update(status="settled", disposition="exhausted" if observed["ordinal"] >= 5 else "interrupted",
+                          idleClosed=True)
+            store.append(tip, state)
+            return
+    if observed["status"] != "launched" or (outbox / "ack.json").exists():
+        return
+    if not action.get("filingExitConfirmed"):
         if (not info or info["address"] != observed["terminal"] or info["state"] != "finished"
                 or (outbox / "ack.json").exists() or not enabled()):
             return
@@ -81,6 +111,20 @@ def observe_filing_exit(cfg, store, observed, enabled, *, read=launch_info):
     release_worker_grant(outbox.parent, cfg["project"], receipt)
     action.update(status="settled", disposition="exhausted" if observed["ordinal"] >= 5 else "interrupted")
     store.append(tip, state)
+
+
+def close_unfiled(store,identity,item,reason):
+    for _ in range(8):
+        tip,state=store.read()
+        current=state.get("incidentalFindings",{}).get(identity)
+        if current!=item:
+            return
+        current.update(status="filed",notFiled=reason)
+        try:
+            store.append(tip,state)
+            return
+        except Conflict:
+            continue
 
 
 def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_context):
@@ -101,6 +145,10 @@ def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_c
         if prior["status"] != "settled":
             observe_filing_exit(cfg, store, prior, enabled)
             return
+        if prior["cause"] == identity and prior.get("disposition") == "exhausted":
+            # Five filing turns produced nothing to file. The finding is closed with that record, not left waiting.
+            close_unfiled(store, identity, item, "five filing turns ended without a filing")
+            return
         if prior["cause"] == identity and prior.get("disposition") != "interrupted":
             return
     require_capacity(state,capacity,item["issue"])
@@ -114,7 +162,10 @@ def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_c
            "with finding, feature, milestone, labels including debt, requirement {title,body}, "
            "and tasks [{title,body}]. Cite the originating Task. Each item needs one observable criterion. "
            "Use the normal body templates. Write @requirement for the new parent number in child bodies. "
-           "The broker computes placement. Supply no iteration or blockers.")
+           "The broker computes placement. Supply no iteration or blockers. "
+           "When there is nothing to file because the observation is already resolved in this checkout, is a "
+           "duplicate of an open issue, or cannot be reproduced, submit settle approved <filing.json> holding only "
+           "finding and notFiled, a one-line reason. Always settle: never stop to ask and never wait for a decision.")
     command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
     def admit(live,*args):
         if not enabled() or live["owner"]!=state["owner"] or live["incidentalFindings"].get(identity)!=item:
@@ -320,6 +371,10 @@ def advance_filing(cfg,store,binding,identity,enabled,*,write=file_native,child=
             except Conflict:
                 continue
         raise Conflict("filing checkpoint needs journal reconciliation")
+    if spec.get("notFiled"):
+        checkpoint("notFiled",spec["notFiled"])
+        checkpoint("status","filed")
+        return
     parent=initial.get("requirement")
     if not parent:
         validate(binding,identity,spec,"Requirement",spec["feature"],spec["requirement"],check_only=True)

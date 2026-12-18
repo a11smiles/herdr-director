@@ -52,6 +52,19 @@ class InterruptedBacklogFilingTests(unittest.TestCase):
     def test_live_filing_worker_retains_its_single_assignment(self):
         self.observe("live")
         self.assertEqual(self.store.state["actions"][self.worker["id"]]["status"], "launched")
+        # a worker that sits idle at its prompt past the deadline is closed and its turn ends
+        since = 1000
+        self.store.state["actions"][self.worker["id"]]["sendClaimedAt"] = since
+        idle = dict(address="worker", state="live", status=dict(state="done"))
+        run = Mock()
+        for now, closed in ((since + 1799, False), (since + 1800, True)):
+            debt_filing.observe_filing_exit(self.cfg, self.store, self.store.state["actions"][self.worker["id"]], lambda: True,
+                                            read=lambda *_: idle, clock=lambda: now, run=run)
+            action = self.store.state["actions"][self.worker["id"]]
+            self.assertEqual((action["status"] == "settled", run.call_count), (closed, 2 * closed))
+        self.assertEqual((action["disposition"], action["idleClosed"], run.call_args_list[0].args[0]),
+                         ("interrupted", True, ["hc", "kill", "worker"]))
+        self.assertFalse(self.key.exists())
 
     def test_finished_worker_with_an_acknowledgment_waits_for_receipt_collection(self):
         (self.out / "ack.json").touch()

@@ -72,30 +72,21 @@ class RecoveryStepTests(unittest.TestCase):
         live["actions"]["w"]={}
         self.assertFalse(qa_deferred(live,dict(active="w"),0))
 
-    def test_unanswered_reminder_queues_one_owner_question_and_records_its_key(self):
+    def test_unanswered_reminder_is_delivered_again_and_no_owner_is_asked(self):
         row=self.row(escalation=dict(state="sent",at=100))
-        self.store.state["taskRecovery"]={"41":row}
+        self.store.state["taskRecovery"]={"41":dict(row)}
         task=self.store.state["tasks"]["41"]
         args=(self.channel,self.store.state,"41",row,task,self.owner,1)
-        with patch("kit.runtime.alerts.queue_question",return_value="q1") as queue:
-            escalate_fallback(*args,1899,1800)
-            escalate_fallback(*args,1900,1800)
-            self.assertEqual(self.store.state["taskRecovery"]["41"]["fallback"],"q1")
-            queue.assert_called_once()
-            packet=queue.call_args.args[3]
-            self.assertEqual((packet["issue"],packet["action"]),(41,"task-recovery/"+row["source"]))
-            self.assertIn("Task #41 (development, dispatch",packet["evidence"])
-            self.assertTrue(queue.call_args.kwargs["eligible"](self.store.state))
-            self.assertFalse(queue.call_args.kwargs["eligible"](dict(self.store.state,epoch=7)))
-            for blocked in (dict(row,fallback="q0"),):
-                escalate_fallback(self.channel,self.store.state,"41",blocked,task,self.owner,1,5000,1800)
-            live=dict(self.store.state,reviewAssignments={"r":dict(issue=41,fallback="q9")})
-            escalate_fallback(self.channel,live,"41",row,task,self.owner,1,5000,1800)
-            self.assertEqual(queue.call_count,1)
-            queue.return_value=None
-            self.store.state["taskRecovery"]["41"].pop("fallback")
-            escalate_fallback(*args,5000,1800)
-            self.assertNotIn("fallback",self.store.state["taskRecovery"]["41"])
+        send=Mock(return_value=Mock(returncode=0))
+        with patch("kit.runtime.alerts.queue_question") as queue:
+            escalate_fallback(*args,1899,1800,send)
+            send.assert_not_called()
+            escalate_fallback(*args,1900,1800,send)
+            send.assert_called_once_with(["hc","send","director","start"],capture_output=True,timeout=15)
+            record=self.store.state["taskRecovery"]["41"]
+            self.assertEqual((record["escalation"],record["reminders"]),(dict(state="sent",at=1900),1))
+            self.assertNotIn("fallback",record)
+            queue.assert_not_called()
 
     def test_reminder_is_claimed_then_records_each_delivery_outcome(self):
         outcomes=[(Mock(returncode=0),"sent"),(Mock(returncode=1),"send-failed"),

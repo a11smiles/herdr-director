@@ -20,6 +20,8 @@ When the tracker returns a timed rate limit, keep the captured refusal with the 
 
 Use `/run/process-grant/process-worker rulings` to read measured implementation decisions for this assignment before acting on a disputed choice. Follow the selected branch for its written criterion and verify its closure condition through the original delivery gates.
 
+For a backlog-filing assignment with nothing to file (the observation is already resolved, duplicates an open issue, or cannot be reproduced), settle approved with a JSON file holding only `finding` and `notFiled`, a one-line reason. Every assignment ends in a settlement. Never stop to ask and never wait at the prompt for a decision.
+
 For an implementation dispute during your assignment, acknowledge the assignment and run `/run/process-grant/process-worker choice <file>`. The JSON file contains one exact `criterion` and an `options` array of distinct implementation proposals. For the registered nested-signal check, also supply `checkPath` from the plan's scope and the two option strings as `onPass` and `onFail`. The broker supplies the project facts and Governor identity. Apply an implement result through the original task gates. A pending result contains the request digest. Read it with `process-worker decision <digest>`. Feature questions use the backlog Questions process.
 
 An owner referral returns the same request digest. After the correlated Herdr Alert is answered, `process-worker decision <digest>` returns the owner's direction. Apply it within the assigned criterion. The original stage budget and delivery gates still apply.

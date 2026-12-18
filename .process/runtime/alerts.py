@@ -108,14 +108,6 @@ def release_answered(cfg,store,tip,state,rec,key,run):
         return None
 
 
-def recovery_question_stale(state,rec,details):
-    from .task_recovery import assignment
-    number=str(rec["issue"])
-    task=state.get("tasks",{}).get(number)
-    return bool(not task or number in state.get("landedTasks",{}) or task["stage"] in {"complete","done"}
-                or details["action"]!="task-recovery/"+assignment(state,number,task)["source"])
-
-
 def review_question_stale(state,rec,details):
     """A review referral is current only while its answer could still route this exact candidate."""
     if not details["action"].startswith("review/"):
@@ -127,13 +119,13 @@ def review_question_stale(state,rec,details):
     return details["action"]!=f"review/{stop['stage']}/{stop['receipt']}/{candidate(state,rec['issue'],stop['stage'])}"
 
 
+# Recoveries the process carries forward by itself. It reminds the accountable session again and never asks a person
+# to referee, so a question of these kinds left from an earlier release is withdrawn.
+SELF_RECOVERED=("task-recovery/","overdue-review/")
+
+
 def question_is_stale(state,rec,details):
-    action=details["action"]
-    if action.startswith("task-recovery/") and recovery_question_stale(state,rec,details):
-        return True
-    if review_question_stale(state,rec,details):
-        return True
-    return action.startswith("overdue-review/") and not current_assignment(state,action.split("/",1)[1])
+    return details["action"].startswith(SELF_RECOVERED) or review_question_stale(state,rec,details)
 
 
 def question_text(rec,details,root):
@@ -290,9 +282,9 @@ def advance_question(cfg,store,key,run=subprocess.run):
             launched(run(cmd,text=True,capture_output=True,timeout=30,check=True).stdout)
             continue
         terminal = find_launch(key,rec["parent"],cfg["worktree"],run)
-        settled = review_question_stale(state,rec,json.loads(read_plan(root,rec["details"])))
+        settled = question_is_stale(state,rec,json.loads(read_plan(root,rec["details"])))
         if not terminal:
-            if settled and supersede_question(store,tip,state,rec,reason="the review moved forward without an answer"):
+            if settled and supersede_question(store,tip,state,rec,reason="the process moved forward without an answer"):
                 return rec
             if settled:
                 continue
@@ -304,7 +296,7 @@ def advance_question(cfg,store,key,run=subprocess.run):
             # The process already took the forward route, so its own unanswered Alert is withdrawn.
             for verb in ("kill","rm"):
                 run(["hc",verb,terminal],text=True,capture_output=True,timeout=15)
-            if supersede_question(store,tip,state,rec,terminal=terminal,reason="the review moved forward without an answer"):
+            if supersede_question(store,tip,state,rec,terminal=terminal,reason="the process moved forward without an answer"):
                 return rec
             continue
         if info.get("state") == "live":
