@@ -45,11 +45,15 @@ descriptions so every item is met: write each missing criterion from the recorde
 Feature and the default-branch checkout, and state the observable expected result where a criterion is vague.
 Change nothing else. These issues already exist and keep their shape: never split, merge, move, retitle, close or
 replace a Requirement or a Task, never propose a new issue, keep every section, keep every criterion that still
-holds under its number, and add a new criterion after the last one. Each description ends its "### Acceptance
-criteria" section with one line per criterion in the form "- [ ] 1. <observable result>", numbered from 1 in order.
+holds under its number, and add a new criterion after the last one. Add a criterion only when a recorded owner
+answer, or the text the Requirement, its Feature or the Task already has, states that result: a review finding
+alone is no source, and an item that asks for more than those say is left as it is. For each criterion you add,
+name its source in "added": {"issue":<number>,"criterion":<its number>,"question":<the answered Question>} or
+{"issue":<number>,"criterion":<its number>,"quote":"<the verbatim existing text that states it>"}. Each description
+ends its "### Acceptance criteria" section with one line per criterion in the form "- [ ] 1. <observable result>", numbered from 1 in order.
 An item the current text already meets needs no change. Invent no scope the Requirement, the Feature and the
 recorded answers do not contain. Write {"requirement":<number>,"bodies":[{"issue":<number>,"body":"<the complete
-new description>"}]} to /tmp/correction.json, with one entry for each description you changed. If a criterion
+new description>"}],"added":[...]} to /tmp/correction.json, with one entry for each description you changed. If a criterion
 cannot be written without a product decision that nobody recorded, do not guess and do not write that criterion:
 add "question":{"title":"<the decision in one line>","body":"<what must be decided, the options, and what each
 changes>"} beside the bodies you could correct, or in place of them. Submit with process-worker settle approved
@@ -119,15 +123,51 @@ def observe(binding,anchor,context,items,answers,receipt,state=None,*,read=query
     return dict(packet,digest=hashlib.sha256(canonical(packet)).hexdigest(),revision=head(binding))
 
 
-def criteria_count(body):
+def criteria_texts(body):
+    """The written criteria in order, as their text."""
     lines=[line.rstrip("\r") for line in body.split("\n")]
     start=next((i for i,line in enumerate(lines) if re.match(r"^###\s+Acceptance criteria\s*$",line)),None)
-    count=0
+    found=[]
     for line in lines[start+1:] if start is not None else []:
         if line.startswith("### "):
             break
-        count+=bool(CRITERION.match(line))
-    return count
+        if CRITERION.match(line):
+            found.append(line.split(". ",1)[1].strip())
+    return found
+
+
+def criteria_count(body):
+    return len(criteria_texts(body))
+
+
+def added_criteria(before,after):
+    """The numbers of the criteria a corrected description has beyond the ones it had."""
+    return list(range(criteria_count(before)+1,criteria_count(after)+1))
+
+
+def sourced(packet,report):
+    """Each added criterion with the source the analyst named for it, checked: an answered Question of the packet, or
+    text that the Requirement, its Feature, a Task of the packet or a recorded answer already holds word for word."""
+    answered=({row["question"] for row in packet.get("answers",[])}|
+              {row["number"] for row in packet.get("questions",[]) if row.get("answer")})
+    texts=[packet["requirement"]["body"],(packet.get("feature") or {}).get("body") or "",*(row["body"] for row in packet["tasks"]),
+           *(row["text"] for row in packet.get("answers",[])),
+           *((row.get("answer") or {}).get("text") or "" for row in packet.get("questions",[]))]
+    found=set()
+    rows=report.get("added",[])
+    if not isinstance(rows,list):
+        raise Refused("added names each added criterion and its source")
+    for row in rows:
+        if (not isinstance(row,dict) or type(row.get("issue"))!=int or type(row.get("criterion"))!=int
+                or set(row)-{"issue","criterion"} not in ({"question"},{"quote"}) or (row["issue"],row["criterion"]) in found):
+            raise Refused("each added criterion names once its answered Question or the existing text that states it")
+        if "question" in row and row["question"] not in answered:
+            raise Refused(f"criterion {row['criterion']} of #{row['issue']} names a Question with no recorded answer")
+        if "quote" in row and (not isinstance(row["quote"],str) or len(row["quote"].strip())<12
+                                or not any(row["quote"].strip() in text for text in texts)):
+            raise Refused(f"criterion {row['criterion']} of #{row['issue']} quotes text that the existing descriptions do not hold")
+        found.add((row["issue"],row["criterion"]))
+    return found
 
 
 def headings(body):
@@ -141,7 +181,8 @@ def verify_correction(packet,assigned,report,disposition):
             or assigned["inputHead"]!=packet["revision"]):
         raise Refused("criteria correction differs from its measured Requirement or assignment")
     if (not isinstance(report,dict) or report.get("requirement")!=packet["requirement"]["number"]
-            or not {"requirement"}<set(report)<={"requirement","bodies","question"}):
+            or not {"requirement"}<set(report)<={"requirement","bodies","question","added"}
+            or not {"bodies","question"}&set(report)):
         raise Refused("return the corrected descriptions, one product Question, or both, for the assigned Requirement")
     originals={row["number"]:row["body"] for row in [packet["requirement"],*packet["tasks"]]}
     if "bodies" in report:
@@ -156,6 +197,17 @@ def verify_correction(packet,assigned,report,disposition):
                 raise Refused(f"the corrected description of #{row['issue']} is the description that failed")
             if criteria_count(row["body"])<criteria_count(before) or headings(before)-headings(row["body"]):
                 raise Refused(f"the corrected description of #{row['issue']} dropped a section or a criterion it had")
+        # A criterion is added only from a recorded owner answer or from text that was already there: a review
+        # finding alone invents scope, and such a report is refused.
+        named=sourced(packet,report)
+        new={(row["issue"],number) for row in bodies for number in added_criteria(originals[row["issue"]],row["body"])}
+        if named!=new:
+            unsourced=sorted(new-named)
+            raise Refused("an added criterion needs the owner answer or the existing text that states it"+
+                          (": "+", ".join(f"#{issue} criterion {number}" for issue,number in unsourced) if unsourced
+                           else ": added names a criterion that was not added"))
+    elif "added" in report:
+        raise Refused("added belongs to corrected descriptions")
     if "question" in report:
         question=report["question"]
         if (not isinstance(question,dict) or set(question)!={"title","body"}
@@ -197,8 +249,64 @@ def ask_owner(cfg,store,state,requirement,problem):
                           dict(route="owner",reason=f"Requirement #{requirement} still needs its criteria corrected: {problem}"))
 
 
+def unsourced_origins(cfg,state,requirement):
+    """Criteria that an earlier correction added to the Requirement without naming a source, by correction."""
+    row=state.get("requirementCorrections",{}).get(str(requirement)) or {}
+    archive=Path(cfg["witness"]).with_suffix("."+ARCHIVE)
+    found={}
+    answered=set()
+    reviews=[state["actions"][key] for key in state.get("stages",{}).get(f"{requirement}/{STAGE}",[])]
+    last=next((action for action in reversed(reviews) if action.get("assessment") and not action.get("planningSubject")),None)
+    if last:
+        # What the latest review cites as carrying an owner's answer has its source.
+        for question in json.loads(read_plan(archive,last["assessment"])).get("questions",[]):
+            answered|={cite["criterion"] for cite in ((question.get("answer") or {}).get("incorporated") or [])}
+    for key in state.get("stages",{}).get(f"{row.get('anchor')}/{STAGE}",[]):
+        action=state["actions"][key]
+        if (action.get("planningSubject")!=SUBJECT or action.get("status")!="settled" or action.get("disposition")!="approved"
+                or not action.get("assessment") or key in row.get("originNoted",[]) or key==row.get("action") and row.get("status")=="dispatched"):
+            continue
+        packet=json.loads(read_plan(archive,action["evidence"]))
+        report=json.loads(read_plan(archive,action["assessment"]))
+        if packet["requirement"]["number"]!=requirement:
+            continue
+        named={entry["criterion"] for entry in report.get("added",[]) if entry.get("issue")==requirement}
+        body=next((entry["body"] for entry in report.get("bodies",[]) if entry["issue"]==requirement),None)
+        texts=criteria_texts(body) if body else []
+        found[key]=[(n,texts[n-1]) for n in (added_criteria(packet["requirement"]["body"],body) if body else [])
+                    if n not in named and n not in answered]
+    return found
+
+
+def note_origins(cfg,store,binding,requirement,enabled,*,comment=None,out=None):
+    """Tell the program manager once, on the Requirement, which criteria a correction added without a source. The
+    criteria stay as written: removing one is the program manager's decision, never the process's."""
+    _,state=owned_state(cfg,store,binding,enabled)
+    row=state.get("requirementCorrections",{}).get(str(requirement)) or {}
+    if not row.get("anchor"):
+        return
+    found=unsourced_origins(cfg,state,requirement)
+    for key,criteria in sorted(found.items()):
+        if criteria:
+            text=("Program manager: "+"; ".join(f'criterion {n} ("{words}")' for n,words in criteria)+
+                  f" of this Requirement was added by the business analyst's criteria correction {key[:12]} from a review "
+                  "finding, not from an owner answer or from the text the Requirement already had. The process leaves it as "
+                  "written and files the Task proposed for it. Confirm it or remove it.\n\n"
+                  f"<!-- process-criterion-origin:{key} -->")
+            if comment is None:
+                from .planning_filing import edit_issue
+                from .pull_review import review_checkout
+                with review_checkout(binding) as source:
+                    edit_issue(source,"comment",requirement,text=text)
+            else:
+                comment(requirement,text)
+            print(f"Requirement #{requirement}: "+"; ".join(f"criterion {n}" for n,_ in criteria)+
+                  " came from a review finding, not an owner answer; noted for the program manager",file=out or sys.stderr,flush=True)
+        update(cfg,store,binding,enabled,requirement,lambda r,key=key:r.update(originNoted=sorted({*r.get("originNoted",[]),key})))
+
+
 def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,review=None,write=None,number=None,ask=ask_owner,
-            waits=None,head=None,answer=None,raise_question=None,out=None,clock=time.time):
+            waits=None,head=None,answer=None,raise_question=None,out=None,clock=time.time,comment=None):
     """Move the Requirement's correction one step. Without a verdict it only carries a correction already under way.
     Returns what its Tasks wait for, or None when there is nothing the analyst can correct."""
     out=out or sys.stderr
@@ -212,6 +320,7 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
         from .scope_reconciliation import edit_body as write
     if head is None:
         from .base_merge import default_head as head
+    note_origins(cfg,store,binding,requirement,enabled,comment=comment,out=out)
     _,state=owned_state(cfg,store,binding,enabled)
     row=dict(state.get("requirementCorrections",{}).get(str(requirement)) or {})
     def current(issue):
@@ -234,20 +343,30 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                         raise Refused(f"#{issue} changed before its criteria were corrected")
                 write(binding,issue,body,head(binding),fence)
             written.append(issue)
+        source=state["actions"].get(packet.get("review")) or {}
+        proposed=bool(source.get("assessment") and json.loads(read_plan(archive,source["assessment"])).get("newTasks"))
+        if "question" in report and proposed:
+            # Its review proposed the missing Tasks: the process files them and the program manager schedules them.
+            # A Question about that is no product decision, so the turn ends here and nobody is asked.
+            title=report["question"]["title"].strip()
+            report={key:value for key,value in report.items() if key!="question"}
+            print(f"Requirement #{requirement} correction ended: its question (\"{title}\") is about the Tasks its review "
+                  "proposed, which the process files and the program manager schedules; nobody is asked",file=out,flush=True)
         if "question" in report:
             if raise_question is None:
                 from .description_rewrite import raise_question as file
             else:
                 file=raise_question
             file(cfg,store,binding,enabled,packet["correction"],receipt,packet,report["question"])
-        update(cfg,store,binding,enabled,requirement,lambda r:r.update(status="written" if written else "question",written=written))
+        update(cfg,store,binding,enabled,requirement,lambda r:r.update(
+            status="written" if written else "question" if "question" in report else "closed",written=written))
         if written:
             print(f"Requirement #{requirement} corrected: "+", ".join(f"#{n}" for n in written)+
                   " rewritten by the business analyst; the Requirement is reviewed again",file=out,flush=True)
         if "question" in report:
             print(f"Requirement #{requirement} correction raised a product Question: {report['question']['title'].strip()}",
                   file=out,flush=True)
-        return REVIEWING if written else QUESTION
+        return REVIEWING if written else QUESTION if "question" in report else None
     if row.get("status")=="dispatched":
         action=state["actions"].get(row.get("action")) or {}
         if not action:
@@ -318,12 +437,44 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
     return CORRECTING
 
 
+PLACEMENT=("Iteration has ","Recorded sequential work on ","Requirement sizing failed (")
+
+
 def blocking(result,issue,tasks):
-    """The verdict as it holds this Task. An analyst finding about another Task of the Requirement holds that Task,
-    never this one."""
+    """The verdict as it holds this Task. A Task is held for what is wrong with itself, with the Requirement
+    criteria it delivers, with a Question that governs them, and by a Requirement that has no usable criteria at
+    all. A criterion nobody owns, a finding about another Task, and work that does not fit the iteration hold the
+    Requirement from being complete, never a Task that delivers something else."""
     findings=result.get("findings",[])
+    requirement=result.get("requirement")
     others={int(n) for n in tasks}-{issue}
-    gaps=[gap for gap in result.get("gaps",[]) if not (gap.get("issue") in others and gap in findings)]
+    mine=set(result.get("delivers",{}).get(str(issue),[]))
+    routes={route["issue"]:route for route in result.get("questionRoutes",[])}
+    def holds(gap):
+        number=gap.get("issue")
+        if number==issue or issue in gap.get("affected",()):
+            return True
+        if number in others:
+            return False
+        if number==requirement:
+            if gap in findings:
+                return False
+            if "criterion" in gap:
+                return gap["criterion"] in mine
+            return not str(gap.get("reason","")).startswith(PLACEMENT)
+        applies=routes.get(number,{}).get("criteria") or []
+        return not applies or bool(set(applies)&mine)
+    gaps=[gap for gap in result.get("gaps",[]) if holds(gap)]
     if gaps:
         return dict(result,gaps=gaps)
     return dict(result,ready=True,next="ready",gaps=[])
+
+
+def rewriting(cfg,state,requirement):
+    """The Tasks whose descriptions the correction under way may still rewrite: only they wait for it."""
+    row=state.get("requirementCorrections",{}).get(str(requirement)) or {}
+    action=state.get("actions",{}).get(row.get("action")) or {}
+    if row.get("status")!="dispatched" or not action.get("evidence"):
+        return set()
+    packet=json.loads(read_plan(Path(cfg["witness"]).with_suffix("."+ARCHIVE),action["evidence"]))
+    return {task["number"] for task in packet["tasks"]}
