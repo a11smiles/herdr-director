@@ -258,8 +258,11 @@ def report(cfg,store,capacity=None,*,read=None):
         except Exception:
             cap=None
     rows=places(binding,state,open_pulls(binding,read=read),cap=cap)
-    return dict(project=binding["slug"],epoch=state.get("epoch"),cap=cap,places=rows,lines=[line(row) for row in rows],
-                defects=[row["pr"] for row in rows if row["defect"]])
+    from . import defects
+    lasting=defects.open_defects(cfg)
+    return dict(project=binding["slug"],epoch=state.get("epoch"),cap=cap,places=rows,
+                lines=[*(line(row) for row in rows),*(defects.line(row) for row in lasting)],
+                defects=[row["pr"] for row in rows if row["defect"]],processDefects=lasting)
 
 
 class PlaceAudit(OwnerStops):

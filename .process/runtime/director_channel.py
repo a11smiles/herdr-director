@@ -189,6 +189,15 @@ class DirectorCall:
         self.snapshot = None
 
 
+def seat_failure(error):
+    """Why a selected Task's team was not seated, in one line: what the refusal says, or the kind of failure and what
+    it says when the launch itself failed."""
+    text=" ".join(str(error).split())[:300]
+    if isinstance(error,Refused):
+        return text or type(error).__name__
+    return "its team could not be launched: "+type(error).__name__+(" "+text if text else "")
+
+
 class DirectorChannel:
     def __init__(self, cfg, store, broker, authority,*,enabled=None,on_start=None,inventory_capacity=None,team_transport=None):
         self.cfg, self.store = cfg, store
@@ -577,11 +586,12 @@ class DirectorChannel:
                     break
                 try:
                     assigned=self.assign_team(result["issue"],self.store.read()[1])
-                except Refused as error:
-                    # One existing pull request that cannot be seated never keeps the seat from the next one.
+                except (Refused,RuntimeError) as error:
+                    # One existing pull request that cannot be seated never keeps the seat from the next one. A
+                    # launch that failed is not a refusal, and it ends the pass no more than a refusal does.
                     if not own or len(refused)>=3 or (isinstance(error,CapacityFull) and not self.seat_free()):
                         raise
-                    refused.append((result["issue"],str(error) or type(error).__name__))
+                    refused.append((result["issue"],seat_failure(error)))
                     continue
                 self.free_seat(None)
                 return dict(next="dispatched",issue=result["issue"],receipt=assigned["id"],
@@ -636,7 +646,8 @@ class DirectorChannel:
                 return [gap["reason"] for gap in task_readiness(binding["root"],issue,assign=lambda *_:False)["gaps"]]
             except (Refused,OSError,subprocess.SubprocessError) as error:
                 return [str(error) or "readiness could not be measured"]
-        for line in open_iteration_report(earlier,result.get("issue"),claimed,gaps):
+        from .scope_intake import passed_over
+        for line in open_iteration_report(earlier,result.get("issue"),claimed,gaps,waits=passed_over(binding),result=result):
             print(line,file=sys.stderr,flush=True)
 
     def next_task(self, packet, state):
@@ -693,7 +704,11 @@ class DirectorChannel:
             try:
                 self.process(area)
             except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
-                print("Director request pending", type(error).__name__, where(error), file=sys.stderr, flush=True)
+                words=("Director request pending",type(error).__name__,where(error))
+                if words!=getattr(self,"request_words",None):
+                    # The same failure is met on every pass: it is said once, with what it says.
+                    self.request_words=words
+                    print(*words,file=sys.stderr,flush=True)
 
     def process(self, area):
         call = self.receive(area)
