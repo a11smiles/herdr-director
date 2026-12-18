@@ -384,6 +384,9 @@ class Hosted(Fixture):
             self.assertEqual(self.m["scanning_problems"]("5", "o/r", HEAD, failing),
                              ["G19: check CodeQL is fail", "G19: 1 code-scanning alerts are open",
                               "G19: 2 review threads are unresolved"])
+        with self.patched(gh=lambda *args: alerts):
+            self.assertEqual(self.m["scanning_problems"]("5", "o/r", HEAD, failing, threads=False),
+                             ["G19: check CodeQL is fail", "G19: 1 code-scanning alerts are open"])
         excused = iter([[], threads])
         with self.patched(billing_disabled=lambda slug, head, names, read: {"CodeQL"}, gh=lambda *args: next(excused)):
             self.assertEqual(self.m["scanning_problems"]("5", "o/r", HEAD, failing, True), [])

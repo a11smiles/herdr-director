@@ -154,7 +154,9 @@ class HostedCheckTests(unittest.TestCase):
             self.checks(fail, project=scanning, gate=self.gate(scanning_problems=Mock(return_value=[])))
         passing = [dict(name="Analyze (python)", bucket="pass")]
         self.assertFalse(self.checks(passing, project=scanning, gate=self.gate(scanning_problems=Mock(return_value=["pending"]))))
-        self.assertTrue(self.checks(passing, project=scanning, gate=self.gate(scanning_problems=Mock(return_value=[]))))
+        clean = Mock(return_value=[])
+        self.assertTrue(self.checks(passing, project=scanning, gate=self.gate(scanning_problems=clean)))
+        self.assertEqual(clean.call_args.kwargs, dict(threads=False))
         self.assertFalse(self.checks(passing, code=4))
         self.assertFalse(pr.current_train_checks(dict(slug="o/r", project={}), self.TRAIN, Mock(return_value=Mock(returncode=0, stdout=" "))))
         link = lambda run: f"https://github.com/o/r/actions/runs/{run}/job/9"
@@ -264,11 +266,15 @@ class PromoteVerifiedTests(unittest.TestCase):
                 ("other base", dict(base="trunk"), ReviewEvidenceChanged, "hosted train changed"),
                 ("other branch", dict(headBranch="train/other"), ReviewEvidenceChanged, "hosted train changed"),
                 ("edited body", dict(body="edited"), ReviewEvidenceChanged, "hosted train changed"),
-                ("threads", dict(unresolved=[dict(thread="open")]), pr.TrainRejected, "unresolved review threads"),
                 ("conflicting", dict(mergeable="CONFLICTING"), pr.TrainRejected, "conflicts with the default branch"),
                 ("dirty", dict(mergeState="DIRTY"), pr.TrainRejected, "conflicts with the default branch")):
             with self.subTest(name), self.assertRaisesRegex(error, text):
                 inspect(**change)
+        # A review thread never rejects the train: the inspection only names the ones the backlog does not hold yet.
+        threads = [dict(thread="recorded"), dict(thread="new")]
+        with patch.object(pr, "inspect_pull", return_value=dict(self.pull, unresolved=threads)):
+            self.assertEqual(pr.inspect_open_train(self.binding, "train/test", self.train)["uncarried"], ["recorded", "new"])
+            self.assertEqual(pr.inspect_open_train(self.binding, "train/test", self.train, ["recorded"])["uncarried"], ["new"])
 
     def test_the_merge_writer_reply_must_name_this_train_and_a_verified_merge(self):
         observation = dict(branch="train/test", train=self.train)
