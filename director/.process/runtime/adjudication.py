@@ -202,7 +202,55 @@ def refer_stopped_coaching(cfg,store,state,slot):
         raise Conflict("coaching referral changed during handoff")
 
 
+def forward_reason(reason=None):
+    text = "The Governor referred this review to the owner"
+    if reason:
+        text += " ("+reason+")"
+    return text+". The corrected candidate is reviewed within the stage's turn budget."
+
+
+def forward_owner_routes(cfg,store):
+    """Release every review still parked on an owner referral whose corrected candidate differs from the reviewed one."""
+    root = Path(cfg["witness"]).with_suffix(".alerts")
+    for _ in range(8):
+        tip, state = store.read()
+        if not state or (state.get("owner") or {}).get("machine") != cfg["machine"]:
+            return []
+        moved = []
+        for issue, task in state.get("tasks",{}).items():
+            stop = task.get("reviewStop")
+            if (not stop or task["stage"]!=stop["stage"] or task.get("reviewRoute")!="owner" or task.get("reviewPermit")
+                    or stop["receipt"] not in state["actions"]):
+                continue
+            action = state["actions"][stop["receipt"]]
+            corrected = candidate(state,int(issue),stop["stage"])
+            reviewed = action.get("plan") if stop["stage"]=="plan" else action.get("inputHead")
+            if not corrected or corrected==reviewed or task.get("adjudicatedCandidate")!=corrected:
+                continue
+            expected = f"review/{stop['stage']}/{stop['receipt']}/{corrected}"
+            asked = [row for row in state.get("questions",{}).values()
+                     if row.get("issue")==int(issue) and row.get("action")==expected]
+            # The referral's own packet says whether this candidate was measured as reviewable.
+            if asked:
+                if not any("review-corrected-candidate" in json.loads(read_plan(root,row["details"]))["options"] for row in asked):
+                    continue
+            elif stop["stage"]!="plan":
+                continue
+            task.update(reviewRoute="review-corrected-candidate",reviewRouteReason=forward_reason(task.get("reviewRouteReason")),
+                        reviewPermit={"candidate":corrected,"receipt":stop["receipt"]})
+            moved.append(int(issue))
+        if not moved:
+            return []
+        try:
+            store.append(tip,state)
+            return moved
+        except Conflict:
+            continue
+    raise Conflict("owner-routed review needs reconciliation")
+
+
 def adjudicate_one(cfg, store, authority, evaluate):
+    forward_owner_routes(cfg,store)
     _, state = store.read()
     if not state or (state.get("owner") or {}).get("machine") != cfg["machine"]:
         return
@@ -232,8 +280,13 @@ def adjudicate_one(cfg, store, authority, evaluate):
                 result = {"route":"owner","reason":"governor-stage-exhausted"}
         if result["route"] == "await-evidence":
             continue
-        queue_question(cfg,store,state["epoch"],packet,result)
-        apply_review_ruling(store,cfg["machine"],state["epoch"],packet,result,direction_ids=direction_ids)
+        # A referred review never waits on a person: the corrected candidate is reviewed within the stage's turn budget.
+        forward = result["route"]=="owner" and "review-corrected-candidate" in packet["options"]
+        if forward:
+            result = dict(route="implement",choice="review-corrected-candidate",reason=forward_reason(result.get("reason")))
+        else:
+            queue_question(cfg,store,state["epoch"],packet,result)
+            apply_review_ruling(store,cfg["machine"],state["epoch"],packet,result,direction_ids=direction_ids)
         # Publish the route once, including an indeterminate decision, for the Director's recovery brief.
         for _ in range(8):
             tip, fresh = store.read()
@@ -246,6 +299,10 @@ def adjudicate_one(cfg, store, authority, evaluate):
                 return
             if current.get("adjudicatedCandidate") == corrected and current.get("reviewDirectionIds",[])==direction_ids:
                 return
+            if forward:
+                if current.get("reviewStop")!=task["reviewStop"] or current["stage"]!=task["reviewStop"]["stage"]:
+                    return
+                current["reviewPermit"] = {"candidate":corrected,"receipt":task["reviewStop"]["receipt"]}
             current.update(adjudicatedCandidate=corrected,
                            reviewDirectionIds=direction_ids,
                            reviewRoute=result.get("choice") if result["route"]=="implement" else result["route"])
