@@ -1,0 +1,488 @@
+"""Decide by a Governor ruling every stop that once asked the owner to resume or keep a Task parked.
+
+A turn budget that ran out, a worker that referred its work without a change, a session that ended on its last
+turn: none of these is a product decision. The Task or the existing pull request gives its team slot up, the
+Governor reads what stopped it, and the process carries the ruling out: more turns with a statement of what the
+next turn must do, the referred review comment filed as backlog debt and closed with that reason, or a product
+Question. Rulings are bounded; after them the work is held without a team as a process defect. Nobody is asked."""
+import hashlib
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from .authority import canonical
+from .convergence import CASES,GRANT,RETRY,RULINGS,SOURCE,evaluator,ruling_target,short
+from .dispatch import BudgetExhausted,Refused,check_epoch
+from .journal import Conflict
+from .plans import save_bytes
+
+STOP="stop"
+RESUME_TURNS,DISMISS,PRODUCT,HOLD="resume-with-turns","dismiss-as-debt","ask-product-question","hold-for-process-repair"
+STAGES=("refinement","plan","development","conformance","qa","security","completion","delivery-review")
+WORDS=("referral.json","dispute.md")
+QUESTION=("Work on this %s stopped: %s. Nobody is asked to resume it; choose how it goes on. "
+          +RESUME_TURNS+": more turns can finish it; closure states precisely what the next turn must do differently, "
+          "and it is given to that worker. "
+          +DISMISS+": offered only when the developer referred one review comment as right but outside its file "
+          "scope; the comment is filed as backlog debt and closed with closure as its reason, and the work goes on. "
+          +PRODUCT+": going on needs a product decision the written criteria do not make; closure is the question "
+          "for the product owner. "
+          +HOLD+": none of these can move it; closure states what in the process must be repaired. "
+          "Quote decidingEvidence from one sentence of the evidence that has no quotation mark or line break in it.")
+
+
+def rows(record):
+    return [row for row in record.get("governorRulings",[]) if row["stage"]==STOP]
+
+
+def spent(record,stop):
+    """Whether the bound on rulings for this stop (`stop/task/<receipt>/` or `stop/pr/<pr>-<head>/`) is reached."""
+    done=[row for row in rows(record) if str(row.get("case","")).startswith(stop)]
+    return len([row for row in done if row.get("choice") in (RESUME_TURNS,DISMISS,PRODUCT)])>=RULINGS or len(done)>=CASES
+
+
+def asks_owner(own):
+    """Whether this park would ask its owner to resume it: no answer was given and nothing else carries it."""
+    return bool(own) and not any(own.get(key) for key in ("governor","held","waitsOn","waitsOnTasks","waitsOnFiling","gate"))
+
+
+def task_stop(state,issue,task,own,now):
+    """The stop of a registered Task that the Governor decides, from the stop that would have asked its owner."""
+    asked=own.get("asked") or own["receipt"]
+    count=len(rows(task))
+    receipt=hashlib.sha256(canonical([state["project"],issue,"governor-stop",asked,count])).hexdigest()
+    kept={key:own[key] for key in ("stage","resume","correction","head") if key in own}
+    over=spent(task,f"stop/task/{asked}/")
+    told={} if over or not own.get("noticed") else dict(noticed=True)
+    return dict(kept,receipt=receipt,asked=asked,stopped=own.get("stopped") or own["reason"],at=now,ask=False,governor=STOP,
+                **told,**stop_reason(own.get("stopped") or own["reason"],over,count))
+
+
+def stop_reason(stopped,defect,count):
+    if defect:
+        return dict(reason=f"{stopped}, and {count} Governor cases did not move it",defect=True)
+    return dict(reason=f"{stopped}, and the Governor decides how it goes on")
+
+
+def entry_stop(state,issue,entry,own,now):
+    """The same for an existing pull request. A new `at` makes an Alert that asked about the park stale."""
+    kept={key:own[key] for key in ("pr","head","stage","rejection") if key in own}
+    stopped=own.get("stopped") or own["reason"]
+    over=spent(entry,f"stop/pr/{own['pr']}-{own['head']}/")
+    told={} if over else {key:own[key] for key in ("noticed","quiet") if key in own}
+    return dict(kept,stopped=stopped,at=now,governor=STOP,**told,**stop_reason(stopped,over,len(rows(entry))))
+
+
+def review_loop(state,issue,task):
+    """The delivery review that returned Not Ready on the published head for a criterion it could not verify, after
+    which QA checked the unchanged head again and approved it. Another review of that head would say the same."""
+    published=task.get("publication") or {}
+    reviews=state.get("stages",{}).get(f"{issue}/delivery-review",[])
+    last=state["actions"][reviews[-1]] if reviews else {}
+    if (task.get("stage")!="complete" or task.get("active") or not published.get("head") or last.get("status")!="settled"
+            or last.get("disposition")!="revision-required" or last.get("head")!=published["head"] or not last.get("assessment")):
+        return None
+    again=any(row.get("cause")=="recheck/"+last["id"] and row.get("status")=="settled" and row.get("disposition")=="approved"
+              and row.get("inputHead")==published["head"]
+              for row in (state["actions"][key] for key in state.get("stages",{}).get(f"{issue}/qa",[])))
+    return last if again else None
+
+
+def review_words(cfg,review,*,read=None):
+    """(what the review found, the correction packet for development) from its recorded assessment."""
+    from .plans import read_plan
+    found=json.loads((read or read_plan)(Path(cfg["witness"]).with_suffix(".review-evidence"),review["assessment"]))
+    open_=[row for row in found.get("criteria",[]) if row.get("result")!="passed"]
+    said=" ".join(str(line) for line in found.get("findings",[])) or " ".join(str(row.get("evidence")) for row in open_)
+    packet=dict(gate="delivery-review",issue=review["issue"],pr=found.get("pr"),head=review["head"],receipt=review["id"],
+                assessment=review["assessment"],criteria=open_,findings=found.get("findings",[]))
+    return short(said,1500),save_bytes(Path(cfg["witness"]).with_suffix(".pr-evidence"),canonical(packet))
+
+
+def park_review_loop(state,issue,task,said,correction,now):
+    """Stop a finished Task whose delivery review and QA disagree about an unchanged head: the Governor decides."""
+    review=review_loop(state,issue,task)
+    if not review:
+        return
+    reason=(f"the delivery review returned Not Ready on head {review['head'][:12]} for evidence it could not verify, and QA "
+            f"checked the unchanged head again and approved it. The review found: {said}")
+    task["stage"]="owner-decision"
+    task["ownerDecision"]=dict(task_stop(state,issue,task,dict(stage="delivery-review",resume="development",receipt=review["id"],
+                                                               reason=reason,correction=correction,head=review["head"]),now),noticed=True)
+    if task["ownerDecision"].get("defect"):
+        task["ownerDecision"].pop("noticed")
+    lead=state["actions"].get(state.get("issueTeams",{}).get(str(issue)))
+    if lead and lead["epoch"]==state["epoch"] and lead["status"]!="settled":
+        lead.update(status="settled",disposition="owner-decision")
+
+
+def notice_lines(own):
+    if own.get("defect"):
+        return [f"Product owner: no answer is needed. Work here stopped: {own['reason']}. That is a defect in the "
+                "process: the work is held without a team until the process is repaired."]
+    return [f"Product owner: no answer is needed. Work here stopped: {own['reason']}. The process carries the ruling "
+            "out and the team slot went to other work meanwhile."]
+
+
+def worker_words(cfg,action):
+    """What the worker wrote when it stopped, read as plain text."""
+    from .worker_receipts import action_area
+    for name in WORDS:
+        try:
+            text=(action_area(cfg,action)/"outbox"/name).read_bytes()[:6000].decode("utf-8","replace").strip()
+        except (OSError,Refused):
+            continue
+        if text:
+            return text
+    return None
+
+
+def history(cfg,state,issue,*,words=worker_words,load=None):
+    """Every settled turn of the issue in order, with its verdict, heads, finding and the worker's own words."""
+    from .worker_receipts import load_review
+    load=load or (lambda action:load_review(cfg,action))
+    found=[]
+    for stage in STAGES:
+        for key in state.get("stages",{}).get(f"{issue}/{stage}",[]):
+            action=state["actions"][key]
+            if action.get("status")!="settled":
+                continue
+            row=dict(stage=stage,turn=action.get("ordinal"),verdict=action.get("disposition"),settledAt=action.get("settledAt",0),
+                     **{name:action[name] for name in ("inputHead","head") if action.get(name)})
+            if isinstance(action.get("cause"),str):
+                row["cause"]=action["cause"].split("/")[0]
+            if action.get("finding"):
+                try:
+                    row["finding"]=load(action)
+                except (OSError,ValueError,KeyError):
+                    row["finding"]="the recorded finding could not be read"
+            said=words(cfg,key) if action.get("disposition") in ("referred-to-owner","exhausted") else None
+            if said:
+                row["workerWrote"]=said
+            found.append(row)
+    return sorted(found,key=lambda row:(row["settledAt"],row["stage"],row["turn"] or 0))
+
+
+def referred_thread(cfg,state,issue,entry,*,words=worker_words,load=None):
+    """(the referring turn, the one review comment it referred, its number in that turn's packet), or None."""
+    from .plans import read_plan
+    rows_=state.get("stages",{}).get(f"{issue}/development",[])
+    last=state["actions"][rows_[-1]] if rows_ else {}
+    if (last.get("disposition")!="referred-to-owner" or not last.get("threadRejection")
+            or (last.get("repairPr"),last.get("inputHead"))!=(entry.get("pr"),entry.get("head"))):
+        return None
+    text=words(cfg,last["id"]) or ""
+    try:
+        said=json.loads(text)
+    except ValueError:
+        said=None
+    if not isinstance(said,dict):
+        said=dict(reason=text)
+    try:
+        packet=json.loads((load or (lambda digest:read_plan(Path(cfg["witness"]).with_suffix(".pr-evidence"),digest)))(last["threadRejection"]))
+    except (OSError,ValueError,TypeError,Refused):
+        return None
+    threads=packet.get("threads") if isinstance(packet,dict) else None
+    # The developer names the comment by its number; a turn that was sent one comment can only mean that one.
+    number=said.get("thread") if type(said.get("thread")) is int else 1 if isinstance(threads,list) and len(threads)==1 else None
+    if number is None or not isinstance(threads,list) or not 1<=number<=len(threads) or not threads[number-1].get("thread"):
+        return None
+    return last,threads[number-1],said
+
+
+def last_referral(state,issue,entry):
+    history_=state.get("stages",{}).get(f"{issue}/development",[])
+    last=state["actions"][history_[-1]] if history_ else {}
+    return last if last.get("disposition")=="referred-to-owner" and last.get("inputHead")==entry.get("head") else None
+
+
+def case(cfg,state,issue,record,own,*,entry=False,words=worker_words,load=None,thread=referred_thread):
+    """The Governor case for one stop, assembled from the journal."""
+    told=history(cfg,state,issue,words=words,load=load)
+    criteria=list(record.get("criteria") or next((state["actions"][key]["criteria"] for key in
+                  reversed(state.get("stages",{}).get(f"{issue}/development",[])) if state["actions"][key].get("criteria")),[])
+                  or [f"Deliver the written criteria of Task #{issue}."])
+    subject=f"pull request #{own['pr']} of Task #{issue}" if entry else f"Task #{issue}"
+    facts=dict(question=QUESTION%(subject,own["stopped"]),writtenCriteria=criteria,stop=dict(stage=own["stage"],reason=own["stopped"]),
+               turns=told,priorRulings=[{key:row[key] for key in ("case","choice","statement","reason") if key in row}
+                                        for row in rows(record)])
+    options=[RESUME_TURNS,PRODUCT,HOLD]
+    referred=thread(cfg,state,issue,record) if entry else None
+    if referred:
+        options.insert(1,DISMISS)
+        facts["referredComment"]=dict(path=referred[1].get("path"),line=referred[1].get("line"),
+                                      comment=short(referred[1].get("body") or referred[2].get("comment"),3000),
+                                      developerReason=short(referred[2].get("reason"),3000))
+    if entry:
+        facts["pullRequest"]=dict(number=own["pr"],head=own["head"],
+                                  openComments=[{key:row.get(key) for key in ("path","line","author")}
+                                                for row in state.get("reviewThreads",{}).get(str(own["pr"]),{}).get("threads",[])])
+    text=json.dumps(facts,sort_keys=True,ensure_ascii=False)
+    asked=own.get("asked") or f"{own['pr']}-{own['head']}"
+    return dict(project=cfg["project"],issue=issue,action=f"stop/{'pr' if entry else 'task'}/{asked}/{len(rows(record))}",
+                risk="medium",category="implementation",options=options,
+                nextActors=["developer","reviewer","architect","product-owner"],criteria=criteria,evidence=text,
+                measurement=hashlib.sha256(text.encode()).hexdigest())
+
+
+def ruling_row(packet,result,now):
+    row=dict(stage=STOP,case=packet["action"],at=now)
+    if result.get("route")=="implement" and result.get("choice") in packet["options"] and result["choice"]!=HOLD:
+        row.update(choice=result["choice"],criterion=result["criterion"],statement=" ".join(result["closure"].split()))
+    elif result.get("route")=="implement":
+        row.update(choice=HOLD,reason=" ".join(str(result.get("closure") or "the Governor held it").split()))
+    else:
+        row["reason"]=result.get("reason") or "the Governor returned no ruling"
+    return row
+
+
+def question_row(cfg,state,issue,parent,row,stopped):
+    """Queue the Governor's product Question for filing and return its identity."""
+    report=dict(parent=parent,title=short(f"Task #{issue}: {row['statement']}",200),
+                body=(f"### Question\n{short(row['statement'],3000)}\n\n### Why it matters\nWork on Task #{issue} stopped: "
+                      f"{short(stopped,1500)}. Going on needs this decision.\n\n### Options\n- Yes.\n- No; it becomes "
+                      "separate backlog work."))
+    digest=save_bytes(Path(cfg["witness"]).with_suffix(".incidental-evidence"),canonical(report))
+    identity=hashlib.sha256(canonical([issue,digest])).hexdigest()
+    state.setdefault("productQuestions",{}).setdefault(identity,dict(issue=issue,source=SOURCE+row["case"],status="pending",digest=digest))
+    return identity
+
+
+def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
+    """Carry one ruling out for a registered Task, once, while its case is still the open one."""
+    from .owner_stop import resume
+    for _ in range(8):
+        tip,state=store.read()
+        check_epoch(state,epoch)
+        task=state.get("tasks",{}).get(str(issue)) or {}
+        own=task.get("ownerDecision") or {}
+        if (task.get("stage")!="owner-decision" or own.get("governor")!=STOP or own.get("defect") or own.get("productQuestion")
+                or packet["action"]!=f"stop/task/{own['asked']}/{len(rows(task))}"):
+            return None
+        row=ruling_row(packet,result,now)
+        if row.get("choice")==PRODUCT and parent is None:
+            row=dict(stage=STOP,case=packet["action"],at=now,reason="the Task's parent could not be read to file the product Question")
+        task.setdefault("governorRulings",[]).append(row)
+        if row.get("choice")==RESUME_TURNS:
+            stage=own.get("resume",own["stage"])
+            resume(state,issue,task,grant=GRANT)
+            # A ruling is no owner's answer: the Task joins the slot queue in the order of its wait.
+            task.pop("slotResumed",None)
+            task.update(slotWait=now,governorBinding=dict(issue=issue,stage=stage,receipt=own["asked"],case=row["case"],
+                        criterion=row["criterion"],statement=row["statement"],at=now,kind=STOP))
+            if own.get("correction"):
+                # The stop was a delivery review's finding: it goes to development as the correction of that head.
+                task.update(correction=own["correction"],gateCorrection=dict(head=own["head"],digest=own["correction"]))
+        elif row.get("choice")==PRODUCT:
+            own.update(productQuestion=question_row(cfg,state,issue,parent,row,own["stopped"]),
+                       reason="the Governor raised a product Question that is being filed")
+        else:
+            task["ownerDecision"]=task_stop(state,issue,task,own,now)
+        try:
+            store.append(tip,state)
+            return row
+        except Conflict:
+            continue
+    raise Conflict("Governor ruling needs journal reconciliation")
+
+
+def release_entry(state,issue,entry,row,now):
+    """Return an existing pull request to delivery with the granted turns, in the slot queue by its wait."""
+    from .owner_park import resume_turns
+    head=entry["head"]
+    referral=last_referral(state,issue,entry)
+    resume_turns(state,issue,entry,grant=GRANT)
+    entry.update(slotWait=now)
+    entry.pop("slotResumed",None)
+    if referral:
+        # The referral is decided: it no longer closes the head, and its correction is sent again.
+        entry["ruledReferral"]=referral["id"]
+    if row.get("statement"):
+        entry["governorBinding"]=dict(case=row["case"],statement=row["statement"],head=head,at=now)
+    entry["row"]=dict(entry.get("row") or {},resumedHead=head,resumedBy=row["case"])
+
+
+def apply_entry(cfg,store,epoch,issue,packet,result,now,*,debt=None):
+    """Carry one ruling out for an existing pull request. `debt` is the filed observation of a dismissed comment."""
+    for _ in range(8):
+        tip,state=store.read()
+        check_epoch(state,epoch)
+        entry=state.get("migrationInventory",{}).get(str(issue)) or {}
+        own=entry.get("ownerDecision") or {}
+        if (own.get("governor")!=STOP or own.get("defect") or own.get("productQuestion") or str(issue) in state.get("tasks",{})
+                or (own.get("pr"),own.get("head"))!=(entry.get("pr"),entry.get("head"))
+                or packet["action"]!=f"stop/pr/{own['pr']}-{own['head']}/{len(rows(entry))}"):
+            return None
+        row=ruling_row(packet,result,now)
+        parent=(entry.get("row") or {}).get("parent")
+        if row.get("choice")==PRODUCT and type(parent) is not int:
+            row=dict(stage=STOP,case=packet["action"],at=now,reason="the Task has no recorded parent to file the product Question under")
+        if row.get("choice")==DISMISS and debt is None:
+            row=dict(stage=STOP,case=packet["action"],at=now,reason="the referred comment could not be closed")
+        entry.setdefault("governorRulings",[]).append(row)
+        if row.get("choice")==DISMISS:
+            findings=state.setdefault("incidentalFindings",{})
+            digest=save_bytes(Path(cfg["witness"]).with_suffix(".incidental-evidence"),canonical(debt))
+            row["debt"]=hashlib.sha256(canonical([issue,digest])).hexdigest()
+            findings.setdefault(row["debt"],dict(issue=issue,source=SOURCE+row["case"],status="awaiting-architect",digest=digest))
+        if row.get("choice") in (RESUME_TURNS,DISMISS):
+            release_entry(state,issue,entry,row,now)
+        elif row.get("choice")==PRODUCT:
+            own.update(productQuestion=question_row(cfg,state,issue,parent,row,own["stopped"]),
+                       reason="the Governor raised a product Question that is being filed")
+        else:
+            entry["ownerDecision"]=entry_stop(state,issue,entry,own,now)
+        try:
+            store.append(tip,state)
+            return row
+        except Conflict:
+            continue
+    raise Conflict("Governor ruling needs journal reconciliation")
+
+
+def debt_report(issue,pr,comment,statement):
+    return dict(title=short(f"Review comment on PR #{pr} outside the developer's file scope: {comment.get('comment')}",200),
+                observed=(f"A review comment on PR #{pr} of Task #{issue} at {comment.get('path')}:{comment.get('line')} says: "
+                          f"{short(comment.get('comment'),3000)} The developer answered: {short(comment.get('developerReason'),3000)}"),
+                outcome="Decide this as its own backlog work: "+short(statement,2000))
+
+
+def close_comment(binding,pr,head,thread,text,fence=lambda:None,*,read=None):
+    """Reply to one review comment with the ruling and resolve it. False when it left this open pull request head."""
+    from .security_threads import RESOLVE,TAIL
+    from .tracker import query
+    read=read or query
+    reply=read(["api","graphql","-f","query="+TAIL,"-f","id="+thread])
+    node=(reply.get("data") or {}).get("node") or {}
+    pull=node.get("pullRequest") or {}
+    opened=((node.get("first") or {}).get("nodes") or [{}])[0]
+    latest=((node.get("last") or {}).get("nodes") or [{}])[0]
+    if (reply.get("errors") or node.get("id")!=thread or pull.get("number")!=pr or pull.get("state")!="OPEN"
+            or pull.get("headRefOid")!=head or not opened.get("fullDatabaseId")):
+        return False
+    if not node["isResolved"]:
+        fence()
+        body=f"Governor ruling for this pull request at {head[:12]}: {text} The comment is filed as backlog debt."
+        if latest.get("body")!=body:
+            read(["api","--method","POST",f'repos/{binding["slug"]}/pulls/{pr}/comments/{opened["fullDatabaseId"]}/replies',
+                  "-f","body="+body])
+        if read(["api","graphql","-f","query="+RESOLVE,"-f","id="+thread]).get("errors"):
+            raise Refused("a ruled review comment could not be resolved")
+    return True
+
+
+def question_closed(binding,number,*,read=None):
+    from .tracker import query
+    return (read or query)(["api",f"repos/{binding['slug']}/issues/{number}"]).get("state")=="closed"
+
+
+def waits(record,clock):
+    """Whether the next case must wait: the Governor returned the last one without a ruling a moment ago."""
+    done=rows(record)
+    return bool(done) and not done[-1].get("choice") and clock()-done[-1]["at"]<RETRY
+
+
+def decide(cfg,store,state,authority,evaluate,target,packet):
+    from .governor import decide_case
+    try:
+        return decide_case(store,cfg["machine"],state["epoch"],packet,authority,cfg["governorEvidence"],evaluate,target=target)
+    except BudgetExhausted:
+        return dict(route="owner",reason="the Governor's own turns for this Task are used up")
+
+
+def said(key,row):
+    print(f"{key} Governor ruling on its stop: "+(row.get("choice") or "none")+(", "+row["reason"] if row.get("reason") else ""),
+          file=sys.stderr,flush=True)
+
+
+def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,binding=None,build=case,close=close_comment,
+         closed=question_closed,thread=referred_thread):
+    """Open and carry out the Governor case of every stop that has no open review finding."""
+    from .convergence import default_parent
+    _,state=store.read()
+    if not state or (state.get("owner") or {}).get("machine")!=cfg["machine"]:
+        return
+    target=ruling_target(cfg)
+    evaluate=evaluate or evaluator(cfg,authority,target)
+    for key,task in state.get("tasks",{}).items():
+        own=task.get("ownerDecision") or {}
+        if (task.get("stage")!="owner-decision" or own.get("governor")!=STOP or own.get("defect") or own.get("productQuestion")
+                or key in state.get("landedTasks",{}) or waits(task,clock)):
+            continue
+        issue=int(key)
+        try:
+            packet=build(cfg,state,issue,task,own)
+            result=decide(cfg,store,state,authority,evaluate,target,packet)
+            if result["route"]=="await-evidence":
+                continue
+            above=None
+            if result.get("choice")==PRODUCT:
+                try:
+                    above=(parent or default_parent(cfg))(issue)
+                except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError):
+                    above=None
+            row=apply_task(cfg,store,state["epoch"],issue,packet,result,int(clock()),parent=above)
+            if row:
+                said(f"Task #{key}",row)
+        except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+            print(f"Task #{key} Governor ruling pending: {type(error).__name__}: {' '.join(str(error).split())[:300]}",
+                  file=sys.stderr,flush=True)
+    for key,entry in state.get("migrationInventory",{}).items():
+        own=entry.get("ownerDecision") or {}
+        if (own.get("governor")!=STOP or own.get("defect") or key in state.get("tasks",{}) or key in state.get("landedTasks",{})
+                or (own.get("pr"),own.get("head"))!=(entry.get("pr"),entry.get("head"))):
+            continue
+        issue=int(key)
+        try:
+            bound=binding or _binding(cfg)
+            if own.get("productQuestion"):
+                asked=state.get("productQuestions",{}).get(own["productQuestion"]) or {}
+                if asked.get("status")=="filed" and asked.get("number") and clock()-own.get("checkedAt",0)>=300:
+                    answered=closed(bound,asked["number"])
+                    _answered(store,state["epoch"],key,int(clock()),answered)
+                continue
+            if waits(entry,clock):
+                continue
+            packet=build(cfg,state,issue,entry,own,entry=True,thread=thread)
+            result=decide(cfg,store,state,authority,evaluate,target,packet)
+            if result["route"]=="await-evidence":
+                continue
+            debt=None
+            if result.get("route")=="implement" and result.get("choice")==DISMISS:
+                comment=json.loads(packet["evidence"])["referredComment"]
+                found=thread(cfg,state,issue,entry)
+                if found and close(bound,own["pr"],own["head"],found[1]["thread"]," ".join(result["closure"].split())):
+                    debt=debt_report(issue,own["pr"],comment,result["closure"])
+            row=apply_entry(cfg,store,state["epoch"],issue,packet,result,int(clock()),debt=debt)
+            if row:
+                said(f"Existing PR #{own['pr']} (Task #{key})",row)
+        except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+            print(f"Existing Task #{key} Governor ruling pending: {type(error).__name__}: {' '.join(str(error).split())[:300]}",
+                  file=sys.stderr,flush=True)
+
+
+def _binding(cfg):
+    from .config import project_binding
+    return project_binding(cfg["worktree"])
+
+
+def _answered(store,epoch,key,now,answered):
+    """Once the owner closed the Governor's Question, the existing pull request goes on; until then it is checked again."""
+    for _ in range(8):
+        tip,state=store.read()
+        check_epoch(state,epoch)
+        entry=state.get("migrationInventory",{}).get(key) or {}
+        own=entry.get("ownerDecision") or {}
+        if not own.get("productQuestion"):
+            return
+        if answered:
+            release_entry(state,int(key),entry,dict(case=own["productQuestion"]),now)
+        else:
+            own["checkedAt"]=now
+        try:
+            store.append(tip,state)
+            return
+        except Conflict:
+            continue

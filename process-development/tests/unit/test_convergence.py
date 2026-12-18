@@ -83,11 +83,12 @@ class StopTests(unittest.TestCase):
             owner_stop.forward_or_park(state, 7, state["tasks"]["7"], 9)
             own = state["tasks"]["7"]["ownerDecision"]
             self.assertEqual((own["stage"], own["resume"], own["governor"], own["ask"]), ("qa", "qa", "q5", False))
-        with self.subTest("a stage that ran out without a review finding still asks the owner"):
+        with self.subTest("a stage that ran out without a review finding is the Governor's stop case, not the owner's"):
             state = qa_spent()
             state["actions"]["q5"].pop("finding")
             owner_stop.forward_or_park(state, 7, state["tasks"]["7"], 9)
-            self.assertEqual(state["tasks"]["7"]["ownerDecision"]["reason"], "the qa turn budget is used up")
+            own = state["tasks"]["7"]["ownerDecision"]
+            self.assertEqual((own["stopped"], own["governor"], own["ask"]), ("the qa turn budget is used up", "stop", False))
 
     def test_a_park_that_asked_the_owner_about_turns_is_withdrawn_for_a_ruling(self):
         state = spent()
@@ -134,6 +135,12 @@ class RulingTests(unittest.TestCase):
         convergence.check_review_finding(cfg, store.state, review, FINDING)
         told = convergence.brief_lines(cfg, store.state, task, dict(issue=7, stage="development"))
         self.assertIn("What must be true: The FAT64 dSYM is uploaded.", told)
+        with self.subTest("a ruling on a stop without a finding tells every worker what the turn must do"):
+            bound.update(kind="stop", statement="Rename the header.")
+            self.assertIn("What this turn must do: Rename the header.",
+                          convergence.brief_lines(cfg, store.state, task, dict(issue=7, stage="development")))
+            convergence.check_review_finding(cfg, store.state, review, dict(FINDING, criterion="AC2"))
+            bound.pop("kind")
         with self.subTest("the binding ends when the review approves"):
             store.state["actions"]["c2"] = dict(review, status="settled", disposition="approved", settledAt=30)
             store.state["stages"]["7/conformance"].append("c2")

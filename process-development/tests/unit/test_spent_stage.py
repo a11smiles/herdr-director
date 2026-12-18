@@ -48,19 +48,20 @@ class SpentStageTests(unittest.TestCase):
         self.assertEqual(finding_summary(dict(observed="word " * 100), limit=20), "word word word word (shortened)")
         self.assertEqual(finding_summary("x"), "")
 
-    def test_the_task_is_parked_told_and_asked_in_one_line_and_resumes_at_its_review_stage(self):
+    def test_the_task_is_parked_for_the_governor_and_resumes_at_its_review_stage(self):
         state = spent()
         task = state["tasks"]["7"]
-        # A review that left no recorded finding has nothing for the Governor to rule on: its owner is asked.
+        # A review that left no recorded finding still goes to the Governor, as a stop without a finding.
         state["actions"]["c1"].pop("finding")
         with patch("kit.runtime.director_channel.correction_for_head", return_value=dict(id="c1")):
             route_spent(state, 7, task, 9, "Referer keeps the name.")
         own = task["ownerDecision"]
-        self.assertEqual((task["stage"], own["stage"], own["resume"], own["receipt"], own["ask"]),
-                         ("owner-decision", "development", "conformance", "c1", True))
-        self.assertEqual(own["reason"], "the development turn budget is used up and the conformance review still has an "
-                                        "open finding: Referer keeps the name")
+        self.assertEqual((task["stage"], own["stage"], own["resume"], own["asked"], own["governor"], own["ask"]),
+                         ("owner-decision", "development", "conformance", "c1", "stop", False))
+        self.assertEqual(own["stopped"], "the development turn budget is used up and the conformance review still has an "
+                                         "open finding: Referer keeps the name")
         self.assertEqual((state["actions"]["lead"]["status"], state["actions"]["lead"]["disposition"]), ("settled", "owner-decision"))
+        own = dict(stage="development", resume="conformance", receipt="c1", reason=own["stopped"])
         packet = owner_stop.packet(state, 7, task, own)
         title, text = question_text(dict(issue=7), dict(packet, reason="Task #7 is parked: " + own["reason"]), None)
         self.assertNotIn("\n", title + text)

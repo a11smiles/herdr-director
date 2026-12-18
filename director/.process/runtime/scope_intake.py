@@ -485,7 +485,8 @@ def consider_row(ctx,row):
         from .owner_park import parked
         if parked(previous) and previous.get("row")==row and not ctx.refresh_pr:
             # An existing PR that waits for its owner is passed over until its head or its row moves.
-            ctx.passes(issue,f"PR #{previous.get('pr')} waits for its owner ({previous['ownerDecision'].get('reason')})")
+            waited="the process" if previous["ownerDecision"].get("governor") else "its owner"
+            ctx.passes(issue,f"PR #{previous.get('pr')} waits for {waited} ({previous['ownerDecision'].get('reason')})")
             return None
         if ctx.origin and row["status"]=="Not Ready" and needs_qa_dispatch(ctx.initial,issue,previous):
             return reconcile_scope(ctx,row,task,criteria)

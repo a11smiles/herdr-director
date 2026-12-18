@@ -114,6 +114,9 @@ def owed_ruling(state,issue,task,now):
         return None
     last=None if task.get("spentStage") else stopping_action(state,issue,task)
     own=ruling_stop(state,issue,task,last,now)
+    if not own and task["ownerDecision"].get("ask"):
+        from .stop_rulings import task_stop
+        own=task_stop(state,issue,task,task["ownerDecision"],now)
     # The issue carries a notice that asked for an answer: the new one says none is needed.
     return own and {key:value for key,value in own.items() if key!="noticed"}
 
@@ -128,6 +131,9 @@ def reroute(state,issue,task,now):
 
 
 def notice_lines(own):
+    if own.get("governor")=="stop":
+        from .stop_rulings import notice_lines as stop_lines
+        return stop_lines(own)
     if own.get("defect"):
         return [f"Product owner: no answer is needed. On this Task {own['reason']}. That is a defect in the process: "
                 "the Task is held without a team until the process is repaired."]
@@ -249,7 +255,7 @@ def check_review_finding(cfg,state,action,finding,*,scope=approval_scope):
     task=state.get("tasks",{}).get(str(action["issue"])) or {}
     rows=finding.get("findings") if isinstance(finding,dict) and isinstance(finding.get("findings"),list) else [finding]
     bound=binding(state,task,action["stage"])
-    if bound and any(isinstance(row,dict) and row.get("criterion")!=bound["criterion"] for row in rows):
+    if bound and bound.get("kind")!="stop" and any(isinstance(row,dict) and row.get("criterion")!=bound["criterion"] for row in rows):
         raise Refused(f"a Governor ruling binds this {action['stage']} review to one statement: {bound['statement']} "
                       f"Judge only that, under the criterion \"{bound['criterion']}\". Approve when it holds and report "
                       "anything else as an incidental finding")
@@ -271,8 +277,10 @@ def brief_lines(cfg,state,task,action,*,scope=approval_scope):
     """What a worker of the loop is told about a binding ruling and about work its stage already approved."""
     stage=action["stage"]
     text=""
-    bound=next((row for name in REVIEWS if (row:=binding(state,task,name))),None)
-    if bound and stage in ("development",bound["stage"]):
+    bound=binding(state,task,(task.get("governorBinding") or {}).get("stage"))
+    if bound and bound.get("kind")=="stop":
+        text+=f"\nA Governor ruling returned this Task to work. What this turn must do: {bound['statement']}"
+    elif bound and stage in ("development",bound["stage"]):
         text+=(f"\nA Governor ruling binds this correction loop. What must be true: {bound['statement']} "
                f"It is judged under the criterion \"{bound['criterion']}\". "
                +("Deliver exactly that." if stage=="development" else
@@ -560,6 +568,9 @@ def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,packet=
         try:
             if own.get("productQuestion"):
                 hand_to_question(cfg,store,state["epoch"],issue,int(clock()))
+                continue
+            if own["governor"]=="stop":
+                # A stop with no open review finding has its own case (stop_rulings).
                 continue
             review=state["actions"][own["governor"]]
             rows=stage_rulings(task,review["stage"])

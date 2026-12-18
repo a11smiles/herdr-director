@@ -593,6 +593,9 @@ def delegate_thread_repair(channel,issue,*,comments=None):
                "message. Settle referred-to-owner only when a comment is right and cannot be corrected inside the "
                "file scope at all, with the comment and the reason. A check, tool, SDK, service or network missing "
                "from this worker is never that case.")
+        ruled=pull.get("governorBinding") or {}
+        if ruled.get("head")==pull["head"]:
+            brief+=" A Governor ruling returned this pull request to work. What this turn must do: "+ruled["statement"]
         brief+=commit_instructions(action.get("deliveryLane"),issue)
         command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         numbered=[dict(row,number=index) for index,row in enumerate(threads,1)]

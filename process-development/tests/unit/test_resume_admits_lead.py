@@ -20,7 +20,7 @@ class ResumeAdmitsLeadTests(unittest.TestCase):
         old = "a" * 64
         state["actions"][old] = dict(state["actions"].pop("lead"), id=old)
         state["issueTeams"]["7"] = old
-        # A stop with no recorded review finding is the owner's to answer; one with a finding goes to the Governor.
+        # A stop with no recorded review finding goes to the Governor as well; its ruling resumes the Task.
         state["actions"]["c1"].pop("finding")
         with patch("kit.runtime.director_channel.correction_for_head", return_value=dict(id="c1")):
             owner_stop.advance({}, channel_store(state), None, state, lambda: True, post=Mock(), ask=Mock())
@@ -33,8 +33,7 @@ class ResumeAdmitsLeadTests(unittest.TestCase):
         # parked: no lead is serviced
         issue_team.service(channel)
         channel.mailboxes.submit.assert_not_called()
-        owner_stop.apply(state, dict(issue=7), dict(action="owner-stop/c1", options=[owner_stop.RESUME, owner_stop.HOLD]),
-                         task, owner_stop.RESUME)
+        owner_stop.resume(state, 7, task)
         self.assertEqual((task["stage"], state["actions"][old]["disposition"]), ("conformance", "interrupted"))
         # resumed: the next pass services the released lead, which is replaced through the normal admission
         issue_team.service(channel)

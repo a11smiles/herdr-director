@@ -79,6 +79,34 @@ def owned_sections(body):
     return text.rstrip(),[line for line in kept.splitlines() if line.strip()],tail
 
 
+LANE_LINE=re.compile(r"(?i)^\s*Lane:")
+
+
+def without_lane(kept):
+    """Kept edits without a Lane line: the lane is the metadata writer's own line in the handoff text, and a second
+    one below it makes the description invalid."""
+    return [line for line in kept if not LANE_LINE.match(line)]
+
+
+def repaired_description(body):
+    """The description with a Lane line the process kept by mistake removed, or None when there is none."""
+    text,kept,block=owned_sections(body)
+    if kept==without_lane(kept) or not any(LANE_LINE.match(line) for line in text.splitlines()):
+        return None
+    return join_sections(text,without_lane(kept),block)
+
+
+def repair_description(binding,pr,*,read=None,update=None):
+    """Remove the process's own duplicate Lane line from a published description. True when it was rewritten."""
+    from .tracker import query
+    body=(read or (lambda:query(["api",f'repos/{binding["slug"]}/pulls/{pr}']).get("body") or ""))()
+    repaired=repaired_description(body)
+    if repaired is None:
+        return False
+    (update or update_description)(binding,pr,repaired)
+    return True
+
+
 def join_sections(text,kept,block):
     return "\n\n".join(part for part in (text,"\n".join([KEPT,*kept]) if kept else "",block) if part)
 
@@ -118,7 +146,8 @@ def amend_description(current,original,proposed,keep=""):
         signed=set(before.splitlines())|set(after.splitlines())|set(kept)
         kept=kept+[line for line in dict.fromkeys(text.splitlines()) if line.strip() and line not in signed]
         merged=after
-    return join_sections(merged,kept,revised or block)
+    return join_sections(merged,without_lane(kept) if any(LANE_LINE.match(line) for line in merged.splitlines()) else kept,
+                         revised or block)
 
 
 def update_description(binding,pr,text):

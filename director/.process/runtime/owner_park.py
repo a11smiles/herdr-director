@@ -48,7 +48,8 @@ def closed_stage(state,issue,entry):
         return None
     from .review_repair import thread_turn_due
     if thread_turn_due(state,issue,entry):
-        # Review comments nobody has been sent yet get their one development turn before anything parks the PR.
+        # Review comments nobody has been sent yet get their one development turn before anything parks the PR. Once
+        # that turn is used for this head, comments still owed with no turn left stop it for the Governor.
         return None
     if referred(state,issue,entry,"development"):
         # A correction of this head that its developer referred (failed hosted checks it cannot correct in scope, a
@@ -71,7 +72,7 @@ def unfounded(state,issue,entry):
     from .review_repair import thread_turn_due
     if thread_turn_due(state,issue,entry):
         return True
-    return own.get("reason")==LIMIT and closed_stage(state,issue,{key:value for key,value in entry.items() if key!="ownerDecision"}) is None
+    return (own.get("reason")==LIMIT or "turn budget is used up" in str(own.get("stopped"))) and closed_stage(state,issue,{key:value for key,value in entry.items() if key!="ownerDecision"}) is None
 
 
 def referred(state,issue,entry,stage):
@@ -83,6 +84,9 @@ def referred(state,issue,entry,stage):
         # A hosted check the developer referred is the owner's only once the process measured the failure as the
         # pull request's own. A test failing outside the diff is run again or waits on its debt Task instead.
         return False
+    if last.get("id") and last["id"]==entry.get("ruledReferral"):
+        # A Governor ruling decided this referral: its correction is sent again within the turns the ruling gave.
+        return False
     return (stage=="development" and last.get("status")=="settled" and last.get("disposition")=="referred-to-owner"
             and (last.get("repairPr"),last.get("inputHead"))==(entry.get("pr"),entry.get("head")))
 
@@ -93,8 +97,8 @@ def last_rejection(state,issue):
     return max(rows,key=lambda row:row.get("settledAt",0)) if rows else None
 
 
-def resume_turns(state,issue,entry):
-    """Give every used-up stage of a resumed existing PR five more turns and drop its park."""
+def resume_turns(state,issue,entry,*,grant=5):
+    """Give every used-up stage of a resumed existing PR `grant` more turns and drop its park."""
     entry.pop("ownerDecision",None)
     turns=dict(entry.get("ownerTurns",{}))
     for stage in WORK:
@@ -102,13 +106,16 @@ def resume_turns(state,issue,entry):
             used=turns_used(state,f"{issue}/{stage}")+state.get("nativeReviewCharges",{}).get(f"{issue}/{stage}",0)
             frozen=entry.get("registration",{}).get("historyBaseline")
             base=frozen["remaining"].get(stage,0) if frozen else 5
-            turns[stage]=max(turns.get(stage,0),used+5-base)
+            turns[stage]=max(turns.get(stage,0),used+grant-base)
     if turns:
         entry["ownerTurns"]=turns
 
 
 def notice(entry,own,rejection):
     head=own["head"]
+    if own.get("governor"):
+        from .stop_rulings import notice_lines
+        return "\n".join([MARK%(own["pr"],head),"",*notice_lines(own)])
     lines=[MARK%(own["pr"],head),"",
            f"Product owner: work on PR #{own['pr']} stopped at `{head[:12]}`. "+
            (f"The {own['stage']} turn budget for this Task is used up ({own['reason']})." if own["reason"]==LIMIT
@@ -212,7 +219,8 @@ def _write(store,snapshot,enabled,key,entry,change):
 
 def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=live_head,clock=time.time,ask=ask_owner,
                    state_of=None):
-    """Park each existing PR that has no turns left, tell its owner once, and resume one whose head moved."""
+    """Park each existing PR that has no turns left for a Governor ruling, and resume one whose head moved."""
+    from .stop_rulings import asks_owner,entry_stop
     changed=False
     for key,entry in snapshot.get("migrationInventory",{}).items():
         if (entry.get("next")!="resume-existing-pr" or not entry.get("pr") or key in snapshot.get("tasks",{})
@@ -269,11 +277,24 @@ def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=li
                                   f"({turns_used(snapshot,key+'/'+own['stage'])} used); a launch that never started is not a turn",
                                   file=sys.stderr,flush=True)
                     continue
-                if not own.get("noticed"):
+                if asks_owner(own):
+                    # Parked by a release that asked the owner to resume it: the question is withdrawn and the
+                    # Governor decides how it goes on.
+                    def withdraw(state,live):
+                        asked={name:value for name,value in live["ownerDecision"].items() if name not in ("noticed","alert")}
+                        if asked.get("reason")==LIMIT:
+                            asked["reason"]=f"the {asked['stage']} turn budget is used up"
+                        live["ownerDecision"]=dict(entry_stop(state,issue,live,asked,int(clock())),quiet=True)
+                    changed|=_write(store,snapshot,enabled,key,entry,withdraw)
+                    continue
+                if own.get("defect") and not own.get("noticed"):
+                    print(f"Existing Task #{key} has no admissible next step at {own['stage']}: {own['reason']}. "
+                          "This is a defect in the process",file=sys.stderr,flush=True)
+                if not own.get("noticed") and (own.get("defect") or not own.get("quiet")):
                     post(binding,issue,notice(entry,own,snapshot["actions"].get(own.get("rejection"))))
                     changed|=_write(store,snapshot,enabled,key,entry,lambda state,live:live["ownerDecision"].update(noticed=True))
                 else:
-                    if not own.get("alert"):
+                    if not own.get("alert") and not own.get("governor"):
                         # A park is never only a comment on the issue: its owner is asked once in Herdr as well.
                         question=ask(cfg,store,snapshot,issue,own)
                         if question:
@@ -319,10 +340,18 @@ def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=li
                     changed|=_write(store,snapshot,enabled,key,entry,lambda state,live:live.update(slotWait=int(clock())))
                 continue
             rejection=last_rejection(snapshot,issue)
+            from .review_repair import owed_threads
+            from .review_threads import recorded
+            comments=recorded(snapshot,entry["pr"],entry["head"]) if owed_threads(snapshot,issue,entry) else []
             def park(state,live):
-                live["ownerDecision"]=dict(pr=entry["pr"],head=entry["head"],stage=stage,
-                                           reason=REFERRED if referred(state,issue,entry,stage) else LIMIT,
-                                           at=int(clock()),**({"rejection":rejection["id"]} if rejection else {}))
+                asked=dict(pr=entry["pr"],head=entry["head"],stage=stage,
+                           reason=(REFERRED if referred(state,issue,entry,stage) else
+                                   f"the {stage} turn budget is used up"+(
+                                       f" and {len(comments)} review comments on this head are still open after the "
+                                       "turn they were owed" if comments else "")),
+                           at=int(clock()),**({"rejection":rejection["id"]} if rejection else {}))
+                # No park asks its owner to resume it: the Governor decides how it goes on.
+                live["ownerDecision"]=dict(entry_stop(state,issue,live,asked,int(clock())),quiet=True)
                 lead=state["actions"].get(state.get("issueTeams",{}).get(key))
                 if lead and lead["epoch"]==state["epoch"] and lead["status"]!="settled":
                     lead.update(status="settled",disposition="owner-decision")
