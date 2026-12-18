@@ -32,7 +32,7 @@ class SettleHistoryTests(unittest.TestCase):
         self.assertEqual((settled["counts"], settled["exit"], settled["manual"]),
                          (dict(VERIFIED=3, FAILED=4, UNVERIFIABLE=1), 2, [7]))
         clean = tp.settle_history(dict(claims=claims[:2], counts={}, manual=[], exit=2), record)
-        self.assertEqual((clean["exit"], clean["counts"]["FAILED"], tp.script_verdict(dict(report=clean))), (0, 0, True))
+        self.assertEqual((clean["exit"], clean["counts"]["FAILED"], clean["manual"]), (0, 0, []))
         bare = dict(required=True, exit=0, manual=[], counts={})
         self.assertIs(tp.settle_history(bare, {"train": "t"}), bare)
 
