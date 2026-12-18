@@ -44,6 +44,10 @@ def closed_stage(state,issue,entry):
     if any(row["issue"]==issue and row["stage"] in WORK and row["status"]!="settled" and row.get("epoch")==state["epoch"]
            for row in state["actions"].values()):
         return None
+    if referred(state,issue,entry,"development"):
+        # A correction of this head that its developer referred (failed hosted checks it cannot correct in scope, a
+        # merge that needs a product decision) has no further turn to take, whatever stage the head needs next.
+        return "development"
     stage=needed_stage(state,issue,entry)
     if not stage:
         return None

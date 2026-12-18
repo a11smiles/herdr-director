@@ -318,6 +318,14 @@ def team_status(channel,state,issue):
     if (not next_action and stage in {"await-publication-verification","security"} and not task
             and prior.get("completionCheck",{}).get("next")=="resolve-existing-pr-gates"):
         next_action=prior["completionCheck"]
+    refusal=prior.get("verificationRefusal") or {}
+    from .migration_completion import REFUSALS
+    if (not next_action and not task and stage=="await-publication-verification" and refusal.get("count",0)>=REFUSALS
+            and refusal.get("head")==prior.get("head")):
+        next_action=dict(next="resolve-existing-pr-verification",issue=issue,pr=prior.get("pr"),head=prior.get("head"),
+                         reason=f"The process could not verify PR #{prior.get('pr')} for completion {REFUSALS} times: "
+                                f"{refusal['reason']}. Read it, correct what it names on the Task or the PR, or report it "
+                                "to the Director as a blocker; the process measures the PR again by itself.")
     from .workflow import carried_review
     carried=carried_review(state,issue,task) if task else None
     if not next_action and carried:
