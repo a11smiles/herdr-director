@@ -196,27 +196,33 @@ class ExistingPrStopTests(unittest.TestCase):
 
 
 class ProcessOwedStageTests(unittest.TestCase):
-    def test_comments_owed_with_no_development_turn_left_stop_for_the_governor_and_its_turns_send_them(self):
+    def test_comments_get_their_owed_turn_first_and_only_then_stop_for_the_governor(self):
         store = MemoryStore()
         state = spent_pr(store, stage="development")
         state.update(project="r", epoch=1, reviewThreads={"81": dict(head=HEAD, threads=[dict(thread="T_1"), dict(thread="T_2")])})
         state["owner"]["terminal"] = "t1"
         state["actions"]["development4"]["criteria"] = ["AC1"]
         cfg, _ = harness(self, state)
-        left = MemoryStore()
-        spent_pr(left, stage="development", turns=4).update(reviewThreads=state["reviewThreads"])
-        self.assertFalse(park(cfg, left), "with a turn left the comments go to development")
-        self.assertNotIn("ownerDecision", left.state["migrationInventory"]["7"])
-        self.assertTrue(park(cfg, store))
+        with patch("builtins.print"):
+            self.assertTrue(park(cfg, store))
+        entry = store.state["migrationInventory"]["7"]
+        self.assertEqual((entry.get("ownerDecision"), entry["ownerTurns"]), (None, dict(development=1)), "the one owed turn comes first")
+        # That turn was sent the comments of this head, changed nothing, and the comments are still open.
+        sent = dict(id="sent", epoch=1, issue=7, stage="development", status="settled", disposition="approved", cause="thread-correction/" + HEAD,
+                    repairPr=81, inputHead=HEAD, head=HEAD, threadRejection="d" * 64, repairPublication="published",
+                    threadsResolved=[], settledAt=9, criteria=["AC1"])
+        store.state["actions"]["sent"] = sent
+        store.state["stages"]["7/development"].append("sent")
+        self.assertTrue(park(cfg, store, clock=12))
         own = store.state["migrationInventory"]["7"]["ownerDecision"]
         self.assertEqual((own["governor"], own["stopped"], store.state["actions"]["lead"]["disposition"]),
-                         ("stop", "the development turn budget is used up and 2 review comments on this head have not been sent to a developer",
-                          "owner-decision"))
-        self.assertFalse(park(cfg, store, clock=12), "it stays stopped until the ruling")
+                         ("stop", "the development turn budget is used up and 2 review comments on this head are still open after "
+                          "the turn they were owed", "owner-decision"))
+        self.assertFalse(park(cfg, store, clock=14), "it stays stopped until the ruling")
         seen = ruled(cfg, store, RESUME_TURNS, closure="Answer both comments.")
         entry = store.state["migrationInventory"]["7"]
-        self.assertEqual((seen[0]["options"], entry.get("ownerDecision"), entry["ownerTurns"], entry["slotWait"]),
-                         ([RESUME_TURNS, PRODUCT, HOLD], None, dict(development=stop_rulings.GRANT), 20))
+        self.assertEqual((seen[0]["options"], entry.get("ownerDecision"), entry["ownerTurns"]["development"], entry["slotWait"]),
+                         ([RESUME_TURNS, PRODUCT, HOLD], None, 1 + stop_rulings.GRANT, 20))
         self.assertFalse(park(cfg, store, clock=30))
         self.assertNotIn("ownerDecision", store.state["migrationInventory"]["7"])
 
