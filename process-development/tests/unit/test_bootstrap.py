@@ -235,6 +235,17 @@ class DirectorBootstrapTests(unittest.TestCase):
         self.assertEqual(self.start(clock=lambda:181),recovered)
         self.channel.dispatch.assert_called_once()
 
+    def test_a_free_slot_runs_selection_even_when_work_is_out_and_tasks_queue_for_it(self):
+        # one team at work under a cap of three, and two existing PRs queued for a seat: the pass seats the next one
+        self.broker.capacity.return_value=(3,["t1","t2"])
+        self.store.state["actions"]["work"]=dict(status="acknowledged",id="work",issue=10,terminal="t2",stage="development",epoch=1)
+        self.store.state["migrationInventory"]={str(n):dict(next="resume-existing-pr",pr=n+1,head="a"*40,slotWait=n) for n in (421,413)}
+        self.channel.select.return_value=dict(next="no-eligible-task")
+        with patch("kit.runtime.bootstrap.find_launch",return_value="t2"):
+            action=self.start(wake=True,clock=lambda:120)["action"]
+        self.assertEqual(action["next"],"no-eligible-task")
+        self.channel.select.assert_called_once()
+
     def test_interruption_after_intake_recovers_the_registered_task_without_selecting_a_second_one(self):
         def interrupted(streams,claimed,active,epoch,*,origin,start_group):
             self.assertTrue(start_group)

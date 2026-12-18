@@ -638,29 +638,33 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
     def waiting(result):
         # A reconciled existing PR that still waits for its owner is never handed a team: the scan goes on.
         return bool(result) and result.get("next")=="resume-existing-pr" and parked(result)
+    seen=set()
+    from .question_hold import task_blockers
+    listed={found["issue"]:found for found in [*queue.get("others",[]),*queue["issues"]]}
+    for number in task_blockers(initial):
+        # A Task that a held Task waits on starts before anything else, a queued existing PR included.
+        if number in listed and number not in claimed and number not in seen:
+            seen.add(number)
+            asked,passed=len(ctx.pending),len(ctx.passed)
+            result=consider_row(ctx,listed[number]) or work_blockers(ctx,listed[number],seen)
+            if result and not waiting(result):
+                lend_slot(ctx,number,None)
+                return selection_log(ctx,result)
+            # It cannot be seated in this pass: its slot is lent to the next Task in the queue instead of sitting
+            # empty, and it is considered first again on every later pass.
+            review=ctx.pending[asked] if len(ctx.pending)>asked else {}
+            reason=next((why for issue,why in ctx.passed[passed:] if issue==number),None) or review.get("next") or "not ready"
+            lend_slot(ctx,number,reason)
+        elif (number not in listed and number not in claimed and blockers is not None and not queue.get("filtered")
+              and refresh_pr is None and repair_issue is None):
+            # A blocker the project's own queue does not list cannot be selected at all: it keeps no slot empty.
+            lend_slot(ctx,number,"it is not in the selection queue")
     for row in queue.get("existing",[]):
         issue=row["issue"]
         if issue not in claimed and ctx.receipts.get(str(issue),{}).get("row")!=row:
             result=reconcile_scope(ctx,row,*observe(binding,row))
             if not waiting(result):
                 return selection_log(ctx,result)
-    seen=set()
-    from .question_hold import task_blockers
-    listed={found["issue"]:found for found in [*queue.get("others",[]),*queue["issues"]]}
-    for number in task_blockers(initial):
-        # A Task that a held Task waits on starts before anything else in the queue.
-        if number in listed and number not in claimed and number not in seen:
-            seen.add(number)
-            asked=len(ctx.pending)
-            result=consider_row(ctx,listed[number]) or work_blockers(ctx,listed[number],seen)
-            if result and not waiting(result):
-                return selection_log(ctx,result)
-            review=ctx.pending[asked] if len(ctx.pending)>asked else {}
-            if review.get("next") in {"await-requirement-review","refresh-requirement-review"}:
-                # Its Requirement is under review so that it can start: selection waits for that, and no other Task
-                # takes the slot meanwhile.
-                return selection_log(ctx,dict(next="await-requirement-review",iteration=queue["iteration"],count=1,
-                                              items=[review],blocker=number))
     for row in queue["issues"]:
         if row["issue"] in claimed or row["issue"] in seen:
             continue
@@ -670,6 +674,32 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
             return selection_log(ctx,result)
     result=settle_scan(ctx)
     return selection_log(ctx,dict(next="no-eligible-task",iteration=queue["iteration"]) if waiting(result) else result)
+
+
+def lend_slot(ctx,number,reason,*,out=None):
+    """Record that the slot kept for a blocker is lent because the blocker is not startable, or with no reason that
+    the blocker is being seated and keeps its slot again. Said once for each blocker and reason."""
+    from .director import slot_queue
+    for _ in range(8):
+        tip,state=ctx.store.read()
+        lent=state.get("slotLent",{})
+        if (str(number) not in lent) if reason is None else (lent.get(str(number)) or {}).get("reason")==reason:
+            return
+        if state.get("epoch")!=ctx.epoch or not ctx.enabled():
+            return
+        if reason is None:
+            lent.pop(str(number))
+        else:
+            state.setdefault("slotLent",{})[str(number)]=dict(reason=reason,at=int(ctx.clock()))
+        try:
+            ctx.store.append(tip,state)
+        except Conflict:
+            continue
+        if reason:
+            waiting=slot_queue(state)
+            print(f"Slot kept for #{number} lent to "+(f"#{waiting[0]}" if waiting else "the next Task selected")
+                  +f": #{number} is not startable ({reason})",file=out or sys.stderr,flush=True)
+        return
 
 
 def free_slots(state,capacity,issue=None):
