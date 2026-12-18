@@ -123,9 +123,14 @@ unchanged, and the comments still carry each answer, follow-up and
    owner's focus is the current iteration, and other questions may be answered
    later). Work that depends on an open Question waits before it
    starts (rule 7).
-9. **Never wait at the screen.** Keep building whatever the question doesn't
-   block. A blocking question is also linked as blocked-by on the issue it
-   blocks.
+9. **A Question a Task raises blocks that Task.** The process links the
+   Question as blocked-by on the Task, ends the Task's running turn, releases
+   its team and holds the whole Task until the product owner answers: nothing
+   is built or delivered on the Question's recommended default. One Alert and
+   one notice on the Task point him at the Question; they ask no product
+   question themselves. Once the answer is recorded the link is removed and
+   the Task resumes with the answer as a binding instruction. Other Tasks keep
+   going meanwhile.
 
 ## Ownership
 

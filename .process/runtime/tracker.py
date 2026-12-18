@@ -287,8 +287,8 @@ def ready_in_checkout(root, issue):
 
 
 def started_gaps(root, issue):
-    """What still holds a Task that is already under work. A Question asked along the way never does: the team
-    continues on the Question's recommended default (workflows/questions.md, rule 7)."""
+    """What still holds a Task that is already under work. A Question asked along the way is not a readiness
+    gap: the Question hold stops the Task that raised it until the owner answers (workflows/questions.md, rule 9)."""
     return [gap["reason"] for gap in task_readiness(root,issue)["gaps"]
             if not gap["reason"].startswith(("Condition 2 failed: open Questions","open question dependency"))]
 

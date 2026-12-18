@@ -21,7 +21,8 @@ def direction_text(cfg,row):
 def applicable(state,issue,action):
     history=state.get("directions",{})
     retired={row["supersedes"] for row in history.values()}
-    scopes=["project",dict(issue=issue,action=action)]
+    # An owner's answer to a Question the Task raised binds every action of that Task.
+    scopes=["project",dict(issue=issue,action=action),dict(issue=issue,action="question-answer")]
     stage,_,receipt=action.partition("/") if isinstance(action,str) else ("","","")
     from .dispatch import STAGES
     if stage in STAGES and re.fullmatch("[a-f0-9]{64}",receipt):

@@ -146,7 +146,9 @@ def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,r
             if read_reviews is not None:
                 return read_reviews(binding)
             return review_inventory(binding,Path(cfg["witness"]).with_suffix(".review-evidence"))
-        return read_queue(binding, binding["project"]["train"]["readyStatus"])
+        from .question_hold import without_held
+        # A Task that waits on a Question is never delivered: its pull request stays out of the train.
+        return without_held(state,read_queue(binding, binding["project"]["train"]["readyStatus"]))
     return collect_delivery_queue(store,cfg["machine"],state["epoch"],job,slot,load)
 
 
