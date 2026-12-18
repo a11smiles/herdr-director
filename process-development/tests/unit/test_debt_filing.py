@@ -58,9 +58,12 @@ class DebtFilingTests(unittest.TestCase):
 
     def test_only_missing_children_are_created_and_an_interrupted_native_writer_finishes_placement(self):
         children={self.spec["tasks"][0]["body"]:13}
-        calls=[]
+        self.spec["tasks"][1]["after"]=[1]
+        self.queue(self.identity,self.spec)
+        calls,blocked=[],[]
         def write(binding,identity,spec,kind,parent,row):
             calls.append(row["title"])
+            blocked.append(row.get("blockers"))
             if kind=="Requirement":
                 return 12
             children[row["body"]]=14
@@ -77,6 +80,7 @@ class DebtFilingTests(unittest.TestCase):
         advance()
         item=self.store.state["incidentalFindings"][self.identity]
         self.assertEqual((item["status"],item["tasks"],calls),("filed",[13,14],["Result","Second","Second"]))
+        self.assertEqual(blocked,[None,[13],[13]])  # the earlier Task of the filing blocks the one that names it
         self.assertFalse(self.store.state["actions"])
         # a finding the architect closed without a filing is recorded as such and writes nothing
         from kit.runtime.plans import save_bytes

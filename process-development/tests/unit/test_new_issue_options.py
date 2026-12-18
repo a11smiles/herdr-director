@@ -73,7 +73,7 @@ class NewIssueOptionTests(unittest.TestCase):
             (lambda: n["check_tasks"]("Bug", self.found(tasks=["0"])), "--tasks 0 is not a positive whole number"),
             (lambda: n["check_tasks"]("Bug", self.found(tasks=["1", "2"])), "--tasks is given more than once"),
             (lambda: n["check_cap"]("Requirement", self.found(tasks=["11"])), "split the Requirement before filing: 11"),
-            (lambda: n["check_cap"]("Bug", self.found(tasks=["151"])), "--tasks 151 is more than the cap of 150 Tasks"),
+            (lambda: n["check_cap"]("Bug", self.found(tasks=["11"])), "split the Bug before filing: 11"),
             (lambda: n["plain_number"]("--parent", "01"), "is not a plain issue number"),
             (lambda: n["plain_number"]("--parent", "1" * 10), "at most nine ASCII digits"),
             (lambda: n["plain_number"]("--parent", "١"), "at most nine ASCII digits"),

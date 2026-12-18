@@ -34,7 +34,10 @@ read). `--tasks <n>` is the Tasks the Requirement or Bug will hold (a plain posi
 for a Feature, Task or Question), and more than the cap is refused naming both numbers. `--tasks` is the caller's
 count; later Tasks inherit the Requirement's iteration whether or not they fit, so the cap is planning margin, not a
 guarantee. The issue's own labels govern, never its parent's or grandparent's. An offset
-past the last defined iteration, completed ones counted, goes to the backlog and the rule says so. The parent (its Type
+past the last defined iteration, completed ones counted, goes to the backlog and the rule says so. A Requirement or
+Bug of more than 10 Tasks is refused, and so is a Task under a Bug that already holds 10 (a Requirement's count is the
+broker's, create-task); the limit binds what an agent files: an existing Requirement or Bug that holds more is never
+split. The parent (its Type
 and Iteration, one read_back) and the Iteration field (one read, with each iteration's start date and duration) are read
 before the create, and a failed read is exit 3, never none. A Feature follows its furthest Requirement: after a
 Requirement of a Feature is created, set and read back with an iteration, one paged read of the Feature's sub-issues
@@ -262,6 +265,7 @@ ITERATION_QUERY = """query($owner: String!, $number: Int!, $iterationField: Stri
 CAPPED = ("Requirement", "Bug")  # the kinds the capacity rule places; a Task or Question is never refused for capacity
 CAP_KEY = "tracker.iterationTaskCap"  # the per-iteration Task cap, in .process/project.json
 TASKS = re.compile(r"[1-9][0-9]{0,8}")
+TASK_LIMIT = 10  # the most Tasks an agent files under one Requirement or Bug; the product owner may add more by hand
 NO_ROOM = "backlog, no iteration at or after it has room"
 FEATURE_STEP = "a Feature's iteration is its furthest Requirement's"
 QUESTION_STEP = "a Question's iteration is its parent's"
@@ -673,8 +677,8 @@ def check_cap(kind, found):
     """(the Tasks, the cap) of a command line: the cap is read from project.json only for a kind the capacity rule
     places (None for the others), and more Tasks than the cap is a Refusal naming both numbers."""
     tasks = check_tasks(kind, found)
-    if kind == "Requirement" and tasks > 10:
-        raise Refusal("split the Requirement before filing: %d proposed Tasks exceed the limit of 10" % tasks)
+    if kind in CAPPED and tasks > TASK_LIMIT:
+        raise Refusal("split the %s before filing: %d proposed Tasks exceed the limit of %d" % (kind, tasks, TASK_LIMIT))
     if kind not in CAPPED:
         return tasks, None
     cap = task_cap(set_status.PROJECT_FILE, KIT / "policy/project.schema.json")
@@ -1596,6 +1600,11 @@ def settle(number, url, spec, expected, project_id, target):
 def check_task_parent(number,kind):
     if kind not in {"Requirement","Bug"}:
         raise Refusal(f"#{number} is {kind or 'untyped'}; a Task needs a native Requirement or Bug parent")
+    if kind=="Bug":
+        held=sum(1 for row in set_status.sub_issues(number) if (row.get("type") or {}).get("name")=="Task")
+        if held>=TASK_LIMIT:
+            raise Refusal(f"Bug #{number} already holds {held} Tasks: an agent files no more than {TASK_LIMIT} under "
+                          "one Bug (only the product owner adds more, by hand)")
 
 
 def new_issue(spec, filed=None,*,question=None):

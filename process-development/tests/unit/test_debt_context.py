@@ -10,11 +10,14 @@ class DebtContextTests(unittest.TestCase):
         source = dict(number=7, type={"name":"Task"}, title="Original task",
                       labels=[{"name":"tools"}], milestone={"title":"MVP1"})
         feature = dict(number=42, title="Process hardening", type={"name":"Feature"})
-        read = Mock(side_effect=[source, [[source], [feature]], [[{"name":"tools"}], [{"name":"debt"}]],
+        filed = dict(number=50, title="Filed before", type={"name":"Requirement"}, labels=[{"name":"debt"}])
+        plain = dict(number=51, title="Not debt", type={"name":"Requirement"}, labels=[{"name":"tools"}])
+        read = Mock(side_effect=[source, [[source, filed], [feature, plain]], [[{"name":"tools"}], [{"name":"debt"}]],
                                  [[{"title":"MVP1"}], [{"title":"MVP3"}]]])
         result = filing_context({"slug":"org/glory"}, 7, read)
         self.assertEqual(result, dict(source=dict(number=7,title="Original task",labels=["tools"],milestone="MVP1"),
                                       features=[dict(number=42,title="Process hardening")],
+                                      openDebt=[dict(number=50,title="Filed before")],
                                       labels=["debt","tools"],milestones=["MVP1","MVP3"]))
         for call in read.call_args_list[1:]:
             self.assertIn("--paginate", call.args[0])

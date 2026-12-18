@@ -32,12 +32,16 @@ def filing_context(binding,source,read=query):
     pages=read(["api","--paginate","--slurp",base+"/issues?state=open&per_page=100"])
     features=[dict(number=row["number"],title=row["title"]) for page in pages for row in page
               if (row.get("type") or {}).get("name")=="Feature"]
+    # Every open debt item, so the architect can see that a finding is already filed under other words.
+    debt=[dict(number=row["number"],title=row["title"]) for page in pages for row in page
+          if (row.get("type") or {}).get("name") in ("Requirement","Task")
+          and "debt" in [label["name"] for label in row.get("labels",[])]]
     def names(endpoint,field):
         pages=read(["api","--paginate","--slurp",base+endpoint])
         return sorted({row[field] for page in pages for row in page})
     return dict(source=dict(number=source,title=issue["title"],labels=[row["name"] for row in issue["labels"]],
                             milestone=(issue.get("milestone") or {}).get("title")),
-                features=features,labels=names("/labels?per_page=100","name"),
+                features=features,openDebt=debt,labels=names("/labels?per_page=100","name"),
                 milestones=names("/milestones?state=open&per_page=100","title"))
 
 
@@ -162,7 +166,11 @@ def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_c
            "with finding, feature, milestone, labels including debt, requirement {title,body}, "
            "and tasks [{title,body}]. Cite the originating Task. Each item needs one observable criterion. "
            "Use the normal body templates. Write @requirement for the new parent number in child bodies. "
-           "The broker computes placement. Supply no iteration or blockers. "
+           "The packet's openDebt lists every open debt item: when one already covers this outcome, in any "
+           "words, file nothing and settle notFiled naming its number. "
+           "When a Task cannot start until earlier Tasks of your list are done, give it after: [their positions, "
+           "counted from 1]; the broker links them as its blockers. "
+           "The broker computes placement. Supply no iteration and no issue numbers as blockers. "
            "When there is nothing to file because the observation is already resolved in this checkout, is a "
            "duplicate of an open issue, or cannot be reproduced, submit settle approved <filing.json> holding only "
            "finding and notFiled, a one-line reason. Always settle: never stop to ask and never wait for a decision.")
@@ -324,6 +332,8 @@ def file_native(binding,identity,spec,kind,parent,row,*,check_only=False,plannin
             args.extend(["--label",label])
         if kind=="Requirement":
             args.extend(["--tasks",str(len(spec["tasks"]))])
+        for blocker in row.get("blockers",[]):
+            args.extend(["--blocked-by",str(blocker)])
         env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root))
         env.pop("PROCESS_DEBT_FINDING",None)
         env.pop("PROCESS_RESUME_PLANNED_TASK",None)
@@ -402,7 +412,9 @@ def advance_filing(cfg,store,binding,identity,enabled,*,write=file_native,child=
             number=existing
         else:
             # Native create-task reuses an interrupted creation and completes its project fields.
-            number=write(binding,identity,spec,"Task",parent,dict(row,body=body))
+            # A Task's `after` names earlier Tasks of the filing: they are filed, so they become its blockers.
+            blocked=dict(blockers=[numbers[n-1] for n in row["after"]]) if row.get("after") else {}
+            number=write(binding,identity,spec,"Task",parent,dict(row,body=body,**blocked))
         if child(binding,parent,body)!=number:
             raise Refused("native child Task creation needs independent readback")
         checkpoint("tasks",[*numbers,number])

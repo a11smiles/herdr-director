@@ -100,9 +100,14 @@ def debt_items_refusal(spec, issue):
     if not isinstance(tasks, list) or not 1 <= len(tasks) <= 10:
         return "one debt outcome must fit one to ten direct Tasks"
     titles = set()
-    for row in [spec.get("requirement"), *tasks]:
-        if (not isinstance(row, dict) or set(row) != {"title", "body"} or
-                any(not isinstance(value, str) or not value.strip() for value in row.values()) or
+    for position, row in enumerate([spec.get("requirement"), *tasks]):
+        # A Task may name the earlier Tasks of this list that block it: `after`, their positions counted from 1.
+        after = row.get("after") if isinstance(row, dict) else None
+        if after is not None and (not position or not isinstance(after, list) or len(set(map(repr, after))) != len(after)
+                                  or any(type(n) != int or not 1 <= n < position for n in after)):
+            return "a debt Task's after must list distinct earlier Tasks of the filing by position"
+        if (not isinstance(row, dict) or set(row) - {"after"} != {"title", "body"} or
+                any(not isinstance(row[key], str) or not row[key].strip() for key in ("title", "body")) or
                 row["title"] in titles or "\n" in row["title"] or len(row["title"]) > 256):
             return "each debt item needs a distinct title and a project-formatted body"
         criteria = parse(row["body"])
