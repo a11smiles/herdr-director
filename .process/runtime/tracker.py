@@ -220,6 +220,13 @@ def ready_in_checkout(root, issue):
     return task_readiness(root,issue)["ready"]
 
 
+def started_gaps(root, issue):
+    """What still holds a Task that is already under work. A Question asked along the way never does: the team
+    continues on the Question's recommended default (workflows/questions.md, rule 7)."""
+    return [gap["reason"] for gap in task_readiness(root,issue)["gaps"]
+            if not gap["reason"].startswith(("Condition 2 failed: open Questions","open question dependency"))]
+
+
 DEFAULT_LANE="Standard"
 LANE_NOTE=("The process set `Lane: %s` on this Task because it had no Lane line, so that work could start. "
            "Program manager: change the line if another lane applies.")

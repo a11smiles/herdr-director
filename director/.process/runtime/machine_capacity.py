@@ -1,6 +1,6 @@
 """Serialize launch reservations across project journals sharing a machine."""
 import fcntl
-from contextlib import contextmanager
+from contextlib import contextmanager,nullcontext
 import json
 import os
 from pathlib import Path
@@ -41,6 +41,11 @@ class MachineJournal:
     def read(self):
         return self.store.read()
 
+    def hold(self):
+        """The signed journal's writer hold, for a caller that measures and then appends through this booking."""
+        hold = getattr(self.store, "hold", None)
+        return hold() if hold else nullcontext()
+
     def _save(self, rows):
         with tempfile.NamedTemporaryFile(mode="w", dir=self.directory, delete=False) as output:
             try:
@@ -80,7 +85,9 @@ class MachineJournal:
             self._synchronize(current)
 
     def append(self, parent, proposed):
-        with self._lock():
+        # The writer hold is always taken before the machine lock, so a caller that already holds the journal
+        # and a writer that waits for it never wait on each other.
+        with self.hold(), self._lock():
             revision, current = self.store.read()
             if parent != revision:
                 raise Conflict("project changed during machine admission")

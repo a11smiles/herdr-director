@@ -77,6 +77,13 @@ class TrackerTests(unittest.TestCase):
                         ready_in_checkout("/selected",7)
                 else:
                     self.assertIs(ready_in_checkout("/selected",7),expected)
+        # A Task already under work is held by a failed check, never by a Question asked along the way.
+        from kit.runtime.tracker import started_gaps
+        asked = b"Condition 2 failed: open Questions: #518.\nNot ready: condition 2 failed.\n"
+        both = b"Condition 2 failed: open Questions: #518.\nCondition 7 failed: branch.\nNot ready: conditions 2, 7 failed.\n"
+        for output,expected in [(asked,[]),(both,["Condition 7 failed: branch."])]:
+            with patch("kit.runtime.tracker.subprocess.run",return_value=Mock(returncode=1,stdout=output)):
+                self.assertEqual(started_gaps("/selected",7),expected)
 
     def test_recommendation_skips_claims_and_unready_tasks_and_stops_at_a_failed_read(self):
         queue = dict(project="P", iteration="current", scanned=4,

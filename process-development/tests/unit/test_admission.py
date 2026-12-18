@@ -61,7 +61,7 @@ Free text is not a path.
             state=dict(project=binding["slug"],tasks={"1":candidate("module/code.py"),"2":candidate("src/code.py"),
                                                     "3":candidate("src/other.py")})
             with patch("kit.runtime.admission.project_binding",return_value=binding), \
-                    patch("kit.runtime.admission.ready_in_checkout",return_value=True), \
+                    patch("kit.runtime.admission.started_gaps",return_value=[]), \
                     patch("kit.runtime.admission.subprocess.run",return_value=Mock(returncode=0,stdout="launch\n")):
                 held=state["tasks"]["1"]
                 held["launchAdmission"]=project_admission(cfg,state,1)
@@ -98,7 +98,7 @@ Free text is not a path.
             from kit.runtime.config import project_binding
             binding = project_binding(root)
             with patch("kit.runtime.admission.project_binding",return_value=binding), \
-                    patch("kit.runtime.admission.ready_in_checkout",return_value=True) as ready, \
+                    patch("kit.runtime.admission.started_gaps",return_value=[]) as ready, \
                     patch("kit.runtime.admission.subprocess.run") as run:
                 run.return_value = Mock(returncode=0,stdout="launch\n")
                 self.assertEqual(project_admission(config,state,12),
@@ -108,9 +108,9 @@ Free text is not a path.
                 run.return_value = Mock(returncode=1,stderr="launch-rules: SQL pools: (0, 1); free >= 1\n")
                 with self.assertRaisesRegex(LaunchHeld,"SQL pools"):
                     project_admission(config,state,12)
-                ready.return_value = False
+                ready.return_value = ["Condition 7 failed: branch"]
                 run.reset_mock()
-                with self.assertRaisesRegex(LaunchHeld,"readiness"):
+                with self.assertRaisesRegex(LaunchHeld,"readiness checks: Condition 7 failed: branch"):
                     project_admission(config,state,12)
                 run.assert_not_called()
 
@@ -158,7 +158,7 @@ Free text is not a path.
             with self.assertRaisesRegex(LaunchHeld, "scope registrar"):
                 project_admission(cfg, state, 1)
             state["tasks"]["1"]["resources"] = dict(files=[], sql=False, heavy=True)
-            with patch("kit.runtime.admission.ready_in_checkout", return_value=True), \
+            with patch("kit.runtime.admission.started_gaps", return_value=[]), \
                     patch("kit.runtime.admission.subprocess.run") as run:
                 run.return_value = Mock(returncode=0, stdout="hold\n", stderr="")
                 with self.assertRaisesRegex(LaunchHeld, "measurement incomplete"):

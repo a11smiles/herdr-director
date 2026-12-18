@@ -5,6 +5,7 @@ import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 import subprocess
 import tempfile
@@ -300,17 +301,22 @@ class TaskPublication:
                     continue
                 turn = _Turn(binding=binding,state=state,key=key,task=task,issue=int(key),witness=witness,starting=starting,
                              funcs=funcs,fence=self._fence(state,key,task),measured_tip=None)
-                try:
-                    changes = self._changes(turn)
-                    if changes is None:
-                        continue
-                    if task.get("publicationError"):
-                        changes["publicationError"]=None
-                except Exception as error:
-                    # Native project commands can supply their own refusal types. One task cannot starve its peers.
-                    detail = save_bytes(witness.with_suffix(".pr-evidence"),str(error).encode())
-                    changes = dict(publicationError=dict(stage=task["stage"],error=type(error).__name__,detail=detail))
-                self._record(turn,changes)
+                # A remeasured file claim is recorded only against the journal revision it was measured on. The
+                # measurement takes longer than the gap between journal writes, so it runs with the writers held;
+                # otherwise every result is dropped and the Task never starts.
+                hold = getattr(self.store,"hold",None) if starting and task.get("recheckClaims") else None
+                with hold() if hold else nullcontext():
+                    try:
+                        changes = self._changes(turn)
+                        if changes is None:
+                            continue
+                        if task.get("publicationError"):
+                            changes["publicationError"]=None
+                    except Exception as error:
+                        # Native project commands can supply their own refusal types. One task cannot starve its peers.
+                        detail = save_bytes(witness.with_suffix(".pr-evidence"),str(error).encode())
+                        changes = dict(publicationError=dict(stage=task["stage"],error=type(error).__name__,detail=detail))
+                    self._record(turn,changes)
             self._follow_up(binding,state)
 
     def _fence(self,state,key,task):
