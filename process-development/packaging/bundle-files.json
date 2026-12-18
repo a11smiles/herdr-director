@@ -319,6 +319,7 @@
   "runtime/manual_merge.py",
   "runtime/monitor.py",
   "runtime/review_repair.py",
+  "runtime/scope_amendment.py",
   "runtime/review_wait.py",
   "runtime/coaching.py",
   "runtime/coaching_changes.py",

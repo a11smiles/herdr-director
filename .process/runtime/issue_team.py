@@ -190,6 +190,9 @@ def member_request(channel,area,state,lead,packet):
         status=team_status(channel,state,issue)
         status["feedback"]=team_feedback(channel.cfg,[a for a in state["actions"].values() if a.get("issue")==issue])
         return status
+    if packet["operation"]=="amend-plan-scope" and packet.get("issue")==issue:
+        from .scope_amendment import decide
+        return decide(channel,area,state,lead,packet)
     if packet["operation"]!="dispatch-role" or packet.get("issue")!=issue:
         raise Refused("architect mailbox is limited to its own issue")
     context=dict(lead=lead["id"],nonce=packet["nonce"])
@@ -554,10 +557,14 @@ def refused_receipt_step(action):
     reason=action["receiptRefusal"]["reason"]
     worker=f"the {action['stage']} worker {action['id'][:12]}"
     if "plan scope" in reason:
+        issue=action["issue"]
         return (f"amend-plan-scope: the process refused the handoff of {worker}: {reason}. Decide it now. If the Task "
-                "needs those files, revise the approved plan's scope to admit them, with the reason, and the handoff "
-                "is accepted on the next pass. If it does not, tell the developer to revert those changes and settle "
-                "again. This is your decision, not the owner's")
+                f"needs those files, run process-director amend-plan-scope {issue} --add <path> [--add <path> ...] "
+                "--reason \"<why the criteria need them>\". That records the scope decision, ends the refused turn "
+                "without counting it and returns the Task to plan: you then draft the successor plan with the same "
+                "criteria and those files in its Scope, dispatch its plan review, and development follows. If the Task "
+                f"does not need them, run process-director amend-plan-scope {issue} --revert --reason \"<why>\": the "
+                "developer is told to revert those changes and settle again. This is your decision, not the owner's")
     return (f"resolve-refused-handoff: the process refused the handoff of {worker} {action['receiptRefusal']['count']} "
             f"times: {reason}. Read it, have the worker correct what it names and settle again, or report it to the "
             "Director as a blocker")
