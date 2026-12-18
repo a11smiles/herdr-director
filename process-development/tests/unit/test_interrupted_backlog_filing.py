@@ -71,3 +71,11 @@ class InterruptedBacklogFilingTests(unittest.TestCase):
         debt_filing.observe_filing_exit(self.cfg, self.store, self.worker, lambda: True,
                                         read=lambda *_: dict(address="worker", state="finished"))
         self.assertEqual(self.store.state["actions"][self.worker["id"]]["status"], "launched")
+        # a session whose terminal is gone, with nothing submitted, can never settle: its turn ends and frees its slot
+        self.store.state["actions"][self.worker["id"]]["reservedAt"] = 1000
+        for now, ended in ((1299, False), (1300, True)):
+            debt_filing.observe_filing_exit(self.cfg, self.store, self.store.state["actions"][self.worker["id"]], lambda: True,
+                                            read=lambda *_: None, clock=lambda: now)
+            action = self.store.state["actions"][self.worker["id"]]
+            self.assertEqual((action["status"] == "settled", action.get("terminalGone", False)), (ended, ended))
+        self.assertEqual((action["disposition"], self.key.exists()), ("interrupted", False))

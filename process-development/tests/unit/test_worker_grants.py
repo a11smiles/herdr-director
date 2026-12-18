@@ -210,6 +210,13 @@ class ReceiveBoundaryTests(GrantFixture):
             with self.subTest(action_id, owner=owner), self.assertRaisesRegex(Refused, "unknown worker or inactive"):
                 receive(self.cfg, self.store, action_id)
         self.store.state["owner"] = {"machine": "m"}
+        # a launch another process recorded after this process's shared read is found by observing the journal now
+        stale = dict(self.store.state, actions={})
+        self.store.read_fresh = unittest.mock.Mock(side_effect=self.store.read)
+        with patch.object(self.store, "read", return_value=(0, stale)):
+            self.assertEqual(receive(self.cfg, self.store, self.id)["status"], "launched")
+        self.store.read_fresh.assert_called_once_with()
+        del self.store.read_fresh
         receipt = self.area / "outbox" / "ack.json"
         os.mkfifo(receipt)
         with self.assertRaisesRegex(Refused, "must be a regular file"):

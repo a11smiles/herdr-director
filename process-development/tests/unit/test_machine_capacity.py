@@ -122,6 +122,12 @@ class MachineCapacityTests(unittest.TestCase):
             store.append(tip,state)
             self.assertEqual(len(store.read()[1]["actions"]),limit+1)
 
+    def test_a_fresh_read_observes_the_signed_journal_now_or_reads_a_journal_that_shares_nothing(self):
+        store = self.project("first")
+        self.assertEqual(store.read_fresh(), store.read())
+        store.store.read_fresh = lambda: ("observed now", {"project": "first"})
+        self.assertEqual(store.read_fresh(), ("observed now", {"project": "first"}))
+
     def test_ambiguous_write_survives_restart_until_signed_project_is_reconciled(self):
         self.live.add("t1")
         first, second = self.project("first"), self.project("second")
@@ -135,6 +141,35 @@ class MachineCapacityTests(unittest.TestCase):
         first.store.append = append
         first.recover()
         self.reserve(second)
+
+    def test_a_project_over_its_cap_still_sends_work_for_a_team_it_has_seated(self):
+        store=self.project("glory")
+        state=store.store.state
+        state["epoch"]=1
+        def row(key,issue,stage,status="acknowledged",**fields):
+            state["actions"][key]=dict(id=key,issue=issue,stage=stage,status=status,epoch=1,cause=key,**fields)
+        # Two teams fill the cap of two, and a Task that was parked came back as a third occupant with no lead.
+        row("lead1",1,"issue-team")
+        row("lead2",2,"issue-team")
+        row("dev3",3,"development")
+        state["issueTeams"]={"1":"lead1","2":"lead2"}
+        for key,issue,stage in (("qa1",1,"qa"),("lead3",3,"issue-team"),("qa3",3,"qa")):
+            row(key,issue,stage,status="reserved",transport="not-sent")
+        def claim(key):
+            revision,live=store.read()
+            live["actions"][key]["transport"]="send-claimed"
+            return store.append(revision,live)
+        claim("qa1")
+        self.assertEqual(store.read()[1]["actions"]["qa1"]["transport"],"send-claimed")
+        for key in ("lead3","qa3"):
+            with self.subTest(key),self.assertRaisesRegex(Refused,"project issue cap"):
+                claim(key)
+        # A registered Task that kept its slot while its lead was interrupted gets its replacement lead.
+        state=store.read()[1]
+        state["tasks"]={"3":dict(stage="conformance",slotEpoch=1)}
+        store.store.state=state
+        claim("lead3")
+        self.assertEqual(store.read()[1]["actions"]["lead3"]["transport"],"send-claimed")
 
     def test_existing_reservation_cannot_send_into_a_newly_occupied_machine_slot(self):
         from kit.runtime.effects import send_reserved

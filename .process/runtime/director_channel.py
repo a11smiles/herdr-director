@@ -22,11 +22,11 @@ from .plans import read_plan
 from .broker import CapacityFull,require_capacity
 from .config import project_binding
 from .update import export_worker_payload
-from .tracker import selection_queue, recommend, ready_in_checkout
+from .tracker import selection_queue, recommend, ready_in_checkout, open_iteration_report, task_readiness
 from .iteration import selected_iteration
 from .admission import LaunchHeld
 from .skills import herdr_guidance
-from .scope_intake import register_selected
+from .scope_intake import register_selected, open_blockers
 from .governor import read_case
 from .bootstrap import continue_queue,first_action,launched_issue,released_hold,still_at_capacity
 
@@ -299,6 +299,13 @@ class DirectorChannel:
                 if packet.get("role") not in (None,self.cfg["targets"]["development"]["role"]):
                     raise Refused("train conflict is delegated to the issue developer")
                 return delegate_repair(self,issue,rejection)
+            developer=self.cfg["targets"].get("development",{}).get("role")
+            if developer and packet.get("role")==developer:
+                # A PR that conflicts with the default branch has that merge resolved before any review goes on.
+                from .review_repair import delegate_base_merge
+                merging=delegate_base_merge(self,issue)
+                if merging:
+                    return merging
             from .issue_team import team_status
             if team_status(self,state,issue)["stage"]=="security":
                 if packet.get("role")!=self.cfg["targets"]["security"]["role"]:
@@ -393,7 +400,10 @@ class DirectorChannel:
         if observed["status"]=="reserved" and observed.get("transport")=="not-sent" and self.enabled():
             finding=current.get("qaRejection") or current.get("deliveryRejection") or current.get("conformanceRejection")
             finding=finding or current.get("securityRejection")
-            if current.get("ciRejection"):
+            if current.get("baseMerge"):
+                from .review_repair import delegate_base_merge
+                delegate_base_merge(self,current["issue"])
+            elif current.get("ciRejection"):
                 from .review_repair import delegate_ci_repair
                 delegate_ci_repair(self,current["issue"])
             elif finding:
@@ -439,9 +449,11 @@ class DirectorChannel:
             if observation.get("receipt")!=receipt or observation.get("next")!="recover-dispatch":
                 return observed
         cap,live=self.broker.capacity()
-        from .director import occupied_issues
+        from .director import occupied_issues,teamed_issues
         occupied=occupied_issues(state,live)
-        if len(occupied)>cap or (current["issue"] not in occupied and len(occupied)>=cap):
+        # Over its cap, the project still sends work for a team it has already seated.
+        if ((len(occupied)>cap and current["issue"] not in teamed_issues(state))
+                or (current["issue"] not in occupied and len(occupied)>=cap)):
             return observed
         if self.broker.check_iteration:
             self.broker.check_iteration(current["issue"])
@@ -507,11 +519,11 @@ class DirectorChannel:
         queue = selection_queue(binding, date.today(), streams=streams, active=active,include_items=automatic,tracked=tracked,
                                 selected=selected_iteration(binding))
         if eligible is not None:
-            queue=dict(queue,issues=[r for r in queue["issues"] if r["issue"] in eligible],
+            queue=dict(queue,filtered=True,issues=[r for r in queue["issues"] if r["issue"] in eligible],
                        existing=[r for r in queue.get("existing",[]) if r["issue"] in eligible],
                        finished=[n for n in queue.get("finished",[]) if n in eligible])
         if required_status is not None:
-            queue=dict(queue,issues=[r for r in queue["issues"] if r["status"]==required_status],
+            queue=dict(queue,filtered=True,issues=[r for r in queue["issues"] if r["status"]==required_status],
                        existing=[r for r in queue.get("existing",[]) if r["status"]==required_status],finished=[])
         if self.cfg.get("automaticSources"):
             def enabled():
@@ -524,6 +536,10 @@ class DirectorChannel:
                 require_capacity(live,self.broker.capacity,issue)
                 return True
             options={"origin":origin} if origin else {}
+            if eligible is None and required_status is None:
+                options["blockers"]=open_blockers
+            from .description_rewrite import repairer
+            options["repair"]=repairer(self.cfg,self.store,enabled,self.broker.capacity)
             if start_group and origin and eligible is None and required_status is None and self.broker.capacity is not None:
                 options["capacity"]=self.broker.capacity
             if required_status=="Not Ready" and eligible and len(eligible)==1:
@@ -532,12 +548,35 @@ class DirectorChannel:
                 from .analyst import task_review
                 options["coverage"]=lambda issue:task_review(self.cfg,self.store,binding,issue,self.enabled,self.broker.capacity)
             result=register_selected(self.cfg,self.store,binding,queue,claimed,epoch,enabled,**options)
+            if eligible is None and required_status is None:
+                self.report_open_iterations(binding,queue,result,claimed)
             if result["next"]=="resume-existing-pr":
                 assigned=self.assign_team(result["issue"],self.store.read()[1])
                 return dict(next="dispatched",issue=result["issue"],receipt=assigned["id"],
                             terminal=assigned.get("terminal"),stage=assigned["stage"])
             return result
-        return recommend(queue, claimed, lambda issue: ready_in_checkout(binding["root"], issue))
+        result=recommend(queue, claimed, lambda issue: ready_in_checkout(binding["root"], issue))
+        if eligible is None and required_status is None:
+            self.report_open_iterations(binding,queue,result,claimed)
+        return result
+
+    def report_open_iterations(self,binding,queue,result,claimed):
+        """Say once which Tasks keep an earlier iteration open when selection moved on to a later one."""
+        earlier=queue.get("earlier")
+        if not earlier:
+            return
+        seen=(result.get("issue"),[(group["iteration"],[(task["issue"],task["status"],task["issue"] in claimed)
+                                                         for task in group["tasks"]]) for group in earlier])
+        if seen==getattr(self,"open_iterations",None):
+            return
+        self.open_iterations=seen
+        def gaps(issue):
+            try:
+                return [gap["reason"] for gap in task_readiness(binding["root"],issue,assign=lambda *_:False)["gaps"]]
+            except (Refused,OSError,subprocess.SubprocessError) as error:
+                return [str(error) or "readiness could not be measured"]
+        for line in open_iteration_report(earlier,result.get("issue"),claimed,gaps):
+            print(line,file=sys.stderr,flush=True)
 
     def next_task(self, packet, state):
         if state.get("taskIntakePaused"):
@@ -645,7 +684,10 @@ class DirectorChannel:
         if ticket.is_file():
             self.publish_current(ticket, response, previous_nonce)
             return None
-        tip, state = self.store.read()
+        # A request follows what the Director has just seen, often another process's write a moment ago, which a
+        # read this process is sharing may not hold yet. The journal is observed now for each unanswered request.
+        fresh = getattr(type(self.store), "read_fresh", None)
+        tip, state = fresh(self.store) if fresh else self.store.read()
         launch = (state or {}).get("directorLaunch", {})
         receipt = area.name[len(self.prefix):]
         if (launch.get("id") != receipt or launch.get("machine") != self.cfg["machine"]

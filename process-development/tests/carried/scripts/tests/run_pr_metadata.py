@@ -215,6 +215,8 @@ class Preservation(Metadata):
         computed = json.loads(json.dumps(ASSESSMENTS))
         computed["confidence"]["basis"] = []
         computed["risk"]["securityReview"] = "not-performed"
+        # A risk level that is not one of the rubric's becomes the matrix floor; every other assessed field is kept.
+        computed["risk"]["level"] = "R0"
         self.assertEqual((meta["assessments"], meta["custom"], meta["attribution"]["x"]), (computed, [1, 2], 1))
         self.assertEqual([a["id"] for a in meta["agents"]],
                          ["reviewer-codex-gpt-6-astra", "developer-claude-code-claude-opus-5-5"])

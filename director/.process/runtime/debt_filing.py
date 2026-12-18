@@ -53,6 +53,10 @@ def verify_filing(packet,action,spec,outcome):
                 or not reason.strip() or "\n" in reason.strip() or len(reason)>400):
             raise Refused("a finding closed without a filing needs its identity and a one-line reason in notFiled")
         return
+    if packet.get("answerScope") and not (packet["answerScope"]["requirement"].get("full") and isinstance(spec,dict)
+                                          and "requirement" in spec):
+        from .question_hold import verify_scope
+        return verify_scope(packet,action,spec,outcome)
     if outcome!="approved" or not isinstance(spec,dict) or set(spec)!={"finding","feature","milestone","labels","requirement","tasks"}:
         raise Refused("architect must provide a scoped debt Requirement with child Tasks")
     context=packet["context"]
@@ -93,6 +97,16 @@ def observe_filing_exit(cfg, store, observed, enabled, *, read=launch_info, cloc
     action = state["actions"][receipt]
     if not action.get("filingExitConfirmed"):
         info = read(receipt, worker_launch_parent(state, receipt), cfg["worktree"])
+        since = observed.get("sendClaimedAt") or observed.get("reservedAt")
+        if (info is None and since is not None and int(clock()) >= since + GONE_AFTER
+                and not (outbox / "settle.json").exists() and enabled()):
+            # No terminal carries this session any more and it submitted nothing: it can never settle by itself. Its
+            # turn ends so that it stops holding a filing slot, and the next turn starts.
+            release_worker_grant(outbox.parent, cfg["project"], receipt)
+            action.update(status="settled", disposition="exhausted" if observed["ordinal"] >= 5 else "interrupted",
+                          terminalGone=True)
+            store.append(tip, state)
+            return
         if idle_past_bound(cfg, observed, info, outbox, int(clock())) and enabled():
             # An idle session is never left open: the turn ends, its terminal closes and the next turn starts.
             for verb in ("kill", "rm"):
@@ -132,12 +146,21 @@ def close_unfiled(store,identity,item,reason):
 
 
 FILING_SESSIONS=2
+GONE_AFTER=300
 
 
 def filing_sessions(state):
     """The backlog-filing sessions of this project that have not settled."""
     return sum(1 for row in state.get("actions",{}).values()
                if row.get("stage")=="backlog-filing" and row.get("status")!="settled")
+
+
+def answer_filing_waits(state):
+    """Whether work an owner's answer needs still waits for its filing session: debt filings start after it."""
+    busy={row.get("cause") for row in state.get("actions",{}).values()
+          if row.get("stage")=="backlog-filing" and row.get("status")!="settled"}
+    return any(item.get("answerScope") and item["status"]=="awaiting-architect" and identity not in busy
+               for identity,item in state.get("incidentalFindings",{}).items())
 
 
 def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_context):
@@ -165,11 +188,14 @@ def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_c
             return
     # Filing sits beside the issue teams and never waits for a delivery slot; its own bound keeps a burst of
     # findings from opening a session each. A finding past the bound starts when an earlier filing settles.
-    if filing_sessions(state)>=FILING_SESSIONS:
+    if filing_sessions(state)>=FILING_SESSIONS or (not item.get("answerScope") and answer_filing_waits(state)):
         return
     storage=Path(cfg["witness"]).with_suffix(".incidental-evidence")
     packet=dict(finding=identity,observation=json.loads(read_plan(storage,item["digest"])),
                 context=context(binding,item["issue"]))
+    if item.get("answerScope"):
+        from .question_hold import scope_packet
+        packet["answerScope"]=scope_packet(cfg,state,binding,item)
     evidence=save_bytes(storage,canonical(packet))
     spec=cfg["targets"].get(stage) or cfg["targets"]["completion"]
     brief=("Read /run/process-grant/packet.json and the project's issue templates. File one independently "
@@ -185,12 +211,14 @@ def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_c
            "When there is nothing to file because the observation is already resolved in this checkout, is a "
            "duplicate of an open issue, or cannot be reproduced, submit settle approved <filing.json> holding only "
            "finding and notFiled, a one-line reason. Always settle: never stop to ask and never wait for a decision.")
+    if item.get("answerScope"):
+        from .question_hold import SCOPE_BRIEF as brief
     command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
     def admit(live,*args):
         if not enabled() or live["owner"]!=state["owner"] or live["incidentalFindings"].get(identity)!=item:
             raise Refused("backlog assignment lost its receipt or owner")
-        if filing_sessions(live)>=FILING_SESSIONS:
-            raise Refused("two backlog filings are already open")
+        if filing_sessions(live)>=FILING_SESSIONS or (not item.get("answerScope") and answer_filing_waits(live)):
+            raise Refused("two backlog filings are already open, or an owner's answer waits for its filing")
         action=reserve(live,*args)
         action["evidence"]=evidence
         return action
@@ -477,7 +505,8 @@ class DebtService:
             except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
                 print("Product Question filing pending",identity,type(error).__name__,*([str(error)] if isinstance(error,Refused) else []),
                       file=sys.stderr,flush=True)
-        for identity,item in state.get("incidentalFindings",{}).items():
+        # Work an owner's answer needs is filed ahead of debt: a held Task waits on it.
+        for identity,item in sorted(state.get("incidentalFindings",{}).items(),key=lambda row:not row[1].get("answerScope")):
             if item["status"]=="filed":
                 continue
             binding=project_binding(self.cfg["worktree"])
@@ -486,7 +515,10 @@ class DebtService:
             if not board_action_enabled(binding["project"], "newIssue"):
                 return
             try:
-                if item["status"]=="ready-to-file":
+                if item["status"]=="ready-to-file" and item.get("answerScope"):
+                    from .question_hold import file_scope
+                    file_scope(self.cfg,self.store,binding,identity,self.enabled)
+                elif item["status"]=="ready-to-file":
                     with review_checkout(binding) as source:
                         advance_filing(self.cfg,self.store,source,identity,self.enabled)
                 elif item["status"]=="awaiting-architect":

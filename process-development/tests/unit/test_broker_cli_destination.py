@@ -155,7 +155,8 @@ class DestinationTests(unittest.TestCase):
             completion.task.update(started=dict(branch="task/7"), publication=dict(handoff="prev"))
             completion.send(read_plan=Mock(return_value=b"X"))
             for text in ("Prepare the project's PR title", "Use the registered task branch task/7", "prior-pr.json",
-                         "QA digest is qadigest"):
+                         "QA digest is qadigest", "Leave the pr-metadata block as the generator emits it",
+                         "from the risk matrix and the conformance and QA verdicts."):
                 self.assertIn(text, completion.brief)
             self.assertEqual(completion.mocks["issue_grant"].call_args.kwargs["qa"], b"X")
             self.assertEqual(completion.mocks["issue_grant"].call_args.kwargs["prior_handoff"], b"X")
@@ -172,6 +173,11 @@ class DestinationTests(unittest.TestCase):
                     fixture = Fixture("development", scratch, **extra)
                     fixture.send(read_plan=data)
                     self.assertIn(phrase, fixture.brief)
+                    if name == "metadata":
+                        # The correction says which values are accepted, so one turn is enough.
+                        for words in ("The validator found:", "a level is one of R0, R1, R2, R3",
+                                      "an agents[].id or human:@<handle>, here arch"):
+                            self.assertIn(words, fixture.brief)
                     self.assertEqual(fixture.mocks["issue_grant"].call_args.kwargs["correction"], expected)
             fixture = Fixture("development", scratch, reviewReceipt="rv")
             fixture.state["actions"]["rv"] = dict(status="done")

@@ -11,12 +11,13 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from . import gate_findings
 from .dispatch import Refused,check_epoch
 from .config import project_binding, registered_program
 from .journal import Conflict
 from .manual_merge import import_landed_task
 from .migration_completion import advance_migrations
-from .metadata_correction import architect_identity,editable_finding,merge_correction,verify_correction
+from .metadata_correction import BLOCK,architect_identity,editable_finding,merge_correction,verify_correction
 from .plans import read_plan,save_bytes
 from .pull_review import TASK,review_checkout,task_evidence
 from .tracker import query
@@ -65,10 +66,25 @@ def confirm_issue_target(binding,issue,existing,read=query):
         raise Refused("Task already has another closing PR or branch attribution changed")
 
 
-def amend_description(current,original,proposed):
-    """Apply only changes between the two signed handoffs, preserving other authors' additions."""
-    if current==original or current==proposed:
-        return proposed
+KEPT="<!-- description-edits: lines an editor added that overlapped a corrected handoff, kept by the process -->"
+
+
+def owned_sections(body):
+    """(text, kept edits, metadata tail) of a PR description. The process writes the last two itself after the
+    handoff text, so they are never another author's edit: the tail is the metadata block and what its writer
+    put after it."""
+    found=BLOCK.search(body)
+    tail=body[found.start():].rstrip() if found else ""
+    text,_,kept=(body[:found.start()] if found else body).partition(KEPT)
+    return text.rstrip(),[line for line in kept.splitlines() if line.strip()],tail
+
+
+def join_sections(text,kept,block):
+    return "\n\n".join(part for part in (text,"\n".join([KEPT,*kept]) if kept else "",block) if part)
+
+
+def merge_texts(current,original,proposed):
+    """The three-way merge of the handoff text, or None when the edits overlap."""
     with tempfile.TemporaryDirectory() as scratch:
         paths=[]
         for name,text in (("current",current),("original",original),("proposed",proposed)):
@@ -76,9 +92,33 @@ def amend_description(current,original,proposed):
             path.write_bytes(text.encode())
             paths.append(path)
         merged=subprocess.run(["git","merge-file","-p",*paths],capture_output=True,timeout=30)
-    if merged.returncode:
-        raise Refused("corrected handoff overlaps an independent PR description edit")
-    return merged.stdout.decode()
+    return None if merged.returncode else merged.stdout.decode()
+
+
+def amend_description(current,original,proposed,keep=""):
+    """Apply only the changes between the two signed handoffs. The metadata block and the kept edits are the
+    process's own sections: they are set aside and written back after the new handoff text. Another author's
+    additions survive the merge; where they overlap the correction, the handoff text wins and their lines are
+    kept in a section below it, so a description edit never holds the publication."""
+    if current==original or current==proposed:
+        return proposed
+    if not BLOCK.search(current) and KEPT not in current:
+        merged=merge_texts(current,original,proposed)
+        if merged is not None and keep in merged:
+            return merged
+    text,kept,block=owned_sections(current)
+    before,_,_=owned_sections(original)
+    after,_,revised=owned_sections(proposed)
+    if text in (before,after):
+        merged=after
+    else:
+        merged=merge_texts(text+"\n",before+"\n",after+"\n")
+        merged=merged.rstrip() if merged is not None and keep.strip() in merged else None
+    if merged is None:
+        signed=set(before.splitlines())|set(after.splitlines())|set(kept)
+        kept=kept+[line for line in dict.fromkeys(text.splitlines()) if line.strip() and line not in signed]
+        merged=after
+    return join_sections(merged,kept,revised or block)
 
 
 def update_description(binding,pr,text):
@@ -139,14 +179,14 @@ def republish_metadata(binding,issue,context,fence,*,lookup,verify,update):
     return dict(pr=existing["pr"],head=head,merged=False,handoff=action["assessment"])
 
 
-def corrected_description(existing,prior,handoff,issue,storage):
+def corrected_description(existing,prior,handoff,issue,storage,keep=""):
     """The open PR's description with the corrected handoff applied, once the handoff keeps task, branch and PR."""
     old=json.loads(read_plan(storage,prior["handoff"]))
     head,branch = handoff["head"],handoff["branch"]
     if (not existing or existing["pr"]!=prior["pr"] or old["issue"]!=issue or old["branch"]!=branch
             or old["head"]!=prior["head"] or existing["head"] not in {old["head"],head}):
         raise Refused("corrected handoff must retain the original task, branch and PR")
-    return amend_description(existing["body"],old["body"],handoff["body"])
+    return amend_description(existing["body"],old["body"],handoff["body"],keep)
 
 
 def push_task_branch(checkout,task,existing,correction,head,ref,fence):
@@ -222,7 +262,7 @@ def publish_task(binding,state,issue,source,storage,qa_storage,fence,*,lookup=br
                                                      storage=storage,correction=correction),
                                   fence,lookup=lookup,verify=verify,update=update)
     if correction:
-        amended=corrected_description(existing,prior,handoff,issue,storage)
+        amended=corrected_description(existing,prior,handoff,issue,storage,qa["report"])
     ref = "refs/heads/"+branch
     with review_checkout(binding) as trusted,tempfile.TemporaryDirectory() as tmp:
         if branch==trusted["branch"] or branch.startswith(trusted["project"].get("train",{}).get("branchPrefix","refs/")):
@@ -256,6 +296,9 @@ def publish_task(binding,state,issue,source,storage,qa_storage,fence,*,lookup=br
         result = dict(pr=current["pr"],head=head,merged=False,handoff=action["assessment"])
         if notes_warning:
             result["notesWarning"]=notes_warning
+        if correction and KEPT in amended and KEPT not in existing["body"]:
+            result["descriptionWarning"]=("PR #%d description was edited where the corrected handoff changed it; "
+                                          "the edited lines are kept below the handoff text"%current["pr"])
         return result
 
 
@@ -273,14 +316,17 @@ def provenance_handoff(state,task,issue,result):
 
 
 class TaskPublication:
-    def __init__(self,cfg,store,enabled,security=None,admission=None,check_start=None):
+    def __init__(self,cfg,store,enabled,security=None,admission=None,check_start=None,metadata=None):
         self.cfg,self.store,self.enabled = cfg,store,enabled
+        # The sweep that keeps the block of every open Task PR and train PR valid; the running broker supplies it.
+        self.metadata = metadata
         self.security = security
         self.admission = admission
         self.check_start = check_start
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.future,self.next_at = None,0
         self.held,self.merges,self.drops = {},{},{}
+        self.reruns,self.stalled = set(),{}
 
     def advance(self,*,publish=publish_task,materialize=source_for,complete=complete_task,start=start_task):
         if not self.enabled():
@@ -297,16 +343,25 @@ class TaskPublication:
             binding = project_binding(self.cfg["worktree"])
             if binding["slug"]!=state["project"]:
                 raise Refused("publication belongs to another registered checkout")
+            if complete is complete_task:
+                # The completion check writes the block's assessed fields itself, from the recorded verdicts.
+                from functools import partial
+                from .metadata_assessment import assess_task
+                complete = partial(complete_task,assess=partial(assess_task,self.cfg))
             funcs = dict(publish=publish,materialize=materialize,complete=complete,start=start)
             for key,task in state.get("tasks",{}).items():
                 starting = (task["stage"]=="development" and not task.get("active")
                             and (task.get("launchAdmission") or {}).get("requiresStart")
                             and (task.get("started") or {}).get("plan")!=task.get("approvedPlan"))
                 dropped = not starting and self._train_dropped(state,key,task)
-                if (not starting and not dropped and task["stage"] not in {"publish-task-pr","verify-task-completion"}
+                # A published Task whose recorded check failed a gate is routed whatever stage it was left in.
+                parked = not starting and not dropped and gate_findings.parked(state,task)
+                if (not starting and not dropped and not parked
+                        and task["stage"] not in {"publish-task-pr","verify-task-completion"}
                         ) or key in state.get("landedTasks",{}):
                     continue
                 turn = _Turn(binding=binding,state=state,key=key,task=task,issue=int(key),witness=witness,starting=starting,
+                             parked=parked,
                              funcs=funcs,fence=self._fence(state,key,task),measured_tip=None)
                 if dropped:
                     # A train left this finished Task out for a conflict: once its head conflicts with the default
@@ -415,9 +470,26 @@ class TaskPublication:
         """The journal changes one task's next step produces, or None when it landed by itself."""
         if turn.starting:
             return self._start_changes(turn)
+        if getattr(turn,"parked",False):
+            return self._parked_changes(turn)
         if turn.task["stage"]=="verify-task-completion":
             return self._completion_changes(turn)
         return self._publish_changes(turn)
+
+    def _parked_changes(self,turn):
+        """Route the failed gates of a Task left outside the completion check, from its recorded check."""
+        check = turn.task["completionCheck"]
+        if check.get("rerun"):
+            try:
+                if gate_findings.running(turn.binding,check["head"]):
+                    return None
+            except Refused:
+                return None
+        changes = self._gate_findings(turn,dict(check,next="resolve-task-gates"),stall=False)
+        if changes is None and check.get("rerun"):
+            # The check passed when it ran again and nothing else is a finding: the Task goes on from its stage.
+            return dict(completionCheck=None)
+        return changes or None
 
     def _start_changes(self,turn):
         issue,task,witness = turn.issue,turn.task,turn.witness
@@ -439,6 +511,12 @@ class TaskPublication:
         result = turn.funcs["complete"](binding,state,issue,witness.with_suffix(".pr-evidence"),
                                         witness.with_suffix(".qa-evidence"),turn.fence)
         changes = dict(completionCheck=result)
+        try:
+            # The review comments of a gate finding are resolved once its correction is the published head.
+            changes.update(gate_findings.resolve_threads(binding,state,issue,witness.with_suffix(".pr-evidence"),
+                                                         turn.fence) or {})
+        except (OSError,subprocess.SubprocessError) as error:
+            print(f"Task #{turn.key} review threads not resolved",type(error).__name__,file=sys.stderr,flush=True)
         if result["next"]=="correct-provenance-report":
             changes.update(provenance_handoff(state,task,issue,result))
         if result["next"]=="correct-task-metadata":
@@ -453,6 +531,31 @@ class TaskPublication:
             # GitHub reports the published head as unmergeable: when it conflicts with the default branch, the Task
             # returns to its developer with the merge prepared.
             changes.update(self._base_moved(turn) or {})
+        if result["next"]=="resolve-task-gates" and "stage" not in changes:
+            # No failed gate is left to an idle lead: each has an owner (gate_findings.OWNERS).
+            changes.update(self._gate_findings(turn,result) or {})
+        return changes
+
+    def _gate_findings(self,turn,result,stall=True):
+        """The changes that give a Task's failed delivery gates an owner: a re-run of a check that failed without a
+        reason, a return to development with the finding, or the delivery-gate decision."""
+        storage = turn.witness.with_suffix(".pr-evidence")
+        def rerun(slug,run_id):
+            turn.fence()
+            gate_findings.rerun_failed(slug,run_id)
+        try:
+            changes = gate_findings.route(turn.binding,turn.state,turn.issue,storage,result,rerun=rerun,reran=self.reruns)
+            if changes is None and stall:
+                changes = gate_findings.stalled(turn.state,turn.issue,storage,result,self.stalled,time.monotonic())
+        except Exception as error:
+            text = type(error).__name__+" "+" ".join(str(error).split())[:300]
+            said = self.held.get("gates/"+turn.key)
+            if not said or said[0]!=text or time.monotonic()-said[1]>=300:
+                self.held["gates/"+turn.key] = (text,time.monotonic())
+                print(f"Task #{turn.key} failed gates pending",text,file=sys.stderr,flush=True)
+            return False
+        if changes:
+            gate_findings.announce(turn.key,changes,storage)
         return changes
 
     def _metadata_changes(self,turn,result):
@@ -486,6 +589,8 @@ class TaskPublication:
             turn.fence()
             import_landed_task(self.store,self.cfg["machine"],turn.binding,turn.issue,receipt["pr"],receipt["head"])
             return None
+        if receipt.get("descriptionWarning"):
+            print("Task #%d: %s"%(turn.issue,receipt["descriptionWarning"]),file=sys.stderr,flush=True)
         return dict(publication=receipt,stage="verify-task-completion")
 
     def _record(self,turn,changes):
@@ -514,6 +619,11 @@ class TaskPublication:
         park_exhausted(self.cfg,self.store,binding,self.store.read()[1],self.enabled)
         from .carried_checks import record_delivered
         record_delivered(self.cfg,self.store,binding,self.store.read()[1],self.enabled)
+        if self.metadata is not None:
+            try:
+                self.metadata.run(binding,self.store.read()[1])
+            except Exception as error:  # A sweep that cannot run never holds publication back.
+                print("PR metadata sweep:",type(error).__name__,str(error)[:200],file=sys.stderr,flush=True)
         for parent,child in state.get("pendingTaskLinks",{}).items():
             link_task(self.cfg,self.store,binding,int(parent),child,self.enabled)
         for parent in state.get("pendingTaskCreates",{}):

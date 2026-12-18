@@ -21,7 +21,8 @@ def direction_text(cfg,row):
 def applicable(state,issue,action):
     history=state.get("directions",{})
     retired={row["supersedes"] for row in history.values()}
-    scopes=["project",dict(issue=issue,action=action)]
+    # An owner's answer to a Question the Task raised binds every action of that Task.
+    scopes=["project",dict(issue=issue,action=action),dict(issue=issue,action="question-answer")]
     stage,_,receipt=action.partition("/") if isinstance(action,str) else ("","","")
     from .dispatch import STAGES
     if stage in STAGES and re.fullmatch("[a-f0-9]{64}",receipt):
@@ -31,7 +32,9 @@ def applicable(state,issue,action):
 
 
 def effective(cfg,state,issue,action):
-    return [direction_text(cfg,row) for row in applicable(state,issue,action)]
+    from .question_hold import with_question
+    # An owner's answer is read with the Question it answers: "Option 1" alone tells an offline worker nothing.
+    return [with_question(cfg,state,direction_text(cfg,row)) for row in applicable(state,issue,action)]
 
 
 def dispatch_hold(state,issue,stage):

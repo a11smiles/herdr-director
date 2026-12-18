@@ -59,7 +59,17 @@ def retain_worker_report(cfg,store,area,action_id,path):
         pending=state.setdefault("productQuestions" if product else "incidentalFindings",{})
         identity=next((key for key,row in pending.items() if row["issue"]==action["issue"] and row["digest"]==digest),
                       hashlib.sha256(canonical([action["issue"],digest])).hexdigest())
-        if identity in pending:
+        from .question_hold import answered_numbers,attach_report,scope_report,scope_reported
+        scope=not product and scope_report(state,action["issue"],observation)
+        known=scope_reported(state,action["issue"]) if scope and identity not in pending else None
+        if known:
+            # One report per Task and answered Questions: the same gap reported again attaches to the first.
+            archive=Path(cfg["witness"]).with_suffix(".incidental-evidence")
+            before=json.dumps(pending[known],sort_keys=True)
+            attach_report(pending[known],action_id,save_bytes(archive,report))
+            if json.dumps(pending[known],sort_keys=True)==before:
+                return
+        elif identity in pending:
             row=pending[identity]
             sources=row.get("sources",[row["source"]])
             if action_id in sources:
@@ -69,6 +79,9 @@ def retain_worker_report(cfg,store,area,action_id,path):
             archive=Path(cfg["witness"]).with_suffix(".incidental-evidence")
             pending[identity]=dict(issue=action["issue"],source=action_id,status="pending" if product else "awaiting-architect",
                                    digest=save_bytes(archive,report))
+            if scope:
+                # The owner's answer needs work outside this Task: it is filed as the Task's blocker, not as debt.
+                pending[identity].update(answerScope=True,questions=answered_numbers(state,action["issue"]))
         try:
             store.append(tip,state)
             return

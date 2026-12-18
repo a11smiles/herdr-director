@@ -239,8 +239,8 @@ class DirectorChannelTests(unittest.TestCase):
             channel=DirectorChannel(cfg,store,broker,Mock())
             query=Mock(return_value=(dict(createdAt="2026-12-02T00:00:00Z",closedByPullRequestsReferences=dict(totalCount=0)),["AC1"]))
             from kit.runtime.scope_intake import register_selected
-            def register(*args):
-                return register_selected(*args,observe=query,ready=lambda *_:True)
+            def register(*args,**options):
+                return register_selected(*args,observe=query,ready=lambda *_:True,**options)
             try:
                 with patch("kit.runtime.director_channel.project_binding",return_value=dict(slug="r",root=tmp,project=dict(tracker=tracker))), \
                         patch("kit.runtime.director_channel.selection_queue",return_value=dict(issues=[row],iteration="week")), \

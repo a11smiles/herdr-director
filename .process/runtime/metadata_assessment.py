@@ -1,0 +1,435 @@
+"""The assessed fields of a Task PR's pr-metadata block, written by the process from the risk matrix and the
+recorded review verdicts.
+
+risk.level comes from the matrix (the script's floor) and is never unknown. The conformance reviewer confirms or
+raises it and gives the rationale; the QA analyst gives the confidence level, capped at the script's ceiling. The
+process writes both into the block through the registered writer and names the roles that approved."""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from .dispatch import Refused
+from .plans import read_plan
+
+
+LEVELS=("R0","R1","R2","R3")
+CONFIDENCE=("C0","C1","C2","C3","C4")
+RISK_FILE="risk-evidence.json"
+CONFIDENCE_FILE="confidence-request.json"
+PREDATES_RISK="matrix floor; reviewer verdict predates the risk field"
+HARNESS={"claude":("claude-code","Claude Code"),"codex":("codex","Codex"),"copilot":("copilot-cli","GitHub Copilot CLI")}
+DEFAULT_MODEL={"codex":"gpt-6.2-astra"}
+SWEEP_SECONDS=1800
+RISK_LEVELS=("R0: localized UI, copy, styling, docs or test-only; no auth, data-handling or external-contract change. "
+             "R1: business logic in non-sensitive areas, additive API changes, non-security dependency additions, "
+             "limited-scope configuration. R2: authentication or authorization, personal data, schema or data "
+             "migrations, infrastructure as code, CI/CD workflows, major dependency upgrades, breaking API changes, "
+             "concurrency. R3: cryptography, secrets handling, security controls, regulated data, irreversible "
+             "migrations, release signing or supply chain.")
+CONFIDENCE_LEVELS=("C0: not verified, or a required check failed. C1: builds and static checks pass; no test "
+                   "exercises the change. C2: the existing suite passes; no test targets the changed behavior. C3: new "
+                   "or updated tests targeting the changed behavior pass, plus static checks. C4: C3, plus the full "
+                   "suite including integration and e2e, plus every acceptance criterion verified with its evidence.")
+
+
+def identity(target):
+    """The agents[] entry the validator accepts as an assessor for one role's harness and model."""
+    slug,name=HARNESS.get(target["harness"],(target["harness"],target["harness"]))
+    model=target.get("model") or DEFAULT_MODEL.get(target["harness"],"default")
+    ident=re.sub(r"[^a-z0-9.]+","-",(target["role"]+"-"+slug+"-"+model).lower()).strip("-")
+    return dict(id=ident,role=target["role"],harness=name,model=model)
+
+
+def matrix_floor(checkout,base,head,*,run=subprocess.run):
+    """{"floor","domains","rules"} of the paths a Task's commits change since `base`, from the risk matrix the
+    project registers at that base; None when it cannot be measured (the verdict is then not asked for, and the
+    matrix decides at publication)."""
+    from .coaching_changes import metadata_rules
+    git=["git","-c","core.hooksPath=/dev/null","-C",str(checkout)]
+    try:
+        changed=run([*git,"diff","--name-only","--no-renames",base,head,"--"],capture_output=True,text=True,timeout=60)
+        project=run([*git,"show",base+":.process/project.json"],capture_output=True,text=True,timeout=60)
+        if changed.returncode or project.returncode:
+            return None
+        paths=[line for line in changed.stdout.splitlines() if line]
+        rules=metadata_rules()
+        settings=rules["settings_of"](rules["effective_project"](json.loads(project.stdout)))
+        floor,domains,matched=rules["risk_floor"](paths,settings)
+    except (OSError,ValueError,KeyError,TypeError,AttributeError,subprocess.SubprocessError,SystemExit):
+        return None
+    return dict(floor=floor,domains=domains,rules=[dict(minLevel=row["minLevel"],domains=row["domains"],
+                                                         files=row["files"][:20]) for row in matched])
+
+
+def risk_example(evidence):
+    return dict(risk=dict(level=evidence["floor"],rationale="<one sentence: why this level and not the next one up>"))
+
+
+def risk_brief(evidence):
+    """What the conformance reviewer is told about the risk verdict its approval carries."""
+    sources="; ".join("%s from %s (%s)"%(row["minLevel"],", ".join(row["files"][:5]),", ".join(row["domains"]))
+                      for row in evidence["rules"]) or "no risk rule matches a changed path"
+    allowed=", ".join(LEVELS[LEVELS.index(evidence["floor"]):])
+    return ("\nYour approval also records this change's risk for its pull request. The risk matrix gives the floor "
+            +evidence["floor"]+": "+sources+". "+RISK_LEVELS+" Confirm the floor, or raise it when the change is "
+            "riskier than its paths show; a level below the floor is refused. Approve with settle approved "
+            "<risk.json>, a JSON file of exactly this shape: "+json.dumps(risk_example(evidence),separators=(",",":"))
+            +" with level one of "+allowed+". The floor and its sources are in /run/process-grant/"+RISK_FILE+".")
+
+
+def verify_risk(evidence,report):
+    """The risk verdict of a conformance approval, or a Refused that names the accepted values and an example."""
+    allowed=LEVELS[LEVELS.index(evidence["floor"]):]
+    risk=report.get("risk") if isinstance(report,dict) else None
+    reason=None
+    if not isinstance(report,dict) or set(report)!={"risk"} or not isinstance(risk,dict) or set(risk)!={"level","rationale"}:
+        reason="a conformance approval carries a JSON object holding only risk, with level and rationale"
+    elif risk["level"] not in LEVELS:
+        reason="risk.level is %s, not one of %s"%(json.dumps(risk["level"]),", ".join(allowed))
+    elif risk["level"] not in allowed:
+        reason=("risk.level %s is below the matrix floor %s; confirm the floor or raise it (%s)"
+                %(risk["level"],evidence["floor"],", ".join(allowed)))
+    elif not isinstance(risk["rationale"],str) or not risk["rationale"].strip() or "\n" in risk["rationale"].strip() \
+            or risk["rationale"].strip().lower()=="unknown" or risk["rationale"].startswith("<"):
+        reason="risk.rationale is one sentence saying why this level and not the next one up"
+    if reason:
+        refusal=Refused(reason+". Accepted shape: "+json.dumps(risk_example(evidence),separators=(",",":")))
+        refusal.example=risk_example(evidence)
+        raise refusal
+    return dict(level=risk["level"],rationale=risk["rationale"].strip())
+
+
+def confidence_example():
+    return dict(confidence=dict(level="C3"))
+
+
+def confidence_brief():
+    """What the QA analyst is told about the confidence verdict its approval carries."""
+    return (" Your approval also records the confidence that this change meets its requirements, for its pull "
+            "request. "+CONFIDENCE_LEVELS+" Add confidence to qa.json beside report, of exactly this shape: "
+            +json.dumps(confidence_example()["confidence"],separators=(",",":"))+" with level one of "
+            +", ".join(CONFIDENCE)+", judged from what you ran on the assigned head. The process caps it at the "
+            "ceiling the hosted checks support once the pull request exists (pr-metadata --evidence: its basis "
+            "lists the checks that passed, its limitations those that failed or did not run), so state what your "
+            "own verification supports.")
+
+
+def verify_confidence(report):
+    """The confidence verdict of a QA approval, or a Refused that names the accepted values and an example."""
+    given=report.get("confidence") if isinstance(report,dict) else None
+    if not isinstance(given,dict) or set(given)!={"level"} or given["level"] not in CONFIDENCE:
+        refusal=Refused("the QA report's confidence is "+json.dumps(given)+"; it needs exactly a level, one of "
+                        +", ".join(CONFIDENCE)+". Add to qa.json: \"confidence\":"
+                        +json.dumps(confidence_example()["confidence"],separators=(",",":")))
+        refusal.example=confidence_example()
+        raise refusal
+    return given["level"]
+
+
+def approvals(state,issue,head):
+    """The newest approved conformance and QA turns on a Task's delivered head."""
+    found={}
+    for action in state.get("actions",{}).values():
+        if (action.get("issue")==issue and action.get("stage") in {"conformance","qa"}
+                and action.get("status")=="settled" and action.get("disposition")=="approved"
+                and action.get("inputHead")==head):
+            held=found.get(action["stage"])
+            if held is None or action.get("settledAt",0)>=held.get("settledAt",0):
+                found[action["stage"]]=action
+    return found
+
+
+def approver(cfg,stage,action):
+    """The identity of the role that approved: its registered stage target, with the harness the turn ran on."""
+    target=dict(cfg["targets"][stage])
+    assigned=(action or {}).get("assignedAgent") or {}
+    if assigned.get("harness") and assigned["harness"]!=target["harness"]:
+        target=dict(target,harness=assigned["harness"],model=assigned.get("model"))
+    elif assigned.get("model"):
+        target["model"]=assigned["model"]
+    if (action or {}).get("coachingRole"):
+        target["role"]=action["coachingRole"]
+    return identity(target)
+
+
+def recorded(cfg,state,issue,head,evidence,*,load=read_plan):
+    """(the --assess content for a Task PR, notes): the recorded verdicts, and for a verdict that predates its
+    field the matrix floor and the ceiling, attributed to the roles that approved. Empty when no role approved
+    this head: an assessment is never attributed to a role that did not make it."""
+    witness=Path(cfg["witness"])
+    found=approvals(state,issue,head)
+    if not found:
+        # No role approved this head here: the writer still gives the matrix level, and names no assessor.
+        return {},["no approval is recorded on this head"]
+    floor,ceiling=evidence["risk"]["floor"],evidence["confidence"]["ceiling"]
+    notes=[]
+    risk=None
+    conformance=found.get("conformance")
+    if conformance and conformance.get("assessment"):
+        try:
+            verdict=json.loads(load(witness.with_suffix(".review-evidence"),conformance["assessment"]))["risk"]
+            risk=dict(level=LEVELS[max(LEVELS.index(verdict["level"]),LEVELS.index(floor))],
+                      rationale=verdict["rationale"])
+        except (OSError,ValueError,KeyError,TypeError):
+            risk=None
+    if risk is None:
+        risk=dict(level=floor,rationale=PREDATES_RISK)
+        notes.append("risk from the matrix floor "+floor)
+    # A PR that never had a conformance turn (work adopted from before the process) was approved by its QA turn,
+    # and one whose QA turn is not recorded on this head by its conformance turn.
+    qa=found.get("qa")
+    risk["assessor"]=approver(cfg,"conformance",conformance) if conformance else approver(cfg,"qa",qa)
+    level=None
+    if qa and qa.get("assessment"):
+        try:
+            level=json.loads(load(witness.with_suffix(".qa-evidence"),qa["assessment"]))["confidence"]["level"]
+        except (OSError,ValueError,KeyError,TypeError):
+            level=None
+    if level not in CONFIDENCE:
+        level=ceiling if ceiling in CONFIDENCE else "C0"
+        notes.append("confidence from the ceiling "+level)
+    confidence=dict(level=level,assessor=approver(cfg,"qa",qa) if qa else approver(cfg,"conformance",conformance))
+    return dict(risk=risk,confidence=confidence),notes
+
+
+def script(binding,number,head,*flags,run=subprocess.run):
+    command=Path(__file__).resolve().parents[1]/"scripts/pr-metadata"
+    return run([command,str(number),"--notes-only","--expected-head",head,*flags],cwd=binding["root"],
+               env=dict(os.environ,PROCESS_PROJECT_ROOT=binding["root"]),capture_output=True,stdin=subprocess.DEVNULL,
+               text=True,timeout=180)
+
+
+def write_block(binding,number,head,assess,*,run=subprocess.run,write=True):
+    """Write the block with the assessed fields through the registered project writer; without `write`, the
+    description it would write."""
+    with tempfile.TemporaryDirectory(prefix="process-assess-") as scratch:
+        path=Path(scratch)/"assess.json"
+        path.write_text(json.dumps(assess))
+        reply=script(binding,number,head,"--assess",str(path),*(("--write",) if write else ()),run=run)
+    if reply.returncode:
+        raise Refused(f"PR metadata could not be written (exit {reply.returncode}): {reply.stderr.strip()}")
+    return reply.stdout
+
+
+def same_text(first,second):
+    """Whether two descriptions are the same text, whatever line endings the host gave them."""
+    plain=lambda text:(text or "").replace("\r\n","\n").rstrip("\n")
+    return plain(first)==plain(second)
+
+
+def unassessed(measurement):
+    """Whether a measured block lacks an assessed field the process writes itself."""
+    report=measurement.get("validationReport","")
+    return measurement.get("valid") is False and not measurement.get("malformed") and any(
+        re.match(r"- (?:the key )?assessments\.(?:risk|confidence)\.(?:level|assessor|rationale) ",line)
+        or re.match(r"- (?:Refused: PR #[0-9]+'s lane |the lane is unknown)",line)
+        for line in report.splitlines())
+
+
+def needs_writing(measurement,assess,body,notes=()):
+    """Whether the hosted block lacks an assessed field, or differs from a recorded reviewer verdict. A valid
+    block is left alone where a person assessed it and where the process has only its own default to offer."""
+    if unassessed(measurement):
+        return True
+    if not assess:
+        return False
+    found=re.search(r"<!-- pr-metadata:[ \t]*\r?\n(.*?)\r?\n[ \t]*-->",body or "",re.DOTALL)
+    try:
+        held=json.loads(found.group(1))["assessments"]
+        risk,confidence=held["risk"],held["confidence"]
+    except (AttributeError,ValueError,KeyError,TypeError):
+        return False
+    person=lambda section:str(section.get("assessor")).startswith("human:@")
+    defaulted=" ".join(notes)
+    return (("risk from" not in defaulted and not person(risk)
+             and (risk.get("assessor"),risk.get("rationale"))!=(assess["risk"]["assessor"]["id"],assess["risk"]["rationale"]))
+            or ("confidence from" not in defaulted and not person(confidence)
+                and confidence.get("assessor")!=assess["confidence"]["assessor"]["id"]))
+
+
+def assess_task(cfg,state,issue,binding,pr,head,measurement,body,fence,*,write=write_block,log=None):
+    """Write a Task PR's assessed fields from the recorded verdicts when the hosted block lacks them. True when
+    the description was written; a write that fails is logged and left to the correction path."""
+    log=log or announce
+    try:
+        assess,notes=recorded(cfg,state,issue,head,measurement["evidence"])
+    except (OSError,KeyError,TypeError,ValueError) as error:
+        log("PR #%d metadata not written from the recorded verdicts: %s"%(pr,str(error)[:300] or type(error).__name__))
+        return False
+    if not needs_writing(measurement,assess,body,notes):
+        return False
+    try:
+        # Nothing is written when the writer has nothing to change: what is left is for the correction path.
+        if same_text(write(binding,pr,head,assess,write=False),body):
+            return False
+        fence()
+        write(binding,pr,head,assess)
+    except (Refused,OSError,subprocess.SubprocessError) as error:
+        log("PR #%d metadata not written from the recorded verdicts: %s"%(pr,str(error)[:300] or type(error).__name__))
+        return False
+    log("PR #%d metadata written from the recorded verdicts%s"%(pr,": "+"; ".join(notes) if notes else ""))
+    return True
+
+
+def announce(line):
+    print(line,file=sys.stderr,flush=True)
+
+
+def open_pulls(binding,state,*,read=None):
+    """(pr, head, issue, train) of the project's open train PRs and Task PRs: a Task PR is one the process
+    published, or one into the default branch that closes exactly one issue. A Task still being delivered is left
+    out: its publication writes the description, block included, until the Task completes."""
+    if read is None:
+        from .tracker import query as read
+    rows=read(["pr","list","--repo",binding["slug"],"--state","open","--limit","100","--json",
+               "number,headRefOid,headRefName,baseRefName,closingIssuesReferences"])
+    prefix=((binding.get("project") or {}).get("train") or {}).get("branchPrefix")
+    tasks={(task.get("publication") or {}).get("pr"):int(key) for key,task in state.get("tasks",{}).items()
+           if isinstance(task.get("publication"),dict)}
+    found=[]
+    for row in rows:
+        if prefix and row["headRefName"].startswith(prefix):
+            found.append((row["number"],row["headRefOid"],None,True))
+            continue
+        closing=[entry["number"] for entry in row.get("closingIssuesReferences") or []]
+        issue=tasks.get(row["number"]) or (closing[0] if len(closing)==1 else None)
+        if issue is not None and state.get("tasks",{}).get(str(issue),{}).get("stage","complete")!="complete":
+            continue
+        if issue is not None and row["baseRefName"]==binding["branch"]:
+            found.append((row["number"],row["headRefOid"],issue,False))
+    return found
+
+
+def first_reason(report):
+    return next((line[2:] for line in report.splitlines() if line.startswith("- ")),report.strip()[:200] or "unknown")
+
+
+def hosted_body(binding,pr,read=None):
+    if read is None:
+        from .tracker import query as read
+    return read(["pr","view",str(pr),"--repo",binding["slug"],"--json","body"])["body"] or ""
+
+
+def repair_pull(cfg,state,binding,pr,head,issue,*,measure,write=write_block,log=announce,fence=lambda:None,
+                body=hosted_body):
+    """Validate one open Task PR's block and repair it through the writer when invalid. The outcome, for the log."""
+    measurement=measure(binding,pr,head)
+    if measurement.get("valid") and measurement.get("current"):
+        return "valid"
+    if measurement.get("malformed"):
+        log("PR #%d metadata invalid: %s"%(pr,first_reason(measurement["validationReport"])))
+        return "invalid"
+    before=first_reason(measurement["validationReport"] if not measurement.get("valid") else measurement["attributionReport"])
+    assess,_=recorded(cfg,state,issue,head,measurement["evidence"])
+    try:
+        if same_text(write(binding,pr,head,assess,write=False),body(binding,pr)):
+            # The writer has nothing to change: what is left is a gate, not a field the process fills.
+            log("PR #%d metadata invalid: %s"%(pr,before))
+            return "invalid"
+        fence()
+        write(binding,pr,head,assess)
+    except Refused:
+        log("PR #%d metadata invalid: %s"%(pr,before))
+        return "invalid"
+    after=measure(binding,pr,head)
+    if after.get("valid"):
+        log("PR #%d metadata repaired: %s"%(pr,before))
+        return "repaired"
+    log("PR #%d metadata repaired: %s; still invalid: %s"%(pr,before,first_reason(after["validationReport"])))
+    return "invalid"
+
+
+def repair_train(binding,pr,head,*,run=subprocess.run,log=announce,fence=lambda:None,read=None):
+    """Check a train PR's train-metadata block against its members and rewrite it when it differs."""
+    command=Path(__file__).resolve().parents[1]/"scripts/pr-metadata"
+    options=dict(cwd=binding["root"],env=dict(os.environ,PROCESS_PROJECT_ROOT=binding["root"]),capture_output=True,
+                 stdin=subprocess.DEVNULL,text=True,timeout=300)
+    args=[command,"--train",str(pr),"--notes-only","--expected-head",head]
+    wanted=run([*args,"--json"],**options)
+    if wanted.returncode:
+        log("PR #%d metadata invalid: %s"%(pr,(wanted.stderr.strip().splitlines() or ["train metadata unreadable"])[-1]))
+        return "invalid"
+    try:
+        nameless=[agent.get("id") for agent in json.loads(wanted.stdout).get("agents",[])
+                  if "unknown" in (agent.get("role"),agent.get("harness"),agent.get("model"))]
+    except (ValueError,AttributeError):
+        nameless=[]
+    body=hosted_body(binding,pr,read)
+    found=re.search(r"<!-- train-metadata:[ \t]*\r?\n(.*?)\r?\n[ \t]*-->",body,re.DOTALL)
+    try:
+        current=found is not None and json.loads(found.group(1))==json.loads(wanted.stdout)
+    except ValueError:
+        current=False
+    unknown="PR #%d metadata invalid: agent %s has an unknown role, harness or model in its commit notes"
+    if current:
+        if nameless:
+            log(unknown%(pr,nameless[0]))
+        return "invalid" if nameless else "valid"
+    fence()
+    written=run([*args,"--write"],**options)
+    if written.returncode:
+        log("PR #%d metadata invalid: %s"%(pr,(written.stderr.strip().splitlines() or ["train metadata not written"])[-1]))
+        return "invalid"
+    log("PR #%d metadata repaired: train block rewritten from its members"%pr
+        +("; agent %s has an unknown role, harness or model in its commit notes"%nameless[0] if nameless else ""))
+    return "repaired"
+
+
+class MetadataSweep:
+    """Each cycle, validate the block of every open Task PR and train PR, a few at a time, and repair it."""
+
+    def __init__(self,cfg,store,enabled,*,clock=time.monotonic,every=SWEEP_SECONDS,batch=2):
+        self.cfg,self.store,self.enabled,self.clock,self.every,self.batch=cfg,store,enabled,clock,every,batch
+        self.checked={}
+        self.said={}
+        self.next_at=0
+
+    def due(self,pulls):
+        now=self.clock()
+        waiting=[row for row in pulls if self.checked.get(row[:2],-self.every)+self.every<=now]
+        return sorted(waiting,key=lambda row:self.checked.get(row[:2],-self.every))[:self.batch]
+
+    def log(self,pr,line):
+        # One line per PR and reason, however many cycles it stays that way.
+        if self.said.get(pr)!=line:
+            self.said[pr]=line
+            announce(line)
+
+    def fence(self):
+        if not self.enabled():
+            raise Refused("this broker no longer leads the project")
+
+    def run(self,binding,state,*,pulls=open_pulls,checkout=None,measure=None,task=repair_pull,train=repair_train):
+        if not self.enabled() or self.clock()<self.next_at:
+            return []
+        self.next_at=self.clock()+60
+        from .pull_review import _read_metadata,review_checkout
+        results=[]
+        try:
+            rows=self.due(pulls(binding,state))
+        except Exception:
+            # A host that cannot list the pull requests is asked again after a full interval, not every cycle.
+            self.next_at=self.clock()+self.every
+            raise
+        if not rows:
+            return results
+        with (checkout or review_checkout)(binding) as source:
+            for pr,head,issue,is_train in rows:
+                self.checked[(pr,head)]=self.clock()
+                say=lambda line,pr=pr:self.log(pr,line)
+                try:
+                    if is_train:
+                        outcome=train(source,pr,head,log=say,fence=self.fence)
+                    else:
+                        outcome=task(self.cfg,state,source,pr,head,issue,measure=measure or _read_metadata,log=say,
+                                     fence=self.fence)
+                except (Refused,OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
+                    outcome="invalid"
+                    say("PR #%d metadata invalid: %s"%(pr,str(error)[:200] or type(error).__name__))
+                results.append((pr,outcome))
+        return results

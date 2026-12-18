@@ -106,7 +106,7 @@ def refundable(state,issue,task):
     own=task.get("ownerDecision") or {}
     last=stopping_action(state,issue,task)
     if (not last or last["stage"] not in ("conformance","qa") or last.get("disposition")!="exhausted" or not last.get("finding")
-            or task.get("gateDecision") or task.get("exhaustedLaunch") or own.get("held") or last_turn(state,last)
+            or task.get("gateDecision") or task.get("exhaustedLaunch") or own.get("held") or own.get("waitsOn") or own.get("waitsOnTasks") or own.get("waitsOnFiling") or last_turn(state,last)
             or last["ordinal"]<5 or state.get("stages",{}).get(f"{issue}/{last['stage']}",[])[-1:]!=[last["id"]]):
         return None
     return last
@@ -149,6 +149,9 @@ def forward_or_park(state,issue,task,now):
 
 
 def notice(own):
+    if own.get("waitsOn"):
+        from .question_hold import notice_lines
+        return "\n".join([MARK%own["receipt"],"",*notice_lines(own)])
     lines=[MARK%own["receipt"],"",f"Product owner: work on this Task stopped at {own['stage']}: {own['reason']}.",
            "The team has been released and its slot went to other work."]
     if own.get("ask"):
@@ -169,6 +172,10 @@ def packet(state,issue,task,own):
 
 def question(cfg,store,state,issue,task,own):
     from .alerts import queue_question
+    if own.get("waitsOn"):
+        from .question_hold import alert
+        return queue_question(cfg,store,state["epoch"],alert(state,issue,task,own),
+                              dict(route="owner",reason=f"Task #{issue} is held: {own['reason']}"))
     return queue_question(cfg,store,state["epoch"],packet(state,issue,task,own),
                           dict(route="owner",reason=f"Task #{issue} is parked: {own['reason']}"))
 
@@ -199,11 +206,32 @@ def resume(state,issue,task):
             turns[stage]=max(turns.get(stage,0),used+5-base)
     if turns:
         task["ownerTurns"]=turns
-    task.update(stage=own.get("resume",own["stage"]),active=None,ownerReopened=reopened)
+    # A resumed Task waits for the next free team slot, ahead of any newly selected Task.
+    kept=[key for key in task.get("ownerReopened",[]) if key not in reopened] if own.get("resume")=="conformance" else []
+    task.update(stage=own.get("resume",own["stage"]),active=None,ownerReopened=[*reopened,*kept],slotWait=int(time.time()))
     task.pop("exhaustedLaunch",None)
     task.pop("spentStage",None)
     state.get("reviewAssignments",{}).pop(own["receipt"],None)
+    reopen_rejection(state,task)
     recall_team(state,issue)
+
+
+def closed_rejection(state,task):
+    """The review rejection that used its stage's last turn on a Task its owner has since resumed, or None."""
+    stop=task.get("reviewStop") or {}
+    last=state["actions"].get(stop.get("receipt")) or {}
+    if (task.get("active") or stop.get("stage")!=task.get("stage") or last.get("stage") not in ("conformance","qa")
+            or last.get("disposition")!="exhausted" or not last.get("finding") or last["id"] not in task.get("ownerReopened",())):
+        return None
+    return last
+
+
+def reopen_rejection(state,task):
+    """Once its owner resumed the Task, that rejection stands as the ordinary rejection it was: its finding is
+    corrected like any other."""
+    last=closed_rejection(state,task)
+    if last:
+        last.update(disposition="revision-required",lastTurn=True)
 
 
 def recall_team(state,issue):
@@ -224,7 +252,10 @@ def apply(state,rec,details,task,answer):
     """Route the owner's answer to a parked Task: resume it, or record that it stays parked."""
     if stale(state,rec,details) or not details["action"].startswith("owner-stop/") or answer not in details["options"]:
         return
-    if answer==RESUME:
+    if task["ownerDecision"].get("waitsOn"):
+        # The Alert only points at the Question: the recorded answer to the Question is what resumes the Task.
+        pass
+    elif answer==RESUME:
         resume(state,rec["issue"],task)
     else:
         task["ownerDecision"]["held"]=True
@@ -313,6 +344,9 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
             if task.get("stage")!="owner-decision":
                 if task.get("ownerDecision"):
                     changed|=_write(store,snapshot,enabled,key,task,lambda state,live:moved_on(state,issue,live))
+                elif key not in snapshot.get("landedTasks",{}) and closed_rejection(snapshot,task):
+                    # Resumed before this rule: the correction its lead is told to dispatch is admitted from now on.
+                    changed|=_write(store,snapshot,enabled,key,task,lambda state,live:reopen_rejection(state,live))
                 elif key not in snapshot.get("landedTasks",{}) and (review:=spent_correction(snapshot,issue,task)):
                     # The correction this Task needs has no development turn left: it goes to its owner now.
                     summary=summarize(cfg,review)

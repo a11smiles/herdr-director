@@ -1,0 +1,385 @@
+"""Give every failed delivery gate of a published Task an owner, so `resolve-task-gates` is never a dead end.
+
+A hosted check that failed for a reason in its log, and a review thread nobody resolved, are findings: the process
+records what failed and returns the Task to development, and the corrected head is reviewed again and published to
+the same PR. A check that failed without a reason in its log (cancelled, timed out, no failure line) is run again
+first. Every other failed gate has the owner OWNERS names; one that stands unchanged goes to the delivery-gate
+decision instead of waiting on an idle lead."""
+import json
+import re
+import subprocess
+import sys
+
+from .authority import canonical
+from .dispatch import Refused
+from .plans import read_plan,save_bytes
+
+
+STAGES=("development","conformance","qa","completion")
+RERUNS=2
+MAX_FINDINGS=3
+STALLED_SECONDS=1800
+EXCERPT_LINES=120
+EXCERPT_BYTES=8000
+BAD={"failure","timed_out","cancelled","startup_failure","action_required"}
+# Who resolves each gate the completion check can report as failed.
+OWNERS={
+    "checks":"development: the failing check's log excerpt is the finding (gate_findings.route); a check that failed "
+             "without a reason in its log is run again first",
+    "threads":"development: the unresolved review comments are the finding (gate_findings.route); the process "
+              "resolves them once the corrected head is published",
+    "mergeable":"development: the process prepares the merge of the default branch (base_merge.route)",
+    "security":"development: the failing security review's findings (task_security.security_correction)",
+    "provenance":"qa: the report's failed claims return to the analyst (task_publication.provenance_handoff)",
+    "metadata":"process: the registered writer fills the block (metadata_assessment), then the correction turn",
+    "delivery-check":"decision: the delivery-gate decision (gate_findings.stalled)",
+    "criteria":"decision: the delivery-gate decision (gate_findings.stalled)",
+    "reviewed":"decision: the delivery-gate decision (gate_findings.stalled)",
+    "qa":"decision: the delivery-gate decision (gate_findings.stalled)",
+    "trunk":"decision: the delivery-gate decision (gate_findings.stalled)",
+    "exemptions":"decision: the delivery-gate decision (gate_findings.stalled)",
+}
+FINDING_GATES=("checks","threads")
+# Stages that already own a published Task's failed gates, or wait on a decision about them.
+SETTLED_STAGES=frozenset(("publish-task-pr","verify-task-completion","development","recover-development","complete",
+                          "owner-decision","adjudicate-delivery-gate","adjudicate-review-scope"))
+TEST_FILE=re.compile(r"(?:FAIL|FAILED|ERROR)[: ]+([\w@./-]+\.[A-Za-z]{1,5})(?=$|[\s:(])")
+ANSI=re.compile(r"(?:\x1b|\^\[)\[[0-9;]*[A-Za-z]")
+STAMP=re.compile(r"^﻿?[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z ")
+MARKER=re.compile(r"fail|error|●|✕|✗|\bnot ok\b|traceback|panicked|exception",re.IGNORECASE)
+NOISE=re.compile(r"##\[error\]Process completed with exit code|ELIFECYCLE|\bPASS\b|\|.*\||\b0 (?:failed|errors?|failures)\b|"
+                 r"##\[(?:group|endgroup)\]|continue-on-error|fail-fast|--fail|failOn|FORCE_COLOR|"
+                 r"error-?level|if: *failure\(\)",re.IGNORECASE)
+WRAPPER=re.compile(r"##\[error\]Process completed with exit code|ELIFECYCLE|##\[(?:group|endgroup)\]")
+NAMED=re.compile(r"(?:^|\s)(?:FAIL|FAILED|ERROR)[: ]|●|✕|✗|\bnot ok\b")
+THREADS="""
+query($id:ID!) { node(id:$id) { ... on PullRequestReviewThread { id isResolved isOutdated path line
+  comments(first:1) { nodes { author { login } body } } } } }
+"""
+RESOLVE="mutation($id:ID!) { resolveReviewThread(input:{threadId:$id}) { thread { id isResolved } } }"
+
+
+def clean(line):
+    """One log line as its step printed it: no job and step columns, timestamp or colour codes."""
+    text=line.rsplit("\t",1)[-1] if "\t" in line else line
+    return ANSI.sub("",STAMP.sub("",text)).rstrip()
+
+
+def excerpt(log):
+    """(the failing names, a bounded excerpt) of a failed job's log: each line that names a failure with the lines
+    that follow it. Both are empty when the log gives no reason, which is how an infrastructure failure reads."""
+    lines=[clean(line) for line in log.splitlines()]
+    marked=[index for index,line in enumerate(lines) if MARKER.search(line) and not NOISE.search(line)]
+    if not marked:
+        return [],""
+    names,seen=[],set()
+    for index in marked:
+        line=lines[index].strip()
+        if NAMED.search(lines[index]) and line not in seen and len(names)<20 and not line.endswith("● Console"):
+            seen.add(line)
+            names.append(line[:300])
+    # The lines that name a failing test come first, each with the assertion that follows it; other error lines
+    # share what is left of the bound.
+    named=[index for index in marked if NAMED.search(lines[index])]
+    # A test runner's captured console output is not the failure: the failing tests are shown before it.
+    named.sort(key=lambda index:(lines[index].rstrip().endswith("● Console"),index))
+    kept,shown,size=[],set(),0
+    blocks=[index for index in named if "●" in lines[index] or "Traceback" in lines[index]]
+    for index,reach in ([(index,2) for index in named if index not in blocks]+[(index,40) for index in blocks]
+                        +[(index,6) for index in marked if index not in set(named)]):
+        for at in range(index,min(index+reach,len(lines))):
+            line=lines[at]
+            if at in shown or not line.strip() or WRAPPER.search(line):
+                continue
+            shown.add(at)
+            if line in kept:
+                continue
+            line=line[:300]
+            if len(kept)>=EXCERPT_LINES or size+len(line)>EXCERPT_BYTES:
+                return names,"\n".join(kept+["[excerpt cut here; the full log is at the check's link]"])
+            kept.append(line)
+            size+=len(line)+1
+    return names,"\n".join(kept)
+
+
+def job_log(slug,job,*,run=subprocess.run):
+    """The failed steps' log of one Actions job; empty when the host no longer has it."""
+    reply=run(["gh","run","view","--job",str(job),"--log-failed","-R",slug],capture_output=True,text=True,
+              stdin=subprocess.DEVNULL,timeout=180)
+    return reply.stdout if reply.returncode==0 else ""
+
+
+def failed_checks(binding,head,*,read=None,log=job_log):
+    """The hosted checks that concluded badly on `head`, newest run of each name: its conclusion, link, failed step,
+    run and attempt, the failing names and a log excerpt, and whether the log gives a reason (`real`)."""
+    if read is None:
+        from .tracker import query as read
+    slug=binding["slug"]
+    pages=read(["api","--paginate","--slurp",f"repos/{slug}/commits/{head}/check-runs?per_page=100"])
+    newest={}
+    for page in pages:
+        for row in page.get("check_runs",[]):
+            if row["name"] not in newest or row["id"]>newest[row["name"]]["id"]:
+                newest[row["name"]]=row
+    found=[]
+    for name,row in sorted(newest.items()):
+        if row.get("status")!="completed" or row.get("conclusion") not in BAD:
+            continue
+        entry=dict(name=name,conclusion=row["conclusion"],url=row.get("html_url") or row.get("details_url"),
+                   run=None,attempt=None,step=None,failing=[],excerpt="",real=row["conclusion"]=="failure")
+        if ((row.get("app") or {}).get("slug"))=="github-actions":
+            try:
+                job=read(["api",f"repos/{slug}/actions/jobs/{row['id']}"])
+            except Refused:
+                job={}
+            steps=[step["name"] for step in job.get("steps",[]) if step.get("conclusion")=="failure"]
+            entry.update(run=job.get("run_id"),attempt=job.get("run_attempt") or 1,step=steps[0] if steps else None)
+            entry["failing"],entry["excerpt"]=excerpt(log(slug,row["id"])) if row["conclusion"]=="failure" else ([],"")
+            # A job that failed with no failure line in its log is an infrastructure failure until it repeats.
+            entry["real"]=row["conclusion"]=="failure" and bool(entry["excerpt"])
+        found.append(entry)
+    return found
+
+
+def changed_files(binding,pr,*,read=None):
+    """The paths the pull request changes, or None when the host does not say."""
+    if read is None:
+        from .tracker import query as read
+    try:
+        return [row["path"] for row in read(["pr","view",str(pr),"--repo",binding["slug"],"--json","files"])["files"]]
+    except (Refused,KeyError,TypeError):
+        return None
+
+
+def outside_diff(row,files):
+    """Whether every test file a failed check names is one the pull request does not change. Such a failure is
+    more often the default branch or a loaded runner than the Task's change, so it is run again first."""
+    named={match.group(1) for line in row.get("failing",[]) for match in [TEST_FILE.search(line)] if match}
+    if not named or files is None:
+        return False
+    return not any(path==name or path.endswith("/"+name) for name in named for path in files)
+
+
+def running(binding,head,*,read=None):
+    """Whether a hosted check is still running on `head`."""
+    if read is None:
+        from .tracker import query as read
+    pages=read(["api","--paginate","--slurp",f"repos/{binding['slug']}/commits/{head}/check-runs?per_page=100"])
+    return any(row.get("status")!="completed" for page in pages for row in page.get("check_runs",[]))
+
+
+def parked(state,task):
+    """Whether a Task sits in a stage the completion check does not visit while its recorded check still says the
+    published head failed a gate this module owns. Such a Task is routed from where it is: a review or handoff of
+    the same head cannot change what the hosted check said."""
+    check=task.get("completionCheck") or {}
+    published=task.get("publication") or {}
+    artifact=state.get("actions",{}).get(task.get("artifact")) or {}
+    owed=check.get("next")=="resolve-task-gates" or (check.get("next")=="await-task-checks" and check.get("rerun"))
+    return bool(owed and task.get("stage") not in SETTLED_STAGES and not task.get("active") and published.get("pr")
+                and not published.get("merged") and check.get("head")==published.get("head")==artifact.get("head")
+                and any(name in FINDING_GATES for name in check.get("failed",[]))
+                and not (task.get("gateCorrection") or task.get("correction") or task.get("gateDecision")))
+
+
+def rerun_failed(slug,run_id,*,run=subprocess.run):
+    reply=run(["gh","api","-X","POST",f"repos/{slug}/actions/runs/{run_id}/rerun-failed-jobs"],text=True,
+              capture_output=True,stdin=subprocess.DEVNULL,timeout=90)
+    if reply.returncode:
+        raise Refused("the hosted check could not be run again: "+reply.stderr.strip()[:300])
+
+
+def thread_comments(binding,unresolved,*,read=None):
+    """The unresolved review threads with the comment that opened each."""
+    if read is None:
+        from .tracker import query as read
+    rows=[]
+    for row in unresolved[:30]:
+        entry=dict(thread=row["thread"],path=row.get("path"),line=row.get("line"),author=None,body="")
+        try:
+            node=(read(["api","graphql","-f","query="+THREADS,"-f","id="+row["thread"]]).get("data") or {}).get("node") or {}
+            first=((node.get("comments") or {}).get("nodes") or [{}])[0]
+            entry.update(author=(first.get("author") or {}).get("login"),body=(first.get("body") or "")[:2000])
+        except (Refused,KeyError,TypeError,AttributeError):
+            pass
+        rows.append(entry)
+    return rows
+
+
+def instruction(checks,threads,branch):
+    parts=[]
+    if checks:
+        parts.append("The hosted checks of this task's pull request failed on your head: "
+                     +"; ".join(row["name"]+(" (step "+row["step"]+")" if row.get("step") else "")
+                                +(": "+", ".join(row["failing"][:6]) if row.get("failing") else "") for row in checks)
+                     +". The failing lines of each log are under checks in correction.json. Reproduce the failure "
+                     "with the project's own command, fix its cause in the code or its tests, and run the project's "
+                     "full checks before you commit.")
+        outside=[row["name"] for row in checks if row.get("outside")]
+        if outside:
+            parts.append(f"The test that failed in {', '.join(outside)} is in a file your pull request does not change, "
+                         f"and it failed again each time the check was run again. It may be failing on {branch} itself: "
+                         f"merge the current {branch} into your head first, as a merge commit, and run the test again. "
+                         "Change the code or the test only if it still fails after that merge.")
+    if threads:
+        parts.append("The pull request has review comments nobody resolved, listed under threads in correction.json "
+                     "with their file and line. Change the code where a comment is right, and leave it as it is where "
+                     "the comment is wrong.")
+    parts.append("Commit the correction as a new commit on top of your head, with the task's usual Refs and Lane lines. "
+                 f"Do not rebase or amend, and change nothing the failure does not require. The corrected head is "
+                 f"reviewed again and published to the same pull request into {branch}.")
+    return " ".join(parts)
+
+
+def summary(packet):
+    """One line for the log and the lead: what failed."""
+    said=[row["name"]+(": "+row["failing"][0] if row.get("failing") else " "+row["conclusion"])
+          for row in packet.get("checks",[])]
+    if packet.get("threads"):
+        said.append("%d unresolved review comment%s"%(len(packet["threads"]),"" if len(packet["threads"])==1 else "s"))
+    return "; ".join(said)[:400]
+
+
+def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun_failed,comments=thread_comments,
+          reran=None,files=changed_files):
+    """The journal changes for a Task whose completion check failed on hosted checks or review threads: wait on a
+    re-run, return to development with the finding, or go to the delivery-gate decision once its corrections are
+    spent. None when neither gate failed or the Task already has a correction in hand."""
+    task=state["tasks"][str(issue)]
+    failed=[name for name in result.get("failed",[]) if name in FINDING_GATES]
+    published=task.get("publication") or {}
+    head=result.get("head")
+    artifact=state["actions"].get(task.get("artifact")) or {}
+    if (not failed or task.get("active") or task.get("gateCorrection") or task.get("correction")
+            or published.get("head")!=head or artifact.get("head")!=head):
+        return None
+    checks=[]
+    if "checks" in failed:
+        rows=measure(binding,head)
+        changed=files(binding,published.get("pr")) if any(row["real"] for row in rows) else None
+        for row in rows:
+            row["outside"]=bool(row["real"] and outside_diff(row,changed))
+        again=[row for row in rows if (not row["real"] or row["outside"]) and row.get("run")
+               and (row.get("attempt") or 1)<=RERUNS]
+        if again and not any(row["real"] and not row["outside"] for row in rows):
+            for run_id,attempt in sorted({(row["run"],row.get("attempt") or 1) for row in again}):
+                if reran is None or (run_id,attempt) not in reran:
+                    rerun(binding["slug"],run_id)
+                    if reran is not None:
+                        reran.add((run_id,attempt))
+            return dict(completionCheck=dict(next="await-task-checks",head=head,pr=published.get("pr"),
+                                             checks=sorted(row["name"] for row in again),
+                                             rerun=sorted({row["run"] for row in again}),
+                                             failed=result.get("failed",[]),evidence=result.get("evidence"),
+                                             outside=sorted(row["name"] for row in again if row["outside"])))
+        checks=[{key:row[key] for key in ("name","conclusion","url","step","failing","excerpt","outside")} for row in rows]
+    threads=[]
+    if "threads" in failed and result.get("evidence"):
+        try:
+            unresolved=json.loads(read_plan(storage,result["evidence"]))["pull"]["unresolved"]
+        except (OSError,ValueError,KeyError,TypeError):
+            unresolved=[]
+        threads=comments(binding,unresolved)
+    if not checks and not threads:
+        return None
+    packet=dict(gate="checks" if checks else "threads",issue=issue,pr=published.get("pr"),head=head,checks=checks,
+                threads=threads,instruction=instruction(checks,threads,binding["branch"]))
+    digest=save_bytes(storage,canonical(packet))
+    earlier=list(task.get("gateFindings",[]))
+    if digest in task.get("resolved",[]) or len(earlier)>=MAX_FINDINGS:
+        return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
+            gate=packet["gate"],head=head,digest=digest,receipt=task.get("prReceipt"),exhausted=[],reason="stage limit"))
+    turns=dict(task.get("ownerTurns",{}))
+    for stage in STAGES:
+        # The correction and its re-review are extra turns the gate asks for, beyond the Task's own.
+        turns[stage]=turns.get(stage,0)+1
+    return dict(stage="development",correction=digest,gateCorrection=dict(head=head,digest=digest),ownerTurns=turns,
+                gateFindings=earlier+[digest],publicationError=None)
+
+
+def lead_step(cfg,task,issue,role,*,load=read_plan):
+    """What the lead is told while a gate finding is owed and no developer holds it, or None."""
+    from pathlib import Path
+    gate=task.get("gateCorrection") or {}
+    if (task.get("stage")!="development" or task.get("active") or not gate.get("digest")
+            or gate["digest"] not in task.get("gateFindings",[])):
+        return None
+    try:
+        packet=json.loads(load(Path(cfg["witness"]).with_suffix(".pr-evidence"),gate["digest"]))
+    except (OSError,ValueError):
+        packet={}
+    what=summary(packet) or "its delivery gates failed"
+    return dict(next="dispatch-role",issue=issue,role=role,approvedPlan=task.get("approvedPlan"),
+                gateFinding=dict(gate=packet.get("gate"),pr=packet.get("pr"),failed=what),
+                reason=f"the pull request's delivery gates failed on the published head: {what}. Dispatch development "
+                       "now: the developer receives the failing lines and corrects them. The corrected head is then "
+                       "reviewed again by conformance and QA and published to the same pull request.")
+
+
+def resolve_threads(binding,state,issue,storage,fence,*,read=None,run=subprocess.run):
+    """Resolve the review threads of a gate finding once its correction is published. Returns the journal change
+    that records it, or None."""
+    task=state["tasks"][str(issue)]
+    done=list(task.get("threadsResolved",[]))
+    owed=[digest for digest in task.get("gateFindings",[]) if digest in task.get("resolved",[]) and digest not in done]
+    published=task.get("publication") or {}
+    if not owed or task.get("stage")!="verify-task-completion" or not published.get("pr"):
+        return None
+    for digest in owed:
+        try:
+            packet=json.loads(read_plan(storage,digest))
+        except (OSError,ValueError):
+            packet={}
+        if packet.get("head")==published.get("head"):
+            return None
+        for row in packet.get("threads",[]):
+            fence()
+            run(["gh","api","graphql","-f","query="+RESOLVE,"-f","id="+row["thread"]],capture_output=True,text=True,
+                stdin=subprocess.DEVNULL,timeout=60)
+        done.append(digest)
+    return dict(threadsResolved=done)
+
+
+def stalled(state,issue,storage,result,seen,now):
+    """The delivery-gate decision for failed gates no step resolves, once they have stood unchanged for
+    STALLED_SECONDS. `seen` remembers when each Task's failed gates were first seen."""
+    task=state["tasks"][str(issue)]
+    failed=sorted(result.get("failed",[]))
+    key=(str(issue),result.get("head"),tuple(failed))
+    if not failed or task.get("active") or task.get("gateCorrection") or task.get("correction") or task.get("gateDecision"):
+        seen.pop(str(issue),None)
+        return None
+    first=seen.get(str(issue))
+    if not first or first[0]!=key:
+        seen[str(issue)]=(key,now)
+        return None
+    if now-first[1]<STALLED_SECONDS:
+        return None
+    packet=dict(gate="delivery-gates",issue=issue,pr=(task.get("publication") or {}).get("pr"),head=result.get("head"),
+                failed=failed,owners={name:OWNERS.get(name,"decision") for name in failed},
+                evidence=result.get("evidence"),problems=result.get("problems"),
+                instruction="These delivery gates of the published pull request failed and stayed failed: "
+                            +", ".join(failed)+". Correct what each one measures within the approved scope.")
+    digest=save_bytes(storage,canonical(packet))
+    seen.pop(str(issue),None)
+    return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
+        gate="+".join(failed),head=result.get("head"),digest=digest,receipt=task.get("prReceipt"),exhausted=[],
+        reason="delivery gates stayed failed: "+", ".join(failed)))
+
+
+def announce(issue,changes,storage,out=None):
+    """Say once, in the broker log, what the process did with the failed gates."""
+    out=out or sys.stderr
+    if changes.get("stage")=="development":
+        try:
+            packet=json.loads(read_plan(storage,changes["correction"]))
+        except (OSError,ValueError):
+            packet={}
+        print(f"Task #{issue} returns to development: PR #{packet.get('pr')} failed {summary(packet)}",file=out,flush=True)
+    elif changes.get("stage")=="adjudicate-delivery-gate":
+        print(f"Task #{issue} delivery gates go to a decision: {changes['gateDecision']['reason']}",file=out,flush=True)
+    elif (changes.get("completionCheck") or {}).get("rerun"):
+        check=changes["completionCheck"]
+        why=("its failing test is in a file the pull request does not change" if check.get("outside")
+             else "no failure in its log")
+        print(f"Task #{issue} hosted check run again ({why}): {', '.join(check['checks'])}",file=out,flush=True)

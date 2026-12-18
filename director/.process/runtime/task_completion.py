@@ -212,7 +212,8 @@ def qa_ledger_stale(task_source,qa,head):
 
 def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect_pull,evidence=task_evidence,
                   ledger=write_qa,measure=review_packet,metadata=review_metadata,refresh=refresh_attribution,
-                  write=write_status,current_status=task_status,checkout=review_checkout,comment=metadata_comment):
+                  write=write_status,current_status=task_status,checkout=review_checkout,comment=metadata_comment,
+                  assess=None):
     task = state["tasks"][str(issue)]
     pr,head = (task["publication"][k] for k in ("pr","head"))
     signed,raw,qa = signed_qa_report(state,issue,task,qa_storage,head)
@@ -257,6 +258,10 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
             initial = metadata(trusted,pr,head)
             if not initial["current"]:
                 raise Refused("PR attribution differs after readback")
+        if assess is not None and not initial.get("malformed"):
+            # The process writes the assessed fields itself, from the matrix and the recorded review verdicts.
+            if assess(state,issue,trusted,pr,head,initial,pull["body"],fence):
+                return dict(next="await-task-checks",pr=pr,head=head,checks=["pr-metadata"])
         def correction():
             sticky=comment(trusted,pr)
             current=inspect(trusted,pr,head,include_body=True)

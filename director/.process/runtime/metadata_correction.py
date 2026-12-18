@@ -38,7 +38,8 @@ def recheck_corrected_metadata(binding,pr,head,fence):
 def architect_identity(target):
     role=target["role"]
     harness={"claude":"claude-code","copilot":"copilot-cli","codex":"codex"}[target["harness"]]
-    model=target.get("model") or "unknown"
+    # A role registered without a model runs its harness's default; an identity never says unknown.
+    model=target.get("model") or {"codex":"gpt-6.2-astra"}.get(target["harness"],"default")
     ident=re.sub(r"[^a-z0-9.]+","-",(role+"-"+harness+"-"+model).lower()).strip("-")
     return dict(id=ident,role=role,model=model,harness={"claude-code":"Claude Code","copilot-cli":"GitHub Copilot CLI",
                                                        "codex":"Codex"}[harness])

@@ -137,6 +137,28 @@ def consume_metadata_correction(state,task,action,recheck):
     del task["metadataCorrection"]
 
 
+RECHECKED=("conformance","qa","completion")
+
+
+def owed_recheck(state,issue,task,stage):
+    """The development turn whose delivered head this review stage still owes a verdict on, or None.
+
+    A correction records the stages that judge its head again. A stage is also owed whenever its last turn approved an
+    earlier head than the one now delivered: whatever moved the head since, that approval says nothing about it, so
+    the stage is open for the new head. The lead's next step and the dispatch's admission both read this one rule."""
+    recorded=task.get("rechecks",{}).get(stage)
+    if recorded or stage not in RECHECKED:
+        return recorded
+    history=state["stages"].get(f"{issue}/{stage}",[])
+    last=state["actions"][history[-1]] if history else {}
+    delivered=state["actions"].get(task.get("artifact")) or {}
+    if (last.get("status")=="settled" and last.get("disposition")=="approved" and last.get("inputHead")
+            and delivered.get("disposition")=="approved" and delivered.get("head")
+            and delivered["head"]!=last["inputHead"]):
+        return delivered["id"]
+    return None
+
+
 def authorize_stage(state,issue,stage,epoch):
     check_epoch(state,epoch)
     task=current(state,issue)
@@ -145,7 +167,7 @@ def authorize_stage(state,issue,stage,epoch):
     if task["active"]:
         return state["actions"][task["active"]]
     history=state["stages"].get(f"{issue}/{stage}",[])
-    recheck = task.get("rechecks", {}).get(stage)
+    recheck = owed_recheck(state,issue,task,stage)
     gate=task.get("gateCorrection") if stage=="development" else None
     cause=stage_cause(state,task,stage,history,recheck,gate)
     failed,cause=failed_turn(state,task,stage,history,cause)
@@ -162,9 +184,26 @@ def authorize_stage(state,issue,stage,epoch):
     if recheck:
         if stage=="qa":
             action["qaRecheckAuthorization"]=recheck
-        del task["rechecks"][stage]
+        task.get("rechecks",{}).pop(stage,None)
     task["active"]=action["id"]
     return action
+
+
+def stage_admitted(state,issue,stage):
+    """Whether a dispatch of this Task's stage would be admitted now: the admission itself, run on a scratch copy.
+
+    What a lead is told to dispatch is checked with this, so the guidance and the admission cannot disagree."""
+    import copy
+    task=state.get("tasks",{}).get(str(issue))
+    if not task or stage not in NEXT or task.get("stage")!=stage or task.get("active"):
+        return True
+    scratch=dict(state,actions=dict(state["actions"]),stages={key:list(rows) for key,rows in state["stages"].items()},
+                 tasks=dict(state["tasks"],**{str(issue):copy.deepcopy(task)}))
+    try:
+        authorize_stage(scratch,issue,stage,state["epoch"])
+    except Refused:
+        return False
+    return True
 
 
 def authorize_correction(state,issue,correction,head,authorized,epoch):

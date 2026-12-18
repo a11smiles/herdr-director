@@ -8,7 +8,7 @@ import tempfile
 
 from .dispatch import Refused
 from .broker import CapacityFull
-from .director import BESIDE_TEAMS,occupied_issues
+from .director import BESIDE_TEAMS,occupied_issues,teamed_issues
 from .journal import Conflict
 
 
@@ -40,6 +40,10 @@ class MachineJournal:
 
     def read(self):
         return self.store.read()
+
+    def read_fresh(self):
+        """The signed journal observed now, for a reader its shared read may not serve."""
+        return getattr(self.store, "read_fresh", self.store.read)()
 
     def hold(self):
         """The signed journal's writer hold, for a caller that measures and then appends through this booking."""
@@ -97,8 +101,14 @@ class MachineJournal:
                        (current or {}).get("actions",{}).get(key,{}).get("transport")=="not-sent"]
             claiming = bool(claimed)
             # A train review names no issue, and an hourly review or backlog filing holds no team slot.
+            # Nor does a worker for an issue whose team is already seated: a project that went over its cap, as when
+            # a parked Task resumes, still finishes the teams it has. Only a new team waits for a free slot.
+            teamed = teamed_issues(current)
+            # A lead seats a new team, unless its registered Task already holds the slot: a Task whose lead was
+            # interrupted keeps its slot, and its replacement lead is what lets it finish and free that slot.
+            held = occupied_issues(dict(current or {},actions={}),())
             seating = any(type(row.get("issue")) is int and row.get("stage") not in BESIDE_TEAMS
-                          for row in claimed)
+                          and row["issue"] not in (held if row.get("stage")=="issue-team" else teamed) for row in claimed)
             if next_slots.keys() - prior.keys() or claiming:
                 cap, live = self.observe()
                 if type(cap) is not int or cap < 1:

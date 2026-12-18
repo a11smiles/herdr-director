@@ -248,6 +248,9 @@ def destination(config,store,stage):
                       "Close only the assigned Task and retain its QA evidence. Follow the project's branch naming and PR template. "
                       "Submit settle approved <pr.json> with fields issue, head, qa, branch, title, body. "
                       f'The head is {action["inputHead"]} and the QA digest is {digest}.')
+            if "metadataEvidence" not in action:
+                brief += ("\nLeave the pr-metadata block as the generator emits it. The process writes its risk and "
+                          "confidence assessments itself, from the risk matrix and the conformance and QA verdicts.")
             if task.get("started"):
                 brief += "\nUse the registered task branch "+task["started"]["branch"]+"."
             prior=(task.get("publication") or {}).get("handoff")
@@ -261,7 +264,12 @@ def destination(config,store,stage):
                       "assessment fields named by the native validator. Keep the branch, title, QA, attribution, "
                       "risk domains, other assessors and all text outside the metadata block exactly as supplied. "
                       "Preserve each field the validator accepts, including an existing unknown confidence or rationale. "
-                      "If your assessor entry is missing, use only this registered identity: "+json.dumps(action["metadataArchitect"]))
+                      "If your assessor entry is missing, use only this registered identity: "+json.dumps(action["metadataArchitect"])
+                      +"\nThe validator found:\n"+str(correction.get("validator") or "see correction.json")
+                      +"\nAccepted values: a level is one of R0, R1, R2, R3; an assessor is an agents[].id or "
+                      "human:@<handle>, here "+action["metadataArchitect"]["id"]+"; a rationale is one sentence. Add your "
+                      "identity as the last agents[] entry when it is absent, with sessions [], commits 0, lines "
+                      '{"added":0,"removed":0} and wallSeconds, activeSeconds and tokens null.')
             if action.get("metadataRefusal"):
                 brief+="\nThe prior submission was refused: "+action["metadataRefusal"]
         if "gateEvidence" in action:
@@ -270,6 +278,8 @@ def destination(config,store,stage):
                 brief += ("\n"+correction["instruction"]+" The files in conflict are: "+", ".join(correction["files"])
                           +". The same facts are in /run/process-grant/correction.json. Every new commit carries the "
                           "task's usual Refs and Lane lines.")
+            elif correction.get("gate") in {"checks","threads"} and correction.get("instruction"):
+                brief += ("\n"+correction["instruction"]+" The same facts are in /run/process-grant/correction.json.")
             else:
                 brief += "\nAddress only the measured delivery gate in /run/process-grant/correction.json within the approved scope."
         if "reviewReceipt" in action:
@@ -291,10 +301,24 @@ def destination(config,store,stage):
         directions=effective(config,state,action["issue"],action["stage"]+"/"+action["id"])
         if directions:
             brief+="\nRead the applicable owner instructions in /run/process-grant/directions.json."
+            from .question_hold import SCOPE,scope_note
+            if any(isinstance(row.get("scope"),dict) and row["scope"].get("action")==SCOPE for row in directions):
+                brief+="\n"+scope_note(state,action["issue"])
         if action.get("interruptedWork"):
             brief+="\nResume the previous developer's scoped work from /run/process-grant/interrupted-work.tar. Read its manifest and compare the files with the approved plan before committing. Keep the required tests, attribution and review gates."
-        command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         source = source_for(config, state, action["issue"])
+        risk = None
+        if stage=="conformance" and task.get("artifact") and (task.get("started") or {}).get("head"):
+            # The approval records the change's risk: the matrix gives the floor, the reviewer confirms or raises it.
+            from .metadata_assessment import matrix_floor,risk_brief
+            risk = matrix_floor(source["repository"],task["started"]["head"],source["revision"])
+            if risk:
+                brief+=risk_brief(risk)
+        confidence = stage=="qa" and not action.get("existingPr")
+        if confidence:
+            from .metadata_assessment import confidence_brief
+            brief+=confidence_brief()
+        command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         writable = stage == "development"
         target = checkout(config["checkoutRoot"], source["repository"], config["project"],
                           action["id"], source["revision"], writable=writable,
@@ -321,7 +345,8 @@ def destination(config,store,stage):
                 commands=[p["testCommand"] for p in task["probeContracts"] if "testCommand" in p]
             worker = issue_grant(config, action, worker, base=source["revision"], plan=plan, criteria=task["criteria"],
                                  correction=correction,qa=qa,prior_handoff=prior_handoff,review_history=review_history,
-                                 proof_evidence=proof_evidence,cases=cases,qa_commands=commands,lane=lane)
+                                 proof_evidence=proof_evidence,cases=cases,qa_commands=commands,lane=lane,
+                                 risk=risk,confidence=confidence)
             if action.get("interruptedWork"):
                 try:
                     deliver_interrupted_work(config,target.parent/"grant",action,source["revision"])
@@ -688,7 +713,9 @@ class ServeServices:
             session_timers=session_timers)
         def assess_task(binding,state,issue,storage,fence):
             return run_task_security(cfg,store,rt.capacity,rt.dispatch_enabled,binding,state,issue,storage,fence)
-        self.publications = TaskPublication(cfg,store,rt.dispatch_enabled,security=assess_task,admission=rt.admission,check_start=rt.ensure_current)
+        from .metadata_assessment import MetadataSweep
+        self.publications = TaskPublication(cfg,store,rt.dispatch_enabled,security=assess_task,admission=rt.admission,check_start=rt.ensure_current,
+                                            metadata=MetadataSweep(cfg,store,rt.dispatch_enabled))
         def session_enabled():
             current=configuration(config)
             return current.get("dispatchEnabled") is True and session_timers()
@@ -703,6 +730,8 @@ class ServeServices:
         self.context = ContextMeter()
         from .owner_stop import OwnerStops
         self.owner_stops = OwnerStops(cfg,store,rt.dispatch_enabled)
+        from .question_hold import QuestionHolds
+        self.question_holds = QuestionHolds(cfg,store,rt.dispatch_enabled)
         from .tab_names import TabNames
         self.tab_names = TabNames(cfg)
 
@@ -713,6 +742,7 @@ class ServeServices:
         self.director_channel.poll()
         self.publications.poll()
         self.owner_stops.poll()
+        self.question_holds.poll()
         self.debts.poll()
         self.adjudicator.poll()
         self.promotions.poll()
@@ -733,6 +763,10 @@ class ServeServices:
 
 
 def _serve(rt, args):
+    # The serving loop's services read the journal every second each; they share one remote read.
+    for signed in (rt.store,getattr(rt.store,"store",None)):
+        if hasattr(type(signed),"share_reads"):
+            signed.share_reads = 2
     rt.store.recover()
     broker = rt.broker()
     services = ServeServices(rt, broker)

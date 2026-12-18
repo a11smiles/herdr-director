@@ -74,8 +74,10 @@ def admit_team(channel,state,issue,epoch):
         if channel.broker.capacity:
             from .director import occupied_issues
             limit,observed=channel.broker.capacity()
-            if len(occupied_issues(state,observed) | {issue})>limit:
-                raise CapacityFull("project issue cap reached")
+            from .director import require_slot
+            require_slot(state,occupied_issues(state,observed),limit,issue)
+        # The lead being admitted takes the slot the Task waited for.
+        task.pop("slotWait",None)
         verify_iteration=getattr(channel.broker,"check_iteration",None)
         if verify_iteration:
             verify_iteration(issue)
@@ -136,9 +138,15 @@ def assign(channel,issue,state):
                "Read returned evidence, route fixes to development and the corrected head "
                "back to independent QA. Nobody answers questions in this terminal. Send every rejection to "
                "development again until the broker itself returns route-owner-decision; never hold for a decision "
-               "the broker has not asked for. After filing a product question, continue on its recommended default "
-               "and name that assumption in the plan. When waiting for a worker, finish this response and stay available "
+               "the broker has not asked for. A product question a worker files stops this Task until the product owner "
+               "answers it: never continue on its recommended default. When waiting for a worker, finish this response and stay available "
                "for the broker's resume message. Never declare a result for a specialist.")
+        from .question_hold import answers_for
+        for text in answers_for(cfg,live,issue):
+            brief+="\nBinding owner instruction: "+text
+        if answers_for(cfg,live,issue):
+            from .question_hold import scope_note
+            brief+="\n"+scope_note(live,issue)
         args=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         image=cfg["workerImage"]
         worker=(provision(area,cfg["project"],action["id"],image,args,spec) if "localInference" in spec
@@ -314,6 +322,9 @@ def team_status(channel,state,issue):
     from .base_merge import lead_step
     if not next_action and task and stage=="development":
         next_action=lead_step(task,issue,role)
+    if not next_action and task and stage=="development":
+        from .gate_findings import lead_step as finding_step
+        next_action=finding_step(channel.cfg,task,issue,role)
     if not next_action and stage=="development" and not task.get("active") and (task.get("launchAdmission") or {}).get("requiresStart"):
         next_action=development_handoff(task,issue,role)
     return dict(issue=issue,stage=stage,role=role,
@@ -454,6 +465,90 @@ def ci_wakeup(channel,area):
         return wait["nonce"]
 
 
+LEAD_REMINDERS=2
+PROCESS_HELD=("route-owner-decision",)
+
+
+def owed_step(channel,state,lead):
+    """The step this lead owes its Task, in words, or None while a worker or the process holds the next move."""
+    issue=lead["issue"]
+    rows=[row for row in state["actions"].values() if row.get("issue")==issue and row.get("epoch")==state.get("epoch")
+          and row.get("status") in ("reserved","launched","acknowledged")
+          and row.get("stage") not in ("issue-team","backlog-filing")]
+    own=[row for row in rows if row.get("architectRequest",{}).get("selfStage") and row.get("terminal")==lead["terminal"]]
+    if own:
+        return (f"your {own[0]['stage']} assignment {own[0]['id'][:12]} is ready in this session: read "
+                f"{stage_packet(own[0]['id'])['instructions']}, carry it out and settle it")
+    if rows or str(issue) not in state.get("tasks",{}) and not state.get("migrationInventory",{}).get(str(issue)):
+        return None
+    status=team_status(channel,state,issue)
+    step=status["nextAction"]
+    if step:
+        if step.get("next") in PROCESS_HELD or str(step.get("next","")).startswith("await"):
+            return None
+        return step["next"]+(": "+" ".join(str(step["reason"]).split()) if step.get("reason") else "")
+    if status["role"] and status["stage"] in channel.cfg.get("targets",{}):
+        from .workflow import stage_admitted
+        if not stage_admitted(state,issue,status["stage"]):
+            # A dispatch the broker would refuse is never asked for: the stall watch reports a Task that cannot move.
+            return None
+        step=f"dispatch {status['stage']} with process-director dispatch-role {issue} {status['role']}"
+        task=state.get("tasks",{}).get(str(issue)) or {}
+        from .workflow import owed_recheck
+        head=(state["actions"].get(owed_recheck(state,issue,task,status["stage"])) or {}).get("head")
+        if head and not task.get("active"):
+            # Named with its head, the step is a new one: a lead already reminded of a refused dispatch is told again.
+            step+=f" ({status['stage']} is open for the corrected head {head[:12]}; an earlier refusal no longer holds)"
+        return step
+    return None
+
+
+def unanswered_request(area):
+    """Whether the lead still waits on the broker for a request it sent."""
+    return any(not (area/"grant/team-replies"/path.name[len("request-"):]).exists()
+               for path in (area/"outbox").glob("request-*"))
+
+
+def remind_idle_lead(channel,area,state,lead,*,clock=time.time,observe=launch_info,send=None):
+    """Tell a lead that sits idle what its Task waits on, twice at most for each step. A lead is never closed here."""
+    from .idle_worker import REMIND_AFTER,idle_since
+    if not channel.enabled() or lead["status"]!="acknowledged" or unanswered_request(area):
+        return False
+    if any("releasedAt" not in hold for hold in lead.get("rateHolds",{}).values()):
+        return False
+    try:
+        step=owed_step(channel,state,lead)
+    except (KeyError,TypeError,ValueError):
+        step=None
+    if not step:
+        return False
+    key=hashlib.sha256(step.encode()).hexdigest()[:16]
+    record=lead.get("idleReminders") or {}
+    count=record.get("count",0) if record.get("step")==key else 0
+    if count>=LEAD_REMINDERS:
+        return False
+    since=idle_since(lead,observe(lead["id"],worker_launch_parent(state,lead["id"]),channel.cfg["worktree"]))
+    now=int(clock())
+    if since is None or now-since<REMIND_AFTER:
+        return False
+    tip,live=channel.store.read()
+    current=live["actions"].get(lead["id"],{})
+    if (live["epoch"]!=state["epoch"] or live.get("owner")!=state.get("owner") or current.get("status")!="acknowledged"
+            or live.get("issueTeams",{}).get(str(lead["issue"]))!=lead["id"]
+            or (current.get("idleReminders") or {})!=record):
+        return False
+    # The reminder is claimed in the journal first, so a restart never repeats it.
+    current["idleReminders"]=dict(step=key,count=count+1,at=now)
+    try:
+        channel.store.append(tip,live)
+    except Conflict:
+        return False
+    text=(f"resume. Task #{lead['issue']} waits on you: {step}. A request that timed out earlier has been answered "
+          "since; run process-director resume for the current state and act on it now.")
+    (send or (lambda terminal,text:subprocess.run(["hc","send",terminal,text],check=True,capture_output=True,timeout=15)))(lead["terminal"],text)
+    return True
+
+
 def wake_architect(channel,area,state,lead):
     from .herdr import find_launch,worker_launch_parent
     from .worker_receipts import publish_grant_reply
@@ -503,6 +598,14 @@ def wake_architect(channel,area,state,lead):
             wake.append(adopted["securityReview"])
     if ci:
         wake.append(ci)
+    try:
+        owed=owed_step(channel,state,lead)
+    except (KeyError,TypeError,ValueError):
+        # A Task whose next step cannot be read is still woken by the keys above.
+        owed=None
+    if owed:
+        # Whatever the lead owes next is its cue, including a step no key above names.
+        wake.append(["owed",owed])
     path=area/("wake-"+hashlib.sha256(canonical(wake)).hexdigest())
     if path.exists() or not channel.enabled():
         return
@@ -552,6 +655,14 @@ def service_lead(channel,state,lead):
     area=action_area(channel.cfg,lead["id"])
     service_request(channel,area,state,lead)
     wake_architect(channel,area,state,lead)
+    checks=channel.__dict__.setdefault("leadIdleChecks",{})
+    if time.monotonic()>=checks.get(lead["id"],0):
+        checks[lead["id"]]=time.monotonic()+60
+        try:
+            if remind_idle_lead(channel,area,state,lead):
+                print("Idle lead",lead["id"],"reminded",file=sys.stderr,flush=True)
+        except (OSError,RuntimeError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+            print("Idle lead check pending",lead["id"],type(error).__name__,file=sys.stderr,flush=True)
 
 
 def reconcile_lead_exit(channel,state,lead,*,observe=launch_info):

@@ -205,9 +205,40 @@ class SignedJournal:
             finally:
                 _HOLD.held = False
 
+    # Seconds a verified read is shared with this process's other readers. Every read asks the remote under one
+    # host-wide lock, so a serving broker whose services each read every second queues them for minutes and
+    # nothing is admitted. A writer still verifies the parent itself, and a caller holding the journal reads afresh.
+    share_reads = 0
+    _shared = None
+
+    def _shared_read(self):
+        shared = self._shared
+        if shared and time.monotonic()-shared[0] < self.share_reads:
+            return shared[1], (None if shared[2] is None else json.loads(shared[2]))
+        return None
+
+    def _remember(self, head, state):
+        if self.share_reads:
+            self._shared = (time.monotonic(), head, None if state is None else json.dumps(state))
+
     def read(self):
+        sharing = self.share_reads and not getattr(_HOLD, "held", False)
+        hit = sharing and self._shared_read()
+        if hit:
+            return hit
         with self._observation_order():
-            return self._read_verified()
+            # A reader ahead in the queue may have observed the journal while this one waited.
+            hit = sharing and self._shared_read()
+            if hit:
+                return hit
+            head, state = self._read_verified()
+            self._remember(head, state)
+            return head, state
+
+    def read_fresh(self):
+        """Observe the journal now. For a reader whose shared read lacks a record another process has just written."""
+        self._shared = None
+        return self.read()
 
     def _read_verified(self):
         head, envelope = self.journal.read()
@@ -230,8 +261,15 @@ class SignedJournal:
         return head, event["state"]
 
     def append(self, parent, state):
-        with self.hold(), self._observation_order():
-            return self._append_verified(parent,state)
+        try:
+            with self.hold(), self._observation_order():
+                head = self._append_verified(parent,state)
+        except BaseException:
+            # A refused write means the shared read is out of date: the retry observes the journal again.
+            self._shared = None
+            raise
+        self._remember(head, state)
+        return head
 
     def _append_verified(self, parent, state):
         if not self.signing_key or state.get("project") != self.project:

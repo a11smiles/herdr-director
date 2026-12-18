@@ -1104,37 +1104,35 @@ async function harnessContext() {
 // Hosted workers' Claude sessions run without a status line, so the process writes their readings itself: one
 // <terminal>.json each, same shape, in this folder of the user's private temp directory (the same directory the
 // process resolves in .process/runtime/context_meter.py). A folder that is a link or belongs to someone else is ignored.
+// A mod's `fs` reads only inside the roots Herdr grants it, and the temp directory is outside them all, so a
+// shell lists the folder instead: one `<name>.json<TAB><its one line of JSON>` per file.
 export const CONTEXT_TEMP_DIR = "herdr-context";
-let ctxTemp = { at: 0, dir: null };
-async function contextTempDir() {
-  if (Date.now() - ctxTemp.at < 60000) return ctxTemp.dir;
-  ctxTemp = { at: Date.now(), dir: null };
-  try {
-    const script = `d=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null); d="\${d:-\${TMPDIR:-/tmp}}"; d="\${d%/}/${CONTEXT_TEMP_DIR}"; [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] && printf %s "$d"`;
-    const r = await exec("sh", ["-c", script], { timeout: 5000 });
-    if (r.code === 0 && r.stdout.trim()) ctxTemp.dir = r.stdout.trim();
-  } catch { /* no temp readings this minute */ }
-  return ctxTemp.dir;
-}
+export const CONTEXT_TEMP_FILES = `d=$( (getconf DARWIN_USER_TEMP_DIR || /usr/bin/getconf DARWIN_USER_TEMP_DIR) 2>/dev/null); d="\${d:-\${TMPDIR:-/tmp}}"; d="\${d%/}/${CONTEXT_TEMP_DIR}"; [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || exit 0; for f in "$d"/*.json; do [ -f "$f" ] && [ ! -L "$f" ] || continue; printf '%s\\t' "\${f##*/}"; head -c 4096 "$f" | tr -d '\\n'; echo; done`;
 
-// Fresh numeric readings of one folder into `next`; where a terminal already has one, the newer `at` wins.
-async function readContextDir(dir, next) {
-  let names = [];
-  try { names = await fs.readdir(dir); } catch { names = []; }
-  for (const name of names.filter((n) => n.endsWith(".json"))) {
-    try {
-      const v = JSON.parse((await readTextFile(`${dir}/${name}`)) ?? "null");
-      const term = name.slice(0, -5).replaceAll("__", "/");
-      if (v && typeof v.pct === "number" && Date.now() - (v.at ?? 0) < 6 * 3600000 && (!next[term] || (v.at ?? 0) > (next[term].at ?? 0))) next[term] = v;
-    } catch { /* a helper mid-write */ }
-  }
+// One fresh numeric reading into `next`; where the terminal already has one, the newer `at` wins.
+function keepReading(next, name, text) {
+  try {
+    const v = JSON.parse(text ?? "null");
+    const term = name.slice(0, -5).replaceAll("__", "/");
+    if (v && typeof v.pct === "number" && Date.now() - (v.at ?? 0) < 6 * 3600000 && (!next[term] || (v.at ?? 0) > (next[term].at ?? 0))) next[term] = v;
+  } catch { /* a helper mid-write */ }
 }
 
 export async function refreshContext() {
+  const dir = `${dirHome()}/context`;
   const next = {};
-  await readContextDir(`${dirHome()}/context`, next);
-  const temp = await contextTempDir();
-  if (temp) await readContextDir(temp, next);
+  let names = [];
+  try { names = await fs.readdir(dir); } catch { names = []; }
+  for (const name of names.filter((n) => n.endsWith(".json"))) {
+    try { keepReading(next, name, await readTextFile(`${dir}/${name}`)); } catch { /* a helper mid-write */ }
+  }
+  try {
+    const r = await exec("sh", ["-c", CONTEXT_TEMP_FILES], { timeout: 5000 });
+    for (const line of r.code === 0 ? r.stdout.split("\n") : []) {
+      const tab = line.indexOf("\t");
+      if (tab > 5 && line.slice(0, tab).endsWith(".json")) keepReading(next, line.slice(0, tab), line.slice(tab + 1));
+    }
+  } catch { /* no temp readings this time */ }
   try {
     for (const [term, v] of Object.entries(await harnessContext())) if (!next[term] || (v.at ?? 0) > (next[term].at ?? 0)) next[term] = v;
   } catch { /* keep what the files say */ }

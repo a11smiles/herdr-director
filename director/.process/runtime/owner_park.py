@@ -1,4 +1,5 @@
 """Park an existing PR whose next stage has no turns left, so its team slot goes to other work."""
+import hashlib
 import json
 import subprocess
 import sys
@@ -11,6 +12,8 @@ from .journal import Conflict
 MARK="<!-- process-owner-decision pr=%d head=%s -->"
 WORK=("development","conformance","qa","security")
 LIMIT="stage limit reached"
+RESUME,HOLD="resume-with-five-more-turns","keep-parked"
+ALERT="owner-park/"
 REFERRED="it referred the correction without delivering a change"
 
 
@@ -92,6 +95,53 @@ def notice(entry,own,rejection):
     return "\n".join(lines)
 
 
+def alert_action(own):
+    """One Alert for each time the PR is parked."""
+    return f"{ALERT}{own.get('pr')}/{own.get('head')}/{own.get('at')}"
+
+
+def alert_packet(state,issue,own):
+    """The Alert that asks the owner of a parked existing PR whether to resume it."""
+    evidence=(f"PR #{own['pr']} for Task #{issue} stopped at {own['stage']} on head {own['head'][:12]}. {RESUME} gives every "
+              f"used-up stage five more turns and assigns a new team. {HOLD} leaves it parked with no team. Pushing a new "
+              "commit to the PR also resumes it.")
+    return dict(project=state["project"],issue=issue,action=alert_action(own),category="implementation",
+                criteria=[],risk="unknown",options=[RESUME,HOLD],evidence=evidence,
+                measurement=hashlib.sha256(evidence.encode()).hexdigest())
+
+
+def ask_owner(cfg,store,state,issue,own):
+    from .alerts import queue_question
+    reason=(f"the {own['stage']} turn budget is used up" if own["reason"]==LIMIT else f"the {own['stage']} worker stopped: {own['reason']}")
+    return queue_question(cfg,store,state["epoch"],alert_packet(state,issue,own),
+                          dict(route="owner",reason=f"PR #{own['pr']} for Task #{issue} is parked: {reason}"))
+
+
+def stale(state,rec,details):
+    """An owner-park Alert is current only while the existing PR is parked at the head it names."""
+    if not details["action"].startswith(ALERT):
+        return False
+    entry=state.get("migrationInventory",{}).get(str(rec["issue"])) or {}
+    own=entry.get("ownerDecision") or {}
+    return (not parked(entry) or str(rec["issue"]) in state.get("tasks",{})
+            or details["action"]!=alert_action(own))
+
+
+def apply(state,rec,details,answer):
+    """Route the owner's answer to a parked existing PR: resume it with fresh turns, or record that it stays parked."""
+    if not details["action"].startswith(ALERT) or stale(state,rec,details) or answer not in details["options"]:
+        return
+    entry=state["migrationInventory"][str(rec["issue"])]
+    if answer==RESUME:
+        head=entry["head"]
+        resume_turns(state,rec["issue"],entry)
+        # Selection measures the PR again because its recorded row moved, as it does after a push.
+        entry["row"]=dict(entry.get("row") or {},resumedHead=head,resumedBy=details["action"])
+    else:
+        entry["ownerDecision"]["held"]=True
+    rec["applied"]=True
+
+
 def post_notice(binding,issue,body,*,run=subprocess.run):
     """Post the notice unless a comment for this PR head is already on the Task."""
     mark=body.splitlines()[0]
@@ -131,7 +181,7 @@ def _write(store,snapshot,enabled,key,entry,change):
     return False
 
 
-def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=live_head,clock=time.time):
+def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=live_head,clock=time.time,ask=ask_owner):
     """Park each existing PR that has no turns left, tell its owner once, and resume one whose head moved."""
     changed=False
     for key,entry in snapshot.get("migrationInventory",{}).items():
@@ -145,16 +195,24 @@ def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=li
                 if not own.get("noticed"):
                     post(binding,issue,notice(entry,own,snapshot["actions"].get(own.get("rejection"))))
                     changed|=_write(store,snapshot,enabled,key,entry,lambda state,live:live["ownerDecision"].update(noticed=True))
-                elif clock()-own.get("checkedAt",own["at"])>=300:
-                    current=head(binding,entry["pr"])
-                    def move(state,live):
-                        if current and current!=entry["head"]:
-                            # The owner pushed: the park ends and intake measures the new head on its next pass.
-                            resume_turns(state,issue,live)
-                            live["row"]=dict(live.get("row") or {},resumedHead=current)
-                        else:
-                            live["ownerDecision"]["checkedAt"]=int(clock())
-                    changed|=_write(store,snapshot,enabled,key,entry,move)
+                else:
+                    if not own.get("alert"):
+                        # A park is never only a comment on the issue: its owner is asked once in Herdr as well.
+                        question=ask(cfg,store,snapshot,issue,own)
+                        if question:
+                            changed|=_write(store,snapshot,enabled,key,entry,
+                                            lambda state,live:live["ownerDecision"].update(alert=question))
+                            continue
+                    if clock()-own.get("checkedAt",own["at"])>=300:
+                        current=head(binding,entry["pr"])
+                        def move(state,live):
+                            if current and current!=entry["head"]:
+                                # The owner pushed: the park ends and intake measures the new head on its next pass.
+                                resume_turns(state,issue,live)
+                                live["row"]=dict(live.get("row") or {},resumedHead=current)
+                            else:
+                                live["ownerDecision"]["checkedAt"]=int(clock())
+                        changed|=_write(store,snapshot,enabled,key,entry,move)
                 continue
             stage=closed_stage(snapshot,issue,entry)
             if not stage:

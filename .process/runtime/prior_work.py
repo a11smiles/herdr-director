@@ -51,7 +51,7 @@ def planning_review(cfg,store,binding,packet,enabled,capacity,*,subject,stage,ar
     send=send or send_reviewer
     issue=packet[subject]
     archive=Path(cfg["witness"]).with_suffix("."+archive_name)
-    kind={"task":"prior-work","feature":"feature-coverage","anchor":"iteration-conflicts"}[subject]
+    kind={"task":"prior-work","feature":"feature-coverage","anchor":"iteration-conflicts","description":"task-description"}[subject]
     tip,state=owned_state(cfg,store,binding,enabled)
     iteration_key=packet["iterationKey"] if subject=="anchor" else None
     stage_key=f"iteration/{iteration_key}/{stage}" if iteration_key else f"{issue}/{stage}"

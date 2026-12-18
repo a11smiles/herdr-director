@@ -138,6 +138,81 @@ def issue_stream_matches(slug, issue, streams, read):
 STARTABLE=("Planned","Todo")
 
 
+def unfinished_task(binding,row):
+    """An open Task that has not reached the done or the merged status."""
+    issue=row["content"]
+    finished={binding["project"]["tracker"].get("doneStatus"),binding["project"].get("train",{}).get("mergedStatus")}
+    return (issue["state"]=="OPEN" and (issue["issueType"] or {}).get("name")=="Task"
+            and (row["status"] or {}).get("name") not in finished)
+
+
+def working_iterations(binding,config,rows,today,selected=None):
+    """The iterations selection draws from, earliest first. The first one is the working iteration.
+
+    An iteration named in the Director's settings is the only one. Otherwise every iteration that has started and
+    still has an unfinished Task comes before the iteration whose dates contain today: an earlier iteration is
+    finished before work is pulled from a later one, and today's iteration is the fallback when nothing earlier
+    is left."""
+    choices=[*config["iterations"],*config["completedIterations"]]
+    if selected is not None:
+        named=[item["id"] for item in choices if item["title"]==selected]
+        if len(named) != 1 or not named[0]:
+            raise Refused("no unique current Project iteration")
+        return named
+    holding={(row["iteration"] or {}).get("iterationId") for row in rows if unfinished_task(binding,row)}
+    started,current=[],[]
+    for item in choices:
+        start=date.fromisoformat(item["startDate"])
+        if type(item["duration"]) is not int or item["duration"] < 1:
+            raise Refused("invalid Project iteration duration")
+        if start <= today < start+timedelta(days=item["duration"]):
+            current.append(item["id"])
+        if start <= today:
+            started.append((start,len(started),item["id"]))
+    order=[found for _,_,found in sorted(started) if found in holding or found in current]
+    if len(current) > 1 or not order or not all(order):
+        raise Refused("no unique current Project iteration")
+    return order
+
+
+def earlier_iterations(binding,config,rows,order,today):
+    """The earlier iterations that are still open, each with its unfinished Tasks: what keeps selection from
+    working only today's iteration."""
+    titles={item["id"]:item["title"] for item in [*config["iterations"],*config["completedIterations"]]
+            if date.fromisoformat(item["startDate"])+timedelta(days=item["duration"]) <= today}
+    report=[]
+    for found in order:
+        if found in titles:
+            tasks=sorted((row["content"]["number"],(row["status"] or {}).get("name")) for row in rows
+                         if (row["iteration"] or {}).get("iterationId")==found and unfinished_task(binding,row))
+            report.append(dict(iteration=found,title=titles[found],tasks=[dict(issue=n,status=s) for n,s in tasks]))
+    return report
+
+
+def open_iteration_report(earlier,chosen,claimed,gaps,*,limit=10):
+    """The log lines for earlier iterations that selection moved past: each Task that holds one open and why.
+    Empty when the chosen Task belongs to the earliest open iteration, which is then simply being worked."""
+    lines=[]
+    for group in earlier:
+        if any(task["issue"]==chosen for task in group["tasks"]):
+            break
+        reasons=[]
+        for task in group["tasks"][:limit]:
+            issue,status=task["issue"],task["status"]
+            if issue in claimed:
+                reason="under work"
+            elif status not in STARTABLE:
+                reason=f"status {status or 'unset'}"
+            else:
+                reason=", ".join(gaps(issue)) or "ready by its own check, waiting for a review, an owner decision or a free file"
+            reasons.append(f"#{issue} {reason}")
+        more=len(group["tasks"])-limit
+        if more > 0:
+            reasons.append(f"and {more} more")
+        lines.append(f"Iteration {group['title']} still open: "+"; ".join(reasons))
+    return lines
+
+
 def selection_queue(binding,today,*,streams=(),active=(),read=query,include_items=False,tracked=(),selected=None):
     if streams and set(streams).difference(binding["project"]["labels"]["stream"]):
         raise Refused("stream is not registered for this project")
@@ -146,20 +221,11 @@ def selection_queue(binding,today,*,streams=(),active=(),read=query,include_item
     if metadata is not None and "configuration" not in metadata:
         raise Refused("invalid Project iteration field")
     config = metadata["configuration"] if metadata is not None else {"iterations":[],"completedIterations":[]}
-    current = [] if metadata is not None else [None]
-    for item in [*config["iterations"],*config["completedIterations"]]:
-        if selected is not None:
-            if item["title"]==selected:
-                current.append(item["id"])
-            continue
-        start = date.fromisoformat(item["startDate"])
-        if type(item["duration"]) is not int or item["duration"] < 1:
-            raise Refused("invalid Project iteration duration")
-        if start <= today < start+timedelta(days=item["duration"]):
-            current.append(item["id"])
-    if len(current) != 1 or (metadata is not None and not current[0]):
-        raise Refused("no unique current Project iteration")
+    # The working iteration comes first; later ones follow so that sessions never idle behind Tasks that cannot start.
+    current = working_iterations(binding,config,rows,today,selected) if metadata is not None else [None]
+    earlier = earlier_iterations(binding,config,rows,current,today) if selected is None and metadata is not None else []
     candidates = []
+    others = []
     existing = []
     finished = []
     active_parents = set()
@@ -175,36 +241,44 @@ def selection_queue(binding,today,*,streams=(),active=(),read=query,include_item
         if (issue["number"] in tracked and (issue["issueType"] or {}).get("name")=="Task" and
                 status in {binding["project"]["tracker"]["doneStatus"],binding["project"]["train"]["mergedStatus"]}):
             finished.append(issue["number"])
+        placed = (row["iteration"] or {}).get("iterationId")
         changes = {}
         if include_items and issue.get("closedByPullRequestsReferences",{}).get("totalCount"):
             changes = dict(issueUpdatedAt=issue["updatedAt"], closingPulls=issue["closedByPullRequestsReferences"])
         if (include_items and issue["state"]=="OPEN" and (issue["issueType"] or {}).get("name")=="Task"
-                and (row["iteration"] or {}).get("iterationId")==current[0]
+                and placed in current
                 and status in set(binding["project"]["tracker"].get("openStatuses",[]))-{"Not Ready",*STARTABLE}
                 and issue_stream_matches(binding["slug"],issue,streams,read)):
             existing.append(dict(issue=issue["number"],status=status,parent=parent_number,item=row["id"],
-                                 project=project,iteration=current[0],**changes))
-        placed = (row["iteration"] or {}).get("iterationId")
+                                 project=project,iteration=placed,**changes))
         # A registered delivery that was returned as Not Ready stays queued after its iteration closes.
         carried = (include_items and issue["number"] in tracked and status == "Not Ready" and placed in closed
                    and bool(changes))
         if (issue["state"] == "OPEN" and (issue["issueType"] or {}).get("name") == "Task"
-                and (placed == current[0] or carried)
+                and (placed in current or carried)
                 and status in {"Not Ready",*STARTABLE}
                 and issue_stream_matches(binding["slug"], issue, streams, read)):
             candidate=dict(issue=issue["number"],status=status,parent=parent_number)
             if include_items:
                 candidate.update(item=row["id"],project=project,iteration=placed,**changes)
-            candidates.append((issue["createdAt"],candidate))
+            candidates.append((current.index(placed) if placed in current else 0,issue["createdAt"],candidate))
+        elif (include_items and issue["state"]=="OPEN" and (issue["issueType"] or {}).get("name")=="Task"
+                and status in STARTABLE):
+            # Outside the working iterations: started only when it blocks a Task that is being selected.
+            others.append(dict(issue=issue["number"],status=status,parent=parent_number,item=row["id"],project=project,
+                               iteration=placed,**changes))
     def priority(entry):
-        created,row=entry
+        rank,created,row=entry
         parent=row["parent"]
-        # Returned work first, then what the analyst planned, then the rest of the iteration's backlog.
+        # The earliest open iteration first. Within one: returned work, then what the analyst planned, then the rest.
         order=("Not Ready",*STARTABLE).index(row["status"])
-        return (order,parent not in active_parents,parent is None,parent,created,row["issue"])
+        return (rank,order,parent not in active_parents,parent is None,parent,created,row["issue"])
     candidates.sort(key=priority)
-    return dict(project=project,iteration=current[0],scanned=count,issues=[row for _,row in candidates],
-                **({"existing":existing,"finished":finished} if include_items else {}))
+    return dict(project=project,iteration=current[0],scanned=count,issues=[row for _,_,row in candidates],
+                **({"earlier":earlier} if earlier else {}),
+                **({"titles":titles} if (titles:={item["id"]:item["title"] for item in
+                                                  [*config["iterations"],*config["completedIterations"]] if item.get("title")}) else {}),
+                **({"existing":existing,"finished":finished,"others":others} if include_items else {}))
 
 
 def recommend(queue, claimed, ready):
@@ -221,8 +295,8 @@ def ready_in_checkout(root, issue):
 
 
 def started_gaps(root, issue):
-    """What still holds a Task that is already under work. A Question asked along the way never does: the team
-    continues on the Question's recommended default (workflows/questions.md, rule 7)."""
+    """What still holds a Task that is already under work. A Question asked along the way is not a readiness
+    gap: the Question hold stops the Task that raised it until the owner answers (workflows/questions.md, rule 9)."""
     return [gap["reason"] for gap in task_readiness(root,issue)["gaps"]
             if not gap["reason"].startswith(("Condition 2 failed: open Questions","open question dependency"))]
 

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import time
 import uuid
 
@@ -166,11 +167,18 @@ def observe_scope(binding,row,*,read=query):
 class _Intake:
     """One registration pass: the project, the queue, the cutover and the collaborators the pass may call."""
     refresh_pr=None
+    blockers=None
+    repair=None
+
+    def passes(self,issue,reason):
+        """Remember why selection moved past a Task, for the selection log."""
+        self.passed.append((issue,reason))
     initial={}
 
     def __init__(self,**fields):
         self.unreadable={}
         self.unready=[]
+        self.passed=[]
         self.__dict__.update(fields)
 
 
@@ -435,20 +443,34 @@ def consider_row(ctx,row):
     """Decide one queued Task: a result to return, or None to move on to the next row."""
     issue=row["issue"]
     try:
-        task,criteria=ctx.observe(ctx.binding,row)
+        try:
+            task,criteria=ctx.observe(ctx.binding,row)
+        except RepairCriteriaMissing as problem:
+            # Criteria written without their numbers are a description in the wrong form, not a reason to skip the
+            # Task: the process numbers them through the registered issue writer and reads the Task again. A
+            # description that needs judgment goes to the business analyst, and the Task is passed over meanwhile.
+            if not ctx.repair or not ctx.repair(ctx.binding,issue,str(problem)):
+                raise
+            task,criteria=ctx.observe(ctx.binding,row)
     except Refused as error:
         # One Task that cannot be read as written never stops the queue. It is reported and the next Task is tried.
         ctx.unreadable[issue]=str(error)
         ctx.unready.append(issue)
+        ctx.passes(issue,str(error))
         return None
     # Only a Task that already has a pull request carries earlier delivery to reconcile. Backlog that existed
     # before the project joined the process starts like any other Task.
-    if (predates(ctx,issue,task["createdAt"]) or row["status"] not in STARTABLE
+    # A Task returned as Not Ready that has no pull request has nothing to resume: its team starts it like new work
+    # and addresses the recorded findings first.
+    returned_unstarted=(row["status"]=="Not Ready" and task["closedByPullRequestsReferences"]["totalCount"]==0
+                        and not predates(ctx,issue,task["createdAt"]))
+    if not returned_unstarted and (predates(ctx,issue,task["createdAt"]) or row["status"] not in STARTABLE
             or task["closedByPullRequestsReferences"]["totalCount"]!=0):
         previous=ctx.receipts.get(str(issue),{})
         from .owner_park import parked
         if parked(previous) and previous.get("row")==row and not ctx.refresh_pr:
             # An existing PR that waits for its owner is passed over until its head or its row moves.
+            ctx.passes(issue,f"PR #{previous.get('pr')} waits for its owner ({previous['ownerDecision'].get('reason')})")
             return None
         if ctx.origin and row["status"]=="Not Ready" and needs_qa_dispatch(ctx.initial,issue,previous):
             return reconcile_scope(ctx,row,task,criteria)
@@ -456,17 +478,22 @@ def consider_row(ctx,row):
                 ctx.refresh_pr or previous.get("row")!=row or (issue==ctx.repair_issue and row["status"]=="Not Ready")):
             return reconcile_scope(ctx,row,task,criteria)
         ctx.legacy.append(issue)
+        ctx.passes(issue,"its earlier delivery was already measured and nothing about it changed" if previous
+                   else "it has earlier delivery history to reconcile")
         return None
     # Tasks that existed when the project first started are adopted on their written readiness alone; later Tasks
     # also need the Requirement review that the board policy asks for.
     adopted=issue<=adopted_until(ctx.cutoff,ctx.binding)
     if (not ctx.coverage or adopted) and not ctx.ready(ctx.binding["root"],issue):
         ctx.unready.append(issue)
+        ctx.passes(issue,"its readiness check failed")
         return None
     if ctx.coverage and not adopted:
         review=ctx.coverage(issue)
         if not review["ready"]:
             ctx.pending.append(review)
+            gaps="; ".join(str(gap.get("reason")) for gap in review.get("gaps",[])[:2])
+            ctx.passes(issue,f"{review.get('next')}"+(f" ({gaps})" if gaps else ""))
             return None
     latest=ctx.observe(ctx.binding,row)
     if latest!=(task,criteria):
@@ -477,8 +504,73 @@ def consider_row(ctx,row):
                 or "- Lane: " not in (latest[0].get("body") or "")):
             return dict(next="refresh-selection",issue=issue)
         task=latest[0]
-    candidates=start_group(ctx,row,task,criteria) if ctx.capacity and ctx.origin else [(row,task,criteria)]
-    return register_candidates(ctx,issue,candidates)
+    grouped=ctx.capacity and ctx.origin and row in ctx.queue["issues"]
+    candidates=start_group(ctx,row,task,criteria) if grouped else [(row,task,criteria)]
+    registered=register_candidates(ctx,issue,candidates)
+    if registered is None:
+        ctx.passes(issue,"a file it declares is claimed by work under way")
+    return registered
+
+
+def open_blockers(binding,issue,*,report=None):
+    """The open Tasks of this repository that the tracker records as blocking the Task."""
+    from .blockers import blocker_report
+    try:
+        edges=(report or blocker_report)(binding,issue)["relationships"]
+    except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError):
+        return []
+    return [edge["number"] for edge in edges if edge["state"]=="open" and edge["type"]=="Task"
+            and edge["repository"].casefold()==binding["slug"].casefold()]
+
+
+def work_blockers(ctx,row,seen):
+    """A Task that fails readiness while another Task blocks it puts that blocker first, wherever the blocker sits
+    on the board. The blocked Task follows on a later selection, once its blocker is delivered."""
+    issue=row["issue"]
+    held=issue in ctx.unready or any(review.get("issue")==issue and review.get("next")=="correct-task-readiness"
+                                     for review in ctx.pending)
+    if not ctx.blockers or not held:
+        return None
+    rows={found["issue"]:found for found in [*ctx.queue.get("others",[]),*ctx.queue["issues"]]}
+    for number in ctx.blockers(ctx.binding,issue):
+        if number in seen or number in ctx.claimed or number not in rows:
+            continue
+        seen.add(number)
+        result=consider_row(ctx,rows[number]) or work_blockers(ctx,rows[number],seen)
+        if result:
+            return result
+    return None
+
+
+SELECTION_LOG={}
+
+
+def selection_log(ctx,result,*,emit=None):
+    """Say what selection decided: the Task it selected and its route, and each Task it moved past and why.
+    The same decision is said once, however often selection runs."""
+    queue=ctx.queue
+    if queue.get("filtered"):
+        # A selection narrowed to named Tasks is a repair or a refill of one Task, not the project's next choice.
+        return result
+    rows={row["issue"]:row for field in ("others","existing","issues") for row in queue.get(field,[])}
+    titles=queue.get("titles",{})
+    def place(issue):
+        found=rows.get(issue,{}).get("iteration",queue.get("iteration"))
+        return titles.get(found) or found or "the backlog"
+    lines=[]
+    if result.get("issue") is not None and result.get("next") not in {None,"refresh-selection"}:
+        lines.append(f"Selected #{result['issue']} from {place(result['issue'])}: {result['next']}")
+    else:
+        lines.append(f"Selected nothing: {result.get('next')}"+(f" ({result['reason']})" if result.get("reason") else ""))
+    lines.extend(f"Passed over #{issue}: {reason}" for issue,reason in ctx.passed[:20])
+    if len(ctx.passed)>20:
+        lines.append(f"Passed over {len(ctx.passed)-20} more Tasks")
+    key=ctx.binding.get("slug")
+    if SELECTION_LOG.get(key)!=lines:
+        SELECTION_LOG[key]=lines
+        for line in lines:
+            (emit or (lambda text:print(text,file=sys.stderr,flush=True)))(line)
+    return result
 
 
 def settle_scan(ctx):
@@ -520,13 +612,13 @@ def needs_qa_dispatch(state,issue,inventory):
 
 def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_scope,ready=ready_in_checkout,
                       inspect=inspect_existing_task,import_merge=import_landed_task,clock=time.time,origin=None,coverage=None,
-                      repair_issue=None,capacity=None,refresh_pr=None):
+                      repair_issue=None,capacity=None,refresh_pr=None,blockers=None,repair=None):
     hold=holds_backlog(binding)
     cutoff=intake_start(store,cfg["machine"],epoch,enabled,hold_existing=hold)
     _,initial=store.read()
     ctx=_Intake(cfg=cfg,store=store,binding=binding,queue=queue,claimed=claimed,epoch=epoch,enabled=enabled,observe=observe,
                 ready=ready,inspect=inspect,import_merge=import_merge,clock=clock,origin=origin,coverage=coverage,
-                repair_issue=repair_issue,capacity=capacity,refresh_pr=refresh_pr,cutoff=cutoff,legacy=[],pending=[],unready=[],
+                repair_issue=repair_issue,capacity=capacity,refresh_pr=refresh_pr,blockers=blockers,repair=repair,cutoff=cutoff,legacy=[],pending=[],unready=[],
                 initial=initial,receipts=initial.get("migrationInventory",{}))
     imported=import_finished_merge(ctx)
     if imported:
@@ -540,15 +632,26 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
         if issue not in claimed and ctx.receipts.get(str(issue),{}).get("row")!=row:
             result=reconcile_scope(ctx,row,*observe(binding,row))
             if not waiting(result):
-                return result
+                return selection_log(ctx,result)
+    seen=set()
+    from .question_hold import task_blockers
+    listed={found["issue"]:found for found in [*queue.get("others",[]),*queue["issues"]]}
+    for number in task_blockers(initial):
+        # A Task that a held Task waits on starts before anything else in the queue.
+        if number in listed and number not in claimed and number not in seen:
+            seen.add(number)
+            result=consider_row(ctx,listed[number]) or work_blockers(ctx,listed[number],seen)
+            if result and not waiting(result):
+                return selection_log(ctx,result)
     for row in queue["issues"]:
-        if row["issue"] in claimed:
+        if row["issue"] in claimed or row["issue"] in seen:
             continue
-        result=consider_row(ctx,row)
+        seen.add(row["issue"])
+        result=consider_row(ctx,row) or work_blockers(ctx,row,seen)
         if result and not waiting(result):
-            return result
+            return selection_log(ctx,result)
     result=settle_scan(ctx)
-    return dict(next="no-eligible-task",iteration=queue["iteration"]) if waiting(result) else result
+    return selection_log(ctx,dict(next="no-eligible-task",iteration=queue["iteration"]) if waiting(result) else result)
 
 
 def free_slots(state,capacity):

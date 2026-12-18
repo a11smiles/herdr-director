@@ -234,9 +234,21 @@ def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
     if area is None:
         return
     deadline=channel.cfg.get("acknowledgmentDeadlineSeconds") or 1800
-    pending,changes=track_assignments(state,now,deadline)
-    if changes:
-        channel.store.append(tip,state)
+    for turn in range(4):
+        pending,changes=track_assignments(state,now,deadline)
+        if not changes:
+            break
+        try:
+            channel.store.append(tip,state)
+            break
+        except Conflict:
+            # Another writer moved the journal while the Director's place was looked up. The assignments are
+            # tracked again from the journal as it now reads; a Task left untracked is never handed on.
+            if turn==3:
+                raise
+            tip,state=channel.store.read()
+            if not owned(channel,state) or state["owner"]!=owner or state["epoch"]!=epoch:
+                return
     launched=launch_admitted(channel,area,state,pending)
     for key,row in sorted(pending.items(),key=lambda item:(item[1]["due"],int(item[0]))):
         if launched.get(key):
