@@ -15,6 +15,28 @@ from kit.runtime.pull_review import ReviewEvidenceChanged
 HEAD = "a" * 40
 
 
+class SettleHistoryTests(unittest.TestCase):
+    def test_superseded_heads_in_the_signed_record_pass_and_current_heads_keep_the_checker_verdict(self):
+        old, dropped, member, stray = "b" * 40, "c" * 40, "d" * 40, "e" * 40
+        record = dict(head=HEAD, base="f" * 40, included=[dict(pr=2, head=member)],
+                      dropped=[dict(pr=3, head=dropped)], runs=[dict(run="r1", head=old), dict(run="r2", head=HEAD),
+                                                                dict(run="m", head=member)])
+        def claim(text, verdict="FAILED", kind="sha"):
+            return dict(kind=kind, text=text, verdict=verdict, reason="no such commit", location=None)
+        claims = [claim(old[:12]), claim(dropped), claim(HEAD[:12]), claim(member), claim(stray[:12]),
+                  claim("#3", kind="ref"), claim("x", "UNVERIFIABLE", "quote"), claim(old, "VERIFIED")]
+        settled = tp.settle_history(dict(required=True, claims=claims, counts={}, manual=[7], exit=2), record)
+        self.assertEqual([row["verdict"] for row in settled["claims"]],
+                         ["VERIFIED", "VERIFIED", "FAILED", "FAILED", "FAILED", "FAILED", "UNVERIFIABLE", "VERIFIED"])
+        self.assertEqual((settled["claims"][0]["location"], settled["claims"][0]["reason"]), ("train record history", None))
+        self.assertEqual((settled["counts"], settled["exit"], settled["manual"]),
+                         (dict(VERIFIED=3, FAILED=4, UNVERIFIABLE=1), 2, [7]))
+        clean = tp.settle_history(dict(claims=claims[:2], counts={}, manual=[], exit=2), record)
+        self.assertEqual((clean["exit"], clean["counts"]["FAILED"], tp.script_verdict(dict(report=clean))), (0, 0, True))
+        bare = dict(required=True, exit=0, manual=[], counts={})
+        self.assertIs(tp.settle_history(bare, {"train": "t"}), bare)
+
+
 class DraftProvenanceTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
