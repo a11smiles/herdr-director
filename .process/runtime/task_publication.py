@@ -273,8 +273,10 @@ def provenance_handoff(state,task,issue,result):
 
 
 class TaskPublication:
-    def __init__(self,cfg,store,enabled,security=None,admission=None,check_start=None):
+    def __init__(self,cfg,store,enabled,security=None,admission=None,check_start=None,metadata=None):
         self.cfg,self.store,self.enabled = cfg,store,enabled
+        # The sweep that keeps the block of every open Task PR and train PR valid; the running broker supplies it.
+        self.metadata = metadata
         self.security = security
         self.admission = admission
         self.check_start = check_start
@@ -297,6 +299,11 @@ class TaskPublication:
             binding = project_binding(self.cfg["worktree"])
             if binding["slug"]!=state["project"]:
                 raise Refused("publication belongs to another registered checkout")
+            if complete is complete_task:
+                # The completion check writes the block's assessed fields itself, from the recorded verdicts.
+                from functools import partial
+                from .metadata_assessment import assess_task
+                complete = partial(complete_task,assess=partial(assess_task,self.cfg))
             funcs = dict(publish=publish,materialize=materialize,complete=complete,start=start)
             for key,task in state.get("tasks",{}).items():
                 starting = (task["stage"]=="development" and not task.get("active")
@@ -514,6 +521,11 @@ class TaskPublication:
         park_exhausted(self.cfg,self.store,binding,self.store.read()[1],self.enabled)
         from .carried_checks import record_delivered
         record_delivered(self.cfg,self.store,binding,self.store.read()[1],self.enabled)
+        if self.metadata is not None:
+            try:
+                self.metadata.run(binding,self.store.read()[1])
+            except Exception as error:  # A sweep that cannot run never holds publication back.
+                print("PR metadata sweep:",type(error).__name__,str(error)[:200],file=sys.stderr,flush=True)
         for parent,child in state.get("pendingTaskLinks",{}).items():
             link_task(self.cfg,self.store,binding,int(parent),child,self.enabled)
         for parent in state.get("pendingTaskCreates",{}):

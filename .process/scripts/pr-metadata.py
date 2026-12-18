@@ -2,7 +2,8 @@
 
 Usage: pr-metadata <pr> [--notes-only] [--write] [--json] | pr-metadata <pr> --notes-only --check |
 pr-metadata <pr> [--notes-only] --evidence | pr-metadata <pr> [--notes-only] --validate |
-pr-metadata --train <pr> [--notes-only] [--write] [--json] [--security-findings <file>]
+pr-metadata --train <pr> [--notes-only] [--write] [--json] [--security-findings <file>] |
+pr-metadata <pr> [--notes-only] [--write] [--json] --assess <file>
 
 The repository (`repository.slug`) and default branch (`repository.defaultBranch`, default "main") come from
 ../project.json beside this folder, and so does `prMetadata` (every key optional): enforceAttribution (false),
@@ -77,8 +78,17 @@ pr-metadata <pr>:
   placeholder is filled and appended. The script sets agents (merged), attribution, confidence.basis and
   risk.domains and risk.securityReview; confidence.limitations becomes its entries plus the block's other entries.
   Text outside the block, earlier agents whose id isn't
-  computed, confidence.level, risk.level, both assessors, risk.rationale and every field this script doesn't
-  compute are kept as found.
+  computed, confidence.level, both assessors, risk.rationale and every field this script doesn't
+  compute are kept as found. risk.level is kept when it is a level at or above the floor; any other value (unknown
+  included) becomes the floor, so the risk matrix always gives the level. A confidence.level above a known ceiling
+  becomes the ceiling.
+- --assess <file> writes the recorded verdicts into the block: JSON {"risk": {"level", "rationale", "assessor"},
+  "confidence": {"level", "assessor"}}, either key optional, each assessor {"id", "role", "harness", "model"}.
+  risk.level becomes the higher of the given level and the floor, with the rationale and the assessor's id;
+  confidence.level the lower of the given level and a known ceiling, with the assessor's id. An assessor whose id
+  isn't in agents gets an entry there with no commits or lines. When the lane is unknown or below RISK_LANES of
+  the written risk, the body's first Lane: line is raised to it, or `Lane: <lane>` is added above the block when
+  the body has none: the lane is raised, the risk never lowered.
 
 --evidence prints {"head", "lane": {"value", "source": "pr-body"|"task-issue"|"commits"|null}, "confidence":
 {"ceiling", "checks", "failed"}, "risk": {"floor", "domains", "domainSources", "matchedRules", "securityReview",
@@ -88,8 +98,8 @@ prints one `- <failure>` line each and `warning:` lines, and exits 1 on any fail
 valid. With the effective risk the higher of the block's risk.level and the floor, its failures include: a PR body
 with more than one Lane: line (each named; keep one); a lane that is unknown, or below RISK_LANES[effective risk] (the refusal names the only fix: raise the lane, never lower the
 risk); and a securityReview that isn't completed when the lane is High or the effective risk is at or above
-security.recordAtLevel (or blockAtLevel, when lower). Neither combines with the other, --write, --json, --check or
---train.
+security.recordAtLevel (or blockAtLevel, when lower). Neither combines with the other, --write, --json, --check,
+--assess or --train.
 
 pr-metadata --train <pr> lists the train's PRs from its `<!-- train-record v1` block's `included`, else from its
 description lines `- #<n> — <sha>`, computes each as above at that head, and fills `<!-- train-metadata:` with
@@ -138,7 +148,8 @@ from train_project import effective_project, project_file, shared_argument  # no
 
 USAGE = ("usage: pr-metadata <pr> [--notes-only] [--write] [--json] | pr-metadata <pr> --notes-only --check | "
          "pr-metadata <pr> [--notes-only] --evidence | pr-metadata <pr> [--notes-only] --validate | "
-         "pr-metadata --train <pr> [--notes-only] [--write] [--json] [--security-findings <file>]")
+         "pr-metadata --train <pr> [--notes-only] [--write] [--json] [--security-findings <file>] | "
+         "pr-metadata <pr> [--notes-only] [--write] [--json] --assess <file>")
 def project_config_path():
     try:
         return project_file(os.path.dirname(os.path.realpath(__file__)))
@@ -237,7 +248,7 @@ RECORD_BLOCK = block_pattern("train-record v1")
 def arguments(argv):
     """{number, train, flags, findings}; a bad combination is a BadInput."""
     rest, flags, findings = list(argv), set(), None
-    expected = None
+    expected = assess = None
     train = False
     if rest[:1] == ["--train"]:
         train, rest = True, rest[1:]
@@ -255,6 +266,9 @@ def arguments(argv):
         if item == "--security-findings" and findings is None and index + 1 < len(items):
             findings, index = items[index + 1], index + 2
             continue
+        if item == "--assess" and assess is None and index + 1 < len(items):
+            assess, index = items[index + 1], index + 2
+            continue
         if item not in FLAGS or item in flags:
             raise BadInput(USAGE)
         flags.add(item)
@@ -266,7 +280,10 @@ def arguments(argv):
         raise BadInput(USAGE)
     if findings is not None and not train:
         raise BadInput(USAGE)
-    return {"number": int(rest[0]), "train": train, "flags": flags, "findings": findings, "expected": expected}
+    if assess is not None and (train or reports or "--check" in flags):
+        raise BadInput(USAGE)
+    return {"number": int(rest[0]), "train": train, "flags": flags, "findings": findings, "expected": expected,
+            "assess": assess}
 
 
 def level(value):
@@ -1520,7 +1537,78 @@ def merge_assessments(meta, computed):
     risk["securityReview"] = confidence["securityReview"]
 
 
-def pr_description(slug, pr, default_branch, found, settings, notes_only=False):
+ASSESSOR_KEYS = ("id", "role", "harness", "model")
+
+
+def read_assessment(path):
+    """The --assess file: the recorded verdicts the block's assessed fields are written from."""
+    try:
+        with open(path, encoding="utf-8") as source:
+            value = json.load(source)
+    except (OSError, ValueError) as error:
+        raise BadInput("the --assess file can't be read as JSON: %s" % error)
+    shapes = (("risk", LEVELS, ("level", "rationale", "assessor")), ("confidence", CEILINGS, ("level", "assessor")))
+    if not isinstance(value, dict) or set(value) - {"risk", "confidence"}:
+        raise BadInput("the --assess file holds only risk and confidence")
+    for name, levels, keys in shapes:
+        entry = value.get(name)
+        if entry is None:
+            continue
+        assessor = entry.get("assessor") if isinstance(entry, dict) else None
+        if (not isinstance(entry, dict) or set(entry) != set(keys) or entry["level"] not in levels
+                or not isinstance(assessor, dict) or set(assessor) != set(ASSESSOR_KEYS)
+                or any(not isinstance(assessor[key], str) or not assessor[key].strip() for key in ASSESSOR_KEYS)
+                or assessor["id"] == "unknown"
+                or (name == "risk" and (not isinstance(entry["rationale"], str) or not entry["rationale"].strip()))):
+            raise BadInput("the --assess file's %s needs %s, a level of %s and an assessor with %s"
+                           % (name, ", ".join(keys), ", ".join(levels), ", ".join(ASSESSOR_KEYS)))
+    return value
+
+
+def assessor_id(meta, assessor):
+    """The assessor's agents[].id, adding its entry (no commits or lines) when the block lacks it."""
+    agents = meta.get("agents") if isinstance(meta.get("agents"), list) else []
+    if not any(isinstance(entry, dict) and entry.get("id") == assessor["id"] for entry in agents):
+        agents.append(dict({key: assessor[key] for key in ASSESSOR_KEYS}, sessions=[], commits=0, wallSeconds=None,
+                           activeSeconds=None, tokens=None, lines={"added": 0, "removed": 0}))
+    meta["agents"] = agents
+    return assessor["id"]
+
+
+def settle_levels(meta, computed, assess=None):
+    """The block's levels brought inside the evidence: risk.level is never unknown and never below the floor, and
+    confidence.level never above a known ceiling. `assess` adds the recorded verdicts and their assessors."""
+    assessments = section(meta, "assessments")
+    risk, confidence = section(assessments, "risk"), section(assessments, "confidence")
+    given = (assess or {}).get("risk")
+    if given:
+        risk.update(level=given["level"], rationale=given["rationale"], assessor=assessor_id(meta, given["assessor"]))
+    if risk.get("level") not in LEVELS or level(risk["level"]) < level(computed["floor"]):
+        risk["level"] = computed["floor"]
+    given = (assess or {}).get("confidence")
+    if given:
+        confidence.update(level=given["level"], assessor=assessor_id(meta, given["assessor"]))
+    ceiling = computed["confidence"]["ceiling"]
+    if (confidence.get("level") in CEILINGS and ceiling in CEILINGS
+            and CEILINGS.index(confidence["level"]) > CEILINGS.index(ceiling)):
+        confidence["level"] = ceiling
+
+
+def raise_lane(body, risk, computed):
+    """The body with its lane raised to the lowest one `risk` allows, when the lane is unknown or below it."""
+    required = RISK_LANES[risk]
+    if computed["lane"] is not None and lane_rank(computed["lane"]) >= lane_rank(required):
+        return body
+    found = LANE.search(body)
+    if found:
+        return body[:found.start(1)] + required + body[found.end(1):]
+    block = PR_BLOCK.search(body)
+    if block is None:
+        return body.rstrip("\n") + "\n\nLane: %s\n" % required
+    return body[:block.start()] + "Lane: %s\n\n" % required + body[block.start():]
+
+
+def pr_description(slug, pr, default_branch, found, settings, notes_only=False, assess=None):
     match, value = blocks(pr["body"] or "", PR_BLOCK, "pr-metadata")
     meta = json.loads(json.dumps(PLACEHOLDER)) if value is None else value
     computed = evaluate(slug, pr, default_branch, found, settings, notes_only)
@@ -1529,7 +1617,11 @@ def pr_description(slug, pr, default_branch, found, settings, notes_only=False):
     attribution.update(computed["attribution"])
     meta["attribution"] = attribution
     merge_assessments(meta, computed)
-    return meta, replace_block(pr["body"] or "", match, render("pr-metadata:", meta))
+    settle_levels(meta, computed, assess)
+    body = replace_block(pr["body"] or "", match, render("pr-metadata:", meta))
+    if assess is not None:
+        body = raise_lane(body, meta["assessments"]["risk"]["level"], computed)
+    return meta, body
 
 
 def differences(meta, agents, attribution):
@@ -2043,6 +2135,7 @@ def main(argv):
         notes_only = "--notes-only" in flags
         slug, default_branch, settings = project()
         findings = read_findings(options["findings"]) if options["findings"] is not None else None
+        assess = read_assessment(options["assess"]) if options["assess"] is not None else None
         pr = pulls(slug, [number], None if options["train"] else settings["trainPrefix"])[number]
         if options["expected"] is not None and options["expected"] != pr["headRefOid"]:
             raise Failure("#%d head differs from --expected-head" % number)
@@ -2067,7 +2160,7 @@ def main(argv):
         if options["train"]:
             meta, body, drops = train_description(slug, pr, default_branch, found, settings, notes_only, findings)
         else:
-            meta, body = pr_description(slug, pr, default_branch, found, settings, notes_only)
+            meta, body = pr_description(slug, pr, default_branch, found, settings, notes_only, assess)
         if "--write" in flags:
             write(slug, number, pr["body"] or "", body, pr["headRefOid"])
             print("pr-metadata: wrote #%d's %s block" % (number, "train-metadata" if options["train"] else "pr-metadata"))

@@ -46,6 +46,14 @@ values, revision and output digest in `case-evidence.json`. Cite the verified
 rows under `caseEvidence` in the QA report. An unknown result goes to the named
 verification owner before settlement.
 
+A conformance approval records the change's risk when the grant holds `risk-evidence.json`, the risk matrix floor
+and the paths that give it. Approve with `settle approved <risk.json>`, a file holding only
+`{"risk":{"level":"R1","rationale":"<one sentence>"}}`. Confirm the floor or raise it. A level below the floor is
+refused. A QA approval records confidence when the grant holds `confidence-request.json`. Add
+`"confidence":{"level":"C3"}` to the QA report, with a level from C0 to C4 that your own verification supports. The
+process writes both into the pull request's pr-metadata block and caps the confidence at the hosted checks' ceiling.
+A refused settlement names the accepted values and leaves an example in `settle-refused.json`.
+
 When an existing fact also determines an earlier decision, list that decision
 in the case check's optional `decisions` array. Supported names are `approve`
 (plan approval), `dispatch`, `resume`, and `completion`. For example, an

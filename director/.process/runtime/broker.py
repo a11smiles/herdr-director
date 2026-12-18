@@ -205,6 +205,10 @@ class SettlementShape:
         self.assessing = operation == "settle" and (self.existing_qa or stage in {"security","delivery-review","train-provenance","promotion-provenance","principal-review","backlog-filing","question-sweep","coaching","coaching-qa","coaching-metadata","native-review","requirement-review","prior-work-review","iteration-conflict-review"})
         self.handoff = operation=="settle" and stage in {"refinement","qa","completion"} and target=="approved"
         self.plan_approval = operation=="settle" and stage=="plan" and target=="approved"
+        # A conformance approval carries the reviewer's risk verdict; one assigned before that verdict existed has none.
+        self.risk_verdict = operation=="settle" and stage=="conformance" and target=="approved"
+        if self.risk_verdict and "assessment" in request:
+            self.fields.add("assessment")
         if self.assessing or self.handoff:
             self.fields.add("assessment")
         if self.plan_approval and "assessment" in request:
@@ -428,6 +432,8 @@ class Broker:
             raise Refused("review finding changed after settlement")
         if shape.assessment_required and action.get("assessment") != request["assessment"]:
             raise Refused("delivery assessment changed after settlement")
+        if shape.risk_verdict and action.get("assessment") != request.get("assessment"):
+            raise Refused("delivery assessment changed after settlement")
         return action
 
     def _verify_settlement(self, state, action, request, shape):
@@ -450,6 +456,12 @@ class Broker:
                 raise Refused("authenticated delivery assessment required")
             verified=self.verify_assessment(action,request["assessment"],request["target"])
             action["assessment"] = request["assessment"]
+        if shape.risk_verdict and (self.verify_assessment is not None or "assessment" in request):
+            if self.verify_assessment is None or action["status"] != "acknowledged":
+                raise Refused("authenticated delivery assessment required")
+            verified=self.verify_assessment(action,request.get("assessment"),request["target"])
+            if "assessment" in request:
+                action["assessment"] = request["assessment"]
         return verified
 
     def _verify_developer_head(self, state, action, request):

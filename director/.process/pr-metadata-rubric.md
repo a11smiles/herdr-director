@@ -12,12 +12,17 @@ says who runs what, and when.
 | `agents`, `attribution.*` | the script, from the agent git notes (`refs/notes/agent`), `agentAuthors` and `git blame` |
 | `confidence.basis` | the script: "<label> passed" for each required check that passed on the head |
 | `confidence.limitations` | the script's "<label> not run" and "<label> failed" lines, plus the assessor's untested requirements |
-| `confidence.level` | the assessor, no higher than the script's ceiling |
+| `confidence.level` | the QA analyst's approving verdict, lowered by the process to the script's ceiling |
 | `risk.domains` | the script only: never added or removed by an agent or a person |
 | `risk.securityReview` | the script, from security evidence on the head |
-| `risk.level` | the assessor, no lower than the script's floor |
-| `risk.rationale` | the assessor: one sentence saying why this level and not the next one up |
-| both `assessor` fields | an `agents[].id`, or `human:@<github-handle>` for a person |
+| `risk.level` | the script's floor from the risk matrix, never `unknown`; the conformance reviewer's approving verdict confirms it or raises it, never lowers it |
+| `risk.rationale` | the conformance reviewer: one sentence saying why this level and not the next one up |
+| both `assessor` fields | the `agents[].id` of the role that approved (the conformance reviewer for risk, the QA analyst for confidence), or `human:@<github-handle>` for a person |
+
+The process writes the assessed fields at publication from those recorded verdicts (`pr-metadata <pr> --assess
+<file> --write`) and raises the body's `Lane:` line when the written risk needs a higher lane. An approval recorded
+before its verdict field existed takes the matrix floor, with the rationale "matrix floor; reviewer verdict
+predates the risk field", and the ceiling, under the roles that approved. No agent edits the block by hand.
 
 Run `pr-metadata <pr> --evidence` for the ceiling, the floor and their sources; `--write` fills the script's
 fields; `--validate` checks the whole block.

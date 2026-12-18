@@ -249,11 +249,8 @@ def destination(config,store,stage):
                       "Submit settle approved <pr.json> with fields issue, head, qa, branch, title, body. "
                       f'The head is {action["inputHead"]} and the QA digest is {digest}.')
             if "metadataEvidence" not in action:
-                brief += ("\nWhen the body carries a pr-metadata block, complete your own assessment in it before you "
-                          "settle, so the hosted validator needs no correction turn: assessments.risk.level is one of R0, "
-                          "R1, R2, R3 and never below the floor the generator reports, assessments.risk.rationale says "
-                          "why in a sentence, and assessments.risk.assessor and assessments.confidence.assessor each "
-                          "name an agents[].id or human:@<handle>. unknown is refused for these four fields.")
+                brief += ("\nLeave the pr-metadata block as the generator emits it. The process writes its risk and "
+                          "confidence assessments itself, from the risk matrix and the conformance and QA verdicts.")
             if task.get("started"):
                 brief += "\nUse the registered task branch "+task["started"]["branch"]+"."
             prior=(task.get("publication") or {}).get("handoff")
@@ -304,8 +301,19 @@ def destination(config,store,stage):
             brief+="\nRead the applicable owner instructions in /run/process-grant/directions.json."
         if action.get("interruptedWork"):
             brief+="\nResume the previous developer's scoped work from /run/process-grant/interrupted-work.tar. Read its manifest and compare the files with the approved plan before committing. Keep the required tests, attribution and review gates."
-        command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         source = source_for(config, state, action["issue"])
+        risk = None
+        if stage=="conformance" and task.get("artifact") and (task.get("started") or {}).get("head"):
+            # The approval records the change's risk: the matrix gives the floor, the reviewer confirms or raises it.
+            from .metadata_assessment import matrix_floor,risk_brief
+            risk = matrix_floor(source["repository"],task["started"]["head"],source["revision"])
+            if risk:
+                brief+=risk_brief(risk)
+        confidence = stage=="qa" and not action.get("existingPr")
+        if confidence:
+            from .metadata_assessment import confidence_brief
+            brief+=confidence_brief()
+        command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         writable = stage == "development"
         target = checkout(config["checkoutRoot"], source["repository"], config["project"],
                           action["id"], source["revision"], writable=writable,
@@ -332,7 +340,8 @@ def destination(config,store,stage):
                 commands=[p["testCommand"] for p in task["probeContracts"] if "testCommand" in p]
             worker = issue_grant(config, action, worker, base=source["revision"], plan=plan, criteria=task["criteria"],
                                  correction=correction,qa=qa,prior_handoff=prior_handoff,review_history=review_history,
-                                 proof_evidence=proof_evidence,cases=cases,qa_commands=commands,lane=lane)
+                                 proof_evidence=proof_evidence,cases=cases,qa_commands=commands,lane=lane,
+                                 risk=risk,confidence=confidence)
             if action.get("interruptedWork"):
                 try:
                     deliver_interrupted_work(config,target.parent/"grant",action,source["revision"])
@@ -699,7 +708,9 @@ class ServeServices:
             session_timers=session_timers)
         def assess_task(binding,state,issue,storage,fence):
             return run_task_security(cfg,store,rt.capacity,rt.dispatch_enabled,binding,state,issue,storage,fence)
-        self.publications = TaskPublication(cfg,store,rt.dispatch_enabled,security=assess_task,admission=rt.admission,check_start=rt.ensure_current)
+        from .metadata_assessment import MetadataSweep
+        self.publications = TaskPublication(cfg,store,rt.dispatch_enabled,security=assess_task,admission=rt.admission,check_start=rt.ensure_current,
+                                            metadata=MetadataSweep(cfg,store,rt.dispatch_enabled))
         def session_enabled():
             current=configuration(config)
             return current.get("dispatchEnabled") is True and session_timers()
