@@ -123,6 +123,20 @@ class EditIssueLinkTests(unittest.TestCase):
         self.listing = [{"number": 10}]
         self.assertEqual(self.w["link"]("blocked-by", 5, 6), 0)
         self.assertEqual(self.calls[-1][2:4], ("POST", "repos/org/project/issues/9/dependencies/blocked_by"))
+        # The broker's answer blocker links two open Tasks of different Requirements; anything else keeps the rule.
+        results["boundary"] = [([], [], "a Task can't be blocked by that")]
+        task = lambda number, state="open": {"id": number * 100, "number": number, "state": state, "type": {"name": "Task"}}
+        self.issues(i5=task(5), i6=task(6))
+        self.listing = [{"number": 6}]
+        with patch.dict("os.environ", {"PROCESS_ANSWER_BLOCKER": "5:6"}):
+            self.assertEqual(self.w["link"]("blocked-by", 5, 6), 0)
+            self.assertEqual(self.calls[-1][2:4], ("POST", "repos/org/project/issues/5/dependencies/blocked_by"))
+            self.issues(i6=task(6, "closed"))
+            with self.assertRaises(ni.Refusal):
+                self.w["link"]("blocked-by", 5, 6)
+        self.issues(i6=task(6))
+        with patch.dict("os.environ", {"PROCESS_ANSWER_BLOCKER": "5:7"}), self.assertRaises(ni.Refusal):
+            self.w["link"]("blocked-by", 5, 6)
 
     def test_iteration_is_set_cleared_or_refused_and_always_read_back(self):
         ni, st = self.ni, self.st

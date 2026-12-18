@@ -43,24 +43,35 @@ class AnswerScopeTests(unittest.TestCase):
             path = args[-1]
             if path.endswith("/issues/7/parent"):
                 return issues[3]
+            if path.endswith("/issues/3/parent"):
+                return dict(number=1)
             if path.endswith("/issues/7"):
                 return issues[7]
             if "sub_issues" in path:
                 return [[dict(number=7, title="Web", body="b", state="open", type=dict(name="Task")), dict(number=518, title="Q", body="", state="open", type=dict(name="Question"))]]
-            return [[dict(number=7, title="Web", body="b", type=dict(name="Task")), dict(number=546, title="Return consent inputs", body="x" * 900, type=dict(name="Task")),
+            return [[dict(number=7, title="Web", body="b", type=dict(name="Task")),
+                     dict(number=546, title="Return consent inputs from the sign-in user lookup", body="verify " + "x" * 900, type=dict(name="Task")),
+                     dict(number=600, title="Tune the map tiles", body="unrelated", type=dict(name="Task")),
                      dict(number=3, title="Req", body="r", type=dict(name="Requirement"))]]
+        report = dict(title="Answer scope: sign-in verify returns user", observed="the verify response lacks the user", outcome="sign-in returns id and role")
+        item = dict(state["productQuestions"]["q"], digest=save_bytes(Path(self.cfg["witness"]).with_suffix(".incidental-evidence"), json.dumps(report).encode()))
+        size = Mock(return_value=dict(overLimit=False))
         with patch("kit.runtime.product_questions.report_for", lambda cfg, row: dict(title="Where", body="Q body", parent=3)), \
                 patch.object(question_hold, "answers_for", lambda cfg, state, issue: ["Option 2."]):
-            packet = question_hold.scope_packet(self.cfg, state, BINDING, state["productQuestions"]["q"], read=read)
+            packet = question_hold.scope_packet(self.cfg, state, BINDING, item, read=read, size=size)
+        size.assert_called_once_with(BINDING, 3, adding="new")
+        self.assertEqual((packet["feature"], packet["requirement"]["full"]), (1, False))
         self.assertEqual((packet["task"]["number"], packet["requirement"]["number"], [row["number"] for row in packet["requirement"]["tasks"]]), (7, 3, [7]))
         self.assertEqual((packet["questions"], packet["answers"]), ([dict(title="Where", body="Q body")], ["Option 2."]))
-        self.assertEqual([(row["number"], len(row["body"])) for row in packet["openTasks"]], [(546, 700)])
+        self.assertEqual(packet["openTasks"], [dict(number=546, title="Return consent inputs from the sign-in user lookup"), dict(number=600, title="Tune the map tiles")])
+        self.assertEqual([(row["number"], len(row["body"])) for row in packet["shortlisted"]], [(546, 907)])
+        self.assertEqual(question_hold.shortlist("nothing shared here", [dict(number=1, title="Other", body="words")]), set())
         issues[3]["state"] = "closed"
         with self.assertRaises(Refused):
-            question_hold.scope_packet(self.cfg, state, BINDING, state["productQuestions"]["q"], read=read)
+            question_hold.scope_packet(self.cfg, state, BINDING, item, read=read, size=size)
 
     def test_a_filing_names_an_existing_open_task_or_gives_one_task_with_criteria(self):
-        packet = dict(finding="f", answerScope=dict(openTasks=[dict(number=546)]), context=dict(milestones=["MVP1"], labels=["api", "auth"]))
+        packet = dict(finding="f", answerScope=dict(openTasks=[dict(number=546)], requirement=dict(full=False)), context=dict(milestones=["MVP1"], labels=["api", "auth"]))
         action = dict(cause="f")
         question_hold.verify_scope(packet, action, dict(finding="f", existing=546, why="its criterion 2 returns the user"), "approved")
         question_hold.verify_scope(packet, action, dict(finding="f", milestone="MVP1", labels=["api"], task=dict(title="Return user", body=BODY)), "approved")
@@ -72,6 +83,10 @@ class AnswerScopeTests(unittest.TestCase):
                                      ("debt shape", dict(finding="f", feature=1, milestone="MVP1", labels=["api"], requirement={}, tasks=[]), "approved")):
             with self.subTest(label), self.assertRaises(Refused):
                 question_hold.verify_scope(packet, action, spec, outcome)
+        packet["answerScope"]["requirement"]["full"] = True
+        question_hold.verify_scope(packet, action, dict(finding="f", existing=546, why="covers it"), "approved")
+        with self.assertRaises(Refused):
+            question_hold.verify_scope(packet, action, dict(finding="f", milestone="MVP1", labels=["api"], task=dict(title="T", body=BODY)), "approved")
 
     def filed(self, spec, **options):
         state = answered()
@@ -88,7 +103,7 @@ class AnswerScopeTests(unittest.TestCase):
         spec = dict(finding="f", milestone="MVP1", labels=["api"], task=dict(title="Return user", body=BODY))
         state, number = self.filed(spec, write=write, child=lambda binding, parent, body: None, link=link)
         self.assertEqual((number, write.call_args.args[1:]), (900, ("f", dict(milestone="MVP1", labels=["api"]), "Task", 3, spec["task"])))
-        link.assert_called_once_with(BINDING, "blocked-by", 7, 900)
+        link.assert_called_once_with(BINDING, "blocked-by", 7, 900, answer=True)
         self.assertEqual((state["tasks"]["7"]["answerBlockers"], state["incidentalFindings"]["f"]["status"], state["incidentalFindings"]["f"]["number"]), ([900], "filed", 900))
         write = Mock()
         state, number = self.filed(spec, write=write, child=lambda binding, parent, body: 901, link=Mock())
@@ -99,6 +114,19 @@ class AnswerScopeTests(unittest.TestCase):
         self.assertEqual((number, state["tasks"]["7"]["answerBlockers"], finding["status"], finding["linkRefused"]), (546, [546], "filed", "another Requirement"))
         state, number = self.filed(dict(finding="f", notFiled="in scope after all"), write=write, link=link)
         self.assertEqual((state["incidentalFindings"]["f"]["notFiled"], "answerBlockers" in state["tasks"]["7"]), ("in scope after all", False))
+
+    def test_a_full_requirement_sends_the_work_to_a_new_requirement_whose_tasks_then_block_the_task(self):
+        spec = dict(finding="f", feature=1, milestone="MVP1", labels=["debt"], requirement=dict(title="R", body="b"), tasks=[dict(title="T", body=BODY)])
+        with patch("kit.runtime.debt_filing.advance_filing") as ordinary:
+            state, _ = self.filed(spec, write=Mock(side_effect=AssertionError("the full Requirement is never written to")))
+        self.assertEqual(ordinary.call_args.args[3], "f")
+        self.assertNotIn("answerBlockers", state["tasks"]["7"])
+        state["incidentalFindings"]["f"].update(status="filed", requirement=950, tasks=[951])
+        store, link = Store(state), Mock()
+        self.assertTrue(question_hold.adopt_filed(store, store.read()[1], lambda: True, BINDING, link))
+        link.assert_called_once_with(BINDING, "blocked-by", 7, 951, answer=True)
+        self.assertEqual((store.state["tasks"]["7"]["answerBlockers"], store.state["incidentalFindings"]["f"]["blocking"]), ([951], [951]))
+        self.assertFalse(question_hold.adopt_filed(store, store.read()[1], lambda: True, BINDING, link))
 
     def test_a_recorded_blocker_holds_the_task_ends_its_turn_and_is_selected_first(self):
         state = answered()
