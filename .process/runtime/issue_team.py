@@ -350,6 +350,18 @@ def team_status(channel,state,issue):
                          reason=f"The process could not verify PR #{prior.get('pr')} for completion {REFUSALS} times: "
                                 f"{refusal['reason']}. Read it, correct what it names on the Task or the PR, or report it "
                                 "to the Director as a blocker; the process measures the PR again by itself.")
+    returned=None if next_action or task or stage!="await-publication-verification" else returned_review(state,issue,prior)
+    if returned:
+        spent=returned["spent"]
+        next_action=dict(next="await-process-defect-repair" if spent else "await-delivery-review",issue=issue,
+                         pr=prior.get("pr"),head=prior.get("head"),review=returned["action"],
+                         reason=(f"The delivery review of PR #{prior.get('pr')} at {str(prior.get('head'))[:12]} said Not Ready "
+                                 "although every criterion passed: it named a delivery gate, not a correction. "+
+                                 ("The process measured the gates again and ran the review again, and it still says Not "
+                                  "Ready: that is a defect in the process and is logged as one. " if spent else
+                                  "The process measures the gates again and runs the review again by itself at the next "
+                                  "hourly review. ")+
+                                 "Nothing is owed by you: do not dispatch development or QA for it."))
     from .workflow import carried_review
     carried=carried_review(state,issue,task) if task else None
     if not next_action and carried:
@@ -698,6 +710,24 @@ def no_admissible_step(issue,stage,refused,*,clock=time.monotonic,out=None,why=N
     return True
 
 
+def returned_review(state,issue,entry):
+    """The Not Ready delivery review of this completed existing PR head that failed no criterion, with whether the
+    process has used up its own re-runs of it; None when there is none."""
+    actions=state.get("actions",{})
+    lead=actions.get(state.get("issueTeams",{}).get(str(issue)),{})
+    verdict=lead.get("reviewVerdict") or {}
+    if ((entry.get("completionCheck") or {}).get("next")!="complete" or verdict.get("status")=="Ready" or not verdict.get("action")
+            or (verdict.get("pr"),verdict.get("head"))!=(entry.get("pr"),entry.get("head"))
+            or verdict["action"] in (lead.get("criterionRejection"),lead.get("qaRecheck"))):
+        return None
+    from .delivery_review import RERUNS
+    history=state.get("stages",{}).get(f"{issue}/delivery-review",[])
+    last=actions.get(history[-1],{}) if history else {}
+    spent=(len(entry.get("reviewExtensions",[]))>=RERUNS and last.get("disposition")=="exhausted"
+           and last.get("id") not in entry.get("reviewExtensions",[]) and last.get("head")==entry.get("head"))
+    return dict(action=verdict["action"],spent=spent)
+
+
 def unowned_existing(state,issue,status):
     """Why an existing PR that waits on publication verification has no step for anyone, or None while the process
     is measuring it or a gate it failed has an owner."""
@@ -708,6 +738,10 @@ def unowned_existing(state,issue,status):
     if not entry.get("verifyCompletion"):
         from .migration_completion import unmeasured
         return f"PR #{entry['pr']} is QA-approved and its completion is not measured: {unmeasured(entry)}"
+    returned=returned_review(state,issue,entry)
+    if returned and returned["spent"]:
+        return (f"the delivery review of PR #{entry['pr']} at {str(entry.get('head'))[:12]} still says Not Ready for a "
+                "delivery gate after the process measured the gates and ran the review again")
     if check.get("next")=="resolve-existing-pr-gates" and check.get("head")==entry.get("head"):
         return (f"PR #{entry['pr']}'s completion fails {', '.join(check.get('failed',[]))} on {str(entry.get('head'))[:12]} "
                 "and no role has a step for it")

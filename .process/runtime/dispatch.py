@@ -326,6 +326,12 @@ def reopens(state, issue, stage, cause, previous, *, backlog, approved_correctio
         reopen=True
     if stage in REOPENING_REVIEWS and verified_delivery_head and approved:
         reopen = True
+    if stage=="delivery-review" and verified_delivery_head:
+        # The process extended the review past this turn: it gave no verdict, judged an earlier head, or named
+        # gates that were measured again since.
+        own=state.get("tasks",{}).get(str(issue)) or state.get("migrationInventory",{}).get(str(issue)) or {}
+        if previous.get("id") in own.get("reviewExtensions",()):
+            reopen = True
     if (approved_correction is True and stage=="development" and cause.startswith("correction/")
             and previous["disposition"]=="referred-to-owner"
             and any(row["receipt"]==previous.get("id") for row in task.get("unverifiedChecks",()))):
