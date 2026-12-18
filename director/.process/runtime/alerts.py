@@ -135,6 +135,9 @@ def question_text(rec,details,root):
     question = f"{details['reason']}. Which route satisfies the written criteria? " + " ".join(details["criteria"])
     if str(details.get("action")).startswith("owner-stop/"):
         # A parked Task asks one plain thing: whether to resume it.
+        if details["options"]==["noted"]:
+            # A Task held on a Question asks nothing here: the Alert points at the Question to answer.
+            return f"Task #{rec['issue']} waits on your answer to a Question"," ".join(details["evidence"].split())
         return f"Task #{rec['issue']} is parked and waits for you"," ".join(f"{details['reason']}. {details['evidence']}".split())
     if len(details["evidence"]) <= 1200:
         question += " Evidence: " + details["evidence"]
