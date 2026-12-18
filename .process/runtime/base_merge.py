@@ -4,6 +4,7 @@ A train that merges moves the default branch under every Task still in flight. W
 merges with it, the process makes the merge commit itself, with the conflicts left marked, and the developer's next
 turn starts on that commit and resolves them. The corrected head is reviewed again by the usual recheck rules."""
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -62,6 +63,15 @@ def lead_step(task,issue,role):
                        "starts on the merge the process prepared and resolves the conflicts in "
                        +", ".join(merge["files"])+". The corrected head is then reviewed again by conformance and QA "
                        "before its PR is published.")
+
+
+def team_key(task,previous,key):
+    """The lead assignment's identity: a new one when a merge of the default branch reopens a Task its last lead
+    already saw through to Ready."""
+    merge=task.get("baseMerge")
+    if merge and previous.get("readyReceipt") and task.get("stage")!="complete":
+        return hashlib.sha256(canonical([key,"base-merge",merge["digest"]])).hexdigest()
+    return key
 
 
 def store(cfg):

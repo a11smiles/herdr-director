@@ -280,7 +280,7 @@ class TaskPublication:
         self.check_start = check_start
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.future,self.next_at = None,0
-        self.held,self.merges = {},{}
+        self.held,self.merges,self.drops = {},{},{}
 
     def advance(self,*,publish=publish_task,materialize=source_for,complete=complete_task,start=start_task):
         if not self.enabled():
@@ -302,10 +302,19 @@ class TaskPublication:
                 starting = (task["stage"]=="development" and not task.get("active")
                             and (task.get("launchAdmission") or {}).get("requiresStart")
                             and (task.get("started") or {}).get("plan")!=task.get("approvedPlan"))
-                if (not starting and task["stage"] not in {"publish-task-pr","verify-task-completion"}) or key in state.get("landedTasks",{}):
+                dropped = not starting and self._train_dropped(state,key,task)
+                if (not starting and not dropped and task["stage"] not in {"publish-task-pr","verify-task-completion"}
+                        ) or key in state.get("landedTasks",{}):
                     continue
                 turn = _Turn(binding=binding,state=state,key=key,task=task,issue=int(key),witness=witness,starting=starting,
                              funcs=funcs,fence=self._fence(state,key,task),measured_tip=None)
+                if dropped:
+                    # A train left this finished Task out for a conflict: once its head conflicts with the default
+                    # branch it goes back to its developer with the merge prepared, like any other Task.
+                    changes = self._base_moved(turn)
+                    if changes:
+                        self._record(turn,changes)
+                    continue
                 # A remeasured file claim is recorded only against the journal revision it was measured on. The
                 # measurement takes longer than the gap between journal writes, so it runs with the writers held;
                 # otherwise every result is dropped and the Task never starts.
@@ -337,6 +346,22 @@ class TaskPublication:
                 raise Refused("PR publication lost its current task or owner")
             return tip,live
         return fence
+
+    def _train_dropped(self,state,key,task):
+        """Whether the newest train that tried this finished Task's published head left it out for a conflict."""
+        published = task.get("publication") or {}
+        if task["stage"]!="complete" or task.get("active") or not published.get("pr"):
+            return False
+        builds = sum(1 for job in state.get("jobs",{}).values() if job.get("job")=="train-build" and job.get("state")=="complete")
+        seen = (published["pr"],published["head"],builds)
+        if self.drops.get(key,(None,))[0]!=seen:
+            from .review_repair import published_conflicts
+            try:
+                found = bool(builds and published_conflicts(self.cfg,state,[dict(pr=published["pr"],head=published["head"])]))
+            except (OSError,KeyError,TypeError,ValueError,RuntimeError):
+                return False
+            self.drops[key] = (seen,found)
+        return self.drops[key][1]
 
     def _base_moved(self,turn):
         """The changes that send a Task whose head conflicts with the default branch back to development, or None."""

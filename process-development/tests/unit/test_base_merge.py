@@ -145,6 +145,44 @@ class PublicationTests(unittest.TestCase):
             self.assertIn("another reason", lines[1])
             service.close()
 
+    def test_a_finished_task_a_train_left_out_for_a_conflict_returns_to_development_under_a_new_lead(self):
+        from unittest.mock import Mock, patch
+        from kit.runtime import task_publication as tp
+        from kit.runtime.base_merge import team_key
+        from test_effects import MemoryStore
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MemoryStore()
+            store.state.update(owner=dict(machine="m"), project="o/r",
+                               jobs=dict(a=dict(job="train-build", state="complete")),
+                               tasks={"7": dict(stage="complete", active=None, artifact="dev", correction=None,
+                                                publication=dict(pr=12, head="h"*40)),
+                                      "8": dict(stage="complete", active=None, artifact="dev", publication=dict(pr=13, head="h"*40))},
+                               actions=dict(dev=dict(id="dev", issue=7, stage="development", disposition="approved", head="h"*40)))
+            service = TaskPublication(dict(machine="m", witness=tmp+"/head", worktree=tmp), store, lambda: True)
+            self.addCleanup(service.close)
+            moved = dict(stage="development", correction="d", gateCorrection=dict(head="h"*40, digest="d"),
+                         baseMerge=dict(head="h"*40, base="b"*40, merge="m"*40, files=["app.txt"], digest="d"))
+            drops = Mock(side_effect=lambda cfg, state, pulls: {(12, "h"*40): {}} if list(pulls)[0]["pr"] == 12 else {})
+            with patch.object(tp, "project_binding", return_value=dict(slug="o/r", branch="main")), patch.object(tp, "advance_migrations"), \
+                    patch("kit.runtime.owner_park.park_exhausted"), patch("kit.runtime.owner_stop.advance"), \
+                    patch("kit.runtime.review_repair.published_conflicts", drops), \
+                    patch("kit.runtime.base_merge.route", return_value=moved) as route, redirect_stderr(io.StringIO()):
+                service.advance()
+                self.assertEqual(route.call_count, 1)  # the Task the train kept is never measured
+                self.assertEqual(drops.call_count, 2)
+                service.advance()
+                self.assertEqual(drops.call_count, 2)  # one reading for each train build
+            task = store.state["tasks"]["7"]
+            self.assertEqual((task["stage"], task["baseMerge"]["merge"], store.state["tasks"]["8"]["stage"]),
+                             ("development", "m"*40, "complete"))
+            # the lead that saw the Task to Ready is settled, so the reopened Task gets a new one
+            ready = dict(readyReceipt="rv")
+            self.assertNotEqual(team_key(task, ready, "k"), "k")
+            self.assertEqual(team_key(task, ready, "k"), team_key(task, ready, "k"))
+            self.assertEqual(team_key(task, {}, "k"), "k")
+            self.assertEqual(team_key(dict(task, stage="complete"), ready, "k"), "k")
+            self.assertEqual(team_key(dict(stage="development"), ready, "k"), "k")
+
     def test_a_failed_route_is_reported_and_leaves_the_recorded_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             service = self.publication(tmp)

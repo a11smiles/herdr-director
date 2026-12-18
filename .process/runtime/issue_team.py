@@ -67,6 +67,8 @@ def admit_team(channel,state,issue,epoch):
                 returned=hashlib.sha256(canonical(rejection)).hexdigest()
                 if returned!=previous.get("trainDrop"):
                     key=hashlib.sha256(canonical([key,returned])).hexdigest()
+    from .base_merge import team_key
+    key=team_key(task,previous,key)
     existing=state["actions"].get(key)
     if existing is None or (existing["status"]=="reserved" and existing.get("transport")=="not-sent"):
         if channel.broker.capacity:
