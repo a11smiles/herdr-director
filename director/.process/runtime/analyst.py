@@ -73,7 +73,8 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
     if parent is None:
         return dict(issue=issue,ready=True,next="bug-task-ready")
     try:
-        result=dict((review or assess)(cfg,store,binding,parent["requirement"],enabled,capacity),issue=issue)
+        result=dict(review(cfg,store,binding,parent["requirement"],enabled,capacity) if review else
+                    assess(cfg,store,binding,parent["requirement"],enabled,capacity,behalf=issue),issue=issue)
     except CapacityFull:
         raise
     except (OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
@@ -169,7 +170,8 @@ using criteria:[] and supports:[{original,task,criterion}]. Cite only measured, 
 criteria already named in the original coverage. Leave requirementSplit out of a single-outcome Requirement that fits."""
 
 
-def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_context,checkout=review_checkout,send=None):
+def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_context,checkout=review_checkout,send=None,
+           behalf=None):
     if send is None:
         from .reviewer_launch import send_reviewer
         send=send_reviewer
@@ -230,7 +232,8 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
     failed_send=last and last.get("disposition")=="not-delivered"
     if last and (last["ordinal"]>=5 or (last["contextDigest"]==context["digest"] and not changed_source and not failed_send)):
         return pending(last,"resolve-requirement-review")
-    require_capacity(state,capacity,number)
+    # A review asked for a Task that a held Task waits on takes the slot kept for that Task.
+    require_capacity(state,capacity,number,behalf=behalf)
     with checkout(binding) as source:
         head=git(source["root"],"rev-parse","HEAD")
         packet=dict(context=context,head=head)
@@ -245,7 +248,7 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
             current=live["stages"].get(f"{number}/{stage}",[])
             if current!=history and (not current or live["actions"][current[-1]]["cause"]!=cause):
                 raise Refused("Requirement assessment changed before dispatch")
-            require_capacity(live,capacity,number)
+            require_capacity(live,capacity,number,behalf=behalf)
             row=reserve(live,*args,verified_delivery_head=True)
             row.update(evidence=evidence,contextDigest=context["digest"],inputHead=head)
             return row

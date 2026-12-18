@@ -74,8 +74,42 @@ def overturned_turns(state,issue,stage):
 
 
 def last_turn(state,rec):
-    """Whether this action is the fifth counted turn of its stage."""
-    return rec["ordinal"]-refunded_turns(state,rec.get("issue"),rec["stage"])==5
+    """Whether this action is the last counted turn of its stage: the fifth, after the turns the process gave back
+    and the turns it added (an owner's resume, a gate correction, a new finding)."""
+    issue=rec.get("issue")
+    return rec["ordinal"]-refunded_turns(state,issue,rec["stage"])-owner_turns(state,issue,rec["stage"])==5
+
+
+EXTENSIONS=2
+EXTENDED=("development","conformance","qa","completion")
+
+
+def extend_for_finding(state,rec):
+    """Give a Task one more turn in each stage when the last turn of a review stage rejected something new.
+
+    A stage's limit stops a loop on one finding. A finding this stage has not rejected before, or a rejection of
+    work a gate correction of the process produced, is new engineering work: it returns to development uncharged.
+    Each extension is recorded on the Task, and a Task gets at most two."""
+    task=state.get("tasks",{}).get(str(rec.get("issue")))
+    if not task or rec["stage"] not in ("conformance","qa") or not rec.get("finding"):
+        return False
+    given=task.get("findingExtensions",[])
+    if len(given)>=EXTENSIONS:
+        return False
+    earlier={state["actions"][key].get("finding") for key in state["stages"].get(f"{rec['issue']}/{rec['stage']}",[])
+             if key!=rec["id"] and state["actions"][key].get("disposition") in {"revision-required","exhausted"}}
+    cause=str(rec.get("cause") or "")
+    corrected=state["actions"].get(cause[len("recheck/"):]) if cause.startswith("recheck/") else None
+    gate=bool(corrected and corrected.get("gateEvidence"))
+    if rec["finding"] in earlier and not gate:
+        return False
+    turns=dict(task.get("ownerTurns",{}))
+    for stage in EXTENDED:
+        turns[stage]=turns.get(stage,0)+1
+    task["ownerTurns"]=turns
+    task["findingExtensions"]=[*given,dict(receipt=rec["id"],stage=rec["stage"],finding=rec["finding"],
+                                           reason="gate-correction" if gate else "new-finding")]
+    return True
 
 
 def exhausted_stages(state,task,issue,stages):
@@ -378,7 +412,7 @@ def settle(state, action_id, epoch, disposition):
     rec = state["actions"][action_id]
     if disposition not in TERMINAL | {"revision-required"}:
         raise Refused("invalid disposition")
-    if disposition == "revision-required" and last_turn(state,rec):
+    if disposition == "revision-required" and last_turn(state,rec) and not extend_for_finding(state,rec):
         disposition = "exhausted"
     if rec["status"] == "settled" and rec["disposition"] == disposition:
         return
