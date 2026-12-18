@@ -1,0 +1,128 @@
+import unittest
+from unittest.mock import Mock, patch
+
+from kit.runtime import places, tracker
+
+BINDING = dict(slug="o/r", branch="main", root="/r", project=dict(train=dict(branchPrefix="train/")))
+RECORD = '<!-- train-record v1\n{"included": [{"pr": 587}]}\n-->'
+
+
+def pull(number, branch="issue-9-x", closes=(), **more):
+    return dict(dict(number=number, headRefName=branch, headRefOid="h%d" % number, baseRefName="main", isDraft=False,
+                     mergeable="MERGEABLE", closingIssuesReferences=[dict(number=n) for n in closes], body=""), **more)
+
+
+def journal(**fields):
+    lead = dict(status="acknowledged", epoch=3, issue=160)
+    state = dict(epoch=3, tasks={"160": dict(stage="development"), "159": dict(stage="complete")},
+                 actions=dict(lead=lead), issueTeams={"160": "lead"}, landedTasks={}, migrationInventory={},
+                 repairQueue=dict(slot="s", routes=[]))
+    state.update(fields)
+    return state
+
+
+def route(issue, pr, **more):
+    return dict(dict(issue=issue, next="verify-existing-pr", pulls=[dict(pr=pr, head="h")]), **more)
+
+
+class PlaceTests(unittest.TestCase):
+    def test_a_pull_request_is_tied_to_its_task_by_the_journal_then_its_closing_issue_then_its_branch(self):
+        state = journal(tasks={"7": dict(stage="qa", publication=dict(pr=1))}, migrationInventory={"8": dict(pr=2)},
+                        repairQueue=dict(routes=[route(11, 3)]))
+        self.assertEqual([places.task_of(state, pull(n)) for n in (1, 2, 3)], [7, 8, 11])
+        self.assertEqual(places.task_of(state, pull(4, closes=[12])), 12)
+        self.assertEqual(places.task_of(state, pull(5, "issue-447-terraform", closes=[1, 2])), 447)
+        self.assertIsNone(places.task_of(state, pull(6, "dependabot/x")))
+
+    def test_each_open_pull_request_has_a_place_and_one_without_is_a_defect(self):
+        state = journal(migrationInventory={"413": dict(pr=440, head="h", ownerDecision=dict(pr=440, head="h", reason="no change")),
+                                            "421": dict(pr=438, head="h", slotWait=5)},
+                        repairQueue=dict(routes=[route(413, 440), route(421, 438), route(446, 456)]))
+        rows = [pull(438, closes=[421]), pull(440, closes=[413]), pull(454, "issue-447-x", closes=[447], mergeable="CONFLICTING"),
+                pull(456, closes=[446]), pull(499, "dependabot/x"), pull(586, closes=[160]), pull(587, closes=[159]),
+                pull(606, "train/2026-12-18-1330", body=RECORD, isDraft=True)]
+        found = {row["pr"]: row for row in places.places(BINDING, state, rows, cap=3)}
+        self.assertEqual({pr: row["place"] for pr, row in found.items()},
+                         {438: "queued", 440: "parked", 454: "none", 456: "queued", 499: "outside", 586: "seated",
+                          587: "train member", 606: "train"})
+        self.assertEqual([pr for pr, row in found.items() if row["defect"]], [454])
+        self.assertEqual((found[438]["position"], found[456]["position"]), (1, 2))
+        self.assertEqual(places.line(found[454]), "Place defect: PR #454 (Task #447) has no place: in no queue: the journal has "
+                         "no Task, no existing-PR record and no repair route for it; conflicts with main")
+        self.assertEqual(places.line(found[456]), "Existing PR #456 (Task #446) waits: its turn in the repair queue has not come, position 2")
+        self.assertEqual(places.line(found[606]), "Place: PR #606 train: draft train train/2026-12-18-1330 carrying #587")
+
+    def test_a_tracked_task_is_seated_delivered_parked_or_a_defect_when_no_team_holds_it(self):
+        state = journal(tasks={"160": dict(stage="development"), "159": dict(stage="complete"),
+                               "157": dict(stage="owner-decision", ownerDecision=dict(reason="a Question")),
+                               "158": dict(stage="verify-task-completion"), "161": dict(stage="qa")})
+        self.assertEqual([places.task_place(state, n)[0] for n in (160, 159, 157, 158, 161)],
+                         ["seated", "delivered", "parked", "process", "none"])
+        self.assertIn("no team seated", places.task_place(state, 161)[1])
+        self.assertEqual(places.task_place(journal(landedTasks={"160": {}}), 160)[0], "landed")
+
+    def test_a_queued_pull_request_says_why_it_has_no_team(self):
+        full = places.queue_reason(journal(), route(446, 456), 2, {160, 412})
+        self.assertEqual(full, "every team slot is taken (2 of 2: #160, #412)")
+        answered = route(446, 456, selection=dict(next="route-owner-decision", reason="criteria missing"))
+        self.assertEqual(places.queue_reason(journal(), answered, 3, {160}), "selection answered route-owner-decision (criteria missing)")
+        self.assertEqual(places.queue_reason(journal(), route(446, 456), 3, {160}), "its turn in the repair queue has not come")
+
+    def test_only_a_changed_place_is_said_and_a_moved_position_alone_is_not(self):
+        row = dict(pr=456, issue=446, place="queued", detail="its turn", position=2, defect=False)
+        said = {}
+        self.assertEqual(places.changed([row], said), ["Existing PR #456 (Task #446) waits: its turn, position 2"])
+        self.assertEqual(places.changed([dict(row, position=1)], said), [])
+        self.assertEqual(places.changed([dict(row, place="seated", detail="its team is at qa")], said),
+                         ["Place: PR #456 (Task #446) seated: its team is at qa"])
+        self.assertEqual(places.changed([], said), ["Place: PR #456 is no longer open"])
+        self.assertEqual(said, {})
+
+
+class LaneTests(unittest.TestCase):
+    QUEUE = dict(iteration="mvp1", issues=[dict(issue=413, status="Not Ready", iteration="mvp1", closingPulls=dict(totalCount=1)),
+                                           dict(issue=447, status="Not Ready", iteration="s2", closingPulls=dict(totalCount=1)),
+                                           dict(issue=339, status="Todo", iteration="mvp1"),
+                                           dict(issue=600, status="Todo", iteration="mvp2")])
+
+    def test_returned_work_with_a_pull_request_and_the_working_iteration_are_kept_ready(self):
+        self.assertEqual(places.lane_targets(self.QUEUE, set()), [413, 447, 339])
+        self.assertEqual(places.lane_targets(self.QUEUE, {413}), [447, 339])
+
+    def test_a_missing_lane_is_written_once_per_task_without_a_team(self):
+        assign = Mock(side_effect=[True, False, OSError("gh")])
+        said, done = [], set()
+        self.assertEqual(places.keep_lanes("/r", [447, 339, 340], done, assign=assign, log=said.append), [447])
+        self.assertEqual(done, {447, 339})
+        self.assertEqual(said, ["Task #447 had no Lane line: the process set the default lane and told the program manager",
+                                "Lane check pending for Task #340: gh"])
+        again = Mock(return_value=False)
+        places.keep_lanes("/r", [447, 339, 340], done, assign=again, log=said.append)
+        again.assert_called_once_with("/r", 340)
+
+    def test_the_audit_says_places_and_keeps_lanes_on_each_pass(self):
+        state = journal(owner=dict(machine="m"), project="o/r", repairQueue=dict(routes=[route(447, 454)]))
+        audit = places.PlaceAudit(dict(machine="m", worktree="/r"), Mock(read=Mock(return_value=(1, state))), lambda: True,
+                                  lambda: (3, set()))
+        assign = Mock(return_value=True)
+        binding = dict(BINDING, project=dict(BINDING["project"], tracker=dict(kind="github-project")))
+        with patch("kit.runtime.config.project_binding", return_value=binding), patch("sys.stderr") as err:
+            audit.sweep(queue=lambda: self.QUEUE, pulls=lambda _: [pull(454, closes=[447])], assign=assign)
+            audit.sweep(queue=lambda: self.QUEUE, pulls=lambda _: [pull(454, closes=[447])], assign=assign)
+        text = "".join(str(call.args[0]) for call in err.write.call_args_list)
+        self.assertEqual(text.count("Existing PR #454 (Task #447) waits"), 1)
+        self.assertEqual([call.args[1] for call in assign.call_args_list], [413, 447, 339])
+
+
+class CarriedTests(unittest.TestCase):
+    def test_returned_work_with_an_open_pull_request_is_queued_from_any_iteration(self):
+        def issue(state="OPEN", kind="Task", pulls=("OPEN",)):
+            return dict(state=state, issueType=dict(name=kind), closedByPullRequestsReferences=dict(nodes=[dict(state=s) for s in pulls]))
+        self.assertTrue(tracker.open_pull_adrift(issue(), "Not Ready"))
+        for row, status in ((issue(), "Todo"), (issue(pulls=("MERGED",)), "Not Ready"), (issue(pulls=()), "Not Ready"),
+                            (issue(state="CLOSED"), "Not Ready"), (issue(kind="Requirement"), "Not Ready")):
+            self.assertFalse(tracker.open_pull_adrift(row, status))
+
+
+if __name__ == "__main__":
+    unittest.main()
