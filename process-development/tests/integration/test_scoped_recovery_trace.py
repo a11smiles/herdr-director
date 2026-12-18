@@ -174,6 +174,10 @@ class ScopedRecoveryTraceTests(unittest.TestCase):
                     route = f"review/plan/{rejection['id']}/{candidate}"
                     apply_review_ruling(store,"fixture",1,dict(project=slug,issue=prerequisite,action=route),
                         dict(route="implement",choice="review-corrected-candidate",action=route,criterion=criterion))
+                    # An owner's own permit carries no process mark, so its rejection is the Director's to scope.
+                    tip,live = store.read()
+                    live["tasks"][str(prerequisite)].pop("forwardPermit")
+                    store.append(tip,live)
                 rejection = finish(dispatch(prerequisite),"revision-required",finding=evidence)
             before = list(requests)
             for _ in range(2):
