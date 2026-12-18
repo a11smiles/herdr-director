@@ -182,7 +182,9 @@ def backlog_prior(state, stage_key, cause):
     if not prior:
         return None, []
     previous = state["actions"][prior]
-    if previous.get("disposition") != "interrupted":
+    withdrawn = prior in (state.get("incidentalFindings", {}).get(cause) or {}).get("resession", [])
+    # A session whose decision was withdrawn is followed by a new one, as an interrupted session is.
+    if previous.get("disposition") != "interrupted" and not withdrawn:
         return previous, []
     return None, [prior]
 

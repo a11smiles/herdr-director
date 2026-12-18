@@ -72,6 +72,10 @@ def verify_current_task(cfg,state,slug,parent,spec,criteria):
     if literal and normalized(spec["title"])==normalized(literal[1])==normalized(literal[2]) in direct:
         atomic_item(spec)
         return
+    from .question_hold import answer_task
+    if answer_task(cfg,state,parent,spec):
+        # Work an owner's answer needs for a criterion of a Task under this Requirement: its filing session settled it.
+        return
     receipts=state.get("stages",{}).get(f"{parent}/requirement-review",[])
     if receipts:
         action=state["actions"][receipts[-1]]
