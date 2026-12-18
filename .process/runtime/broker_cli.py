@@ -18,6 +18,7 @@ from .scope_intake import check_registration_target
 from .config import board_action_enabled,broker_config,project_binding,private_configuration as configuration
 from .manual_merge import import_landed_task
 from .task_publication import TaskPublication
+from .context_meter import ContextMeter
 from .promotion import PromotionService
 from .assembly_service import AssemblyService
 from .scheduled_review import ScheduledReview
@@ -43,7 +44,7 @@ from .machine_capacity import MachineJournal
 from .job_cli import collect_due
 from .receipts import ObservedHead
 from .worker import worker_argv
-from .hosted_worker import governed_command
+from .hosted_worker import describe_conversation, governed_command
 from .workspace import checkout, mount_checkout
 from .worker_receipts import ReceiptCollector, granted_launch, issue_grant, receive, source_for, load_review
 from .inference import provision, release
@@ -120,7 +121,21 @@ def unverified_note(rows):
     return (f" The developer's worker could not run {named}. Run it when this "
             "worker can. Otherwise judge the criterion from the delivered change and the checks that do run, name the "
             "check as not run in your report, and never reject for the missing run alone: hosted CI and the release "
-            "build run it.")
+            "build run it. When your report has a probes field, give that probe one row holding unavailable, one "
+            "sentence naming what this worker lacks: the broker accepts it in place of the observation.")
+
+
+CONVERSATION_STAGES=frozenset(("development","conformance","qa"))
+
+
+def earlier_turns(state,action):
+    """The settled turns of this action's stage on its issue, oldest first: what a role's fresh start is told when
+    its earlier conversation is not resumed."""
+    rows=[state["actions"][key] for key in state.get("stages",{}).get(f'{action["issue"]}/{action["stage"]}',[])
+          if key in state["actions"]]
+    return [dict(ordinal=row.get("ordinal"),head=row.get("inputHead"),disposition=row.get("disposition"))
+            for row in sorted(rows,key=lambda row:row.get("ordinal") or 0)
+            if row.get("status")=="settled" and row["id"]!=action["id"]]
 
 
 def destination(config,store,stage):
@@ -322,8 +337,21 @@ def destination(config,store,stage):
                 lead=state["actions"][action["architectRequest"]["lead"]]
                 attach_stage(action_area(config,lead["id"]),target.parent,action["id"],brief)
                 return lead["terminal"]
+            if stage in CONVERSATION_STAGES and spec.get("hostedWorker") and "localInference" not in spec:
+                try:
+                    # The role's next turn on this issue resumes its own conversation; a turn that cannot be
+                    # described simply starts fresh.
+                    describe_conversation(target.parent,Path(config["witness"]).with_suffix(".conversations"),
+                                          project=config["project"],issue=action["issue"],stage=stage,role=spec["role"],
+                                          harness=spec["harness"],model=spec.get("model"),
+                                          head=action.get("inputHead") or source["revision"],
+                                          turns=earlier_turns(state,action))
+                except (OSError,ValueError,KeyError,TypeError) as error:
+                    print("Worker conversation not described",action["id"],type(error).__name__,file=sys.stderr,flush=True)
             worker=governed_command(spec,worker,config["workerImage"],target.parent/"grant")
-            call=helper(worker_launch_parent(state,action["id"]),"task-"+action["id"][:20],config["worktree"],action["id"],worker,
+            from .tab_names import worker_name
+            call=helper(worker_launch_parent(state,action["id"]),worker_name(spec["role"],action["issue"],action["id"],"task-"+action["id"][:20]),
+                        config["worktree"],action["id"],worker,
                         project=config["project"],issue=action["issue"],role=spec["role"])
         except Exception:
             release(target.parent, config["project"], action["id"])
@@ -525,6 +553,8 @@ class BrokerRuntime:
         self.machine_home = Path.home() / ".process" / "state" / "admission"
         if args.operation != "state":
             self.store = MachineJournal(self.store, self.machine_home, cfg["project"], cfg["machine"], self.project_capacity)
+        from .worker_identity import bind
+        bind(cfg,self.store)
         self.challenges = Path(cfg["witness"]).with_suffix(".challenges")
         self.measurements = Path(cfg["witness"]).with_suffix(".measurements")
         self.evidence = dict(project_admission=self.admission,targets=cfg.get("targets",{}),premise_config=cfg,
@@ -670,6 +700,11 @@ class ServeServices:
         self.scheduled_reviews = ScheduledReview(cfg,store,train_enabled,launch=launch_hourly,publish=publish_hourly)
         self.adjudicator = ReviewService(cfg,store,rt.trust,rt.dispatch_on)
         self.release = ReleaseWatch()
+        self.context = ContextMeter()
+        from .owner_stop import OwnerStops
+        self.owner_stops = OwnerStops(cfg,store,rt.dispatch_enabled)
+        from .tab_names import TabNames
+        self.tab_names = TabNames(cfg)
 
     def poll(self):
         self.release.poll()
@@ -677,11 +712,14 @@ class ServeServices:
         self.delivery_watch.poll()
         self.director_channel.poll()
         self.publications.poll()
+        self.owner_stops.poll()
         self.debts.poll()
         self.adjudicator.poll()
         self.promotions.poll()
         self.assemblies.poll()
         self.scheduled_reviews.poll()
+        self.context.poll()
+        self.tab_names.poll()
 
     def close(self):
         self.delivery_watch.close()

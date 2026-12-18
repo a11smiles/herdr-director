@@ -169,7 +169,7 @@ class QaCaseEvidenceTests(unittest.TestCase):
                       criteria=[dict(criterion=CRITERIA[0], evidence="Observed.")], caseEvidence=dict(measured))
         with patch("kit.runtime.worker_receipts.verify_probes") as probes:
             verify_qa_report(state, action, report, measured)
-            probes.assert_called_once_with(state["tasks"]["7"]["probeContracts"], {"case": []}, head)
+            probes.assert_called_once_with(state["tasks"]["7"]["probeContracts"], {"case": []}, head, ())
             for evidence, message in ((dict(), "must cite every measured case"), (dict(case=dict(measured["case"],
                                        observed="other")), "unknown"), ("none", "must cite every measured case")):
                 with self.subTest(message), self.assertRaisesRegex(Refused, message):

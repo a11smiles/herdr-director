@@ -10,7 +10,7 @@ import uuid
 
 from .admission import LaunchHeld
 from .broker import CapacityFull,require_capacity
-from .dispatch import Refused,check_epoch
+from .dispatch import Refused,check_epoch,refunded_turns
 from .herdr import launch_info,worker_launch_parent
 from .journal import Conflict
 from .worker_receipts import action_area
@@ -119,7 +119,7 @@ def observe_release(cfg,store,receipt,enabled,*,read=None):
             if evidence:
                 action["interruptedEvidence"]=evidence
             row["evidenceState"]="captured" if evidence else "await-source-readback"
-            next_stage="recover-development" if action["ordinal"]<5 else "owner-decision"
+            next_stage="recover-development" if action["ordinal"]-refunded_turns(state,action["issue"],"development")<5 else "owner-decision"
             task.update(stage=next_stage,active=None,interruptedWorker=receipt)
             if next_stage=="owner-decision":
                 action["disposition"]="exhausted"

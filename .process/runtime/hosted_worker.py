@@ -1,4 +1,5 @@
 """Connect the authenticated harness to one disconnected worker over Docker exec stdio."""
+import hashlib
 import json
 from contextlib import contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,10 +15,258 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
+
+
+# A stored conversation past this size has been compacted several times by its harness; the role starts again from a
+# recap written by the process.
+CONVERSATION_LIMIT = 48*1024*1024
+# A resumed controller that has not acknowledged its assignment by then is replaced by a fresh one.
+RESUME_ACK_WAIT = 480
+RESUME_FAILED = -75
+ASSIGNMENT = "Read /run/process-grant/hosted-brief.txt inside your worker and carry out that assignment."
+
+
+def conversation_key(project, issue, stage, role, harness, model):
+    """One conversation per project, issue, stage, role, harness and model: no other turn can reach it, so a
+    reviewer never holds the developer's conversation or another review stage's."""
+    return hashlib.sha256(json.dumps([str(project).casefold(),issue,stage,role,harness,model or ""]).encode()).hexdigest()
+
+
+def describe_conversation(area, root, *, project, issue, stage, role, harness, model, head, turns):
+    """Name the conversation this turn continues, in the action's host folder only (never in the worker's mounts).
+    A folder holding `disabled` beside the stores turns resumption off for the project."""
+    root = Path(root)
+    path = Path(area)/"conversation.json"
+    path.unlink(missing_ok=True)
+    if harness not in ("claude","codex") or type(issue) is not int or (root/"disabled").exists():
+        return None
+    key = conversation_key(project,issue,stage,role,harness,model)
+    record = dict(schema=1,key=key,store=str(root/f"{issue}-{re.sub(r'[^A-Za-z0-9-]','-',stage)}-{key[:16]}"),
+                  harness=harness,model=model or "",stage=stage,role=role,issue=issue,head=head,turns=turns[-10:])
+    path.write_text(json.dumps(record))
+    path.chmod(0o600)
+    return key
+
+
+def conversation_plan(grant, harness, model):
+    """The conversation the broker named for this turn, or None: any doubt means a fresh controller."""
+    try:
+        record = json.loads((Path(grant).parent/"conversation.json").read_text())
+        if (record["schema"]!=1 or not re.fullmatch(r"[0-9a-f]{64}",record["key"]) or record["harness"]!=harness
+                or record["model"]!=(model or "") or harness not in ("claude","codex")
+                or not Path(record["store"]).is_absolute() or not isinstance(record["turns"],list)
+                or not isinstance(record["head"],str)):
+            return None
+    except (OSError,ValueError,KeyError,TypeError):
+        return None
+    return record
+
+
+def codex_sessions(env):
+    return Path(env.get("CODEX_HOME") or Path(env["HOME"])/".codex").resolve()/"sessions"
+
+
+def resumable(plan, env):
+    """(the stored record, None) when this turn may resume it, else (None, why it starts fresh)."""
+    store = Path(plan["store"])
+    try:
+        meta = json.loads((store/"meta.json").read_text())
+    except FileNotFoundError:
+        return None,"first turn"
+    except (OSError,ValueError):
+        return None,"the stored record is unreadable"
+    try:
+        if (meta["schema"]!=1 or meta["key"]!=plan["key"] or meta["harness"]!=plan["harness"]
+                or meta["model"]!=plan["model"]):
+            return None,"the stored conversation belongs to another harness or model"
+        if not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}",meta["session"]):
+            return None,"the stored session is not named"
+        if plan["harness"]=="codex":
+            transcript = Path(meta["rollout"]).resolve(strict=True)
+            if transcript.suffix!=".jsonl" or not transcript.is_relative_to(codex_sessions(env)):
+                return None,"the stored transcript is outside the session store"
+        else:
+            transcript = store/"transcript.jsonl"
+        size = transcript.stat().st_size
+    except (OSError,ValueError,KeyError,TypeError):
+        return None,"the stored transcript is unreadable"
+    if not size:
+        return None,"the stored transcript is empty"
+    if size>CONVERSATION_LIMIT:
+        return None,"the stored conversation is over the size bound"
+    return meta,None
+
+
+def project_folder(home, cwd):
+    """Where Claude keeps the sessions of one working directory."""
+    return Path(home)/"projects"/re.sub(r"[^A-Za-z0-9]","-",str(Path(cwd).resolve()))
+
+
+def restore_conversation(plan, meta, home, cwd):
+    """Put the stored Claude transcript where the new private controller looks for it. Codex resumes from the
+    operator's own session store by name, so nothing is copied for it."""
+    if plan["harness"]!="claude":
+        return
+    store = Path(plan["store"])
+    folder = project_folder(home,cwd)
+    folder.mkdir(parents=True,mode=0o700,exist_ok=True)
+    shutil.copyfile(store/"transcript.jsonl",folder/(meta["session"]+".jsonl"))
+    if (store/"sidecar").is_dir():
+        shutil.copytree(store/"sidecar",folder/meta["session"],symlinks=False,dirs_exist_ok=True)
+
+
+def save_conversation(plan, tmp, cwd, env):
+    """Keep this turn's conversation for the role's next turn on the issue. Returns the stored record, or None when
+    the controller left none. The record is replaced last, so an interrupted save leaves the previous one usable."""
+    store = Path(plan["store"])
+    store.mkdir(parents=True,mode=0o700,exist_ok=True)
+    rollout = None
+    if plan["harness"]=="claude":
+        files = sorted(project_folder(Path(tmp)/".claude",cwd).glob("*.jsonl"),key=lambda file:file.stat().st_mtime)
+        if not files or files[-1].is_symlink():
+            return None
+        source = files[-1]
+        session = source.stem
+        fresh = store/"transcript.jsonl.new"
+        shutil.copyfile(source,fresh)
+        shutil.rmtree(store/"sidecar",ignore_errors=True)
+        if source.with_suffix("").is_dir():
+            shutil.copytree(source.with_suffix(""),store/"sidecar",symlinks=False)
+        fresh.replace(store/"transcript.jsonl")
+        transcript = store/"transcript.jsonl"
+    else:
+        databases = list((Path(tmp)/"state").glob("state_*.sqlite"))
+        if len(databases)!=1:
+            return None
+        with sqlite3.connect(databases[0].as_uri()+"?mode=ro",uri=True) as db:
+            row = db.execute("select id,rollout_path from threads where cwd in (?,?) order by updated_at desc limit 1",
+                             (str(cwd),str(Path(cwd).resolve()))).fetchone()
+        if not row:
+            return None
+        session,rollout = row
+        transcript = Path(rollout).resolve(strict=True)
+        if transcript.suffix!=".jsonl" or not transcript.is_relative_to(codex_sessions(env)):
+            return None
+        rollout = str(transcript)
+    digest = hashlib.sha256()
+    with open(transcript,"rb") as handle:
+        for block in iter(lambda:handle.read(1<<20),b""):
+            digest.update(block)
+    try:
+        turns = json.loads((store/"meta.json").read_text())["turns"]+1
+    except (OSError,ValueError,KeyError,TypeError):
+        turns = 1
+    meta = dict(schema=1,key=plan["key"],harness=plan["harness"],model=plan["model"],session=session,rollout=rollout,
+                head=plan["head"],turns=turns,bytes=transcript.stat().st_size,sha256=digest.hexdigest())
+    fresh = store/"meta.json.new"
+    fresh.write_text(json.dumps(meta))
+    fresh.chmod(0o600)
+    fresh.replace(store/"meta.json")
+    return meta
+
+
+def turn_prompt(plan, meta):
+    """The first message of a turn. A resumed controller is told at once that its worker and checkout are new; a
+    fresh one that follows earlier turns of its role gets the process's recap of them."""
+    if meta:
+        moved = (f"; your previous turn was given commit {meta['head']}, so compare the two before you rely on what "
+                 "you remember" if meta.get("head") and meta["head"]!=plan["head"] else
+                 ", the same commit your previous turn was given")
+        return ("This conversation continues in a new turn of your role on the same issue. Your previous worker and its "
+                f"checkout are gone: the workspace tool now reaches a new worker whose checkout is at commit {plan['head']}"
+                f"{moved}. Read a file again before you rely on your memory of it. /run/process-grant now holds this "
+                "turn's files only, and hosted-brief.txt there is new. "+ASSIGNMENT)
+    rows = [f"turn {row.get('ordinal')} on commit {str(row.get('head'))[:12]} ended {row.get('disposition')}"
+            for row in plan["turns"] if isinstance(row,dict)] if plan else []
+    if not rows:
+        return ASSIGNMENT
+    return (ASSIGNMENT+" Earlier turns of your role on this issue, recorded by the process: "+"; ".join(rows)
+            +". Their conversation is not available, so read what you need again.")
+
+
+def conversation_arguments(cmd, harness, session, resume):
+    """The controller command with its session named: a new session to keep, or the stored one to resume. Codex
+    takes its resume words after its other MCP servers are disabled (see run_interactive)."""
+    if harness!="claude":
+        return cmd
+    end = cmd.index("--")
+    return [*cmd[:end],*(["--resume",session] if resume else ["--session-id",session]),*cmd[end:]]
+
+
+def await_resumed_ack(child, area, limit=RESUME_ACK_WAIT):
+    """True once the resumed controller has acknowledged its assignment. A controller that ends first, or has not
+    acknowledged within the limit, is ended and reported False so a fresh one takes the turn."""
+    deadline = time.monotonic()+limit
+    while not (Path(area)/"received-ack").is_file():
+        if child.poll() is not None:
+            return False
+        if time.monotonic()>=deadline:
+            child.terminate()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+            return False
+        time.sleep(1)
+    return True
+
+
+TOOL_RETRY_SECONDS = 180
+BUSY = ("The worker could not start this command: it is at its process limit, usually because commands started "
+        "earlier are still running. Nothing was run. Wait for them to end or stop them, then call again; run one "
+        "command at a time.")
+SLOW = ("The command ran past five minutes and its result was not collected. It may still be running. Start long "
+        "commands in the background with their output in a file, and read the file in a later call.")
+
+
+def forward_tool(docker, container, message, *, run=None, clock=time.monotonic, sleep=time.sleep,
+                 limit=None):
+    """One MCP message to the worker's tool and its reply. A worker that cannot start the tool is tried again for a
+    few minutes, since nothing ran. Returns (reply bytes, None) or (None, the reason told to the controller)."""
+    payload = json.dumps(message).encode()+b"\n"
+    deadline, wait = clock()+(TOOL_RETRY_SECONDS if limit is None else limit), 1
+    while True:
+        try:
+            reply = (run or subprocess.run)([docker,"exec","-i",container,"node","/run/process-kit/runtime/worker-tool.cjs"],
+                        input=payload,capture_output=True,timeout=310)
+        except subprocess.TimeoutExpired:
+            return None, SLOW
+        except (OSError, subprocess.SubprocessError):
+            reply = None
+        if reply is not None and (reply.returncode == 0 or reply.stdout):
+            return reply.stdout, None
+        if clock()+wait > deadline:
+            return None, BUSY
+        sleep(wait)
+        wait = min(wait*2, 15)
+
+
+def unavailable_reply(message, reason):
+    """What the controller is told in place of a reply the worker never gave; None for a notification."""
+    if message.get("id") is None:
+        return None
+    if message.get("method") == "tools/call":
+        body = dict(result=dict(isError=True,content=[dict(type="text",text=json.dumps(dict(exit=None,error="UNAVAILABLE",
+                                                                                           stderr=reason)))]))
+    else:
+        body = dict(error=dict(code=-32000,message=reason))
+    return json.dumps(dict(jsonrpc="2.0",id=message["id"],**body)).encode()+b"\n"
+
+
+def note_outage(path, reason, *, clock=time.time):
+    """Record beside the grant that the tool failed, so a turn lost to it is not counted against its stage."""
+    if not path:
+        return
+    try:
+        Path(path).write_text(json.dumps(dict(at=int(clock()),reason=reason)))
+    except OSError:
+        pass
 
 
 @contextmanager
-def codex_endpoint(docker, container):
+def codex_endpoint(docker, container, outage=None):
     """Codex without a local executor accepts HTTP MCP. Forward to this worker's stdio only."""
     if not Path(docker).is_absolute() or not re.fullmatch(r"[a-f0-9]{64}", container):
         raise ValueError("worker endpoint requires an immutable container ID")
@@ -41,17 +290,16 @@ def codex_endpoint(docker, container):
             except (ValueError, TypeError):
                 self.send_error(400)
                 return
-            try:
-                reply = subprocess.run([docker,"exec","-i",container,"node","/run/process-kit/runtime/worker-tool.cjs"],
-                                       input=json.dumps(message).encode()+b"\n",capture_output=True,timeout=310,check=True)
-            except (OSError, subprocess.SubprocessError):
-                self.send_error(503)
-                return
-            self.send_response(200 if reply.stdout else 202)
+            body, reason = forward_tool(docker,container,message)
+            if reason:
+                # The controller gets an answer it can act on. A transport error only makes it give up.
+                note_outage(outage,reason)
+                body = unavailable_reply(message,reason) or b""
+            self.send_response(200 if body else 202)
             self.send_header("Content-Type","application/json")
-            self.send_header("Content-Length",str(len(reply.stdout)))
+            self.send_header("Content-Length",str(len(body)))
             self.end_headers()
-            self.wfile.write(reply.stdout)
+            self.wfile.write(body)
 
         def do_GET(self):
             self.send_error(405)
@@ -147,6 +395,11 @@ def governed_command(spec, worker, image, grant, *, director=False):
         # Herdr can discard caller environment variables when it creates the terminal.
         # Only the host supervisor needs this path for login and session metrics.
         host_env=["/usr/bin/env","CODEX_HOME="+str(Path(os.environ["CODEX_HOME"]).resolve())]
+    from .worker_identity import supervisor_variables
+    # The project's selected Claude account reaches the supervisor the same way, whatever the terminal inherits.
+    account=supervisor_variables(spec["harness"])
+    if account:
+        host_env=["/usr/bin/env",*account]
     return [*host_env,sys.executable,"-IB",str(supervisor),"director" if director else "worker",spec["harness"],spec.get("model",""),
             str(grant.resolve()),image,*options]
 
@@ -283,12 +536,15 @@ def install_director_instructions(harness, cwd, grant):
     shutil.copyfile(Path(grant)/"director.md",target)
 
 
-def run_interactive(cmd, harness, director, grant, tmp, cwd, env):
+def run_interactive(cmd, harness, director, grant, tmp, cwd, env, *, resume=None):
     if harness=="codex":
         state=Path(tmp)/"state"
-        state.mkdir(mode=0o700)
+        state.mkdir(mode=0o700,exist_ok=True)
         cmd[2:2]=["-c","sqlite_home="+json.dumps(str(state))]
         cmd=restrict_interactive_codex(cmd,cwd,env,director=director)
+        if resume:
+            end=cmd.index("--")
+            cmd=[*cmd[:end],"resume",resume,*cmd[end:]]
     if director:
         return subprocess.run(cmd,cwd=cwd,env=env).returncode
     (Path(grant)/"hosted-interactive").touch()
@@ -297,6 +553,8 @@ def run_interactive(cmd, harness, director, grant, tmp, cwd, env):
     observer.start()
     try:
         with subprocess.Popen(cmd,cwd=cwd,env=env) as child:
+            if resume and not await_resumed_ack(child, Path(grant).parent):
+                return RESUME_FAILED
             return wait_for_assignment(child, Path(grant).parent)
     finally:
         stopped.set()
@@ -309,6 +567,61 @@ def run_headless(cmd, grant, harness, cwd, env):
         status=subprocess.run(cmd,cwd=cwd,env=env,stdin=subprocess.DEVNULL,stdout=metrics.stdin).returncode
         metrics.stdin.close()
         return status or metrics.wait()
+
+
+def converse(plan, harness, model, docker, ident, url, grant, tmp, cwd, env, *, log=None):
+    """Run one interactive worker turn inside its role's conversation for the issue: resume the stored one when it
+    can be, start a new one otherwise, and keep what the controller leaves for the next turn. Nothing here can stop
+    the turn: every failure to resume or to keep ends in an ordinary fresh controller."""
+    def say(text):
+        print("Worker conversation: "+text,file=log or sys.stderr,flush=True)
+    result = dict(key=plan["key"],resumed=False,reason=None,session=None,sha256=None)
+    try:
+        meta,reason = resumable(plan,env)
+    except Exception as error:  # the stored conversation is only ever an optimisation
+        meta,reason = None,"the stored conversation could not be read ("+type(error).__name__+")"
+    if harness=="codex":
+        # Codex records the directory a session ran in; one stable private directory per conversation keeps a
+        # resumed session in the place it expects.
+        try:
+            cwd = Path(plan["store"])/"session"
+            cwd.mkdir(parents=True,mode=0o700,exist_ok=True)
+        except OSError:
+            cwd,meta,reason = Path(tmp)/"session",None,"the conversation folder could not be made"
+    if meta:
+        try:
+            restore_conversation(plan,meta,Path(tmp)/".claude",cwd)
+        except (OSError,ValueError,KeyError,TypeError) as error:
+            meta,reason = None,"the stored conversation could not be restored ("+type(error).__name__+")"
+    status = None
+    if meta:
+        say(f"resuming {meta['session']} for {plan['role']} on issue {plan['issue']}")
+        cmd = provider_command(harness,model,turn_prompt(plan,meta),docker,ident,endpoint=url,interactive=True)
+        status = run_interactive(conversation_arguments(cmd,harness,meta["session"],True),harness,False,grant,tmp,cwd,env,
+                                 resume=meta["session"])
+        if status==RESUME_FAILED:
+            reason,status = "the resumed controller did not take the assignment",None
+        else:
+            result.update(resumed=True)
+    if status is None:
+        if reason!="first turn":
+            say(f"starting fresh for {plan['role']} on issue {plan['issue']}: {reason}")
+        result.update(reason=reason)
+        cmd = provider_command(harness,model,turn_prompt(plan,None),docker,ident,endpoint=url,interactive=True)
+        status = run_interactive(conversation_arguments(cmd,harness,str(uuid.uuid4()),False),harness,False,grant,tmp,cwd,env)
+    try:
+        kept = save_conversation(plan,tmp,cwd,env)
+        if kept:
+            result.update(session=kept["session"],sha256=kept["sha256"],bytes=kept["bytes"],turns=kept["turns"])
+    except Exception as error:
+        say(f"not kept for {plan['role']} on issue {plan['issue']}: {type(error).__name__}")
+    try:
+        record = Path(grant).parent/"conversation-result.json"
+        record.write_text(json.dumps(result))
+        record.chmod(0o600)
+    except OSError:
+        pass
+    return status
 
 
 def release_holder(holder):
@@ -334,7 +647,8 @@ def supervise(mode, harness, model, grant, image, options):
         try:
             ident = start_worker(docker,cid,holder)
             env = base_environment(harness)
-            with (codex_endpoint(docker,ident) if harness=="codex" else nullcontext((None,None))) as (url,token):
+            with (codex_endpoint(docker,ident,Path(grant).parent/"tool-outage.json") if harness=="codex"
+                  else nullcontext((None,None))) as (url,token):
                 if token:
                     env.update(CODEX_EXEC_SERVER_URL="none",PROCESS_WORKER_MCP_TOKEN=token)
                 director = mode=="director"
@@ -342,8 +656,10 @@ def supervise(mode, harness, model, grant, image, options):
                 trust_controller_home(harness,env,tmp,cwd,interactive)
                 if director:
                     install_director_instructions(harness,cwd,grant)
-                prompt="Read /run/process-grant/hosted-brief.txt inside your worker and carry out that assignment."
-                cmd = provider_command(harness,model,prompt,docker,ident,endpoint=url,interactive=interactive,director=director)
+                plan = conversation_plan(grant,harness,model) if interactive and not director else None
+                if plan:
+                    return converse(plan,harness,model,docker,ident,url,grant,tmp,cwd,env)
+                cmd = provider_command(harness,model,ASSIGNMENT,docker,ident,endpoint=url,interactive=interactive,director=director)
                 if interactive:
                     return run_interactive(cmd,harness,director,grant,tmp,cwd,env)
                 return run_headless(cmd,grant,harness,cwd,env)

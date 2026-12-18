@@ -610,14 +610,22 @@ class DirectorChannel:
         except LaunchHeld as hold:
             reply = dict(nonce=packet["nonce"], accepted=False,
                          stop=dict(issue=packet.get("issue"),next="await-project-admission",reason=str(hold)))
-        except (BudgetExhausted, ReviewStopped):
+        except (BudgetExhausted, ReviewStopped) as error:
             _, current = self.store.read()
             detail = stop_guidance(current, packet["issue"]) or {
                 "issue": packet["issue"], "stage": current["tasks"][str(packet["issue"])]["stage"],
                 "next": "route-owner-decision"}
+            from .owner_stop import spent_correction
+            task = current.get("tasks",{}).get(str(packet["issue"])) or {}
+            if isinstance(error,BudgetExhausted) and task and spent_correction(current,packet["issue"],task):
+                # The step the guidance names is the one refused: say so, and say what happens instead.
+                detail = dict(detail,next="route-owner-decision")
+                detail["reason"] = ("Development has no turn left for this correction. The broker parks this Task for "
+                                    "its owner; do not dispatch again.")
+            detail.setdefault("reason","The broker refused this dispatch: "+str(error)+".")
             reply = dict(nonce=packet["nonce"], accepted=False, stop=detail)
         except Refused as error:
-            reply = dict(nonce=packet["nonce"], accepted=False)
+            reply = dict(nonce=packet["nonce"], accepted=False, reason=" ".join(str(error).split())[:300])
             if operation=="split-review" and call.state.get("owner")==self.owner(call):
                 reply["stop"]=dict(issue=call.state["actions"].get(packet["id"],{}).get("issue"),
                                    next="correct-split",sourceReview=packet["id"],reason=str(error))

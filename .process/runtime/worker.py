@@ -27,7 +27,9 @@ def worker_argv(image, command, *, terminal=False, browser=False, matrix=False):
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         "--user=65534:65534",
-        "--pids-limit=256" if browser or matrix else "--pids-limit=64",
+        # A package install or a test runner starts many processes at once. A worker at its limit cannot even
+        # start the command that would report on them.
+        "--pids-limit=256",
         "--memory=3g" if matrix else ("--memory=2g" if browser else "--memory=1g"),
         "--cpus=1",
         "--env=HOME=/tmp",

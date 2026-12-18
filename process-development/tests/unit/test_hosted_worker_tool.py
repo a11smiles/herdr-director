@@ -127,14 +127,19 @@ class WorkerToolTests(unittest.TestCase):
             provider_command("claude","model","brief","/usr/bin/docker","floating-name")
 
     def test_http_endpoint_rejects_unowned_access_and_refuses_a_missing_worker(self):
-        with codex_endpoint("/usr/bin/false","a"*64) as (url,token):
-            for capability,expected in (("incorrect",403),(token,503)):
-                request = Request(url,data=b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
-                                  headers={"Authorization":"Bearer "+capability})
-                with self.assertRaises(HTTPError) as failure:
-                    urlopen(request,timeout=5)
-                self.assertEqual(failure.exception.code,expected)
-                failure.exception.close()
+        with tempfile.TemporaryDirectory() as scratch, patch("kit.runtime.hosted_worker.TOOL_RETRY_SECONDS",0), \
+                codex_endpoint("/usr/bin/false","a"*64,Path(scratch)/"tool-outage.json") as (url,token):
+            ask = lambda capability:urlopen(Request(url,data=b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+                                                    headers={"Authorization":"Bearer "+capability}),timeout=5)
+            with self.assertRaises(HTTPError) as failure:
+                ask("incorrect")
+            self.assertEqual(failure.exception.code,403)
+            # A worker that cannot start the tool answers the controller with a reason, never a transport error.
+            with ask(token) as reply:
+                self.assertEqual((reply.status,json.loads(reply.read())["error"]["code"]),(200,-32000))
+            self.assertIn("process limit",json.loads((Path(scratch)/"tool-outage.json").read_text())["reason"])
+            failure.exception.close()
+
     def test_stdio_server_exposes_only_the_assigned_shell_and_returns_its_real_output(self):
         requests = [
             {"id":1, "method":"initialize", "params":{"protocolVersion":"2025-06-18"}},

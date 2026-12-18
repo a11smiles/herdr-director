@@ -109,7 +109,8 @@ class ManagedRegistrationTests(unittest.TestCase):
             return 0,"",""
         with patch.dict(name_tabs.__globals__,which=lambda _: "herdr-app",sh=desktop):
             name_tabs({project:{"terminal":"t1"}})
-        self.assertEqual(commands,[["herdr-app","do","space.rename","--id",space,"--name","glory #413"],
+        self.assertEqual(name_tabs.__globals__["SESSION_TITLE_OWNER"],"process")
+        self.assertEqual(commands,[["herdr-app","do","space.rename","--id",space,"--name","[#413]"],
                                   *[["herdr-app","do","tab.rename","--id",tab["id"],"--name",role+"-413"]
                                     for role,tab in zip(roles,tabs)]])
 
@@ -118,7 +119,8 @@ class ManagedRegistrationTests(unittest.TestCase):
         active, stopped = "org/glory", "org/multipli"
         def space(repo):
             prefix = hashlib.sha256(repo.encode()).hexdigest()[:32]
-            return {"id": f"issue-{prefix}-413", "name": repo.split("/")[-1] + " #413",
+            # The process wrote this title: the helper never renames a session that already carries its issue.
+            return {"id": f"issue-{prefix}-413", "name": "[#413] Send team ids",
                     "tabs": [{"id": "agent-developer-414-" + "a"*64, "name": "personal"}]}
         own, other = space(active), space(stopped)
         other["name"] = "owner-selected"

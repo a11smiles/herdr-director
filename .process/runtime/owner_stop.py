@@ -6,10 +6,11 @@ an answer is what resumes it."""
 import hashlib
 import subprocess
 import sys
+import threading
 import time
 
 from .authority import canonical
-from .dispatch import Refused,check_epoch,exhausted_stages
+from .dispatch import Refused,check_epoch,exhausted_stages,last_turn,refunded_turns
 from .journal import Conflict
 from .owner_park import post_notice
 
@@ -35,9 +36,47 @@ def stopping_action(state,issue,task):
     return max(rows,key=lambda row:(row.get("settledAt",0),row.get("ordinal",0))) if rows else None
 
 
+def spent_correction(state,issue,task):
+    """The rejection this Task must correct although development has no turn left, or None.
+
+    The lead's next step would be a correction the broker refuses, and no turn of the Task's own ended a stage:
+    without a route to the owner it idles with a team."""
+    from .director_channel import correction_for_head
+    if (task.get("stage") not in ("conformance","qa") or task.get("active") or task.get("gateDecision")
+            or not correction_for_head(state,issue,task) or not exhausted_stages(state,task,issue,["development"])):
+        return None
+    history=state.get("stages",{}).get(f"{issue}/{task['stage']}",[])
+    return state["actions"][history[-1]]
+
+
+def finding_summary(finding,limit=260):
+    """One line naming what a review found, for the owner's notice and Alert."""
+    rows=finding.get("findings") if isinstance(finding,dict) and isinstance(finding.get("findings"),list) else [finding]
+    row=rows[0] if rows and isinstance(rows[0],dict) else {}
+    text=" ".join(str(row.get("observed") or row.get("expected") or "").split())
+    return text if len(text)<=limit else text[:limit].rsplit(" ",1)[0]+" (shortened)"
+
+
+def route_spent(state,issue,task,now,summary=None):
+    """Send a Task whose correction has no development turn left to its owner, and park it in the same step."""
+    review=spent_correction(state,issue,task)
+    if not review:
+        return
+    task["spentStage"]=dict(stage="development",back=task["stage"],receipt=review["id"],
+                            **({"summary":summary} if summary else {}))
+    task["stage"]="owner-decision"
+    forward_or_park(state,issue,task,now)
+
+
 def describe(state,issue,task,last,now):
     """What stopped the Task, where it resumes, and whether an answer from its owner is what moves it."""
     gate=task.get("gateDecision")
+    spent=task.get("spentStage")
+    if spent and not gate:
+        reason=f"the {spent['stage']} turn budget is used up and the {spent['back']} review still has an open finding"
+        if spent.get("summary"):
+            reason+=": "+spent["summary"].rstrip(".")
+        return dict(stage=spent["stage"],resume=spent["back"],receipt=spent["receipt"],reason=reason,ask=True,at=now)
     stage=last["stage"] if last else "plan" if not task.get("approvedPlan") else "development"
     # A refinement draft is a turn of the plan stage.
     back="plan" if stage=="refinement" else stage
@@ -62,10 +101,36 @@ def describe(state,issue,task,last,now):
     return dict(stage=stage,resume=back,receipt=receipt,reason=reason,ask=True,at=now)
 
 
+def refundable(state,issue,task):
+    """The rejection that stopped this Task as its stage's last turn although overturned turns are owed back to it."""
+    own=task.get("ownerDecision") or {}
+    last=stopping_action(state,issue,task)
+    if (not last or last["stage"] not in ("conformance","qa") or last.get("disposition")!="exhausted" or not last.get("finding")
+            or task.get("gateDecision") or task.get("exhaustedLaunch") or own.get("held") or last_turn(state,last)
+            or last["ordinal"]<5 or state.get("stages",{}).get(f"{issue}/{last['stage']}",[])[-1:]!=[last["id"]]):
+        return None
+    return last
+
+
+def restore_refunded(state,issue,task,last):
+    """Return the Task to its review stage with that turn standing as the ordinary rejection it was."""
+    from .reviews import record_stop
+    last["disposition"]="revision-required"
+    task.update(stage=last["stage"],active=None)
+    state.get("reviewAssignments",{}).pop(last["id"],None)
+    record_stop(state,task,last)
+    # A park already told and asked ends here: its Alert goes stale and the team service admits a lead again.
+    moved_on(state,issue,task)
+
+
 def forward_or_park(state,issue,task,now):
     """Carry the Task forward when its stop is a development referral with delivered work, else park it."""
     from .workflow import forward_referral
-    last=stopping_action(state,issue,task)
+    last=refundable(state,issue,task)
+    if last:
+        restore_refunded(state,issue,task,last)
+        return
+    last=None if task.get("spentStage") else stopping_action(state,issue,task)
     if last and last["stage"]=="development" and last.get("disposition")=="referred-to-owner" and forward_referral(state,issue,last):
         return
     if (last and last.get("missingVerdict") and not task.get("gateDecision")
@@ -129,13 +194,14 @@ def resume(state,issue,task):
         if last.get("disposition") in STOPPED:
             reopened.append(last["id"])
         if last.get("disposition")=="exhausted" or exhausted_stages(state,task,issue,[stage]):
-            used=len(history)+state.get("nativeReviewCharges",{}).get(key,0)
+            used=len(history)+state.get("nativeReviewCharges",{}).get(key,0)-refunded_turns(state,issue,stage)
             base=task.get("historyBaseline",{}).get("remaining",{}).get(stage,5)
             turns[stage]=max(turns.get(stage,0),used+5-base)
     if turns:
         task["ownerTurns"]=turns
     task.update(stage=own.get("resume",own["stage"]),active=None,ownerReopened=reopened)
     task.pop("exhaustedLaunch",None)
+    task.pop("spentStage",None)
     state.get("reviewAssignments",{}).pop(own["receipt"],None)
     recall_team(state,issue)
 
@@ -150,6 +216,7 @@ def recall_team(state,issue):
 def moved_on(state,issue,task):
     """Another route moved a parked Task on: its park ends and a later stop is described and told afresh."""
     task.pop("ownerDecision",None)
+    task.pop("spentStage",None)
     recall_team(state,issue)
 
 
@@ -195,6 +262,48 @@ def _write(store,snapshot,enabled,key,task,change):
     return False
 
 
+def summarize(cfg,review):
+    from .worker_receipts import load_review
+    try:
+        return finding_summary(load_review(cfg,review))
+    except (OSError,KeyError,TypeError,ValueError):
+        return None
+
+
+class OwnerStops:
+    """The owner-decision sweep on its own thread and timer, so no other broker work delays a park or its Alert."""
+
+    def __init__(self,cfg,store,enabled,*,clock=time.monotonic,work=None):
+        self.cfg,self.store,self.enabled,self.clock=cfg,store,enabled,clock
+        self.work=work or self.sweep
+        self.due,self.thread=0,None
+
+    def poll(self):
+        if self.clock()<self.due or (self.thread and self.thread.is_alive()):
+            return
+        self.due=self.clock()+15
+        self.thread=threading.Thread(target=self.run,name="owner-stops",daemon=True)
+        self.thread.start()
+
+    def run(self):
+        try:
+            self.work()
+        except Exception as error:
+            print("Owner decision sweep pending",type(error).__name__," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
+
+    def sweep(self):
+        from .config import project_binding
+        if not self.enabled():
+            return
+        _,state=self.store.read()
+        if not state or (state.get("owner") or {}).get("machine")!=self.cfg["machine"]:
+            return
+        binding=project_binding(self.cfg["worktree"])
+        if binding["slug"]!=state["project"]:
+            raise Refused("owner decisions belong to another registered checkout")
+        advance(self.cfg,self.store,binding,state,self.enabled)
+
+
 def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,clock=time.time):
     """Move every Task at owner-decision one step: forward or park it, post its notice, then queue its Alert."""
     changed=False
@@ -204,11 +313,20 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
             if task.get("stage")!="owner-decision":
                 if task.get("ownerDecision"):
                     changed|=_write(store,snapshot,enabled,key,task,lambda state,live:moved_on(state,issue,live))
+                elif key not in snapshot.get("landedTasks",{}) and (review:=spent_correction(snapshot,issue,task)):
+                    # The correction this Task needs has no development turn left: it goes to its owner now.
+                    summary=summarize(cfg,review)
+                    changed|=_write(store,snapshot,enabled,key,task,
+                                    lambda state,live:route_spent(state,issue,live,int(clock()),summary))
                 continue
             if task.get("active") or key in snapshot.get("landedTasks",{}):
                 continue
             own=task.get("ownerDecision")
-            if not own:
+            if own and refundable(snapshot,issue,task):
+                # Parked by a release that counted overturned turns: the park is undone and nothing more is posted.
+                changed|=_write(store,snapshot,enabled,key,task,
+                                lambda state,live:restore_refunded(state,issue,live,refundable(state,issue,live)))
+            elif not own:
                 changed|=_write(store,snapshot,enabled,key,task,lambda state,live:forward_or_park(state,issue,live,int(clock())))
             elif not own.get("noticed"):
                 post(binding,issue,notice(own))

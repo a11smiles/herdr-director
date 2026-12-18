@@ -15,7 +15,7 @@ class HerdrTests(unittest.TestCase):
             return dict(id=prefix+labels["herdr.space"],name="repo",tabs=[tab])
         run=Mock()
         run.return_value.stdout=json.dumps(dict(spaces=[space(""),space("mini/")]))
-        with patch("kit.runtime.herdr.time.sleep"):
+        with patch("kit.runtime.herdr.time.sleep"),patch("kit.runtime.tab_names.owns_session_title",return_value=True):
             name_desktop_worker(argv,"mini/t2",run=run)
         self.assertEqual([c.args[0][4] for c in run.call_args_list if c.args[0][1]=="do"],
                          ["mini/"+labels["herdr.space"],"mini/"+labels["herdr.tab"]])
@@ -37,10 +37,12 @@ class HerdrTests(unittest.TestCase):
         labels=dict(v.split("=",1) for v in argv if v.startswith("herdr."))
         tab=dict(id=labels["herdr.tab"],name="1",terminals=[dict(terminal="t2")])
         run.return_value.stdout=json.dumps(dict(spaces=[dict(id=labels["herdr.space"],name="repo",tabs=[tab])]))
-        name_desktop_worker(argv,"t2",run=run)
+        from unittest.mock import patch
+        with patch("kit.runtime.tab_names.owns_session_title",return_value=True):
+            name_desktop_worker(argv,"t2",run=run)
         calls=[c.args[0] for c in run.call_args_list[1:]]
         self.assertEqual([c[2] for c in calls],["space.rename","tab.rename"])
-        self.assertEqual([c[-1] for c in calls],["glory #413","developer-413"])
+        self.assertEqual([c[-1] for c in calls],["[#413]","developer-413"])
         self.assertIn("herdr.space="+calls[0][4],argv)
         self.assertIn("herdr.tab="+calls[1][4],argv)
 

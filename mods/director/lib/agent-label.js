@@ -21,6 +21,17 @@ export function agentDefinitionName(t) {
 }
 
 /**
+ * The subagent a process-launched terminal is: its launch gives it the tab ID `agent-<role>-<issue>-<action>` (a
+ * second session of a role adds its kind, `agent-<role>-filing-<issue>-<action>`), so its name is `<role>-<issue>`.
+ * The terminal's own name is only an ID for a terminal launched by an older process release. Null for any other.
+ */
+export function processAgentName(t) {
+  const tab = String(t?.labels?.["herdr.tab"] ?? "").split("/").pop();
+  const found = t?.labels?.["process.action"] ? /^agent-(.+)-(\d+)-[0-9a-f]{64}$/.exec(tab) : null;
+  return found ? `${found[1]}-${found[2]}` : null;
+}
+
+/**
  * The name Director shows for an agent. The app's agent data has no name of its own (only the program, "Claude Code"),
  * so every agent read "Claude Code". Its own name comes first from the agent definition it was started as
  * (--agent application-architect, qa-analyst, tooling-developer: the names in .claude/agents), exactly as defined;
@@ -28,6 +39,8 @@ export function agentDefinitionName(t) {
  * a: an agents() entry. t: that address's terminals() entry, or undefined.
  */
 export function agentNameFrom(a, t) {
+  const assigned = processAgentName(t);
+  if (assigned) return assigned;
   const named = t?.name && t.name !== a.address ? t.name : null;
   const role = agentDefinitionName(t);
   if (role && named?.startsWith(role + "-") && /^\d+(?:-\d+)?$/.test(named.slice(role.length + 1))) return named;
