@@ -491,6 +491,20 @@ LEAD_REMINDERS=2
 PROCESS_HELD=("route-owner-decision",)
 
 
+def refused_receipt_step(action):
+    """What the lead is told about a worker whose handoff the process keeps refusing for the same reason."""
+    reason=action["receiptRefusal"]["reason"]
+    worker=f"the {action['stage']} worker {action['id'][:12]}"
+    if "plan scope" in reason:
+        return (f"amend-plan-scope: the process refused the handoff of {worker}: {reason}. Decide it now. If the Task "
+                "needs those files, revise the approved plan's scope to admit them, with the reason, and the handoff "
+                "is accepted on the next pass. If it does not, tell the developer to revert those changes and settle "
+                "again. This is your decision, not the owner's")
+    return (f"resolve-refused-handoff: the process refused the handoff of {worker} {action['receiptRefusal']['count']} "
+            f"times: {reason}. Read it, have the worker correct what it names and settle again, or report it to the "
+            "Director as a blocker")
+
+
 def owed_step(channel,state,lead):
     """The step this lead owes its Task, in words, or None while a worker or the process holds the next move."""
     issue=lead["issue"]
@@ -501,6 +515,9 @@ def owed_step(channel,state,lead):
     if own:
         return (f"your {own[0]['stage']} assignment {own[0]['id'][:12]} is ready in this session: read "
                 f"{stage_packet(own[0]['id'])['instructions']}, carry it out and settle it")
+    refused=next((row for row in rows if row.get("receiptRefusal")),None)
+    if refused:
+        return refused_receipt_step(refused)
     if rows or str(issue) not in state.get("tasks",{}) and not state.get("migrationInventory",{}).get(str(issue)):
         return None
     status=team_status(channel,state,issue)

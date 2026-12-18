@@ -202,6 +202,20 @@ def outside_failure(binding,pr,head,*,measure=failed_checks,files=changed_files,
     return dict(next="blocked",tests=tests,checks=sorted(row["name"] for row in rows if row["outside"]),debt=find(binding,tests))
 
 
+def finding_files(storage,digest,*,load=read_plan):
+    """The files a gate finding names: where each unresolved review comment sits, each failing test file, and
+    each file left in conflict. A correction of that finding may change them whatever its plan's scope lists."""
+    try:
+        packet=json.loads(load(storage,digest))
+    except (OSError,ValueError):
+        return []
+    named={row["path"] for row in packet.get("threads",[]) if row.get("path")}
+    named.update(found.group(1) for row in packet.get("checks",[]) for line in row.get("failing",[])
+                 for found in [TEST_FILE.search(line)] if found)
+    named.update(packet.get("files",[]) if packet.get("gate")=="base-moved" else [])
+    return sorted(named)
+
+
 def running(binding,head,*,read=None):
     """Whether a hosted check is still running on `head`."""
     if read is None:
