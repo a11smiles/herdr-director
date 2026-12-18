@@ -52,6 +52,25 @@ class SlowAdmissionTests(unittest.TestCase):
             deliver(store, 7, "development", "cause", 1, Mock())
 
 
+class SettleTests(unittest.TestCase):
+    def test_a_change_that_lost_its_turn_is_made_again_on_the_newer_journal_while_it_holds_it(self):
+        from kit.runtime.journal import settle
+        store = HeldStore(1)
+        seen = []
+        def change(state):
+            seen.append(store.held)
+            state["marks"] = state.get("marks", 0) + 1
+        self.assertEqual(settle(store, change)["marks"], 1)
+        self.assertEqual((seen, store.holds, store.state["marks"]), ([False, True], 1, 1))
+        # an unrivalled change takes no hold, and one that declines writes nothing
+        self.assertEqual(settle(store, change)["marks"], 2)
+        self.assertIsNone(settle(store, lambda state: False))
+        self.assertEqual((store.holds, store.state["marks"], store.tip), (1, 2, 3))
+        store.rivals, store.hold = 99, None
+        with self.assertRaisesRegex(Conflict, "lost every turn"):
+            settle(store, change)
+
+
 class WriterHoldTests(unittest.TestCase):
     def test_another_writer_waits_for_the_holder_and_the_holder_may_write_inside_its_hold(self):
         with tempfile.TemporaryDirectory() as tmp:

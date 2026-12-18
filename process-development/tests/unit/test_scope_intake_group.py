@@ -86,6 +86,28 @@ class StartGroupTests(GroupFixture):
         self.assertEqual([selected["issue"] for selected, _, _ in alone], [42])
 
 
+class BusyJournalRegistrationTests(GroupFixture):
+    def test_a_registration_that_loses_the_journal_is_made_again_in_place_while_it_holds_it(self):
+        from kit.runtime.journal import Conflict
+        from test_journal_hold import HeldStore
+        busy = HeldStore(0)
+        busy.state = self.store.state
+        self.store = busy
+        row = planned(41)[0]
+        ctx = self.ctx([row])
+        busy.rivals = 1
+        registered = register_candidates(ctx, 41, [(row, dict(FRESH), WRITTEN)])
+        self.assertEqual((registered["next"], registered["issue"], busy.holds), ("dispatch", 41, 1))
+        self.assertIn("41", busy.state["tasks"])
+        # a journal that moves under every turn still ends in the conflict the pass retries
+        other = planned(42)[0]
+        ctx = self.ctx([other])
+        busy.rivals, busy.hold = 99, None
+        with self.assertRaises(Conflict):
+            register_candidates(ctx, 42, [(other, dict(FRESH), WRITTEN)])
+        self.assertNotIn("42", busy.state["tasks"])
+
+
 class RegisterCandidatesTests(GroupFixture):
     def register(self, candidates, after_cutoff=None, **options):
         ctx = self.ctx(planned(*[c[0]["issue"] for c in candidates]), **options)

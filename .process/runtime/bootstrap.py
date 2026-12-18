@@ -18,18 +18,23 @@ from .owner_stop import parked as task_parked
 
 def deliver_handoff(channel,owner,epoch,key):
     from .herdr import find_director
-    tip,state=channel.store.read()
-    entry=state.get("directorHandoffs",{}).get(str(epoch),{}).get(key)
-    if (state["owner"]!=owner or state["epoch"]!=epoch or not channel.enabled() or
-            entry in ("delivered","already-finished")):
+    from .journal import settle
+    _,state=channel.store.read()
+    def unclaimed(state):
+        entry=state.get("directorHandoffs",{}).get(str(epoch),{}).get(key)
+        return not (state["owner"]!=owner or state["epoch"]!=epoch or not channel.enabled() or
+                    entry in ("delivered","already-finished") or isinstance(entry,dict) and entry["until"]>time.time())
+    if not unclaimed(state):
         return
     if find_director(state["directorLaunch"]["id"],channel.cfg["worktree"])!=owner["terminal"]:
         return
-    if isinstance(entry,dict) and entry["until"]>time.time():
-        return
     claim = dict(until=int(time.time())+60)
-    state.setdefault("directorHandoffs",{}).setdefault(str(epoch),{})[key]=claim
-    channel.store.append(tip,state)
+    def claimed(state):
+        if not unclaimed(state):
+            return False
+        state.setdefault("directorHandoffs",{}).setdefault(str(epoch),{})[key]=claim
+    if settle(channel.store,claimed) is None:
+        return
     sent=subprocess.run(["hc","send",owner["terminal"],"start"],capture_output=True,timeout=15)
     finish_handoff(channel.store, owner, epoch, key, claim, sent.returncode == 0)
 

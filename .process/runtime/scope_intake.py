@@ -296,11 +296,12 @@ def reconcile_scope(ctx,row,task,criteria):
         return dict(next="refresh-selection",issue=issue)
     report=save_bytes(Path(ctx.cfg["witness"]).with_suffix(".scope-evidence"),canonical(dict(row=row,scope=task,inventory=inventory)))
     receipt,pull=inventory_receipt(ctx,row,task,criteria,inventory,report)
-    for _ in range(8):
-        try:
-            return publish_inventory(ctx,issue,inventory,pull,dict(receipt))
-        except Conflict:
-            continue
+    for turn in range(8):
+        with held_after(ctx.store,turn):
+            try:
+                return publish_inventory(ctx,issue,inventory,pull,dict(receipt))
+            except Conflict:
+                continue
     raise Conflict("scope observation lost its journal revision")
 
 
@@ -395,8 +396,28 @@ def start_group(ctx,row,task,criteria):
     return candidates
 
 
+def held_after(store,turn):
+    """The journal's writer hold for a write that already lost a turn, so the next read and write cannot lose
+    another to this host's other writers; nothing for the first turn."""
+    from contextlib import nullcontext
+    hold=getattr(store,"hold",None)
+    return hold() if turn and hold else nullcontext()
+
+
 def register_candidates(ctx,issue,candidates):
-    """Begin each candidate Task in the journal under the cutover and ownership checks; the first receipt or None."""
+    """Begin each candidate Task in the journal under the cutover and ownership checks; the first receipt or None.
+    A registration that lost the journal to another writer is made again here, on the journal as it then reads:
+    the selection that chose these candidates is not run again for it."""
+    for turn in range(4):
+        with held_after(ctx.store,turn):
+            try:
+                return register_once(ctx,issue,candidates)
+            except Conflict:
+                if turn==3:
+                    raise
+
+
+def register_once(ctx,issue,candidates):
     cfg,binding,epoch,origin,capacity = ctx.cfg,ctx.binding,ctx.epoch,ctx.origin,ctx.capacity
     tip,state=ctx.store.read()
     check_epoch(state,epoch)
