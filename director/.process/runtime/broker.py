@@ -170,6 +170,9 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
     if task.get("artifact"):
         artifact=state["actions"][task["artifact"]]
         action["inputHead"] = artifact["head"]
+        from .base_merge import turn_start
+        # A turn that resolves the merge of the moved default branch starts on that merge and must add a commit.
+        action["inputHead"] = turn_start(task,action,artifact["head"])
         if stage in {"conformance","qa"} and artifact.get("proofAssignment") and artifact.get("assessment"):
             action["proofEvidence"]=artifact["assessment"]
         if stage in {"development","conformance","qa"} and task.get("unverifiedChecks"):

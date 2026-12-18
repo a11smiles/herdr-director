@@ -308,6 +308,9 @@ def team_status(channel,state,issue):
                          reason="The developer answered the last finding without a code change. Dispatch "
                                 f"{disputed['stage']} on this head now; do not dispatch development. The reviewer "
                                 "receives the finding and the developer's response.")
+    from .base_merge import lead_step
+    if not next_action and task and stage=="development":
+        next_action=lead_step(task,issue,role)
     if not next_action and stage=="development" and not task.get("active") and (task.get("launchAdmission") or {}).get("requiresStart"):
         next_action=development_handoff(task,issue,role)
     return dict(issue=issue,stage=stage,role=role,
@@ -478,6 +481,9 @@ def wake_architect(channel,area,state,lead):
     if task.get("disputedReview") or task.get("disputeCase"):
         # A disputed finding's same-head review, and then the Governor's ruling on it, are each the lead's cue.
         wake.append(["dispute",task.get("disputedReview"),task.get("disputeCase")])
+    if task.get("baseMerge"):
+        # The default branch moved under the delivered head: the merge to resolve is the lead's cue to dispatch.
+        wake.append(["base-merge",task["baseMerge"]["digest"],bool(task.get("gateCorrection"))])
     adopted=state.get("migrationInventory",{}).get(str(lead["issue"]),{})
     gate=adopted.get("planGate")
     if gate:

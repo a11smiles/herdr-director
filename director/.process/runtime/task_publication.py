@@ -2,6 +2,7 @@
 import json
 import fcntl
 import os
+import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -153,11 +154,14 @@ def push_task_branch(checkout,task,existing,correction,head,ref,fence):
     seen = git(checkout,"ls-remote","--refs","origin",ref)
     if seen and seen!=head+"\t"+ref:
         previous = (task.get("launchAdmission") or {}).get("source",{})
-        if (not existing or (not correction and previous.get("ref")!=f'refs/pull/{existing["pr"]}/head')
-                or seen!=existing["head"]+"\t"+ref):
+        # The process pushed this head itself before the default branch moved under it and no PR could be opened.
+        merged = (task.get("baseMerge") or {}).get("head")
+        own = not existing and merged and seen==merged+"\t"+ref
+        if not own and (not existing or (not correction and previous.get("ref")!=f'refs/pull/{existing["pr"]}/head')
+                        or seen!=existing["head"]+"\t"+ref):
             raise Refused("task branch was changed by another writer")
         git(checkout,"fetch","--no-tags","origin",ref)
-        git(checkout,"merge-base","--is-ancestor",existing["head"],head)
+        git(checkout,"merge-base","--is-ancestor",merged if own else existing["head"],head)
     if seen!=head+"\t"+ref:
         fence()
         git(checkout,"push","origin",head+":"+ref)
@@ -276,6 +280,7 @@ class TaskPublication:
         self.check_start = check_start
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.future,self.next_at = None,0
+        self.held,self.merges = {},{}
 
     def advance(self,*,publish=publish_task,materialize=source_for,complete=complete_task,start=start_task):
         if not self.enabled():
@@ -316,6 +321,10 @@ class TaskPublication:
                         # Native project commands can supply their own refusal types. One task cannot starve its peers.
                         detail = save_bytes(witness.with_suffix(".pr-evidence"),str(error).encode())
                         changes = dict(publicationError=dict(stage=task["stage"],error=type(error).__name__,detail=detail))
+                        if not starting:
+                            self._say_held(key,task["stage"],error,witness)
+                            # A branch the moved default branch conflicts with goes back to its developer.
+                            changes = self._base_moved(turn) or changes
                     self._record(turn,changes)
             self._follow_up(binding,state)
 
@@ -328,6 +337,54 @@ class TaskPublication:
                 raise Refused("PR publication lost its current task or owner")
             return tip,live
         return fence
+
+    def _base_moved(self,turn):
+        """The changes that send a Task whose head conflicts with the default branch back to development, or None."""
+        from .base_merge import default_head,prepare,route
+        seen = {}
+        def head_of(binding):
+            seen["base"] = default_head(binding)
+            return seen["base"]
+        def make(cfg,source,head,base,branch,trailer):
+            # A head already found to merge with this default-branch head is not measured again every pass.
+            if self.merges.get(turn.key)==(head,base):
+                return None
+            made = prepare(cfg,source,head,base,branch,trailer)
+            if not made:
+                self.merges[turn.key] = (head,base)
+            return made
+        try:
+            changes = route(self.cfg,turn.binding,turn.state,turn.issue,turn.witness.with_suffix(".pr-evidence"),
+                            head_of=head_of,make=make)
+        except Exception as error:
+            text = type(error).__name__+" "+" ".join(str(error).split())[:300]
+            said = self.held.get("merge/"+turn.key)
+            if not said or said[0]!=text or time.monotonic()-said[1]>=300:
+                self.held["merge/"+turn.key] = (text,time.monotonic())
+                print(f"Task #{turn.key} base merge pending",text,file=sys.stderr,flush=True)
+            return None
+        if changes:
+            print(f"Task #{turn.key} returns to development: {turn.binding['branch']} moved to "
+                  f"{changes['baseMerge']['base'][:12]} and conflicts in {', '.join(changes['baseMerge']['files'])[:300]}",
+                  file=sys.stderr,flush=True)
+        return changes
+
+    def _say_held(self,key,stage,error,witness):
+        """Print why a Task's publication is held: once for each new reason, then every five minutes."""
+        text = " ".join(str(error).split())
+        log = re.search(r"log ([0-9a-f]{64})",text)
+        if log:
+            try:
+                lines = [line.strip() for line in read_plan(witness.with_suffix(".pr-evidence"),log[1]).decode("utf-8","replace").splitlines()
+                         if line.strip()]
+                text += ": "+lines[-1] if lines else ""
+            except (OSError,Refused):
+                pass
+        said = self.held.get(key)
+        now = time.monotonic()
+        if not said or said[0]!=text or now-said[1]>=300:
+            self.held[key] = (text,now)
+            print(f"Task #{key} publication held at {stage}:",type(error).__name__,text[:500],file=sys.stderr,flush=True)
 
     def _changes(self,turn):
         """The journal changes one task's next step produces, or None when it landed by itself."""
@@ -367,6 +424,10 @@ class TaskPublication:
             changes.update(self.security(binding,state,issue,witness.with_suffix(".pr-evidence"),turn.fence))
         if result["next"]=="complete":
             changes["stage"]="complete"
+        if result["next"]=="resolve-task-gates" and "mergeable" in result.get("failed",[]):
+            # GitHub reports the published head as unmergeable: when it conflicts with the default branch, the Task
+            # returns to its developer with the merge prepared.
+            changes.update(self._base_moved(turn) or {})
         return changes
 
     def _metadata_changes(self,turn,result):
@@ -444,7 +505,7 @@ class TaskPublication:
             try:
                 self.future.result()
             except Exception as error:
-                print("Task publication pending",type(error).__name__,file=sys.stderr,flush=True)
+                print("Task publication pending",type(error).__name__," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
         self.next_at = time.monotonic()+15
         self.future = self.pool.submit(self.advance)
 
