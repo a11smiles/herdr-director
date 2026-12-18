@@ -201,6 +201,10 @@ def apply_review_ruling(store, machine, epoch, packet, result,*,direction_ids=No
                     or not evidence.get("correctiveDiff") or "review-corrected-candidate" not in packet.get("options",[])):
                 raise Refused("conformance review requires a measured correction at this head")
         task["reviewPermit"] = {"receipt":stop["receipt"], "candidate":digest}
+        if not stop.get("sourceIssue"):
+            # A rejection of the review the Governor permits returns to the lead for another correction, like the
+            # process's own forward default: no scope adjudication waits on the Director.
+            task["forwardPermit"] = stop["receipt"]
         task.setdefault("reviewRulings",[]).append(ruling_id)
         try:
             store.append(tip,state)

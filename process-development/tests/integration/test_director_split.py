@@ -94,6 +94,10 @@ class DirectorSplitTests(unittest.TestCase):
                         operation=f"review/plan/{receipt}/{previous}"
                         apply_review_ruling(store,"m",1,dict(project="r",issue=issue,action=operation),
                             dict(route="implement",action=operation,choice="review-corrected-candidate",criterion=criteria[1]))
+                        # An owner's own permit carries no process mark, so its rejection is the Director's to scope.
+                        tip,live=store.read()
+                        live["tasks"][str(issue)].pop("forwardPermit")
+                        store.append(tip,live)
                     receipt=event("dispatch",stage="plan",target="plan",cause=f"review/{version}")["id"]
                     event("ack",stage="plan",target="t2",cause=receipt)
                     event("settle",stage="plan",target="revision-required",cause=receipt,finding=digest)

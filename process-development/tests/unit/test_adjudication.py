@@ -299,7 +299,9 @@ class AdjudicationTests(unittest.TestCase):
             restarted=make_broker()
             restarted.apply(verdict,"worker")
             self.assertEqual(rejected.tip,original)
-            self.assertEqual(rejected.state["tasks"][str(issue)]["stage"],"adjudicate-review-scope")
+            # the rejection of a Governor-permitted review stays in its stage for the next correction
+            self.assertEqual(rejected.state["tasks"][str(issue)]["stage"],"conformance")
+            self.assertNotIn("scopeReview",rejected.state["tasks"][str(issue)])
             for caller in ("renamed finding","next worker"):
                 with self.assertRaises(Refused):
                     restarted.apply(dict(request,operation="dispatch",target="conformance",cause=caller),"director")

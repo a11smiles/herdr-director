@@ -101,6 +101,8 @@ class CorrectionTests(unittest.TestCase):
                     with self.assertRaises(Refused):
                         apply_review_ruling(store,"m",1,dict(packet,action="other"),ruling)
                     apply_review_ruling(store,"m",1,packet,ruling)
+                    # the Governor's permit is marked as the process's own; an owner's permit carries no mark
+                    self.assertEqual(task().pop("forwardPermit"),stop["receipt"])
                 rec = dispatch(n)
                 acknowledge(store.state,rec["id"],1,"t1")
                 rec["finding"] = "f"*64
