@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from kit.runtime import adjudication as adj
+from kit.runtime import adjudication as adj, alerts
 from kit.runtime.dispatch import BudgetExhausted
 from kit.runtime.journal import Conflict
 from kit.runtime.plans import save_bytes
@@ -59,15 +59,21 @@ class GateFixture(unittest.TestCase):
 
 
 class GateAdjudicationTests(GateFixture):
-    def test_each_governed_or_forced_route_settles_the_task_stage_once(self):
+    def test_each_route_is_taken_by_the_process_and_nobody_is_asked(self):
         remeasure = dict(route="implement", choice="remeasure-published-metadata")
         table = [
-            ("unchanged remeasurement goes to the owner", dict(gate="metadata", reason="unchanged after remeasurement"), None,
-             None, "owner-decision", False),
-            ("a metadata finding is remeasured when governed", dict(gate="metadata"), remeasure, None, "verify-task-completion", True),
-            ("a retained hold becomes an owner decision with the governor closure",
-             {}, dict(route="implement", choice="retain-delivery-hold", closure="Hold it"), None, "owner-decision", True),
-            ("an exhausted governor budget refers to the owner", {}, None, BudgetExhausted("spent"), "owner-decision", True),
+            ("an unchanged remeasurement is held by the process", dict(gate="metadata", reason="unchanged after remeasurement"),
+             None, None, "owner-decision", False),
+            ("a metadata finding is remeasured by the process, with no Governor case", dict(gate="metadata"), remeasure, None,
+             "verify-task-completion", False),
+            ("an unchanged remeasurement is measured once more when the process repaired the description",
+             dict(gate="metadata", reason="unchanged after remeasurement", repaired="repaired"), None, None, "verify-task-completion", False),
+            ("a retained hold is the process's own hold", {}, dict(route="implement", choice="retain-delivery-hold", closure="Hold it"),
+             None, "owner-decision", True),
+            ("a spent stage is held by the process", dict(exhausted=["qa"]), None, None, "owner-decision", False),
+            ("a Governor that returns no ruling is asked again later", {}, dict(route="owner", reason="governor invocation failed"),
+             None, "adjudicate-delivery-gate", True),
+            ("an exhausted governor budget is asked again later", {}, None, BudgetExhausted("spent"), "adjudicate-delivery-gate", True),
             ("an awaited governor case changes nothing", {}, dict(route="await-evidence"), None, "adjudicate-delivery-gate", True),
         ]
         for name, decision, ruling, error, stage, governed in table:
@@ -75,41 +81,112 @@ class GateAdjudicationTests(GateFixture):
                 self.store = RacingStore()
                 self.store.state["owner"] = dict(machine="m", terminal="t1")
                 begin_task(self.store.state, 1, ["AC1"])
+                repair = Mock(return_value=decision.pop("repaired", True))
                 self.gate(**decision)
-                decide = self.adjudicate(ruling, error)
+                _, state = self.store.read()
+                with patch.object(adj, "decide_case", side_effect=error, return_value=ruling) as decide, \
+                        patch.object(adj, "queue_question") as asked, patch("builtins.print") as said:
+                    adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock(), repair=repair, clock=lambda: 1000)
                 task = self.store.state["tasks"]["1"]
-                self.assertEqual(task["stage"], stage)
-                self.assertEqual(decide.called, governed)
+                self.assertEqual((task["stage"], decide.called, asked.called), (stage, governed, False))
+                self.assertEqual(self.store.state.get("questions", {}), {})
                 if stage == "verify-task-completion":
                     self.assertEqual(task["metadataRemeasured"], self.digest)
                     self.assertNotIn("gateDecision", task)
+                    repair.assert_called_once()
                 if stage == "owner-decision":
-                    reasons = [q["details"] for q in self.store.state["questions"].values()]
-                    self.assertEqual(len(reasons), 1)
+                    self.assertTrue(task["gateDecision"]["held"])
+                    self.assertIn("This is a defect in the process", said.call_args.args[0])
+                    self.assertTrue(alerts.gate_question_stale(self.store.state, dict(issue=1),
+                                                               dict(action="delivery-gate/" + self.digest)))
+                if ruling and ruling.get("reason") == "governor invocation failed":
+                    self.assertEqual((task["gateDecision"]["cases"], task["gateDecision"]["caseAt"]), (1, 1000))
+
+    def test_a_failed_governor_is_retried_in_new_cases_then_the_correction_goes_ahead(self):
+        failed = dict(route="owner", reason="governor invocation failed")
+        self.gate()
+        seen = []
+        now = [1000]
+        for attempt in range(adj.GATE_CASES):
+            _, state = self.store.read()
+            with patch.object(adj, "decide_case", return_value=failed) as decide:
+                adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock(), clock=lambda: now[0])
+                _, state = self.store.read()
+                if "gateDecision" in state["tasks"]["1"]:
+                    adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock(), clock=lambda: now[0] + 1)
+            self.assertEqual(decide.call_count, 1, "the next case waits")
+            seen.append(decide.call_args.args[3]["measurement"])
+            now[0] += adj.GATE_RETRY
+        task = self.store.state["tasks"]["1"]
+        self.assertEqual(len(set(seen)), adj.GATE_CASES)
+        self.assertEqual((task["stage"], task["correction"], "gateDecision" in task), ("development", self.digest, False))
+        self.assertEqual(self.store.state.get("questions", {}), {})
+        with self.subTest("a gate an earlier release left with the owner is taken back by the process"):
+            self.gate(gate="metadata", reason="requires correction outside architect assessment fields")
+            self.store.state["tasks"]["1"]["stage"] = "owner-decision"
+            self.assertTrue(adj.gate_owed(self.store.state["tasks"]["1"]))
+            repair = Mock(return_value=False)
+            _, state = self.store.read()
+            adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock(), repair=repair)
+            self.assertEqual(self.store.state["tasks"]["1"]["stage"], "owner-decision", "a repair that failed is tried again")
+            adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock(), repair=Mock(return_value=True))
+            self.assertEqual(self.store.state["tasks"]["1"]["stage"], "verify-task-completion")
+            self.assertTrue(alerts.gate_question_stale(self.store.state, dict(issue=1), dict(action="delivery-gate/" + self.digest)))
+            self.store.state["tasks"]["1"].update(stage="owner-decision", gateDecision=dict(
+                gate="metadata", digest=self.digest, exhausted=[], reason="x", ownerAnswer="a"))
+            self.assertFalse(adj.gate_owed(self.store.state["tasks"]["1"]))
+            self.store.state["tasks"]["1"]["gateDecision"] = dict(digest=self.digest, exhausted=["qa"], reason="stage limit", held="x")
+            self.assertFalse(adj.gate_owed(self.store.state["tasks"]["1"]))
+        with self.subTest("the pass takes such a gate back and its failure holds up nothing else"):
+            self.gate(gate="metadata")
+            self.store.state["tasks"]["1"]["stage"] = "owner-decision"
+            with patch.object(adj, "forward_owner_routes"), patch.object(adj, "rule_disputes"), patch("builtins.print") as said, \
+                    patch.object(adj, "adjudicate_gate", side_effect=OSError("offline")) as gate:
+                adj.adjudicate_one(self.cfg, self.store, Mock(), Mock())
+            self.assertEqual((gate.call_args.args[3], said.call_args.args[0]), (1, "Task #1 delivery gate pending: OSError: offline"))
+
+    def test_the_published_description_is_repaired_before_remeasurement_and_a_failed_repair_is_tried_again(self):
+        task = dict(publication=dict(pr=12))
+        self.assertTrue(adj.repair_published(self.cfg, task), "no checkout: nothing to repair")
+        cfg = dict(self.cfg, worktree="w")
+        with patch("kit.runtime.config.project_binding", return_value=dict(slug="o/r")), patch("builtins.print") as said, \
+                patch("kit.runtime.task_publication.repair_description", return_value=True) as repair:
+            self.assertEqual(adj.repair_published(cfg, task), "repaired")
+            self.assertEqual(repair.call_args.args, (dict(slug="o/r"), 12))
+            repair.return_value = False
+            self.assertIs(adj.repair_published(cfg, task), True)
+            repair.return_value = True
+            adj.repair_published(cfg, task)
+            self.assertIn("PR #12 description repaired", said.call_args.args[0])
+            repair.side_effect = OSError("offline")
+            self.assertFalse(adj.repair_published(cfg, task))
+            self.assertIn("description repair pending: OSError", said.call_args.args[0])
 
     def test_owner_directions_join_the_evidence_and_races_stop_or_retry_the_write(self):
         scope = dict(issue=1, action="delivery-gate/" + self.digest)
         ident = save_bytes(self.root / "head.directions", json.dumps(dict(
             project="r", scope=scope, supersedes=None, effect=None, topic=None, text="Hold for review.")).encode())
         self.store.state["directions"] = {ident: dict(id=ident, order=1, supersedes=None, scope=scope)}
+        self.gate()
+        _, state = self.store.read()
+        with patch.object(adj, "decide_case", return_value=dict(route="await-evidence")) as decide:
+            adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock())
+        self.assertIn("ownerDirections", decide.call_args.args[3]["evidence"])
         self.gate(exhausted=["qa"])
-        if True:
-            self.store.after_read = lambda live: live["owner"].update(machine="other")
-            _, state = self.store.read()
-            with patch.object(adj, "queue_question") as queued:
-                adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock())
-            self.assertIn("ownerDirections", queued.call_args[0][3]["evidence"])
+        self.store.after_read = lambda live: live["owner"].update(machine="other")
+        _, state = self.store.read()
+        with patch("builtins.print"):
+            adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock())
             self.assertEqual(self.store.state["tasks"]["1"]["stage"], "adjudicate-delivery-gate")
             self.store.state["owner"]["machine"] = "m"
             self.store.conflicts = 1
             _, state = self.store.read()
-            with patch.object(adj, "queue_question"):
-                adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock())
+            adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock())
             self.assertEqual(self.store.state["tasks"]["1"]["stage"], "owner-decision")
             self.gate(exhausted=["qa"])
             self.store.conflicts = 9
             _, state = self.store.read()
-            with patch.object(adj, "queue_question"), self.assertRaisesRegex(Conflict, "needs reconciliation"):
+            with self.assertRaisesRegex(Conflict, "needs reconciliation"):
                 adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock())
 
 

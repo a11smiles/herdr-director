@@ -124,11 +124,19 @@ def review_question_stale(state,rec,details):
 SELF_RECOVERED=("task-recovery/","overdue-review/")
 
 
+def gate_question_stale(state,rec,details):
+    """A delivery-gate question from an earlier release is withdrawn once the process moved or holds that gate itself."""
+    if not details["action"].startswith("delivery-gate/"):
+        return False
+    gate=(state.get("tasks",{}).get(str(rec["issue"])) or {}).get("gateDecision") or {}
+    return details["action"]!="delivery-gate/"+str(gate.get("digest")) or bool(gate.get("held"))
+
+
 def question_is_stale(state,rec,details):
     from .owner_stop import stale
     from .owner_park import stale as park_stale
     return (details["action"].startswith(SELF_RECOVERED) or review_question_stale(state,rec,details)
-            or stale(state,rec,details) or park_stale(state,rec,details))
+            or stale(state,rec,details) or park_stale(state,rec,details) or gate_question_stale(state,rec,details))
 
 
 def question_text(rec,details,root):

@@ -2,7 +2,7 @@
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from kit.runtime import owner_park
 from kit.runtime.director import occupied_issues
@@ -39,55 +39,59 @@ class ParkTests(unittest.TestCase):
         return park_exhausted({}, self.store, self.binding, self.store.read()[1], lambda: True, post=self.post, head=self.head,
                               clock=lambda: clock, ask=self.ask)
 
-    def test_a_parked_pr_asks_its_owner_once_in_herdr_and_the_answer_resumes_it_or_keeps_it_parked(self):
-        spent(self.store)
-        self.advance()
-        self.advance()
-        self.ask.return_value = "question"
-        self.assertTrue(self.advance())
-        own = self.store.state["migrationInventory"]["7"]["ownerDecision"]
-        self.assertEqual((own["alert"], self.ask.call_args.args[3]), ("question", 7))
-        self.assertFalse(self.advance(clock=200))
-        self.assertEqual(self.ask.call_count, 1)
-        state = self.store.state
+    def test_a_park_that_asked_its_owner_is_withdrawn_for_the_governor_and_its_alert_goes_stale(self):
+        state = spent(self.store)
+        own = dict(pr=81, head=HEAD, stage="qa", reason=owner_park.LIMIT, at=100, noticed=True, alert="question")
+        state["migrationInventory"]["7"]["ownerDecision"] = own
         packet = owner_park.alert_packet(state, 7, own)
         self.assertEqual((packet["action"], packet["options"]), (f"owner-park/81/{HEAD}/100", [owner_park.RESUME, owner_park.HOLD]))
         details, rec = dict(action=packet["action"], options=packet["options"]), dict(issue=7)
         self.assertFalse(owner_park.stale(state, rec, details))
         self.assertTrue(owner_park.stale(state, rec, dict(details, action=f"owner-park/81/{NEXT}/100")))
         self.assertFalse(owner_park.stale(state, rec, dict(action="owner-stop/x")))
-        owner_park.apply(state, rec, details, "something else")
-        owner_park.apply(state, rec, details, owner_park.HOLD)
-        self.assertEqual((rec, state["migrationInventory"]["7"]["ownerDecision"]["held"]), (dict(issue=7, applied=True), True))
-        owner_park.apply(state, rec, details, owner_park.RESUME)
-        entry = state["migrationInventory"]["7"]
-        self.assertEqual((entry.get("ownerDecision"), entry["ownerTurns"], entry["row"]["resumedHead"]), (None, dict(qa=5), HEAD))
+        self.assertTrue(self.advance(clock=200))
+        state = self.store.state
+        own = state["migrationInventory"]["7"]["ownerDecision"]
+        self.assertEqual((own["governor"], own["stopped"], own["at"], "alert" in own),
+                         ("stop", "the qa turn budget is used up", 200, False))
         self.assertTrue(owner_park.stale(state, rec, details))
+        owner_park.apply(state, rec, details, owner_park.RESUME)
+        self.assertNotIn("applied", rec)
+        self.assertFalse(self.advance(clock=250))
+        self.assertEqual((self.ask.call_count, self.post.call_count), (0, 0))
+        with self.subTest("a park the owner chose to keep stands, and an answer to a current Alert is still applied"):
+            entry = state["migrationInventory"]["7"]
+            entry["ownerDecision"] = dict(pr=81, head=HEAD, stage="qa", reason=owner_park.LIMIT, at=100, noticed=True, alert="q")
+            owner_park.apply(state, rec, details, "something else")
+            owner_park.apply(state, rec, details, owner_park.HOLD)
+            self.assertEqual((rec, entry["ownerDecision"]["held"]), (dict(issue=7, applied=True), True))
+            self.assertFalse(self.advance(clock=260))
+            owner_park.apply(state, rec, details, owner_park.RESUME)
+            self.assertEqual((entry.get("ownerDecision"), entry["ownerTurns"], entry["row"]["resumedHead"]), (None, dict(qa=5), HEAD))
 
-    def test_a_pr_with_no_turns_left_is_parked_its_team_released_and_its_owner_told_once(self):
+    def test_a_pr_with_no_turns_left_is_parked_for_the_governor_its_team_released_and_nobody_asked(self):
         spent(self.store)
         self.assertTrue(self.advance())
         entry = self.store.state["migrationInventory"]["7"]
-        self.assertEqual({k: entry["ownerDecision"][k] for k in ("pr", "head", "stage", "rejection")},
-                         dict(pr=81, head=HEAD, stage="qa", rejection="qa4"))
+        self.assertEqual({k: entry["ownerDecision"][k] for k in ("pr", "head", "stage", "rejection", "governor", "stopped")},
+                         dict(pr=81, head=HEAD, stage="qa", rejection="qa4", governor="stop", stopped="the qa turn budget is used up"))
         self.assertEqual((self.store.state["actions"]["lead"]["status"], self.store.state["actions"]["lead"]["disposition"]),
                          ("settled", "owner-decision"))
-        self.post.assert_not_called()
-        self.assertTrue(self.advance())
         self.assertFalse(self.advance())
-        self.assertEqual(self.post.call_count, 1)
-        issue, body = self.post.call_args.args[1:]
-        self.assertEqual(issue, 7)
-        for words in ("Product owner", "PR #81", HEAD[:12], "qa turn budget", "receipt `qa4`", "Pushing a new commit"):
-            self.assertIn(words, body)
+        self.assertEqual((self.post.call_count, self.ask.call_count), (0, 0))
 
-    def test_a_failed_notice_is_tried_again_and_a_pushed_head_ends_the_park_with_five_more_turns(self):
-        spent(self.store)
-        self.advance()
-        self.post.side_effect = Refused("no network")
-        self.assertFalse(self.advance())
-        self.post.side_effect = None
-        self.assertTrue(self.advance())
+    def test_a_defect_is_told_once_a_failed_notice_is_tried_again_and_a_pushed_head_ends_the_park(self):
+        state = spent(self.store)
+        state["migrationInventory"]["7"]["governorRulings"] = [dict(stage="stop", case=str(n), at=n, choice="resume-with-turns")
+                                                               for n in range(2)]
+        with patch("builtins.print") as said:
+            self.advance()
+            self.post.side_effect = Refused("no network")
+            self.assertFalse(self.advance())
+            self.post.side_effect = None
+            self.assertTrue(self.advance())
+        self.assertIn("This is a defect in the process", said.call_args_list[0].args[0])
+        self.assertIn("no answer is needed", self.post.call_args.args[2])
         self.assertFalse(self.advance(clock=200))
         self.head.assert_not_called()
         self.assertTrue(self.advance(clock=500))
@@ -101,6 +105,7 @@ class ParkTests(unittest.TestCase):
         action = reserve(self.store.state, 7, "qa", "existing-pr-qa/next", 1, existing_qa=NEXT)
         self.assertEqual(action["ordinal"], 6)
         self.assertFalse(self.advance(clock=1300))
+        self.ask.assert_not_called()
 
     def test_a_pr_with_turns_left_a_worker_out_or_nothing_owed_is_left_alone(self):
         state = spent(self.store, turns=4)
@@ -119,7 +124,7 @@ class ParkTests(unittest.TestCase):
                                      disposition="revision-required")
         self.assertEqual(closed_stage(state, 7, state["migrationInventory"]["7"]), "development")
 
-    def test_a_correction_the_developer_referred_without_a_change_is_parked_with_its_own_reason(self):
+    def test_a_correction_the_developer_referred_without_a_change_is_parked_for_the_governor_with_its_own_reason(self):
         state = spent(self.store, stage="development", turns=2, disposition="referred-to-owner", repairPr=81, inputHead=HEAD)
         entry = state["migrationInventory"]["7"]
         entry["securityReview"] = dict(action="s", verdict="fail", head=HEAD)
@@ -129,11 +134,14 @@ class ParkTests(unittest.TestCase):
         self.assertFalse(owner_park.referred(state, 7, dict(entry, head=NEXT), "development"))
         self.assertTrue(self.advance())
         own = self.store.state["migrationInventory"]["7"]["ownerDecision"]
-        self.assertEqual((own["stage"], own["reason"]), ("development", owner_park.REFERRED))
+        self.assertEqual((own["stage"], own["stopped"], own["governor"]), ("development", owner_park.REFERRED, "stop"))
         self.assertEqual(self.store.state["actions"]["lead"]["disposition"], "owner-decision")
         body = notice(entry, own, None)
-        self.assertIn("The development worker stopped: it referred the correction without delivering a change.", body)
+        self.assertIn("no answer is needed. Work here stopped: it referred the correction without delivering a change", body)
         self.assertNotIn("turn budget", body)
+        with self.subTest("a referral the Governor ruled on is sent again and no longer closes the head"):
+            entry["ruledReferral"] = "development1"
+            self.assertFalse(owner_park.referred(state, 7, entry, "development"))
 
 
 class NoticeTests(unittest.TestCase):
