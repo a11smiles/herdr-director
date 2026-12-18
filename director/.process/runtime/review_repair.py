@@ -267,6 +267,13 @@ def delegate_criterion_repair(channel,issue,verdict):
     lane=delivery_lane(cfg,pull)
     kind="conformance" if native else "delivery" if delivery else "security" if security else "qa"
     cause=repair_cause(state,issue,kind+"-correction/"+verdict["id"])
+    try:
+        # Review comments on the same head are answered in this turn: they never cost a turn of their own.
+        rider=thread_rider(cfg,binding,state,issue,pull)
+    except (Refused,OSError,KeyError,TypeError,ValueError) as error:
+        rider=None
+        print(f"Existing PR #{pull['pr']} review comments not added to its correction: {type(error).__name__}: {error}",
+              file=sys.stderr,flush=True)
     def admit(live,number,stage,reason,epoch):
         prior=live["migrationInventory"][str(number)]
         if (not channel.enabled() or live["owner"]!=state["owner"] or rejected_criterion(live,number,prior)!=verdict):
@@ -277,6 +284,8 @@ def delegate_criterion_repair(channel,issue,verdict):
         action[kind+"Rejection"]=verdict["id"]
         action.update(repairPr=prior["pr"],inputHead=prior["head"],
                       criteria=criteria,approvedRepairFiles=paths,repairFiles=claims,deliveryLane=lane)
+        if rider and prior["head"]==pull["head"]:
+            action["threadRejection"]=rider[0]
         return action
     def send(action):
         source=verified_repair_source(cfg,action)
@@ -291,11 +300,15 @@ def delegate_criterion_repair(channel,issue,verdict):
                "report: hosted CI and independent QA run it. Settle referred-to-owner only when a finding cannot be "
                "corrected inside the file scope at all, with a report that names it and the reason. A check, tool, SDK, service or network "
                "missing from this worker is never that case: deliver what you corrected and settle approved.")
+        riding=rider if action.get("threadRejection") else None
+        if riding:
+            brief+=riding[2]
         brief+=commit_instructions(action.get("deliveryLane"),issue)
         command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         return send_reviewer(cfg,store,channel.enabled,source,action["inputHead"],spec,command,
                              {"packet.json":canonical({"deliveryReview" if delivery else kind:report,
-                                                       "files":paths,"plan":gate.get("plan")})},action,writable=True)
+                                                       "files":paths,"plan":gate.get("plan"),
+                                                       **({"threads":riding[1]} if riding else {})})},action,writable=True)
     return deliver(store,issue,"development",cause,state["epoch"],send,admit=admit)
 
 
@@ -463,13 +476,52 @@ def thread_correction(state,issue,entry):
 def owed_threads(state,issue,entry):
     """Whether this existing PR head fails its completion on review comments nobody answered. They are the
     developer's correction. A head that already is that correction waits for the process to resolve them."""
+    from .review_threads import recorded
     check=entry.get("completionCheck") or {}
     answered=thread_correction(state,issue,entry)
+    if entry.get("next")!="resume-existing-pr" or not entry.get("pr") or not entry.get("head"):
+        return False
+    measured=(check.get("next")=="resolve-existing-pr-gates" and "threads" in check.get("failed",[])
+              and (check.get("pr"),check.get("head"))==(entry.get("pr"),entry.get("head")))
+    # The comments the process read on this head are owed whatever stage the PR is in, measured or not.
     # Comments that are still open after the process resolved this head's answers arrived later: they are owed again.
-    return bool(entry.get("next")=="resume-existing-pr" and check.get("next")=="resolve-existing-pr-gates"
-                and "threads" in check.get("failed",[]) and entry.get("head")
-                and (check.get("pr"),check.get("head"))==(entry.get("pr"),entry.get("head"))
+    return bool((measured or recorded(state,entry["pr"],entry["head"]))
                 and (answered is None or "threadsResolved" in answered))
+
+
+def thread_turn_due(state,issue,entry):
+    """Whether this existing PR head has review comments and no developer has been sent them yet. Such a head is
+    not parked and takes a seat for that one turn, also when its merge was referred or its budget is used up."""
+    return bool(owed_threads(state,issue,entry) and not any(
+        row.get("threadRejection") and (row.get("repairPr"),row.get("inputHead"))==(entry["pr"],entry["head"])
+        for row in (state["actions"][r] for r in state.get("stages",{}).get(f"{issue}/development",[]))))
+
+
+def merge_referred(state,issue,entry):
+    """Whether the developer referred the merge of this head with the default branch to the owner."""
+    history=state.get("stages",{}).get(f"{issue}/development",[])
+    last=state["actions"][history[-1]] if history else {}
+    return bool(last.get("baseMerge") and last.get("disposition")=="referred-to-owner"
+                and (last.get("repairPr"),last.get("inputHead"))==(entry.get("pr"),entry.get("head")))
+
+
+def thread_rider(cfg,binding,state,issue,pull,*,comments=None,inspect=None):
+    """(digest, numbered comments, brief text) that adds this head's review comments to another correction of the
+    same head, so one development turn answers both. None when no comment is owed."""
+    from .gate_findings import thread_comments
+    from .pull_review import inspect_pull
+    from .review_threads import ANSWER_FORMS
+    if not owed_threads(state,issue,pull):
+        return None
+    threads=(comments or thread_comments)(binding,(inspect or inspect_pull)(binding,pull["pr"],pull["head"])["unresolved"])
+    if not threads:
+        return None
+    numbered=[dict(row,number=index) for index,row in enumerate(threads,1)]
+    digest=save_bytes(Path(cfg["witness"]).with_suffix(".pr-evidence"),canonical(dict(
+        gate="threads",issue=issue,pr=pull["pr"],head=pull["head"],checks=[],threads=threads,numbered=True)))
+    return digest,numbered,(" The PR also has review comments nobody resolved. packet.json lists each under threads "
+                            "with its number, file, line, author and text. Answer every one in the same commit. "
+                            +ANSWER_FORMS)
 
 
 def delegate_thread_repair(channel,issue,*,comments=None):
@@ -484,6 +536,7 @@ def delegate_thread_repair(channel,issue,*,comments=None):
     from .harness import launch_argv
     from .migration import correction_scope,pull_files
     from .pull_review import inspect_pull,task_evidence
+    from .review_threads import ANSWER_FORMS
     from .reviewer_launch import send_reviewer
     from .scope_intake import commit_instructions,delivery_lane
     cfg,store=channel.cfg,channel.store
@@ -504,7 +557,7 @@ def delegate_thread_repair(channel,issue,*,comments=None):
     if not threads:
         raise Refused("no unresolved review comment remains on the PR; the process measures it again by itself")
     storage=Path(cfg["witness"]).with_suffix(".pr-evidence")
-    report=dict(gate="threads",issue=issue,pr=pull["pr"],head=pull["head"],checks=[],threads=threads)
+    report=dict(gate="threads",issue=issue,pr=pull["pr"],head=pull["head"],checks=[],threads=threads,numbered=True)
     digest=save_bytes(storage,canonical(report))
     gate=pull.get("planGate") or {}
     files=gate["files"] if gate.get("approved") and gate.get("files") else correction_scope(pull_files(binding,pull["pr"]))
@@ -531,11 +584,8 @@ def delegate_thread_repair(channel,issue,*,comments=None):
                "line, author and text. Judge every comment against the code at the assigned head. Where a comment is "
                "right, correct the code on the assigned PR branch within the approved file scope. Where a comment is "
                "already addressed at this head, or is wrong, change nothing for it. Commit once on top of the "
-               "assigned head; when no comment needs a change, commit with git commit --allow-empty. In the commit "
-               "message write one line for every comment, in the form 'Thread <number>: corrected - <what changed>', "
-               "'Thread <number>: already addressed - <where>' or 'Thread <number>: not applicable - <why>'. "
-               "The process posts that line as the reply on the comment and resolves it once independent QA has "
-               "approved your head. Run the affected checks and submit the commit with process-worker settle approved. "
+               "assigned head; when no comment needs a change, commit with git commit --allow-empty. "
+               +ANSWER_FORMS+" Run the affected checks and submit the commit with process-worker settle approved. "
                "For pnpm projects use the image's /opt/process-pnpm-store offline cache as shown in "
                "/run/process-kit/scripts/pnpm-offline-check. The worker has no network. Nobody answers questions in "
                "this terminal, so never wait for an answer. A scope entry that names a directory covers every file "

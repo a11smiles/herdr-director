@@ -279,9 +279,10 @@ def instruction(checks,threads,branch):
                          f"merge the current {branch} into your head first, as a merge commit, and run the test again. "
                          "Change the code or the test only if it still fails after that merge.")
     if threads:
+        from .review_threads import ANSWER_FORMS
         parts.append("The pull request has review comments nobody resolved, listed under threads in correction.json "
-                     "with their file and line. Change the code where a comment is right, and leave it as it is where "
-                     "the comment is wrong.")
+                     "with their number, file and line. Change the code where a comment is right, and leave it as it "
+                     "is where the comment is wrong. "+ANSWER_FORMS)
     parts.append("Commit the correction as a new commit on top of your head, with the task's usual Refs and Lane lines. "
                  f"Do not rebase or amend, and change nothing the failure does not require. The corrected head is "
                  f"reviewed again and published to the same pull request into {branch}.")
@@ -351,11 +352,12 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
             unresolved=json.loads(read_plan(storage,result["evidence"]))["pull"]["unresolved"]
         except (OSError,ValueError,KeyError,TypeError):
             unresolved=[]
-        threads=comments(binding,unresolved)
+        threads=[dict(row,number=index) for index,row in enumerate(comments(binding,unresolved),1)]
     if not checks and not threads:
         return None
     packet=dict(gate="checks" if checks else "threads",issue=issue,pr=published.get("pr"),head=head,checks=checks,
-                threads=threads,instruction=instruction(checks,threads,binding["branch"]))
+                threads=threads,instruction=instruction(checks,threads,binding["branch"]),
+                **({"numbered":True} if threads else {}))
     digest=save_bytes(storage,canonical(packet))
     earlier=list(task.get("gateFindings",[]))
     if digest in task.get("resolved",[]) or len(earlier)>=MAX_FINDINGS:
@@ -389,27 +391,18 @@ def lead_step(cfg,task,issue,role,*,load=read_plan):
 
 
 def resolve_threads(binding,state,issue,storage,fence,*,read=None,run=subprocess.run):
-    """Resolve the review threads of a gate finding once its correction is published. Returns the journal change
-    that records it, or None."""
+    """Close the review comments a correction answered once it is the published head: a corrected comment is
+    resolved without a reply, one answered with a reason gets the reason as its reply, and one with no answer line
+    stays open. Returns the journal change that records it, or None."""
+    from .review_threads import close_registered
     task=state["tasks"][str(issue)]
-    done=list(task.get("threadsResolved",[]))
-    owed=[digest for digest in task.get("gateFindings",[]) if digest in task.get("resolved",[]) and digest not in done]
     published=task.get("publication") or {}
-    if not owed or task.get("stage")!="verify-task-completion" or not published.get("pr"):
+    if task.get("stage")!="verify-task-completion" or not published.get("pr"):
         return None
-    for digest in owed:
-        try:
-            packet=json.loads(read_plan(storage,digest))
-        except (OSError,ValueError):
-            packet={}
-        if packet.get("head")==published.get("head"):
-            return None
-        for row in packet.get("threads",[]):
-            fence()
-            run(["gh","api","graphql","-f","query="+RESOLVE,"-f","id="+row["thread"]],capture_output=True,text=True,
-                stdin=subprocess.DEVNULL,timeout=60)
-        done.append(digest)
-    return dict(threadsResolved=done)
+    changes=close_registered(binding,state,issue,task,storage,fence,published["head"],read=read)
+    if changes:
+        changes.pop("closedThreads",None)
+    return changes
 
 
 def stalled(state,issue,storage,result,seen,now):
@@ -418,7 +411,10 @@ def stalled(state,issue,storage,result,seen,now):
     task=state["tasks"][str(issue)]
     failed=sorted(result.get("failed",[]))
     key=(str(issue),result.get("head"),tuple(failed))
-    if not failed or task.get("active") or task.get("gateCorrection") or task.get("correction") or task.get("gateDecision"):
+    if (not failed or task.get("active") or task.get("gateCorrection") or task.get("correction") or task.get("gateDecision")
+            or failed==["reviewed"]):
+        # A head its code reviewer has not reviewed is never decided past: the process asks for the review and
+        # Ready stays held until it arrives (review_threads.ask_review).
         seen.pop(str(issue),None)
         return None
     first=seen.get(str(issue))

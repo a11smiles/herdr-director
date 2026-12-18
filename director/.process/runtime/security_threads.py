@@ -98,8 +98,7 @@ TAIL="""query($id:ID!){node(id:$id){... on PullRequestReviewThread{id isResolved
   pullRequest{number headRefOid state} first:comments(first:1){nodes{fullDatabaseId}}
   last:comments(last:1){nodes{body author{login}}}}}}"""
 ANSWER=re.compile(r"^[ \t]*(?:[-*][ \t]+)?Thread[ \t]+#?([0-9]+)[ \t]*:[ \t]*(\S.*?)[ \t]*$",re.I|re.M)
-ANSWERED="Answered by the developer's correction at %s, which independent QA approved: %s"
-UNANSWERED="the correction's commit message gives no separate line for this comment"
+ANSWERED="The developer's answer at %s, which an independent review of that head confirmed: %s"
 
 
 def developer_answers(binding,base,head,*,read=query):
@@ -111,12 +110,24 @@ def developer_answers(binding,base,head,*,read=query):
     return answers
 
 
-def resolve_answered(binding,pr,head,threads,answers,fence,*,read=query):
-    """Post the developer's answer on each review comment its correction was sent, and resolve the comment. Returns
-    the threads that are resolved; a comment that left this open PR head is passed over."""
-    caller=read(["api","user"])["login"]
+def resolve_answered(binding,pr,head,threads,answers,fence,*,read=query,confirmed=True,pending=None):
+    """Close each review comment the developer's correction answered, and return the threads that are resolved.
+
+    A comment answered 'corrected' is resolved without a reply: the commit on the pull request is its answer. A
+    comment answered with a reason (not an issue, handled elsewhere) gets that reason as its reply and is then
+    resolved, once a review has confirmed the head; until then it is added to `pending`. A comment with no answer
+    line, or a line that says neither, is never resolved. A comment that left this open PR head is passed over."""
+    from .review_threads import answer_case
+    caller=None
     closed=[]
     for number,row in enumerate(threads,1):
+        case=answer_case(answers.get(number))
+        if case is None:
+            continue
+        if case=="reasoned" and not confirmed:
+            if pending is not None:
+                pending.append(row["thread"])
+            continue
         reply=read(["api","graphql","-f","query="+TAIL,"-f","id="+row["thread"]])
         node=(reply.get("data") or {}).get("node") or {}
         pull=node.get("pullRequest") or {}
@@ -126,12 +137,14 @@ def resolve_answered(binding,pr,head,threads,answers,fence,*,read=query):
                 or pull.get("headRefOid")!=head or not opened.get("fullDatabaseId")):
             continue
         if not node["isResolved"]:
-            body=ANSWERED % (head,answers.get(number) or UNANSWERED)
             fence()
-            if ((latest.get("author") or {}).get("login"),latest.get("body"))!=(caller,body):
-                read(["api","--method","POST",f'repos/{binding["slug"]}/pulls/{pr}/comments/{opened["fullDatabaseId"]}/replies',
-                      "-f","body="+body])
+            if case=="reasoned":
+                body=ANSWERED % (head,answers[number])
+                caller=caller or read(["api","user"])["login"]
+                if ((latest.get("author") or {}).get("login"),latest.get("body"))!=(caller,body):
+                    read(["api","--method","POST",f'repos/{binding["slug"]}/pulls/{pr}/comments/{opened["fullDatabaseId"]}/replies',
+                          "-f","body="+body])
             if read(["api","graphql","-f","query="+RESOLVE,"-f","id="+row["thread"]]).get("errors"):
-                raise Refused("a review comment could not be resolved after its answer was posted")
+                raise Refused("an answered review comment could not be resolved")
         closed.append(row["thread"])
     return closed

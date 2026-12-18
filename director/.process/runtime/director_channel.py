@@ -302,8 +302,11 @@ class DirectorChannel:
             developer=self.cfg["targets"].get("development",{}).get("role")
             if developer and packet.get("role")==developer:
                 # A PR that conflicts with the default branch has that merge resolved before any review goes on.
-                from .review_repair import delegate_base_merge
-                merging=delegate_base_merge(self,issue)
+                from .review_repair import delegate_base_merge,merge_referred,thread_turn_due
+                # A merge its developer referred to the owner is not prepared again while the head's review
+                # comments have not been sent to anyone: those are answered first.
+                merging=None if (merge_referred(state,issue,observation) and thread_turn_due(state,issue,observation)
+                                 ) else delegate_base_merge(self,issue)
                 if merging:
                     return merging
                 # Review comments nobody resolved are corrected before the head is reviewed for security.

@@ -273,7 +273,7 @@ def base_conflict(entry):
 def team_status(channel,state,issue):
     from .director_channel import correction_for_head
     from .workflow import draft_cause
-    from .review_repair import owed_threads,rejection_for_assignment
+    from .review_repair import merge_referred,owed_threads,rejection_for_assignment,thread_turn_due
     task=state.get("tasks",{}).get(str(issue),{})
     prior=state.get("migrationInventory",{}).get(str(issue),{})
     answering=False
@@ -292,13 +292,15 @@ def team_status(channel,state,issue):
                  and row["stage"]=="qa" and row["status"]=="settled" and row.get("disposition")=="approved"),None)
         if rejection_for_assignment(state,dict(prior,issue=issue)) or rejected_criterion(state,issue,prior):
             stage="development"
-        elif base_conflict(prior):
-            # Nothing is reviewed on a head that no longer merges with the default branch.
+        elif base_conflict(prior) and not (merge_referred(state,issue,prior) and thread_turn_due(state,issue,prior)):
+            # Nothing is reviewed on a head that no longer merges with the default branch. A merge its developer
+            # referred to the owner waits for the owner, and the head's review comments are answered meanwhile.
             stage="development"
         elif qa and (gate:=prior.get("planGate") or {}).get("approved") and gate.get("scope") and gate.get("conforms") is False:
             stage="conformance"
-        elif qa and owed_threads(state,issue,prior):
-            # Review comments nobody resolved are the developer's to answer before the head is reviewed for security.
+        elif owed_threads(state,issue,prior):
+            # Review comments nobody resolved are the developer's to answer at whatever stage the head is in: QA
+            # and security then run once, on the head that answers them.
             stage,answering="development",True
         else:
             from .migration_completion import owed_security
@@ -320,7 +322,7 @@ def team_status(channel,state,issue):
             stage,role="owner-decision",None
             next_action=dict(next="route-owner-decision",issue=issue,head=prior["head"],
                              stage="development",reason="development turn budget exhausted")
-    if not next_action and not task and stage=="development" and base_conflict(prior) and not (
+    if not next_action and not answering and not task and stage=="development" and base_conflict(prior) and not (
             rejection_for_assignment(state,dict(prior,issue=issue)) or rejected_criterion(state,issue,prior)):
         next_action=dict(next="correct-existing-pr-base",issue=issue,pr=prior["pr"],head=prior["head"],role=role,
                          reason=f"PR #{prior['pr']} no longer merges with the default branch. Dispatch development with "
@@ -331,7 +333,7 @@ def team_status(channel,state,issue):
                          reason=f"PR #{prior['pr']} has review comments nobody resolved. Dispatch development with "
                                 f"process-director dispatch-role {issue} {role}: the developer corrects or answers each "
                                 "comment in one commit, QA and security then run on that head, and the process "
-                                "posts the answers and resolves the comments itself.")
+                                "resolves each corrected comment and posts the reason on each of the others itself.")
     if (not next_action and stage in {"await-publication-verification","security"} and not task
             and prior.get("completionCheck",{}).get("next")=="resolve-existing-pr-gates"):
         next_action=prior["completionCheck"]

@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from . import gate_findings
+from . import gate_findings,review_threads
 from .dispatch import Refused,check_epoch
 from .config import project_binding, registered_program
 from .journal import Conflict
@@ -183,8 +183,9 @@ def corrected_description(existing,prior,handoff,issue,storage,keep=""):
     """The open PR's description with the corrected handoff applied, once the handoff keeps task, branch and PR."""
     old=json.loads(read_plan(storage,prior["handoff"]))
     head,branch = handoff["head"],handoff["branch"]
+    # A head that answers review comments is on the PR before its handoff (push_answer): it is the Task's own.
     if (not existing or existing["pr"]!=prior["pr"] or old["issue"]!=issue or old["branch"]!=branch
-            or old["head"]!=prior["head"] or existing["head"] not in {old["head"],head}):
+            or old["head"]!=prior["head"] or existing["head"] not in {old["head"],head,prior.get("pushed")}):
         raise Refused("corrected handoff must retain the original task, branch and PR")
     return amend_description(existing["body"],old["body"],handoff["body"],keep)
 
@@ -207,6 +208,30 @@ def push_task_branch(checkout,task,existing,correction,head,ref,fence):
         git(checkout,"push","origin",head+":"+ref)
     if git(checkout,"ls-remote","--refs","origin",ref)!=head+"\t"+ref:
         raise Refused("task branch readback differs from the approved head")
+
+
+def push_answer(binding,task,source,head,storage,fence,*,lookup=branch_pull):
+    """Put a conformance-approved head that answers review comments on the Task's open PR ahead of its handoff, so
+    the comments are closed without waiting for QA. Only the branch moves: the description, the recorded publication
+    and the completion check stay with the handoff. Returns the journal change."""
+    prior=task["publication"]
+    branch=json.loads(read_plan(storage,prior["handoff"]))["branch"]
+    existing=lookup(binding,branch)
+    if not existing or existing["state"]!="open" or existing["merged"] or existing["pr"]!=prior["pr"] or source["revision"]!=head:
+        raise Refused("the answering head needs the Task's open PR and its verified source")
+    if existing["head"]!=head:
+        with review_checkout(binding) as trusted,tempfile.TemporaryDirectory() as tmp:
+            if branch==trusted["branch"] or branch.startswith(trusted["project"].get("train",{}).get("branchPrefix","refs/")):
+                raise Refused("task publication cannot update a protected branch")
+            root=Path(trusted["root"])
+            checkout=Path(tmp)/"task"
+            git(root,"clone","--config","maintenance.auto=false","--no-local","--no-checkout","--single-branch",
+                "--branch",binding["branch"],"--",git(root,"remote","get-url","origin"),checkout)
+            git(checkout,"config","core.hooksPath","/dev/null")
+            git(checkout,"-c","fetch.fsckObjects=true","fetch","--no-tags","--",source["repository"],head)
+            git(checkout,"checkout","-qb",branch,head)
+            push_task_branch(checkout,task,existing,True,head,"refs/heads/"+branch,fence)
+    return dict(publication=dict(prior,pushed=head))
 
 
 def share_task_notes(checkout,source,storage,fence):
@@ -349,6 +374,7 @@ class TaskPublication:
         self.future,self.next_at = None,0
         self.held,self.merges,self.drops = {},{},{}
         self.reruns,self.stalled = set(),{}
+        self.threads_at = {}
 
     def advance(self,*,publish=publish_task,materialize=source_for,complete=complete_task,start=start_task):
         if not self.enabled():
@@ -385,6 +411,10 @@ class TaskPublication:
                 if (not starting and not dropped and not parked and not returned
                         and task["stage"] not in {"publish-task-pr","verify-task-completion"}
                         ) or key in state.get("landedTasks",{}):
+                    if not starting and not dropped and key not in state.get("landedTasks",{}):
+                        self._review_comments(_Turn(binding=binding,state=state,key=key,task=task,issue=int(key),
+                                                    witness=witness,funcs=funcs,fence=self._fence(state,key,task),
+                                                    measured_tip=None))
                     continue
                 if self.metadata:
                     self.metadata.flagged.discard(key)
@@ -429,6 +459,45 @@ class TaskPublication:
                 raise Refused("PR publication lost its current task or owner")
             return tip,live
         return fence
+
+    def _review_comments(self,turn,*,push=push_answer):
+        """Give the review comments of a Task outside the completion check their owner: return it to development
+        for comments on its published head, add them to a correction not yet started, publish a
+        conformance-approved head that answers comments, and close what that head answered."""
+        key,task,state=turn.key,turn.task,turn.state
+        storage=turn.witness.with_suffix(".pr-evidence")
+        published=task.get("publication") or {}
+        try:
+            changes=(review_threads.route_registered(turn.binding,state,key,task,storage)
+                     or review_threads.ride(state,key,task,storage,binding=turn.binding))
+            if changes:
+                if changes.get("stage"):
+                    gate_findings.announce(key,changes,storage)
+                elif changes.get("threadRider"):
+                    print(f"Task #{key}: the review comments on PR #{published.get('pr')} are added to the correction "
+                          "its developer has not started, so one turn answers both",file=sys.stderr,flush=True)
+                return self._record(turn,changes)
+            head=review_threads.unpublished_answer(state,turn.issue,task,storage)
+            if head:
+                changes=push(turn.binding,task,turn.funcs["materialize"](self.cfg,state,turn.issue),head,storage,turn.fence)
+                print(f"Task #{key}: head {head[:12]} answers review comments and conformance approved it; it is now on "
+                      f"PR #{published['pr']} ahead of the handoff",file=sys.stderr,flush=True)
+                return self._record(turn,changes)
+            pushed=published.get("pushed")
+            if pushed and review_threads.answering_actions(state,turn.issue,task,storage):
+                changes=review_threads.close_registered(turn.binding,state,turn.issue,task,storage,turn.fence,pushed)
+                if changes:
+                    closed=changes.pop("closedThreads")
+                    self.threads_at.pop(published["pr"],None)
+                    print(f"Task #{key}: {len(closed)} review comment{'' if len(closed)==1 else 's'} on PR "
+                          f"#{published['pr']} closed by the answering head {pushed[:12]}",file=sys.stderr,flush=True)
+                    return self._record(turn,changes)
+        except Exception as error:
+            text=type(error).__name__+" "+" ".join(str(error).split())[:300]
+            said=self.held.get("comments/"+key)
+            if not said or said[0]!=text or time.monotonic()-said[1]>=300:
+                self.held["comments/"+key]=(text,time.monotonic())
+                print(f"Task #{key} review comments pending",text,file=sys.stderr,flush=True)
 
     def _train_dropped(self,state,key,task):
         """Whether the newest train that tried this finished Task's published head left it out for a conflict."""
@@ -546,11 +615,20 @@ class TaskPublication:
                                         witness.with_suffix(".qa-evidence"),turn.fence)
         changes = dict(completionCheck=result)
         try:
-            # The review comments of a gate finding are resolved once its correction is the published head.
-            changes.update(gate_findings.resolve_threads(binding,state,issue,witness.with_suffix(".pr-evidence"),
-                                                         turn.fence) or {})
-        except (OSError,subprocess.SubprocessError) as error:
-            print(f"Task #{turn.key} review threads not resolved",type(error).__name__,file=sys.stderr,flush=True)
+            # The review comments a correction answered are closed once it is the published head.
+            closed = gate_findings.resolve_threads(binding,state,issue,witness.with_suffix(".pr-evidence"),turn.fence)
+            if closed:
+                # The check above was measured before they were closed: the next pass measures the gates again.
+                self.threads_at.pop((task.get("publication") or {}).get("pr"),None)
+                return closed
+        except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError) as error:
+            print(f"Task #{turn.key} review threads not resolved",type(error).__name__,str(error)[:200],file=sys.stderr,flush=True)
+        if result.get("next")=="resolve-task-gates" and "reviewed" in result.get("failed",[]):
+            # Nobody owns a head its code reviewer has not reviewed: the process asks, asks once more, then says so.
+            from .migration_completion import request_code_review
+            changes["reviewAsked"] = review_threads.ask_review(
+                task.get("reviewAsked"),result.get("head"),time.time(),lambda:request_code_review(binding,task["publication"]["pr"]),
+                lambda text:print(text,file=sys.stderr,flush=True),f"Task #{turn.key}: PR #{task['publication']['pr']}")
         if result["next"]=="correct-provenance-report":
             changes.update(provenance_handoff(state,task,issue,result))
         if result["next"]=="correct-task-metadata":
@@ -652,7 +730,12 @@ class TaskPublication:
         raise Conflict("PR publication readback needs journal reconciliation")
 
     def _follow_up(self,binding,state):
-        advance_migrations(self.cfg,self.store,binding,state,self.enabled)
+        try:
+            # Every pass reads the unresolved review comments of every open pull request the process owns.
+            review_threads.observe(self.store,binding,self.store.read()[1],self.enabled,self.threads_at)
+        except Exception as error:
+            print("Review comments not read:",type(error).__name__,str(error)[:200],file=sys.stderr,flush=True)
+        advance_migrations(self.cfg,self.store,binding,self.store.read()[1],self.enabled)
         from .owner_park import park_exhausted
         park_exhausted(self.cfg,self.store,binding,self.store.read()[1],self.enabled)
         from .carried_checks import record_delivered

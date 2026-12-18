@@ -236,13 +236,17 @@ def close_advisory(store,binding,snapshot,enabled,key,entry,*,inspect=inspect_pu
 
 
 def close_answered(cfg,store,binding,snapshot,enabled,key,entry,*,answers=None,resolve=None,load=read_plan):
-    """Once QA approved the head that answers review comments, post each answer and resolve its comment."""
+    """Close the review comments a published correction answered. A corrected comment is resolved as soon as the
+    correction is the PR head. A comment answered with a reason waits until QA approved that head, and then gets
+    the reason as its reply. A comment with no answer stays open and is owed again."""
     from .review_repair import thread_correction
+    from .review_threads import forget
     action=thread_correction(snapshot,int(key),entry)
+    approved=any((row.get("existingPr"),row.get("inputHead"),row.get("status"),row.get("disposition"))
+                 ==(entry["pr"],entry["head"],"settled","approved")
+                 for row in (snapshot["actions"][r] for r in snapshot.get("stages",{}).get(f"{key}/qa",[])))
     if (not action or "threadsResolved" in action or key in snapshot.get("tasks",{})
-            or not any((row.get("existingPr"),row.get("inputHead"),row.get("status"),row.get("disposition"))
-                       ==(entry["pr"],entry["head"],"settled","approved")
-                       for row in (snapshot["actions"][r] for r in snapshot.get("stages",{}).get(f"{key}/qa",[])))):
+            or action.get("threadsChecked")==approved):
         return False
     if resolve is None:
         from .security_threads import resolve_answered as resolve
@@ -256,11 +260,19 @@ def close_answered(cfg,store,binding,snapshot,enabled,key,entry,*,answers=None,r
         return tip,state
     try:
         threads=json.loads(load(Path(cfg["witness"]).with_suffix(".pr-evidence"),action["threadRejection"]))["threads"]
-        closed=resolve(binding,entry["pr"],entry["head"],threads,answers(binding,action["inputHead"],entry["head"]),fence)
+        waiting=[]
+        closed=resolve(binding,entry["pr"],entry["head"],threads,answers(binding,action["inputHead"],entry["head"]),fence,
+                       confirmed=approved,pending=waiting)
+        closed=sorted({*action.get("threadsClosed",[]),*closed})
         for _ in range(8):
             try:
                 tip,state=fence()
-                state["actions"][action["id"]]["threadsResolved"]=closed
+                saved=state["actions"][action["id"]]
+                saved.update(threadsClosed=closed,threadsChecked=approved)
+                if not waiting:
+                    # Every comment is closed or has no answer: what is still open is owed to the developer again.
+                    saved["threadsResolved"]=closed
+                forget(state,entry["pr"],closed)
                 state["migrationInventory"][key].pop("completionSource",None)
                 store.append(tip,state)
                 return True
@@ -387,18 +399,17 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
                 pull["securityReview"]=entry["securityReview"]
             outcome=complete(binding,int(key),pull,archive,fence)
             asked=None
-            if (outcome.get("next")=="resolve-existing-pr-gates" and "reviewed" in outcome.get("failed",[])
-                    and entry.get("reviewRequested")!=entry["head"]):
-                # Nobody owns a head its code reviewer has not reviewed: the process asks for that review, once.
-                try:
-                    fence()
-                    asked=request(binding,entry["pr"])
-                    print(f"Existing Task #{key}: PR #{entry['pr']} head {entry['head'][:12]} has no review by {asked}; "
-                          "the process requested it",file=sys.stderr,flush=True)
-                except (Refused,OSError,subprocess.SubprocessError) as error:
-                    asked=""
-                    print(f"Existing Task #{key}: PR #{entry['pr']} head {entry['head'][:12]} has no review by its code "
-                          f"reviewer and the request failed: {error}",file=sys.stderr,flush=True)
+            if outcome.get("next")=="resolve-existing-pr-gates" and "reviewed" in outcome.get("failed",[]):
+                # Nobody owns a head its code reviewer has not reviewed: the process asks for that review, asks once
+                # more when it has not come, and then says so. Ready stays held until the review is there.
+                from .review_threads import ask_review
+                fence()
+                before=entry.get("reviewAsked") or (dict(head=entry["head"],count=1,at=entry.get("completionCheckedAt",0),
+                                                         first=entry.get("completionCheckedAt",0))
+                                                    if entry.get("reviewRequested")==entry["head"] else None)
+                after=ask_review(before,entry["head"],time.time(),lambda:request(binding,entry["pr"]),
+                                 lambda text:print(text,file=sys.stderr,flush=True),f"Existing Task #{key}: PR #{entry['pr']}")
+                asked=after if after!=before else None
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
             # Recovery must retry an interrupted status write even if the issue and PR timestamps did not change.
             note_refusal(store,fence,key,entry,f"{type(error).__name__}: {error}")
@@ -410,7 +421,7 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
                                                         completionCheckedAt=int(time.time()))
                 state["migrationInventory"][key].pop("verificationRefusal",None)
                 if asked is not None:
-                    state["migrationInventory"][key]["reviewRequested"]=entry["head"]
+                    state["migrationInventory"][key].update(reviewRequested=entry["head"],reviewAsked=asked)
                 if returned:
                     state["migrationInventory"][key]["gateRechecked"]=returned
                 store.append(tip,state)
