@@ -281,10 +281,24 @@ def teamed_issues(state):
 
 def slot_queue(state):
     """The Tasks released from a hold or a park that wait for a free team slot, longest wait first."""
-    rows=[(task["slotWait"],int(key)) for key,task in state.get("tasks",{}).items()
+    from .owner_park import parked
+    rows=[(not task.get("slotResumed"),task["slotWait"],int(key)) for key,task in state.get("tasks",{}).items()
           if task.get("slotWait") and task.get("stage") not in {"complete","done","owner-decision"}
           and key not in state.get("landedTasks",{})]
-    return [issue for _,issue in sorted(rows)]
+    # An existing PR its owner resumed waits the same way, and what an owner resumed goes before the rest.
+    rows+=[(not entry.get("slotResumed"),entry["slotWait"],int(key)) for key,entry in state.get("migrationInventory",{}).items()
+           if entry.get("slotWait") and not parked(entry) and key not in state.get("tasks",{})
+           and key not in state.get("landedTasks",{})]
+    return [issue for _,_,issue in sorted(rows)]
+
+
+def seat_held(state,issue,terminals=()):
+    """Whether this issue holds a team slot of its own now: its Task is at work, or a lead or worker of its is
+    assigned or running. An issue that is only counted because of work it did earlier holds none."""
+    if issue in occupied_issues(dict(state,actions={}),()) or issue in terminals:
+        return True
+    return any(row.get("issue")==issue and row.get("status")!="settled" and row.get("epoch")==state.get("epoch")
+               and row.get("stage") not in BESIDE_TEAMS for row in state.get("actions",{}).values())
 
 
 def kept_slots(state,occupied):
@@ -327,8 +341,10 @@ def require_slot(state,occupied,cap,issue=None,*,behalf=None):
             raise CapacityFull("project issue cap reached: the Task waits for the next free team slot"+
                                (f", after {keeps()}" if kept and queue.index(issue)<free else ""))
     elif issue is None:
-        # A selection with no Task named yet goes ahead: it considers the Tasks a held Task waits on first.
-        if free-len(queue)<=0:
+        # A selection with no Task named yet goes ahead while it could seat something: it considers the Tasks a
+        # held Task waits on first, and it is what seats a resumed existing PR.
+        adopted=[number for number in queue if str(number) not in state.get("tasks",{})]
+        if free<=0 or (free-len(queue)<=0 and not kept and not adopted):
             raise CapacityFull("project issue cap reached")
     elif issue not in occupied and free-len(queue)-len(kept)<=0:
         raise CapacityFull("project issue cap reached"+
@@ -368,8 +384,9 @@ def occupied_issues(state, terminals):
         if action.get("repairPr") and action.get("repairPublication")=="pending":
             continuing=True
         adopted=state.get("migrationInventory",{}).get(str(issue),{})
-        if not task and parked(adopted):
-            # An existing PR that waits for its owner holds no slot: its team was released.
+        if not task and (parked(adopted) or adopted.get("slotWait")):
+            # An existing PR that waits for its owner, or for a free slot after its owner resumed it, holds no
+            # slot: its team was released.
             continue
         if (action.get("existingPr") and adopted.get("pr")==action["existingPr"] and
                 (adopted.get("completionCheck") or {}).get("next")!="complete" and

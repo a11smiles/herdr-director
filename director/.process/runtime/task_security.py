@@ -5,7 +5,7 @@ from pathlib import PurePosixPath
 import subprocess
 
 from .authority import canonical
-from .dispatch import Refused, check_epoch, reserve
+from .dispatch import Refused, check_epoch, reserve, turns_used
 from .plans import extract_scope,read_plan,save_bytes
 from .tracker import query
 
@@ -32,7 +32,7 @@ def security_correction(state,issue,storage,plans):
                                             receipt=review["action"],review=review["review"],findings=findings,scope=scope)))
     remaining=task.get("historyBaseline",{}).get("remaining",{})
     exhausted=[stage for stage in ("development","conformance","qa","completion","security")
-               if len(state["stages"].get(f"{issue}/{stage}",[]))>=remaining.get(stage,5)]
+               if turns_used(state,f"{issue}/{stage}")>=remaining.get(stage,5)]
     if exhausted or action["disposition"]=="exhausted" or any(row["path"] not in scope for row in findings):
         return dict(stage="adjudicate-delivery-gate",gateDecision=dict(gate="security",receipt=review["action"],head=head,digest=digest,
                     reason="stage limit" if exhausted or action["disposition"]=="exhausted" else "blocking finding outside approved paths",

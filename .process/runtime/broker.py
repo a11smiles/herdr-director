@@ -5,7 +5,7 @@ import copy
 import json
 import re
 import time
-from .dispatch import Refused, acknowledge, check_epoch, settle
+from .dispatch import Refused, acknowledge, check_epoch, settle, turns_used
 from .effects import deliver
 from .journal import Conflict
 from .director import archive_stopped_jobs, occupied_issues, claim, finished_local_director, needs_local_worker_recovery, retire
@@ -41,6 +41,10 @@ def require_project_resources(state, issue, stage, measure, capacity):
         task["launchAdmission"] = measure(state,issue)
         task.pop("recheckClaims",None)
         require_capacity(state,capacity,issue)
+    elif stage == "development" and task.get("launchAdmission"):
+        # Its claim was released while it was complete, parked or held: it holds again only if nobody took the files.
+        from .admission import claim_conflict
+        claim_conflict(state,issue)
 
 
 def group_admission_inputs(state, issue, grant):
@@ -520,7 +524,7 @@ class Broker:
         job.pop("correctionEvidence",None)
         if verified.get("correctedTree"):
             job["correctedTree"] = verified["correctedTree"]
-        if verified["hasFindings"] and (len(state["stages"].get(action["cause"],[]))>=5
+        if verified["hasFindings"] and (turns_used(state,action["cause"])>=5
                 or action["disposition"]=="exhausted"):
             job.update(state="adjudicate-coaching",stopEvidence=action["assessment"])
 

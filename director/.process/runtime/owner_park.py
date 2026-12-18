@@ -5,7 +5,7 @@ import subprocess
 import sys
 import time
 
-from .dispatch import Refused,check_epoch,exhausted_stages
+from .dispatch import Refused,check_epoch,exhausted_stages,turns_used
 from .journal import Conflict
 
 
@@ -57,6 +57,15 @@ def closed_stage(state,issue,entry):
     return stage if spent or referred(state,issue,entry,stage) or exhausted_stages(state,entry.get("registration",{}),issue,[stage]) else None
 
 
+def unfounded(state,issue,entry):
+    """Whether this PR is parked for a used-up stage that, counted as every reader counts it, is not used up. A park
+    the owner chose to keep, one for a referred correction and one that waits on a Task all stand."""
+    own=entry.get("ownerDecision") or {}
+    if own.get("reason")!=LIMIT or own.get("held") or own.get("waitsOnTasks"):
+        return False
+    return closed_stage(state,issue,{key:value for key,value in entry.items() if key!="ownerDecision"}) is None
+
+
 def referred(state,issue,entry,stage):
     """Whether the developer referred the correction of this PR head without a change, which no further turn resolves."""
     history=state.get("stages",{}).get(f"{issue}/{stage}",[])
@@ -82,7 +91,7 @@ def resume_turns(state,issue,entry):
     turns=dict(entry.get("ownerTurns",{}))
     for stage in WORK:
         if exhausted_stages(state,entry.get("registration",{}),issue,[stage]):
-            used=len(state.get("stages",{}).get(f"{issue}/{stage}",[]))+state.get("nativeReviewCharges",{}).get(f"{issue}/{stage}",0)
+            used=turns_used(state,f"{issue}/{stage}")+state.get("nativeReviewCharges",{}).get(f"{issue}/{stage}",0)
             frozen=entry.get("registration",{}).get("historyBaseline")
             base=frozen["remaining"].get(stage,0) if frozen else 5
             turns[stage]=max(turns.get(stage,0),used+5-base)
@@ -145,6 +154,8 @@ def apply(state,rec,details,answer):
     if answer==RESUME:
         head=entry["head"]
         resume_turns(state,rec["issue"],entry)
+        # Its team was released: it takes the next free slot after the Tasks a held Task waits on.
+        entry.update(slotWait=int(time.time()),slotResumed=True)
         # Selection measures the PR again because its recorded row moved, as it does after a push.
         entry["row"]=dict(entry.get("row") or {},resumedHead=head,resumedBy=details["action"])
     else:
@@ -216,6 +227,19 @@ def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=li
                                 resume_turns(state,issue,live)
                                 live["ciFailure"]=dict(head=entry["head"],outside=True,landed=True)
                         changed|=_write(store,snapshot,enabled,key,entry,release)
+                    continue
+                if unfounded(snapshot,issue,entry):
+                    # The stage it was parked for has turns left after all: the park ends without asking anyone, and
+                    # its open Alert is withdrawn as stale. It takes the next free team slot.
+                    def unpark(state,live):
+                        live.pop("ownerDecision")
+                        live.update(slotWait=int(clock()),slotResumed=True)
+                        live["row"]=dict(live.get("row") or {},resumedHead=entry["head"],resumedBy="turns-recounted")
+                    if _write(store,snapshot,enabled,key,entry,unpark):
+                        changed=True
+                        print(f"Existing Task #{key} is no longer parked: {own['stage']} has turns left "
+                              f"({turns_used(snapshot,key+'/'+own['stage'])} used); a launch that never started is not a turn",
+                              file=sys.stderr,flush=True)
                     continue
                 if not own.get("noticed"):
                     post(binding,issue,notice(entry,own,snapshot["actions"].get(own.get("rejection"))))

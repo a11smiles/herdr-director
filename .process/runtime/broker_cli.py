@@ -28,7 +28,7 @@ from .adjudication import ReviewService
 from .alerts import queue_question
 from .broker import Broker
 from .commission import challenge, enroll
-from .dispatch import Refused
+from .dispatch import Refused,unstarted
 from .harness import launch_argv
 from .herdr import find_director, find_launch, helper, launched, live_terminals, start_director, verify_director_session,worker_launch_parent
 from .director import automation_window, caller_identity, claim, finished_local_launch, open_session
@@ -145,7 +145,7 @@ def earlier_turns(state,action):
           if key in state["actions"]]
     return [dict(ordinal=row.get("ordinal"),head=row.get("inputHead"),disposition=row.get("disposition"))
             for row in sorted(rows,key=lambda row:row.get("ordinal") or 0)
-            if row.get("status")=="settled" and row["id"]!=action["id"]]
+            if row.get("status")=="settled" and row["id"]!=action["id"] and not unstarted(row)]
 
 
 def destination(config,store,stage):

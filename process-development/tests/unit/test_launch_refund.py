@@ -112,6 +112,38 @@ class LaunchRefundTests(unittest.TestCase):
                 state["actions"]["f2"]["terminal"] = "t9"
                 self.assertEqual(owed(channel, state, lead), "correct-existing-pr-base: PR #9 no longer merges.")
 
+    def test_a_pr_parked_on_a_count_that_included_launches_that_never_started_is_released_without_asking(self):
+        from unittest.mock import Mock
+        from kit.runtime import owner_park
+        from test_effects import MemoryStore
+        from test_owner_park import HEAD, spent
+
+        def advance(store, ask):
+            return owner_park.park_exhausted({}, store, dict(slug="o/r", root="."), store.read()[1], lambda: True, post=Mock(),
+                                             head=Mock(return_value=HEAD), clock=lambda: 500, ask=ask)
+        def parked_store(never_started):
+            store = MemoryStore()
+            state = spent(store, turns=6)
+            for n in range(never_started):
+                state["actions"][f"qa{n}"].update(disposition="not-delivered", transport="exec-refused")
+            state["actions"]["lead"].update(status="settled", disposition="owner-decision")
+            state["migrationInventory"]["7"]["ownerDecision"] = dict(pr=81, head=HEAD, stage="qa", reason=owner_park.LIMIT, at=1,
+                                                                     noticed=True, alert="q1")
+            return store
+        store, ask = parked_store(5), Mock()
+        self.assertEqual(dispatch.turns_used(store.state, "7/qa"), 1)
+        self.assertTrue(advance(store, ask))
+        entry = store.state["migrationInventory"]["7"]
+        self.assertEqual(("ownerDecision" in entry, entry["slotWait"], entry["slotResumed"], entry["row"]["resumedBy"], owner_park.parked(entry)),
+                         (False, 500, True, "turns-recounted", False))
+        ask.assert_not_called()
+        # a stage that really is used up, and a park its owner chose to keep, both stand
+        for never_started, held in ((1, False), (5, True)):
+            store = parked_store(never_started)
+            store.state["migrationInventory"]["7"]["ownerDecision"].update(held=held, checkedAt=500)
+            advance(store, ask)
+            self.assertTrue(owner_park.parked(store.state["migrationInventory"]["7"]), (never_started, held))
+
 
 if __name__ == "__main__":
     unittest.main()

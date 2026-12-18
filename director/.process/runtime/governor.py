@@ -1,6 +1,6 @@
 """Validate a signed, attributable implementation ruling against its original packet."""
 
-from .dispatch import Refused, acknowledge, check_epoch, reserve, settle
+from .dispatch import Refused, acknowledge, check_epoch, reserve, settle, turns_used
 from .authority import canonical
 from .journal import Conflict
 import hashlib
@@ -285,7 +285,8 @@ def provider_answer(cwd,target,prompt,contract,*,run=subprocess.run,timeout=120,
     if harness=="claude":
         from .worker_identity import session_variables
         env.update(session_variables(harness))
-        argv=["claude","-p","--tools","","--disable-slash-commands","--setting-sources","",
+        from .hosted_worker import claude_binary
+        argv=[claude_binary(env),"-p","--tools","","--disable-slash-commands","--setting-sources","",
               "--settings",'{"disableAllHooks":true}',"--system-prompt","Decide from the supplied evidence only.",
               "--no-session-persistence","--strict-mcp-config",
               "--mcp-config",'{"mcpServers":{}}',"--output-format","stream-json","--verbose","--max-turns","1",
@@ -390,7 +391,7 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,
         if packet.get("conditional"):
             stage=task["stage"]
             action["conditionalTask"]=dict(stage=stage,active=task["active"],plan=task.get("approvedPlan"),
-                artifact=task.get("artifact"),turns=len(state["stages"].get(f"{packet['issue']}/{stage}",[])))
+                artifact=task.get("artifact"),turns=turns_used(state,f"{packet['issue']}/{stage}"))
         action_id = action["id"]
         cases[digest] = action_id
         measurements[measurement_key] = action_id
