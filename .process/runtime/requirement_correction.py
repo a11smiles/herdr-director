@@ -61,10 +61,45 @@ changes>"} beside the bodies you could correct, or in place of them. Submit with
 answer."""
 
 
+def untouched(state,number):
+    """Whether this registered Task is registered and nothing more: no team, no plan and no turn of any stage."""
+    task=state.get("tasks",{}).get(str(number))
+    if (not task or task.get("stage")!="plan" or task.get("active")
+            or any(task.get(key) for key in ("candidatePlan","approvedPlan","artifact","started","ownerDecision","slotWait"))):
+        return False
+    return not any(rows and key!=f"{number}/{STAGE}" for key,rows in state.get("stages",{}).items()
+                   if key.startswith(f"{number}/"))
+
+
 def unstarted_tasks(state,context):
-    """The Requirement's open Tasks that no team has taken up: only their descriptions may still be corrected."""
-    taken=set(state.get("tasks",{}))|set(state.get("migrationInventory",{}))|set(state.get("landedTasks",{}))
-    return sorted(row["number"] for row in context["tasks"] if row["state"]=="open" and str(row["number"]) not in taken)
+    """The Requirement's open Tasks that no team has taken up: only their descriptions may still be corrected. A
+    Task that was registered and never handed to a team is one of them."""
+    taken=set(state.get("migrationInventory",{}))|set(state.get("landedTasks",{}))
+    return sorted(row["number"] for row in context["tasks"] if row["state"]=="open" and str(row["number"]) not in taken
+                  and (str(row["number"]) not in state.get("tasks",{}) or untouched(state,row["number"])))
+
+
+def withdraw(cfg,store,binding,enabled,numbers,*,out=None):
+    """Take back the registration of each Task that is registered and nothing more, before its criteria are
+    rewritten. Its registered criteria would no longer be the written ones, and a registered Task is never selected
+    again: withdrawn, it is selected and registered as corrected, a blocker first."""
+    for _ in range(8):
+        tip,state=owned_state(cfg,store,binding,enabled)
+        gone=[number for number in sorted(numbers) if untouched(state,number)]
+        if not gone:
+            return []
+        for number in gone:
+            state["tasks"].pop(str(number))
+            state.get("taskRecovery",{}).pop(str(number),None)
+        try:
+            store.append(tip,state)
+        except Conflict:
+            continue
+        for number in gone:
+            print(f"Task #{number}: its registration is withdrawn while the business analyst corrects its written "
+                  "criteria; selection registers it again as corrected",file=out or sys.stderr,flush=True)
+        return gone
+    return []
 
 
 def correction_items(state,context,result):
@@ -358,6 +393,7 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
             else:
                 file=raise_question
             file(cfg,store,binding,enabled,packet["correction"],receipt,packet,report["question"])
+        withdraw(cfg,store,binding,enabled,set(written)-{requirement},out=out)
         update(cfg,store,binding,enabled,requirement,lambda r:r.update(
             status="written" if written else "question" if "question" in report else "closed",written=written))
         if written:
@@ -395,7 +431,11 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
     candidates=unstarted_tasks(state,context)
     if not candidates:
         return None
-    anchor=row.get("anchor") if row.get("anchor") in candidates else candidates[0]
+    # The turn is recorded on a Task nobody registered when there is one, else on a registered Task the review
+    # names: a registered Task that only waits for its seat is not withdrawn to carry somebody else's correction.
+    unregistered=[number for number in candidates if str(number) not in state.get("tasks",{})]
+    named=[item["issue"] for item in items if item["issue"] in candidates]
+    anchor=row.get("anchor") if row.get("anchor") in candidates else (unregistered or named or candidates)[0]
     if waits is None:
         from .description_rewrite import waits_on_question as waits
     if waits(store,binding,enabled,state,anchor):
@@ -420,6 +460,8 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
         from .question_hold import recorded_answer
         answer=lambda question:recorded_answer(cfg,state,question)
     packet=observe(binding,anchor,context,items,answers,result["receipt"],state,read=read,head=head,answer=answer)
+    # A Task that is registered and nothing more is corrected like one never registered: its turn is the analyst's.
+    withdraw(cfg,store,binding,enabled,{anchor,*(task["number"] for task in packet["tasks"])},out=out)
     reviewed=review(packet)
     receipt=reviewed.get("receipt")
     if reviewed["next"]=="reviewed":

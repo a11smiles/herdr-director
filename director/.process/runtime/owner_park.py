@@ -296,7 +296,25 @@ def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=li
                 from .review_repair import thread_turn_due
                 lead=snapshot["actions"].get(snapshot.get("issueTeams",{}).get(key)) or {}
                 seated=lead.get("epoch")==snapshot["epoch"] and lead.get("status")!="settled"
-                if not seated and not entry.get("slotWait") and thread_turn_due(snapshot,issue,entry):
+                due=thread_turn_due(snapshot,issue,entry)
+                spent=due and exhausted_stages(snapshot,entry.get("registration",{}),issue,["development"])
+                queue=not seated and not entry.get("slotWait") and due
+                if spent:
+                    # The comments' turn is one turn more than the budget, whether the PR was parked or its team sat
+                    # through the last turn: a seated lead is never left with a dispatch the budget refuses.
+                    def grant(state,live):
+                        live["ownerTurns"]=dict(live.get("ownerTurns",{}),development=live.get("ownerTurns",{}).get("development",0)+1)
+                        if queue:
+                            live.update(slotWait=int(clock()))
+                        current=state["actions"].get(state.get("issueTeams",{}).get(key))
+                        if current and current["epoch"]==state["epoch"] and current["status"]!="settled":
+                            # Its lead was told twice already and refused each time: it is told again.
+                            current.pop("idleReminders",None)
+                    if _write(store,snapshot,enabled,key,entry,grant):
+                        changed=True
+                        print(f"Existing Task #{key}: PR #{entry['pr']} has review comments no developer has been sent and "
+                              "its development turns are used up; the comments get one turn more",file=sys.stderr,flush=True)
+                elif queue:
                     # Nobody is seated for a PR whose comments are owed: it joins the queue for a team slot.
                     changed|=_write(store,snapshot,enabled,key,entry,lambda state,live:live.update(slotWait=int(clock())))
                 continue

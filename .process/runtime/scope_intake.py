@@ -490,10 +490,17 @@ def consider_row(ctx,row):
     # Tasks that existed when the project first started are adopted on their written readiness alone; later Tasks
     # also need the Requirement review that the board policy asks for.
     adopted=issue<=adopted_until(ctx.cutoff,ctx.binding)
-    if (not ctx.coverage or adopted) and not ctx.ready(ctx.binding["root"],issue):
-        ctx.unready.append(issue)
-        ctx.passes(issue,"its readiness check failed")
-        return None
+    if not ctx.coverage or adopted:
+        try:
+            startable=ctx.ready(ctx.binding["root"],issue)
+        except Refused as error:
+            # A readiness check that could not run for one Task never ends the selection: the next Task is tried.
+            ctx.unreadable[issue]=str(error)
+            startable=False
+        if not startable:
+            ctx.unready.append(issue)
+            ctx.passes(issue,ctx.unreadable.get(issue) or "its readiness check failed")
+            return None
     if ctx.coverage and not adopted:
         review=ctx.coverage(issue)
         if not review["ready"]:
@@ -667,6 +674,16 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
               and refresh_pr is None and repair_issue is None):
             # A blocker the project's own queue does not list cannot be selected at all: it keeps no slot empty.
             lend_slot(ctx,number,"it is not in the selection queue")
+        elif (str(number) in initial.get("tasks",{}) and blockers is not None and not queue.get("filtered")
+              and refresh_pr is None and repair_issue is None):
+            # A registered blocker whose launch is held cannot be seated either: its slot is lent the same way, and
+            # is its own again once nothing holds the launch.
+            from .director import teamed_issues
+            held=(initial.get("taskRecovery",{}).get(str(number)) or {}).get("admissionHold")
+            if held and number not in teamed_issues(initial):
+                lend_slot(ctx,number,"its launch is held: "+held[:160])
+            elif not held and str(number) in initial.get("slotLent",{}):
+                lend_slot(ctx,number,None)
     if blockers is not None and not queue.get("filtered") and refresh_pr is None and repair_issue is None:
         # An existing pull request that waits for a free team slot is next in its turn. Its measurement has not
         # changed, so nothing below would hand it out: it is taken from the slot queue itself.

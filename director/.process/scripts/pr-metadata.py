@@ -508,11 +508,24 @@ def nodes(pr, key):
     return [node for node in value or [] if isinstance(node, dict)]
 
 
-def git(*args, check=True, text=True, input=None):
-    try:
-        done = subprocess.run(["git", *args], capture_output=True, text=text, input=input)
-    except OSError as error:
-        raise Failure("can't run git: %s" % error)
+# What Git says when a connection to the host was not made or was dropped before it answered.
+UNREACHED = (b"Failed to connect", b"Couldn't connect", b"Could not resolve host", b"Connection refused", b"Connection reset",
+             b"Connection timed out", b"Operation timed out", b"Empty reply from server",
+             b"The requested URL returned error: 5", b"unexpected disconnect", b"early EOF")
+
+
+def git(*args, check=True, text=True, input=None, wait=time.sleep):
+    """Run git. A fetch, ls-remote or push whose connection to the host was refused or dropped is run again after a
+    short wait, four times at most: one refused connection is not a host that is unavailable."""
+    for pause in ((0.2, 0.5, 1.0, 2.0, None) if args and args[0] in ("fetch", "ls-remote", "push") else (None,)):
+        try:
+            done = subprocess.run(["git", *args], capture_output=True, text=text, input=input)
+        except OSError as error:
+            raise Failure("can't run git: %s" % error)
+        said = done.stderr.encode("utf-8", "replace") if isinstance(done.stderr, str) else done.stderr or b""
+        if not done.returncode or pause is None or not any(mark in said for mark in UNREACHED):
+            break
+        wait(pause)
     if check and done.returncode != 0:
         message = done.stderr if text else done.stderr.decode("utf-8", "replace")
         raise Failure("git %s failed: %s" % (args[0], message.strip()))
@@ -1810,8 +1823,36 @@ def journal_policy_read(path):
     return gh("api", path)
 
 
-def signed_project_state(slug, default_branch):
-    """Read the journal at an exact commit and verify it against the default branch trust anchor."""
+class JournalMoved(ValueError):
+    """The project journal took a new commit while it was being read."""
+
+
+def signed_project_state(slug, default_branch, *, wait=time.sleep):
+    """Read the journal at an exact commit and verify it against the default branch trust anchor.
+
+    The journal takes a new commit whenever the process records a step, so a read can find its head moved, and
+    GitHub can fail one request. Neither is missing evidence: the read is made again, six times for a moved head and
+    three for a failed request, before the evidence is called unavailable."""
+    moved = failed = 0
+    while True:
+        try:
+            return read_signed_state(slug, default_branch)
+        except JournalMoved as error:
+            moved += 1
+            problem, again = error, moved < 6
+        except Failure as error:
+            failed += 1
+            problem, again = error, failed < 3
+        except (KeyError, TypeError, AttributeError, ValueError, OSError, subprocess.SubprocessError) as error:
+            raise BadInput("authenticated principal evidence unavailable or invalid") from error
+        if not again:
+            raise BadInput("authenticated principal evidence unavailable or invalid") from problem
+        wait(min(4.0, 0.5 * 2 ** (moved + failed - 1)))
+
+
+def read_signed_state(slug, default_branch):
+    """One read of the signed journal: (default branch head, journal state). JournalMoved when the journal head is
+    no longer the commit that was read."""
     from urllib.parse import quote
 
     def ref(branch):
@@ -1825,38 +1866,37 @@ def signed_project_state(slug, default_branch):
         return gh("api", "-H", "Accept: application/vnd.github.raw+json",
                   f"repos/{slug}/contents/{path}?ref={oid}", parse=False)
 
-    try:
-        trusted_base = ref(default_branch)
-        journal = ref("process-state")
-        envelope = json.loads(contents("state.json", journal))
-        event = envelope["event"]
-        parents = gh("api", f"repos/{slug}/git/commits/{journal}")["parents"]
-        state = event["state"]
-        if (event["purpose"] != "project-state" or event["version"] != 1 or event["project"] != slug
-                or state["project"] != slug or len(parents) > 1
-                or event["parent"] != (parents[0]["sha"] if parents else None)):
-            raise ValueError("invalid journal provenance")
-        with tempfile.NamedTemporaryFile() as anchor, tempfile.NamedTemporaryFile() as proof:
-            directory = gh("api", f"repos/{slug}/contents/.process?ref={trusted_base}")
-            if not isinstance(directory, list):
-                raise ValueError("invalid process directory")
-            anchor_path = ".process/journal.allowed-signers"
-            if not any(entry["path"] == anchor_path for entry in directory):
-                anchor_path = ".process/project/journal.allowed-signers"
-            anchor.write(contents(anchor_path, trusted_base))
-            anchor.flush()
-            proof.write(envelope["signature"].encode("ascii"))
-            proof.flush()
-            subprocess.run(["ssh-keygen", "-Y", "verify", "-I", "process-journal", "-n", "herdr-process-event-v1",
-                            "-f", anchor.name, "-s", proof.name], input=canonical(event),
-                           capture_output=True, timeout=15, check=True)
-        verify_journal_protection(slug, state.get("journalProtection"), journal_policy_read,
-                                  require_writer=anchor_path == ".process/journal.allowed-signers")
-        if ref("process-state") != journal:
-            raise ValueError("journal head changed during hosted validation")
-        return trusted_base, state
-    except (Failure, KeyError, TypeError, AttributeError, ValueError, OSError, subprocess.SubprocessError) as error:
-        raise BadInput("authenticated principal evidence unavailable or invalid") from error
+    trusted_base = ref(default_branch)
+    journal = ref("process-state")
+    envelope = json.loads(contents("state.json", journal))
+    parents = gh("api", f"repos/{slug}/git/commits/{journal}")["parents"]
+    # The head is compared as soon as the commit is read: what follows verifies that commit and reads nothing more
+    # of the journal, so the time in which a new step can move the head is as short as it can be.
+    if ref("process-state") != journal:
+        raise JournalMoved("journal head changed during hosted validation")
+    event = envelope["event"]
+    state = event["state"]
+    if (event["purpose"] != "project-state" or event["version"] != 1 or event["project"] != slug
+            or state["project"] != slug or len(parents) > 1
+            or event["parent"] != (parents[0]["sha"] if parents else None)):
+        raise ValueError("invalid journal provenance")
+    with tempfile.NamedTemporaryFile() as anchor, tempfile.NamedTemporaryFile() as proof:
+        directory = gh("api", f"repos/{slug}/contents/.process?ref={trusted_base}")
+        if not isinstance(directory, list):
+            raise ValueError("invalid process directory")
+        anchor_path = ".process/journal.allowed-signers"
+        if not any(entry["path"] == anchor_path for entry in directory):
+            anchor_path = ".process/project/journal.allowed-signers"
+        anchor.write(contents(anchor_path, trusted_base))
+        anchor.flush()
+        proof.write(envelope["signature"].encode("ascii"))
+        proof.flush()
+        subprocess.run(["ssh-keygen", "-Y", "verify", "-I", "process-journal", "-n", "herdr-process-event-v1",
+                        "-f", anchor.name, "-s", proof.name], input=canonical(event),
+                       capture_output=True, timeout=15, check=True)
+    verify_journal_protection(slug, state.get("journalProtection"), journal_policy_read,
+                              require_writer=anchor_path == ".process/journal.allowed-signers")
+    return trusted_base, state
 
 
 def hosted_principal_matches(slug, pr, default_branch, record, metadata, principal_required, aggregate_required=False):

@@ -153,6 +153,25 @@ class CorrectionTests(CorrectionCase):
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(self.store.state["requirementCorrections"]["32"]["turns"], 1)
 
+    def test_a_task_registered_and_nothing_more_is_corrected_and_its_registration_is_withdrawn(self):
+        state = self.store.state
+        blank = dict(stage="plan", criteria=["verify returns the account"], resolved=[], active=None, correction=None, scope_evidence="e")
+        state["tasks"].update({"601": dict(blank), "158": dict(blank, candidatePlan="p" * 64)})
+        state["taskRecovery"] = {"601": dict(issue=601, next="dispatch", source="s", admissionHold="Task #601 requires correct-requirement")}
+        self.assertEqual(rc.unstarted_tasks(self.store.state, context()), [601])  # #158 has a drafted plan: a team took it up
+        self.assertEqual(self.step(verdict()), rc.CORRECTING)
+        packet = self.sent[0]["packet"]
+        # the registered Task that never had a team is the anchor and an item, like a Task never registered
+        self.assertEqual((packet["correction"], [row["number"] for row in packet["tasks"]]), (601, [601]))
+        state = self.store.state
+        self.assertEqual((sorted(state["tasks"]), state["taskRecovery"]), (["157", "158"], {}))
+        self.assertEqual(self.out.getvalue().count("Task #601: its registration is withdrawn while the business analyst corrects"), 1)
+        # registered again while the analyst writes, it is withdrawn once more when its criteria are rewritten
+        self.store.state["tasks"]["601"] = dict(blank)
+        self.settle(dict(requirement=32, bodies=[dict(issue=32, body=CORRECTED), dict(issue=601, body=TASK_CORRECTED)], added=SOURCE))
+        self.assertEqual(self.step(), rc.REVIEWING)
+        self.assertEqual((self.writes, sorted(self.store.state["tasks"])), ([32, 601], ["157", "158"]))
+
     def test_a_report_that_restructures_is_refused_and_a_missing_decision_becomes_a_question_not_a_guess(self):
         self.step(verdict())
         packet = self.settle(dict(requirement=32, question=dict(title="Is signing required?", body="Options: sign, or shape check.")))

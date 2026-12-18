@@ -108,11 +108,11 @@ class KeptSlotTests(unittest.TestCase):
                         gaps=[] if ready else [dict(reason="missing written acceptance criteria")])
         def observe(binding, row):
             return dict(createdAt="2026-12-02T00:00:00Z", closedByPullRequestsReferences=dict(totalCount=0)), ["One result"]
-        def select(root, claimed):
+        def select(root, claimed, ready=lambda *_: True):
             with patch("sys.stderr", io.StringIO()) as log:
                 result = register_selected(dict(machine="host", witness=root + "/head"), store, dict(slug="r", root=root),
                                            dict(issues=rows, iteration="week"), claimed, 1, lambda: True, observe=observe,
-                                           ready=lambda *_: True, coverage=coverage, blockers=lambda *_: [])
+                                           ready=ready, coverage=coverage, blockers=lambda *_: [])
             return result, log.getvalue()
         with tempfile.TemporaryDirectory() as root:
             # the blocker is considered first, cannot start, and the next Task takes the slot instead of nobody
@@ -143,6 +143,26 @@ class KeptSlotTests(unittest.TestCase):
             self.assertIn("Selected #13 from week: resume-existing-pr", said)
             self.assertEqual(select(root, [1, 2, 7, 13, 30])[0]["next"], "await-requirement-review")
             take(store.read()[1], 40)
+            # a registered blocker whose launch is held lends its slot too, and has it back when nothing holds the launch
+            held = "Task #40 under Requirement #9 requires correct-requirement"
+            store.state["tasks"]["40"] = dict(stage="plan", active=None, scope_evidence="e", criteria=["One result"])
+            store.state["taskRecovery"] = {"40": dict(issue=40, next="dispatch", source="s", admissionHold=held)}
+            _, said = select(root, [1, 2, 7, 13, 30, 40])
+            self.assertEqual(store.state["slotLent"]["40"]["reason"], "its launch is held: " + held)
+            self.assertIn("#40 is not startable (its launch is held: " + held + ")", said)
+            self.assertEqual(kept_slots(store.read()[1], {1, 2}), {})
+            store.state["taskRecovery"]["40"].pop("admissionHold")
+            select(root, [1, 2, 7, 13, 30, 40])
+            self.assertNotIn("40", store.state["slotLent"])
+            # a readiness check that could not run for one adopted Task passes it over and the selection goes on
+            from kit.runtime.dispatch import Refused
+            def unreadable(folder, issue):
+                raise Refused(f"readiness measurement unavailable for Task #{issue}")
+            rows.insert(0, dict(issue=5, parent=9, status="Todo"))
+            result, said = select(root, [1, 2, 7, 13, 30, 40], ready=unreadable)
+            self.assertIn("Passed over #5: readiness measurement unavailable for Task #5", said)
+            self.assertEqual((result["next"], result["items"]), ("correct-task-readiness", [dict(issue=5, gaps=[dict(
+                issue=5, reason="readiness measurement unavailable for Task #5")])]))
 
     def test_the_review_asked_for_a_blocker_takes_the_kept_slot(self):
         store = MemoryStore()
