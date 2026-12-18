@@ -175,9 +175,12 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
     delivery=[r for r in state["actions"].values() if r["status"]!="settled" and r["stage"]!="backlog-filing"]
     ongoing=sorted(delivery,
                    key=lambda r:(r.get("transport")!="not-sent",r["id"]))
+    # A Task whose lead is already launched waits for nothing from this pass: handing it out again would only
+    # rewrite the journal until the recovery pass tracked it, and keep every other writer losing meanwhile.
     waiting=sorted((int(n),t) for n,t in tasks.items() if t.get("scope_evidence") and not t["active"]
                    and t["stage"] not in {"complete","done"} and n not in state.get("landedTasks",{})
-                   and not recovery_owns_stage(state,n,t) and not task_parked(t))
+                   and not recovery_owns_stage(state,n,t) and not task_parked(t)
+                   and not initial_worker(state,int(n),None))
     wait=False
     if channel.enabled() and selected is None and ongoing and all(r.get("terminal") for r in ongoing):
         cap,live=channel.broker.capacity()

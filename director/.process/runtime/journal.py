@@ -208,14 +208,26 @@ class SignedJournal:
     # Seconds a verified read is shared with this process's other readers. Every read asks the remote under one
     # host-wide lock, so a serving broker whose services each read every second queues them for minutes and
     # nothing is admitted. A writer still verifies the parent itself, and a caller holding the journal reads afresh.
+    # The share ends the moment any process of this host observes a newer head: each one records what it reads and
+    # writes in the witness, so a reader here never measures from a state a local writer has already passed.
     share_reads = 0
     _shared = None
 
     def _shared_read(self):
         shared = self._shared
-        if shared and time.monotonic()-shared[0] < self.share_reads:
+        if shared and time.monotonic()-shared[0] < self.share_reads and self._still_witnessed(shared[1]):
             return shared[1], (None if shared[2] is None else json.loads(shared[2]))
         return None
+
+    def _still_witnessed(self, head):
+        """Whether `head` is still the newest head this host has observed. Without a witness only time ends a share."""
+        path = getattr(self.witness, "path", None)
+        if path is None:
+            return True
+        try:
+            return json.loads(Path(path).read_text()).get("head") == head
+        except (OSError, ValueError, AttributeError):
+            return False
 
     def _remember(self, head, state):
         if self.share_reads:
