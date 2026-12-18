@@ -198,7 +198,7 @@ class WorkedNotSkippedTests(unittest.TestCase):
         ctx.repair = Mock(return_value=True)
         result = scope_intake.consider_row(ctx, row)
         self.assertEqual((result["next"], result["issue"]), ("dispatch", 480))
-        ctx.repair.assert_called_once_with(ctx.binding, 480)
+        ctx.repair.assert_called_once_with(ctx.binding, 480, "scope registration needs each written criterion in numbered order")
         missing = Mock(side_effect=RepairCriteriaMissing("scope registration needs each written criterion in numbered order"))
         for repair in (None, Mock(return_value=False)):
             ctx = self.ctx([dict(row, issue=481)], observe=missing)

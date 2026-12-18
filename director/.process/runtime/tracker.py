@@ -276,8 +276,8 @@ def selection_queue(binding,today,*,streams=(),active=(),read=query,include_item
     candidates.sort(key=priority)
     return dict(project=project,iteration=current[0],scanned=count,issues=[row for _,_,row in candidates],
                 **({"earlier":earlier} if earlier else {}),
-                **({"titles":{item["id"]:item["title"] for item in [*config["iterations"],*config["completedIterations"]]
-                              if item.get("title")}} if include_items else {}),
+                titles={item["id"]:item["title"] for item in [*config["iterations"],*config["completedIterations"]]
+                        if item.get("title")},
                 **({"existing":existing,"finished":finished,"others":others} if include_items else {}))
 
 

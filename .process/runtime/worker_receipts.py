@@ -309,6 +309,9 @@ def assess_requirement(env):
     if env.action.get("planningSubject")=="feature":
         from .feature_review import verify_feature
         return env.receive(".requirement-evidence",verify_feature)
+    if env.action.get("planningSubject")=="description":
+        from .description_rewrite import verify_rewrite
+        return env.receive(".requirement-evidence",verify_rewrite)
     from .requirement_review import evaluate,verify_source
     def validate(packet,assigned,report,disposition):
         if (disposition!="approved" or packet["context"]["requirement"]["number"]!=assigned["issue"]

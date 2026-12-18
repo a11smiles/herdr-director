@@ -445,10 +445,11 @@ def consider_row(ctx,row):
     try:
         try:
             task,criteria=ctx.observe(ctx.binding,row)
-        except RepairCriteriaMissing:
+        except RepairCriteriaMissing as problem:
             # Criteria written without their numbers are a description in the wrong form, not a reason to skip the
-            # Task: the process numbers them through the registered issue writer and reads the Task again.
-            if not ctx.repair or not ctx.repair(ctx.binding,issue):
+            # Task: the process numbers them through the registered issue writer and reads the Task again. A
+            # description that needs judgment goes to the business analyst, and the Task is passed over meanwhile.
+            if not ctx.repair or not ctx.repair(ctx.binding,issue,str(problem)):
                 raise
             task,criteria=ctx.observe(ctx.binding,row)
     except Refused as error:
