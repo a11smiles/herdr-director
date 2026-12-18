@@ -45,6 +45,38 @@ class RecoveryRoutingTests(unittest.TestCase):
         self.channel.dispatch.assert_not_called()
         self.assertEqual(self.store.tip, 0)
 
+    def test_assignments_are_tracked_again_when_another_writer_moves_the_journal_first(self):
+        from kit.runtime.journal import Conflict
+        append, lost = self.store.append, []
+        def busy(tip, state):
+            if len(lost) < 2:
+                # another process writes between this pass's read and its write
+                lost.append(tip)
+                self.store.state["directorBootstrap"]["cycle"] = len(lost)
+                self.store.tip += 1
+                raise Conflict("project changed during machine admission")
+            return append(tip, state)
+        self.store.append = busy
+        self.channel.dispatch.return_value = {"terminal": "worker"}
+        reconcile_task_actions(self.channel, clock=lambda: 10, locate=lambda *_: "director")
+        self.assertEqual((sorted(self.store.state["taskRecovery"]), self.store.state["directorBootstrap"]["cycle"]),
+                         (["41", "42"], 2))
+        self.assertEqual(len(self.channel.dispatch.call_args_list), 2)
+        # a journal that never settles is reported, and one that changed owner is left alone
+        lost.clear()
+        self.store.state.pop("taskRecovery")
+        self.store.append = Mock(side_effect=Conflict("project changed during machine admission"))
+        with self.assertRaises(Conflict):
+            reconcile_task_actions(self.channel, clock=lambda: 10, locate=lambda *_: "director")
+        self.assertEqual(self.store.append.call_count, 4)
+        def replaced(tip, state):
+            self.store.state["owner"] = dict(machine="other", terminal="director")
+            raise Conflict("project changed during machine admission")
+        self.store.append = replaced
+        self.channel.dispatch.reset_mock()
+        reconcile_task_actions(self.channel, clock=lambda: 10, locate=lambda *_: "director")
+        self.channel.dispatch.assert_not_called()
+
     def test_one_pass_starts_every_ready_issue_up_to_the_project_cap(self):
         state = self.store.state
         for issue in (43, 44):

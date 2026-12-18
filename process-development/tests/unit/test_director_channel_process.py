@@ -130,6 +130,15 @@ class ProcessGateTests(Fixture):
         with patch("kit.runtime.director.caller_identity", return_value="agent-1"), \
                 patch("kit.runtime.herdr.verify_director_session", return_value={}):
             self.assertTrue(box.process("intake-status")["accepted"])
+        # a store that shares its reads is observed afresh for each unanswered request
+        class Sharing(Mock):
+            def read_fresh(self):
+                return 9, dict(box.state, taskIntakePaused=True)
+        box.state["directorLaunch"].pop("caller")
+        box.channel.store = Sharing()
+        box.request("intake-status")
+        with patch("kit.runtime.director_channel.find_director", return_value="t1"):
+            self.assertTrue(box.channel.receive(box.area).state["taskIntakePaused"])
 
     def test_refusals_holds_and_stops_become_unaccepted_replies(self):
         box = self.box
