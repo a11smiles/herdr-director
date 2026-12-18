@@ -160,6 +160,62 @@ def outside_diff(row,files):
     return not any(path==name or path.endswith("/"+name) for name in named for path in files)
 
 
+def debt_tasks(binding,tests,*,read=None):
+    """The open debt Tasks that name one of these test files: the work that owns a test failing outside every diff."""
+    if read is None:
+        from .tracker import query as read
+    label=(binding.get("project") or {}).get("labels",{}).get("debt") or "debt"
+    found=set()
+    for name in tests:
+        query=f'repo:{binding["slug"]} is:issue is:open label:{label} "{name.rsplit("/",1)[-1]}" in:title,body'
+        for row in read(["api","-X","GET","search/issues","-f","q="+query]).get("items",[]):
+            if (row.get("type") or {}).get("name") in (None,"Task"):
+                found.add(row["number"])
+    return sorted(found)
+
+
+def outside_failure(binding,pr,head,*,measure=failed_checks,files=changed_files,rerun=None,reran=None,
+                    find=debt_tasks,extra=0):
+    """What to do with a head whose hosted checks failed only on tests in files the pull request does not change, or
+    with no reason in the log. While re-runs remain the failed jobs are run again: dict(next="rerun"). Once they are
+    spent: dict(next="blocked") with the test files and the open debt Tasks that name them. None when nothing
+    failed or a failure is the pull request's own, which its developer corrects."""
+    rows=measure(binding,head)
+    changed=files(binding,pr) if any(row["real"] for row in rows) else None
+    for row in rows:
+        row["outside"]=bool(row["real"] and outside_diff(row,changed))
+    if not rows or any(row["real"] and not row["outside"] for row in rows):
+        return None
+    again=[row for row in rows if row.get("run") and (row.get("attempt") or 1)<=RERUNS+extra]
+    if again:
+        for run_id,attempt in sorted({(row["run"],row.get("attempt") or 1) for row in again}):
+            if reran is None or (run_id,attempt) not in reran:
+                (rerun or rerun_failed)(binding["slug"],run_id)
+                if reran is not None:
+                    reran.add((run_id,attempt))
+        return dict(next="rerun",checks=sorted(row["name"] for row in again),runs=sorted({row["run"] for row in again}),
+                    outside=sorted(row["name"] for row in again if row["outside"]))
+    tests=sorted({found.group(1) for row in rows if row["outside"] for line in row.get("failing",[])
+                  for found in [TEST_FILE.search(line)] if found})
+    if not tests:
+        return None
+    return dict(next="blocked",tests=tests,checks=sorted(row["name"] for row in rows if row["outside"]),debt=find(binding,tests))
+
+
+def finding_files(storage,digest,*,load=read_plan):
+    """The files a gate finding names: where each unresolved review comment sits, each failing test file, and
+    each file left in conflict. A correction of that finding may change them whatever its plan's scope lists."""
+    try:
+        packet=json.loads(load(storage,digest))
+    except (OSError,ValueError):
+        return []
+    named={row["path"] for row in packet.get("threads",[]) if row.get("path")}
+    named.update(found.group(1) for row in packet.get("checks",[]) for line in row.get("failing",[])
+                 for found in [TEST_FILE.search(line)] if found)
+    named.update(packet.get("files",[]) if packet.get("gate")=="base-moved" else [])
+    return sorted(named)
+
+
 def running(binding,head,*,read=None):
     """Whether a hosted check is still running on `head`."""
     if read is None:
@@ -175,8 +231,9 @@ def parked(state,task):
     check=task.get("completionCheck") or {}
     published=task.get("publication") or {}
     artifact=state.get("actions",{}).get(task.get("artifact")) or {}
-    owed=check.get("next")=="resolve-task-gates" or (check.get("next")=="await-task-checks" and check.get("rerun"))
-    return bool(owed and task.get("stage") not in SETTLED_STAGES and not task.get("active") and published.get("pr")
+    owed=(check.get("next") in {"resolve-task-gates","await-task-blocker"}
+          or (check.get("next")=="await-task-checks" and check.get("rerun")))
+    return bool(owed and not task.get("ownerDecision") and task.get("stage") not in SETTLED_STAGES and not task.get("active") and published.get("pr")
                 and not published.get("merged") and check.get("head")==published.get("head")==artifact.get("head")
                 and any(name in FINDING_GATES for name in check.get("failed",[]))
                 and not (task.get("gateCorrection") or task.get("correction") or task.get("gateDecision")))
@@ -241,7 +298,7 @@ def summary(packet):
 
 
 def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun_failed,comments=thread_comments,
-          reran=None,files=changed_files):
+          reran=None,files=changed_files,find=debt_tasks):
     """The journal changes for a Task whose completion check failed on hosted checks or review threads: wait on a
     re-run, return to development with the finding, or go to the delivery-gate decision once its corrections are
     spent. None when neither gate failed or the Task already has a correction in hand."""
@@ -272,6 +329,21 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
                                              rerun=sorted({row["run"] for row in again}),
                                              failed=result.get("failed",[]),evidence=result.get("evidence"),
                                              outside=sorted(row["name"] for row in again if row["outside"])))
+        real=[row for row in rows if row["real"]]
+        if real and all(row["outside"] for row in real):
+            # The re-runs are spent and every failing test is outside the diff. While an open debt Task owns that
+            # test, this Task waits on it instead of sending its developer after code that is not its own.
+            tests=sorted({found.group(1) for row in real for line in row.get("failing",[])
+                          for found in [TEST_FILE.search(line)] if found})
+            try:
+                debt=find(binding,tests) if tests else []
+            except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError):
+                debt=[]
+            if debt:
+                recorded=list(task.get("answerBlockers",[]))
+                return dict(answerBlockers=recorded+[number for number in debt if number not in recorded],
+                            completionCheck=dict(next="await-task-blocker",head=head,pr=published.get("pr"),blockers=debt,
+                                                 tests=tests,failed=result.get("failed",[]),evidence=result.get("evidence")))
         checks=[{key:row[key] for key in ("name","conclusion","url","step","failing","excerpt","outside")} for row in rows]
     threads=[]
     if "threads" in failed and result.get("evidence"):

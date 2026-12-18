@@ -27,7 +27,9 @@ def read_attribution(area,digest):
     return notes
 
 
-def import_head(area, source, head, *, scope,attribution=None,protected=()):
+def import_head(area, source, head, *, scope,attribution=None,protected=(),beyond=None):
+    """`beyond`, when given, collects the changed files outside `scope` instead of refusing them: the caller hands
+    them to a reviewer for a ruling."""
     base = source["revision"]
     if not isinstance(head, str) or len(head) != len(base) or not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}",head):
         raise Refused("invalid developer head")
@@ -43,8 +45,11 @@ def import_head(area, source, head, *, scope,attribution=None,protected=()):
         if protected and any(protected_path(name,protected) for name in files):
             raise Refused("developer changes include a project-protected path")
         # A scope entry covers itself and, when it names a directory, everything inside it.
-        if any(name not in scope and not any(name.startswith(entry+"/") for entry in scope) for name in files):
-            raise Refused("developer changes exceed the approved plan scope")
+        outside=[name for name in files if name not in scope and not any(name.startswith(entry+"/") for entry in scope)]
+        if outside and beyond is None:
+            raise Refused("developer changes exceed the approved plan scope: "+", ".join(outside[:10]))
+        if outside:
+            beyond.extend(name for name in outside if name not in beyond)
     if dest.exists():
         marker = dest/"process-attribution"
         if (marker.read_text() if marker.exists() else None)!=attribution:

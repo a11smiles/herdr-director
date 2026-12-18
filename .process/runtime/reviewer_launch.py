@@ -246,7 +246,12 @@ def delegate_existing_qa(channel,issue,*,expected=None):
                            "merge the process prepared in "+", ".join(conflict["files"]))
     checks=inspect_pull(binding,pr,head)
     if not pull["draft"] and not checks["pendingChecks"] and checks["checkRollup"] in {"FAILURE","ERROR"}:
-        # QA never starts on a head whose hosted checks failed. The developer corrects it first.
+        # QA never starts on a head whose hosted checks failed. A test that failed outside the diff is run again, or
+        # the PR waits on the debt Task that owns it; any other failure the developer corrects first.
+        from .review_repair import outside_ci_failure
+        settled=outside_ci_failure(channel,binding,issue,pr,head)
+        if settled:
+            return settled
         return dict(next="correct-existing-pr-ci",**identity,checks=checks["checkRollup"],
                     role=cfg["targets"].get("development",{}).get("role"))
     if pull["draft"] or checks["checkRollup"]!="SUCCESS" or checks["pendingChecks"]:

@@ -10,6 +10,11 @@ class SourceChanged(Refused):
     pass
 
 
+
+def closing_line(text):
+    """Whether this is the line that closes a Question, alone or behind the hidden marker the process signs with."""
+    return bool(re.fullmatch(r"Closed \d{4}-\d{2}-\d{2}\.",re.sub(r"\A\s*<!-- process-[a-z-]+:[a-f0-9]{64} -->\s*","",text).strip()))
+
 def verify_source(repository,head,ref):
     if (not isinstance(ref,dict) or set(ref)!={"path","blob","quote"} or not isinstance(ref["path"],str)
             or not re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}",str(ref["blob"]))
@@ -256,10 +261,10 @@ def question_routes(native,assessment,criteria,feature,owner):
         cited=(isinstance(answer,dict) and set(answer)-{"incorporated"}=={"comment","quote"}
                and type(answer["comment"])==int and description(answer["quote"])
                and answer["quote"] in comments.get(answer["comment"],"")
-               and not re.fullmatch(r"Closed \d{4}-\d{2}-\d{2}\.",answer["quote"].strip()))
+               and not closing_line(answer["quote"]))
         if not q["resolved"] or not cited:
             failures.append(dict(issue=n,reason="applicable Question needs a recorded owner answer and resolution"))
-            prior=[i for i,body in comments.items() if not re.fullmatch(r"Closed \d{4}-\d{2}-\d{2}\.",body.strip())]
+            prior=[i for i,body in comments.items() if not closing_line(body)]
             if prior:
                 routes.append(dict(issue=n,parent=q["parent"],criteria=applies,role="business-analyst",
                                    comments=prior,next="reconcile-owner-response"))

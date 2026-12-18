@@ -1106,8 +1106,12 @@ async function harnessContext() {
 // process resolves in .process/runtime/context_meter.py). A folder that is a link or belongs to someone else is ignored.
 // A mod's `fs` reads only inside the roots Herdr grants it, and the temp directory is outside them all, so a
 // shell lists the folder instead: one `<name>.json<TAB><its one line of JSON>` per file.
+// Each listing also stamps CONTEXT_PANEL_ACK in that folder. The process keeps its own copies in Herdr's context folder
+// until that stamp is fresh: only a panel that is really running this code, not a file that names it, ends them.
+// The script's one argument replaces the temp directory; only the tests pass it.
 export const CONTEXT_TEMP_DIR = "herdr-context";
-export const CONTEXT_TEMP_FILES = `d=$( (getconf DARWIN_USER_TEMP_DIR || /usr/bin/getconf DARWIN_USER_TEMP_DIR) 2>/dev/null); d="\${d:-\${TMPDIR:-/tmp}}"; d="\${d%/}/${CONTEXT_TEMP_DIR}"; [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || exit 0; for f in "$d"/*.json; do [ -f "$f" ] && [ ! -L "$f" ] || continue; printf '%s\\t' "\${f##*/}"; head -c 4096 "$f" | tr -d '\\n'; echo; done`;
+export const CONTEXT_PANEL_ACK = ".panel-reads";
+export const CONTEXT_TEMP_FILES = `d="\${1:-}"; [ -n "$d" ] || d=$( (getconf DARWIN_USER_TEMP_DIR || /usr/bin/getconf DARWIN_USER_TEMP_DIR) 2>/dev/null); d="\${d:-\${TMPDIR:-/tmp}}"; d="\${d%/}/${CONTEXT_TEMP_DIR}"; [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || exit 0; for f in "$d"/*.json; do [ -f "$f" ] && [ ! -L "$f" ] || continue; printf '%s\\t' "\${f##*/}"; head -c 4096 "$f" | tr -d '\\n'; echo; done; a="$d/${CONTEXT_PANEL_ACK}"; [ -L "$a" ] || : > "$a"`;
 
 // One fresh numeric reading into `next`; where the terminal already has one, the newer `at` wins.
 function keepReading(next, name, text) {

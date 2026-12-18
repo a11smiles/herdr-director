@@ -260,7 +260,11 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
                 raise Refused("PR attribution differs after readback")
         if assess is not None and not initial.get("malformed"):
             # The process writes the assessed fields itself, from the matrix and the recorded review verdicts.
-            if assess(state,issue,trusted,pr,head,initial,pull["body"],fence):
+            written=assess(state,issue,trusted,pr,head,initial,pull["body"],fence)
+            if isinstance(written,dict):
+                # The recorded risk verdict is about files this pull request does not change: its reviewer is asked again.
+                return dict(written,pr=pr,head=head)
+            if written:
                 return dict(next="await-task-checks",pr=pr,head=head,checks=["pr-metadata"])
         def correction():
             sticky=comment(trusted,pr)

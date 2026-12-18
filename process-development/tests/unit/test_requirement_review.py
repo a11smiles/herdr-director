@@ -174,6 +174,10 @@ class RequirementReviewTests(unittest.TestCase):
         q["ownerComments"]=original
         route=route_for_question()
         self.assertEqual((route["role"],route["comments"],route["next"]),("business-analyst",[10],"reconcile-owner-response"))
+        # the closing line is no owner reply, whether typed or posted by the process behind its hidden marker
+        q["ownerComments"]=[*original,dict(id=11,body="Closed 2026-12-18."),
+                            dict(id=12,body="<!-- process-question-review:"+"f"*64+" -->\nClosed 2026-12-18.")]
+        self.assertEqual(route_for_question()["comments"],[10])
 
     def test_conflicts_require_distinct_current_citations_and_identify_every_affected_issue(self):
         self.ctx["checkConflicts"]=True

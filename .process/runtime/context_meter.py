@@ -4,9 +4,9 @@ An ordinary Claude session tells the panel from its status line, but a hosted wo
 and user setting off, so nothing reports a lead, developer, reviewer or filing architect. This reads each hosted
 Claude's own session log on this computer and writes `<terminal>.json` ({"pct", "at", "source", ...}) with the
 status line's arithmetic: the last assistant turn's input, cache-read and cache-creation tokens over the model's
-window. The file goes to `herdr-context` in the user's private temp folder, which the panel reads. A panel
-installed before it learned that folder reads only Herdr's own `director/context`, so until the installed panel
-names the temp folder the same file is written there too, and removed once it does. Codex workers need nothing
+window. The file goes to `herdr-context` in the user's private temp folder, which the panel reads. Until the
+running panel shows that it reads that folder, by stamping it each time it lists it, the same file is written to
+Herdr's own `director/context` too; those copies are removed while the stamp is fresh. Codex workers need nothing
 here: the panel's own helper finds their host process and session log."""
 import json
 import os
@@ -24,7 +24,8 @@ WRAPPER="/worker-kit/runtime/hosted_worker.py"
 TAIL=400_000
 SMALL,LARGE=200_000,1_000_000
 TEMP_NAME="herdr-context"
-MARKER="CONTEXT_TEMP_FILES"
+ACK=".panel-reads"
+ACK_FRESH=180
 FAILURES=(OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError)
 
 
@@ -39,12 +40,17 @@ def panel_folder(env=None):
     return folder if folder.is_dir() else None
 
 
-def panel_reads_temp(env=None):
-    """Whether the installed panel already reads the temp folder: its source names it."""
+def panel_reads_temp(folder,now=time.time):
+    """Whether a running panel is reading the temp folder: each time it lists the folder it stamps this file there.
+
+    A panel file that names the folder proves nothing, since Herdr may still be running the copy it loaded earlier.
+    Only the stamp does, so the copies in Herdr's own folder end when the panel in use really reads this one and
+    come back whenever it stops."""
     try:
-        return MARKER in (herdr_home(env)/"mods"/"director"/"lib"/"store.js").read_text(errors="replace")
+        found=os.lstat(folder/ACK)
     except OSError:
         return False
+    return stat.S_ISREG(found.st_mode) and found.st_uid==os.getuid() and 0<=now()-found.st_mtime<ACK_FRESH
 
 
 def temp_folder(run=subprocess.run,platform=None):
@@ -191,14 +197,16 @@ def sweep(seen,*,env=None,run=subprocess.run,now=time.time,sessions=hosted_sessi
 
     `seen` is this meter's memory between sweeps: the windows it learned, and whether the interim copies are gone."""
     folder=temp(run)
-    folders=[folder] if private_folder(folder) else []
+    private=private_folder(folder)
+    folders=[folder] if private else []
     panel=panel_folder(env)
-    if panel is not None and panel_reads_temp(env):
+    if panel is not None and private and panel_reads_temp(folder,now):
         if not seen.get("interim-removed"):
             remove_interim(panel)
             seen["interim-removed"]=True
     elif panel is not None:
         folders.append(panel)
+        seen["interim-removed"]=False
     if not folders:
         return {}
     written={}

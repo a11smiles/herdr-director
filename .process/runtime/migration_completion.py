@@ -14,6 +14,36 @@ from .pull_review import inspect_pull, review_checkout, review_packet, task_evid
 from .task_completion import DeliveryCheckFailed, failed_completion_gates, task_status, write_status
 
 
+# What an inventory entry holds about one measured head of its PR.
+MEASURED=("planGate","delivery","verifyCompletion","completionCheck","completionSource","completionCheckedAt","verificationRefusal")
+REFUSALS=3
+
+
+def note_refusal(store,fence,key,entry,reason,*,log=None):
+    """Count a verification that was refused for the same reason. It is said once; after REFUSALS cycles it is the
+    lead's step, and it is said once more that it was handed over. Counting stops there."""
+    prior=entry.get("verificationRefusal") or {}
+    count=prior.get("count",0)+1 if prior.get("reason")==reason else 1
+    if count>REFUSALS:
+        return count
+    say=log or (lambda text:print(text,file=sys.stderr,flush=True))
+    try:
+        tip,state=fence()
+        state["migrationInventory"][key]["verificationRefusal"]=dict(reason=reason,count=count,head=entry.get("head"))
+        store.append(tip,state)
+    except Conflict:
+        return count
+    except Refused:
+        # The entry moved or its owner changed under the measurement: nothing is counted against the entry.
+        say(f"Existing Task #{key} verification pending: {reason}")
+        return count
+    if count==1:
+        say(f"Existing Task #{key} verification pending: {reason}")
+    elif count==REFUSALS:
+        say(f"Existing Task #{key} verification refused {REFUSALS} times ({reason}): it is now its lead's step")
+    return count
+
+
 def eligible(pull):
     gate, delivery = pull.get("planGate") or {}, pull.get("delivery") or {}
     planned = gate.get("approved") and gate.get("scope") and gate.get("conforms")
@@ -21,8 +51,10 @@ def eligible(pull):
     return ((planned or gate.get("reason")=="no-record")
             and delivery.get("criteria",0)>0 and delivery.get("missingQa")==[]
             and delivery.get("qaWithoutExactHead")==[] and delivery.get("criterionProblems")==[]
-            and delivery.get("reviewedHead") and delivery.get("unresolved")==[] and delivery.get("pendingChecks")==[]
-            and delivery.get("mergeable")=="MERGEABLE")
+            and delivery.get("reviewedHead") and delivery.get("pendingChecks")==[])
+    # Open review threads and a conflict with the default branch do not end the handoff: the completion measures
+    # both as failed gates, and each has an owner (the developer's prepared merge, the security pass that closes
+    # advisory threads). Leaving them out here left a QA-approved PR with nobody owning its next step.
 
 
 def complete_existing(binding, issue, pull, storage, fence, *, measure=review_packet, inspect=inspect_pull,
@@ -255,7 +287,20 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
             pull=next((p for p in saved["inventory"]["pulls"] if p["state"]=="OPEN"),None)
             if pull is None:
                 continue
-            if (saved["inventory"]["issue"],pull["pr"],pull["head"])!=(int(key),entry["pr"],entry["head"]):
+            if (saved["inventory"]["issue"],pull["pr"])==(int(key),entry["pr"]) and pull["head"]!=entry["head"]:
+                # The registered head moved after this measurement was archived (a published correction, a push).
+                # The old measurement is dropped, and the new head is reviewed and registered from its own.
+                tip,state=fence()
+                for name in MEASURED:
+                    state["migrationInventory"][key].pop(name,None)
+                try:
+                    store.append(tip,state)
+                except Conflict:
+                    continue
+                print(f"Existing Task #{key} was measured on {pull['head'][:12]} and its PR is at {str(entry['head'])[:12]}: "
+                      "the old measurement is dropped and the new head is measured again",file=sys.stderr,flush=True)
+                continue
+            if (saved["inventory"]["issue"],pull["pr"])!=(int(key),entry["pr"]):
                 raise Refused("migration archive differs from registered task")
             from .issue_team import adopted_qa_recheck
             recheck=adopted_qa_recheck(snapshot,int(key),entry)
@@ -273,13 +318,14 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
             outcome=complete(binding,int(key),pull,archive,fence)
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
             # Recovery must retry an interrupted status write even if the issue and PR timestamps did not change.
-            print(f"Existing Task #{key} verification pending: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
+            note_refusal(store,fence,key,entry,f"{type(error).__name__}: {error}")
             continue
         for _ in range(8):
             try:
                 tip,state=fence()
                 state["migrationInventory"][key].update(completionCheck=outcome,completionSource=entry["evidence"],
                                                         completionCheckedAt=int(time.time()))
+                state["migrationInventory"][key].pop("verificationRefusal",None)
                 if returned:
                     state["migrationInventory"][key]["gateRechecked"]=returned
                 store.append(tip,state)

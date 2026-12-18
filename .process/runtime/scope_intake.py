@@ -169,6 +169,7 @@ class _Intake:
     refresh_pr=None
     blockers=None
     repair=None
+    seated=frozenset()
 
     def passes(self,issue,reason):
         """Remember why selection moved past a Task, for the selection log."""
@@ -215,7 +216,8 @@ def delivery_fields(cutoff,receipt,pull,task,issue):
         receipt["planGate"] = pull["planGate"]
     receipt["delivery"] = dict(missingQa=delivery["missingQa"], qaWithoutExactHead=delivery["qaWithoutExactHead"],
                                openThreads=len(delivery["unresolved"]), checks=delivery["checkRollup"],
-                               reviewedHead=delivery["reviewedHead"], draft=delivery["draft"])
+                               reviewedHead=delivery["reviewedHead"], draft=delivery["draft"],
+                               **({"mergeable":delivery["mergeable"]} if delivery.get("mergeable") else {}))
 
 
 def inventory_receipt(ctx,row,task,criteria,inventory,report):
@@ -442,6 +444,10 @@ def unready_gaps(ctx,issue):
 def consider_row(ctx,row):
     """Decide one queued Task: a result to return, or None to move on to the next row."""
     issue=row["issue"]
+    if issue in ctx.seated:
+        # Its lead is at work in this epoch: selecting it again starts nothing and hides the next startable Task.
+        ctx.passes(issue,"its team is already at work")
+        return None
     try:
         try:
             task,criteria=ctx.observe(ctx.binding,row)
@@ -549,8 +555,9 @@ def selection_log(ctx,result,*,emit=None):
     """Say what selection decided: the Task it selected and its route, and each Task it moved past and why.
     The same decision is said once, however often selection runs."""
     queue=ctx.queue
-    if queue.get("filtered"):
-        # A selection narrowed to named Tasks is a repair or a refill of one Task, not the project's next choice.
+    if queue.get("filtered") or ctx.refresh_pr:
+        # A selection narrowed to named Tasks is a repair or a refill of one Task, and one made to measure an existing
+        # PR again is a readback: neither is the project's next choice, and neither is logged as one.
         return result
     rows={row["issue"]:row for field in ("others","existing","issues") for row in queue.get(field,[])}
     titles=queue.get("titles",{})
@@ -623,6 +630,10 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
     imported=import_finished_merge(ctx)
     if imported:
         return imported
+    if blockers is not None and not queue.get("filtered") and refresh_pr is None and repair_issue is None:
+        # The project's own next choice is never a Task whose team is already seated.
+        from .director import teamed_issues
+        ctx.seated=frozenset(teamed_issues(initial))
     from .owner_park import parked
     def waiting(result):
         # A reconciled existing PR that still waits for its owner is never handed a team: the scan goes on.

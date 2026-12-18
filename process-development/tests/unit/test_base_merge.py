@@ -334,7 +334,7 @@ class SettlementTests(unittest.TestCase):
         from kit.runtime import worker_receipts
         area = Path(project.cfg["witness"]).parent/"area"
         seen = {}
-        def import_head(area, source, head, *, scope, attribution=None, protected=()):
+        def import_head(area, source, head, *, scope, attribution=None, protected=(), beyond=None):
             seen.update(source=source, scope=list(scope))
         with patch.object(worker_receipts, "read_plan", return_value=b"plan"), patch.object(worker_receipts, "extract_scope", return_value=["src"]), \
                 patch.object(worker_receipts, "import_head", import_head), patch("kit.runtime.instruction_sources.protected_files", return_value=()), \

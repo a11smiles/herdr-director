@@ -241,8 +241,20 @@ def verify_worker_head(cfg, area, state, action, head, attribution=None):
     else:
         merge = None
     from .instruction_sources import protected_files
+    beyond = None
+    if action.get("gateEvidence") and not action.get("repairPr") and not merge:
+        # A correction the process dispatched for a failed delivery gate may reach the files its finding names, whatever
+        # the plan's scope says. Anything else it changes is not refused unseen: it is recorded on the turn, and
+        # the conformance reviewer rules whether the finding needed it.
+        from .gate_findings import finding_files
+        scope = [*scope,*finding_files(witness_area(cfg,".pr-evidence"),action["gateEvidence"])]
+        beyond = []
     import_head(area, source, head, scope=scope,attribution=attribution,
-                protected=protected_files(cfg))
+                protected=protected_files(cfg),**({} if beyond is None else dict(beyond=beyond)))
+    if beyond:
+        action["outOfPlan"] = sorted(beyond)
+    else:
+        action.pop("outOfPlan",None)
     if merge:
         left = unresolved(area/("verified-"+head+".git"),head,merge["files"])
         if left:
@@ -546,8 +558,11 @@ def record_repair_publication(store, state, action, action_id, publication):
         if (publication=="published" and prior and
                 (prior.get("pr"),prior.get("head"))==(saved.get("repairPr"),saved.get("inputHead"))):
             prior["head"]=saved["head"]
-            prior.pop("planGate",None)
-            prior.pop("delivery",None)
+            # The process moved the head itself: everything measured on the old head goes with it, so the new head
+            # is reviewed and its completion measured from a new registration, never checked against the old archive.
+            from .migration_completion import MEASURED
+            for name in MEASURED:
+                prior.pop(name,None)
         try:
             store.append(tip, current)
             return
@@ -684,6 +699,49 @@ def reconsider_refused_proof(cfg, store, area, action_id, *, clock=time.time, se
                 "A valid proof for this action when the check cannot run here: "+json.dumps(example["unavailable"],separators=(",",":")))
     publish_grant_reply(note,dict(refused,reason=reason,example=example))
     return "told" if tell_worker(cfg,state,action_id,refusal_text(reason,example),send=send,observe=observe) else "recorded"
+
+
+RECEIPT_REFUSALS = 3
+
+
+def note_receipt_refusal(cfg, store, seen, action_id, text, *, send=None, observe=None):
+    """Count a worker receipt refused for the same reason and return the lines to log. The refusal is said once and
+    its worker is told once while its terminal lives. After RECEIPT_REFUSALS cycles it is recorded on the action,
+    where it becomes its lead's step, and that is said once. Nothing is said after that."""
+    from .journal import Conflict
+    prior = seen.get(action_id)
+    count = prior[1]+1 if prior and prior[0]==text else 1
+    seen[action_id] = (text,count)
+    if store is None:
+        # A collector with no journal still says the refusal once; it has no worker to tell and nowhere to record.
+        return [f"Worker receipt pending {action_id} {text}"] if count==1 else []
+    if count==1:
+        try:
+            _,state = store.read()
+            action = (state or {}).get("actions",{}).get(action_id) or {}
+            if action.get("terminal") and text.startswith("Refused "):
+                from .herdr import launch_info,worker_launch_parent
+                info = (observe or launch_info)(action_id,worker_launch_parent(state,action_id),cfg.get("worktree"))
+                if info and info.get("state")=="live" and info.get("address")==action["terminal"]:
+                    (send or notify_worker)(action["terminal"],"The process refused your handoff: "+text[len("Refused "):]
+                                            +". Correct it and settle again, or say in your report why it must stand.")
+        except (OSError,RuntimeError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+            pass
+        return [f"Worker receipt pending {action_id} {text}"]
+    if count!=RECEIPT_REFUSALS or not text.startswith("Refused "):
+        return []
+    for _ in range(8):
+        tip,state = store.read()
+        action = (state or {}).get("actions",{}).get(action_id)
+        if not action or action["status"]=="settled":
+            return []
+        action["receiptRefusal"] = dict(reason=text[len("Refused "):],count=count)
+        try:
+            store.append(tip,state)
+            return [f"Worker receipt {action_id} refused {count} times ({text}): it is now its lead's step"]
+        except Conflict:
+            continue
+    return []
 
 
 def return_settlement(cfg, store, area, action_id, reason, *, send=None, observe=None, example=None):
@@ -872,8 +930,9 @@ class ReceiptCollector:
                 self.retry_after[action_id] = now + 30
                 # A refusal is worded by the process itself and names the cause.
                 # One write, so nothing else printed at the same moment lands inside the line.
-                print(" ".join(["Worker receipt pending", action_id, type(error).__name__,
-                                *([str(error)[:400]] if isinstance(error, Refused) else [])]), file=sys.stderr, flush=True)
+                text = " ".join([type(error).__name__, *([str(error)[:400]] if isinstance(error, Refused) else [])])
+                for line in note_receipt_refusal(self.cfg, self.store, self.__dict__.setdefault("refused", {}), action_id, text):
+                    print(line, file=sys.stderr, flush=True)
             if self.store is not None and not settled.exists() and now >= self.idle_check.get(action_id, 0):
                 self.idle_check[action_id] = now + 60
                 try:

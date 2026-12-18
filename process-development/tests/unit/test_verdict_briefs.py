@@ -22,7 +22,7 @@ class VerdictBriefTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             task = dict(artifact="dev", started=dict(head="b" * 40))
             reviewer, measured = launched("conformance", scratch, task=task)
-            measured.assert_called_once_with("repo", "b" * 40, "rev")
+            measured.assert_called_once_with("repo", "b" * 40, "rev", known=[None])
             for text in ("The risk matrix gives the floor R1", "settle approved <risk.json>", "level one of R1, R2, R3"):
                 self.assertIn(text, reviewer.brief)
             self.assertEqual(reviewer.mocks["issue_grant"].call_args.kwargs["risk"], FLOOR)

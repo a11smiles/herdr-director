@@ -44,6 +44,10 @@ def closed_stage(state,issue,entry):
     if any(row["issue"]==issue and row["stage"] in WORK and row["status"]!="settled" and row.get("epoch")==state["epoch"]
            for row in state["actions"].values()):
         return None
+    if referred(state,issue,entry,"development"):
+        # A correction of this head that its developer referred (failed hosted checks it cannot correct in scope, a
+        # merge that needs a product decision) has no further turn to take, whatever stage the head needs next.
+        return "development"
     stage=needed_stage(state,issue,entry)
     if not stage:
         return None
@@ -56,6 +60,11 @@ def referred(state,issue,entry,stage):
     """Whether the developer referred the correction of this PR head without a change, which no further turn resolves."""
     history=state.get("stages",{}).get(f"{issue}/{stage}",[])
     last=state["actions"][history[-1]] if history else {}
+    measured=entry.get("ciFailure") or {}
+    if last.get("ciRejection") and not (measured.get("head")==entry.get("head") and measured.get("outside") is False):
+        # A hosted check the developer referred is the owner's only once the process measured the failure as the
+        # pull request's own. A test failing outside the diff is run again or waits on its debt Task instead.
+        return False
     return (stage=="development" and last.get("status")=="settled" and last.get("disposition")=="referred-to-owner"
             and (last.get("repairPr"),last.get("inputHead"))==(entry.get("pr"),entry.get("head")))
 
@@ -181,7 +190,8 @@ def _write(store,snapshot,enabled,key,entry,change):
     return False
 
 
-def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=live_head,clock=time.time,ask=ask_owner):
+def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=live_head,clock=time.time,ask=ask_owner,
+                   state_of=None):
     """Park each existing PR that has no turns left, tell its owner once, and resume one whose head moved."""
     changed=False
     for key,entry in snapshot.get("migrationInventory",{}).items():
@@ -192,6 +202,20 @@ def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=li
         try:
             if parked(entry):
                 own=entry["ownerDecision"]
+                if own.get("waitsOnTasks"):
+                    # Held on the debt Task that owns a failing test: nobody is asked, and it resumes by itself.
+                    if clock()-own.get("checkedAt",own["at"])>=300:
+                        from .tracker import query
+                        left=[number for number in own["waitsOnTasks"]
+                              if (state_of or (lambda number:query(["api",f"repos/{binding['slug']}/issues/{number}"]).get("state")))(number)=="open"]
+                        def release(state,live):
+                            if left:
+                                live["ownerDecision"].update(waitsOnTasks=left,checkedAt=int(clock()))
+                            else:
+                                resume_turns(state,issue,live)
+                                live["ciFailure"]=dict(head=entry["head"],outside=True,landed=True)
+                        changed|=_write(store,snapshot,enabled,key,entry,release)
+                    continue
                 if not own.get("noticed"):
                     post(binding,issue,notice(entry,own,snapshot["actions"].get(own.get("rejection"))))
                     changed|=_write(store,snapshot,enabled,key,entry,lambda state,live:live["ownerDecision"].update(noticed=True))

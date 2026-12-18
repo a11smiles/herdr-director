@@ -231,6 +231,15 @@ def collapse(state):
         if rows and "questions" not in rows[0][1]:
             rows[0][1]["questions"]=answered_numbers(state,issue)
             changed=True
+        for identity,item in rows:
+            if (item["status"]=="ready-to-file" and item.get("reports") and not item.get("numbers") and not item.get("number")
+                    and "resession" not in item):
+                # Its session was asked for one Task although the reports name several pieces of work: it runs again
+                # under the brief that files every Task the answer needs.
+                item.update(status="awaiting-architect",resession=[key for key,row in state.get("actions",{}).items()
+                            if row.get("stage")=="backlog-filing" and row.get("cause")==identity])
+                item.pop("assessment",None)
+                changed=True
         keep=next((row for row in rows if row[0] in busy or row[1]["status"]!="awaiting-architect"),rows[0] if rows else None)
         for identity,item in rows:
             if identity!=keep[0] and item["status"]=="awaiting-architect" and identity not in busy:
@@ -267,7 +276,19 @@ def answered_tasks(state):
         if (row.get("applied") and row.get("answer") and task and task.get("stage") not in FINISHED
                 and str(row["issue"]) not in state.get("landedTasks",{})):
             found.add(int(row["issue"]))
+    for key,task in state.get("tasks",{}).items():
+        # A Task held on the debt Task that owns a test failing outside its diff waits and resumes the same way.
+        if (task.get("completionCheck") or {}).get("next")=="await-task-blocker" and task.get("answerBlockers") and (
+                task.get("stage") not in FINISHED and key not in state.get("landedTasks",{})):
+            found.add(int(key))
     return found
+
+
+def blocker_reason(numbers):
+    names=" and ".join(f"Task #{number}" for number in numbers)
+    if len(numbers)==1:
+        return names+" blocks it and is delivered first. This Task resumes by itself after that"
+    return names+" block it and are delivered first. This Task resumes by itself after the last of them"
 
 
 def hold_on_tasks(state,issue,task,blockers,now):
@@ -292,10 +313,9 @@ def hold_on_tasks(state,issue,task,blockers,now):
     if not blockers or (own and own["waitsOnTasks"]==blockers) or (not own and (task.get("stage")=="owner-decision" or task.get("active"))):
         return False
     stage=own["resume"] if own else task["stage"]
-    names=" and ".join(f"Task #{number}" for number in blockers)
     receipt=hashlib.sha256(canonical([state["project"],issue,"blocker-hold",blockers])).hexdigest()
     task["ownerDecision"]=dict(stage=stage,resume=stage,receipt=receipt,ask=False,at=now,waitsOnTasks=blockers,
-                               reason=f"{names} blocks it and is delivered first. This Task resumes by itself after that")
+                               reason=blocker_reason(blockers))
     return park(state,issue,task)
 
 
@@ -440,22 +460,36 @@ SCOPE_REPORT=("When the owner's answer needs work outside this Task's written sc
               "the missing outcome, observed saying what the answer requires, in which layer and area, and why this "
               "Task's scope excludes it, and outcome giving the one verifiable result the missing work must reach. The "
               "process files that work as its own Task, links it as a blocker and holds this Task until it is delivered.")
+SCOPE_TASKS=5
 SCOPE_BRIEF=("Read /run/process-grant/packet.json and the project's issue templates. The product owner's answer in "
-             "answerScope.answers needs work outside the written scope of the Task in answerScope.task; observation says "
-             "what is missing. First read answerScope.requirement.tasks, answerScope.shortlisted (the open Tasks closest "
-             "to the report, in full) and the titles of every open Task in answerScope.openTasks: when an open Task "
-             "already covers the missing outcome, in any words, file nothing and submit settle approved <filing.json> "
-             "holding finding, existing (that Task's number) and why (one line saying what in it covers the outcome). "
-             "Otherwise write one Task for the missing outcome, to be filed under the Requirement in "
-             "answerScope.requirement: submit settle approved <filing.json> with finding, milestone, labels and task "
-             "{title, body}. Use the normal Task body template with the layer and area the work belongs to and its "
-             "observable acceptance criteria, quote the owner's answer and cite the Question and the Task. The broker "
-             "computes placement and links the new Task as a blocker of the Task. Supply no iteration and no issue "
-             "numbers as blockers. When answerScope.requirement.full is true that Requirement takes no more Tasks and is "
-             "never changed: submit instead finding, feature (answerScope.feature), milestone, labels including debt, "
-             "requirement {title, body} and tasks [{title, body}], each with one observable criterion and @requirement "
-             "for the new parent number in the Task bodies. When the answer needs nothing outside the Task after all, submit finding and "
-             "notFiled, a one-line reason. Always settle: never stop to ask and never wait for a decision.")
+             "answerScope.answers needs work outside the written scope of the Task in answerScope.task. observation and "
+             "every report in answerScope.alsoReported say what is missing: workers reported it several times and the "
+             "reports may name different pieces of work, in different layers. Decide the complete set of outcomes the "
+             "answer needs that the Task itself does not deliver. First read answerScope.requirement.tasks, "
+             "answerScope.shortlisted (the open Tasks closest to the report, in full) and the titles of every open Task "
+             "in answerScope.openTasks. When open Tasks already cover every missing outcome, in any words, file nothing "
+             "and submit settle approved <filing.json> holding finding, existing (the number of the Task that covers "
+             "it) and why (one line saying what in it covers the outcome). Otherwise submit settle approved "
+             "<filing.json> with finding, milestone, labels and tasks: a list of one to five Tasks [{title, body, "
+             "labels, after}], one for each missing outcome no open Task covers. Each Task is one independently "
+             "deliverable outcome in one layer with its own observable acceptance criteria, in the normal Task body "
+             "template with the layer and area the work belongs to; it quotes the owner's answer and cites the Question "
+             "and the Task. labels is optional and gives that Task's own labels when they differ from the filing's. "
+             "List the Tasks in the order they must be delivered: when a Task cannot start until earlier Tasks of your "
+             "list are done, give it after: [their positions, counted from 1]. The broker files them under the "
+             "Requirement in answerScope.requirement, links each as a blocker of the Task and holds the Task until all "
+             "are delivered. Supply no iteration and no issue numbers as blockers. That Requirement takes "
+             "answerScope.requirement.room more Tasks and is never changed. When your Tasks do not fit, or "
+             "answerScope.requirement.full is true, submit instead finding, feature (answerScope.feature), milestone, "
+             "labels including debt, requirement {title, body} and tasks [{title, body}], each with one observable "
+             "criterion and @requirement for the new parent number in the Task bodies. When the answer needs nothing "
+             "outside the Task after all, submit finding and notFiled, a one-line reason. Always settle: never stop to "
+             "ask and never wait for a decision.")
+
+
+def scope_tasks(spec):
+    """The Tasks of a scope filing, in filing order. An earlier filing gave a single Task."""
+    return spec["tasks"] if "tasks" in spec else [spec["task"]] if "task" in spec else []
 
 
 def scope_report(state,issue,observation):
@@ -488,14 +522,17 @@ def scope_packet(cfg,state,binding,item,*,read=None,size=None):
     feature=read(["api",f"{base}/issues/{parent['number']}/parent"]).get("number")
     report=json.loads(read_plan(Path(cfg["witness"]).with_suffix(".incidental-evidence"),item["digest"]))
     close=shortlist(" ".join(str(value) for value in report.values()),opened)
+    measured=size(binding,parent["number"],adding="new")
+    measured=dict(overLimit=bool(measured["overLimit"]),proposedCount=measured.get("proposedCount",1))
     return dict(task=shown(read(["api",f"{base}/issues/{issue}"])),feature=feature,
-                requirement=dict(shown(parent),full=bool(size(binding,parent["number"],adding="new")["overLimit"]),
+                requirement=dict(shown(parent),full=measured["overLimit"],room=max(0,11-measured["proposedCount"]),
                                  tasks=[dict(shown(row),state=row["state"]) for row in children]),
                 questions=[dict(title=row["title"],body=row["body"]) for row in questions],
                 answers=answers_for(cfg,state,issue),
                 openTasks=[dict(number=row["number"],title=row["title"]) for row in opened],
-                alsoReported=[json.loads(read_plan(Path(cfg["witness"]).with_suffix(".incidental-evidence"),digest))
-                              for digest in item.get("reports",[])[:5]],
+                alsoReported=list({" ".join(row["title"].split()).casefold():row for row in
+                                   (json.loads(read_plan(Path(cfg["witness"]).with_suffix(".incidental-evidence"),digest))
+                                    for digest in item.get("reports",[])[:40])}.values())[:8],
                 shortlisted=[shown(row,12000) for row in opened if row["number"] in close])
 
 
@@ -509,7 +546,7 @@ def shortlist(text,tasks,limit=8):
 
 
 def verify_scope(packet,action,spec,outcome):
-    """A scope filing names an open Task that already covers the outcome, or gives one Task to file."""
+    """A scope filing names an open Task that already covers the outcome, or gives the Tasks to file."""
     scope,context=packet["answerScope"],packet["context"]
     if outcome!="approved" or not isinstance(spec,dict) or spec.get("finding")!=packet["finding"] or action["cause"]!=spec["finding"]:
         raise Refused("the filing must settle approved and name its finding")
@@ -518,18 +555,31 @@ def verify_scope(packet,action,spec,outcome):
                 or not spec["why"].strip() or len(spec["why"])>400):
             raise Refused("existing must be the number of an open Task in answerScope.openTasks, with a one-line why")
         return
-    task=spec.get("task")
+    tasks=spec.get("tasks")
     if scope["requirement"].get("full"):
-        raise Refused("the Requirement is full: file a new Requirement with its Task, or name an existing Task")
-    if (set(spec)!={"finding","milestone","labels","task"} or not isinstance(task,dict) or set(task)!={"title","body"}
-            or any(not isinstance(task[key],str) or not task[key].strip() for key in task) or "\n" in task["title"].strip()
+        raise Refused("the Requirement is full: file a new Requirement with its Tasks, or name an existing Task")
+    if (set(spec)!={"finding","milestone","labels","tasks"} or not isinstance(tasks,list) or not 1<=len(tasks)<=SCOPE_TASKS
             or spec["milestone"] not in context["milestones"] or not isinstance(spec["labels"],list) or not spec["labels"]
             or not set(spec["labels"])<=set(context["labels"])):
-        raise Refused("the filing needs finding, a registered milestone and labels, and task {title, body}")
+        raise Refused(f"the filing needs finding, a registered milestone and labels, and tasks: one to {SCOPE_TASKS} of {{title, body}}")
+    room=scope["requirement"].get("room")
+    if room is not None and len(tasks)>room:
+        raise Refused(f"the Requirement takes only {room} more Tasks: file a new Requirement with its Tasks instead")
     import runpy
     parser=runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/criteria.py"))
-    if not parser["parse"](task["body"]):
-        raise Refused("the Task body needs its acceptance criteria in the normal template")
+    for position,task in enumerate(tasks,1):
+        after=task.get("after",[]) if isinstance(task,dict) else None
+        labels=task.get("labels",spec["labels"]) if isinstance(task,dict) else None
+        if (not isinstance(task,dict) or set(task)-{"after","labels"}!={"title","body"}
+                or any(not isinstance(task[key],str) or not task[key].strip() for key in ("title","body"))
+                or "\n" in task["title"].strip() or not isinstance(labels,list) or not labels
+                or not set(labels)<=set(context["labels"]) or not isinstance(after,list) or len(set(map(repr,after)))!=len(after)
+                or any(type(n)!=int or not 1<=n<position for n in after)):
+            raise Refused(f"Task {position} needs title, body, registered labels when given, and after listing earlier positions")
+        if not parser["parse"](task["body"]):
+            raise Refused(f"the body of Task {position} needs its acceptance criteria in the normal template")
+    if len({" ".join(task["title"].split()).casefold() for task in tasks})!=len(tasks):
+        raise Refused("each Task of the filing is a different outcome with its own title")
 
 
 def file_scope(cfg,store,binding,identity,enabled,*,write=None,child=None,link=None,read=None):
@@ -552,18 +602,45 @@ def file_scope(cfg,store,binding,identity,enabled,*,write=None,child=None,link=N
         from .pull_review import review_checkout
         with review_checkout(binding) as source:
             return advance_filing(cfg,store,source,identity,enabled)
-    number=spec.get("existing") or item.get("number")
-    if not number:
+    if spec.get("existing"):
+        block_on(store,snapshot,enabled,binding,identity,issue,[spec["existing"]],link)
+        return spec["existing"]
+    tasks=scope_tasks(spec)
+    numbers=list(item.get("numbers",[]))[:len(tasks)]
+    if len(numbers)<len(tasks):
         parent=read(["api",f"repos/{binding['slug']}/issues/{issue}/parent"])["number"]
-        number=(child or filing_child)(binding,parent,spec["task"]["body"])
-        if not number:
-            from .pull_review import review_checkout
-            with review_checkout(binding) as source:
-                number=(write or file_native)(source,identity,dict(milestone=spec["milestone"],labels=spec["labels"]),"Task",
-                                             parent,spec["task"])
-        change(store,snapshot,enabled,lambda state:not state["incidentalFindings"][identity].update(number=number))
-    block_on(store,snapshot,enabled,binding,identity,issue,[number],link)
-    return number
+        # The Tasks are needed for a criterion of a Task already under work, so they may join a Requirement of the
+        # current iteration: the record of which Requirement they were assessed for is what the creation checks.
+        change(store,snapshot,enabled,lambda state:not state["incidentalFindings"][identity].update(scopeParent=parent))
+        for task in tasks[len(numbers):]:
+            number=(child or filing_child)(binding,parent,task["body"])
+            if not number:
+                from .pull_review import review_checkout
+                # A Task's `after` names earlier Tasks of the filing: they are filed, so they become its blockers.
+                row=dict(title=task["title"],body=task["body"],
+                         **({"blockers":[numbers[n-1] for n in task["after"]]} if task.get("after") else {}))
+                with review_checkout(binding) as source:
+                    number=(write or file_native)(source,identity,dict(milestone=spec["milestone"],
+                                                 labels=task.get("labels",spec["labels"])),"Task",parent,row)
+            numbers.append(number)
+            # Each filed Task is recorded before the next is written, so an interrupted filing continues where it stopped.
+            filed=list(numbers)
+            change(store,snapshot,enabled,lambda state:not state["incidentalFindings"][identity].update(numbers=filed))
+            _,snapshot=store.read()
+    block_on(store,snapshot,enabled,binding,identity,issue,numbers,link)
+    return numbers[0] if len(numbers)==1 else numbers
+
+
+def answer_task(cfg,state,parent,spec):
+    """Whether this is the Task a settled filing session wrote for an owner's answer, to be filed under this parent."""
+    from .plans import read_plan
+    archive=Path(cfg["witness"]).with_suffix(".incidental-evidence")
+    for item in state.get("incidentalFindings",{}).values():
+        if item.get("answerScope") and item.get("scopeParent")==parent and item.get("assessment") and not item.get("mergedInto"):
+            for task in scope_tasks(json.loads(read_plan(archive,item["assessment"]))):
+                if task.get("title")==spec["title"] and (task.get("body") or "").strip()==spec["body"].strip():
+                    return True
+    return False
 
 
 def block_on(store,snapshot,enabled,binding,identity,issue,numbers,link=None):
@@ -583,8 +660,7 @@ def block_on(store,snapshot,enabled,binding,identity,issue,numbers,link=None):
             # The hold that began with the report now names the Task it waits on.
             own=task["ownerDecision"]
             own.pop("waitsOnFiling")
-            own.update(waitsOnTasks=sorted(numbers),reason=" and ".join(f"Task #{n}" for n in sorted(numbers))
-                       +" blocks it and is delivered first. This Task resumes by itself after that")
+            own.update(waitsOnTasks=sorted(numbers),reason=blocker_reason(sorted(numbers)))
         if len(numbers)==1:
             state["incidentalFindings"][identity]["number"]=numbers[0]
         return True
@@ -602,8 +678,10 @@ def adopt_filed(store,snapshot,enabled,binding,link=None):
 
 def task_blockers(state):
     """The open Tasks each held Task waits on: selection starts these first."""
+    existing={number for entry in state.get("migrationInventory",{}).values()
+              for number in ((entry.get("ownerDecision") or {}).get("waitsOnTasks") or [])}
     return sorted({number for task in state.get("tasks",{}).values() if blocked(task)
-                   for number in task["ownerDecision"]["waitsOnTasks"]})
+                   for number in task["ownerDecision"]["waitsOnTasks"]}|existing)
 
 
 def recorded_answer(cfg,state,row):

@@ -126,7 +126,7 @@ test("refreshContext also reads the process's meters from the user's temp folder
   await st.refreshContext();
   // fs reads only inside the mod's granted roots, so the temp folder is never given to it: the shell lists it
   assert.equal(calls.filter(([c, a]) => temp(c, a)).length, 1);
-  assert.match(st.CONTEXT_TEMP_FILES, /DARWIN_USER_TEMP_DIR.*\/herdr-context".*\[ ! -L "\$d" \] && \[ -O "\$d" \] \|\| exit 0/);
+  assert.match(st.CONTEXT_TEMP_FILES, /DARWIN_USER_TEMP_DIR.*\/herdr-context".*\[ ! -L "\$d" \] && \[ -O "\$d" \] \|\| exit 0.*\.panel-reads/);
   assert.equal(st.CONTEXT_TEMP_DIR, "herdr-context");
   assert.deepEqual(Object.keys(S.ctx).sort(), ["both", "kept", "mac/t7"]);
   assert.equal(st.ctxOf("both").pct, 44);
@@ -140,6 +140,45 @@ test("refreshContext also reads the process's meters from the user's temp folder
     assert.equal(st.ctxOf("both").pct, 10);
   }
   answers.length = 0;
+});
+
+test("refreshContext's own shell command, run for real, lists a temp folder's readings and stamps it for the process", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { existsSync, symlinkSync, renameSync, statSync, utimesSync } = await import("node:fs");
+  const base = join(root, "real-temp"), temp = join(base, "herdr-context"), stamp = join(temp, st.CONTEXT_PANEL_ACK);
+  mkdirSync(temp, { recursive: true });
+  const now = Date.now();
+  writeFileSync(join(temp, "t7.json"), JSON.stringify({ pct: 61.5, at: now, source: "claude-code", by: "process" }));
+  writeFileSync(join(temp, "mac__t8.json"), `{"pct": 7,\n "at": ${now}}\n`);
+  writeFileSync(join(temp, "old.json"), JSON.stringify({ pct: 5, at: 1 }));
+  writeFileSync(join(temp, "torn.json"), "{");
+  writeFileSync(join(temp, "note.txt"), JSON.stringify({ pct: 1, at: now }));
+  symlinkSync(join(temp, "t7.json"), join(temp, "link.json"));
+  for (const name of ["both", "kept"]) rmSync(join(dir, `context/${name}.json`), { force: true });
+  // The stand-in for Herdr's exec really runs the command the mod asked for, against this folder in place of the user's.
+  globalThis.__exec = async (cmd, args, opts) => {
+    calls.push([cmd, args, opts]);
+    if (cmd !== "sh" || args[1] !== st.CONTEXT_TEMP_FILES) return { code: 0, stdout: "{}", stderr: "" };
+    const r = spawnSync(cmd, [...args, "refresh", base], { encoding: "utf8", timeout: opts.timeout });
+    return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+  };
+  await st.refreshContext();
+  assert.deepEqual(calls.filter(([c, a]) => a[1] === st.CONTEXT_TEMP_FILES).map(([, a, o]) => [a.length, o]), [[2, { timeout: 5000 }]]);
+  assert.deepEqual(Object.keys(S.ctx).sort(), ["mac/t8", "t7"]);
+  assert.equal(st.ctxOf("t7").pct, 61.5);
+  assert.equal(st.ctxOf("mac/t8").pct, 7);
+  assert.equal(st.CONTEXT_PANEL_ACK, ".panel-reads");
+  assert.equal(statSync(stamp).size, 0);
+  utimesSync(stamp, 1, 1);
+  await st.refreshContext();
+  assert.ok(Date.now() - statSync(stamp).mtimeMs < 60000, "every listing stamps the folder again");
+  // A folder that is a link is neither read nor stamped.
+  rmSync(stamp);
+  renameSync(temp, join(base, "elsewhere"));
+  symlinkSync(join(base, "elsewhere"), temp);
+  await st.refreshContext();
+  assert.deepEqual(Object.keys(S.ctx), []);
+  assert.equal(existsSync(join(base, "elsewhere", st.CONTEXT_PANEL_ACK)), false);
 });
 
 test("request screens are read for blocked agents and turned into answer buttons", async () => {

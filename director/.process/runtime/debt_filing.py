@@ -177,6 +177,9 @@ def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_c
     history=state["stages"].get(f'{item["issue"]}/{stage}',[])
     for key in reversed(history):
         prior = state["actions"][key]
+        if key in item.get("resession",[]):
+            # That session's decision was withdrawn: the finding gets a new one.
+            continue
         if prior["status"] != "settled":
             observe_filing_exit(cfg, store, prior, enabled)
             return
@@ -387,7 +390,8 @@ def file_native(binding,identity,spec,kind,parent,row,*,check_only=False,plannin
         result=subprocess.run(args,cwd=root,env=env,
                               text=True,capture_output=True,timeout=900,stdin=subprocess.DEVNULL)
         if result.returncode:
-            raise Refused(f"registered debt {kind} writer needs readback (exit {result.returncode})")
+            said=" ".join(result.stderr.split())[-300:] if isinstance(getattr(result,"stderr",None),str) else ""
+            raise Refused(f"registered debt {kind} writer needs readback (exit {result.returncode})"+(": "+said if said else ""))
         if check_only:
             return
         found=re.findall(r"^(?:Created #(\d+):|Reused (?:debt|planned) Requirement #(\d+) \()",result.stdout,re.MULTILINE)

@@ -313,6 +313,61 @@ def failed_check_logs(binding,pr,*,run=None,limit=20000,every=False):
     return report
 
 
+def outside_ci_failure(channel,binding,issue,pr,head,*,settle=None,clock=None):
+    """Settle failed hosted checks that are not the pull request's own before any developer is sent: run a test that
+    failed outside the diff again, and once the re-runs are spent hold the PR on the debt Task that owns the test.
+    Returns the step for the lead, or None when the failure is the pull request's own."""
+    import subprocess,time
+    from .gate_findings import outside_failure
+    from .journal import Conflict
+    from .question_hold import blocker_reason
+    _,state=channel.store.read()
+    measured=(state.get("migrationInventory",{}).get(str(issue)) or {}).get("ciFailure") or {}
+    try:
+        outcome=(settle or outside_failure)(binding,pr,head,reran=channel.__dict__.setdefault("ciReruns",set()),
+                                           extra=1 if measured.get("landed") and measured.get("head")==head else 0)
+    except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError) as error:
+        print(f"Existing PR #{pr} failed checks not measured: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
+        return None
+    debt=(outcome or {}).get("debt") or []
+    now=int((clock or time.time)())
+    for _ in range(8):
+        tip,live=channel.store.read()
+        entry=live.get("migrationInventory",{}).get(str(issue)) or {}
+        if (entry.get("pr"),entry.get("head"))!=(pr,head) or live.get("owner")!=state.get("owner"):
+            break
+        entry["ciFailure"]=dict(head=head,outside=outcome is not None,**({"tests":outcome["tests"]} if "tests" in (outcome or {}) else {}))
+        if debt:
+            entry["ownerDecision"]=dict(pr=pr,head=head,stage="development",at=now,noticed=True,waitsOnTasks=debt,
+                                        reason=blocker_reason(debt))
+            lead=live["actions"].get(live.get("issueTeams",{}).get(str(issue)))
+            if lead and lead["epoch"]==live["epoch"] and lead["status"]!="settled":
+                lead.update(status="settled",disposition="owner-decision")
+        try:
+            channel.store.append(tip,live)
+            break
+        except Conflict:
+            continue
+    if outcome is None:
+        return None
+    if outcome["next"]=="rerun":
+        print(f"Existing PR #{pr} failed {', '.join(outcome['checks'])} outside its diff: the failed jobs are run again",
+              file=sys.stderr,flush=True)
+        return dict(next="await-existing-pr-ci",issue=issue,pr=pr,head=head,checks="PENDING",draft=False,rerun=outcome["runs"],
+                    reason="a test in a file this pull request does not change failed; the process ran the failed jobs "
+                           "again. Wait for the checks: do not dispatch development for it.")
+    if debt:
+        print(f"Existing PR #{pr} is held on Task {', '.join('#'+str(n) for n in debt)}: {', '.join(outcome['tests'])} "
+              "fails outside its diff after every re-run",file=sys.stderr,flush=True)
+        return dict(next="await-blocking-task",issue=issue,pr=pr,head=head,blockers=debt,tests=outcome["tests"],
+                    reason=blocker_reason(debt)+". Your team is released; do not dispatch development for it.")
+    return dict(next="report-outside-test-failure",issue=issue,pr=pr,head=head,tests=outcome["tests"],
+                reason=f"{', '.join(outcome['tests'])} fails on this pull request although it changes none of it, on every "
+                       "re-run, and no open debt Task names that test. Report it with process-worker incidental (title, "
+                       "what was observed, the outcome wanted) so a debt Task is filed; this pull request then waits "
+                       "on that Task. Do not dispatch development for it.")
+
+
 def delegate_ci_repair(channel,issue,*,logs=failed_check_logs):
     """Send an existing PR whose hosted checks failed back to its developer with the failing logs."""
     from .admission import check_files,resource_scope
@@ -340,6 +395,10 @@ def delegate_ci_repair(channel,issue,*,logs=failed_check_logs):
     checks=inspect_pull(binding,pull["pr"],pull["head"])
     if live_pulls[0]["draft"] or checks["pendingChecks"] or checks["checkRollup"] not in {"FAILURE","ERROR"}:
         raise Refused("existing PR evidence is delegated to QA")
+    # A test that fails outside the diff is never a developer correction: it is run again or waits on its debt Task.
+    settled=outside_ci_failure(channel,binding,issue,pull["pr"],pull["head"])
+    if settled:
+        return settled
     gate=pull.get("planGate") or {}
     files=gate["files"] if gate.get("approved") and gate.get("files") else correction_scope(pull_files(binding,pull["pr"]))
     paths=resource_scope(dict(files=files,sql=False,heavy=False))["files"]

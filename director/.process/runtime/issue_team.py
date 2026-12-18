@@ -258,6 +258,11 @@ def attach_stage(lead_area,stage_area,receipt,brief):
     return packet
 
 
+def base_conflict(entry):
+    """Whether this existing PR's measured head conflicts with the default branch."""
+    return (entry.get("next")=="resume-existing-pr" and (entry.get("delivery") or {}).get("mergeable")=="CONFLICTING")
+
+
 def team_status(channel,state,issue):
     from .director_channel import correction_for_head
     from .workflow import draft_cause
@@ -278,6 +283,9 @@ def team_status(channel,state,issue):
                  and (not recheck or row.get("recheckVerdict")==recheck)
                  and row["stage"]=="qa" and row["status"]=="settled" and row.get("disposition")=="approved"),None)
         if rejection_for_assignment(state,dict(prior,issue=issue)) or rejected_criterion(state,issue,prior):
+            stage="development"
+        elif base_conflict(prior):
+            # Nothing is reviewed on a head that no longer merges with the default branch.
             stage="development"
         elif qa and (gate:=prior.get("planGate") or {}).get("approved") and gate.get("scope") and gate.get("conforms") is False:
             stage="conformance"
@@ -301,9 +309,23 @@ def team_status(channel,state,issue):
             stage,role="owner-decision",None
             next_action=dict(next="route-owner-decision",issue=issue,head=prior["head"],
                              stage="development",reason="development turn budget exhausted")
+    if not next_action and not task and stage=="development" and base_conflict(prior) and not (
+            rejection_for_assignment(state,dict(prior,issue=issue)) or rejected_criterion(state,issue,prior)):
+        next_action=dict(next="correct-existing-pr-base",issue=issue,pr=prior["pr"],head=prior["head"],role=role,
+                         reason=f"PR #{prior['pr']} no longer merges with the default branch. Dispatch development with "
+                                f"process-director dispatch-role {issue} {role}: the developer resolves the merge the "
+                                "process prepared, and QA, security and delivery review then run on the corrected head.")
     if (not next_action and stage in {"await-publication-verification","security"} and not task
             and prior.get("completionCheck",{}).get("next")=="resolve-existing-pr-gates"):
         next_action=prior["completionCheck"]
+    refusal=prior.get("verificationRefusal") or {}
+    from .migration_completion import REFUSALS
+    if (not next_action and not task and stage=="await-publication-verification" and refusal.get("count",0)>=REFUSALS
+            and refusal.get("head")==prior.get("head")):
+        next_action=dict(next="resolve-existing-pr-verification",issue=issue,pr=prior.get("pr"),head=prior.get("head"),
+                         reason=f"The process could not verify PR #{prior.get('pr')} for completion {REFUSALS} times: "
+                                f"{refusal['reason']}. Read it, correct what it names on the Task or the PR, or report it "
+                                "to the Director as a blocker; the process measures the PR again by itself.")
     from .workflow import carried_review
     carried=carried_review(state,issue,task) if task else None
     if not next_action and carried:
@@ -469,6 +491,20 @@ LEAD_REMINDERS=2
 PROCESS_HELD=("route-owner-decision",)
 
 
+def refused_receipt_step(action):
+    """What the lead is told about a worker whose handoff the process keeps refusing for the same reason."""
+    reason=action["receiptRefusal"]["reason"]
+    worker=f"the {action['stage']} worker {action['id'][:12]}"
+    if "plan scope" in reason:
+        return (f"amend-plan-scope: the process refused the handoff of {worker}: {reason}. Decide it now. If the Task "
+                "needs those files, revise the approved plan's scope to admit them, with the reason, and the handoff "
+                "is accepted on the next pass. If it does not, tell the developer to revert those changes and settle "
+                "again. This is your decision, not the owner's")
+    return (f"resolve-refused-handoff: the process refused the handoff of {worker} {action['receiptRefusal']['count']} "
+            f"times: {reason}. Read it, have the worker correct what it names and settle again, or report it to the "
+            "Director as a blocker")
+
+
 def owed_step(channel,state,lead):
     """The step this lead owes its Task, in words, or None while a worker or the process holds the next move."""
     issue=lead["issue"]
@@ -479,6 +515,9 @@ def owed_step(channel,state,lead):
     if own:
         return (f"your {own[0]['stage']} assignment {own[0]['id'][:12]} is ready in this session: read "
                 f"{stage_packet(own[0]['id'])['instructions']}, carry it out and settle it")
+    refused=next((row for row in rows if row.get("receiptRefusal")),None)
+    if refused:
+        return refused_receipt_step(refused)
     if rows or str(issue) not in state.get("tasks",{}) and not state.get("migrationInventory",{}).get(str(issue)):
         return None
     status=team_status(channel,state,issue)
