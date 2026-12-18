@@ -7,7 +7,7 @@ import { AGENT_INSTRUCTIONS } from "./instructions.js";
 import { processInstructions } from "./process-update.js";
 import { parseChoices } from "./choices.js";
 import { runGuard, guardedRun } from "./runguard.js";
-import { agentNameFrom } from "./agent-label.js";
+import { agentNameFrom, processAgentName } from "./agent-label.js";
 import { createBilling } from "./ghbilling.js";
 import { createRuns } from "./ghruns.js";
 import { exec, hc, run, home, spaces, agents, terminals, machines, appHome, readTextFile, writeTextFile, setShared, checking, notify } from "herdr";
@@ -898,7 +898,7 @@ export function sessionList() {
       if (!t.labels?.["herdr.space"]) return addrs.has(t.parent);
       return terminalInSpace(t, sp.id, sp.machine) && (addrs.has(t.parent) || Boolean(t.labels["process.action"] && t.labels["herdr.tab"]));
     })
-      .map((t) => ({ address: t.address, name: t.name || t.program?.name || t.address, program: t.program,
+      .map((t) => ({ address: t.address, name: processAgentName(t) || t.name || t.program?.name || t.address, program: t.program,
         status: kidStatus(t), parent: t.parent, tab: t.labels?.["herdr.tab"] }));
     return {
       id: sp.id, space: sp, repo, group: repo ? repo.split("/")[1] : machineName(sp.machine),

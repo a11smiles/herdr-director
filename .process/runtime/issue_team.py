@@ -155,8 +155,9 @@ def assign(channel,issue,state):
                          "--env=PROCESS_ISSUE_TEAM_MAILBOX=1",
                          "--env=PROCESS_DIRECTOR_REPLIES=/run/process-grant/team-replies"]
         worker=governed_command(spec,worker,image,area/"grant")
+        from .tab_names import worker_name
         with granted_launch(area,cfg["project"],action["id"]):
-            return send_herdr(helper(live["owner"]["terminal"],"architect-"+action["id"][:20],
+            return send_herdr(helper(live["owner"]["terminal"],worker_name(spec["role"],issue,action["id"],"architect-"+action["id"][:20]),
                              cfg["worktree"],action["id"],worker,project=cfg["project"],issue=issue,role=spec["role"]))
     return deliver(channel.store,issue,"issue-team","issue-assignment",state["epoch"],channel.team_transport or send,
                    admit=lambda current,n,stage,cause,epoch:admit_team(channel,current,n,epoch))

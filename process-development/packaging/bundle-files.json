@@ -287,6 +287,7 @@
   "runtime/handoff.py",
   "runtime/handoff_transport.py",
   "runtime/security_threads.py",
+  "runtime/tab_names.py",
   "runtime/train_cleanup.py",
   "runtime/train_threads.py",
   "runtime/native_plan_record.py",
