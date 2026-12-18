@@ -178,55 +178,84 @@ class ResolutionTests(unittest.TestCase):
         return dict(isResolved=resolved, pullRequest=dict(number=number, headRefOid=head, state="OPEN"),
                     first=dict(nodes=[dict(fullDatabaseId="901")]), last=dict(nodes=[dict(author=dict(login=last[0]), body=last[1])]))
 
-    def test_each_answer_is_posted_once_and_its_comment_resolved(self):
+    def test_a_corrected_comment_is_resolved_without_a_reply_and_a_reason_is_posted_once_confirmed(self):
         binding, sent, fence = dict(slug="o/r"), [], Mock()
         threads = dict(T1=self.node(), T2=self.node(), T3=self.node(resolved=True), T4=self.node(head=HEAD))
         read = self.read(threads, sent)
         answers = security_threads.developer_answers(binding, HEAD, NEXT, read=read)
         self.assertEqual(answers, {1: "corrected - removed the script", 2: "not applicable - the import is used on line 9"})
         rows = [dict(thread=name) for name in ("T1", "T2", "T3", "T4")]
-        self.assertEqual(security_threads.resolve_answered(binding, 442, NEXT, rows, answers, fence, read=read), ["T1", "T2", "T3"])
-        first = security_threads.ANSWERED % (NEXT, "corrected - removed the script")
-        self.assertEqual(sent, [("repos/o/r/pulls/442/comments/901/replies", "body=" + first), ("resolve", "T1"),
-                                ("repos/o/r/pulls/442/comments/901/replies", "body=" + security_threads.ANSWERED % (NEXT, answers[2])),
-                                ("resolve", "T2")])
-        self.assertEqual(fence.call_count, 2)
-        # a comment whose answer is already its last reply is resolved without a second reply, and one with no line says so
+        # until a review confirmed the head, only the corrected comment is closed; the reason waits unposted
+        waiting = []
+        self.assertEqual(security_threads.resolve_answered(binding, 442, NEXT, rows, answers, fence, read=read, confirmed=False,
+                                                           pending=waiting), ["T1"])
+        self.assertEqual((sent, waiting), ([("resolve", "T1")], ["T2"]))
         del sent[:]
-        threads.update(T1=self.node(last=("process", first)), T5=self.node())
-        security_threads.resolve_answered(binding, 442, NEXT, [dict(thread="T1")], answers, fence, read=read)
-        self.assertEqual(sent, [("resolve", "T1")])
-        security_threads.resolve_answered(binding, 442, NEXT, [dict(thread="T1"), dict(thread="T1"), dict(thread="T5")], answers, fence, read=read)
-        self.assertIn("body=" + security_threads.ANSWERED % (NEXT, security_threads.UNANSWERED), [row[1] for row in sent])
-        threads["T2"] = dict(self.node(), refuse=True)
+        self.assertEqual(security_threads.resolve_answered(binding, 442, NEXT, rows, answers, fence, read=read), ["T1", "T2"])
+        reason = security_threads.ANSWERED % (NEXT, answers[2])
+        self.assertEqual(sent, [("repos/o/r/pulls/442/comments/901/replies", "body=" + reason), ("resolve", "T2")])
+        # a reason that is already the last reply is not posted twice
+        del sent[:]
+        threads["T2"] = self.node(last=("process", reason))
+        security_threads.resolve_answered(binding, 442, NEXT, rows, answers, fence, read=read)
+        self.assertEqual(sent, [("resolve", "T2")])
+        threads["T1"] = dict(self.node(), refuse=True)
         with self.assertRaisesRegex(Refused, "could not be resolved"):
-            security_threads.resolve_answered(binding, 442, NEXT, [dict(thread="T2")], {}, fence, read=read)
+            security_threads.resolve_answered(binding, 442, NEXT, [dict(thread="T1")], answers, fence, read=read)
 
-    def test_the_process_resolves_the_comments_once_qa_approved_the_head_that_answers_them(self):
+    def test_a_comment_with_no_answer_line_stays_open_and_keeps_the_task_out_of_ready(self):
+        from kit.runtime.delivery import completion_gate
+        from kit.runtime.review_threads import answer_case
+        binding, sent = dict(slug="o/r"), []
+        threads = dict(T1=self.node(), T2=self.node(), T3=self.node())
+        rows = [dict(thread=name) for name in threads]
+        answers = {1: "corrected - removed the script", 3: "looked at it"}
+        self.assertEqual(security_threads.resolve_answered(binding, 442, NEXT, rows, answers, Mock(), read=self.read(threads, sent)), ["T1"])
+        self.assertEqual((sent, [threads[name]["isResolved"] for name in threads]), ([("resolve", "T1")], [True, False, False]))
+        self.assertEqual([answer_case(text) for text in ("Corrected - x", "fixed: y", "not an issue - z", "handled elsewhere - a.ts",
+                                                         "already addressed - b", "false positive", "looked at it", "", None)],
+                         ["corrected", "corrected", "reasoned", "reasoned", "reasoned", "reasoned", None, None, None])
+        # the two open comments fail the completion gate whatever else passes
+        passing = dict(conflicts=False, metadata_valid=True, checks=["passed"], delivery_verified=True)
+        self.assertEqual((completion_gate(threads=2, **passing), completion_gate(threads=0, **passing)), ("refused", "accepted"))
+
+    def test_the_process_closes_corrected_comments_on_publication_and_reasons_once_qa_approved(self):
         store = MemoryStore()
         store.state.update(epoch=2, owner=dict(machine="m", terminal="t"), migrationInventory={"412": dict(existing(NEXT), completionSource="e")},
-                           stages={"412/development": ["answer"], "412/qa": []})
+                           stages={"412/development": ["answer"], "412/qa": []},
+                           reviewThreads={"442": dict(head=NEXT, threads=[dict(thread="T1"), dict(thread="T2")])})
         store.state["actions"]["answer"] = answer()
         cfg, binding = dict(witness="/w/head"), dict(slug="o/r")
-        resolve = Mock(return_value=["T1", "T2"])
+        def resolve(binding, pr, head, threads, answers, fence, *, confirmed, pending):
+            if not confirmed:
+                pending.append("T2")
+            return ["T1", "T2"] if confirmed else ["T1"]
+        resolve = Mock(side_effect=resolve)
         def close():
             snapshot = store.read()[1]
             return migration_completion.close_answered(cfg, store, binding, snapshot, lambda: True, "412", snapshot["migrationInventory"]["412"],
-                                                       answers=Mock(return_value={1: "corrected"}), resolve=resolve,
+                                                       answers=Mock(return_value={1: "corrected", 2: "not an issue - x"}), resolve=resolve,
                                                        load=lambda storage, digest: canonical(dict(threads=THREADS)))
+        # published and not yet approved by QA: the corrected comment is closed, the reason waits
+        self.assertTrue(close())
+        state = store.read()[1]
+        self.assertEqual((state["actions"]["answer"]["threadsClosed"], "threadsResolved" in state["actions"]["answer"],
+                          state["reviewThreads"]["442"]["threads"]), (["T1"], False, [dict(thread="T2")]))
+        self.assertFalse(review_repair.owed_threads(state, 412, state["migrationInventory"]["412"]))
         self.assertFalse(close())
-        resolve.assert_not_called()
+        self.assertEqual(resolve.call_count, 1)
         store.state["actions"]["qa"] = dict(id="qa", issue=412, stage="qa", status="settled", disposition="approved", existingPr=442, inputHead=NEXT)
         store.state["stages"]["412/qa"] = ["qa"]
         self.assertTrue(close())
-        self.assertEqual(resolve.call_args.args[:5], (binding, 442, NEXT, THREADS, {1: "corrected"}))
+        self.assertEqual(resolve.call_args.args[:5], (binding, 442, NEXT, THREADS, {1: "corrected", 2: "not an issue - x"}))
         state = store.read()[1]
-        self.assertEqual(state["actions"]["answer"]["threadsResolved"], ["T1", "T2"])
+        self.assertEqual((state["actions"]["answer"]["threadsResolved"], "442" in state["reviewThreads"]), (["T1", "T2"], False))
         self.assertNotIn("completionSource", state["migrationInventory"]["412"])
         self.assertFalse(close())
-        self.assertEqual(resolve.call_count, 1)
+        self.assertEqual(resolve.call_count, 2)
         # a comment that could not be resolved is tried again on the next pass
-        del state["actions"]["answer"]["threadsResolved"]
+        for name in ("threadsResolved", "threadsChecked"):
+            del state["actions"]["answer"][name]
         store.state = state
         resolve.side_effect = RuntimeError("GitHub unavailable")
         with patch("sys.stderr") as log:

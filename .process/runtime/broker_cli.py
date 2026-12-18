@@ -311,6 +311,14 @@ def destination(config,store,stage):
                           +" Change the code so the finding's expected result holds, and commit it.")
             elif "measurement" not in action and "gateEvidence" not in action:
                 brief += DISPUTE_CORRECTION
+        if action.get("threadEvidence"):
+            from .review_threads import ANSWER_FORMS
+            riding=json.loads(read_plan(Path(config["witness"]).with_suffix(".pr-evidence"),action["threadEvidence"]))
+            brief += ("\nThe published pull request also has review comments nobody resolved. They are listed under "
+                      "threads in /run/process-grant/correction.json with their number, file, line, author and text. "
+                      "Answer every one in the same commit as your correction. "+ANSWER_FORMS)
+            correction = dict(correction,threads=riding["threads"]) if isinstance(correction,dict) else dict(
+                finding=correction,threads=riding["threads"])
         directions=effective(config,state,action["issue"],action["stage"]+"/"+action["id"])
         if directions:
             brief+="\nRead the applicable owner instructions in /run/process-grant/directions.json."

@@ -94,10 +94,16 @@ def legacy_ready(pr,updated):
         return False
 
 
-def train_inventory(binding,ready,*,read=query):
+def open_comments(binding,pr,*,read=query):
+    """How many review comments on this pull request nobody resolved."""
+    from .review_threads import read_threads
+    return len(read_threads(binding,pr,read=read)["threads"])
+
+
+def train_inventory(binding,ready,*,read=query,comments=open_comments):
     board = status_queue(binding,ready,read=read)
     items = board["items"]
-    prs,excluded = {},[]
+    prs,excluded,commented = {},[],{}
     for offset in range(0,len(items),40):
         batch = items[offset:offset+40]
         nodes = graphql(read,ISSUES,*("ids[]="+item["node"] for item in batch))["nodes"]
@@ -125,6 +131,14 @@ def train_inventory(binding,ready,*,read=query):
                     inferred = head is None and legacy_ready(pr,item.get("statusUpdatedAt"))
                     if head != pr["headRefOid"] and not inferred:
                         excluded.append(dict(issue=issue,pr=number,head=pr["headRefOid"],reason="head-moved" if head else "missing-ready-head"))
+                        continue
+                    if number not in prs and number not in commented:
+                        commented[number] = comments(binding,number,read=read)
+                    if commented.get(number):
+                        # A pull request is not ready while a review comment on it is unresolved: it joins no train,
+                        # and a train that carries it no longer matches the inventory and is rebuilt without it.
+                        excluded.append(dict(issue=issue,pr=number,head=pr["headRefOid"],reason="unresolved-review-comments",
+                                             comments=commented[number]))
                         continue
                     value = dict(pr=number,head=pr["headRefOid"],created=pr["createdAt"])
                     saved = prs.setdefault(number,dict(**value,issues=[]))

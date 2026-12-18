@@ -107,7 +107,7 @@ def verify_assessment(packet,action,assessment,outcome):
         qa,exempt,pr = packet["qaGate"],packet["exemptions"],packet["pull"]
         trunk = packet["trunk"]
         if (not results or any(row["result"] != "passed" for row in results) or findings or packet["task"]["criterionProblems"]
-                or hosted_checks_failed(pr) or pr["unresolved"] or pr["draft"] or pr["state"] != "OPEN" or pr["mergeable"] != "MERGEABLE"
+                or hosted_checks_failed(pr) or pr["unresolved"] or pr.get("reviewedHead") is False or pr["draft"] or pr["state"] != "OPEN" or pr["mergeable"] != "MERGEABLE"
                 or (qa["required"] and not qa["passed"]) or (exempt["required"] and not exempt["eligible"])
                 or (trunk["required"] and not trunk["passed"])
                 or packet["provenance"].get("exit",0) != 0
