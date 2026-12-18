@@ -599,7 +599,9 @@ class PromotionService:
             try:
                 self.future.result()
             except Exception as error:
-                print("Train reconciliation pending",type(error).__name__,file=sys.stderr,flush=True)
+                # A refusal or a lost revision is worded by the process itself and names the cause.
+                print("Train reconciliation pending",type(error).__name__,
+                      *([str(error)[:400]] if isinstance(error,(Refused,Conflict)) else []),file=sys.stderr,flush=True)
         self.next_at = time.monotonic()+60
         from .build_checks import run_train_step
         self.future = self.pool.submit(run_train_step,self.enabled,self.advance)

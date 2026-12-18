@@ -232,7 +232,8 @@ class OwnershipTests(unittest.TestCase):
             state["tasks"]["7"]["stage"]="complete"
             self.assertEqual(occupied_issues(state,{"t4"}),{7})
             state["issueTeams"]={"7":"lead"}
-            state["actions"]["lead"].update(status="settled",readyReceipt="hourly-verdict")
+            # Backlog filing holds no team slot, whatever became of the lead that reported the finding.
+            state["actions"]["lead"].update(status="settled",disposition="owner-decision")
             state["actions"]["filing"]=dict(issue=7,stage="backlog-filing",status="acknowledged",epoch=1,terminal="t5")
             self.assertEqual(occupied_issues(state,{"t4","t5"}),set())
             # The hourly review of finished work runs beside the teams and holds no slot.
