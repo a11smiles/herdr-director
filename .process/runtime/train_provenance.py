@@ -88,6 +88,23 @@ def verify_provenance_assessment(packet,action,assessment,outcome):
     raise Refused("train verdict contradicts the findings or measured check")
 
 
+def settle_history(report,record):
+    """Accept the commits the train's own signed record keeps as history: the heads of members it dropped and the
+    heads of earlier assemblies that a rebuild replaced. They are in no clone of the train, so the checker cannot find
+    them; the description block was already matched against the broker's saved record. The train's current head, its
+    base and its members' heads are not history and keep the checker's verdict."""
+    if "claims" not in report:
+        return report
+    current = {record.get("head"),record.get("base"),*(row["head"] for row in record.get("included",[]))}
+    history = {row["head"] for key in ("dropped","runs") for row in record.get(key,[])
+               if isinstance(row.get("head"),str)} - current
+    claims = [dict(claim,verdict="VERIFIED",reason=None,location="train record history")
+              if claim["verdict"]=="FAILED" and claim["kind"]=="sha" and any(head.startswith(claim["text"]) for head in history)
+              else claim for claim in report["claims"]]
+    counts = {verdict:sum(claim["verdict"]==verdict for claim in claims) for verdict in ("VERIFIED","FAILED","UNVERIFIABLE")}
+    return dict(report,claims=claims,counts=counts,exit=2 if counts["FAILED"] else 0)
+
+
 def draft_provenance(binding, publication, metadata, storage, *, read=query, run=subprocess.run):
     number, branch, head = (publication[key] for key in ("pr", "branch", "head"))
     def body():
@@ -112,7 +129,8 @@ def draft_provenance(binding, publication, metadata, storage, *, read=query, run
         git(root,"fetch","--no-tags","origin",f"refs/pull/{number}/head")
         if git(root,"rev-parse","FETCH_HEAD") != head:
             raise ReviewEvidenceChanged("train head changed before provenance verification")
-        report = review_provenance(source,number,head,before,run=capture,required=True)
+        report = settle_history(review_provenance(source,number,head,before,run=capture,required=True),
+                                json.loads(read_plan(storage,publication["record"])))
         locator = Path(__file__).resolve().parents[1]/"scripts/provenance-locate"
         if os.environ.get("PROVENANCE_LLM_URL") and locator.is_file():
             located = capture([locator,"--pr",str(number),"--json"],cwd=root,env=dict(os.environ,PROCESS_PROJECT_ROOT=root),
