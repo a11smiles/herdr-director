@@ -22,6 +22,10 @@ class Conflict(RuntimeError):
 
 
 REF = "refs/heads/process-state"
+# What Git and ssh say when no connection to the remote was made at all.
+UNREACHED = re.compile(r"Failed to connect to|Couldn't connect to server|Could not resolve host|Connection refused|"
+                       r"Connection timed out|Operation timed out|Network is unreachable|ssh: connect to host")
+REMOTE_TRIES = 6
 
 
 class Journal:
@@ -61,6 +65,18 @@ class Journal:
             raise RuntimeError("journal Git operation failed: " + args[0])
         return p
 
+    def _remote(self, *args, env=None, pause=time.sleep):
+        """Run a Git command that talks to the remote, and run it again when the remote could not be reached at
+        all. A connection that was never made did nothing there, so repeating the command is safe; any other
+        failure is returned at once for the caller to judge."""
+        for attempt in range(REMOTE_TRIES):
+            result = self._run(*args, check=False, env=env)
+            words = getattr(result, "stderr", "")
+            words = words if isinstance(words, str) else ""
+            if not result.returncode or not UNREACHED.search(words) or attempt == REMOTE_TRIES - 1:
+                return result
+            pause(min(0.25 * 2 ** attempt, 2))
+
     def writer_transport(self, *, commissioning=False):
         """Use only the repository deploy credential in this broker's private cache."""
         folder = self.cache / "process-writer"
@@ -78,7 +94,7 @@ class Journal:
         return f"ssh://git@ssh.github.com:443/{slug}.git", {**os.environ, "GIT_SSH_COMMAND": shlex.join(ssh)}
 
     def head(self):
-        probe = self._run("ls-remote", "--exit-code", self.remote, REF, check=False)
+        probe = self._remote("ls-remote", "--exit-code", self.remote, REF)
         if probe.returncode == 2:
             return None
         if probe.returncode:
@@ -102,7 +118,8 @@ class Journal:
         # Fetch the exact observed commit without writing any mutable result ref.
         snapshot = self._run("show", oid + ":state.json", check=False)
         if snapshot.returncode:
-            self._run("fetch", "-q", "--no-tags", "--no-write-fetch-head", self.remote, oid)
+            if self._remote("fetch", "-q", "--no-tags", "--no-write-fetch-head", self.remote, oid).returncode:
+                raise RuntimeError("journal Git operation failed: fetch")
             snapshot = self._run("show", oid + ":state.json")
         return oid, json.loads(snapshot.stdout)
 
@@ -132,13 +149,13 @@ class Journal:
         # Expected-old lease also rejects stale initialization/rollback; the proposed commit's sole
         # parent is exactly that old ID. This cannot replace an unrelated successful writer.
         target, environment = self.writer_transport()
-        installed = self._run(
+        installed = self._remote(
             "push",
             "--porcelain",
             "--force-with-lease=" + REF + ":" + (parent or ""),
             target,
             proposal + ":" + REF,
-            check=False, env=environment,
+            env=environment,
         )
         if installed.returncode:
             actual = self.head()

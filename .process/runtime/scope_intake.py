@@ -549,6 +549,13 @@ def work_blockers(ctx,row,seen):
 
 
 SELECTION_LOG={}
+PASSED={}
+
+
+def passed_over(binding):
+    """{Task: why} for each Task the project's last own selection moved past."""
+    return dict(PASSED.get(binding.get("slug"),{}))
+
 
 
 def selection_log(ctx,result,*,emit=None):
@@ -573,6 +580,7 @@ def selection_log(ctx,result,*,emit=None):
     if len(ctx.passed)>20:
         lines.append(f"Passed over {len(ctx.passed)-20} more Tasks")
     key=ctx.binding.get("slug")
+    PASSED[key]=dict(ctx.passed)
     if SELECTION_LOG.get(key)!=lines:
         SELECTION_LOG[key]=lines
         for line in lines:
