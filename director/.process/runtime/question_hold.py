@@ -276,6 +276,11 @@ def answered_tasks(state):
         if (row.get("applied") and row.get("answer") and task and task.get("stage") not in FINISHED
                 and str(row["issue"]) not in state.get("landedTasks",{})):
             found.add(int(row["issue"]))
+    for key,task in state.get("tasks",{}).items():
+        # A Task held on the debt Task that owns a test failing outside its diff waits and resumes the same way.
+        if (task.get("completionCheck") or {}).get("next")=="await-task-blocker" and task.get("answerBlockers") and (
+                task.get("stage") not in FINISHED and key not in state.get("landedTasks",{})):
+            found.add(int(key))
     return found
 
 
@@ -673,8 +678,10 @@ def adopt_filed(store,snapshot,enabled,binding,link=None):
 
 def task_blockers(state):
     """The open Tasks each held Task waits on: selection starts these first."""
+    existing={number for entry in state.get("migrationInventory",{}).values()
+              for number in ((entry.get("ownerDecision") or {}).get("waitsOnTasks") or [])}
     return sorted({number for task in state.get("tasks",{}).values() if blocked(task)
-                   for number in task["ownerDecision"]["waitsOnTasks"]})
+                   for number in task["ownerDecision"]["waitsOnTasks"]}|existing)
 
 
 def recorded_answer(cfg,state,row):

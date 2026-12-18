@@ -67,6 +67,9 @@ class ReregistrationTests(unittest.TestCase):
                      stages={"7/development": ["dev"]}, migrationInventory={"7": dict(next="resume-existing-pr", pr=8, head=HEAD)})
         entry = state["migrationInventory"]["7"]
         self.assertEqual(owner_park.needed_stage(state, 7, entry), "qa")
+        # a referred hosted check parks only once the failure was measured as the pull request's own
+        self.assertIsNone(owner_park.closed_stage(state, 7, entry))
+        entry["ciFailure"] = dict(head=HEAD, outside=False)
         self.assertEqual(owner_park.closed_stage(state, 7, entry), "development")
         self.assertIsNone(owner_park.closed_stage(state, 7, dict(entry, head=NEXT)))
 
