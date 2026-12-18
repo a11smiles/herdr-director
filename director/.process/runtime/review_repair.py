@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import json
+import re
 import sys
 
 from .authority import canonical
@@ -12,6 +13,11 @@ from .migration import linked_pull_inventory
 from .plans import read_plan, save_bytes
 from .iteration import selected_iteration
 from .tracker import query,selection_queue,status_queue
+
+
+# What QA's record says about a criterion's box. A developer sent back to correct a delivered change builds from the
+# written criteria; whether QA ticked or recorded a box is settled when QA reviews the corrected head.
+TICK_RECORD = re.compile(r"criterion \d+ (isn't ticked|is ticked but QA didn't record it|was ticked by |changed after QA ticked it)")
 
 
 class RepairCriteriaMissing(Refused):
@@ -143,8 +149,10 @@ def prepare_repair_checkout(cfg, action):
     criterion_repair = bool(action.get("qaRejection") or action.get("deliveryRejection") or action.get("conformanceRejection")
                             or action.get("securityRejection") or action.get("ciRejection") or action.get("baseMerge"))
     task = task_evidence(binding, action["issue"], action["repairPr"], action["inputHead"], require_ticked=not criterion_repair)
-    if task["criterionProblems"] or not task["criteria"]:
-        raise RepairCriteriaMissing("repair requires the linked Task's written acceptance criteria")
+    problems = [text for text in task["criterionProblems"] if not (criterion_repair and TICK_RECORD.match(text))]
+    if problems or not task["criteria"]:
+        raise RepairCriteriaMissing("repair requires the linked Task's written acceptance criteria: "
+                                    + ("; ".join(problems) if problems else "none are written"))
     pinned = materialize_source(cfg, dict(ref=f"refs/pull/{action['repairPr']}/head", revision=action["inputHead"]))
     if criterion_repair:
         return dict(root=pinned["repository"],branch=pulls[0]["branch"],criteria=[row["text"] for row in task["criteria"]])

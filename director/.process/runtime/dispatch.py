@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import time
 
 
 def owner_turns(state,issue,stage):
@@ -48,6 +49,38 @@ def outage_turns(state,issue,stage):
     ended because the Task had to wait on a Question."""
     closed=[state.get("actions",{}).get(key,{}).get("idleClosed") or {} for key in state.get("stages",{}).get(f"{issue}/{stage}",[])]
     return sum(1 for record in closed if record.get("toolOutage") or record.get("question"))
+
+
+LAUNCH_WAITS=(0,30,60,120,300,900)
+LAUNCH_DEFECT=5
+
+
+def unstarted(action):
+    """A launch that failed before any worker started: no terminal ever carried it, so it is not a turn."""
+    return bool(action and action.get("status")=="settled" and action.get("disposition")=="not-delivered"
+                and action.get("transport")=="exec-refused" and not action.get("terminal"))
+
+
+def launch_wait(state,history,now):
+    """Refuse a new launch while the last ones failed before their worker started and the wait since the last has
+    not passed. The first retry is immediate, then the waits grow and stay at fifteen minutes; from the fifth
+    failure on it is named a process defect."""
+    failed=0
+    for key in reversed(history):
+        if not unstarted(state["actions"][key]):
+            break
+        failed+=1
+    if not failed:
+        return
+    last=state["actions"][history[-1]]
+    left=last.get("settledAt",0)+LAUNCH_WAITS[min(failed,len(LAUNCH_WAITS))-1]-int(now)
+    if left>0:
+        why=last.get("launchError") or "the worker's workspace could not be prepared"
+        defect=("This is a process defect, not a fault of the Task or of your dispatch: report it to the Director "
+                "as a blocker. " if failed>=LAUNCH_DEFECT else "")
+        raise LaunchWaits(f"the last {failed} launches of this stage failed before the worker started: {why}. None is "
+                          f"counted as a turn. {defect}The process allows the next launch in {left} seconds; "
+                          "dispatch again then, not sooner")
 
 
 def refunded_turns(state,issue,stage):
@@ -149,6 +182,10 @@ PROJECT_STAGES = frozenset(("coaching",))
 
 class Refused(ValueError):
     pass
+
+
+class LaunchWaits(Refused):
+    """The stage's last launches failed before a worker started; the next one waits."""
 
 
 class BudgetExhausted(Refused):
@@ -362,6 +399,9 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
                             repair_worker=repair_worker)
     # Each incidental finding has its own turns: a Task that reports many findings never closes filing for the rest.
     used=[key for key in history if state["actions"][key]["cause"]==cause] if backlog else history
+    # A launch that failed before its worker started is not a turn: it is tried again after a growing wait.
+    used=[key for key in used if not unstarted(state["actions"][key])]
+    launch_wait(state,history,time.time())
     # A turn spent on a finding the process later overturned is given back.
     granted = 0 if backlog else owner_turns(state,issue,stage)+refunded_turns(state,issue,stage)
     if type(available)!=int or not 0<=available<=5 or len(used)>=available+granted:

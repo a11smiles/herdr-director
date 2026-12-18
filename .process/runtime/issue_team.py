@@ -356,9 +356,23 @@ def team_status(channel,state,issue):
                 selfStage=local,assignment=own,reviewVerdict=(state["actions"].get(
                     state.get("issueTeams",{}).get(str(issue)),{})).get("reviewVerdict"),
                 pr=publication.get("pr"),head=publication.get("head") or artifact.get("head"),
-                criteria=task.get("criteria",[]),
+                criteria=task.get("criteria") or granted_criteria(channel.cfg,state,issue,rows),
                 actions=[{k:a[k] for k in ("id","stage","status","disposition","terminal","inputHead","head","finding")
                           if k in a} for a in rows])
+
+
+def granted_criteria(cfg,state,issue,rows):
+    """The criteria of a Task the process holds no record of, as an adopted pull request's Task: those its lead was
+    granted, else those its last delegated worker was given."""
+    from .worker_receipts import action_area
+    lead=state.get("issueTeams",{}).get(str(issue))
+    try:
+        found=json.loads((action_area(cfg,lead)/"grant/criteria.json").read_text())
+        if isinstance(found,list) and found and all(isinstance(text,str) for text in found):
+            return found
+    except (OSError,ValueError,KeyError,TypeError,RuntimeError):
+        pass
+    return next((row["criteria"] for row in reversed(rows) if row.get("criteria")),[])
 
 
 def development_handoff(task,issue,role):
