@@ -166,6 +166,7 @@ def observe_scope(binding,row,*,read=query):
 class _Intake:
     """One registration pass: the project, the queue, the cutover and the collaborators the pass may call."""
     refresh_pr=None
+    blockers=None
     initial={}
 
     def __init__(self,**fields):
@@ -477,8 +478,39 @@ def consider_row(ctx,row):
                 or "- Lane: " not in (latest[0].get("body") or "")):
             return dict(next="refresh-selection",issue=issue)
         task=latest[0]
-    candidates=start_group(ctx,row,task,criteria) if ctx.capacity and ctx.origin else [(row,task,criteria)]
+    grouped=ctx.capacity and ctx.origin and row in ctx.queue["issues"]
+    candidates=start_group(ctx,row,task,criteria) if grouped else [(row,task,criteria)]
     return register_candidates(ctx,issue,candidates)
+
+
+def open_blockers(binding,issue,*,report=None):
+    """The open Tasks of this repository that the tracker records as blocking the Task."""
+    from .blockers import blocker_report
+    try:
+        edges=(report or blocker_report)(binding,issue)["relationships"]
+    except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError):
+        return []
+    return [edge["number"] for edge in edges if edge["state"]=="open" and edge["type"]=="Task"
+            and edge["repository"].casefold()==binding["slug"].casefold()]
+
+
+def work_blockers(ctx,row,seen):
+    """A Task that fails readiness while another Task blocks it puts that blocker first, wherever the blocker sits
+    on the board. The blocked Task follows on a later selection, once its blocker is delivered."""
+    issue=row["issue"]
+    held=issue in ctx.unready or any(review.get("issue")==issue and review.get("next")=="correct-task-readiness"
+                                     for review in ctx.pending)
+    if not ctx.blockers or not held:
+        return None
+    rows={found["issue"]:found for found in [*ctx.queue.get("others",[]),*ctx.queue["issues"]]}
+    for number in ctx.blockers(ctx.binding,issue):
+        if number in seen or number in ctx.claimed or number not in rows:
+            continue
+        seen.add(number)
+        result=consider_row(ctx,rows[number]) or work_blockers(ctx,rows[number],seen)
+        if result:
+            return result
+    return None
 
 
 def settle_scan(ctx):
@@ -520,13 +552,13 @@ def needs_qa_dispatch(state,issue,inventory):
 
 def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_scope,ready=ready_in_checkout,
                       inspect=inspect_existing_task,import_merge=import_landed_task,clock=time.time,origin=None,coverage=None,
-                      repair_issue=None,capacity=None,refresh_pr=None):
+                      repair_issue=None,capacity=None,refresh_pr=None,blockers=None):
     hold=holds_backlog(binding)
     cutoff=intake_start(store,cfg["machine"],epoch,enabled,hold_existing=hold)
     _,initial=store.read()
     ctx=_Intake(cfg=cfg,store=store,binding=binding,queue=queue,claimed=claimed,epoch=epoch,enabled=enabled,observe=observe,
                 ready=ready,inspect=inspect,import_merge=import_merge,clock=clock,origin=origin,coverage=coverage,
-                repair_issue=repair_issue,capacity=capacity,refresh_pr=refresh_pr,cutoff=cutoff,legacy=[],pending=[],unready=[],
+                repair_issue=repair_issue,capacity=capacity,refresh_pr=refresh_pr,blockers=blockers,cutoff=cutoff,legacy=[],pending=[],unready=[],
                 initial=initial,receipts=initial.get("migrationInventory",{}))
     imported=import_finished_merge(ctx)
     if imported:
@@ -541,10 +573,12 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
             result=reconcile_scope(ctx,row,*observe(binding,row))
             if not waiting(result):
                 return result
+    seen=set()
     for row in queue["issues"]:
-        if row["issue"] in claimed:
+        if row["issue"] in claimed or row["issue"] in seen:
             continue
-        result=consider_row(ctx,row)
+        seen.add(row["issue"])
+        result=consider_row(ctx,row) or work_blockers(ctx,row,seen)
         if result and not waiting(result):
             return result
     result=settle_scan(ctx)

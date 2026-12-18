@@ -26,7 +26,7 @@ from .tracker import selection_queue, recommend, ready_in_checkout, open_iterati
 from .iteration import selected_iteration
 from .admission import LaunchHeld
 from .skills import herdr_guidance
-from .scope_intake import register_selected
+from .scope_intake import register_selected, open_blockers
 from .governor import read_case
 from .bootstrap import continue_queue,first_action,launched_issue,released_hold,still_at_capacity
 
@@ -524,6 +524,8 @@ class DirectorChannel:
                 require_capacity(live,self.broker.capacity,issue)
                 return True
             options={"origin":origin} if origin else {}
+            if eligible is None and required_status is None:
+                options["blockers"]=open_blockers
             if start_group and origin and eligible is None and required_status is None and self.broker.capacity is not None:
                 options["capacity"]=self.broker.capacity
             if required_status=="Not Ready" and eligible and len(eligible)==1:
