@@ -121,7 +121,8 @@ def unverified_note(rows):
     return (f" The developer's worker could not run {named}. Run it when this "
             "worker can. Otherwise judge the criterion from the delivered change and the checks that do run, name the "
             "check as not run in your report, and never reject for the missing run alone: hosted CI and the release "
-            "build run it.")
+            "build run it. When your report has a probes field, give that probe one row holding unavailable, one "
+            "sentence naming what this worker lacks: the broker accepts it in place of the observation.")
 
 
 CONVERSATION_STAGES=frozenset(("development","conformance","qa"))

@@ -363,7 +363,10 @@ def assess_qa(env):
             action["qaFollowup"]=followup
         return save_bytes(witness_area(cfg,".qa-evidence"),raw)
     case_file=env.area/"grant/case-evidence.json"
-    verify_qa_report(state,action,json.loads(raw),json.loads(case_file.read_bytes()) if case_file.exists() else None)
+    from .carried_checks import carried
+    task=state["tasks"][str(action["issue"])]
+    verify_qa_report(state,action,json.loads(raw),json.loads(case_file.read_bytes()) if case_file.exists() else None,
+                     {row["check"] for row in carried(cfg,state,action["issue"],task)})
     return save_bytes(witness_area(cfg,".qa-evidence"),raw)
 
 
@@ -431,6 +434,15 @@ def assess_report(cfg, area, state, action, digest, outcome):
     handler = ASSESSORS.get(action["stage"])
     if handler:
         return handler(env)
+    if action["stage"]=="delivery-review":
+        from .carried_checks import carried,decided
+        from .delivery_review import verify_assessment
+        rows=carried(cfg,state,action["issue"],state.get("tasks",{}).get(str(action["issue"]),{}))
+        def validate(packet,assigned,report,result):
+            verified=verify_assessment(packet,assigned,report,result)
+            decided(rows,packet["task"]["criteria"],report["criteria"])
+            return verified
+        return env.receive(".review-evidence",validate)
     env.receive(".review-evidence")
 
 
@@ -590,12 +602,16 @@ def reconsider_refused_proof(cfg, store, area, action_id, *, clock=time.time, se
     except (OSError,ValueError):
         return None
     digest=str(refused.get("settlement"))
-    if (refused.get("receipt")!=action_id or "example" in refused or "proof" not in str(refused.get("reason"))
+    reason=str(refused.get("reason"))
+    probe="is inconclusive for criterion" in reason
+    if (refused.get("receipt")!=action_id or "example" in refused or not ("proof" in reason or probe)
             or not re.fullmatch("[0-9a-f]{64}",digest) or (area/("reconsidered-"+digest)).exists()):
         return None
     _,state=store.read()
     action=(state or {}).get("actions",{}).get(action_id) or {}
-    if action.get("status")!="acknowledged" or action.get("epoch")!=state.get("epoch") or not action.get("proofAssignment"):
+    if action.get("status")!="acknowledged" or action.get("epoch")!=state.get("epoch"):
+        return None
+    if not (action.get("stage")=="qa" if probe else action.get("proofAssignment")):
         return None
     (area/("reconsidered-"+digest)).touch(mode=0o600)
     source=outbox/("refused-settle-"+digest+".json")
@@ -607,11 +623,24 @@ def reconsider_refused_proof(cfg, store, area, action_id, *, clock=time.time, se
     if raw and type(expires) is int and expires>clock()+120 and hashlib.sha256(raw).hexdigest()==digest:
         (outbox/"settle.json").write_bytes(raw)
         return "resubmitted"
-    from .probe_evidence import proof_examples
-    example=proof_examples(action["proofAssignment"],action.get("head"))
-    reason=("proof.json was refused under a rule that has since been relaxed. assignment may be the object in "
-            "proof-assignment.json, command may be text or a list of arguments, and extra fields are ignored. "
-            "A valid proof for this action when the check cannot run here: "+json.dumps(example["unavailable"],separators=(",",":")))
+    from .probe_evidence import probe_examples,proof_examples
+    if probe:
+        from .carried_checks import carried
+        task=state.get("tasks",{}).get(str(action["issue"]),{})
+        names={row["check"] for row in carried(cfg,state,action["issue"],task)}
+        example={row["id"]:probe_examples(row,action.get("inputHead"),True)["unavailable"]
+                 for row in task.get("probeContracts",[]) if row["id"] in names}
+        if not example:
+            return None
+        reason=("The QA report was refused under a rule that has since been relaxed. A probe this Task carries as not "
+                "runnable in the worker image is accepted with the field unavailable, one sentence naming what this "
+                "worker lacks, in place of its observation. Accepted in the probes field: "
+                +json.dumps(example,separators=(",",":")))
+    else:
+        example=proof_examples(action["proofAssignment"],action.get("head"))
+        reason=("proof.json was refused under a rule that has since been relaxed. assignment may be the object in "
+                "proof-assignment.json, command may be text or a list of arguments, and extra fields are ignored. "
+                "A valid proof for this action when the check cannot run here: "+json.dumps(example["unavailable"],separators=(",",":")))
     publish_grant_reply(note,dict(refused,reason=reason,example=example))
     return "told" if tell_worker(cfg,state,action_id,refusal_text(reason,example),send=send,observe=observe) else "recorded"
 
@@ -715,7 +744,7 @@ def verify_pr_handoff(state,action,report):
         raise Refused("architect PR handoff has an invalid branch name")
 
 
-def verify_qa_report(state,action,report,cases=None):
+def verify_qa_report(state,action,report,cases=None,carried=()):
     task = state["tasks"][str(action["issue"])]
     head = state["actions"][task["artifact"]]["head"]
     fields={"issue","head","plan","criteria","report"}
@@ -738,7 +767,7 @@ def verify_qa_report(state,action,report,cases=None):
                    for row,expected in zip(criteria,task["criteria"]))):
         raise Refused("QA must provide evidence for each written criterion")
     if task.get("probeContracts"):
-        verify_probes(task["probeContracts"],report["probes"],head)
+        verify_probes(task["probeContracts"],report["probes"],head,carried)
     if required:
         from .case_evidence import require_cases
         require_cases(cases,report["caseEvidence"])
