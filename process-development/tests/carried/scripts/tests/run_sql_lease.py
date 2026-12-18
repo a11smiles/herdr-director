@@ -127,12 +127,13 @@ def alive(pid):
 
 def living(pid):
     """Whether `pid` is a process that exists and is not a zombie, as `ps -o stat=` said, without running ps (a sandbox
-    refuses to). Linux reads /proc. Elsewhere getpgid fails for a zombie, as it looks a process up skipping zombies,
-    where kill(pid, 0) still finds one. The driver of SpawnSignalTests embeds this function's source."""
+    refuses to). Linux reads /proc, where a process being reaped shows state X for a moment after Z and has ended just
+    the same. Elsewhere getpgid fails for a zombie, as it looks a process up skipping zombies, where kill(pid, 0) still
+    finds one. The driver of SpawnSignalTests embeds this function's source."""
     if os.path.exists("/proc/self/stat"):
         try:
             with open("/proc/%d/stat" % pid) as f:
-                return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+                return f.read().rsplit(")", 1)[1].split()[0] not in ("Z", "X")
         except (FileNotFoundError, ProcessLookupError):
             return False
     try:
@@ -603,10 +604,10 @@ class LivingTests(unittest.TestCase):
             pass  # the child was reaped already, so there is nothing left to wait for
 
     def gone(self, pid):
-        """Linux: whether /proc shows `pid` as a zombie or not at all."""
+        """Linux: whether /proc shows `pid` as a zombie, as being reaped, or not at all."""
         try:
             with open("/proc/%d/stat" % pid) as f:
-                return f.read().rsplit(")", 1)[1].split()[0] == "Z"
+                return f.read().rsplit(")", 1)[1].split()[0] in ("Z", "X")
         except (FileNotFoundError, ProcessLookupError):
             return True
 
