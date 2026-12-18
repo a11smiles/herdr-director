@@ -266,9 +266,10 @@ def base_conflict(entry):
 def team_status(channel,state,issue):
     from .director_channel import correction_for_head
     from .workflow import draft_cause
-    from .review_repair import rejection_for_assignment
+    from .review_repair import owed_threads,rejection_for_assignment
     task=state.get("tasks",{}).get(str(issue),{})
     prior=state.get("migrationInventory",{}).get(str(issue),{})
+    answering=False
     rows=[a for a in state["actions"].values() if a["issue"]==issue and a["stage"]!="issue-team"]
     stage=task.get("stage")
     if stage=="verify-task-completion" and (task.get("completionCheck") or {}).get("next")=="review-task-security":
@@ -289,6 +290,9 @@ def team_status(channel,state,issue):
             stage="development"
         elif qa and (gate:=prior.get("planGate") or {}).get("approved") and gate.get("scope") and gate.get("conforms") is False:
             stage="conformance"
+        elif qa and owed_threads(state,issue,prior):
+            # Review comments nobody resolved are the developer's to answer before the head is reviewed for security.
+            stage,answering="development",True
         else:
             from .migration_completion import owed_security
             stage="security" if qa and owed_security(prior) else "await-publication-verification" if qa else "qa"
@@ -315,6 +319,12 @@ def team_status(channel,state,issue):
                          reason=f"PR #{prior['pr']} no longer merges with the default branch. Dispatch development with "
                                 f"process-director dispatch-role {issue} {role}: the developer resolves the merge the "
                                 "process prepared, and QA, security and delivery review then run on the corrected head.")
+    if not next_action and answering:
+        next_action=dict(next="correct-existing-pr-threads",issue=issue,pr=prior["pr"],head=prior["head"],role=role,
+                         reason=f"PR #{prior['pr']} has review comments nobody resolved. Dispatch development with "
+                                f"process-director dispatch-role {issue} {role}: the developer corrects or answers each "
+                                "comment in one commit, QA and security then run on that head, and the process "
+                                "posts the answers and resolves the comments itself.")
     if (not next_action and stage in {"await-publication-verification","security"} and not task
             and prior.get("completionCheck",{}).get("next")=="resolve-existing-pr-gates"):
         next_action=prior["completionCheck"]
@@ -341,6 +351,8 @@ def team_status(channel,state,issue):
                          reason="The developer answered the last finding without a code change. Dispatch "
                                 f"{disputed['stage']} on this head now; do not dispatch development. The reviewer "
                                 "receives the finding and the developer's response.")
+    if not next_action and task and stage=="conformance":
+        next_action=risk_step(state,task,issue,role)
     from .base_merge import lead_step
     if not next_action and task and stage=="development":
         next_action=lead_step(task,issue,role)
@@ -354,9 +366,23 @@ def team_status(channel,state,issue):
                 selfStage=local,assignment=own,reviewVerdict=(state["actions"].get(
                     state.get("issueTeams",{}).get(str(issue)),{})).get("reviewVerdict"),
                 pr=publication.get("pr"),head=publication.get("head") or artifact.get("head"),
-                criteria=task.get("criteria",[]),
+                criteria=task.get("criteria") or granted_criteria(channel.cfg,state,issue,rows),
                 actions=[{k:a[k] for k in ("id","stage","status","disposition","terminal","inputHead","head","finding")
                           if k in a} for a in rows])
+
+
+def granted_criteria(cfg,state,issue,rows):
+    """The criteria of a Task the process holds no record of, as an adopted pull request's Task: those its lead was
+    granted, else those its last delegated worker was given."""
+    from .worker_receipts import action_area
+    lead=state.get("issueTeams",{}).get(str(issue))
+    try:
+        found=json.loads((action_area(cfg,lead)/"grant/criteria.json").read_text())
+        if isinstance(found,list) and found and all(isinstance(text,str) for text in found):
+            return found
+    except (OSError,ValueError,KeyError,TypeError,RuntimeError):
+        pass
+    return next((row["criteria"] for row in reversed(rows) if row.get("criteria")),[])
 
 
 def development_handoff(task,issue,role):
@@ -525,11 +551,25 @@ def owed_step(channel,state,lead):
     if step:
         if step.get("next") in PROCESS_HELD or str(step.get("next","")).startswith("await"):
             return None
-        return step["next"]+(": "+" ".join(str(step["reason"]).split()) if step.get("reason") else "")
+        failed=unstarted_run(state,issue)
+        if failed and launch_waits(state,issue):
+            # The process allows no launch yet: the lead is not asked for a dispatch it would be refused.
+            return None
+        text=step["next"]+(": "+" ".join(str(step["reason"]).split()) if step.get("reason") else "")
+        if failed:
+            # Named with what changed, the step is a new one: a lead that stopped after a refusal is told again.
+            last=state["actions"][state["stages"][f"{issue}/development"][-1]]
+            text+=(f" (an earlier refusal of this step no longer holds: the last {failed} launches failed before the "
+                   f"worker started, none is counted as a turn, and a launch is allowed again since "
+                   f"{time.strftime('%H:%M:%SZ',time.gmtime(last.get('settledAt',0)+launch_delay(failed)))})")
+        return text
     if status["role"] and status["stage"] in channel.cfg.get("targets",{}):
-        from .workflow import stage_admitted
-        if not stage_admitted(state,issue,status["stage"]):
-            # A dispatch the broker would refuse is never asked for: the stall watch reports a Task that cannot move.
+        from .workflow import stage_refusal
+        refused=stage_refusal(state,issue,status["stage"])
+        if refused:
+            # A dispatch the broker would refuse is never asked for. A lead is not reminded of a step it cannot
+            # take: that the Task cannot move is a defect of the process, and it is said once in the log.
+            no_admissible_step(issue,status["stage"],refused)
             return None
         step=f"dispatch {status['stage']} with process-director dispatch-role {issue} {status['role']}"
         task=state.get("tasks",{}).get(str(issue)) or {}
@@ -540,6 +580,98 @@ def owed_step(channel,state,lead):
             step+=f" ({status['stage']} is open for the corrected head {head[:12]}; an earlier refusal no longer holds)"
         return step
     return None
+
+
+def risk_step(state,task,issue,role):
+    """What the lead is told while its conformance reviewer owes the risk verdict the process asked for, or None."""
+    from .workflow import risk_recheck_owed
+    delivered=(state["actions"].get(task.get("artifact")) or {}).get("head")
+    if task.get("active") or not risk_recheck_owed(task,delivered):
+        return None
+    named=", ".join(task["riskRecheck"].get("named") or ["files outside the change"])
+    return dict(next="dispatch-role",issue=issue,role=role,head=delivered,
+                reason=f"the published risk rationale named {named}, which the pull request does not change. Dispatch "
+                       f"conformance now for a fresh risk verdict on the same head {str(delivered)[:12]}: this dispatch is "
+                       "admitted although the head already has an approved review, an earlier refusal of it no longer "
+                       "holds, and it is not charged. Do not dispatch development. The completion check takes the "
+                       "verdict and the pull request is reviewed again.")
+
+
+def unstarted_run(state,issue,stage="development"):
+    """How many launches in a row, up to the stage's last, failed before their worker started."""
+    from .dispatch import unstarted
+    failed=0
+    for key in reversed(state.get("stages",{}).get(f"{issue}/{stage}",[])):
+        if not unstarted(state["actions"][key]):
+            break
+        failed+=1
+    return failed
+
+
+def launch_delay(failed):
+    from .dispatch import LAUNCH_WAITS
+    return LAUNCH_WAITS[min(failed,len(LAUNCH_WAITS))-1]
+
+
+def launch_waits(state,issue,stage="development",*,clock=None):
+    """Whether the stage's next launch still waits after launches that never started."""
+    from .dispatch import LaunchWaits,launch_wait
+    try:
+        launch_wait(state,state.get("stages",{}).get(f"{issue}/{stage}",[]),(clock or time.time)())
+    except LaunchWaits:
+        return True
+    return False
+
+
+def retry_unstarted_launch(channel,state,lead,*,clock=time.time,merge=None):
+    """Launch again, for the lead that asked for it, the developer of a prepared merge whose launch failed before the
+    worker started. The lead already decided the dispatch and the failure was the process's: nothing is asked of the
+    lead. True when a launch was tried."""
+    from .dispatch import unstarted
+    from .effects import NotDelivered,team_request
+    issue=lead["issue"]
+    history=state.get("stages",{}).get(f"{issue}/development",[])
+    last=state["actions"].get(history[-1]) if history else None
+    asked=(last or {}).get("architectRequest") or {}
+    if (not channel.enabled() or lead["status"]!="acknowledged" or not unstarted(last) or not last.get("baseMerge")
+            or asked.get("lead")!=lead["id"] or asked.get("selfStage") or last.get("epoch")!=state.get("epoch")
+            or state.get("issueTeams",{}).get(str(issue))!=lead["id"] or launch_waits(state,issue,clock=clock)
+            or any(row.get("issue")==issue and row.get("status")!="settled" and row.get("stage") not in ("issue-team","backlog-filing")
+                   for row in state["actions"].values())):
+        return False
+    if merge is None:
+        from .review_repair import delegate_base_merge as merge
+    token=team_request.set(dict(lead=lead["id"],nonce=asked["nonce"]))
+    try:
+        result=merge(channel,issue)
+    except NotDelivered:
+        # Recorded with its reason by the delivery itself; the next try waits longer.
+        return True
+    except Refused as error:
+        print(f"Launch for #{issue} not tried again: {' '.join(str(error).split())[:300]}",file=sys.stderr,flush=True)
+        return False
+    finally:
+        team_request.reset(token)
+    if result:
+        print(f"Launch for #{issue} tried again by the process after {unstarted_run(state,issue)} that never started: "
+              f"{str(result.get('id') or result.get('receipt'))[:12]} {result.get('status')}",file=sys.stderr,flush=True)
+    return bool(result)
+
+
+STUCK={}
+STUCK_AFTER=300
+
+
+def no_admissible_step(issue,stage,refused,*,clock=time.monotonic,out=None):
+    """Log once, after it has stood five minutes, that a Task has no step its lead could take."""
+    key=(issue,stage,refused)
+    first=STUCK.setdefault(key,[clock(),False])
+    if first[1] or clock()-first[0]<STUCK_AFTER:
+        return False
+    first[1]=True
+    print(f"Task #{issue} has no admissible next step at {stage}: dispatching {stage} is refused ({refused}); every "
+          f"other stage is refused because {stage} is the registered next stage",file=out or sys.stderr,flush=True)
+    return True
 
 
 def unanswered_request(area):
@@ -698,6 +830,8 @@ def service_lead(channel,state,lead):
     if time.monotonic()>=checks.get(lead["id"],0):
         checks[lead["id"]]=time.monotonic()+60
         try:
+            if retry_unstarted_launch(channel,state,lead):
+                return
             if remind_idle_lead(channel,area,state,lead):
                 print("Idle lead",lead["id"],"reminded",file=sys.stderr,flush=True)
         except (OSError,RuntimeError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:

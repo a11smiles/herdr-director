@@ -35,7 +35,8 @@ def needed_stage(state,issue,entry):
         row=state["actions"][receipt]
         if ((row.get("existingPr"),row.get("inputHead"))==(entry.get("pr"),entry.get("head")) and row["status"]=="settled"
                 and row.get("disposition")=="approved" and (not recheck or row.get("recheckVerdict")==recheck)):
-            return "security" if owed_security(entry) else None
+            from .review_repair import owed_threads
+            return "development" if owed_threads(state,issue,entry) else "security" if owed_security(entry) else None
     return "qa"
 
 
