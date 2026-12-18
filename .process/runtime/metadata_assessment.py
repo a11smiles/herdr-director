@@ -382,18 +382,20 @@ def announce(line):
 def open_pulls(binding,state,*,read=None):
     """(pr, head, issue, train) of the project's open train PRs and Task PRs: a Task PR is one the process
     published, or one into the default branch that closes exactly one issue. A Task still being delivered is left
-    out: its publication writes the description, block included, until the Task completes."""
+    out: its publication writes the description, block included, until the Task completes. So is a draft train none
+    of whose recorded members is still open: it delivers nothing and is closed by the train cleanup."""
     if read is None:
         from .tracker import query as read
     rows=read(["pr","list","--repo",binding["slug"],"--state","open","--limit","100","--json",
-               "number,headRefOid,headRefName,baseRefName,closingIssuesReferences"])
+               "number,headRefOid,headRefName,baseRefName,closingIssuesReferences,isDraft,body"])
     prefix=((binding.get("project") or {}).get("train") or {}).get("branchPrefix")
     tasks={(task.get("publication") or {}).get("pr"):int(key) for key,task in state.get("tasks",{}).items()
            if isinstance(task.get("publication"),dict)}
     found=[]
     for row in rows:
         if prefix and row["headRefName"].startswith(prefix):
-            found.append((row["number"],row["headRefOid"],None,True))
+            if not spent_train(row,rows):
+                found.append((row["number"],row["headRefOid"],None,True))
             continue
         closing=[entry["number"] for entry in row.get("closingIssuesReferences") or []]
         issue=tasks.get(row["number"]) or (closing[0] if len(closing)==1 else None)
@@ -402,6 +404,13 @@ def open_pulls(binding,state,*,read=None):
         if issue is not None and row["baseRefName"]==binding["branch"]:
             found.append((row["number"],row["headRefOid"],issue,False))
     return found
+
+
+def spent_train(row,rows):
+    """True for a draft train whose record includes pull requests and none of them is still open."""
+    from .train_cleanup import members
+    included=members(row.get("body")) if row.get("isDraft") else []
+    return bool(included) and not {entry["number"] for entry in rows}.intersection(included)
 
 
 def first_reason(report):
