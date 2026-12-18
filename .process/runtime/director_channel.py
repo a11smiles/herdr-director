@@ -225,6 +225,8 @@ class DirectorChannel:
         if not saved or saved["epoch"]!=state["epoch"] or owner.get("machine")!=self.cfg["machine"]:
             return
         if "action" in saved and saved.get("wakeAt",0)>now:
+            # Look again when the recorded wait ends, which may be sooner than the next whole minute.
+            self.boot_check_at=min(self.boot_check_at,saved["wakeAt"])
             return
         if (saved.get("action") or {}).get("next")=="observe-project-hold" and not self.enabled():
             return
