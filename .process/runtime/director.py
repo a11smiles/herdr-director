@@ -298,7 +298,8 @@ def seat_held(state,issue,terminals=()):
     if issue in occupied_issues(dict(state,actions={}),()) or issue in terminals:
         return True
     return any(row.get("issue")==issue and row.get("status")!="settled" and row.get("epoch")==state.get("epoch")
-               and row.get("stage") not in BESIDE_TEAMS for row in state.get("actions",{}).values())
+               and row.get("stage") not in BESIDE_TEAMS and row.get("planningSubject")!="correction"
+               for row in state.get("actions",{}).values())
 
 
 def kept_slots(state,occupied,*,lent=True):
@@ -377,7 +378,8 @@ def occupied_issues(state, terminals):
             occupied.discard(terminal)
         if type(issue) is not int:
             continue
-        if action.get("stage") in BESIDE_TEAMS:
+        if action.get("stage") in BESIDE_TEAMS or action.get("planningSubject")=="correction":
+            # A Requirement's criteria correction is the analyst's work beside the teams, not a Task team.
             continue
         task=state.get("tasks",{}).get(str(issue),{})
         if action.get("stage")=="issue-team" and task.get("stage")=="await-split-delivery":

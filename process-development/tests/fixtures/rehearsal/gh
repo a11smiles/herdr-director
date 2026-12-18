@@ -72,6 +72,12 @@ def graphql(argv):
         newest = sorted(DATA["issues"], key=lambda row: row["number"])[-1:]
         reply(dict(data=dict(repository=dict(nameWithOwner=SLUG, issues=dict(totalCount=len(DATA["issues"]),
                  nodes=[dict(number=row["number"]) for row in newest])))))
+    if "reviewThreads" in query:
+        # Review threads of one pull request: the rehearsal's pull requests carry none.
+        number = int(given["number"])
+        head = next((p["headRefOid"] for row in DATA["issues"] for p in row.get("prs", []) if p["number"] == number), "%040x" % number)
+        reply(dict(data=dict(repository=dict(pullRequest=dict(headRefOid=head, state="OPEN", reviewThreads=dict(
+            pageInfo=dict(hasNextPage=False, endCursor=None), nodes=[]))))))
     if "rateLimit{remaining}" in query:
         reply(dict(data=dict(rateLimit=dict(remaining=5000))))
     if "pullRequests" in query and "repository" in query and "$owner" in query and "$name" in query:

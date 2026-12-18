@@ -50,10 +50,13 @@ def read_threads(binding,pr,*,read=None):
     rows,cursor,cursors=[],None,set()
     while True:
         reply=read(args+(["-f","after="+cursor] if cursor else []))
-        if reply.get("errors"):
+        if not isinstance(reply,dict) or reply.get("errors"):
             raise Refused("GitHub returned incomplete review threads")
-        pull=reply["data"]["repository"]["pullRequest"]
-        page=pull["reviewThreads"]
+        pull=((reply.get("data") or {}).get("repository") or {}).get("pullRequest")
+        page=pull.get("reviewThreads") if isinstance(pull,dict) else None
+        if (not isinstance(page,dict) or not isinstance(page.get("nodes"),list) or not isinstance(page.get("pageInfo"),dict)
+                or "headRefOid" not in pull or "state" not in pull):
+            raise Refused(f"GitHub answered without the review threads of pull request #{pr}")
         for node in page["nodes"]:
             if node["isResolved"]:
                 continue
