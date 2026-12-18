@@ -300,7 +300,7 @@ def destination(config,store,stage):
         if directions:
             brief+="\nRead the applicable owner instructions in /run/process-grant/directions.json."
             from .question_hold import SCOPE,SCOPE_REPORT
-            if any(isinstance(row["scope"],dict) and row["scope"].get("action")==SCOPE for row in directions):
+            if any(isinstance(row.get("scope"),dict) and row["scope"].get("action")==SCOPE for row in directions):
                 brief+="\n"+SCOPE_REPORT
         if action.get("interruptedWork"):
             brief+="\nResume the previous developer's scoped work from /run/process-grant/interrupted-work.tar. Read its manifest and compare the files with the approved plan before committing. Keep the required tests, attribution and review gates."
