@@ -45,11 +45,13 @@ def state_of(**task):
     return dict(tasks={"159": held}, actions=dict(dev=dict(head=HEAD)))
 
 
-def routed(state, storage, failed=("checks",), rows=(), threads=(), reran=None, evidence=None):
+def routed(state, storage, failed=("checks",), rows=(), threads=(), reran=None, evidence=None,
+           files=("apps/mobile/src/appEntry.test.tsx", "apps/mobile/App.tsx")):
     rerun = Mock()
     result = dict(next="resolve-task-gates", head=HEAD, failed=list(failed), **({"evidence": evidence} if evidence else {}))
     changes = gates.route(dict(slug="o/n", branch="main"), state, 159, storage, result, measure=Mock(return_value=list(rows)),
-                          rerun=rerun, comments=Mock(return_value=list(threads)), reran=reran)
+                          rerun=rerun, comments=Mock(return_value=list(threads)), reran=reran,
+                          files=Mock(return_value=list(files)))
     return changes, rerun
 
 
@@ -126,7 +128,8 @@ class RouteTests(unittest.TestCase):
         changes, rerun = routed(state_of(), self.storage, rows=[flaky, dict(flaky, name="other")], reran=reran)
         rerun.assert_called_once_with("o/n", 50)
         self.assertEqual(changes, dict(completionCheck=dict(next="await-task-checks", head=HEAD, pr=587,
-                                                            checks=["other", "verify"], rerun=[50])))
+                                                            checks=["other", "verify"], rerun=[50], failed=["checks"],
+                                                            evidence=None, outside=[])))
         again, rerun = routed(state_of(), self.storage, rows=[flaky], reran=reran)
         rerun.assert_not_called()
         self.assertEqual(again["completionCheck"]["next"], "await-task-checks")
@@ -139,6 +142,30 @@ class RouteTests(unittest.TestCase):
         mixed, rerun = routed(state_of(), self.storage, rows=[flaky, check(name="unit")])
         rerun.assert_not_called()
         self.assertEqual(mixed["stage"], "development")
+
+    def test_a_failing_test_outside_the_diff_is_run_again_before_the_developer_is_told_it_may_be_the_base(self):
+        row = check(failing=("apps/mobile test: FAIL src/screens/SessionScreen.test.tsx (10.687 s)",))
+        files = ("apps/mobile/android/build.gradle",)
+        changes, rerun = routed(state_of(), self.storage, failed=("checks", "threads"), rows=[row], reran=set(),
+                                files=files, evidence="e" * 64)
+        rerun.assert_called_once_with("o/n", 50)
+        self.assertEqual(changes, dict(completionCheck=dict(
+            next="await-task-checks", head=HEAD, pr=587, checks=["verify"], rerun=[50], failed=["checks", "threads"],
+            evidence="e" * 64, outside=["verify"])))
+        out = io.StringIO()
+        gates.announce("159", changes, self.storage, out=out)
+        self.assertIn("run again (its failing test is in a file the pull request does not change): verify", out.getvalue())
+        changes, rerun = routed(state_of(), self.storage, rows=[dict(row, attempt=3)], files=files)
+        rerun.assert_not_called()
+        packet = json.loads(read_plan(self.storage, changes["correction"]))
+        self.assertEqual((changes["stage"], packet["checks"][0]["outside"]), ("development", True))
+        self.assertIn("is in a file your pull request does not change", packet["instruction"])
+        self.assertIn("merge the current main into your head first", packet["instruction"])
+        # A test file the pull request changes, or a host that does not list the files, is a finding at once.
+        for listed in (("apps/mobile/src/screens/SessionScreen.test.tsx",), None):
+            self.assertFalse(gates.outside_diff(row, listed))
+        self.assertFalse(gates.outside_diff(check(failing=("verify failed",)), files))
+        self.assertTrue(gates.outside_diff(check(failing=("FAILED tests/test_x.py::test_a - boom",)), files))
 
     def test_unresolved_review_comments_are_a_finding_and_a_task_with_work_in_hand_is_left_alone(self):
         from kit.runtime.plans import save_bytes
@@ -261,6 +288,75 @@ class PublicationTests(unittest.TestCase):
         waiting = dict(completionCheck=dict(next="await-task-checks", head=HEAD, checks=["verify"], rerun=[50]))
         changes, _, _, _, _ = self.changes(failed, route=waiting)
         self.assertEqual(changes["completionCheck"]["next"], "await-task-checks")
+
+    def parked(self, check, route=None, running=False, **task):
+        with tempfile.TemporaryDirectory() as tmp:
+            service = tp.TaskPublication(dict(machine="m", witness=tmp + "/head", worktree=tmp), Mock(), lambda: True)
+            self.addCleanup(service.close)
+            state = state_of(**dict(dict(stage="completion", completionCheck=check), **task))
+            held = state["tasks"]["159"]
+            turn = SimpleNamespace(binding=dict(slug="o/n", branch="main"), state=state, key="159", task=held, issue=159,
+                                   witness=Path(tmp) / "head", fence=Mock(), starting=False,
+                                   parked=gates.parked(state, held), funcs=dict(publish=Mock(), complete=Mock()))
+            with patch.object(gates, "route", return_value=route) as route_mock, patch.object(gates, "announce"), \
+                    patch.object(gates, "stalled") as stalled, patch.object(gates, "running", return_value=running):
+                changes = service._changes(turn) if turn.parked else "not parked"
+            stalled.assert_not_called()
+            turn.funcs["publish"].assert_not_called()
+            return changes, route_mock
+
+    def test_a_task_left_in_another_stage_with_failed_gates_recorded_is_routed_from_where_it_is(self):
+        failed = dict(next="resolve-task-gates", head=HEAD, failed=["checks", "threads"], evidence="e" * 64)
+        moved = dict(stage="development", correction="d", gateCorrection=dict(head=HEAD, digest="d"))
+        changes, route = self.parked(failed, route=moved)
+        self.assertEqual(changes, moved)
+        self.assertEqual(route.call_args.args[4], failed)
+        waiting = dict(failed, next="await-task-checks", rerun=[50], checks=["verify"])
+        self.assertIsNone(self.parked(waiting, running=True)[0])
+        changes, route = self.parked(waiting, route=moved)
+        self.assertEqual((changes, route.call_args.args[4]["next"]), (moved, "resolve-task-gates"))
+        # The check passed when it ran again and no comment is left: the stale check is dropped, the stage goes on.
+        self.assertEqual(self.parked(waiting)[0], dict(completionCheck=None))
+        self.assertIsNone(self.parked(failed)[0])
+
+    def test_the_publication_pass_moves_a_task_parked_in_completion_without_publishing_or_completing_it(self):
+        failed = dict(next="resolve-task-gates", head=HEAD, failed=["checks"])
+        state = dict(state_of(stage="completion", completionCheck=failed), project="o/n", epoch=1, owner=dict(machine="m"))
+        state["tasks"]["8"] = dict(stage="completion", active=None)
+        moved = dict(stage="development", correction="d", gateCorrection=dict(head=HEAD, digest="d"))
+        store = Mock()
+        store.read.side_effect = lambda: ("tip", json.loads(json.dumps(state)))
+        store.append.side_effect = lambda tip, live: state.update(live)
+        publish, complete = Mock(), Mock()
+        with tempfile.TemporaryDirectory() as tmp:
+            service = tp.TaskPublication(dict(machine="m", witness=tmp + "/head", worktree=tmp), store, lambda: True)
+            self.addCleanup(service.close)
+            with patch.object(tp, "project_binding", return_value=dict(slug="o/n", branch="main")), \
+                    patch.object(gates, "route", return_value=moved), patch.object(gates, "announce") as said:
+                service.advance(publish=publish, complete=complete)
+        self.assertEqual((state["tasks"]["159"]["stage"], state["tasks"]["159"]["gateCorrection"]["digest"]), ("development", "d"))
+        self.assertEqual(state["tasks"]["8"], dict(stage="completion", active=None))
+        said.assert_called_once()
+        publish.assert_not_called()
+        complete.assert_not_called()
+
+    def test_only_a_task_whose_published_head_still_owes_a_finding_is_taken_from_its_stage(self):
+        failed = dict(next="resolve-task-gates", head=HEAD, failed=["checks"])
+        for task in (dict(stage="qa"), dict(stage="conformance"), dict(stage="security")):
+            self.assertNotEqual(self.parked(failed, **task)[0], "not parked", task)
+        for task in (dict(active="a1"), dict(stage="development"), dict(stage="verify-task-completion"),
+                     dict(stage="owner-decision"), dict(correction="c"), dict(gateCorrection=dict(digest="d")),
+                     dict(publication=dict(pr=587, head="b" * 40)), dict(artifact="other"),
+                     dict(publication=dict(pr=587, head=HEAD, merged=True)), dict(gateDecision=dict(gate="checks"))):
+            self.assertEqual(self.parked(failed, **task)[0], "not parked", task)
+        for check in (dict(failed, failed=["reviewed"]), dict(failed, next="await-task-checks"), dict(failed, next="complete")):
+            self.assertEqual(self.parked(check)[0], "not parked", check)
+
+    def test_a_check_still_running_is_told_from_one_that_finished(self):
+        page = lambda *status: [dict(check_runs=[dict(name="c%d" % n, status=s) for n, s in enumerate(status)])]
+        binding = dict(slug="o/n", branch="main")
+        self.assertTrue(gates.running(binding, HEAD, read=Mock(return_value=page("completed", "in_progress"))))
+        self.assertFalse(gates.running(binding, HEAD, read=Mock(return_value=page("completed", "completed"))))
 
     def test_a_host_that_cannot_be_read_is_logged_and_tried_again_and_other_results_are_untouched(self):
         failed = dict(next="resolve-task-gates", head=HEAD, failed=["checks"])

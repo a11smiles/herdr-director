@@ -11,6 +11,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from . import gate_findings
 from .dispatch import Refused,check_epoch
 from .config import project_binding, registered_program
 from .journal import Conflict
@@ -353,10 +354,14 @@ class TaskPublication:
                             and (task.get("launchAdmission") or {}).get("requiresStart")
                             and (task.get("started") or {}).get("plan")!=task.get("approvedPlan"))
                 dropped = not starting and self._train_dropped(state,key,task)
-                if (not starting and not dropped and task["stage"] not in {"publish-task-pr","verify-task-completion"}
+                # A published Task whose recorded check failed a gate is routed whatever stage it was left in.
+                parked = not starting and not dropped and gate_findings.parked(state,task)
+                if (not starting and not dropped and not parked
+                        and task["stage"] not in {"publish-task-pr","verify-task-completion"}
                         ) or key in state.get("landedTasks",{}):
                     continue
                 turn = _Turn(binding=binding,state=state,key=key,task=task,issue=int(key),witness=witness,starting=starting,
+                             parked=parked,
                              funcs=funcs,fence=self._fence(state,key,task),measured_tip=None)
                 if dropped:
                     # A train left this finished Task out for a conflict: once its head conflicts with the default
@@ -465,9 +470,26 @@ class TaskPublication:
         """The journal changes one task's next step produces, or None when it landed by itself."""
         if turn.starting:
             return self._start_changes(turn)
+        if getattr(turn,"parked",False):
+            return self._parked_changes(turn)
         if turn.task["stage"]=="verify-task-completion":
             return self._completion_changes(turn)
         return self._publish_changes(turn)
+
+    def _parked_changes(self,turn):
+        """Route the failed gates of a Task left outside the completion check, from its recorded check."""
+        check = turn.task["completionCheck"]
+        if check.get("rerun"):
+            try:
+                if gate_findings.running(turn.binding,check["head"]):
+                    return None
+            except Refused:
+                return None
+        changes = self._gate_findings(turn,dict(check,next="resolve-task-gates"),stall=False)
+        if changes is None and check.get("rerun"):
+            # The check passed when it ran again and nothing else is a finding: the Task goes on from its stage.
+            return dict(completionCheck=None)
+        return changes or None
 
     def _start_changes(self,turn):
         issue,task,witness = turn.issue,turn.task,turn.witness
@@ -489,7 +511,6 @@ class TaskPublication:
         result = turn.funcs["complete"](binding,state,issue,witness.with_suffix(".pr-evidence"),
                                         witness.with_suffix(".qa-evidence"),turn.fence)
         changes = dict(completionCheck=result)
-        from . import gate_findings
         try:
             # The review comments of a gate finding are resolved once its correction is the published head.
             changes.update(gate_findings.resolve_threads(binding,state,issue,witness.with_suffix(".pr-evidence"),
@@ -515,17 +536,16 @@ class TaskPublication:
             changes.update(self._gate_findings(turn,result) or {})
         return changes
 
-    def _gate_findings(self,turn,result):
+    def _gate_findings(self,turn,result,stall=True):
         """The changes that give a Task's failed delivery gates an owner: a re-run of a check that failed without a
         reason, a return to development with the finding, or the delivery-gate decision."""
-        from . import gate_findings
         storage = turn.witness.with_suffix(".pr-evidence")
         def rerun(slug,run_id):
             turn.fence()
             gate_findings.rerun_failed(slug,run_id)
         try:
             changes = gate_findings.route(turn.binding,turn.state,turn.issue,storage,result,rerun=rerun,reran=self.reruns)
-            if changes is None:
+            if changes is None and stall:
                 changes = gate_findings.stalled(turn.state,turn.issue,storage,result,self.stalled,time.monotonic())
         except Exception as error:
             text = type(error).__name__+" "+" ".join(str(error).split())[:300]
@@ -533,7 +553,7 @@ class TaskPublication:
             if not said or said[0]!=text or time.monotonic()-said[1]>=300:
                 self.held["gates/"+turn.key] = (text,time.monotonic())
                 print(f"Task #{turn.key} failed gates pending",text,file=sys.stderr,flush=True)
-            return None
+            return False
         if changes:
             gate_findings.announce(turn.key,changes,storage)
         return changes
