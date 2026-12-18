@@ -285,7 +285,8 @@ def provider_answer(cwd,target,prompt,contract,*,run=subprocess.run,timeout=120,
     if harness=="claude":
         from .worker_identity import session_variables
         env.update(session_variables(harness))
-        argv=["claude","-p","--tools","","--disable-slash-commands","--setting-sources","",
+        from .hosted_worker import claude_binary
+        argv=[claude_binary(env),"-p","--tools","","--disable-slash-commands","--setting-sources","",
               "--settings",'{"disableAllHooks":true}',"--system-prompt","Decide from the supplied evidence only.",
               "--no-session-persistence","--strict-mcp-config",
               "--mcp-config",'{"mcpServers":{}}',"--output-format","stream-json","--verbose","--max-turns","1",
