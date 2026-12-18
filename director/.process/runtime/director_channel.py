@@ -684,7 +684,10 @@ class DirectorChannel:
         if ticket.is_file():
             self.publish_current(ticket, response, previous_nonce)
             return None
-        tip, state = self.store.read()
+        # A request follows what the Director has just seen, often another process's write a moment ago, which a
+        # read this process is sharing may not hold yet. The journal is observed now for each unanswered request.
+        fresh = getattr(type(self.store), "read_fresh", None)
+        tip, state = fresh(self.store) if fresh else self.store.read()
         launch = (state or {}).get("directorLaunch", {})
         receipt = area.name[len(self.prefix):]
         if (launch.get("id") != receipt or launch.get("machine") != self.cfg["machine"]
