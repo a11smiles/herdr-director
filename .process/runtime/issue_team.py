@@ -266,9 +266,10 @@ def base_conflict(entry):
 def team_status(channel,state,issue):
     from .director_channel import correction_for_head
     from .workflow import draft_cause
-    from .review_repair import rejection_for_assignment
+    from .review_repair import owed_threads,rejection_for_assignment
     task=state.get("tasks",{}).get(str(issue),{})
     prior=state.get("migrationInventory",{}).get(str(issue),{})
+    answering=False
     rows=[a for a in state["actions"].values() if a["issue"]==issue and a["stage"]!="issue-team"]
     stage=task.get("stage")
     if stage=="verify-task-completion" and (task.get("completionCheck") or {}).get("next")=="review-task-security":
@@ -289,6 +290,9 @@ def team_status(channel,state,issue):
             stage="development"
         elif qa and (gate:=prior.get("planGate") or {}).get("approved") and gate.get("scope") and gate.get("conforms") is False:
             stage="conformance"
+        elif qa and owed_threads(state,issue,prior):
+            # Review comments nobody resolved are the developer's to answer before the head is reviewed for security.
+            stage,answering="development",True
         else:
             from .migration_completion import owed_security
             stage="security" if qa and owed_security(prior) else "await-publication-verification" if qa else "qa"
@@ -315,6 +319,12 @@ def team_status(channel,state,issue):
                          reason=f"PR #{prior['pr']} no longer merges with the default branch. Dispatch development with "
                                 f"process-director dispatch-role {issue} {role}: the developer resolves the merge the "
                                 "process prepared, and QA, security and delivery review then run on the corrected head.")
+    if not next_action and answering:
+        next_action=dict(next="correct-existing-pr-threads",issue=issue,pr=prior["pr"],head=prior["head"],role=role,
+                         reason=f"PR #{prior['pr']} has review comments nobody resolved. Dispatch development with "
+                                f"process-director dispatch-role {issue} {role}: the developer corrects or answers each "
+                                "comment in one commit, QA and security then run on that head, and the process "
+                                "posts the answers and resolves the comments itself.")
     if (not next_action and stage in {"await-publication-verification","security"} and not task
             and prior.get("completionCheck",{}).get("next")=="resolve-existing-pr-gates"):
         next_action=prior["completionCheck"]

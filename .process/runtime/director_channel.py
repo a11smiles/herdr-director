@@ -306,6 +306,11 @@ class DirectorChannel:
                 merging=delegate_base_merge(self,issue)
                 if merging:
                     return merging
+                # Review comments nobody resolved are corrected before the head is reviewed for security.
+                from .review_repair import delegate_thread_repair
+                answering=delegate_thread_repair(self,issue)
+                if answering:
+                    return answering
             from .issue_team import team_status
             if team_status(self,state,issue)["stage"]=="security":
                 if packet.get("role")!=self.cfg["targets"]["security"]["role"]:
@@ -406,6 +411,9 @@ class DirectorChannel:
             elif current.get("ciRejection"):
                 from .review_repair import delegate_ci_repair
                 delegate_ci_repair(self,current["issue"])
+            elif current.get("threadRejection"):
+                from .review_repair import delegate_thread_repair
+                delegate_thread_repair(self,current["issue"])
             elif finding:
                 from .review_repair import delegate_criterion_repair
                 delegate_criterion_repair(self,current["issue"],state["actions"][finding])
