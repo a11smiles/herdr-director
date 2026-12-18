@@ -439,9 +439,11 @@ class DirectorChannel:
             if observation.get("receipt")!=receipt or observation.get("next")!="recover-dispatch":
                 return observed
         cap,live=self.broker.capacity()
-        from .director import occupied_issues
+        from .director import occupied_issues,teamed_issues
         occupied=occupied_issues(state,live)
-        if len(occupied)>cap or (current["issue"] not in occupied and len(occupied)>=cap):
+        # Over its cap, the project still sends work for a team it has already seated.
+        if ((len(occupied)>cap and current["issue"] not in teamed_issues(state))
+                or (current["issue"] not in occupied and len(occupied)>=cap)):
             return observed
         if self.broker.check_iteration:
             self.broker.check_iteration(current["issue"])
