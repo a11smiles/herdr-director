@@ -551,7 +551,18 @@ def owed_step(channel,state,lead):
     if step:
         if step.get("next") in PROCESS_HELD or str(step.get("next","")).startswith("await"):
             return None
-        return step["next"]+(": "+" ".join(str(step["reason"]).split()) if step.get("reason") else "")
+        failed=unstarted_run(state,issue)
+        if failed and launch_waits(state,issue):
+            # The process allows no launch yet: the lead is not asked for a dispatch it would be refused.
+            return None
+        text=step["next"]+(": "+" ".join(str(step["reason"]).split()) if step.get("reason") else "")
+        if failed:
+            # Named with what changed, the step is a new one: a lead that stopped after a refusal is told again.
+            last=state["actions"][state["stages"][f"{issue}/development"][-1]]
+            text+=(f" (an earlier refusal of this step no longer holds: the last {failed} launches failed before the "
+                   f"worker started, none is counted as a turn, and a launch is allowed again since "
+                   f"{time.strftime('%H:%M:%SZ',time.gmtime(last.get('settledAt',0)+launch_delay(failed)))})")
+        return text
     if status["role"] and status["stage"] in channel.cfg.get("targets",{}):
         from .workflow import stage_refusal
         refused=stage_refusal(state,issue,status["stage"])
@@ -584,6 +595,67 @@ def risk_step(state,task,issue,role):
                        "admitted although the head already has an approved review, an earlier refusal of it no longer "
                        "holds, and it is not charged. Do not dispatch development. The completion check takes the "
                        "verdict and the pull request is reviewed again.")
+
+
+def unstarted_run(state,issue,stage="development"):
+    """How many launches in a row, up to the stage's last, failed before their worker started."""
+    from .dispatch import unstarted
+    failed=0
+    for key in reversed(state.get("stages",{}).get(f"{issue}/{stage}",[])):
+        if not unstarted(state["actions"][key]):
+            break
+        failed+=1
+    return failed
+
+
+def launch_delay(failed):
+    from .dispatch import LAUNCH_WAITS
+    return LAUNCH_WAITS[min(failed,len(LAUNCH_WAITS))-1]
+
+
+def launch_waits(state,issue,stage="development",*,clock=None):
+    """Whether the stage's next launch still waits after launches that never started."""
+    from .dispatch import LaunchWaits,launch_wait
+    try:
+        launch_wait(state,state.get("stages",{}).get(f"{issue}/{stage}",[]),(clock or time.time)())
+    except LaunchWaits:
+        return True
+    return False
+
+
+def retry_unstarted_launch(channel,state,lead,*,clock=time.time,merge=None):
+    """Launch again, for the lead that asked for it, the developer of a prepared merge whose launch failed before the
+    worker started. The lead already decided the dispatch and the failure was the process's: nothing is asked of the
+    lead. True when a launch was tried."""
+    from .dispatch import unstarted
+    from .effects import NotDelivered,team_request
+    issue=lead["issue"]
+    history=state.get("stages",{}).get(f"{issue}/development",[])
+    last=state["actions"].get(history[-1]) if history else None
+    asked=(last or {}).get("architectRequest") or {}
+    if (not channel.enabled() or lead["status"]!="acknowledged" or not unstarted(last) or not last.get("baseMerge")
+            or asked.get("lead")!=lead["id"] or asked.get("selfStage") or last.get("epoch")!=state.get("epoch")
+            or state.get("issueTeams",{}).get(str(issue))!=lead["id"] or launch_waits(state,issue,clock=clock)
+            or any(row.get("issue")==issue and row.get("status")!="settled" and row.get("stage") not in ("issue-team","backlog-filing")
+                   for row in state["actions"].values())):
+        return False
+    if merge is None:
+        from .review_repair import delegate_base_merge as merge
+    token=team_request.set(dict(lead=lead["id"],nonce=asked["nonce"]))
+    try:
+        result=merge(channel,issue)
+    except NotDelivered:
+        # Recorded with its reason by the delivery itself; the next try waits longer.
+        return True
+    except Refused as error:
+        print(f"Launch for #{issue} not tried again: {' '.join(str(error).split())[:300]}",file=sys.stderr,flush=True)
+        return False
+    finally:
+        team_request.reset(token)
+    if result:
+        print(f"Launch for #{issue} tried again by the process after {unstarted_run(state,issue)} that never started: "
+              f"{str(result.get('id') or result.get('receipt'))[:12]} {result.get('status')}",file=sys.stderr,flush=True)
+    return bool(result)
 
 
 STUCK={}
@@ -758,6 +830,8 @@ def service_lead(channel,state,lead):
     if time.monotonic()>=checks.get(lead["id"],0):
         checks[lead["id"]]=time.monotonic()+60
         try:
+            if retry_unstarted_launch(channel,state,lead):
+                return
             if remind_idle_lead(channel,area,state,lead):
                 print("Idle lead",lead["id"],"reminded",file=sys.stderr,flush=True)
         except (OSError,RuntimeError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
