@@ -53,6 +53,7 @@ class QuestionHoldTests(unittest.TestCase):
 
     def sweep(self, store, **options):
         options.setdefault("write", Mock())
+        options.setdefault("read", lambda args: dict(body="### What it blocks\n\n#7\n"))
         with patch("kit.runtime.worker_receipts.release_worker_grant"), patch("kit.runtime.worker_receipts.action_area"):
             return question_hold.advance(self.cfg, store, dict(slug="r"), store.read()[1], lambda: True,
                                          run=options.pop("run", Mock()), clock=lambda: 50, **options)
@@ -133,6 +134,25 @@ class QuestionHoldTests(unittest.TestCase):
         self.assertEqual(effective(self.cfg, store.state, 8, "conformance"), [])
         self.assertEqual(held_issues(store.state), set())
 
+    def test_the_question_lists_the_task_it_blocks_before_the_tracker_link_is_written(self):
+        body = "<!-- process-question:t -->\n\n### Question\n\nWhere?\n\n### What it blocks\n\n#157 (criterion 1 only).\n\n### Context\n\n- Parent: #32\n"
+        fixed = question_hold.declared_body(body, 157)
+        self.assertEqual(fixed, body.replace("#157 (criterion 1 only).", "#157"))
+        self.assertIsNone(question_hold.declared_body(fixed, 157))
+        self.assertIn("### What it blocks\n\n#5 #160\n\n### Context", question_hold.declared_body(body.replace("#157 (criterion 1 only).", "#5"), 160))
+        self.assertTrue(question_hold.declared_body("### Question\n\nWhere?\n", 9).endswith("### What it blocks\n\n#9\n"))
+        state = asking()
+        state["tasks"]["7"]["active"] = None
+        store, write = Store(state), Mock()
+        self.sweep(store, write=write, read=lambda args: dict(body="### What it blocks\n\nnothing\n"))
+        self.assertEqual([call.args[1:] for call in write.call_args_list], [("body", 518, "-"), ("blocked-by", 7, 518)])
+        self.assertEqual(write.call_args_list[0].kwargs, dict(text="### What it blocks\n\n#7\n\n"))
+        self.assertTrue(store.state["productQuestions"]["q"]["linked"])
+        from kit.runtime.dispatch import Refused
+        refused = Store(asking())
+        self.sweep(refused, write=Mock(side_effect=Refused("no")), read=lambda args: dict(body=""))
+        self.assertEqual(refused.state["productQuestions"]["q"]["linkRefused"], "no")
+
     def test_a_question_closed_without_a_recorded_answer_releases_the_task_at_its_stage(self):
         state = asking(stage="development")
         state["tasks"]["7"].update(active=None, artifact=None)
@@ -154,7 +174,9 @@ class QuestionHoldTests(unittest.TestCase):
         clock = Mock(return_value=100)
         holds = QuestionHolds(self.cfg, store, lambda: True, clock=clock, read=lambda args: dict(state="closed"), queue=Mock())
         self.assertEqual(holds.observe(dict(slug="r"), state), {518})
-        self.assertEqual(holds.observe(dict(slug="r"), state), set())
+        holds.read = Mock()
+        self.assertEqual(holds.observe(dict(slug="r"), state), {518})
+        holds.read.assert_not_called()
         holds.queue.assert_not_called()
         ready = dict(items=[], candidates=[dict(pr=586, head=HEAD, issues=[7]), dict(pr=9, head=HEAD, issues=[8])], excluded=[])
         kept = without_held(state, ready)

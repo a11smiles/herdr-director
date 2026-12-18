@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -181,14 +182,31 @@ def recorded_answer(cfg,state,row):
                 url=f"https://github.com/{state['project']}/issues/{packet['issue']}#issuecomment-{packet['answer']['id']}")
 
 
-def edit(binding,verb,task,question,*,run=subprocess.run):
-    """Write or remove the tracker's blocked-by relationship through the project's registered issue editor."""
+BLOCKS=re.compile(r"^### What it blocks[ \t]*\n(.*?)(?=^### |\Z)",re.S|re.M)
+
+
+def declared_body(body,task):
+    """The Question's text with the Task listed under "What it blocks", or None when it already is. The issue editor
+    accepts a Question as a blocker only of the issues that section lists."""
+    found=BLOCKS.search(body)
+    if not found:
+        return body.rstrip("\n")+f"\n\n### What it blocks\n\n#{task}\n"
+    listed=[word for word in found[1].replace(","," ").split() if word not in ("-","*")]
+    plain=bool(listed) and all(re.fullmatch(r"#[1-9][0-9]*",word) for word in listed)
+    if plain and f"#{task}" in listed:
+        return None
+    names=" ".join([*listed,f"#{task}"]) if plain else f"#{task}"
+    return body[:found.start(1)]+"\n"+names+"\n\n"+body[found.end(1):]
+
+
+def edit(binding,verb,task,question,*,text=None,run=subprocess.run):
+    """Write through the project's registered issue editor: the blocked-by relationship, or a Question's text."""
     from .config import registered_program
     from .pull_review import review_checkout
     with review_checkout(binding) as source:
         root=Path(source["root"])
         result=run([registered_program(source,"editIssue"),verb,str(task),str(question)],cwd=root,
-                   stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=300,
+                   **(dict(input=text) if text is not None else dict(stdin=subprocess.DEVNULL)),capture_output=True,text=True,timeout=300,
                    env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)))
     if result.returncode:
         raise Refused(f"issue editor refused {verb} #{task} #{question}: "+" ".join((result.stderr or "").split())[:300])
@@ -246,15 +264,21 @@ def stop_task(cfg,store,snapshot,enabled,issue,rows,*,clock=time.time,run=subpro
                   and hold(state,issue,state["tasks"][key],questions,int(clock())))
 
 
-def link(store,snapshot,enabled,binding,identity,row,*,write=edit):
-    """Record the Question as the Task's blocker on the tracker, once."""
-    if row["status"]!="filed" or row.get("linked") or row.get("linkRefused"):
+def link(store,snapshot,enabled,binding,identity,row,*,write=edit,read=None):
+    """Record the Question as the Task's blocker on the tracker, once. The Question first lists the Task it blocks."""
+    if row["status"]!="filed" or row.get("linked") or row.get("linkAttempts",0)>=3:
         return False
+    if read is None:
+        from .tracker import query as read
     try:
+        body=declared_body(read(["api",f"repos/{binding['slug']}/issues/{row['number']}"]).get("body") or "",row["issue"])
+        if body is not None:
+            write(binding,"body",row["number"],"-",text=body)
         write(binding,"blocked-by",row["issue"],row["number"])
         mark=dict(linked=True)
     except Refused as error:
-        mark=dict(linkRefused=str(error))
+        # A refusal is tried three times in all, then left recorded: the hold itself never depends on the link.
+        mark=dict(linkRefused=str(error),linkAttempts=row.get("linkAttempts",0)+1)
     return change(store,snapshot,enabled,lambda state:not state["productQuestions"][identity].update(mark))
 
 
@@ -286,7 +310,7 @@ class QuestionHolds(OwnerStops):
     def __init__(self,cfg,store,enabled,*,clock=time.monotonic,work=None,read=None,queue=None):
         super().__init__(cfg,store,enabled,clock=clock,work=work)
         self.read,self.queue=read,queue
-        self.looked,self.prompted=0,{}
+        self.looked,self.prompted,self.closed=0,{},set()
 
     def run(self):
         try:
@@ -304,13 +328,14 @@ class QuestionHolds(OwnerStops):
         binding=project_binding(self.cfg["worktree"])
         if binding["slug"]!=state["project"]:
             raise Refused("Question holds belong to another registered checkout")
-        closed=self.observe(binding,state)
-        advance(self.cfg,self.store,binding,state,self.enabled,closed=closed)
+        # The blocker is recorded before a sweep slot opens, so the Question's text is settled when it is assessed.
+        advance(self.cfg,self.store,binding,state,self.enabled,closed=self.closed)
+        self.observe(binding,state)
 
     def observe(self,binding,state):
         """Once a minute: read each open Question, and open a sweep slot for those the owner marked Answered."""
         if self.clock()-self.looked<60 and self.looked:
-            return set()
+            return self.closed
         self.looked=self.clock()
         from .tracker import query,status_queue
         read=self.read or query
@@ -322,6 +347,7 @@ class QuestionHolds(OwnerStops):
         if numbers and not busy:
             board=(self.queue or status_queue)(binding,"Answered")
             prompt_sweep(self.cfg,self.store,state,board,numbers,self.prompted,self.clock())
+        self.closed=closed
         return closed
 
 
@@ -339,7 +365,7 @@ def prompt_sweep(cfg,store,state,board,numbers,prompted,now,*,wall=time.time):
     return collect_delivery_queue(store,cfg["machine"],state["epoch"],"question-sweep",slot,lambda:dict(board,items=due))
 
 
-def advance(cfg,store,binding,snapshot,enabled,*,closed=(),write=edit,clock=time.time,run=subprocess.run):
+def advance(cfg,store,binding,snapshot,enabled,*,closed=(),write=edit,read=None,clock=time.time,run=subprocess.run):
     """Move every Task with an open Question one step: apply a recorded answer, else stop it and record its blocker."""
     changed=False
     for issue,rows in waiting(snapshot).items():
@@ -348,7 +374,7 @@ def advance(cfg,store,binding,snapshot,enabled,*,closed=(),write=edit,clock=time
                 if answer(cfg,store,snapshot,enabled,binding,identity,row,row.get("number") in closed,write=write,clock=clock):
                     changed=True
                     break
-                changed|=link(store,snapshot,enabled,binding,identity,row,write=write)
+                changed|=link(store,snapshot,enabled,binding,identity,row,write=write,read=read)
             except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
                 print(f"Task #{issue} Question hold pending: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
         else:
