@@ -733,10 +733,10 @@ class ServeServices:
 
 
 def _serve(rt, args):
-    signed = rt.store if isinstance(rt.store,SignedJournal) else getattr(rt.store,"store",None)
-    if isinstance(signed,SignedJournal):
-        # The serving loop's services read the journal every second each; they share one remote read.
-        signed.share_reads = 2
+    # The serving loop's services read the journal every second each; they share one remote read.
+    for signed in (rt.store,getattr(rt.store,"store",None)):
+        if hasattr(type(signed),"share_reads"):
+            signed.share_reads = 2
     rt.store.recover()
     broker = rt.broker()
     services = ServeServices(rt, broker)
