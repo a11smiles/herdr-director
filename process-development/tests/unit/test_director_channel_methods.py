@@ -320,6 +320,46 @@ class SelectionTests(ChannelCase):
                     self.assertEqual(channel.select([], set(), set(), 3), expected)
                     self.assertEqual(team.call_count, int(registered["next"] == "resume-existing-pr"))
 
+    def test_a_refused_existing_pr_never_keeps_a_free_seat_from_the_next_and_an_empty_seat_is_said_once(self):
+        import io
+        channel, store, broker = make_channel(self.scratch, automaticSources=True)
+        self.addCleanup(channel.close)
+        store.state.update(migrationInventory={"13": dict(next="resume-existing-pr", pr=40, slotWait=5)})
+        broker.capacity.return_value = (3, set())
+        binding = dict(slug="o/r", root=self.scratch, project=dict(tracker=dict(kind="github")))
+        queue = dict(issues=[], existing=[], finished=[], iteration="MVP1")
+        asked = []
+        def register(cfg, db, bound, rows, claimed, *rest, **options):
+            asked.append(sorted(claimed))
+            waiting = [n for n in (47, 13) if n not in claimed]
+            return dict(next="resume-existing-pr", issue=waiting[0]) if waiting else dict(next="no-eligible-task", iteration="MVP1")
+        def assign(issue, state):
+            if issue == 47:
+                raise CapacityFull("project issue cap reached")
+            if issue == 13 and not admit:
+                raise LaunchHeld("its files are claimed by Task #21")
+            return dict(id="r13", terminal="t9", stage="issue-team")
+        admit, out = [], io.StringIO()
+        with patch(MODULE + "project_binding", return_value=binding), patch(MODULE + "selected_iteration"), \
+                patch(MODULE + "selection_queue", return_value=queue), patch(MODULE + "register_selected", side_effect=register), \
+                patch.object(channel, "assign_team", side_effect=assign), patch("sys.stderr", out):
+            # nobody can be seated: the pass goes on past each refusal and says why the seat stays empty, once
+            self.assertEqual(channel.select([], set(), set(), 3)["next"], "no-eligible-task")
+            self.assertEqual(asked, [[], [47], [13, 47]])
+            channel.select([], set(), set(), 3)
+            line = ("Seat free, nobody admitted: #47 project issue cap reached; #13 its files are claimed by Task #21; "
+                    "selection answered no-eligible-task")
+            self.assertEqual(out.getvalue().count("Seat free"), 1)
+            self.assertIn(line, out.getvalue())
+            # the next one in line is seated in the same pass that refused the first
+            admit.append(True)
+            self.assertEqual(channel.select([], set(), set(), 3),
+                             dict(next="dispatched", issue=13, receipt="r13", terminal="t9", stage="issue-team"))
+            # with every seat taken the refusal stays what it was
+            broker.capacity.return_value = (1, {"t1"})
+            with self.assertRaises(CapacityFull):
+                channel.select([], set(), set(), 3)
+
     def test_a_split_review_registers_only_the_new_task_before_routing_its_children(self):
         channel, store, broker = make_channel(self.scratch, automaticSources=True)
         self.addCleanup(channel.close)

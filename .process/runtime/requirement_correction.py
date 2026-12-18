@@ -82,8 +82,11 @@ def correction_items(state,context,result):
             items.append(dict(issue=number,reason=f"the owner's answer to Question #{route['issue']} is in no written "
                                                     "criterion of the Requirement"))
             answers.append(dict(question=route["issue"],title=question.get("title"),comment=comment["id"],text=comment["body"]))
+    # A review that proposes Tasks found criteria nobody owns: what it says about the Requirement is then about the
+    # missing Tasks, which a rewritten description cannot supply.
+    proposed=bool(result.get("proposedTasks"))
     items.extend(dict(issue=gap["issue"],reason=gap["reason"]) for gap in findings
-                 if gap["issue"]==number or gap["issue"] in open_tasks)
+                 if (gap["issue"]==number and not proposed) or gap["issue"] in open_tasks)
     return items,answers
 
 
