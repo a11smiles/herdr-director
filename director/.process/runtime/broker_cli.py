@@ -700,6 +700,8 @@ class ServeServices:
         self.adjudicator = ReviewService(cfg,store,rt.trust,rt.dispatch_on)
         self.release = ReleaseWatch()
         self.context = ContextMeter()
+        from .owner_stop import OwnerStops
+        self.owner_stops = OwnerStops(cfg,store,rt.dispatch_enabled)
         from .tab_names import TabNames
         self.tab_names = TabNames(cfg)
 
@@ -709,6 +711,7 @@ class ServeServices:
         self.delivery_watch.poll()
         self.director_channel.poll()
         self.publications.poll()
+        self.owner_stops.poll()
         self.debts.poll()
         self.adjudicator.poll()
         self.promotions.poll()
