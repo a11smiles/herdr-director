@@ -266,7 +266,10 @@ def claim(state, machine, terminal):
 
 # Work that runs beside the issue teams and holds none of their slots. A train review carries its train's PR number
 # in the issue field; that number is never a seated issue.
-BESIDE_TEAMS=frozenset({"delivery-review","backlog-filing","principal-review","train-provenance","promotion-provenance"})
+# A Governor case is one hosted call with no terminal: it never takes a team slot, so a parked Task is ruled on
+# while every slot is in use.
+BESIDE_TEAMS=frozenset({"delivery-review","backlog-filing","principal-review","train-provenance","promotion-provenance",
+                        "governor"})
 
 
 def teamed_issues(state):

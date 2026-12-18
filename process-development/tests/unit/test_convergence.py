@@ -117,8 +117,8 @@ class RulingTests(unittest.TestCase):
     def test_granted_turns_bind_the_loop_to_the_governor_statement(self):
         cfg, store, seen = ruled(self, gone_to_governor(), GRANT_TURNS)
         task = store.state["tasks"]["7"]
-        self.assertEqual((task["stage"], task["ownerTurns"], "ownerDecision" in task, task["slotResumed"]),
-                         ("conformance", dict(development=3), False, True))
+        self.assertEqual((task["stage"], task["ownerTurns"], "ownerDecision" in task, "slotResumed" in task, task["slotWait"]),
+                         ("conformance", dict(development=3), False, False, 20))
         self.assertEqual(store.state["actions"]["lead"]["disposition"], "interrupted")
         row, bound = task["governorRulings"][0], task["governorBinding"]
         self.assertEqual((row["choice"], row["case"], bound["statement"]),
