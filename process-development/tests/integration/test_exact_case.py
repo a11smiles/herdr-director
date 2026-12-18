@@ -95,7 +95,7 @@ console.log(JSON.stringify({first,second,checkpoint:found?.value===1?'present':'
                  entry="check.js",target="registered case",postcondition="verified",ownedTarget="fixture",observedTarget="fixture",
                  actions=[],teardownActions=[],prerequisites=[],beforeTeardown=True,windowObserved=True,holds=True,observation="passed")
         report=dict(issue=issue,head=head,plan=plan,criteria=[dict(criterion=criterion,evidence="The public check passed.")],
-                    report="Observed success",probes={"case":[row]})
+                    report="Observed success",probes={"case":[row]},confidence=dict(level="C3"))
         case_file=grant/"case-evidence.json"
         if case_file.exists():
             report["caseEvidence"]=json.loads(case_file.read_bytes())
