@@ -22,6 +22,12 @@ def answered():
     return state
 
 
+def resumed(state, task):
+    """The owner resumes parked issue 7."""
+    from kit.runtime import owner_stop
+    owner_stop.resume(state, 7, task)
+
+
 class AnswerScopeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -157,8 +163,14 @@ class AnswerScopeTests(unittest.TestCase):
         own = task["ownerDecision"]
         self.assertEqual((task["stage"], own["resume"], task["ownerReopened"], task["ownerTurns"]["conformance"], state["productQuestions"]["q"]["applied"]),
                          ("owner-decision", "conformance", ["c1"], 2, True))
-        owner_stop.resume(state, 7, task)
+        state["actions"]["c1"].update(finding="f" * 64, inputHead="h" * 40)
+        task["reviewStop"] = dict(stage="conformance", receipt="c1", finding="f" * 64)
+        self.assertIsNone(owner_stop.closed_rejection(state, task))
+        resumed(state, task)
         self.assertEqual((task["stage"], "c1" in task["ownerReopened"], bool(task["slotWait"])), ("conformance", True, True))
+        self.assertEqual((state["actions"]["c1"]["disposition"], state["actions"]["c1"]["lastTurn"]), ("revision-required", True))
+        state["actions"]["c1"]["disposition"] = "exhausted"
+        self.assertEqual(owner_stop.closed_rejection(state, task)["id"], "c1")
 
 
 if __name__ == "__main__":

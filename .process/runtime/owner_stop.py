@@ -212,7 +212,26 @@ def resume(state,issue,task):
     task.pop("exhaustedLaunch",None)
     task.pop("spentStage",None)
     state.get("reviewAssignments",{}).pop(own["receipt"],None)
+    reopen_rejection(state,task)
     recall_team(state,issue)
+
+
+def closed_rejection(state,task):
+    """The review rejection that used its stage's last turn on a Task its owner has since resumed, or None."""
+    stop=task.get("reviewStop") or {}
+    last=state["actions"].get(stop.get("receipt")) or {}
+    if (task.get("active") or stop.get("stage")!=task.get("stage") or last.get("stage") not in ("conformance","qa")
+            or last.get("disposition")!="exhausted" or not last.get("finding") or last["id"] not in task.get("ownerReopened",())):
+        return None
+    return last
+
+
+def reopen_rejection(state,task):
+    """Once its owner resumed the Task, that rejection stands as the ordinary rejection it was: its finding is
+    corrected like any other."""
+    last=closed_rejection(state,task)
+    if last:
+        last.update(disposition="revision-required",lastTurn=True)
 
 
 def recall_team(state,issue):
@@ -325,6 +344,9 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
             if task.get("stage")!="owner-decision":
                 if task.get("ownerDecision"):
                     changed|=_write(store,snapshot,enabled,key,task,lambda state,live:moved_on(state,issue,live))
+                elif key not in snapshot.get("landedTasks",{}) and closed_rejection(snapshot,task):
+                    # Resumed before this rule: the correction its lead is told to dispatch is admitted from now on.
+                    changed|=_write(store,snapshot,enabled,key,task,lambda state,live:reopen_rejection(state,live))
                 elif key not in snapshot.get("landedTasks",{}) and (review:=spent_correction(snapshot,issue,task)):
                     # The correction this Task needs has no development turn left: it goes to its owner now.
                     summary=summarize(cfg,review)
