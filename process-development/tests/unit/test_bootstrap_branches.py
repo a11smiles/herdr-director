@@ -182,3 +182,9 @@ class FirstActionRouteTests(BootstrapFixture):
             action = self.start(clock=lambda: 125)["action"]
         self.assertEqual(action, dict(next="reconcile-existing-stage", issue=5, stage="development"))
         self.assertEqual(self.store.state["directorBootstrap"]["wakeAt"], 180)
+        with self.subTest("a Task parked for its owner never holds the Director back from new work"):
+            self.store.state.pop("directorBootstrap", None)
+            self.store.state["tasks"]["5"].update(stage="owner-decision", ownerDecision=dict(receipt="r"))
+            with patch.object(bootstrap, "recovery_owns_stage", return_value=False):
+                self.assertEqual(self.start(clock=lambda: 125)["action"]["next"], "no-eligible-task")
+            self.channel.select.assert_called_once()

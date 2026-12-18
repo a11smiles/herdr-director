@@ -122,8 +122,16 @@ class DestinationTests(unittest.TestCase):
             refinement.send(rejected_sequence=Mock(return_value=list(history)),
                             split_reviews=Mock(return_value=[dict(finding=dict(findings=["early"]))]))
             for text in ("## Criterion N", "previous \"old\"", "Include resources", "Read proof-evidence.json",
-                         "Its purpose is red-green", "Read the assigned plan", "review-history.json"):
+                         "Its purpose is red-green", "Read the assigned plan", "review-history.json",
+                         "holding assignment, command and unavailable", "never reject for the missing run alone"):
                 self.assertIn(text, refinement.brief)
+            self.assertNotIn("could not show", refinement.brief)
+            review = Fixture("conformance", scratch, unverifiedChecks=[dict(check="android-mapping-upload", receipt="r")])
+            review.send()
+            self.assertIn("could not show the check android-mapping-upload in its worker", review.brief)
+            developer = Fixture("development", scratch)
+            developer.send()
+            self.assertIn("is never a reason to settle referred-to-owner", developer.brief)
             self.assertEqual(len(refinement.mocks["issue_grant"].call_args.kwargs["review_history"]), 2)
             self.assertEqual(refinement.mocks["issue_grant"].call_args.kwargs["proof_evidence"], b"PLAN")
 

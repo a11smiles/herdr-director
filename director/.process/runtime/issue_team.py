@@ -39,6 +39,9 @@ def admit_team(channel,state,issue,epoch):
     from .owner_park import parked
     if not task and parked(prior):
         raise Refused("existing PR waits for its owner: its turn budget is used up")
+    from .owner_stop import parked as task_parked
+    if task_parked(task):
+        raise Refused("Task waits for its owner: its team was released")
     previous=state["actions"].get(state.get("issueTeams",{}).get(str(issue)),{})
     if (str(issue) in state.get("landedTasks",{}) or task.get("stage")=="done" or
             (task.get("stage")=="complete" and (previous.get("epoch")!=epoch or previous.get("readyReceipt")))):
@@ -490,6 +493,11 @@ def service(channel):
         if (lead.get("readyReceipt") or lead.get("disposition")=="owner-decision") and lead["status"]=="settled":
             area=action_area(channel.cfg,key)
             if area.is_dir() and not (area/"received-settle").exists():
+                if lead.get("disposition")=="owner-decision":
+                    # A parked Task leaves no session open: its lead's terminal closes before the grant is released.
+                    from .owner_stop import close_lead
+                    if not close_lead(channel.cfg,state,lead):
+                        continue
                 from .worker_receipts import release_worker_grant
                 release_worker_grant(area,channel.cfg["project"],key)
                 (area/"received-settle").touch(mode=0o600)

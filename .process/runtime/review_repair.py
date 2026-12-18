@@ -279,7 +279,8 @@ def delegate_criterion_repair(channel,issue,verdict):
                "this terminal, so never wait for an answer. A scope entry that names a directory covers every file "
                "in it. When a check cannot run in this worker, deliver the correction and name that check in your "
                "report: hosted CI and independent QA run it. Settle referred-to-owner only when a finding cannot be "
-               "corrected inside the file scope at all, with a report that names it and the reason.")
+               "corrected inside the file scope at all, with a report that names it and the reason. A check, tool, SDK, service or network "
+               "missing from this worker is never that case: deliver what you corrected and settle approved.")
         brief+=commit_instructions(action.get("deliveryLane"),issue)
         command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         return send_reviewer(cfg,store,channel.enabled,source,action["inputHead"],spec,command,
@@ -368,7 +369,8 @@ def delegate_ci_repair(channel,issue,*,logs=failed_check_logs):
                "this terminal, so never wait for an answer. A scope entry that names a directory covers every file "
                "in it. When a check cannot run in this worker, deliver the correction and name that check in your "
                "report. Settle referred-to-owner only when a failure cannot be corrected inside the file scope at "
-               "all, with a report that names it and the reason.")
+               "all, with a report that names it and the reason. A check, tool, SDK, service or network "
+               "missing from this worker is never that case: deliver what you corrected and settle approved.")
         brief+=commit_instructions(action.get("deliveryLane"),issue)
         command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         return send_reviewer(cfg,store,channel.enabled,source,action["inputHead"],spec,command,

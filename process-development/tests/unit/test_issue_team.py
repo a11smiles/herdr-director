@@ -208,12 +208,14 @@ class IssueTeamTests(unittest.TestCase):
         # A team released because its PR waits for the owner gives its grant back the same way.
         del lead["readyReceipt"]
         lead["disposition"]="owner-decision"
-        with tempfile.TemporaryDirectory() as tmp,patch("kit.runtime.worker_receipts.release") as release:
+        with tempfile.TemporaryDirectory() as tmp,patch("kit.runtime.worker_receipts.release") as release,\
+                patch("kit.runtime.owner_stop.close_lead",return_value=True) as close:
             self.channel.cfg["checkoutRoot"]=tmp
             area=action_area(self.channel.cfg,lead["id"])
             (area/"grant").mkdir(parents=True)
             service(self.channel)
             release.assert_called_once_with(area,"org/repo",lead["id"])
+            close.assert_called_once()
 
     def test_delayed_self_assignment_wakes_architect_before_any_specialist_settles(self):
         import tempfile
@@ -785,6 +787,24 @@ class TeamWatchTests(unittest.TestCase):
         self.lead["disposition"]="interrupted"
         service(self.channel)
         self.assertEqual(self.channel.mailboxes.submit.call_count,2)
+
+    def test_a_parked_leads_terminal_is_closed_before_its_grant_is_released_and_a_failed_close_is_retried(self):
+        from kit.runtime.issue_team import service
+        self.state["issueTeams"]={"7":self.lead["id"]}
+        self.lead.update(status="settled",disposition="owner-decision")
+        area=self.area/"lead-area"
+        area.mkdir()
+        with patch("kit.runtime.issue_team.action_area",return_value=area),\
+                patch("kit.runtime.worker_receipts.release_worker_grant") as release,\
+                patch("kit.runtime.owner_stop.close_lead",side_effect=[False,True]) as close:
+            service(self.channel)
+            release.assert_not_called()
+            self.assertFalse((area/"received-settle").exists())
+            service(self.channel)
+            service(self.channel)
+        self.assertEqual((close.call_count,release.call_count),(2,1))
+        self.assertTrue((area/"received-settle").exists())
+        self.channel.mailboxes.submit.assert_not_called()
 
     def test_a_watcher_replaces_an_interrupted_lead_and_serves_only_an_acknowledged_one(self):
         from kit.runtime.issue_team import service_lead

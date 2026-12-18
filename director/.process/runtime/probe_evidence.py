@@ -68,7 +68,20 @@ def proof_assignment(task,finding):
     return assignment
 
 
+def unavailable_proof(report):
+    """Whether the developer reports that the assigned check cannot run in its worker, in place of red and green."""
+    return (isinstance(report,dict) and set(report)=={"assignment","command","unavailable"}
+            and isinstance(report["unavailable"],str) and bool(report["unavailable"].strip()))
+
+
 def verify_proof(assignment,report,base,head,repository):
+    if unavailable_proof(report):
+        # A check the worker image cannot run is named and carried to the reviewers; it never stops the Task.
+        if report["assignment"]!=assignment or not isinstance(report["command"],str) or not report["command"].strip():
+            raise Refused("proof evidence must identify the assigned check and reproduction command")
+        if assignment["purpose"]=="disposable" and head!=base:
+            raise Refused("disposable proof must preserve the delivery head")
+        return
     if (not isinstance(report,dict) or set(report)!={"assignment","red","green","command"}
             or report["assignment"]!=assignment or not isinstance(report["command"],str) or not report["command"].strip()):
         raise Refused("proof evidence must identify the assigned check and reproduction command")

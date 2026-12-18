@@ -73,6 +73,11 @@ def group_admission_inputs(state, issue, grant):
     return inputs
 
 
+def unverified_checks(task,head):
+    """The checks a developer could not show for this delivered head; a later head starts clean."""
+    return [dict(row) for row in task.get("unverifiedChecks",[]) if row.get("head")==head]
+
+
 def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_plan=False, project_admission=None, targets=None,
                    check_iteration=None,check_interrupted=None,premise_config=None):
     check_epoch(state, epoch)
@@ -100,10 +105,16 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
         artifact=state["actions"][task["artifact"]]
         head=artifact["head"]
         proof=artifact.get("assessment") if artifact.get("proofAssignment") else None
+        unshown=unverified_checks(task,head)
         for prior in state["stages"].get(str(issue)+"/"+stage, []):
             reviewed = state["actions"][prior]
+            if prior in task.get("ownerReopened",()):
+                # A turn that ended without a verdict, or that the owner resumed, never closes its head to review.
+                continue
             if reviewed.get("inputHead") == head and reviewed.get("plan") == plan and reviewed.get("disposition")!="not-delivered":
-                if not proof or reviewed.get("proofEvidence")==proof:
+                # A check the developer could not show sends the same head to review once more, with the check named.
+                if ((not proof or reviewed.get("proofEvidence")==proof)
+                        and reviewed.get("unverifiedChecks",[])==unshown):
                     raise Refused("this head and plan already have a review receipt")
     review_stop=task.get("reviewStop")
     permit=task.get("reviewPermit")
@@ -157,6 +168,8 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
         action["inputHead"] = artifact["head"]
         if stage in {"conformance","qa"} and artifact.get("proofAssignment") and artifact.get("assessment"):
             action["proofEvidence"]=artifact["assessment"]
+        if stage in {"conformance","qa"} and unverified_checks(task,artifact["head"]):
+            action["unverifiedChecks"]=unverified_checks(task,artifact["head"])
     requests[key] = action["id"]
     return action
 
