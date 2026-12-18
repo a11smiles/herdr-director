@@ -220,7 +220,7 @@ try {
     let data = fs.readFileSync(findingPath);
     if (data.length > 131072) throw Error("delivery assessment exceeds its size limit");
     const report = JSON.parse(data);
-    if (assignment.stage === "backlog-filing" && outcome === "approved") {
+    if (assignment.stage === "backlog-filing" && outcome === "approved" && report && report.requirement && Array.isArray(report.tasks)) {
       validateDebtOutcomes(report, grant);
     }
     if (assignment.stage === "refinement" && outcome === "approved") {

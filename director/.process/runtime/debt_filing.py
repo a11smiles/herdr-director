@@ -53,6 +53,9 @@ def verify_filing(packet,action,spec,outcome):
                 or not reason.strip() or "\n" in reason.strip() or len(reason)>400):
             raise Refused("a finding closed without a filing needs its identity and a one-line reason in notFiled")
         return
+    if packet.get("answerScope"):
+        from .question_hold import verify_scope
+        return verify_scope(packet,action,spec,outcome)
     if outcome!="approved" or not isinstance(spec,dict) or set(spec)!={"finding","feature","milestone","labels","requirement","tasks"}:
         raise Refused("architect must provide a scoped debt Requirement with child Tasks")
     context=packet["context"]
@@ -170,6 +173,9 @@ def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_c
     storage=Path(cfg["witness"]).with_suffix(".incidental-evidence")
     packet=dict(finding=identity,observation=json.loads(read_plan(storage,item["digest"])),
                 context=context(binding,item["issue"]))
+    if item.get("answerScope"):
+        from .question_hold import scope_packet
+        packet["answerScope"]=scope_packet(cfg,state,binding,item)
     evidence=save_bytes(storage,canonical(packet))
     spec=cfg["targets"].get(stage) or cfg["targets"]["completion"]
     brief=("Read /run/process-grant/packet.json and the project's issue templates. File one independently "
@@ -185,6 +191,8 @@ def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_c
            "When there is nothing to file because the observation is already resolved in this checkout, is a "
            "duplicate of an open issue, or cannot be reproduced, submit settle approved <filing.json> holding only "
            "finding and notFiled, a one-line reason. Always settle: never stop to ask and never wait for a decision.")
+    if item.get("answerScope"):
+        from .question_hold import SCOPE_BRIEF as brief
     command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
     def admit(live,*args):
         if not enabled() or live["owner"]!=state["owner"] or live["incidentalFindings"].get(identity)!=item:
@@ -486,7 +494,10 @@ class DebtService:
             if not board_action_enabled(binding["project"], "newIssue"):
                 return
             try:
-                if item["status"]=="ready-to-file":
+                if item["status"]=="ready-to-file" and item.get("answerScope"):
+                    from .question_hold import file_scope
+                    file_scope(self.cfg,self.store,binding,identity,self.enabled)
+                elif item["status"]=="ready-to-file":
                     with review_checkout(binding) as source:
                         advance_filing(self.cfg,self.store,source,identity,self.enabled)
                 elif item["status"]=="awaiting-architect":

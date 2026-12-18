@@ -633,6 +633,15 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
             if not waiting(result):
                 return selection_log(ctx,result)
     seen=set()
+    from .question_hold import task_blockers
+    listed={found["issue"]:found for found in [*queue.get("others",[]),*queue["issues"]]}
+    for number in task_blockers(initial):
+        # A Task that a held Task waits on starts before anything else in the queue.
+        if number in listed and number not in claimed and number not in seen:
+            seen.add(number)
+            result=consider_row(ctx,listed[number]) or work_blockers(ctx,listed[number],seen)
+            if result and not waiting(result):
+                return selection_log(ctx,result)
     for row in queue["issues"]:
         if row["issue"] in claimed or row["issue"] in seen:
             continue

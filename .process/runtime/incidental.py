@@ -69,6 +69,10 @@ def retain_worker_report(cfg,store,area,action_id,path):
             archive=Path(cfg["witness"]).with_suffix(".incidental-evidence")
             pending[identity]=dict(issue=action["issue"],source=action_id,status="pending" if product else "awaiting-architect",
                                    digest=save_bytes(archive,report))
+            from .question_hold import scope_report
+            if not product and scope_report(state,action["issue"],observation):
+                # The owner's answer needs work outside this Task: it is filed as the Task's blocker, not as debt.
+                pending[identity]["answerScope"]=True
         try:
             store.append(tip,state)
             return
