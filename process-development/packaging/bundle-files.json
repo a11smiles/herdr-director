@@ -297,6 +297,7 @@
   "runtime/review_threads.py",
   "runtime/security_threads.py",
   "runtime/tab_names.py",
+  "runtime/temp_cleanup.py",
   "runtime/train_cleanup.py",
   "runtime/train_threads.py",
   "runtime/native_plan_record.py",

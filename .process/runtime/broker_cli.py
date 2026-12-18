@@ -763,6 +763,8 @@ class ServeServices:
         self.tab_names = TabNames(cfg)
         from .places import PlaceAudit
         self.places = PlaceAudit(cfg,store,rt.dispatch_enabled,rt.capacity)
+        from .temp_cleanup import Sweeper
+        self.cleanup = Sweeper(cfg,store)
 
     def poll(self):
         self.release.poll()
@@ -780,6 +782,7 @@ class ServeServices:
         self.context.poll()
         self.tab_names.poll()
         self.places.poll()
+        self.cleanup.poll()
 
     def close(self):
         self.delivery_watch.close()
@@ -790,6 +793,7 @@ class ServeServices:
         self.adjudicator.close()
         self.promotions.close()
         self.scheduled_reviews.close()
+        self.cleanup.close()
 
 
 def _serve(rt, args):

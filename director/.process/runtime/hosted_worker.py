@@ -781,9 +781,14 @@ def supervise(mode, harness, model, grant, image, options):
     docker = shutil.which("docker")
     if not docker or not re.fullmatch(r"sha256:[a-f0-9]{64}",image):
         raise ValueError("an installed Docker executable and registered worker image are required")
+    import runpy
+    cleanup = runpy.run_path(str(Path(__file__).with_name("temp_cleanup.py")))
     account = identity_folder(harness,os.environ)
-    with tempfile.TemporaryDirectory(prefix="process-hosted-") as tmp, \
+    # A closed terminal or a stop request leaves through the same exit as a finished turn: the worker container is
+    # released and this folder is removed.
+    with tempfile.TemporaryDirectory(prefix="process-hosted-") as tmp, cleanup["ending_on_signals"](), \
             (session_slot(slots_folder()) if account is not None else nullcontext(Path(tmp)/"session")) as cwd:
+        cleanup["claim"](tmp)
         cwd.mkdir(mode=0o700,exist_ok=True)
         cid = Path(tmp)/"cid"
         # Docker keeps stdin open for cat. Losing the host supervisor closes this pipe.
@@ -808,6 +813,13 @@ def supervise(mode, harness, model, grant, image, options):
                 if interactive:
                     return run_interactive(cmd,harness,director,grant,tmp,cwd,env)
                 return run_headless(cmd,grant,harness,cwd,env)
+        except SystemExit:
+            # Stopped before the turn ended: its transcript leaves the temporary home before the home is removed.
+            try:
+                cleanup["keep_conversations"](tmp,Path(grant).parent/"recovered-conversations")
+            except Exception:
+                pass
+            raise
         finally:
             release_holder(holder)
             if account is not None:
