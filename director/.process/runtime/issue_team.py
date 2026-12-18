@@ -480,7 +480,18 @@ def owed_step(channel,state,lead):
             return None
         return step["next"]+(": "+" ".join(str(step["reason"]).split()) if step.get("reason") else "")
     if status["role"] and status["stage"] in channel.cfg.get("targets",{}):
-        return f"dispatch {status['stage']} with process-director dispatch-role {issue} {status['role']}"
+        from .workflow import stage_admitted
+        if not stage_admitted(state,issue,status["stage"]):
+            # A dispatch the broker would refuse is never asked for: the stall watch reports a Task that cannot move.
+            return None
+        step=f"dispatch {status['stage']} with process-director dispatch-role {issue} {status['role']}"
+        task=state.get("tasks",{}).get(str(issue)) or {}
+        from .workflow import owed_recheck
+        head=(state["actions"].get(owed_recheck(state,issue,task,status["stage"])) or {}).get("head")
+        if head and not task.get("active"):
+            # Named with its head, the step is a new one: a lead already reminded of a refused dispatch is told again.
+            step+=f" ({status['stage']} is open for the corrected head {head[:12]}; an earlier refusal no longer holds)"
+        return step
     return None
 
 
