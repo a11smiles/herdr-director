@@ -46,6 +46,18 @@ Submit with /run/process-grant/process-worker settle approved /tmp/assessment.js
 settle revision-required /tmp/assessment.json for Not Ready. The broker owns tracker writes."""
 
 
+def carried_note(cfg,state,issue):
+    """Tell the delivery reviewer which checks the Task carries as not run, so a missing run alone decides nothing."""
+    from .carried_checks import carried
+    names=sorted(row["check"] for row in carried(cfg,state,issue,state.get("tasks",{}).get(str(issue),{})))
+    if not names:
+        return ""
+    return ("\nThis Task carries "+", ".join(names)+" as not run: the worker image cannot run it, the pull request "
+            "says so, and a backlog item asks for the run. Judge its criterion from the delivered change, the QA "
+            "evidence and the hosted checks, as passed or failed. Never mark it unverified or Not Ready for that "
+            "missing run alone.")
+
+
 def reviewer_admission(cfg,enabled,capacity,slot,prepared):
     """The admission check run before cloning and repeated by the signed compare-and-swap."""
     def admit(current,*args):
@@ -113,7 +125,7 @@ def launch_reviewer(cfg,store,capacity,enabled,slot,row,prepared,cause):
     binding,packet,patch = load_review_packet(cfg,prepared)
     issue,pr,head = row["issue"],row["pr"],row["head"]
     confirm_review_target(cfg,binding,packet,row)
-    command = launch_argv(spec["harness"],spec["role"],BRIEF,spec.get("model"))
+    command = launch_argv(spec["harness"],spec["role"],BRIEF+carried_note(cfg,state,issue),spec.get("model"))
     with review_checkout(binding) as source:
         if refresh_stale_attribution(cfg,store,enabled,epoch,source,packet,row) is False:
             return False

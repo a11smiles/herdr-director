@@ -234,13 +234,64 @@ def assess(contract,rows,head):
     return "clean"
 
 
-def verify_probes(contracts,reported,head):
+class ProbeRefused(Refused):
+    """A refused probe matrix says what is accepted and carries a valid example for the same probe."""
+    def __init__(self,detail,contract,head,carried):
+        self.example=probe_examples(contract,head,carried)
+        shown=self.example.get("unavailable") or self.example["observed"]
+        super().__init__(f"{detail} Accepted for this probe: "+json.dumps({contract["id"]:shown},separators=(",",":"))
+                         +" The example field of settle-refused.json holds every accepted shape.")
+
+
+def probe_examples(contract,head,carried=False):
+    """A conclusive observation row for this probe, and the unavailable form when the Task carries the check."""
+    row=dict(phase="green",head=head,environment=contract["environments"][0],window=contract["windows"][0],
+             fixture="<sha256 of this run's private fixture>",entry=contract["entry"],target=contract["target"],
+             postcondition=contract["postcondition"],prerequisites=contract["prerequisites"],actions=contract["actions"],
+             teardownActions=[],ownedTarget="<the subject this run owns>",observedTarget="<the subject this run owns>",
+             beforeTeardown=True,windowObserved=True,holds=True,observation="<what was measured before teardown>")
+    examples=dict(observed=[row])
+    if carried:
+        examples["unavailable"]=[dict(unavailable="<one sentence naming what this worker lacks to run the probe>")]
+    return examples
+
+
+def unavailable_reason(records):
+    """Why a reviewer says the probe cannot run in its worker, or None when it does not say."""
+    rows=records if isinstance(records,list) else [records]
+    for row in rows:
+        if isinstance(row,dict) and isinstance(row.get("unavailable"),str) and row["unavailable"].strip():
+            return " ".join(row["unavailable"].split())
+    return None
+
+
+def verify_probes(contracts,reported,head,carried=()):
+    """Every approved probe must be observed clean. A check the Task carries as not runnable in the worker image
+    may instead be reported unavailable with the reason; a defect that was observed is never excused."""
     if not isinstance(reported,dict) or set(reported)!={row["id"] for row in contracts}:
-        raise Refused("retain every approved probe and its observation matrix")
+        raise Refused("retain every approved probe and its observation matrix: the probes field needs exactly the keys "
+                      +", ".join(sorted(row["id"] for row in contracts)))
     for row in contracts:
         records=reported[row["id"]]
-        if not isinstance(records,list):
-            raise Refused("expected probe attempts in execution order")
-        result=assess(row,records,head)
-        if result!="clean":
-            raise Refused(f"probe {row['id']} is {result} for criterion {row['criterion']}")
+        excused=row["id"] in carried and unavailable_reason(records)
+        try:
+            if not isinstance(records,list):
+                raise Refused("expected probe attempts in execution order")
+            result=assess(row,records,head)
+        except Refused:
+            if excused:
+                continue
+            raise
+        if result=="clean" or (excused and result!="defect"):
+            continue
+        if result=="defect":
+            raise Refused(f"probe {row['id']} is defect for criterion {row['criterion']}")
+        cells=", ".join(f"{env}/{window}" for env in row["environments"] for window in row["windows"])
+        detail=(f"probe {row['id']} is inconclusive for criterion {row['criterion']}: each cell ({cells}) needs a green "
+                f"observation at head {head} with entry, target, postcondition, prerequisites and actions copied from the "
+                "plan's probe, ownedTarget equal to observedTarget, beforeTeardown true, windowObserved true and holds true"
+                +(", and a red observation of the defect at an earlier commit." if row["redRequired"] else "."))
+        if row["id"] in carried:
+            detail+=(" This Task carries the check as not runnable in the worker image: a row with the field unavailable, "
+                     "one sentence naming what this worker lacks, is accepted in place of the observation.")
+        raise ProbeRefused(detail,row,head,row["id"] in carried)
