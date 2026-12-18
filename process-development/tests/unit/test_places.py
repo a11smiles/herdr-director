@@ -56,6 +56,7 @@ class PlaceTests(unittest.TestCase):
         state = journal(tasks={"160": dict(stage="development"), "159": dict(stage="complete"),
                                "157": dict(stage="owner-decision", ownerDecision=dict(reason="a Question")),
                                "158": dict(stage="verify-task-completion"), "161": dict(stage="qa")})
+        self.assertEqual(places.task_place(state, 159)[1], "Task complete: waits for its delivery review")
         self.assertEqual([places.task_place(state, n)[0] for n in (160, 159, 157, 158, 161)],
                          ["seated", "delivered", "parked", "process", "none"])
         self.assertIn("no team seated", places.task_place(state, 161)[1])
@@ -77,6 +78,45 @@ class PlaceTests(unittest.TestCase):
                          ["Place: PR #456 (Task #446) seated: its team is at qa"])
         self.assertEqual(places.changed([], said), ["Place: PR #456 is no longer open"])
         self.assertEqual(said, {})
+
+
+class ReadyTests(unittest.TestCase):
+    BUILD = "o/r/train-build/2026-12-18T%s:17:00+00:00"
+    APPROVED = 1797599025  # 2026-12-18 13:03:45 UTC
+
+    def state(self, **jobs):
+        review = dict(issue=412, stage="delivery-review", status="settled", disposition="approved", pr=442, head="h",
+                      settledAt=self.APPROVED)
+        return journal(actions=dict(review=review), issueTeams={}, tasks={},
+                       migrationInventory={"412": dict(pr=442, head="h", next="resume-existing-pr",
+                                                       completionCheck=dict(pr=442, head="h", status="Complete"))},
+                       jobs={self.BUILD % hour: dict(dict(job="train-build", state="complete"), **job)
+                             for hour, job in dict({"12": {}}, **jobs).items()})
+
+    def test_an_approved_pull_request_waits_for_the_next_train_build(self):
+        self.assertEqual(places.task_place(self.state(), 412),
+                         ("ready", "Ready: waits for the next train build (13:17 UTC)", None))
+        other_head = self.state()
+        other_head["actions"]["review"]["head"] = "older"
+        self.assertEqual(places.task_place(other_head, 412)[0], "delivered")
+        self.assertIsNone(places.ready_place(other_head, 412, 442, "h"))
+
+    def test_a_build_after_the_approval_took_it_or_left_it_out_with_a_reason(self):
+        left = self.state(**{"13": dict(excluded=[dict(issue=412, pr=442, reason="unresolved-review-comments")])})
+        self.assertEqual(places.ready_place(left, 412, 442, "h")[:2],
+                         ("ready", "Ready: left out of the 13:17 UTC train build (unresolved-review-comments)"))
+        taken = self.state(**{"13": dict(candidates=[dict(pr=442)], result="verified-draft")})
+        self.assertEqual(places.ready_place(taken, 412, 442, "h")[1], "Ready: the 13:17 UTC train build took it (verified-draft)")
+        reading = self.state(**{"13": dict(state="reserved")})
+        self.assertEqual(places.ready_place(reading, 412, 442, "h")[1], "Ready: the 13:17 UTC train build is reading the board")
+
+    def test_ready_past_a_build_that_neither_took_it_nor_said_why_is_a_defect(self):
+        missed = self.state(**{"13": dict(candidates=[dict(pr=587)], excluded=[])})
+        place, detail, _ = places.task_place(missed, 412)
+        self.assertEqual(place, "none")
+        self.assertEqual(detail, "Ready, and the 13:17 UTC train build neither took it nor recorded why it was left out")
+        tracked = dict(missed, tasks={"412": dict(stage="complete", publication=dict(pr=442, head="h"))}, migrationInventory={})
+        self.assertEqual(places.task_place(tracked, 412)[0], "none")
 
 
 class LaneTests(unittest.TestCase):
