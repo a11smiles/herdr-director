@@ -124,6 +124,8 @@ def task_place(state,issue,*,cap=None,seated=None):
         stage=task.get("stage")
         own=task.get("ownerDecision") or {}
         if stage=="owner-decision" or (own and parked(task)):
+            if own.get("governor"):
+                return "parked","waits for the process, not the owner: "+str(own.get("reason")),None
             return "parked","waits for the owner: "+str(own.get("reason") or own.get("question") or "an owner decision"),None
         if released and issue in waiting:
             return "queued","released and waits for a free team slot",waiting.index(issue)+1

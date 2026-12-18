@@ -1,4 +1,4 @@
-"""A correction with no development turn left goes to the owner at once, parked, with the open finding named."""
+"""A correction with no development turn left stops the Task at once, parked, with the open finding named."""
 import copy
 import unittest
 from unittest.mock import Mock, patch
@@ -51,7 +51,10 @@ class SpentStageTests(unittest.TestCase):
     def test_the_task_is_parked_told_and_asked_in_one_line_and_resumes_at_its_review_stage(self):
         state = spent()
         task = state["tasks"]["7"]
-        route_spent(state, 7, task, 9, "Referer keeps the name.")
+        # A review that left no recorded finding has nothing for the Governor to rule on: its owner is asked.
+        state["actions"]["c1"].pop("finding")
+        with patch("kit.runtime.director_channel.correction_for_head", return_value=dict(id="c1")):
+            route_spent(state, 7, task, 9, "Referer keeps the name.")
         own = task["ownerDecision"]
         self.assertEqual((task["stage"], own["stage"], own["resume"], own["receipt"], own["ask"]),
                          ("owner-decision", "development", "conformance", "c1", True))
@@ -71,10 +74,10 @@ class SpentStageTests(unittest.TestCase):
                          ("conformance", dict(development=5), "interrupted"))
         self.assertFalse({"spentStage", "ownerDecision"} & set(task))
         self.assertIsNone(spent_correction(state, 7, task))
-        # without a readable finding the stop is still described
+        # a recorded finding goes to the Governor, and the owner is not asked
         state = spent()
         route_spent(state, 7, state["tasks"]["7"], 9)
-        self.assertTrue(state["tasks"]["7"]["ownerDecision"]["reason"].endswith("still has an open finding"))
+        self.assertEqual((state["tasks"]["7"]["ownerDecision"]["governor"], state["tasks"]["7"]["ownerDecision"]["ask"]), ("c1", False))
 
     def test_the_sweep_routes_a_spent_task_and_runs_on_its_own_timer(self):
         state = spent()

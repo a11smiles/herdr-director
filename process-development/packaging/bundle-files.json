@@ -61,6 +61,7 @@
   "runtime/director_client.py",
   "runtime/guard_sessions.py",
   "runtime/contracts.py",
+  "runtime/convergence.py",
   "policy/events.json",
   "policy/project.schema.json",
   "policy/journal.schema.json",

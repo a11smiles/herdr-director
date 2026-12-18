@@ -83,7 +83,8 @@ pr-metadata <pr>:
   included) becomes the floor, so the risk matrix always gives the level. A confidence.level above a known ceiling
   becomes the ceiling.
 - --assess <file> writes the recorded verdicts into the block: JSON {"risk": {"level", "rationale", "assessor"},
-  "confidence": {"level", "assessor"}}, either key optional, each assessor {"id", "role", "harness", "model"}.
+  "confidence": {"level", "assessor"}}, either key optional, each assessor {"id", "role", "harness", "model"};
+  confidence may also carry "limitations", sentences added to confidence.limitations.
   risk.level becomes the higher of the given level and the floor, with the rationale and the assessor's id;
   confidence.level the lower of the given level and a known ceiling, with the assessor's id. An assessor whose id
   isn't in agents gets an entry there with no commits or lines. When the lane is unknown or below RISK_LANES of
@@ -1557,7 +1558,10 @@ def read_assessment(path):
         if entry is None:
             continue
         assessor = entry.get("assessor") if isinstance(entry, dict) else None
-        if (not isinstance(entry, dict) or set(entry) != set(keys) or entry["level"] not in levels
+        stated = entry.get("limitations", []) if isinstance(entry, dict) and name == "confidence" else []
+        if (not isinstance(stated, list) or any(not isinstance(item, str) or not item.strip() for item in stated)):
+            raise BadInput("the --assess file's confidence limitations are a list of sentences")
+        if (not isinstance(entry, dict) or set(entry) - ({"limitations"} if name == "confidence" else set()) != set(keys) or entry["level"] not in levels
                 or not isinstance(assessor, dict) or set(assessor) != set(ASSESSOR_KEYS)
                 or any(not isinstance(assessor[key], str) or not assessor[key].strip() for key in ASSESSOR_KEYS)
                 or assessor["id"] == "unknown"
@@ -1590,6 +1594,9 @@ def settle_levels(meta, computed, assess=None):
     given = (assess or {}).get("confidence")
     if given:
         confidence.update(level=given["level"], assessor=assessor_id(meta, given["assessor"]))
+        held = confidence.get("limitations") if isinstance(confidence.get("limitations"), list) else []
+        # What a recorded verdict rests on besides the checks, such as a Governor ruling that settled QA.
+        confidence["limitations"] = held + [item for item in given.get("limitations", []) if item not in held]
     ceiling = computed["confidence"]["ceiling"]
     if (confidence.get("level") in CEILINGS and ceiling in CEILINGS
             and CEILINGS.index(confidence["level"]) > CEILINGS.index(ceiling)):

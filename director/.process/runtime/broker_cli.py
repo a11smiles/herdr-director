@@ -254,6 +254,9 @@ def destination(config,store,stage):
                 brief+=" Verify the process-probes block in the approved plan and include its observations under probes as described in worker.md."
             if any("caseCheck" in p for p in task.get("probeContracts",[])):
                 brief+=" Read case-evidence.json in your grant. Each verified case must be cited in caseEvidence. For an unknown follow its named verification and use its criterion for the handoff."
+        if stage in ("development","conformance","qa","completion") and (task.get("governorRulings") or stage=="qa"):
+            from .convergence import brief_lines
+            brief+=brief_lines(config,state,task,action)
         if stage=="completion":
             digest = state["actions"][task["qaReceipt"]]["assessment"]
             qa = read_plan(Path(config["witness"]).with_suffix(".qa-evidence"),digest)

@@ -141,7 +141,9 @@ def forward_or_park(state,issue,task,now):
         task.update(stage=last["stage"],active=None,ownerReopened=[last["id"]])
         state.get("reviewAssignments",{}).pop(last["id"],None)
         return
-    own=task["ownerDecision"]=describe(state,issue,task,last,now)
+    from .convergence import ruling_stop
+    # A loop that used its turns with a review finding open goes to the Governor, never to the owner.
+    own=task["ownerDecision"]=ruling_stop(state,issue,task,last,now) or describe(state,issue,task,last,now)
     # The Alert and the notice carry this stop; the Director is not reminded of a Task that has no team.
     state.get("reviewAssignments",{}).pop(own["receipt"],None)
     lead=state["actions"].get(state.get("issueTeams",{}).get(str(issue)))
@@ -150,6 +152,9 @@ def forward_or_park(state,issue,task,now):
 
 
 def notice(own):
+    if own.get("governor"):
+        from .convergence import notice_lines as ruling_lines
+        return "\n".join([MARK%own["receipt"],"",*ruling_lines(own)])
     if own.get("waitsOn"):
         from .question_hold import notice_lines
         return "\n".join([MARK%own["receipt"],"",*notice_lines(own)])
@@ -190,8 +195,8 @@ def stale(state,rec,details):
     return not parked(task) or details["action"]!="owner-stop/"+str(own.get("receipt"))
 
 
-def resume(state,issue,task):
-    """Return a parked Task to the stage that stopped it, with five more turns in each used-up stage."""
+def resume(state,issue,task,*,grant=5):
+    """Return a parked Task to the stage that stopped it, with `grant` more turns in each used-up stage."""
     own=task.pop("ownerDecision")
     turns=dict(task.get("ownerTurns",{}))
     reopened=[]
@@ -204,7 +209,7 @@ def resume(state,issue,task):
         if last.get("disposition")=="exhausted" or exhausted_stages(state,task,issue,[stage]):
             used=turns_used(state,key)+state.get("nativeReviewCharges",{}).get(key,0)-refunded_turns(state,issue,stage)
             base=task.get("historyBaseline",{}).get("remaining",{}).get(stage,5)
-            turns[stage]=max(turns.get(stage,0),used+5-base)
+            turns[stage]=max(turns.get(stage,0),used+grant-base)
     if turns:
         task["ownerTurns"]=turns
     # A resumed Task waits for the next free team slot, ahead of any newly selected Task.
@@ -339,6 +344,7 @@ class OwnerStops:
 
 def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,clock=time.time):
     """Move every Task at owner-decision one step: forward or park it, post its notice, then queue its Alert."""
+    from .convergence import owed_ruling,reroute
     changed=False
     for key,task in snapshot.get("tasks",{}).items():
         issue=int(key)
@@ -364,7 +370,14 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
                                 lambda state,live:restore_refunded(state,issue,live,refundable(state,issue,live)))
             elif not own:
                 changed|=_write(store,snapshot,enabled,key,task,lambda state,live:forward_or_park(state,issue,live,int(clock())))
+            elif owed_ruling(snapshot,issue,task,int(clock())):
+                # Parked by a release that asked the owner about a turn budget: the question is withdrawn and the
+                # Governor rules on the open finding.
+                changed|=_write(store,snapshot,enabled,key,task,lambda state,live:reroute(state,issue,live,int(clock())))
             elif not own.get("noticed"):
+                if own.get("defect"):
+                    print(f"Task #{key} has no admissible next step at {own['resume']}: {own['reason']}. "
+                          "This is a defect in the process",file=sys.stderr,flush=True)
                 post(binding,issue,notice(own))
                 changed|=_write(store,snapshot,enabled,key,task,lambda state,live:live["ownerDecision"].update(noticed=True))
             elif own.get("ask") and not own.get("question"):

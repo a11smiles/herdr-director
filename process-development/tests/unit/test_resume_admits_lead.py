@@ -20,7 +20,10 @@ class ResumeAdmitsLeadTests(unittest.TestCase):
         old = "a" * 64
         state["actions"][old] = dict(state["actions"].pop("lead"), id=old)
         state["issueTeams"]["7"] = old
-        owner_stop.advance({}, channel_store(state), None, state, lambda: True, post=Mock(), ask=Mock())
+        # A stop with no recorded review finding is the owner's to answer; one with a finding goes to the Governor.
+        state["actions"]["c1"].pop("finding")
+        with patch("kit.runtime.director_channel.correction_for_head", return_value=dict(id="c1")):
+            owner_stop.advance({}, channel_store(state), None, state, lambda: True, post=Mock(), ask=Mock())
         self.assertEqual((task["stage"], state["actions"][old]["disposition"]), ("owner-decision", "owner-decision"))
         channel = Mock(cfg=dict(machine="m", project="r", targets={}, witness="/nonexistent/head", checkoutRoot="/nonexistent"), mailbox_jobs={})
         channel.enabled.return_value = True

@@ -424,6 +424,8 @@ class ReviewService:
             if state:
                 deliver_branches(self.cfg,state,self.authority)
             adjudicate_one(self.cfg,self.store,self.authority,evaluate)
+            from .convergence import rule
+            rule(self.cfg,self.store,self.authority)
             if self.cfg.get("worktree"):
                 from .config import project_binding
                 from .plan_limit import stopped,publish_limit

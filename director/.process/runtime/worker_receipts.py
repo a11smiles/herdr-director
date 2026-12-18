@@ -274,6 +274,9 @@ def verify_worker_finding(cfg, area, state, action, digest):
                 if key in action["priorPlanReviews"] or ref in inherited:
                     prior[ref]=row
     retain_finding(area,digest,state["tasks"][str(action["issue"])]["criteria"],text,stage=action["stage"],prior_findings=prior)
+    if action["stage"] in ("conformance","qa"):
+        from .convergence import check_review_finding
+        check_review_finding(cfg,state,action,json.loads((area/("finding-"+digest)).read_bytes()))
 
 
 def verify_worker_coaching(cfg, area, digest):

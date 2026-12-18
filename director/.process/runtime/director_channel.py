@@ -712,8 +712,8 @@ class DirectorChannel:
             if isinstance(error,BudgetExhausted) and task and spent_correction(current,packet["issue"],task):
                 # The step the guidance names is the one refused: say so, and say what happens instead.
                 detail = dict(detail,next="route-owner-decision")
-                detail["reason"] = ("Development has no turn left for this correction. The broker parks this Task for "
-                                    "its owner; do not dispatch again.")
+                detail["reason"] = ("Development has no turn left for this correction. The Governor rules on the open "
+                                    "finding and the process carries the ruling out; do not dispatch again.")
             detail.setdefault("reason","The broker refused this dispatch: "+str(error)+".")
             reply = dict(nonce=packet["nonce"], accepted=False, stop=detail)
         except Refused as error:
