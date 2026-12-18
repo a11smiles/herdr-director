@@ -712,6 +712,9 @@ def note_receipt_refusal(cfg, store, seen, action_id, text, *, send=None, observ
     prior = seen.get(action_id)
     count = prior[1]+1 if prior and prior[0]==text else 1
     seen[action_id] = (text,count)
+    if store is None:
+        # A collector with no journal still says the refusal once; it has no worker to tell and nowhere to record.
+        return [f"Worker receipt pending {action_id} {text}"] if count==1 else []
     if count==1:
         try:
             _,state = store.read()
