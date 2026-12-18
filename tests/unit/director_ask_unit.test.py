@@ -123,6 +123,7 @@ class MainTests(unittest.TestCase):
                 with self.subTest(typed=typed):
                     self.assertIn(f"ANSWER q9: {expected} (received", self.main(["q9", "T", "M", "Yes", "No"], answer=typed)[1])
             self.assertEqual(self.ns["b64"]("hi"), "aGk=")
+            self.assertEqual(self.ns["one_line"]("Stopped.\n\nEvidence\n  two  lines"), "Stopped. Evidence two lines")
 
     def test_refusals_cover_missing_terminal_arguments_rulings_and_check_only_mode(self):
         code, _, err = self.main(["q", "T"], env={})

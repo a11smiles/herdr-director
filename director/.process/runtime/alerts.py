@@ -141,10 +141,11 @@ def question_text(rec,details,root):
              else "Project coaching review requires a decision")
     question = f"{details['reason']}. Which route satisfies the written criteria? " + " ".join(details["criteria"])
     if len(details["evidence"]) <= 1200:
-        question += "\n\nEvidence\n" + details["evidence"]
+        question += " Evidence: " + details["evidence"]
     else:
-        question += "\n\nFull evidence and options are in " + str(root/rec["details"])
-    return title,question
+        question += " Full evidence and options are in " + str(root/rec["details"])
+    # Herdr drops a question whose text spans lines, and it then never shows in the Alerts view.
+    return title," ".join(question.split())
 
 
 def apply_coaching_stop(state,rec,key,details):
