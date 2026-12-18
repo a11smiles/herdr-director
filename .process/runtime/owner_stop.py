@@ -116,7 +116,8 @@ def restore_refunded(state,issue,task,last):
     """Return the Task to its review stage with that turn standing as the ordinary rejection it was."""
     from .reviews import record_stop
     last["disposition"]="revision-required"
-    task.update(stage=last["stage"],active=None)
+    # The Task gave its slot up when it parked: it takes the next free one in its turn, like a resumed Task.
+    task.update(stage=last["stage"],active=None,slotWait=int(time.time()))
     state.get("reviewAssignments",{}).pop(last["id"],None)
     record_stop(state,task,last)
     # A park already told and asked ends here: its Alert goes stale and the team service admits a lead again.

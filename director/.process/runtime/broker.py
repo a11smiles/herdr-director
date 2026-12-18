@@ -25,12 +25,12 @@ class CapacityFull(Refused):
     """The measured machine has no free session slot."""
 
 
-def require_capacity(state, capacity, issue=None):
+def require_capacity(state, capacity, issue=None, *, behalf=None):
     if capacity is not None:
         cap, observed = capacity()
         occupied=occupied_issues(state,observed)
         from .director import require_slot
-        require_slot(state,occupied,cap,issue)
+        require_slot(state,occupied,cap,issue,behalf=behalf)
 
 
 def require_project_resources(state, issue, stage, measure, capacity):
