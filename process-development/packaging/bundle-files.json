@@ -235,6 +235,7 @@
   "runtime/idle_worker.py",
   "runtime/metadata_assessment.py",
   "runtime/question_hold.py",
+  "runtime/description_rewrite.py",
   "runtime/question_sweep.py",
   "runtime/directions.py",
   "runtime/planned_inventory.py",
