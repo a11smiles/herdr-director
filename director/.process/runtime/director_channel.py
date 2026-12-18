@@ -538,8 +538,8 @@ class DirectorChannel:
             options={"origin":origin} if origin else {}
             if eligible is None and required_status is None:
                 options["blockers"]=open_blockers
-            from .scope_reconciliation import number_criteria
-            options["repair"]=number_criteria
+            from .description_rewrite import repairer
+            options["repair"]=repairer(self.cfg,self.store,enabled,self.broker.capacity)
             if start_group and origin and eligible is None and required_status is None and self.broker.capacity is not None:
                 options["capacity"]=self.broker.capacity
             if required_status=="Not Ready" and eligible and len(eligible)==1:
