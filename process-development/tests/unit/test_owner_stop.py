@@ -118,9 +118,28 @@ class ReferralTests(unittest.TestCase):
             self.task["rechecks"] = {}
             with self.assertRaises(Refused):
                 review_again(self.state, "c2")
-        with self.subTest("a later head is reviewed without the old note"):
+        with self.subTest("a later head is reviewed with the check still named"):
             self.state["actions"][self.task["artifact"]]["head"] = "f" * 40
-            self.assertNotIn("unverifiedChecks", review_again(self.state, "c3"))
+            self.assertEqual(review_again(self.state, "c3")["unverifiedChecks"][0]["check"], "android-mapping-upload")
+
+    def test_a_rejection_after_the_carried_review_reopens_development_for_its_correction(self):
+        action = referred_correction(self.state)
+        finish_stage(self.state, 31, action["id"], 1, "referred-to-owner")
+        turn(self.state, "conformance")
+        turn(self.state, "qa", "revision-required")
+        self.assertEqual(self.task["stage"], "qa")
+        fix = Correction("AC-1", HEAD, "b" * 64, "the test fails when minification is off", "it passes")
+        again = authorize_correction(self.state, 31, fix, HEAD, {fix.identity()}, 1)
+        self.assertEqual((again["stage"], again["ordinal"], again["status"]), ("development", 3, "reserved"))
+        self.assertEqual(self.task["stage"], "development")
+        with self.subTest("a referral that was not carried still closes development"):
+            self.setUp()
+            action = referred_correction(self.state)
+            finish_stage(self.state, 31, action["id"], 1, "referred-to-owner")
+            self.task["unverifiedChecks"] = []
+            self.task["stage"] = "qa"
+            with self.assertRaisesRegex(Refused, "stage is closed"):
+                authorize_correction(self.state, 31, fix, HEAD, {fix.identity()}, 1)
 
     def test_a_referral_with_nothing_delivered_or_on_a_gate_correction_is_not_carried_forward(self):
         for name, change in (("a delivery-gate correction", lambda: self.task.update(gateCorrection=dict(head=HEAD, digest="d"))),

@@ -74,7 +74,7 @@ def group_admission_inputs(state, issue, grant):
 
 
 def unverified_checks(task,head):
-    """The checks a developer could not show for this delivered head; a later head starts clean."""
+    """The checks a developer could not show for this delivered head."""
     return [dict(row) for row in task.get("unverifiedChecks",[]) if row.get("head")==head]
 
 
@@ -168,8 +168,9 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
         action["inputHead"] = artifact["head"]
         if stage in {"conformance","qa"} and artifact.get("proofAssignment") and artifact.get("assessment"):
             action["proofEvidence"]=artifact["assessment"]
-        if stage in {"conformance","qa"} and unverified_checks(task,artifact["head"]):
-            action["unverifiedChecks"]=unverified_checks(task,artifact["head"])
+        if stage in {"development","conformance","qa"} and task.get("unverifiedChecks"):
+            # A check the worker image cannot run stays named on every later turn and head of the Task.
+            action["unverifiedChecks"]=[dict(row) for row in task["unverifiedChecks"]]
     requests[key] = action["id"]
     return action
 
@@ -595,6 +596,9 @@ class Broker:
             correction = Correction(finding["criterion"],head,evidence,finding["expected"],finding["observed"])
             action = authorize_correction(state,issue,correction,head,{correction.identity()},epoch)
             action.update(plan=review["plan"],inputHead=head,reviewReceipt=review_id)
+            if task.get("unverifiedChecks"):
+                # The developer is told which check its worker cannot run, so the correction is never referred for it.
+                action["unverifiedChecks"]=[dict(row) for row in task["unverifiedChecks"]]
             assignment_source=self.load_finding(review) if measured else finding
             if assignment_source.get("proof") and assignment_source["criterion"]==finding["criterion"]:
                 action["proofAssignment"]=proof_assignment(task,assignment_source)

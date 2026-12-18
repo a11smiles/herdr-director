@@ -125,13 +125,15 @@ class DestinationTests(unittest.TestCase):
                          "Its purpose is red-green", "Read the assigned plan", "review-history.json",
                          "holding assignment, command and unavailable", "never reject for the missing run alone"):
                 self.assertIn(text, refinement.brief)
-            self.assertNotIn("could not show", refinement.brief)
+            self.assertNotIn("worker could not run the check the last review", refinement.brief)
             review = Fixture("conformance", scratch, unverifiedChecks=[dict(check="android-mapping-upload", receipt="r")])
             review.send()
-            self.assertIn("could not show the check android-mapping-upload in its worker", review.brief)
-            developer = Fixture("development", scratch)
+            self.assertIn("worker could not run the check android-mapping-upload", review.brief)
+            developer = Fixture("development", scratch, unverifiedChecks=[dict(check="android-mapping-upload", receipt="r")])
             developer.send()
             self.assertIn("is never a reason to settle referred-to-owner", developer.brief)
+            self.assertIn("could not run the check android-mapping-upload in this worker image", developer.brief)
+            self.assertIn("never settle referred-to-owner for it", developer.brief)
             self.assertEqual(len(refinement.mocks["issue_grant"].call_args.kwargs["review_history"]), 2)
             self.assertEqual(refinement.mocks["issue_grant"].call_args.kwargs["proof_evidence"], b"PLAN")
 

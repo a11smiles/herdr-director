@@ -75,11 +75,22 @@ UNAVAILABLE_REVIEW=(" When it holds unavailable in place of red and green, the d
                     "missing run alone: hosted CI and the release build run it.")
 
 
+def check_names(rows):
+    names=sorted({row["check"] for row in rows if re.fullmatch(r"[A-Za-z0-9._-]{1,80}",str(row.get("check") or ""))})
+    return "the check "+", ".join(names) if names else "the check the last review asked for"
+
+
+def unshown_note(rows):
+    """Tell a developer which check an earlier turn could not run here, so it corrects the finding and never refers."""
+    return (f" An earlier turn could not run {check_names(rows)} in this worker image, and the reviewers know. Correct "
+            "the assigned finding in the code and its tests, do not try to prove that check here, and never settle "
+            "referred-to-owner for it.")
+
+
 def unverified_note(rows):
     """Tell a reviewer which checks the developer could not show, so the missing run is judged and never re-litigated."""
-    names=sorted({row["check"] for row in rows if re.fullmatch(r"[A-Za-z0-9._-]{1,80}",str(row.get("check") or ""))})
-    named="the check "+", ".join(names) if names else "the check the last review asked for"
-    return (f" The developer could not show {named} in its worker and delivered no further change. Run it when this "
+    named=check_names(rows)
+    return (f" The developer's worker could not run {named}. Run it when this "
             "worker can. Otherwise judge the criterion from the delivered change and the checks that do run, name the "
             "check as not run in your report, and never reject for the missing run alone: hosted CI and the release "
             "build run it.")
@@ -115,6 +126,8 @@ def destination(config,store,stage):
             brief+=UNAVAILABLE_REVIEW
         if stage in {"conformance","qa"} and action.get("unverifiedChecks"):
             brief+=unverified_note(action["unverifiedChecks"])
+        if stage=="development" and action.get("unverifiedChecks"):
+            brief+=unshown_note(action["unverifiedChecks"])
         if action.get("proofAssignment"):
             purpose=action["proofAssignment"]["purpose"]
             brief+=f" Read proof-assignment.json. Its purpose is {purpose}. Submit settle approved <proof.json> with the red and green observations described in worker.md."

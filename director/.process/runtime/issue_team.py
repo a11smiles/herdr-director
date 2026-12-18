@@ -299,7 +299,7 @@ def team_status(channel,state,issue):
         names=", ".join(sorted(row["check"] for row in carried["checks"] if row.get("check"))) or "the check the last review asked for"
         next_action=dict(next="dispatch-review-of-delivered-head",issue=issue,stage=carried["stage"],head=carried["head"],
                          unverifiedChecks=carried["checks"],
-                         reason=f"The developer could not show {names} in its worker and delivered no further change. "
+                         reason=f"The developer's worker could not run {names} and it delivered no further change. "
                                 f"Dispatch {carried['stage']} on this head now; do not dispatch development. The reviewer "
                                 "is told which check was not shown.")
     if not next_action and stage=="development" and not task.get("active") and (task.get("launchAdmission") or {}).get("requiresStart"):
@@ -463,6 +463,12 @@ def wake_architect(channel,area,state,lead):
     if carried:
         # A referral carried forward is the lead's cue to dispatch the review of the delivered head.
         wake.append(["carried-review",carried["stage"],carried["receipt"]])
+    elif task.get("unverifiedChecks") and not task.get("active"):
+        from .director_channel import correction_for_head
+        owed=correction_for_head(state,lead["issue"],task)
+        if owed:
+            # The carried head was rejected after all: the correction is the lead's cue to dispatch development.
+            wake.append(["correct-after-carried-review",owed])
     adopted=state.get("migrationInventory",{}).get(str(lead["issue"]),{})
     gate=adopted.get("planGate")
     if gate:
