@@ -637,6 +637,7 @@ class PromotionService:
                    for record in state.get("jobs",{}).values()):
                 if reopen_rejected(self.store,self.cfg["machine"],project_binding(self.cfg["worktree"]),observe):
                     _,state = self.store.read()
+            self.sweep_drafts(state)
             pending = [slot for slot,record in state.get("jobs",{}).items()
                        if record["job"] == "train-promotion" and record["state"] != "complete"]
             if not pending:
@@ -651,6 +652,21 @@ class PromotionService:
                     return
                 if not self.advance_slot(SimpleNamespace(seam=seam,binding=binding,slot=slot,lock=lock,state=state)):
                     return
+
+    def sweep_drafts(self,state):
+        """Every half hour, close the draft trains of slots a later slot has followed; a failure only says so."""
+        if time.monotonic() < getattr(self,"sweep_at",0):
+            return
+        self.sweep_at = time.monotonic()+1800
+        from .train_cleanup import close_superseded_trains
+        try:
+            binding = project_binding(self.cfg["worktree"])
+            if binding["slug"] == state["project"]:
+                for number in close_superseded_trains(binding,state):
+                    print("Superseded draft train closed",number,file=sys.stderr,flush=True)
+        except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+            print("Superseded train sweep pending",type(error).__name__,*([str(error)[:400]] if isinstance(error,Refused) else []),
+                  file=sys.stderr,flush=True)
 
     def poll(self):
         if not self.enabled() or time.monotonic() < self.next_at:

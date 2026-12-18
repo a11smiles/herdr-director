@@ -4,7 +4,7 @@ import json
 from .authority import canonical
 from .dispatch import BudgetExhausted,Refused
 from .plans import read_plan,save_bytes
-from .promotion_record import final_description,publish_final_description,promote_verified,TrainRejected,member_failures
+from .promotion_record import final_description,publish_final_description,promote_verified,TrainRejected,member_failures,waiting
 from .pull_review import ReviewEvidenceChanged
 from .train_provenance import draft_provenance, SCRIPTED_PROVENANCE_STEPS, script_verdict
 from .train_report import publish_report,report_confirmed
@@ -71,6 +71,7 @@ def merge_stage(stage):
     binding,observation,candidate,storage = stage.binding,stage.observation,stage.candidate,stage.storage
     failed = stage.member_checks(binding,stage.read_record(binding,observation["train"])["included"],require_passing=True)
     if failed is None:
+        waiting("a member pull request's hosted checks are still running")
         return observation,candidate,None
     if failed:
         return observation,dict(candidate,next="drop-failed-member-checks",failedMembers=failed),None

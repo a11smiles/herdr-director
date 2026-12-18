@@ -307,9 +307,7 @@ class AssemblyService:
             try:
                 progressed = self.future.result()
             except Exception as error:
-                # A refusal or a lost revision is worded by the process itself and names the cause.
-                print("Train build pending",type(error).__name__,
-                      *([str(error)[:400]] if isinstance(error,(Refused,Conflict)) else []),file=sys.stderr,flush=True)
+                print("Train build pending",*failure_words(error),file=sys.stderr,flush=True)
                 progressed = False
             self.future = None
             if not progressed:
@@ -319,6 +317,17 @@ class AssemblyService:
 
     def close(self):
         self.pool.shutdown(wait=True)
+
+
+def failure_words(error):
+    """The kind of failure, what it says on one line, and where it was raised. A refusal raised by a script the
+    step loads has the same name as the process's own but is another class, and one raised without words says
+    nothing, so the place is always given."""
+    import traceback
+    frames=traceback.extract_tb(error.__traceback__)
+    place=[f"at {Path(frames[-1].filename).name}:{frames[-1].lineno}"] if frames else []
+    text=" ".join(str(error).split())[:400]
+    return [type(error).__name__,*([text] if text else []),*place]
 
 
 _STEP_METHODS = {"report-member-failures":"_step_report_members","verify-build":"_step_verify_build",
