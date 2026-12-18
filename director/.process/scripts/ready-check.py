@@ -47,6 +47,8 @@ NUMBER = re.compile(r"[1-9][0-9]*")
 SLUG = re.compile(r"[^/\s]+/[^/\s]+")
 ISSUE_URL = re.compile(r"https://api\.github\.com/(repos/([^/]+)/([^/]+)/issues/([1-9][0-9]*))")
 ANSWERED = re.compile(r"Closed ([0-9]{4}-[0-9]{2}-[0-9]{2})\.")
+# The process signs the comments it posts with a hidden marker ahead of the text: the closing line follows it.
+PROCESS_MARK = re.compile(r"\A\s*<!-- process-[a-z-]+:[a-f0-9]{64} -->\s*")
 CLOSING = ("query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { "
            "issue(number: $number) { closedByPullRequestsReferences(first: 100, after: $after, includeClosedPrs: true) { "
            "nodes { number state merged headRefOid } pageInfo { hasNextPage endCursor } } } } }")
@@ -144,7 +146,7 @@ def is_open(question):
 
 
 def answered_comment(body):
-    match = ANSWERED.fullmatch((body or "").strip())
+    match = ANSWERED.fullmatch(PROCESS_MARK.sub("", body or "").strip())
     if match is None:
         return False
     try:
