@@ -558,18 +558,60 @@ class DirectorChannel:
             if binding["project"]["tracker"].get("requirementCoverage"):
                 from .analyst import task_review
                 options["coverage"]=lambda issue:task_review(self.cfg,self.store,binding,issue,self.enabled,self.broker.capacity)
-            result=register_selected(self.cfg,self.store,binding,queue,claimed,epoch,enabled,**options)
-            if eligible is None and required_status is None:
-                self.report_open_iterations(binding,queue,result,claimed)
-            if result["next"]=="resume-existing-pr":
-                assigned=self.assign_team(result["issue"],self.store.read()[1])
+            own=eligible is None and required_status is None
+            refused=[]
+            while True:
+                skipped={issue for issue,_ in refused}
+                result=register_selected(self.cfg,self.store,binding,queue,frozenset(claimed)|skipped,epoch,enabled,**options)
+                if own:
+                    self.report_open_iterations(binding,queue,result,claimed)
+                if result["next"]!="resume-existing-pr":
+                    break
+                try:
+                    assigned=self.assign_team(result["issue"],self.store.read()[1])
+                except Refused as error:
+                    # One existing pull request that cannot be seated never keeps the seat from the next one.
+                    if not own or len(refused)>=3 or (isinstance(error,CapacityFull) and not self.seat_free()):
+                        raise
+                    refused.append((result["issue"],str(error) or type(error).__name__))
+                    continue
+                self.free_seat(None)
                 return dict(next="dispatched",issue=result["issue"],receipt=assigned["id"],
                             terminal=assigned.get("terminal"),stage=assigned["stage"])
+            if own:
+                self.free_seat(result,refused)
             return result
         result=recommend(queue, claimed, lambda issue: ready_in_checkout(binding["root"], issue))
         if eligible is None and required_status is None:
             self.report_open_iterations(binding,queue,result,claimed)
         return result
+
+    def seat_free(self):
+        """Whether a team seat is free right now. False when that cannot be measured."""
+        from .director import occupied_issues
+        if not self.broker.capacity:
+            return True
+        try:
+            cap,live=self.broker.capacity()
+            return len(occupied_issues(self.store.read()[1],live))<cap
+        except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+            return False
+
+    def free_seat(self,result,refused=(),*,out=None):
+        """Say once per change who was refused a team seat that is free, so an empty seat is never silent."""
+        line=None
+        if result is not None and result.get("next") not in {"dispatch","dispatched"}:
+            from .director import slot_queue
+            _,state=self.store.read()
+            if self.seat_free():
+                tried={issue for issue,_ in refused}
+                rows=[*refused,*((issue,"waits for its turn in the slot queue") for issue in slot_queue(state) if issue not in tried)]
+                answer=f"selection answered {result.get('next')}"+(f" ({result['reason']})" if result.get("reason") else "")
+                line="Seat free, nobody admitted: "+("; ".join(f"#{issue} {reason}" for issue,reason in rows)+"; " if rows else "")+answer
+        if line!=getattr(self,"free_seat_line",None):
+            self.free_seat_line=line
+            if line:
+                print(line,file=out or sys.stderr,flush=True)
 
     def report_open_iterations(self,binding,queue,result,claimed):
         """Say once which Tasks keep an earlier iteration open when selection moved on to a later one."""

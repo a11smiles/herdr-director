@@ -254,6 +254,7 @@ def evaluate(context,report,verify_existing,*,split_sources=()):
                 **({"findings":list(gaps)} if gaps else {}),**({"notes":notes} if notes else {}),
                 **({"requirementSplit":partition} if partition else {}),
                 **({"taskProposals":len(proposals)} if may_file and not gaps else {}),
+                **({"proposedTasks":len(proposals)} if proposals else {}),
                 **({"questionRoutes":routes} if routes else {}),
                 **({"splitDeliveries":transfers} if transfers and not failures else {}))
 

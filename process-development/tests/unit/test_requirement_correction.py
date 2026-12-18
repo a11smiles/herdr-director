@@ -141,6 +141,12 @@ class CorrectionTests(CorrectionCase):
         self.assertEqual((self.writes, self.bodies[32], self.bodies[601]), ([32, 601], CORRECTED, TASK_CORRECTED))
         self.assertIn("Requirement #32 corrected: #32, #601 rewritten by the business analyst", self.out.getvalue())
         self.assertIsNone(self.step())  # the changed text is now the review's to judge
+        # a later review that proposes the missing Tasks asks for no rewrite: a description cannot supply a Task
+        later = dict(verdict(), receipt=REVIEW, proposedTasks=2, questionRoutes=[], findings=[dict(issue=32, reason="Criterion 2 has no owning Task.")],
+                     gaps=[dict(issue=32, criterion=2, reason="missing implementation coverage"), dict(issue=32, reason="Criterion 2 has no owning Task.")])
+        self.store.state["requirementCorrections"]["32"]["review"] = "earlier"
+        self.assertIsNone(self.step(later))
+        self.assertEqual(len(self.sent), 1)
         self.assertEqual(self.store.state["requirementCorrections"]["32"]["turns"], 1)
 
     def test_a_report_that_restructures_is_refused_and_a_missing_decision_becomes_a_question_not_a_guess(self):

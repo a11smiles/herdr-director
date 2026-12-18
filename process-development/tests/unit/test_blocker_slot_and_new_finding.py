@@ -135,6 +135,13 @@ class KeptSlotTests(unittest.TestCase):
             result, said = select(root, [1, 2, 7, 30])
             self.assertEqual((result["next"], result["issue"], "40" in store.state["slotLent"], said.count("lent")),
                              ("dispatch", 40, False, 0))
+            # an existing pull request that waits for a slot is handed out in its turn though nothing about it changed
+            startable.clear()
+            store.state["migrationInventory"] = {"13": dict(next="resume-existing-pr", pr=44, head="a" * 40, slotWait=3, row=dict(issue=13))}
+            result, said = select(root, [1, 2, 7, 30])
+            self.assertEqual(result, dict(issue=13, next="resume-existing-pr", pr=44, head="a" * 40, slotWait=3))
+            self.assertIn("Selected #13 from week: resume-existing-pr", said)
+            self.assertEqual(select(root, [1, 2, 7, 13, 30])[0]["next"], "await-requirement-review")
             take(store.read()[1], 40)
 
     def test_the_review_asked_for_a_blocker_takes_the_kept_slot(self):

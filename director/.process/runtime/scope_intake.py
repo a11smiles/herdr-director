@@ -659,6 +659,15 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
               and refresh_pr is None and repair_issue is None):
             # A blocker the project's own queue does not list cannot be selected at all: it keeps no slot empty.
             lend_slot(ctx,number,"it is not in the selection queue")
+    if blockers is not None and not queue.get("filtered") and refresh_pr is None and repair_issue is None:
+        # An existing pull request that waits for a free team slot is next in its turn. Its measurement has not
+        # changed, so nothing below would hand it out: it is taken from the slot queue itself.
+        from .director import slot_queue
+        for number in slot_queue(initial):
+            entry=ctx.receipts.get(str(number),{})
+            if (number not in claimed and str(number) not in initial.get("tasks",{})
+                    and entry.get("next")=="resume-existing-pr" and not parked(entry)):
+                return selection_log(ctx,dict(issue=number,**{k:v for k,v in entry.items() if k!="row"}))
     for row in queue.get("existing",[]):
         issue=row["issue"]
         if issue not in claimed and ctx.receipts.get(str(issue),{}).get("row")!=row:
