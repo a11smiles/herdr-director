@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""`gh` as the process runs it: every request goes through runtime/github_gateway.py."""
+import importlib.util
+import os
+import sys
+
+sys.dont_write_bytecode = True
+_here = os.path.dirname(os.path.realpath(__file__))
+_spec = importlib.util.spec_from_file_location("github_gateway", os.path.join(_here, os.pardir, os.pardir, "runtime", "github_gateway.py"))
+_gateway = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_gateway)
+_gateway.main("gh")

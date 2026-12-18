@@ -5,7 +5,6 @@ import re
 import runpy
 from pathlib import Path
 import subprocess
-from . import remote_retry
 
 from .authority import canonical
 from .broker import require_capacity
@@ -105,7 +104,7 @@ def refresh_stale_attribution(cfg,store,enabled,epoch,source,packet,row):
 def fetch_review_head(source,pr,head):
     git = ["git","-c","core.hooksPath=/dev/null","-C",source["root"]]
     ref = "refs/process/reviewer"
-    remote_retry.run([*git,"fetch","--no-tags","origin",f"refs/pull/{pr}/head:{ref}"],
+    subprocess.run([*git,"fetch","--no-tags","origin",f"refs/pull/{pr}/head:{ref}"],
                    check=True,capture_output=True,timeout=180)
     if subprocess.check_output([*git,"rev-parse",ref],text=True,timeout=30).strip() != head:
         raise ReviewTargetChanged("delivery head moved before worker launch")
@@ -301,7 +300,7 @@ def delegate_existing_qa(channel,issue,*,expected=None):
         return action
     with review_checkout(binding) as source:
         git=["git","-c","core.hooksPath=/dev/null","-C",source["root"]]
-        remote_retry.run([*git,"fetch","--no-tags","origin",f"refs/pull/{pr}/head"],capture_output=True,check=True,timeout=180)
+        subprocess.run([*git,"fetch","--no-tags","origin",f"refs/pull/{pr}/head"],capture_output=True,check=True,timeout=180)
         if subprocess.check_output([*git,"rev-parse","FETCH_HEAD"],text=True).strip()!=head:
             raise ReviewTargetChanged("PR head moved before QA checkout")
         def send(action):

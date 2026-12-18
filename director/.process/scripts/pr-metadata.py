@@ -469,7 +469,8 @@ CONNECTION_DELAYS = (1, 2, 4, 8, 15)
 
 def reached(argv, **options):
     """`subprocess.run`, run again after each wait while the command fails without reaching GitHub."""
-    for delay in CONNECTION_DELAYS + (None,):
+    # Where the GitHub gateway stands in front of gh and git it makes these tries itself.
+    for delay in (() if os.environ.get("PROCESS_GITHUB_GATEWAY") else CONNECTION_DELAYS) + (None,):
         done = subprocess.run(argv, **options)
         stderr = done.stderr.decode("utf-8", "replace") if isinstance(done.stderr, bytes) else done.stderr or ""
         if done.returncode == 0 or delay is None or not CONNECTION.search(stderr):

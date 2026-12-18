@@ -9,7 +9,6 @@ from pathlib import Path
 import re
 import runpy
 import subprocess
-from . import remote_retry
 import tempfile
 import time
 import sys
@@ -233,7 +232,7 @@ def reconcile_train(binding, observation, lock):
     command = Path(__file__).resolve().parents[1]/"scripts/train-promote"
     with tempfile.TemporaryDirectory(prefix="process-merged-train-") as directory:
         clone = Path(directory)/"verification"
-        create = remote_retry.run(["gh","repo","clone",binding["slug"],str(clone),"--","--no-checkout",
+        create = subprocess.run(["gh","repo","clone",binding["slug"],str(clone),"--","--no-checkout",
                                  "--single-branch","--branch",binding["branch"]],stdin=subprocess.DEVNULL,
                                 capture_output=True,timeout=240,pass_fds=(lock,))
         if create.returncode:
