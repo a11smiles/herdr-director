@@ -213,6 +213,11 @@ class WorkedNotSkippedTests(unittest.TestCase):
         result = scope_intake.consider_row(ctx, row)
         self.assertEqual((result["next"], result["issue"], self.store.state["tasks"]["41"]["criteria"]), ("dispatch", 41, ["One result"]))
         self.assertEqual((ctx.legacy, ctx.passed), ([], []))
+        # a Task whose team is already seated is never the project's next choice: it is passed over unread
+        seated = self.ctx([row], observe=Mock(side_effect=AssertionError("a seated Task is not read")))
+        seated.seated = frozenset({41})
+        self.assertIsNone(scope_intake.consider_row(seated, row))
+        self.assertEqual(seated.passed, [(41, "its team is already at work")])
 
     def test_the_log_names_the_selected_task_its_route_and_each_task_passed_over_once(self):
         rows = [dict(issue=413, status="Not Ready", iteration="M1"), dict(issue=361, status="Planned", iteration="M1")]

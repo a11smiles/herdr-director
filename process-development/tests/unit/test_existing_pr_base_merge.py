@@ -137,3 +137,52 @@ class DelegationTests(unittest.TestCase):
                 merge.return_value = None
                 with self.assertRaisesRegex(Refused, "security review requires the configured security role"):
                     channel.dispatch_member(Path(scratch), dict(issue=5, nonce="n", role="dev"), state)
+
+
+class NextOwnerTests(unittest.TestCase):
+    """After QA on a resumed existing PR there is always a next owner."""
+    def setUp(self):
+        from kit.runtime.dispatch import new_state
+        self.state = new_state("o/r")
+        self.state.update(epoch=2, owner=dict(machine="m", terminal="d"), issueTeams={"412": "lead"},
+                          migrationInventory={"412": dict(next="resume-existing-pr", pr=442, head=HEAD, delivery=dict(mergeable="CONFLICTING"))})
+        self.state["actions"].update(
+            lead=dict(id="lead", issue=412, stage="issue-team", status="acknowledged", epoch=2, terminal="t4nm"),
+            qa=dict(id="qa", issue=412, stage="qa", status="settled", disposition="approved", epoch=2, existingPr=442, inputHead=HEAD))
+        self.channel = SimpleNamespace(cfg=dict(machine="m", targets=dict(development=dict(role="developer"), qa=dict(role="qa"),
+                                                                           security=dict(role="security-analyst"))),
+                                       enabled=lambda: True, broker=SimpleNamespace(capacity=None))
+
+    def test_a_qa_approved_pr_that_conflicts_with_the_default_branch_goes_to_its_developer(self):
+        from kit.runtime import issue_team
+        entry, lead = self.state["migrationInventory"]["412"], self.state["actions"]["lead"]
+        self.assertTrue(issue_team.base_conflict(entry))
+        # the idle lead is told the step in words, with the command that dispatches it
+        owed = issue_team.owed_step(self.channel, self.state, lead)
+        self.assertTrue(owed.startswith("correct-existing-pr-base: PR #442 no longer merges with the default branch."), owed)
+        self.assertIn("process-director dispatch-role 412 developer", owed)
+        # a head that merges goes on to what its completion still owes
+        entry["delivery"]["mergeable"] = "MERGEABLE"
+        self.assertFalse(issue_team.base_conflict(entry))
+        entry["completionCheck"] = dict(next="resolve-existing-pr-gates", pr=442, head=HEAD, failed=["threads", "security"])
+        self.assertEqual(issue_team.owed_step(self.channel, self.state, lead), "resolve-existing-pr-gates")
+        self.assertFalse(issue_team.base_conflict(dict(entry, next="verify-landed-task", delivery=dict(mergeable="CONFLICTING"))))
+
+    def test_a_readback_of_an_existing_pr_is_not_logged_as_a_selection(self):
+        from kit.runtime import scope_intake
+        from test_scope_intake import intake_context
+        store = MemoryStore()
+        store.state.update(self.state, scopeIntake=dict(issue=476, since="2026-12-01T00:00:00+00:00"))
+        rows = [dict(issue=412, status="Not Ready", iteration="M1")]
+        def context(**options):
+            return intake_context(dict(machine="m", witness="/w/head"), store, dict(slug="o/r", root="/r", project={}),
+                                  dict(iteration="M1", issues=rows), [], 2, lambda: True, **options)
+        said = []
+        ctx = context()
+        ctx.refresh_pr = (412, 442, HEAD)
+        result = dict(next="resume-existing-pr", issue=412)
+        self.assertIs(scope_intake.selection_log(ctx, result, emit=said.append), result)
+        self.assertEqual(said, [])
+        scope_intake.selection_log(context(), result, emit=said.append)
+        self.assertEqual(said, ["Selected #412 from M1: resume-existing-pr"])
+
