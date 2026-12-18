@@ -252,3 +252,20 @@ class AdvanceSlotTests(StepCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PollTests(unittest.TestCase):
+    def test_a_refused_train_step_is_logged_with_the_process_s_own_reason(self):
+        import io
+        from contextlib import redirect_stderr
+        service = PromotionService(dict(machine="m"), MemoryStore(), lambda: True)
+        self.addCleanup(service.close)
+        for error, shown in ((Refused("project issue cap reached"), "Refused project issue cap reached"),
+                             (OSError("private detail"), "OSError\n")):
+            service.future = Mock(done=lambda: True, result=Mock(side_effect=error))
+            service.next_at = 0
+            out = io.StringIO()
+            with redirect_stderr(out), patch("kit.runtime.build_checks.run_train_step"):
+                service.poll()
+            self.assertIn("Train reconciliation pending " + shown, out.getvalue())
+            self.assertNotIn("private", out.getvalue())

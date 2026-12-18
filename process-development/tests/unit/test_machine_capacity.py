@@ -139,6 +139,17 @@ class MachineCapacityTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused,"project issue cap"):
             send_reserved(first,action["id"],1,send)
         self.assertEqual((sent,first.read()[1]["actions"][action["id"]]["transport"]),([],"not-sent"))
+        # A train review names no issue and backlog filing holds no team slot: both send over a full project.
+        for extra in (dict(stage="train-review"),dict(stage="backlog-filing",issue=9)):
+            revision,state=first.read()
+            state["actions"]["side"]=dict(extra,id="side",status="reserved",transport="not-sent",epoch=1)
+            first.append(revision,state)
+            revision,state=first.read()
+            state["actions"]["side"]["transport"]="send-claimed"
+            first.append(revision,state)
+            revision,state=first.read()
+            del state["actions"]["side"]
+            first.append(revision,state)
         self.live.remove("t2")
         for _ in range(2):
             self.assertEqual(send_reserved(first,action["id"],1,send)["terminal"],"t3")

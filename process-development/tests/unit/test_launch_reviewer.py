@@ -63,6 +63,10 @@ class LaunchReviewerTests(unittest.TestCase):
         args, kwargs = self.delivered[0]
         self.assertEqual(args[1:3], (7, "delivery-review"))
         self.assertEqual(set(kwargs), {"admit"})
+        # A delivery review never waits for an issue-team slot: admission does not measure capacity.
+        full = Mock(side_effect=AssertionError("capacity measured"))
+        admit = reviewer_launch.reviewer_admission(self.cfg, lambda: True, full, "slot", self.prepared)
+        self.assertEqual(admit(dict(owner=dict(machine="m")), 7, "delivery-review", "cause", 1), dict(id="row"))
         self.assertEqual(self.fetch.call_args.args[0][-1], f"refs/pull/4/head:refs/process/reviewer")
         send_files = None
         with patch.object(reviewer_launch, "send_reviewer", return_value="terminal") as send:

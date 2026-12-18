@@ -51,7 +51,7 @@ def reviewer_admission(cfg,enabled,capacity,slot,prepared):
     def admit(current,*args):
         if current["owner"]["machine"] != cfg["machine"] or not enabled():
             raise Refused("reviewer delivery owner changed or dispatch paused")
-        require_capacity(current,capacity,args[0])
+        # A delivery review is not an issue team: it never waits for one of the project's team slots.
         return admit_review(current,*args,slot=slot,evidence=prepared["evidence"])
     return admit
 

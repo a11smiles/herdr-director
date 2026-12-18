@@ -232,9 +232,13 @@ class OwnershipTests(unittest.TestCase):
             state["tasks"]["7"]["stage"]="complete"
             self.assertEqual(occupied_issues(state,{"t4"}),{7})
             state["issueTeams"]={"7":"lead"}
-            state["actions"]["lead"].update(status="settled",readyReceipt="hourly-verdict")
+            # Backlog filing holds no team slot, whatever became of the lead that reported the finding.
+            state["actions"]["lead"].update(status="settled",disposition="owner-decision")
             state["actions"]["filing"]=dict(issue=7,stage="backlog-filing",status="acknowledged",epoch=1,terminal="t5")
             self.assertEqual(occupied_issues(state,{"t4","t5"}),set())
+            # The hourly review of finished work runs beside the teams and holds no slot.
+            state["actions"]["hourly"]=dict(issue=9,stage="delivery-review",status="acknowledged",epoch=1,terminal="t6")
+            self.assertEqual(occupied_issues(state,{"t4","t5","t6"}),set())
             receipt="a"*64
             state={"epoch":1,"actions":{receipt:{"issue":745,"status":"reserved","transport":"send-claimed","epoch":1}}}
             def observe(argv,**kwargs):

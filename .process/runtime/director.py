@@ -282,10 +282,12 @@ def occupied_issues(state, terminals):
             occupied.discard(terminal)
         if type(issue) is not int:
             continue
+        if action.get("stage")=="delivery-review":
+            # The hourly review of finished work runs beside the issue teams and holds none of their slots.
+            continue
         if action.get("stage")=="backlog-filing":
-            lead=state["actions"].get(state.get("issueTeams",{}).get(str(issue)),{})
-            if lead.get("status")=="settled" and lead.get("readyReceipt"):
-                continue
+            # Filing an incidental finding is not issue-team work and holds none of the team slots.
+            continue
         task=state.get("tasks",{}).get(str(issue),{})
         if action.get("stage")=="issue-team" and task.get("stage")=="await-split-delivery":
             continue

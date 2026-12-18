@@ -86,16 +86,20 @@ class MachineJournal:
                 raise Conflict("project changed during machine admission")
             rows, prior = self._synchronize(current)
             next_slots = reservations(proposed, self.machine)
-            claiming = any(row.get("transport")=="send-claimed" and
-                           (current or {}).get("actions",{}).get(key,{}).get("transport")=="not-sent"
-                           for key,row in proposed.get("actions",{}).items())
+            claimed = [row for key,row in proposed.get("actions",{}).items() if row.get("transport")=="send-claimed" and
+                       (current or {}).get("actions",{}).get(key,{}).get("transport")=="not-sent"]
+            claiming = bool(claimed)
+            # A train review names no issue, and an hourly review or backlog filing holds no team slot.
+            seating = any(type(row.get("issue")) is int and row.get("stage") not in {"delivery-review","backlog-filing"}
+                          for row in claimed)
             if next_slots.keys() - prior.keys() or claiming:
                 cap, live = self.observe()
                 if type(cap) is not int or cap < 1:
                     raise Refused("invalid project issue cap")
                 rows[self.project] = next_slots
                 booked=occupied_issues(proposed,live)
-                if len(booked)>cap and (claiming or booked-occupied_issues(current or {},live)):
+                # A send for work that adds no issue-team occupant proceeds even when the project is over its cap.
+                if len(booked)>cap and (seating or booked-occupied_issues(current or {},live)):
                     raise CapacityFull("project issue cap reached")
                 self._save(rows)
             result = self.store.append(parent, proposed)
