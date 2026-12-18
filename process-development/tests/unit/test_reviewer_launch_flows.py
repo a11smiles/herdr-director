@@ -64,9 +64,9 @@ class SendReviewerTests(unittest.TestCase):
                                                      branch=None)
         helper = self.m["helper"].call_args
         self.assertEqual(helper.args[0], "director")
-        self.assertEqual(helper.args[1], "review-" + self.action["id"][:20])
+        self.assertEqual(helper.args[1], "reviewer-7")
         self.assertEqual(helper.args[4], ["docker", "run", "mounted", "granted", "governed"])
-        self.assertEqual(helper.kwargs, dict(project="o/r", issue=7, role="reviewer"))
+        self.assertEqual(helper.kwargs, dict(project="o/r", issue=7, role="reviewer", kind=None))
         self.m["name_desktop_worker"].assert_called_once_with(["herdr", "open"], "terminal-9")
         self.m["provision"].assert_not_called()
         self.send(spec=dict(SPEC, localInference={"x": 1}))

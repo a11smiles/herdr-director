@@ -538,7 +538,7 @@ class ArchitectLaunchTests(unittest.TestCase):
         self.assertIn("--env=PROCESS_ISSUE_TEAM_MAILBOX=1",command)
         self.assertIn(f"type=bind,source={area/'stage-out'},target=/run/team-stage-out",command)
         self.assertLess(command.index("--env=PROCESS_ISSUE_TEAM_MAILBOX=1"),command.index("img"))
-        self.assertEqual(helper.call_args.args[:2],("director","architect-"+"a"*20))
+        self.assertEqual(helper.call_args.args[:2],("director","architect-7"))
         self.assertTrue(self.mailbox)
 
     def test_automatic_sources_and_local_inference_pin_the_prepared_revision(self):

@@ -1,6 +1,6 @@
 // Tests for lib/agent-label.js: what an agent tab says. Run: node tests/unit/agent-label.test.mjs
 import assert from "node:assert/strict";
-import { agentTabLabel, agentNameFrom, agentDefinitionName } from "../../mods/director/lib/agent-label.js";
+import { agentTabLabel, agentNameFrom, agentDefinitionName, processAgentName } from "../../mods/director/lib/agent-label.js";
 
 let pass = 0, fail = 0;
 function test(name, f) { try { f(); pass++; console.log(`ok   ${name}`); } catch (e) { fail++; console.log(`FAIL ${name}\n     ${e.message}`); } }
@@ -26,6 +26,16 @@ test("an agent takes the name hc gave its terminal; without one it reads as befo
   assert.equal(agentNameFrom(a, { address: "t22" }), "Claude Code");
   assert.equal(agentNameFrom(a, undefined), "Claude Code");
   assert.equal(agentNameFrom({ address: "t9" }, undefined), "t9");
+});
+test("a process-launched terminal reads as its subagent, whatever ID its terminal was named", () => {
+  const action = "8".repeat(64), a = { address: "t4mg", app: "claude-code", program: { name: "Claude Code" } };
+  const t = (tab, extra = {}) => ({ address: "t4mg", name: "task-81c650125d67a0598379", labels: { "process.action": action, "herdr.tab": tab, ...extra } });
+  assert.equal(processAgentName(t(`agent-developer-157-${action}`)), "developer-157");
+  assert.equal(processAgentName(t(`mini/agent-application-architect-filing-159-${action}`)), "application-architect-filing-159");
+  assert.equal(agentNameFrom(a, t(`agent-qa-analyst-159-${action}`)), "qa-analyst-159");
+  assert.equal(processAgentName(t("tbd3b6274bd9c6f4d23342b8b99f73a696")), null, "an ordinary tab keeps its terminal's name");
+  assert.equal(processAgentName({ name: "x", labels: { "herdr.tab": `agent-developer-157-${action}` } }), null, "only a process action");
+  assert.equal(agentNameFrom(a, { address: "t4mg", name: "architect-2348" }), "architect-2348");
 });
 test("end to end: a named primary and its named role tab read as their names", () => {
   const primary = { address: "t22", app: "claude-code", program: { name: "Claude Code" } };

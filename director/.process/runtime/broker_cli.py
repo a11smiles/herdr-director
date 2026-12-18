@@ -324,7 +324,9 @@ def destination(config,store,stage):
                 attach_stage(action_area(config,lead["id"]),target.parent,action["id"],brief)
                 return lead["terminal"]
             worker=governed_command(spec,worker,config["workerImage"],target.parent/"grant")
-            call=helper(worker_launch_parent(state,action["id"]),"task-"+action["id"][:20],config["worktree"],action["id"],worker,
+            from .tab_names import worker_name
+            call=helper(worker_launch_parent(state,action["id"]),worker_name(spec["role"],action["issue"],action["id"],"task-"+action["id"][:20]),
+                        config["worktree"],action["id"],worker,
                         project=config["project"],issue=action["issue"],role=spec["role"])
         except Exception:
             release(target.parent, config["project"], action["id"])
@@ -672,6 +674,8 @@ class ServeServices:
         self.adjudicator = ReviewService(cfg,store,rt.trust,rt.dispatch_on)
         self.release = ReleaseWatch()
         self.context = ContextMeter()
+        from .tab_names import TabNames
+        self.tab_names = TabNames(cfg)
 
     def poll(self):
         self.release.poll()
@@ -685,6 +689,7 @@ class ServeServices:
         self.assemblies.poll()
         self.scheduled_reviews.poll()
         self.context.poll()
+        self.tab_names.poll()
 
     def close(self):
         self.delivery_watch.close()
