@@ -29,8 +29,8 @@ def require_capacity(state, capacity, issue=None):
     if capacity is not None:
         cap, observed = capacity()
         occupied=occupied_issues(state,observed)
-        if issue not in occupied and len(occupied)>=cap:
-            raise CapacityFull("project issue cap reached")
+        from .director import require_slot
+        require_slot(state,occupied,cap,issue)
 
 
 def require_project_resources(state, issue, stage, measure, capacity):

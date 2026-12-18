@@ -74,8 +74,10 @@ def admit_team(channel,state,issue,epoch):
         if channel.broker.capacity:
             from .director import occupied_issues
             limit,observed=channel.broker.capacity()
-            if len(occupied_issues(state,observed) | {issue})>limit:
-                raise CapacityFull("project issue cap reached")
+            from .director import require_slot
+            require_slot(state,occupied_issues(state,observed),limit,issue)
+        # The lead being admitted takes the slot the Task waited for.
+        task.pop("slotWait",None)
         verify_iteration=getattr(channel.broker,"check_iteration",None)
         if verify_iteration:
             verify_iteration(issue)
