@@ -349,7 +349,16 @@ def admit_sibling(ctx,row,task,criteria,sibling):
         return _STOP
     if body["closedByPullRequestsReferences"]["totalCount"] or predates(ctx,number,body["createdAt"]):
         return _STOP
-    if not (ctx.coverage(number)["ready"] if ctx.coverage and number>adopted_until(ctx.cutoff,ctx.binding) else ctx.ready(ctx.binding["root"],number)):
+    try:
+        startable=(ctx.coverage(number)["ready"] if ctx.coverage and number>adopted_until(ctx.cutoff,ctx.binding)
+                   else ctx.ready(ctx.binding["root"],number))
+    except Refused as error:
+        from .broker import CapacityFull
+        if isinstance(error,CapacityFull):
+            raise
+        # A sibling whose readiness could not be measured joins no group; the selected Task still starts.
+        startable=False
+    if not startable:
         return _SKIP
     try:
         confirmed=ctx.observe(ctx.binding,sibling)

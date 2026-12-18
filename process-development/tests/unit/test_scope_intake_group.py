@@ -50,6 +50,16 @@ class AdmitSiblingTests(GroupFixture):
         self.assertIs(admit(claimed=[42]), _SKIP)
         self.assertIs(admit(ready=lambda *_: False), _SKIP)
         self.assertIs(admit(coverage=lambda n: dict(ready=False)), _SKIP)
+        # a readiness check that could not run skips the sibling; a full project still ends the scan
+        from kit.runtime.broker import CapacityFull
+        from kit.runtime.dispatch import Refused
+        def unmeasured(*_):
+            raise Refused("readiness measurement unavailable for Task #42")
+        def full(number):
+            raise CapacityFull("project issue cap reached")
+        self.assertIs(admit(ready=unmeasured), _SKIP)
+        with self.assertRaises(CapacityFull):
+            admit(coverage=full)
         self.assertIs(admit_sibling(self.ctx([row, dict(sibling, issue=10)]), row, task, WRITTEN, dict(sibling, issue=10)), _STOP)
         for name, changes in (("created before the cutover", dict(createdAt="2026-11-30T00:00:00Z")),
                               ("already has a pull request", dict(closedByPullRequestsReferences=dict(totalCount=1)))):

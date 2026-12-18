@@ -159,6 +159,12 @@ class CorrectionTests(CorrectionCase):
         state["tasks"].update({"601": dict(blank), "158": dict(blank, candidatePlan="p" * 64)})
         state["taskRecovery"] = {"601": dict(issue=601, next="dispatch", source="s", admissionHold="Task #601 requires correct-requirement")}
         self.assertEqual(rc.unstarted_tasks(self.store.state, context()), [601])  # #158 has a drafted plan: a team took it up
+        # a lead that is out is a team at work, though no stage has had a turn; its settled lead is not
+        state["actions"]["lead"] = dict(id="lead", issue=601, stage="issue-team", status="acknowledged", epoch=1)
+        state["issueTeams"] = {"601": "lead"}
+        self.assertEqual(rc.unstarted_tasks(self.store.state, context()), [])
+        self.assertEqual(rc.withdraw(self.cfg, self.store, self.binding, lambda: True, {601}, out=self.out), [])
+        state["actions"]["lead"].update(status="settled", disposition="interrupted")
         self.assertEqual(self.step(verdict()), rc.CORRECTING)
         packet = self.sent[0]["packet"]
         # the registered Task that never had a team is the anchor and an item, like a Task never registered

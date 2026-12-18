@@ -366,8 +366,10 @@ def occupied_issues(state, terminals):
     state=dict(state,tasks={key:dict(task,stage="owner-decision") if task.get("slotWait") else task
                             for key,task in state.get("tasks",{}).items()})
     occupied=set(terminals)
+    # A registered blocker whose slot is lent and that has no team holds no seat by its registration alone.
+    lent=set(state.get("slotLent",{}))-set(map(str,teamed_issues(state)))
     for key,task in state.get("tasks",{}).items():
-        if ("slotEpoch" in task and task["slotEpoch"]==state.get("epoch") and
+        if ("slotEpoch" in task and task["slotEpoch"]==state.get("epoch") and key not in lent and
                 task.get("stage") not in {"complete","done","recover-development","await-split-delivery","owner-decision"}
                 and key not in state.get("landedTasks",{})):
             occupied.add(int(key))

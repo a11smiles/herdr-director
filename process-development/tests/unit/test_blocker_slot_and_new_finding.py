@@ -151,6 +151,11 @@ class KeptSlotTests(unittest.TestCase):
             self.assertEqual(store.state["slotLent"]["40"]["reason"], "its launch is held: " + held)
             self.assertIn("#40 is not startable (its launch is held: " + held + ")", said)
             self.assertEqual(kept_slots(store.read()[1], {1, 2}), {})
+            # registered with a seat reserved, it holds that seat no longer while the slot is lent and no team has it
+            reserved = store.read()[1]
+            reserved["tasks"]["40"]["slotEpoch"] = 1
+            self.assertNotIn(40, seated(reserved))
+            self.assertIn(40, seated(dict(reserved, slotLent={})))
             store.state["taskRecovery"]["40"].pop("admissionHold")
             select(root, [1, 2, 7, 13, 30, 40])
             self.assertNotIn("40", store.state["slotLent"])

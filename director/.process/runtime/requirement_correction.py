@@ -67,6 +67,11 @@ def untouched(state,number):
     if (not task or task.get("stage")!="plan" or task.get("active")
             or any(task.get(key) for key in ("candidatePlan","approvedPlan","artifact","started","ownerDecision","slotWait"))):
         return False
+    # A lead is recorded on the team, not on a stage: a Task whose lead is out, or that has any other turn out, is
+    # taken up.
+    if any(row.get("issue")==int(number) and row.get("status")!="settled" and row.get("planningSubject")!=SUBJECT
+           for row in state.get("actions",{}).values()):
+        return False
     return not any(rows and key!=f"{number}/{STAGE}" for key,rows in state.get("stages",{}).items()
                    if key.startswith(f"{number}/"))
 
