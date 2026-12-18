@@ -42,7 +42,7 @@ def start_director(installed_home, cwd, name, worker, *, receipt=None):
     ]
 
 
-def helper(parent, name, cwd, action_id, worker, *, project, issue, role):
+def helper(parent, name, cwd, action_id, worker, *, project, issue, role, kind=None):
     if not re.fullmatch(r"[0-9a-f]{64}", action_id) or not worker:
         raise Refused("invalid worker request")
     project_id=hashlib.sha256(project.casefold().encode()).hexdigest()[:32]
@@ -52,6 +52,8 @@ def helper(parent, name, cwd, action_id, worker, *, project, issue, role):
     for prefix in ("codex-","claude-","copilot-"):
         agent=agent.removeprefix(prefix)
     group=f"issue-{project_id}-{issue}" if issue else "worker-"+action_id
+    # A second session of one role in the same issue session names its kind, so no two tabs share a name.
+    agent=agent+"-"+label(kind) if kind else agent
     tab=f"agent-{agent}-{issue}-{action_id}" if issue else "worker-"+action_id
     return [
         "hc",
@@ -86,8 +88,10 @@ def name_desktop_worker(argv, terminal, *,run=subprocess.run):
     if not space.startswith("issue-"):
         return
     tab = labels["herdr.tab"]
-    name = tab.removeprefix("agent-").rsplit("-",1)[0]
-    space_name = labels["process.project"].split("/")[-1]+" #"+space.rsplit("-",1)[1]
+    from .tab_names import space_name as session_name,tab_name
+    name = tab_name(tab) or tab.removeprefix("agent-").rsplit("-",1)[0]
+    # The title is whatever an earlier pass already read; the regular pass adds it once it is known.
+    space_name = session_name(labels["process.project"],space.rsplit("-",1)[1])
     machine,separator,_ = terminal.rpartition("/")
     space = machine+separator+space
     tab = machine+separator+tab

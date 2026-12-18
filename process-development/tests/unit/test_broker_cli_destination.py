@@ -93,7 +93,7 @@ class DestinationTests(unittest.TestCase):
             mocks["worker_argv"].assert_called_once_with("img", ["cmd"], terminal=True)
             self.assertEqual(mocks["mount_checkout"].call_args.kwargs, dict(writable=True, protected=["prot"]))
             self.assertEqual(mocks["governed_command"].call_args.args[0]["role"], "r")
-            self.assertEqual(mocks["helper"].call_args.args[:2], ("t9", "task-" + "a" * 20))
+            self.assertEqual(mocks["helper"].call_args.args[:2], ("t9", "r-7"))
             self.assertEqual(mocks["helper"].call_args.kwargs, dict(project="proj", issue=7, role="r"))
             self.assertIsNone(mocks["issue_grant"].call_args.kwargs["plan"])
             mocks["release"].assert_not_called()

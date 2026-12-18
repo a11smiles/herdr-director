@@ -40,7 +40,7 @@ class HerdrTests(unittest.TestCase):
         name_desktop_worker(argv,"t2",run=run)
         calls=[c.args[0] for c in run.call_args_list[1:]]
         self.assertEqual([c[2] for c in calls],["space.rename","tab.rename"])
-        self.assertEqual([c[-1] for c in calls],["glory #413","developer-413"])
+        self.assertEqual([c[-1] for c in calls],["[#413]","developer-413"])
         self.assertIn("herdr.space="+calls[0][4],argv)
         self.assertIn("herdr.tab="+calls[1][4],argv)
 

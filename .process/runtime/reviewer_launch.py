@@ -305,8 +305,11 @@ def send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,*,writ
             file.write_bytes(data)
             file.chmod(0o444)
         worker = governed_command(spec,worker,cfg["workerImage"],target.parent/"grant")
-        call = helper(worker_launch_parent(live,action["id"]),"review-"+action["id"][:20],cfg["worktree"],action["id"],worker,
-                      project=cfg["project"],issue=action["issue"],role=spec["role"])
+        from .tab_names import worker_name
+        kind = "filing" if action["stage"]=="backlog-filing" else None
+        call = helper(worker_launch_parent(live,action["id"]),
+                      worker_name(spec["role"],action["issue"],action["id"],"review-"+action["id"][:20],kind),
+                      cfg["worktree"],action["id"],worker,project=cfg["project"],issue=action["issue"],role=spec["role"],kind=kind)
     except Exception:
         release(target.parent,cfg["project"],action["id"])
         (target.parent/"grant/key").unlink(missing_ok=True)
