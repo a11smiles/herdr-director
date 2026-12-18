@@ -94,7 +94,7 @@ class DiscoveryTests(Folders):
         self.assertFalse(context_meter.panel_reads_temp(self.env))
         self.installed_panel("export async function refreshContext() {}")
         self.assertFalse(context_meter.panel_reads_temp(self.env))
-        self.installed_panel('export const CONTEXT_TEMP_FILES = "herdr-context";')
+        self.installed_panel('export const CONTEXT_TEMP_READS = "herdr-context";')
         self.assertTrue(context_meter.panel_reads_temp(self.env))
         (self.panel / "t1.json").write_text(json.dumps(dict(pct=1, by="process")))
         (self.panel / "t2.json").write_text(json.dumps(dict(pct=1, source="claude-code")))
@@ -178,7 +178,7 @@ class SweepTests(Folders):
         sessions = lambda run: [("t1", self.hosted("a", turn(50_000)))]
         self.sweep({}, sessions)
         (self.panel / "host.json").write_text(json.dumps(dict(pct=3, source="claude-code")))
-        self.installed_panel('const CONTEXT_TEMP_FILES = "herdr-context";')
+        self.installed_panel('const CONTEXT_TEMP_READS = "herdr-context";')
         seen = {}
         self.assertEqual(self.sweep(seen, sessions), {"t1": 5.0})
         self.assertEqual([path.name for path in self.panel.iterdir()], ["host.json"])

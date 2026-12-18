@@ -24,7 +24,7 @@ WRAPPER="/worker-kit/runtime/hosted_worker.py"
 TAIL=400_000
 SMALL,LARGE=200_000,1_000_000
 TEMP_NAME="herdr-context"
-MARKER="CONTEXT_TEMP_FILES"
+MARKER="CONTEXT_TEMP_READS"
 FAILURES=(OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError)
 
 
