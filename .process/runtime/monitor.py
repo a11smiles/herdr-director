@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .dispatch import Refused
 from .effects import reconcile_launch,send_reserved
-from .journal import Conflict
+from .journal import Conflict,settle
 from .herdr import find_launch,terminal_identity
 
 
@@ -53,12 +53,13 @@ def reconcile_ack(cfg,store,action_id,enabled,send,*,find=find_launch,now=time.t
     started=row.get("reservedAt",row.get("firstObservedAt"))
     if started is None:
         # A historical reservation has no trustworthy send time or retry right.
-        tip,live=store.read()
-        current=live["actions"][action_id]
-        if (live["owner"]==owner and live["epoch"]==state["epoch"] and not live.get("retirement")
-                and current["status"] in {"reserved","launched"} and "firstObservedAt" not in current):
+        def first_seen(live):
+            current=live["actions"][action_id]
+            if (live["owner"]!=owner or live["epoch"]!=state["epoch"] or live.get("retirement")
+                    or current["status"] not in {"reserved","launched"} or "firstObservedAt" in current):
+                return False
             current["firstObservedAt"]=int(now())
-            store.append(tip,live)
+        settle(store,first_seen)
         return
     if now()<started+deadline:
         return
@@ -218,12 +219,13 @@ def observe_missing_verdict(cfg,store,receipt,enabled,*,read=None,clock=None,pro
         subject={k:observation[k] for k in ("run","pid","container")}
         if observation["state"]=="running" or progress.get("state")!="collect-report":
             next_state="verified-test" if observation["state"]=="running" else "collect-report"
-            tip,current=store.read()
-            if not pending(current) or current["actions"][receipt].get("qaProgress",{})!=progress or not awaiting():
+            def progressed(current):
+                if not pending(current) or current["actions"][receipt].get("qaProgress",{})!=progress or not awaiting():
+                    return False
+                current["actions"][receipt]["qaProgress"]=dict(state=next_state,test=subject,checkAt=now+interval,
+                                                                owner=row["terminal"],escalationOwner=owner)
+            if settle(store,progressed) is None:
                 return
-            current["actions"][receipt]["qaProgress"]=dict(state=next_state,test=subject,checkAt=now+interval,
-                                                            owner=row["terminal"],escalationOwner=owner)
-            store.append(tip,current)
             if next_state=="collect-report":
                 request_qa_result(row["terminal"])
             return
@@ -299,6 +301,16 @@ class DeliveryWatch:
         self.session_timers = session_timers or (lambda: cfg.get("sessionTimersEnabled") is True)
         self.next_stall_check = 0
         self.director=director if cfg.get("automaticSources") else None
+
+    def step(self,name,run,*,out=None):
+        """Run one step of the pass, again when another writer changed the journal under it. A step that still
+        fails says so by name and place, and the steps after it run."""
+        from .director_channel import past_conflicts,where
+        say=out or (lambda text:print(text,file=sys.stderr,flush=True))
+        try:
+            return past_conflicts(run,said=say,what=name)
+        except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
+            say(f"{name} pending {type(error).__name__} {where(error)}")
 
     def advance(self):
         _,state=self.store.read()
@@ -379,12 +391,12 @@ class DeliveryWatch:
             if (pending and owner.get("machine")==self.cfg["machine"] and launch.get("state")=="launched"
                     and find_director(launch["id"],self.cfg["worktree"])==owner["terminal"]):
                 for key in pending:
-                    refill(self.director,mailbox(self.cfg,launch["id"]),key,owner,state["epoch"])
+                    self.step("Worker refill",lambda key=key:refill(self.director,mailbox(self.cfg,launch["id"]),key,owner,state["epoch"]))
             from .task_recovery import reconcile_task_actions
-            reconcile_task_actions(self.director)
+            self.step("Task recovery",lambda:reconcile_task_actions(self.director))
             if self.session_timers() and state.get("repairQueue"):
                 from .review_repair import route_existing
-                route_existing(self.director)
+                self.step("Existing PR routing",lambda:route_existing(self.director))
             if self.session_timers():
                 for slot,job in state.get("jobs",{}).items():
                     if job["job"]=="coaching":

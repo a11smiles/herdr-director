@@ -202,7 +202,7 @@ def seat_failure(error):
     return "its team could not be launched: "+type(error).__name__+(" "+text if text else "")
 
 
-def past_conflicts(step,*,tries=4,said=None):
+def past_conflicts(step,*,tries=4,said=None,what="Selection step"):
     """Run one step of a selection pass again when another writer changed the journal under it.
 
     The journal has many writers. A pass that reads it, measures for a while and then writes loses that race often;
@@ -214,7 +214,7 @@ def past_conflicts(step,*,tries=4,said=None):
             if attempt==tries-1:
                 raise
             (said or (lambda text:print(text,file=sys.stderr,flush=True)))(
-                f"Selection step repeated ({attempt+2} of {tries}): the journal changed under it, {where(error)}")
+                f"{what} repeated ({attempt+2} of {tries}): the journal changed under it, {where(error)}")
 
 
 BOOKKEEPING_LIMIT=25

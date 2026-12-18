@@ -144,7 +144,9 @@ def release_stalled_qa(cfg,store,receipt,enabled):
     identity=subject["container"]
     if not stop_worker(cfg,store,receipt,identity,owned):
         return
-    tip,live=store.read()
-    if owned(live):
+    from .journal import settle
+    def released(live):
+        if not owned(live):
+            return False
         live["actions"][receipt]["capacityReleased"]=dict(container=identity,grantRetained=True)
-        store.append(tip,live)
+    settle(store,released)

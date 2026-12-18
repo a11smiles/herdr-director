@@ -23,6 +23,28 @@ class Conflict(RuntimeError):
     pass
 
 
+def settle(store, change, *, tries=8):
+    """Read the journal, let `change(state)` edit what it read, and write it; the state written, or None.
+
+    `change` returns False to write nothing. It runs again on the journal as it then reads whenever another writer
+    got in first, so it must decide from the state it is given. A write that lost one turn takes the journal's
+    writer hold for its next read and write: this host's other writers wait those few seconds, and a busy journal
+    cannot starve it."""
+    from contextlib import nullcontext
+    hold = getattr(store, "hold", None)
+    for turn in range(tries):
+        with hold() if turn and hold else nullcontext():
+            tip, state = store.read()
+            if state is None or change(state) is False:
+                return None
+            try:
+                store.append(tip, state)
+                return state
+            except Conflict:
+                continue
+    raise Conflict("journal busy: a write lost every turn")
+
+
 class RemoteUnavailable(RuntimeError):
     """The journal's remote gave no answer after every retry."""
 
