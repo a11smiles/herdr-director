@@ -146,6 +146,13 @@ def unfinished_task(binding,row):
             and (row["status"] or {}).get("name") not in finished)
 
 
+def open_pull_adrift(issue,status):
+    """True for an open Task returned as Not Ready that an open pull request already closes."""
+    pulls=(issue.get("closedByPullRequestsReferences") or {}).get("nodes") or []
+    return (status=="Not Ready" and issue.get("state")=="OPEN" and (issue.get("issueType") or {}).get("name")=="Task"
+            and any(pull.get("state")=="OPEN" for pull in pulls))
+
+
 def working_iterations(binding,config,rows,today,selected=None):
     """The iterations selection draws from, earliest first. The first one is the working iteration.
 
@@ -254,6 +261,9 @@ def selection_queue(binding,today,*,streams=(),active=(),read=query,include_item
         # A registered delivery that was returned as Not Ready stays queued after its iteration closes.
         carried = (include_items and issue["number"] in tracked and status == "Not Ready" and placed in closed
                    and bool(changes))
+        # So does returned work that already has an open pull request, whichever iteration the board files it under:
+        # work under way is finished before new work starts, and an open pull request is never left out of the queue.
+        carried = carried or (include_items and selected is None and placed not in current and open_pull_adrift(issue,status))
         if (issue["state"] == "OPEN" and (issue["issueType"] or {}).get("name") == "Task"
                 and (placed in current or carried)
                 and status in {"Not Ready",*STARTABLE}

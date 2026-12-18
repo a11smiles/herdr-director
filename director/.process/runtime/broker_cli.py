@@ -518,7 +518,7 @@ def open_director(cfg, store):
 
 
 _PRINTED = object()
-OPERATIONS = ["apply","state","serve","reconcile","import-merge","link-task","create-task","create-debt","create-requirement","create-question","assess-requirement","task-ready","prepare-iteration","record-direction","consume-review-permit","native-review","review-onboarding","review-task-pr","receive-worker","prepare-start","open-director","govern","native-governor","inventory-due","commission-challenge","commission-enroll"]
+OPERATIONS = ["apply","state","places","serve","reconcile","import-merge","link-task","create-task","create-debt","create-requirement","create-question","assess-requirement","task-ready","prepare-iteration","record-direction","consume-review-permit","native-review","review-onboarding","review-task-pr","receive-worker","prepare-start","open-director","govern","native-governor","inventory-due","commission-challenge","commission-enroll"]
 
 
 def _parse(argv):
@@ -753,6 +753,8 @@ class ServeServices:
         self.question_holds = QuestionHolds(cfg,store,rt.dispatch_enabled)
         from .tab_names import TabNames
         self.tab_names = TabNames(cfg)
+        from .places import PlaceAudit
+        self.places = PlaceAudit(cfg,store,rt.dispatch_enabled,rt.capacity)
 
     def poll(self):
         self.release.poll()
@@ -769,6 +771,7 @@ class ServeServices:
         self.scheduled_reviews.poll()
         self.context.poll()
         self.tab_names.poll()
+        self.places.poll()
 
     def close(self):
         self.delivery_watch.close()
@@ -907,6 +910,15 @@ def _state(rt, args):
     return {"revision":revision,"state":state}
 
 
+def _places(rt, args):
+    """Read-only: every open pull request with its Task and its place, one line each, then the same as JSON."""
+    from .places import report
+    found=report(rt.cfg,rt.store,getattr(rt,"capacity",None))
+    for text in found["lines"]:
+        print(text,file=sys.stderr)
+    return found
+
+
 def _governed_case(rt, request):
     """The signed case, carrying any owner directions as measured evidence."""
     case=request["case"]
@@ -978,7 +990,7 @@ HANDLERS = {"serve":_serve,"prepare-iteration":_prepare_iteration,"assess-requir
             "import-merge":_import_merge,"native-governor":_native_governor,"link-task":_link_task,
             "create-task":_create_filing,"create-debt":_create_filing,"create-question":_create_filing,"create-requirement":_create_filing,
             "inventory-due":_inventory_due,"open-director":_open_director,"prepare-start":_prepare_start,"reconcile":_reconcile,
-            "commission-challenge":_commission_challenge,"state":_state,"govern":_govern,"commission-enroll":_commission_enroll,
+            "commission-challenge":_commission_challenge,"state":_state,"places":_places,"govern":_govern,"commission-enroll":_commission_enroll,
             "apply":_apply}
 
 
