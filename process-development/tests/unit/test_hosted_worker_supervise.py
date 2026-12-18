@@ -79,6 +79,7 @@ class Harness(unittest.TestCase):
                        patch.object(hosted_worker.subprocess, "Popen", popen),
                        patch.object(hosted_worker.subprocess, "run", run),
                        patch.object(hosted_worker, "await_worker_tool"),
+                       patch.object(hosted_worker, "claude_binary", lambda *a, **k: "/home/user/.local/bin/claude"),
                        patch.object(hosted_worker, "codex_endpoint", endpoint),
                        patch("sys.stdin", Mock(isatty=lambda: tty))]
             for p in patches:
