@@ -11,7 +11,7 @@ from .journal import Conflict
 from .director import archive_stopped_jobs, occupied_issues, claim, finished_local_director, needs_local_worker_recovery, retire
 from .context import recovery_brief
 from .herdr import address
-from .workflow import authorize_correction, authorize_stage, authorize_draft, begin_task, finish_stage
+from .workflow import authorize_correction, authorize_stage, authorize_draft, begin_task, finish_stage, reviewed_head
 from .reviews import Correction, record_stop, spend_review_permission, register_remeasurement
 from .migration import history_baseline
 from .admission import LaunchHeld,resource_scope, release_claims
@@ -25,12 +25,12 @@ class CapacityFull(Refused):
     """The measured machine has no free session slot."""
 
 
-def require_capacity(state, capacity, issue=None):
+def require_capacity(state, capacity, issue=None, *, behalf=None):
     if capacity is not None:
         cap, observed = capacity()
         occupied=occupied_issues(state,observed)
         from .director import require_slot
-        require_slot(state,occupied,cap,issue)
+        require_slot(state,occupied,cap,issue,behalf=behalf)
 
 
 def require_project_resources(state, issue, stage, measure, capacity):
@@ -100,26 +100,10 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
         if any(state["actions"][prior].get("plan") == plan and state["actions"][prior].get("disposition")!="not-delivered"
                for prior in state["stages"].get(str(issue)+"/plan", [])):
             raise Refused("this plan already has a review receipt")
-    if (require_plan and stage in {"conformance","qa"} and task.get("artifact")
-            and not (stage=="qa" and task.get("rechecks",{}).get("qa"))):
-        artifact=state["actions"][task["artifact"]]
-        head=artifact["head"]
-        proof=artifact.get("assessment") if artifact.get("proofAssignment") else None
-        unshown=unverified_checks(task,head)
-        disputed=task.get("disputedReview") or {}
-        for prior in state["stages"].get(str(issue)+"/"+stage, []):
-            if disputed.get("stage")==stage and disputed.get("head")==head:
-                # The developer disputed the last finding without a change: this head is judged once more.
-                break
-            reviewed = state["actions"][prior]
-            if prior in task.get("ownerReopened",()):
-                # A turn that ended without a verdict, or that the owner resumed, never closes its head to review.
-                continue
-            if reviewed.get("inputHead") == head and reviewed.get("plan") == plan and reviewed.get("disposition")!="not-delivered":
-                # A check the developer could not show sends the same head to review once more, with the check named.
-                if ((not proof or reviewed.get("proofEvidence")==proof)
-                        and reviewed.get("unverifiedChecks",[])==unshown):
-                    raise Refused("this head and plan already have a review receipt")
+    if require_plan:
+        closed=reviewed_head(state,issue,stage,task)
+        if closed:
+            raise Refused(closed)
     review_stop=task.get("reviewStop")
     permit=task.get("reviewPermit")
     forward=bool(review_stop and permit and task.get("forwardPermit") and task["forwardPermit"]==review_stop.get("receipt"))

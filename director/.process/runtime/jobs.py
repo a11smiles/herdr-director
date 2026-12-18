@@ -123,6 +123,10 @@ def collect_delivery_queue(store, machine, epoch, job, slot, load):
         return record
     # Repeating an interrupted inventory fetch is safe. No external writes occur here.
     observed = load()
+    if job == "completed-work-review":
+        # A Task the process is still repairing after its last review is left for the next hour's queue.
+        from .delivery_review import repair_owed
+        observed = dict(observed,items=[row for row in observed["items"] if not repair_owed(state,row["issue"])])
     items = [item["issue"] for item in observed["items"]]
     if len(items) != len(set(items)) or not all(type(i) is int and i>0 for i in items):
         raise Refused("invalid delivery inventory")

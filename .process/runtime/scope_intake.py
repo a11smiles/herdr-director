@@ -651,9 +651,16 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
         # A Task that a held Task waits on starts before anything else in the queue.
         if number in listed and number not in claimed and number not in seen:
             seen.add(number)
+            asked=len(ctx.pending)
             result=consider_row(ctx,listed[number]) or work_blockers(ctx,listed[number],seen)
             if result and not waiting(result):
                 return selection_log(ctx,result)
+            review=ctx.pending[asked] if len(ctx.pending)>asked else {}
+            if review.get("next") in {"await-requirement-review","refresh-requirement-review"}:
+                # Its Requirement is under review so that it can start: selection waits for that, and no other Task
+                # takes the slot meanwhile.
+                return selection_log(ctx,dict(next="await-requirement-review",iteration=queue["iteration"],count=1,
+                                              items=[review],blocker=number))
     for row in queue["issues"]:
         if row["issue"] in claimed or row["issue"] in seen:
             continue
