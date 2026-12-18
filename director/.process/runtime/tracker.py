@@ -225,6 +225,7 @@ def selection_queue(binding,today,*,streams=(),active=(),read=query,include_item
     current = working_iterations(binding,config,rows,today,selected) if metadata is not None else [None]
     earlier = earlier_iterations(binding,config,rows,current,today) if selected is None and metadata is not None else []
     candidates = []
+    others = []
     existing = []
     finished = []
     active_parents = set()
@@ -261,6 +262,11 @@ def selection_queue(binding,today,*,streams=(),active=(),read=query,include_item
             if include_items:
                 candidate.update(item=row["id"],project=project,iteration=placed,**changes)
             candidates.append((current.index(placed) if placed in current else 0,issue["createdAt"],candidate))
+        elif (include_items and issue["state"]=="OPEN" and (issue["issueType"] or {}).get("name")=="Task"
+                and status in STARTABLE):
+            # Outside the working iterations: started only when it blocks a Task that is being selected.
+            others.append(dict(issue=issue["number"],status=status,parent=parent_number,item=row["id"],project=project,
+                               iteration=placed,**changes))
     def priority(entry):
         rank,created,row=entry
         parent=row["parent"]
@@ -270,7 +276,7 @@ def selection_queue(binding,today,*,streams=(),active=(),read=query,include_item
     candidates.sort(key=priority)
     return dict(project=project,iteration=current[0],scanned=count,issues=[row for _,_,row in candidates],
                 **({"earlier":earlier} if earlier else {}),
-                **({"existing":existing,"finished":finished} if include_items else {}))
+                **({"existing":existing,"finished":finished,"others":others} if include_items else {}))
 
 
 def recommend(queue, claimed, ready):

@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from kit.runtime.director_channel import DirectorChannel
 from kit.runtime.iteration import check_iteration
+from kit.runtime import scope_intake
 from kit.runtime.tracker import Refused, earlier_iterations, open_iteration_report, working_iterations
 
 
@@ -92,3 +93,41 @@ class WorkingIterationTests(unittest.TestCase):
                 for issue in (157, 159, 160):
                     self.assertIsNone(check_iteration(binding, issue, read=read))
             read.assert_not_called()
+
+
+class BlockerFirstTests(unittest.TestCase):
+    def test_only_open_tasks_of_this_repository_count_as_blockers(self):
+        binding = dict(slug="O/R")
+        edges = [dict(repository="o/r", number=7, state="open", type="Task"), dict(repository="o/r", number=8, state="closed", type="Task"),
+                 dict(repository="o/r", number=9, state="open", type="Question"), dict(repository="x/y", number=10, state="open", type="Task")]
+        report = Mock(return_value=dict(relationships=edges))
+        self.assertEqual(scope_intake.open_blockers(binding, 5, report=report), [7])
+        report.assert_called_once_with(binding, 5)
+        self.assertEqual(scope_intake.open_blockers(binding, 5, report=Mock(side_effect=Refused("unreadable"))), [])
+
+    def test_a_blocked_task_puts_its_blocker_first_even_from_a_later_iteration_or_the_backlog(self):
+        blocked, queued, backlog = dict(issue=5, status="Todo"), dict(issue=6, status="Todo"), dict(issue=7, status="Todo", iteration=None)
+        chain = {5: [8, 9, 7], 7: [6, 5]}
+        def context(**fields):
+            return scope_intake._Intake(binding=dict(slug="o/r"), queue=dict(issues=[blocked, queued], others=[backlog]), claimed={8},
+                                        pending=[], blockers=lambda binding, issue: chain.get(issue, []), **fields)
+        registered = dict(next="dispatch", issue=6)
+        ctx = context(unready=[5])
+        def consider(ctx, row):
+            if row["issue"] == 7:
+                ctx.unready.append(7)
+                return None
+            return registered
+        seen = {5}
+        with patch.object(scope_intake, "consider_row", side_effect=consider) as considered:
+            self.assertEqual(scope_intake.work_blockers(ctx, blocked, seen), registered)
+        self.assertEqual([call.args[1]["issue"] for call in considered.call_args_list], [7, 6])
+        self.assertEqual(seen, {5, 6, 7})
+        with patch.object(scope_intake, "consider_row") as considered:
+            self.assertIsNone(scope_intake.work_blockers(context(unready=[]), blocked, {5}))
+            self.assertIsNone(scope_intake.work_blockers(scope_intake._Intake(unready=[5], pending=[]), blocked, {5}))
+            reviewed = context(unready=[])
+            reviewed.pending.append(dict(issue=5, next="correct-task-readiness"))
+            considered.return_value = registered
+            self.assertEqual(scope_intake.work_blockers(reviewed, blocked, {5}), registered)
+        self.assertEqual(considered.call_args.args[1], backlog)
