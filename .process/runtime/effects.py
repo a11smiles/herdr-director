@@ -1,5 +1,6 @@
 """Deliver only after successful durable reservation. Recovery may inspect but never resend uncertainty."""
 
+import sys
 import time
 import subprocess
 from contextvars import ContextVar
@@ -105,14 +106,27 @@ def send_reserved(store,action_id,epoch,send):
         raise Conflict("delivery send claim needs reconciliation")
     try:
         terminal = send(action)
-    except NotDelivered:
+    except NotDelivered as error:
+        reason=" ".join(": ".join(str(part) for part in (error,error.__cause__) if part and str(part)).split())[:400]
+        print(f"Launch of {action['stage']} for #{action['issue']} failed before the worker started ({action_id[:12]}): {reason}",
+              file=sys.stderr,flush=True)
         for _ in range(8):
             revision,state=store.read()
             check_epoch(state,epoch)
             failed=state["actions"][action_id]
             if failed["status"]!="reserved" or failed.get("transport")!="send-claimed" or failed.get("terminal"):
                 raise Refused("failed launch conflicts with the recorded worker identity")
-            failed.update(status="settled",disposition="not-delivered",transport="exec-refused",settledAt=int(time.time()))
+            failed.update(status="settled",disposition="not-delivered",transport="exec-refused",settledAt=int(time.time()),
+                          launchError=reason)
+            from .dispatch import LAUNCH_DEFECT,unstarted
+            run=0
+            for key in reversed(state.get("stages",{}).get(f"{failed['issue']}/{failed['stage']}",[])):
+                if not unstarted(state["actions"][key]):
+                    break
+                run+=1
+            if run>=LAUNCH_DEFECT:
+                print(f"Process defect: {failed['stage']} for #{failed['issue']} could not be launched {run} times in a row: "
+                      f"{reason}. No turn is counted; the launch is tried again every fifteen minutes",file=sys.stderr,flush=True)
             task=state.get("tasks",{}).get(str(failed["issue"]),{})
             if task.get("active")==action_id:
                 task["active"]=None
