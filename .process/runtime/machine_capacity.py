@@ -8,7 +8,7 @@ import tempfile
 
 from .dispatch import Refused
 from .broker import CapacityFull
-from .director import occupied_issues
+from .director import BESIDE_TEAMS,occupied_issues
 from .journal import Conflict
 
 
@@ -90,7 +90,7 @@ class MachineJournal:
                        (current or {}).get("actions",{}).get(key,{}).get("transport")=="not-sent"]
             claiming = bool(claimed)
             # A train review names no issue, and an hourly review or backlog filing holds no team slot.
-            seating = any(type(row.get("issue")) is int and row.get("stage") not in {"delivery-review","backlog-filing"}
+            seating = any(type(row.get("issue")) is int and row.get("stage") not in BESIDE_TEAMS
                           for row in claimed)
             if next_slots.keys() - prior.keys() or claiming:
                 cap, live = self.observe()
