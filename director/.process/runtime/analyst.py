@@ -21,7 +21,7 @@ from .train_source import git
 from .tracker import task_readiness
 
 
-def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,review=None,correct=None):
+def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,review=None,correct=None,file=None):
     from .scope_reconciliation import pending_scope
     def amendment(state):
         for parent,split in (state or {}).get("requirementSplits",{}).items():
@@ -87,8 +87,10 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
             return None
     under_way=correcting()
     if under_way:
-        return dict(issue=issue,requirement=parent["requirement"],ready=False,next=under_way,
-                    gaps=[dict(issue=parent["requirement"],reason="the business analyst is correcting its written criteria")])
+        from .requirement_correction import rewriting
+        if issue in rewriting(cfg,store.read()[1],parent["requirement"]):
+            return dict(issue=issue,requirement=parent["requirement"],ready=False,next=under_way,
+                        gaps=[dict(issue=issue,reason="the business analyst is correcting its written criteria")])
     try:
         result=dict(review(cfg,store,binding,parent["requirement"],enabled,capacity) if review else
                     assess(cfg,store,binding,parent["requirement"],enabled,capacity,behalf=issue),issue=issue)
@@ -99,11 +101,18 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
     digests=result.pop("taskCriteria",{})
     if not result["ready"] and result.get("next")=="correct-requirement":
         from .requirement_correction import blocking
-        result=blocking(result,issue,digests)
-        if not result["ready"]:
-            step=correcting(result)
-            if step:
-                result=dict(result,next=step)
+        verdict=result
+        if review is None and file is None:
+            from .planning_filing import file_proposed
+            file=lambda found:file_proposed(cfg,store,binding,parent["requirement"],found,enabled)
+        if file and verdict.get("proposedTasks"):
+            # Criteria nobody owns get their proposed Tasks filed: they hold the Requirement, not this Task.
+            file(verdict)
+        result=blocking(verdict,issue,digests)
+        # What the review found wrong with the written criteria is corrected whether or not it holds this Task.
+        step=correcting(verdict)
+        if step and not result["ready"]:
+            result=dict(result,next=step)
     if result["ready"]:
         _,state=store.read()
         previous=amendment(state) or transferred(state)
@@ -186,7 +195,8 @@ original criterion. An absent owner or lost prerequisite keeps the split incompl
 A Requirement or Task that already exists keeps its shape: it is never split, merged, moved or replaced, and
 requirementSplit is never supplied for it. When one holds more than one independent outcome, list each outcome
 under outcomes and, if it is worth saying, add it to notes ([{issue,reason}]). Notes are reported and hold
-nothing back. Never write in gaps that an existing Requirement or Task should be split or restructured. Gaps are
+nothing back. Iteration capacity is the program manager's to settle: report work that does not fit the iteration in
+notes, never in gaps. Never write in gaps that an existing Requirement or Task should be split or restructured. Gaps are
 for written criteria that are missing, vague or wrong, for Tasks that are missing, and for rulings without a
 recorded answer."""
 

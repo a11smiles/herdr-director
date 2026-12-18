@@ -23,7 +23,9 @@ UNNUMBERED = "### Outcome\n\nThe app reports to Sentry.\n\n### Acceptance criter
 NUMBERED = UNNUMBERED.replace("- [ ] Sentry", "- [ ] 1. Sentry")
 CORRECTED = NUMBERED.replace("initialized.\n", "initialized.\n- [ ] 2. The sign-in verify response returns user { id, role }.\n")
 TASK = "Return the user.\n\n### Acceptance criteria\n\n- [ ] 1. verify returns the account's { id, role }.\n"
-TASK_CORRECTED = TASK + "- [ ] 2. verify fails with no-account when the lookup finds none.\n"
+TASK_CORRECTED = TASK.replace("the account's { id, role }.", "the account's { id, role } and fails with no-account when none is found.")
+TASK_GROWN = TASK + "- [ ] 2. verify fails with no-account when the lookup finds none.\n"
+SOURCE = [dict(issue=32, criterion=2, question=518)]
 ANSWER = "Option 2. The user is shared by context."
 
 
@@ -61,7 +63,7 @@ class CorrectionCase(unittest.TestCase):
                                                       disposition="approved", evidence=evidence, epoch=1, ordinal=1)})
         self.binding = dict(slug="o/r", branch="main", root="/r", project={})
         self.bodies = {32: UNNUMBERED, 158: TASK, 601: TASK}
-        self.sent, self.writes, self.asked, self.out = [], [], [], io.StringIO()
+        self.sent, self.writes, self.asked, self.notes, self.out = [], [], [], [], io.StringIO()
 
     def read(self, args):
         path = args[1].removeprefix("repos/o/r/issues/")
@@ -98,7 +100,8 @@ class CorrectionCase(unittest.TestCase):
                 patch("kit.runtime.harness.launch_argv", side_effect=lambda harness, role, brief, model: [harness, role, brief]):
             return rc.advance(self.cfg, self.store, self.binding, 32, lambda: True, result, read=self.read, review=review,
                               write=self.write, number=self.number, head=lambda binding: REVISION, answer=lambda row: None,
-                              ask=lambda *a: self.asked.append(a[-1]), out=self.out, clock=lambda: 100, **options)
+                              ask=lambda *a: self.asked.append(a[-1]), out=self.out, clock=lambda: 100,
+                              comment=lambda issue, text: self.notes.append((issue, text)), **options)
 
     def settle(self, report, disposition="approved"):
         """Record the analyst's settlement the way the broker does once verify_correction accepts the report."""
@@ -136,11 +139,12 @@ class CorrectionTests(CorrectionCase):
         self.assertEqual((action["planningSubject"], action["issue"], action["status"]), ("correction", 158, "launched"))
         self.assertFalse(seat_held(dict(self.store.state, epoch=action["epoch"]), 158))
         # the settled descriptions are written through the issue editor and the Requirement goes back to review
-        self.settle(dict(requirement=32, bodies=[dict(issue=32, body=CORRECTED), dict(issue=601, body=TASK_CORRECTED)]))
+        self.settle(dict(requirement=32, bodies=[dict(issue=32, body=CORRECTED), dict(issue=601, body=TASK_CORRECTED)], added=SOURCE))
         self.assertEqual(self.step(), rc.REVIEWING)
         self.assertEqual((self.writes, self.bodies[32], self.bodies[601]), ([32, 601], CORRECTED, TASK_CORRECTED))
         self.assertIn("Requirement #32 corrected: #32, #601 rewritten by the business analyst", self.out.getvalue())
         self.assertIsNone(self.step())  # the changed text is now the review's to judge
+        self.assertEqual(self.notes, [])  # every added criterion named its source
         # a later review that proposes the missing Tasks asks for no rewrite: a description cannot supply a Task
         later = dict(verdict(), receipt=REVIEW, proposedTasks=2, questionRoutes=[], findings=[dict(issue=32, reason="Criterion 2 has no owning Task.")],
                      gaps=[dict(issue=32, criterion=2, reason="missing implementation coverage"), dict(issue=32, reason="Criterion 2 has no owning Task.")])
@@ -157,16 +161,63 @@ class CorrectionTests(CorrectionCase):
                                  "- [ ] 1. Sentry is initialized.", "- [ ] 1. Other."), ), dict(issue=601, body="### Acceptance criteria\n")])),
                              ("drops a section", dict(requirement=32, bodies=[dict(issue=32, body=CORRECTED.replace("### Context", "### Notes"))])),
                              ("a Task under work", dict(requirement=32, bodies=[dict(issue=157, body=TASK_CORRECTED)])),
+                             ("a criterion from a review finding alone", dict(requirement=32, bodies=[dict(issue=32, body=CORRECTED)])),
+                             ("a criterion no existing text states", dict(requirement=32, bodies=[dict(issue=601, body=TASK_GROWN)], added=[
+                                 dict(issue=601, criterion=2, quote="verify fails with no-account")])),
+                             ("a Question nobody answered", dict(requirement=32, bodies=[dict(issue=32, body=CORRECTED)], added=[
+                                 dict(issue=32, criterion=2, question=999)])),
+                             ("a source for nothing added", dict(requirement=32, bodies=[dict(issue=601, body=TASK_CORRECTED)], added=SOURCE)),
                              ("unchanged", dict(requirement=32, bodies=[dict(issue=32, body=NUMBERED)])),
-                             ("a new issue", dict(requirement=32, bodies=[dict(issue=32, body=CORRECTED)], newTasks=[])),
+                             ("a new issue", dict(requirement=32, bodies=[dict(issue=32, body=CORRECTED)], added=SOURCE, newTasks=[])),
                              ("nothing", dict(requirement=32))):
             with self.subTest(name), self.assertRaises(Refused):
                 rc.verify_correction(packet, row, report, "approved")
+        # a criterion the existing text already states may be added, naming that text
+        rc.verify_correction(packet, row, dict(requirement=32, bodies=[dict(issue=32, body=NUMBERED.replace(
+            "initialized.\n", "initialized.\n- [ ] 2. The app reports to Sentry.\n"))], added=[
+                dict(issue=32, criterion=2, quote="The app reports to Sentry.")]), "approved")
         raised = []
         self.assertEqual(self.step(raise_question=lambda *a: raised.append(a[4:])), rc.QUESTION)
         self.assertEqual((self.writes, raised[0][0], raised[0][3]["title"]), ([], 158, "Is signing required?"))
         # the open Question holds the correction: no second analyst turn builds on a default
         self.assertEqual(self.step(verdict(), waits=lambda *a, **k: True), rc.QUESTION)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_a_criterion_an_earlier_correction_added_without_a_source_stays_and_is_noted_once_for_the_program_manager(self):
+        self.step(verdict())
+        row = self.store.state["actions"][self.store.state["requirementCorrections"]["32"]["action"]]
+        # written before additions had to name their source: the report is taken as it was recorded
+        row.update(status="settled", disposition="approved",
+                   assessment=save_bytes(self.archive, canonical(dict(requirement=32, bodies=[dict(issue=32, body=CORRECTED)]))))
+        self.assertEqual(self.step(), rc.REVIEWING)
+        self.assertEqual(self.bodies[32], CORRECTED)
+        self.step()
+        self.step(verdict())
+        self.assertEqual(len(self.notes), 1)
+        issue, text = self.notes[0]
+        self.assertEqual(issue, 32)
+        self.assertIn('Program manager: criterion 2 ("The sign-in verify response returns user { id, role }.") of this Requirement '
+                      "was added by the business analyst's criteria correction", text)
+        self.assertIn("leaves it as written", text)
+        self.assertEqual(self.bodies[32], CORRECTED)  # nothing is removed by the process
+        self.assertIn("Requirement #32: criterion 2 came from a review finding, not an owner answer; noted for the program manager",
+                      self.out.getvalue())
+
+    def test_a_turn_dispatched_for_missing_tasks_ends_without_asking_anyone(self):
+        self.step(verdict())
+        # its review proposed the missing Tasks: a question about scheduling them is the program manager's, not a product decision
+        review = self.store.state["actions"][REVIEW]
+        review["assessment"] = save_bytes(self.archive, canonical(dict(newTasks=[dict(title="Show telemetry arriving")], questions=[])))
+        self.settle(dict(requirement=32, question=dict(title="Must criteria 2 and 4 be delivered this iteration?", body="Scheduling.")))
+        raised = []
+        self.assertIsNone(self.step(raise_question=lambda *a: raised.append(a)))
+        self.assertEqual((raised, self.asked, self.store.state["requirementCorrections"]["32"]["status"]), ([], [], "closed"))
+        self.assertIn('Requirement #32 correction ended: its question ("Must criteria 2 and 4 be delivered this iteration?") is about '
+                      "the Tasks its review proposed", self.out.getvalue())
+        # and the review that proposes Tasks starts no further turn
+        self.assertIsNone(self.step(dict(verdict(), proposedTasks=1, questionRoutes=[],
+                                         gaps=[gap for gap in verdict()["gaps"] if gap["issue"] == 32 and gap["reason"] != rc.UNWRITTEN],
+                                         findings=[gap for gap in verdict()["findings"] if gap["issue"] == 32])))
         self.assertEqual(len(self.sent), 1)
 
     def test_three_turns_are_tried_and_then_the_owner_is_told_once(self):
@@ -181,7 +232,7 @@ class CorrectionTests(CorrectionCase):
 
 
 class TaskVerdictTests(unittest.TestCase):
-    def review(self, issue, result, state=None):
+    def review(self, issue, result, state=None, file=None):
         store = MemoryStore()
         store.state.update(project="o/r", owner=dict(machine="m"), **(state or {}))
         binding = dict(slug="o/r", root="/r", project=dict(tracker=dict(requirementCoverage=True)))
@@ -191,19 +242,35 @@ class TaskVerdictTests(unittest.TestCase):
             return rc.CORRECTING if given else None
         ready = Mock(return_value=dict(ready=True, gaps=[], size=dict(requirement=32)))
         with patch("kit.runtime.scope_intake.adopted_until", return_value=0):
-            found = task_review(dict(machine="m"), store, binding, issue, lambda: True, None, ready=ready, correct=correct,
+            found = task_review(dict(machine="m"), store, binding, issue, lambda: True, None, ready=ready, correct=correct, file=file,
                                 review=lambda *a: dict(result, taskCriteria={"157": "x", "158": "y", "600": "z", "601": "w"}))
         return found, steps
 
-    def test_another_task_s_finding_never_holds_this_task_and_its_own_is_sent_for_correction(self):
+    def test_a_task_is_held_only_for_itself_the_criteria_it_delivers_and_a_requirement_without_criteria(self):
         result = dict(verdict(), gaps=[gap for gap in verdict()["gaps"] if gap["issue"] in (157, 158, 601)], questionRoutes=[])
         found, steps = self.review(600, result)
         self.assertEqual((found["ready"], found["next"], found["gaps"]), (True, "ready", []))
-        self.assertEqual(steps, [None])
+        self.assertEqual([step and step["next"] for step in steps], [None, "correct-requirement"])  # still sent for correction
         found, steps = self.review(601, result)
         self.assertEqual((found["ready"], found["next"]), (False, rc.CORRECTING))
         self.assertEqual([gap["issue"] for gap in found["gaps"]], [601])
-        self.assertEqual([gap["issue"] for gap in steps[1]["gaps"]], [601])
-        # the Requirement's own gaps and an owed answer hold every Task under it
+        # a Requirement with no usable criteria, and an owed answer that names no criterion, hold every Task under it
         found, _ = self.review(600, verdict())
-        self.assertEqual((found["ready"], [gap["issue"] for gap in found["gaps"]]), (False, [32, 518, 32]))
+        self.assertEqual((found["ready"], [gap["issue"] for gap in found["gaps"]]), (False, [32, 518]))
+        # a criterion nobody owns, an answer owed to another criterion and an iteration with no room hold only the
+        # Requirement: the Task that delivers a covered criterion starts
+        unowned = dict(requirement=32, ready=False, next="correct-requirement", receipt=REVIEW, proposedTasks=2,
+                       delivers={"600": [5], "158": [3], "601": [2, 5]},
+                       findings=[dict(issue=32, reason="Criterion 2 has no owning Task."), dict(issue=32, reason="187 assigned against 150.")],
+                       questionRoutes=[dict(issue=518, parent=32, criteria=[3], role="product-owner", next="record-answer-on-backlog-question")],
+                       gaps=[dict(issue=32, criterion=2, reason="missing implementation coverage"),
+                             dict(issue=32, criterion=4, reason="missing verification coverage"),
+                             dict(issue=32, reason="Iteration has 0 available Task slots for 2 additional Tasks"),
+                             dict(issue=32, reason="Requirement sizing failed (8 Tasks, other iteration [610])"),
+                             dict(issue=518, reason="applicable Question needs a recorded owner answer and resolution"),
+                             dict(issue=32, reason="Criterion 2 has no owning Task."), dict(issue=32, reason="187 assigned against 150.")])
+        filed = []
+        found, _ = self.review(600, unowned, file=filed.append)
+        self.assertEqual((found["ready"], found["next"], found["gaps"], len(filed)), (True, "ready", [], 1))
+        self.assertEqual([(gap["issue"], gap.get("criterion")) for gap in self.review(601, unowned)[0]["gaps"]], [(32, 2)])
+        self.assertEqual([(gap["issue"], gap.get("criterion")) for gap in self.review(158, unowned)[0]["gaps"]], [(518, None)])

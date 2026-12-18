@@ -250,7 +250,13 @@ def evaluate(context,report,verify_existing,*,split_sources=()):
                    capacity and (not capacity["fits"] or (work.get("longestKnownMinutes") or 0)>capacity["durationDays"]*24*60))
         partition=check_partition(context,report,criteria,outcomes[number]["results"],oversized)
         partition["siblings"]=sibling_scopes(context,partition)
+    delivers={}
+    for i,row in criteria.items():
+        for role in ("implementation","verification"):
+            for owner in row[role]:
+                delivers.setdefault(str(owner["task"]),set()).add(i)
     return dict(requirement=number,digest=context["digest"],ready=not failures,gaps=failures,
+                **({"delivers":{task:sorted(found) for task,found in sorted(delivers.items())}} if delivers and failures else {}),
                 **({"findings":list(gaps)} if gaps else {}),**({"notes":notes} if notes else {}),
                 **({"requirementSplit":partition} if partition else {}),
                 **({"taskProposals":len(proposals)} if may_file and not gaps else {}),
