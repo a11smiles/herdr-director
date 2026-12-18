@@ -178,6 +178,7 @@ class NextOwnerTests(unittest.TestCase):
             return intake_context(dict(machine="m", witness="/w/head"), store, dict(slug="o/r", root="/r", project={}),
                                   dict(iteration="M1", issues=rows), [], 2, lambda: True, **options)
         said = []
+        scope_intake.SELECTION_LOG.clear()
         ctx = context()
         ctx.refresh_pr = (412, 442, HEAD)
         result = dict(next="resume-existing-pr", issue=412)

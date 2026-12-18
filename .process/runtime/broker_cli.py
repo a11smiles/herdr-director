@@ -115,6 +115,16 @@ DISPUTE_DISMISSED=(" The Governor dismissed the finding in /run/process-grant/co
                    "approve when nothing else fails.")
 
 
+def out_of_plan_note(files):
+    """What the conformance reviewer is told when a gate correction changed files its plan's scope does not list."""
+    return ("\nThis head corrects a failed delivery gate, and it changes files the approved plan's scope does not list: "
+            +", ".join(files)+". The process accepted the head so that you rule on them. For each file, decide from "
+            "the finding in the developer's report and the diff whether correcting the finding required the change. A "
+            "change the finding required conforms: say so in your evidence, naming the file. A change it did not "
+            "require is a finding: kind=extra-step, expected result that the file is as it was before the correction. "
+            "Do not reject the head only because these files are outside the plan's scope.")
+
+
 def unverified_note(rows):
     """Tell a reviewer which checks the developer could not show, so the missing run is judged and never re-litigated."""
     named=check_names(rows)
@@ -168,6 +178,9 @@ def destination(config,store,stage):
             brief+=UNAVAILABLE_REVIEW
         if stage in {"conformance","qa"} and action.get("unverifiedChecks"):
             brief+=unverified_note(action["unverifiedChecks"])
+        beyond=(state["actions"].get(task.get("artifact")) or {}).get("outOfPlan") if stage=="conformance" else None
+        if beyond:
+            brief+=out_of_plan_note(beyond)
         if stage=="development" and action.get("unverifiedChecks"):
             brief+=unshown_note(action["unverifiedChecks"])
         if stage=="conformance":
