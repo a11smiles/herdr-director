@@ -283,6 +283,7 @@ class TaskPublication:
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.future,self.next_at = None,0
         self.held,self.merges,self.drops = {},{},{}
+        self.reruns,self.stalled = set(),{}
 
     def advance(self,*,publish=publish_task,materialize=source_for,complete=complete_task,start=start_task):
         if not self.enabled():
@@ -446,6 +447,13 @@ class TaskPublication:
         result = turn.funcs["complete"](binding,state,issue,witness.with_suffix(".pr-evidence"),
                                         witness.with_suffix(".qa-evidence"),turn.fence)
         changes = dict(completionCheck=result)
+        from . import gate_findings
+        try:
+            # The review comments of a gate finding are resolved once its correction is the published head.
+            changes.update(gate_findings.resolve_threads(binding,state,issue,witness.with_suffix(".pr-evidence"),
+                                                         turn.fence) or {})
+        except (OSError,subprocess.SubprocessError) as error:
+            print(f"Task #{turn.key} review threads not resolved",type(error).__name__,file=sys.stderr,flush=True)
         if result["next"]=="correct-provenance-report":
             changes.update(provenance_handoff(state,task,issue,result))
         if result["next"]=="correct-task-metadata":
@@ -460,6 +468,32 @@ class TaskPublication:
             # GitHub reports the published head as unmergeable: when it conflicts with the default branch, the Task
             # returns to its developer with the merge prepared.
             changes.update(self._base_moved(turn) or {})
+        if result["next"]=="resolve-task-gates" and "stage" not in changes:
+            # No failed gate is left to an idle lead: each has an owner (gate_findings.OWNERS).
+            changes.update(self._gate_findings(turn,result) or {})
+        return changes
+
+    def _gate_findings(self,turn,result):
+        """The changes that give a Task's failed delivery gates an owner: a re-run of a check that failed without a
+        reason, a return to development with the finding, or the delivery-gate decision."""
+        from . import gate_findings
+        storage = turn.witness.with_suffix(".pr-evidence")
+        def rerun(slug,run_id):
+            turn.fence()
+            gate_findings.rerun_failed(slug,run_id)
+        try:
+            changes = gate_findings.route(turn.binding,turn.state,turn.issue,storage,result,rerun=rerun,reran=self.reruns)
+            if changes is None:
+                changes = gate_findings.stalled(turn.state,turn.issue,storage,result,self.stalled,time.monotonic())
+        except Exception as error:
+            text = type(error).__name__+" "+" ".join(str(error).split())[:300]
+            said = self.held.get("gates/"+turn.key)
+            if not said or said[0]!=text or time.monotonic()-said[1]>=300:
+                self.held["gates/"+turn.key] = (text,time.monotonic())
+                print(f"Task #{turn.key} failed gates pending",text,file=sys.stderr,flush=True)
+            return None
+        if changes:
+            gate_findings.announce(turn.key,changes,storage)
         return changes
 
     def _metadata_changes(self,turn,result):
