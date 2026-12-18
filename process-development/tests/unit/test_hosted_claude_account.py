@@ -125,12 +125,17 @@ class LaunchTests(unittest.TestCase):
             own = Path(tmp)/".local/bin/claude"
             own.parent.mkdir(parents=True)
             own.write_text("#!/bin/sh\n")
-            found = lambda *a,**k: subprocess.CompletedProcess(a,0,"noise\n/opt/tools/claude\n","")
-            with patch("os.access",lambda path,mode: str(path)=="/opt/tools/claude"):
-                self.assertEqual(claude_binary({"HOME":tmp,"SHELL":"/bin/zsh"},run=found),"/opt/tools/claude")
+            found = lambda *a,**k: subprocess.CompletedProcess(a,0,"noise\nclaude is an alias for cl\nclaude is /opt/tools/claude\nclaude is /usr/bin/claude\n","")
+            asked = []
+            def shell(argv,**k):
+                asked.append(argv)
+                return found()
+            with patch("os.access",lambda path,mode: str(path) in ("/opt/tools/claude","/usr/bin/claude")):
+                self.assertEqual(claude_binary({"HOME":tmp,"SHELL":"/bin/zsh"},run=shell),"/opt/tools/claude")
+            self.assertEqual(asked,[["/bin/zsh","-lic","type -a claude"]])
             own.chmod(0o755)
-            self.assertEqual(claude_binary({"HOME":tmp},run=None),str(own))
-            missing = lambda *a,**k: subprocess.CompletedProcess(a,1,"","")
+            missing = lambda *a,**k: subprocess.CompletedProcess(a,1,"claude not found\n","")
+            self.assertEqual(claude_binary({"HOME":tmp,"SHELL":"/bin/zsh"},run=missing),str(own))
             self.assertEqual(claude_binary({"HOME":str(Path(tmp)/"none"),"SHELL":"/bin/zsh"},run=missing),"claude")
 
     def test_a_worker_of_a_selected_account_waits_for_its_tool_and_gets_no_browser_tools(self):

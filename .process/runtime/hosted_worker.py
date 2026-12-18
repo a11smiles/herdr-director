@@ -318,20 +318,22 @@ def codex_endpoint(docker, container, outage=None):
 
 
 def claude_binary(env=None, *, run=subprocess.run):
-    """The user's own Claude, by absolute path, the way Herdr starts it: ~/.local/bin/claude when it can be run, else
-    what the user's login shell finds. The supervisor's inherited PATH is never what chooses it."""
+    """The user's own Claude, by absolute path: the first file `type -a claude` names in the user's login shell, as a
+    terminal Herdr opens would find it; else ~/.local/bin/claude. The supervisor's inherited PATH never chooses it."""
     env = os.environ if env is None else env
+    try:
+        shell = env.get("SHELL") or pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh"
+        found = run([shell,"-lic","type -a claude"],capture_output=True,text=True,timeout=20,stdin=subprocess.DEVNULL)
+        for line in found.stdout.splitlines():
+            # "claude is /path/to/claude"; an alias or a function names no file and is passed by.
+            path = line.strip().rsplit(" ",1)[-1]
+            if Path(path).is_absolute() and os.access(path,os.X_OK) and Path(path).name=="claude":
+                return path
+    except (OSError,subprocess.SubprocessError,KeyError,TypeError):
+        pass
     own = Path(env.get("HOME") or Path.home())/".local/bin/claude"
     if own.is_file() and os.access(own,os.X_OK):
         return str(own)
-    try:
-        shell = env.get("SHELL") or pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh"
-        found = run([shell,"-lic","command -v claude"],capture_output=True,text=True,timeout=20,stdin=subprocess.DEVNULL)
-        path = (found.stdout.strip().splitlines() or [""])[-1]
-        if found.returncode==0 and Path(path).is_absolute() and os.access(path,os.X_OK):
-            return path
-    except (OSError,subprocess.SubprocessError,KeyError):
-        pass
     return "claude"
 
 
