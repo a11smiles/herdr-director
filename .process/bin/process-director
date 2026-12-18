@@ -86,7 +86,7 @@ async function main() {
           process.exitCode = 5;
           return;
         }
-        if (!reply.accepted) throw Error("broker refused this Director request");
+        if (!reply.accepted) throw Error("broker refused this Director request" + (reply.reason ? ": " + reply.reason : ""));
         console.log(JSON.stringify(reply.result));
         return;
       }
