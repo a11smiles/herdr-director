@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from kit.runtime import convergence, owner_park, owner_stop, stop_rulings
-from kit.runtime.plans import save_bytes
+from kit.runtime.plans import read_plan, save_bytes
 from kit.runtime.stop_rulings import DISMISS, HOLD, PRODUCT, RESUME_TURNS
 from test_effects import MemoryStore
 from test_owner_park import HEAD, spent as spent_pr
@@ -112,7 +112,8 @@ class TaskStopTests(unittest.TestCase):
         own = task()["ownerDecision"]
         self.assertEqual((own["defect"], own["ask"], "noticed" in own, task()["stage"]), (True, False, False, "owner-decision"))
         self.assertEqual(ruled(cfg, store, RESUME_TURNS, now=now + 10 * stop_rulings.RETRY), [])
-        self.assertTrue(stop_rulings.spent(task()))
+        self.assertTrue(stop_rulings.spent(task(), "stop/task/c1/"))
+        self.assertFalse(stop_rulings.spent(task(), "stop/task/another/"), "a later stop has its own bound")
         self.assertEqual(store.state.get("questions", {}), {})
         with self.subTest("a park an earlier release asked the owner about is withdrawn for the Governor"):
             state = stopped_task()
@@ -185,12 +186,80 @@ class ExistingPrStopTests(unittest.TestCase):
             ruled(cfg, store, PRODUCT)
             entry = store.state["migrationInventory"]["7"]
             self.assertIn("no recorded parent", entry["governorRulings"][0]["reason"])
-            entry["governorRulings"] = [dict(stage="stop", case=str(n), at=n, choice=RESUME_TURNS) for n in range(stop_rulings.RULINGS)]
+            entry["governorRulings"] = [dict(stage="stop", case=f"stop/pr/81-{HEAD}/{n}", at=n, choice=RESUME_TURNS)
+                                        for n in range(stop_rulings.RULINGS)]
             entry["ownerDecision"] = stop_rulings.entry_stop(store.state, 7, entry, entry["ownerDecision"], 40)
             own = entry["ownerDecision"]
             self.assertEqual((own["defect"], "quiet" in own), (True, False))
             self.assertEqual(ruled(cfg, store, RESUME_TURNS, now=9000), [])
             self.assertIn("That is a defect in the process", owner_park.notice(entry, own, None))
+
+
+class ProcessOwedStageTests(unittest.TestCase):
+    def test_comments_owed_with_no_development_turn_left_stop_for_the_governor_and_its_turns_send_them(self):
+        store = MemoryStore()
+        state = spent_pr(store, stage="development")
+        state.update(project="r", epoch=1, reviewThreads={"81": dict(head=HEAD, threads=[dict(thread="T_1"), dict(thread="T_2")])})
+        state["owner"]["terminal"] = "t1"
+        state["actions"]["development4"]["criteria"] = ["AC1"]
+        cfg, _ = harness(self, state)
+        left = MemoryStore()
+        spent_pr(left, stage="development", turns=4).update(reviewThreads=state["reviewThreads"])
+        self.assertFalse(park(cfg, left), "with a turn left the comments go to development")
+        self.assertNotIn("ownerDecision", left.state["migrationInventory"]["7"])
+        self.assertTrue(park(cfg, store))
+        own = store.state["migrationInventory"]["7"]["ownerDecision"]
+        self.assertEqual((own["governor"], own["stopped"], store.state["actions"]["lead"]["disposition"]),
+                         ("stop", "the development turn budget is used up and 2 review comments on this head have not been sent to a developer",
+                          "owner-decision"))
+        self.assertFalse(park(cfg, store, clock=12), "it stays stopped until the ruling")
+        seen = ruled(cfg, store, RESUME_TURNS, closure="Answer both comments.")
+        entry = store.state["migrationInventory"]["7"]
+        self.assertEqual((seen[0]["options"], entry.get("ownerDecision"), entry["ownerTurns"], entry["slotWait"]),
+                         ([RESUME_TURNS, PRODUCT, HOLD], None, dict(development=stop_rulings.GRANT), 20))
+        self.assertFalse(park(cfg, store, clock=30))
+        self.assertNotIn("ownerDecision", store.state["migrationInventory"]["7"])
+
+    def test_a_delivery_review_and_qa_that_disagree_on_an_unchanged_head_stop_for_the_governor(self):
+        state = spent()
+        cfg, store = harness(self, state)
+        found = dict(pr=12, head=HEAD, criteria=[dict(number=1, result="passed", evidence="read"), dict(number=2, result="unverified", evidence="no plan run")],
+                     findings=["Criterion 2 lacks native Terraform evidence."])
+        digest = save_bytes(Path(cfg["witness"]).with_suffix(".review-evidence"), json.dumps(found).encode())
+        task = state["tasks"]["7"]
+        task.update(stage="complete", active=None, publication=dict(pr=12, head=HEAD))
+        state["actions"].update(r1=dict(id="r1", issue=7, stage="delivery-review", ordinal=1, status="settled", epoch=1,
+                                        disposition="revision-required", head=HEAD, assessment=digest),
+                                q2=dict(id="q2", issue=7, stage="qa", ordinal=2, status="settled", epoch=1, disposition="approved",
+                                        inputHead=HEAD, cause="recheck/r1"))
+        state["stages"].update({"7/delivery-review": ["r1"], "7/qa": ["q2"]})
+        self.assertEqual(stop_rulings.review_loop(state, 7, task)["id"], "r1")
+        for label, change in (("QA has not checked it again", lambda: state["actions"]["q2"].update(cause="initial")),
+                              ("the head moved", lambda: task["publication"].update(head="b" * 40)),
+                              ("the Task is at work", lambda: task.update(stage="qa"))):
+            with self.subTest(label):
+                before = (dict(state["actions"]["q2"]), dict(task["publication"]), task["stage"])
+                change()
+                self.assertIsNone(stop_rulings.review_loop(state, 7, task))
+                state["actions"]["q2"], task["publication"] = before[0], before[1]
+                task["stage"] = before[2]
+        post, ask = Mock(), Mock()
+        self.assertTrue(owner_stop.advance(cfg, store, None, store.read()[1], lambda: True, post=post, ask=ask))
+        task = store.state["tasks"]["7"]
+        own = task["ownerDecision"]
+        self.assertEqual((task["stage"], own["governor"], own["stage"], own["resume"], own["asked"], own["head"], own["ask"]),
+                         ("owner-decision", "stop", "delivery-review", "development", "r1", HEAD, False))
+        self.assertIn("The review found: Criterion 2 lacks native Terraform evidence.", own["stopped"])
+        self.assertEqual(store.state["actions"]["lead"]["disposition"], "owner-decision")
+        self.assertFalse(owner_stop.advance(cfg, store, None, store.read()[1], lambda: True, post=post, ask=ask))
+        self.assertEqual((post.call_count, ask.call_count), (0, 0))
+        packet = json.loads(read_plan(Path(cfg["witness"]).with_suffix(".pr-evidence"), own["correction"]))
+        self.assertEqual((packet["gate"], [row["number"] for row in packet["criteria"]], packet["findings"]),
+                         ("delivery-review", [2], found["findings"]))
+        ruled(cfg, store, RESUME_TURNS, closure="Run the root plans in hosted CI.")
+        task = store.state["tasks"]["7"]
+        self.assertEqual((task["stage"], task["correction"], task["gateCorrection"], task["governorBinding"]["statement"]),
+                         ("development", own["correction"], dict(head=HEAD, digest=own["correction"]), "Run the root plans in hosted CI."))
 
 
 class EvidenceTests(unittest.TestCase):

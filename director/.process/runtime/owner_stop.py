@@ -357,6 +357,7 @@ class OwnerStops:
 def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,clock=time.time):
     """Move every Task at owner-decision one step: forward or park it, post its notice, then queue its Alert."""
     from .convergence import owed_ruling,reroute
+    from .stop_rulings import park_review_loop,review_loop,review_words
     changed=False
     for key,task in snapshot.get("tasks",{}).items():
         issue=int(key)
@@ -372,6 +373,12 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
                     summary=summarize(cfg,review)
                     changed|=_write(store,snapshot,enabled,key,task,
                                     lambda state,live:route_spent(state,issue,live,int(clock()),summary))
+                elif key not in snapshot.get("landedTasks",{}) and (review:=review_loop(snapshot,issue,task)):
+                    # QA approved again the unchanged head a delivery review could not verify: no further review of
+                    # that head can differ, so the Governor decides and the seat is given up.
+                    said,correction=review_words(cfg,review)
+                    changed|=_write(store,snapshot,enabled,key,task,
+                                    lambda state,live:park_review_loop(state,issue,live,said,correction,int(clock())))
                 continue
             if task.get("active") or key in snapshot.get("landedTasks",{}):
                 continue

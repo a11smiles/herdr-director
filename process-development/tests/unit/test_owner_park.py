@@ -82,7 +82,7 @@ class ParkTests(unittest.TestCase):
 
     def test_a_defect_is_told_once_a_failed_notice_is_tried_again_and_a_pushed_head_ends_the_park(self):
         state = spent(self.store)
-        state["migrationInventory"]["7"]["governorRulings"] = [dict(stage="stop", case=str(n), at=n, choice="resume-with-turns")
+        state["migrationInventory"]["7"]["governorRulings"] = [dict(stage="stop", case=f"stop/pr/81-{HEAD}/{n}", at=n, choice="resume-with-turns")
                                                                for n in range(2)]
         with patch("builtins.print") as said:
             self.advance()

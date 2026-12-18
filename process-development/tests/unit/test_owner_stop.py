@@ -230,8 +230,8 @@ class ParkTests(unittest.TestCase):
 
     def test_a_stop_the_governor_could_not_move_is_told_once_as_a_defect_and_a_failed_notice_is_tried_again(self):
         from kit.runtime import stop_rulings
-        self.exhaust()
-        self.task["governorRulings"] = [dict(stage="stop", case=str(n), at=n, choice=stop_rulings.RESUME_TURNS)
+        last = self.exhaust()
+        self.task["governorRulings"] = [dict(stage="stop", case=f"stop/task/{last['id']}/{n}", at=n, choice=stop_rulings.RESUME_TURNS)
                                         for n in range(stop_rulings.RULINGS)]
         self.advance()
         self.assertTrue(self.task["ownerDecision"]["defect"])

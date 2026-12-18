@@ -48,8 +48,9 @@ def closed_stage(state,issue,entry):
         return None
     from .review_repair import thread_turn_due
     if thread_turn_due(state,issue,entry):
-        # Review comments nobody has been sent yet get their one development turn before anything parks the PR.
-        return None
+        # Review comments nobody has been sent yet go to development before anything else parks the PR. With no
+        # development turn left the broker would refuse that dispatch: the PR stops here for the Governor instead.
+        return "development" if exhausted_stages(state,entry.get("registration",{}),issue,["development"]) else None
     if referred(state,issue,entry,"development"):
         # A correction of this head that its developer referred (failed hosted checks it cannot correct in scope, a
         # merge that needs a product decision) has no further turn to take, whatever stage the head needs next.
@@ -69,7 +70,7 @@ def unfounded(state,issue,entry):
     if own.get("held") or own.get("waitsOnTasks"):
         return False
     from .review_repair import thread_turn_due
-    if thread_turn_due(state,issue,entry):
+    if thread_turn_due(state,issue,entry) and not exhausted_stages(state,entry.get("registration",{}),issue,["development"]):
         return True
     return (own.get("reason")==LIMIT or "turn budget is used up" in str(own.get("stopped"))) and closed_stage(state,issue,{key:value for key,value in entry.items() if key!="ownerDecision"}) is None
 
@@ -321,10 +322,15 @@ def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=li
                     changed|=_write(store,snapshot,enabled,key,entry,lambda state,live:live.update(slotWait=int(clock())))
                 continue
             rejection=last_rejection(snapshot,issue)
+            from .review_repair import thread_turn_due
+            from .review_threads import recorded
+            comments=recorded(snapshot,entry["pr"],entry["head"]) if thread_turn_due(snapshot,issue,entry) else []
             def park(state,live):
                 asked=dict(pr=entry["pr"],head=entry["head"],stage=stage,
                            reason=(REFERRED if referred(state,issue,entry,stage) else
-                                   f"the {stage} turn budget is used up"),
+                                   f"the {stage} turn budget is used up"+(
+                                       f" and {len(comments)} review comments on this head have not been sent to a developer"
+                                       if comments else "")),
                            at=int(clock()),**({"rejection":rejection["id"]} if rejection else {}))
                 # No park asks its owner to resume it: the Governor decides how it goes on.
                 live["ownerDecision"]=dict(entry_stop(state,issue,live,asked,int(clock())),quiet=True)

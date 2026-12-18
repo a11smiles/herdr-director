@@ -20,7 +20,7 @@ from .plans import save_bytes
 
 STOP="stop"
 RESUME_TURNS,DISMISS,PRODUCT,HOLD="resume-with-turns","dismiss-as-debt","ask-product-question","hold-for-process-repair"
-STAGES=("refinement","plan","development","conformance","qa","security","completion")
+STAGES=("refinement","plan","development","conformance","qa","security","completion","delivery-review")
 WORDS=("referral.json","dispute.md")
 QUESTION=("Work on this %s stopped: %s. Nobody is asked to resume it; choose how it goes on. "
           +RESUME_TURNS+": more turns can finish it; closure states precisely what the next turn must do differently, "
@@ -37,9 +37,9 @@ def rows(record):
     return [row for row in record.get("governorRulings",[]) if row["stage"]==STOP]
 
 
-def spent(record):
-    """Whether the bound on rulings for this stop is reached."""
-    done=rows(record)
+def spent(record,stop):
+    """Whether the bound on rulings for this stop (`stop/task/<receipt>/` or `stop/pr/<pr>-<head>/`) is reached."""
+    done=[row for row in rows(record) if str(row.get("case","")).startswith(stop)]
     return len([row for row in done if row.get("choice") in (RESUME_TURNS,DISMISS,PRODUCT)])>=RULINGS or len(done)>=CASES
 
 
@@ -53,10 +53,11 @@ def task_stop(state,issue,task,own,now):
     asked=own.get("asked") or own["receipt"]
     count=len(rows(task))
     receipt=hashlib.sha256(canonical([state["project"],issue,"governor-stop",asked,count])).hexdigest()
-    kept={key:own[key] for key in ("stage","resume") if key in own}
-    told={} if spent(task) or not own.get("noticed") else dict(noticed=True)
+    kept={key:own[key] for key in ("stage","resume","correction","head") if key in own}
+    over=spent(task,f"stop/task/{asked}/")
+    told={} if over or not own.get("noticed") else dict(noticed=True)
     return dict(kept,receipt=receipt,asked=asked,stopped=own.get("stopped") or own["reason"],at=now,ask=False,governor=STOP,
-                **told,**stop_reason(own.get("stopped") or own["reason"],spent(task),count))
+                **told,**stop_reason(own.get("stopped") or own["reason"],over,count))
 
 
 def stop_reason(stopped,defect,count):
@@ -69,8 +70,52 @@ def entry_stop(state,issue,entry,own,now):
     """The same for an existing pull request. A new `at` makes an Alert that asked about the park stale."""
     kept={key:own[key] for key in ("pr","head","stage","rejection") if key in own}
     stopped=own.get("stopped") or own["reason"]
-    told={} if spent(entry) else {key:own[key] for key in ("noticed","quiet") if key in own}
-    return dict(kept,stopped=stopped,at=now,governor=STOP,**told,**stop_reason(stopped,spent(entry),len(rows(entry))))
+    over=spent(entry,f"stop/pr/{own['pr']}-{own['head']}/")
+    told={} if over else {key:own[key] for key in ("noticed","quiet") if key in own}
+    return dict(kept,stopped=stopped,at=now,governor=STOP,**told,**stop_reason(stopped,over,len(rows(entry))))
+
+
+def review_loop(state,issue,task):
+    """The delivery review that returned Not Ready on the published head for a criterion it could not verify, after
+    which QA checked the unchanged head again and approved it. Another review of that head would say the same."""
+    published=task.get("publication") or {}
+    reviews=state.get("stages",{}).get(f"{issue}/delivery-review",[])
+    last=state["actions"][reviews[-1]] if reviews else {}
+    if (task.get("stage")!="complete" or task.get("active") or not published.get("head") or last.get("status")!="settled"
+            or last.get("disposition")!="revision-required" or last.get("head")!=published["head"] or not last.get("assessment")):
+        return None
+    again=any(row.get("cause")=="recheck/"+last["id"] and row.get("status")=="settled" and row.get("disposition")=="approved"
+              and row.get("inputHead")==published["head"]
+              for row in (state["actions"][key] for key in state.get("stages",{}).get(f"{issue}/qa",[])))
+    return last if again else None
+
+
+def review_words(cfg,review,*,read=None):
+    """(what the review found, the correction packet for development) from its recorded assessment."""
+    from .plans import read_plan
+    found=json.loads((read or read_plan)(Path(cfg["witness"]).with_suffix(".review-evidence"),review["assessment"]))
+    open_=[row for row in found.get("criteria",[]) if row.get("result")!="passed"]
+    said=" ".join(str(line) for line in found.get("findings",[])) or " ".join(str(row.get("evidence")) for row in open_)
+    packet=dict(gate="delivery-review",issue=review["issue"],pr=found.get("pr"),head=review["head"],receipt=review["id"],
+                assessment=review["assessment"],criteria=open_,findings=found.get("findings",[]))
+    return short(said,1500),save_bytes(Path(cfg["witness"]).with_suffix(".pr-evidence"),canonical(packet))
+
+
+def park_review_loop(state,issue,task,said,correction,now):
+    """Stop a finished Task whose delivery review and QA disagree about an unchanged head: the Governor decides."""
+    review=review_loop(state,issue,task)
+    if not review:
+        return
+    reason=(f"the delivery review returned Not Ready on head {review['head'][:12]} for evidence it could not verify, and QA "
+            f"checked the unchanged head again and approved it. The review found: {said}")
+    task["stage"]="owner-decision"
+    task["ownerDecision"]=dict(task_stop(state,issue,task,dict(stage="delivery-review",resume="development",receipt=review["id"],
+                                                               reason=reason,correction=correction,head=review["head"]),now),noticed=True)
+    if task["ownerDecision"].get("defect"):
+        task["ownerDecision"].pop("noticed")
+    lead=state["actions"].get(state.get("issueTeams",{}).get(str(issue)))
+    if lead and lead["epoch"]==state["epoch"] and lead["status"]!="settled":
+        lead.update(status="settled",disposition="owner-decision")
 
 
 def notice_lines(own):
@@ -227,6 +272,9 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
             task.pop("slotResumed",None)
             task.update(slotWait=now,governorBinding=dict(issue=issue,stage=stage,receipt=own["asked"],case=row["case"],
                         criterion=row["criterion"],statement=row["statement"],at=now,kind=STOP))
+            if own.get("correction"):
+                # The stop was a delivery review's finding: it goes to development as the correction of that head.
+                task.update(correction=own["correction"],gateCorrection=dict(head=own["head"],digest=own["correction"]))
         elif row.get("choice")==PRODUCT:
             own.update(productQuestion=question_row(cfg,state,issue,parent,row,own["stopped"]),
                        reason="the Governor raised a product Question that is being filed")
