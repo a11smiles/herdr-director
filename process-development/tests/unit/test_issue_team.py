@@ -624,6 +624,9 @@ class TeamAdmissionTests(unittest.TestCase):
             self.state["issueTeams"]={"7":"lead"}
             with self.assertRaisesRegex(Refused,"waits for its owner"):
                 admit_team(self.channel,self.state,7,2)
+            parked["ownerDecision"]["governor"]="stop"
+            with self.assertRaisesRegex(Refused,"waits for the Governor's ruling on its stop"):
+                admit_team(self.channel,self.state,7,2)
             parked.update(head="c"*40)
             team=admit_team(self.channel,self.state,7,2)
             self.assertEqual((team["status"],team["id"]!="lead",self.state["issueTeams"]["7"]),("reserved",True,team["id"]))

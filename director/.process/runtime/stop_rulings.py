@@ -113,8 +113,10 @@ def park_review_loop(state,issue,task,said,correction,now):
                                                                reason=reason,correction=correction,head=review["head"]),now),noticed=True)
     if task["ownerDecision"].get("defect"):
         task["ownerDecision"].pop("noticed")
+    from .review_wait import STOOD_DOWN
     lead=state["actions"].get(state.get("issueTeams",{}).get(str(issue)))
-    if lead and lead["epoch"]==state["epoch"] and lead["status"]!="settled":
+    if lead and lead["epoch"]==state["epoch"] and (lead["status"]!="settled" or lead.get("disposition")==STOOD_DOWN):
+        # A lead stood down for the review is released like any other: the ruling that resumes the Task recalls a team.
         lead.update(status="settled",disposition="owner-decision")
 
 

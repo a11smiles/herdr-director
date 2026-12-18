@@ -447,6 +447,11 @@ def record_launch(state, action_id, epoch, terminal):
     if rec["status"] != "reserved":
         if rec.get("terminal") == terminal:
             return
+        if rec["status"] == "settled" and not rec.get("terminal") and rec.get("disposition") == "owner-decision":
+            # Its work stopped for a ruling while the launch was under way: the terminal is recorded on the
+            # released assignment so the process closes it, and the launch is not refused.
+            rec["terminal"] = terminal
+            return
         raise Refused("conflicting launch receipt")
     rec.update(status="launched", terminal=terminal)
 

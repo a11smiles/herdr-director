@@ -254,6 +254,13 @@ def carry_history(receipt,previous,inventory,pull,state,issue):
         receipt["gateRechecked"]=previous["gateRechecked"]
     if previous.get("ownerTurns"):
         receipt["ownerTurns"]=previous["ownerTurns"]
+    # What the Governor ruled stays with the pull request when it is measured again. Without it the referral a
+    # ruling decided parks the head again, and the same case is carried out over and over.
+    for name in ("governorRulings","ruledReferral"):
+        if name in previous:
+            receipt[name]=previous[name]
+    if previous.get("governorBinding") and previous["governorBinding"].get("head")==receipt.get("head"):
+        receipt["governorBinding"]=previous["governorBinding"]
     if previous.get("ownerDecision"):
         receipt["ownerDecision"]=previous["ownerDecision"]
         from .owner_park import parked,resume_turns

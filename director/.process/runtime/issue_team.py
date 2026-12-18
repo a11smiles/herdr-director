@@ -39,6 +39,8 @@ def admit_team(channel,state,issue,epoch):
         raise Refused("team assignment requires a selected issue")
     from .owner_park import parked
     if not task and parked(prior):
+        if prior["ownerDecision"].get("governor"):
+            raise Refused("existing PR waits for the Governor's ruling on its stop: no team is assigned meanwhile")
         raise Refused("existing PR waits for its owner: its turn budget is used up")
     from .owner_stop import parked as task_parked
     if task_parked(task):

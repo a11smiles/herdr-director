@@ -1,4 +1,5 @@
 """A stop with no open review finding is decided by a Governor ruling: no turn budget or referral asks the owner."""
+import copy
 import json
 import tempfile
 import unittest
@@ -250,6 +251,7 @@ class ProcessOwedStageTests(unittest.TestCase):
                 state["actions"]["q2"], task["publication"] = before[0], before[1]
                 task["stage"] = before[2]
         post, ask = Mock(), Mock()
+        before_park = copy.deepcopy(store.state)
         self.assertTrue(owner_stop.advance(cfg, store, None, store.read()[1], lambda: True, post=post, ask=ask))
         task = store.state["tasks"]["7"]
         own = task["ownerDecision"]
@@ -257,6 +259,14 @@ class ProcessOwedStageTests(unittest.TestCase):
                          ("owner-decision", "stop", "delivery-review", "development", "r1", HEAD, False))
         self.assertIn("The review found: Criterion 2 lacks native Terraform evidence.", own["stopped"])
         self.assertEqual(store.state["actions"]["lead"]["disposition"], "owner-decision")
+        with self.subTest("a lead stood down for the review is released too, so the ruling recalls a team"):
+            from kit.runtime.review_wait import STOOD_DOWN
+            other = copy.deepcopy(before_park)
+            other["actions"]["lead"].update(status="settled", disposition=STOOD_DOWN)
+            stop_rulings.park_review_loop(other, 7, other["tasks"]["7"], "x", "c" * 64, 9)
+            self.assertEqual(other["actions"]["lead"]["disposition"], "owner-decision")
+            owner_stop.resume(other, 7, other["tasks"]["7"])
+            self.assertEqual(other["actions"]["lead"]["disposition"], "interrupted")
         self.assertFalse(owner_stop.advance(cfg, store, None, store.read()[1], lambda: True, post=post, ask=ask))
         self.assertEqual((post.call_count, ask.call_count), (0, 0))
         packet = json.loads(read_plan(Path(cfg["witness"]).with_suffix(".pr-evidence"), own["correction"]))
@@ -266,6 +276,34 @@ class ProcessOwedStageTests(unittest.TestCase):
         task = store.state["tasks"]["7"]
         self.assertEqual((task["stage"], task["correction"], task["gateCorrection"], task["governorBinding"]["statement"]),
                          ("development", own["correction"], dict(head=HEAD, digest=own["correction"]), "Run the root plans in hosted CI."))
+
+
+class ReleasedWorkTests(unittest.TestCase):
+    def test_a_head_that_moved_under_a_park_ends_it_and_queues_the_pr_for_a_seat(self):
+        cfg, store = referred_pr(self)
+        entry = store.state["migrationInventory"]["7"]
+        self.assertEqual((entry["ownerDecision"]["head"], store.state["actions"]["lead"]["status"]), (HEAD, "settled"))
+        # A published correction moved the recorded head; nothing else ended the park or recalled a team.
+        entry["head"] = "b" * 40
+        with patch("builtins.print") as said:
+            self.assertTrue(park(cfg, store, clock=40))
+        entry = store.state["migrationInventory"]["7"]
+        self.assertEqual((entry.get("ownerDecision"), entry["slotWait"], entry["row"]["resumedHead"], entry["row"]["resumedBy"]),
+                         (None, 40, "b" * 40, "head-moved"))
+        self.assertIn("Existing Task #7 is no longer parked: PR #81 moved to bbbbbbbbbbbb under the park", said.call_args.args[0])
+        self.assertFalse(park(cfg, store, clock=41))
+
+    def test_a_launch_that_finished_after_its_assignment_was_stood_down_records_the_terminal_to_close(self):
+        from kit.runtime.dispatch import Refused, record_launch
+        state = dict(epoch=1, actions=dict(lead=dict(id="lead", epoch=1, issue=7, stage="issue-team", status="settled",
+                                                     disposition="owner-decision", transport="send-claimed")))
+        record_launch(state, "lead", 1, "t9")
+        self.assertEqual((state["actions"]["lead"]["status"], state["actions"]["lead"]["terminal"]), ("settled", "t9"))
+        record_launch(state, "lead", 1, "t9")
+        for change in (dict(terminal="t9"), dict(terminal=None, disposition="approved")):
+            state["actions"]["lead"].update(change)
+            with self.assertRaisesRegex(Refused, "conflicting launch receipt"):
+                record_launch(state, "lead", 1, "t8")
 
 
 class EvidenceTests(unittest.TestCase):

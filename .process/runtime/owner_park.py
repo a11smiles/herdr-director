@@ -228,6 +228,21 @@ def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=li
             continue
         issue=int(key)
         try:
+            if entry.get("ownerDecision") and not parked(entry):
+                # The head moved under the park (a correction was published): the park ends with fresh turns, as
+                # it does when intake measures a new head, and the PR queues for a seat when its team was released.
+                def moved(state,live):
+                    resume_turns(state,issue,live)
+                    lead=state["actions"].get(state.get("issueTeams",{}).get(key)) or {}
+                    if lead.get("epoch")!=state["epoch"] or lead.get("status")=="settled":
+                        live.update(slotWait=int(clock()))
+                        live.pop("slotResumed",None)
+                    live["row"]=dict(live.get("row") or {},resumedHead=live["head"],resumedBy="head-moved")
+                if _write(store,snapshot,enabled,key,entry,moved):
+                    changed=True
+                    print(f"Existing Task #{key} is no longer parked: PR #{entry['pr']} moved to {str(entry['head'])[:12]} "
+                          "under the park. It waits for a team slot in the normal order",file=sys.stderr,flush=True)
+                continue
             if parked(entry):
                 own=entry["ownerDecision"]
                 if own.get("waitsOnTasks"):

@@ -199,6 +199,15 @@ class ReleasedSlotTests(unittest.TestCase):
         moved = dict(next="resume-existing-pr", pr=81, head=NEXT)
         carry_history(moved, dict(previous, ownerTurns=dict(security=2)), dict(next="plan-only"), None, state, 7)
         self.assertEqual((moved.get("ownerDecision"), moved["ownerTurns"]), (None, dict(security=2, qa=5)))
+        with self.subTest("what the Governor ruled is kept, and its statement only for the head it was made on"):
+            ruled = dict(previous, governorRulings=[dict(stage="stop", case="c")], ruledReferral="development4",
+                         governorBinding=dict(head=HEAD, statement="s"))
+            kept, other = dict(next="resume-existing-pr", pr=81, head=HEAD), dict(next="resume-existing-pr", pr=81, head=NEXT)
+            carry_history(kept, ruled, dict(next="plan-only"), None, state, 7)
+            carry_history(other, ruled, dict(next="plan-only"), None, state, 7)
+            self.assertEqual((kept["governorRulings"], kept["ruledReferral"], kept["governorBinding"]["statement"]),
+                             ([dict(stage="stop", case="c")], "development4", "s"))
+            self.assertEqual((other["ruledReferral"], "governorBinding" in other), ("development4", False))
 
     def test_intake_passes_over_a_parked_pr_and_starts_the_next_task(self):
         store = self.parked_state()
