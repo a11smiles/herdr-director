@@ -213,8 +213,60 @@ def await_resumed_ack(child, area, limit=RESUME_ACK_WAIT):
     return True
 
 
+TOOL_RETRY_SECONDS = 180
+BUSY = ("The worker could not start this command: it is at its process limit, usually because commands started "
+        "earlier are still running. Nothing was run. Wait for them to end or stop them, then call again; run one "
+        "command at a time.")
+SLOW = ("The command ran past five minutes and its result was not collected. It may still be running. Start long "
+        "commands in the background with their output in a file, and read the file in a later call.")
+
+
+def forward_tool(docker, container, message, *, run=None, clock=time.monotonic, sleep=time.sleep,
+                 limit=None):
+    """One MCP message to the worker's tool and its reply. A worker that cannot start the tool is tried again for a
+    few minutes, since nothing ran. Returns (reply bytes, None) or (None, the reason told to the controller)."""
+    payload = json.dumps(message).encode()+b"\n"
+    deadline, wait = clock()+(TOOL_RETRY_SECONDS if limit is None else limit), 1
+    while True:
+        try:
+            reply = (run or subprocess.run)([docker,"exec","-i",container,"node","/run/process-kit/runtime/worker-tool.cjs"],
+                        input=payload,capture_output=True,timeout=310)
+        except subprocess.TimeoutExpired:
+            return None, SLOW
+        except (OSError, subprocess.SubprocessError):
+            reply = None
+        if reply is not None and (reply.returncode == 0 or reply.stdout):
+            return reply.stdout, None
+        if clock()+wait > deadline:
+            return None, BUSY
+        sleep(wait)
+        wait = min(wait*2, 15)
+
+
+def unavailable_reply(message, reason):
+    """What the controller is told in place of a reply the worker never gave; None for a notification."""
+    if message.get("id") is None:
+        return None
+    if message.get("method") == "tools/call":
+        body = dict(result=dict(isError=True,content=[dict(type="text",text=json.dumps(dict(exit=None,error="UNAVAILABLE",
+                                                                                           stderr=reason)))]))
+    else:
+        body = dict(error=dict(code=-32000,message=reason))
+    return json.dumps(dict(jsonrpc="2.0",id=message["id"],**body)).encode()+b"\n"
+
+
+def note_outage(path, reason, *, clock=time.time):
+    """Record beside the grant that the tool failed, so a turn lost to it is not counted against its stage."""
+    if not path:
+        return
+    try:
+        Path(path).write_text(json.dumps(dict(at=int(clock()),reason=reason)))
+    except OSError:
+        pass
+
+
 @contextmanager
-def codex_endpoint(docker, container):
+def codex_endpoint(docker, container, outage=None):
     """Codex without a local executor accepts HTTP MCP. Forward to this worker's stdio only."""
     if not Path(docker).is_absolute() or not re.fullmatch(r"[a-f0-9]{64}", container):
         raise ValueError("worker endpoint requires an immutable container ID")
@@ -238,17 +290,16 @@ def codex_endpoint(docker, container):
             except (ValueError, TypeError):
                 self.send_error(400)
                 return
-            try:
-                reply = subprocess.run([docker,"exec","-i",container,"node","/run/process-kit/runtime/worker-tool.cjs"],
-                                       input=json.dumps(message).encode()+b"\n",capture_output=True,timeout=310,check=True)
-            except (OSError, subprocess.SubprocessError):
-                self.send_error(503)
-                return
-            self.send_response(200 if reply.stdout else 202)
+            body, reason = forward_tool(docker,container,message)
+            if reason:
+                # The controller gets an answer it can act on. A transport error only makes it give up.
+                note_outage(outage,reason)
+                body = unavailable_reply(message,reason) or b""
+            self.send_response(200 if body else 202)
             self.send_header("Content-Type","application/json")
-            self.send_header("Content-Length",str(len(reply.stdout)))
+            self.send_header("Content-Length",str(len(body)))
             self.end_headers()
-            self.wfile.write(reply.stdout)
+            self.wfile.write(body)
 
         def do_GET(self):
             self.send_error(405)
@@ -596,7 +647,8 @@ def supervise(mode, harness, model, grant, image, options):
         try:
             ident = start_worker(docker,cid,holder)
             env = base_environment(harness)
-            with (codex_endpoint(docker,ident) if harness=="codex" else nullcontext((None,None))) as (url,token):
+            with (codex_endpoint(docker,ident,Path(grant).parent/"tool-outage.json") if harness=="codex"
+                  else nullcontext((None,None))) as (url,token):
                 if token:
                     env.update(CODEX_EXEC_SERVER_URL="none",PROCESS_WORKER_MCP_TOKEN=token)
                 director = mode=="director"

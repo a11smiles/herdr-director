@@ -37,8 +37,26 @@ def overturned_reviews(state,issue):
     return rejected,reviews
 
 
+def idle_closed(action):
+    """Whether this review turn was ended undelivered because its worker sat idle."""
+    return bool(action and action.get("status")=="settled" and action.get("disposition")=="interrupted"
+                and action.get("idleClosed") and action.get("stage") in ("plan","conformance","qa"))
+
+
+def outage_turns(state,issue,stage):
+    """Turns of this stage that ended undelivered while the worker's workspace tool was failing."""
+    return sum(1 for key in state.get("stages",{}).get(f"{issue}/{stage}",[])
+               if (state.get("actions",{}).get(key,{}).get("idleClosed") or {}).get("toolOutage"))
+
+
 def refunded_turns(state,issue,stage):
-    """Turns of this stage that do not count against its limit, because a finding they served was overturned.
+    """Turns of this stage that do not count against its limit: those spent on a finding the process overturned, and
+    those lost to an outage of the workspace tool."""
+    return overturned_turns(state,issue,stage)+outage_turns(state,issue,stage)
+
+
+def overturned_turns(state,issue,stage):
+    """Turns of this stage spent on a finding that was overturned.
 
     The overturned rejection and the review that overturned it are refunded to their review stage. The development
     turn that answered an overturned finding without a change is refunded to development."""
@@ -279,6 +297,11 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
     identity_fields += extra
     identity=json.dumps(identity_fields,separators=(",",":"))
     action_id = hashlib.sha256(identity.encode()).hexdigest()
+    while idle_closed(state["actions"].get(action_id)):
+        # A turn ended because its worker sat idle is followed by a new turn for the same cause.
+        identity_fields.append(action_id)
+        identity=json.dumps(identity_fields,separators=(",",":"))
+        action_id = hashlib.sha256(identity.encode()).hexdigest()
     if action_id in state["actions"]:
         return state["actions"][action_id]
     from .directions import require_released
