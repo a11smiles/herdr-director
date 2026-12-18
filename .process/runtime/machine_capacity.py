@@ -104,8 +104,11 @@ class MachineJournal:
             # Nor does a worker for an issue whose team is already seated: a project that went over its cap, as when
             # a parked Task resumes, still finishes the teams it has. Only a new team waits for a free slot.
             teamed = teamed_issues(current)
+            # A lead seats a new team, unless its registered Task already holds the slot: a Task whose lead was
+            # interrupted keeps its slot, and its replacement lead is what lets it finish and free that slot.
+            held = occupied_issues(dict(current or {},actions={}),())
             seating = any(type(row.get("issue")) is int and row.get("stage") not in BESIDE_TEAMS
-                          and (row.get("stage")=="issue-team" or row["issue"] not in teamed) for row in claimed)
+                          and row["issue"] not in (held if row.get("stage")=="issue-team" else teamed) for row in claimed)
             if next_slots.keys() - prior.keys() or claiming:
                 cap, live = self.observe()
                 if type(cap) is not int or cap < 1:
