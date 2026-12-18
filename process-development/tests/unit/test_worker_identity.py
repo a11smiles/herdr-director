@@ -147,7 +147,7 @@ class VariableTests(unittest.TestCase):
     def test_a_claude_supervisor_starts_in_the_selected_credential_scope_and_other_harnesses_are_left_alone(self):
         chosen = lambda: ("second", "/a/b")
         self.assertEqual(supervisor_variables("claude", found=chosen),
-                         ["CLAUDE_SECURESTORAGE_CONFIG_DIR=/a/b", "DIRECTOR_IDENTITY=second"])
+                         ["CLAUDE_CONFIG_DIR=/a/b", "CLAUDE_SECURESTORAGE_CONFIG_DIR=/a/b", "DIRECTOR_IDENTITY=second"])
         self.assertEqual(supervisor_variables("claude", found=lambda: (None, None)), ["CLAUDE_SECURESTORAGE_CONFIG_DIR="])
         self.assertEqual(supervisor_variables("claude", found=lambda: None), [])
         self.assertEqual(supervisor_variables("codex", found=chosen), [])
@@ -186,9 +186,9 @@ class VariableTests(unittest.TestCase):
                 (grant/"hosted-brief.txt").unlink(missing_ok=True)
                 command = governed_command({"harness": harness, "hostedWorker": True}, worker, image, grant)
                 if harness == "claude":
-                    self.assertEqual(command[:3], ["/usr/bin/env", "CLAUDE_SECURESTORAGE_CONFIG_DIR="+folder,
-                                                   "DIRECTOR_IDENTITY=second"])
-                    self.assertTrue(Path(command[5]).samefile(kit/"runtime/hosted_worker.py"))
+                    self.assertEqual(command[:4], ["/usr/bin/env", "CLAUDE_CONFIG_DIR="+folder,
+                                                   "CLAUDE_SECURESTORAGE_CONFIG_DIR="+folder, "DIRECTOR_IDENTITY=second"])
+                    self.assertTrue(Path(command[6]).samefile(kit/"runtime/hosted_worker.py"))
                 else:
                     self.assertNotIn("CLAUDE_SECURESTORAGE_CONFIG_DIR="+folder, command)
 

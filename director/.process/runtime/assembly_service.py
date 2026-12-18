@@ -307,12 +307,17 @@ class AssemblyService:
             try:
                 progressed = self.future.result()
             except Exception as error:
-                print("Train build pending",*failure_words(error),file=sys.stderr,flush=True)
+                # The same failure is tried again each minute and said once, until it changes or the build moves on.
+                words = failure_words(error)
+                if words != getattr(self,"said",None):
+                    print("Train build pending",*words,file=sys.stderr,flush=True)
+                self.said = words
                 progressed = False
             self.future = None
             if not progressed:
                 self.next_at = time.monotonic()+60
                 return
+            self.said = None
         self.future = self.pool.submit(run_train_step,self.enabled,self.advance)
 
     def close(self):

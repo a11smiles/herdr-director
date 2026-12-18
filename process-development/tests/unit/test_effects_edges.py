@@ -73,7 +73,7 @@ class SendReservedTests(unittest.TestCase):
             deliver(store, issue, "plan", "c", 1, lambda _: None)
         return next(iter(store.state["actions"]))
 
-    def test_claims_are_epoch_fenced_retried_and_failed_launches_close_the_final_ordinal(self):
+    def test_claims_are_epoch_fenced_retried_and_a_failed_launch_never_closes_a_stage(self):
         store = ConflictingStore()
         action_id = self.reserved(store)
         with self.assertRaisesRegex(Refused, "another owner epoch"):
@@ -95,7 +95,7 @@ class SendReservedTests(unittest.TestCase):
             raise NotDelivered("x")
         with self.assertRaisesRegex(Refused, "conflicts with the recorded worker identity"):
             send_reserved(store, action_id, 1, lost)
-        # The fifth failed attempt hands the task to its owner for a decision.
+        # A launch that never started is no turn, even as a stage's fifth: the Task keeps its stage and nobody is asked.
         store = ConflictingStore()
         action_id = self.reserved(store)
         store.state["tasks"] = {"10": dict(stage="plan", active=action_id)}
@@ -108,9 +108,10 @@ class SendReservedTests(unittest.TestCase):
         with patch("kit.runtime.reviews.assign_review") as assign, self.assertRaises(NotDelivered):
             send_reserved(store, action_id, 1, refused)
         task = store.state["tasks"]["10"]
-        self.assertEqual((task["stage"], task["exhaustedLaunch"], task["active"], task["reviewStop"], task["reviewPermit"]),
-                         ("owner-decision", action_id, None, "s", "p"))
-        self.assertEqual(assign.call_count, 2)  # one per journal attempt
+        self.assertEqual((task["stage"], "exhaustedLaunch" in task, task["active"], task["reviewStop"], task["reviewPermit"]),
+                         ("plan", False, None, "s", "p"))
+        assign.assert_not_called()
+        self.assertEqual(store.state["actions"][action_id]["launchError"], "x")
         busy = ConflictingStore()
         action_id = self.reserved(busy)
 

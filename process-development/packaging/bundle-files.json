@@ -232,6 +232,7 @@
   "runtime/product_questions.py",
   "runtime/owner_park.py",
   "runtime/owner_stop.py",
+  "runtime/places.py",
   "runtime/carried_checks.py",
   "runtime/gate_findings.py",
   "runtime/idle_worker.py",

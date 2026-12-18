@@ -79,6 +79,7 @@ class Harness(unittest.TestCase):
                        patch.object(hosted_worker.subprocess, "Popen", popen),
                        patch.object(hosted_worker.subprocess, "run", run),
                        patch.object(hosted_worker, "await_worker_tool"),
+                       patch.object(hosted_worker, "claude_binary", lambda *a, **k: "/home/user/.local/bin/claude"),
                        patch.object(hosted_worker, "codex_endpoint", endpoint),
                        patch("sys.stdin", Mock(isatty=lambda: tty))]
             for p in patches:
@@ -99,7 +100,7 @@ class SuperviseTests(Harness):
                 status, plan, seen = self.supervise("worker", harness, run_status=0)
                 self.assertEqual(status, 0)
                 run = plan["runs"][0]
-                self.assertEqual(run["args"][0], harness)
+                self.assertEqual(Path(run["args"][0]).name, harness)
                 self.assertIn("--model", run["args"])
                 metrics = plan["spawned"][0]
                 self.assertEqual(metrics.args[0], "node")
