@@ -421,6 +421,22 @@ class PromotionService:
                     or (current.get("next") in {"screen-promotion-inventory","verify-promotion-exemptions"}
                         and "included" not in current))
 
+    def carry_threads(self,run,candidate,fence):
+        """Hand the train's open review threads to the backlog before the merge is inspected; the step itself never
+        stops the train."""
+        from .train_threads import carry_review_threads,FAILURES
+        try:
+            train = run.observation["train"]
+            carried = carry_review_threads(self.cfg,self.store,run.binding,train,read_record(run.binding,train)["included"],fence)
+        except FAILURES as error:
+            print("Train review threads pending",type(error).__name__,*([str(error)[:400]] if isinstance(error,Refused) else []),
+                  file=sys.stderr,flush=True)
+            return candidate
+        updated = {key:value for key,value in candidate.items() if key!="carriedThreads"}
+        if carried:
+            updated["carriedThreads"] = carried
+        return updated
+
     def publish_train(self,run,candidate):
         """Rebuild or finish the train under a fence that proves the slot was not lost before publication."""
         seam,state,saved = run.seam,run.state,run.saved
@@ -436,6 +452,8 @@ class PromotionService:
                 run.observation,run.preparation = promotion_rebuild.rebuild(run.binding,run.slot,run.observation,candidate,
                     storage,self.cfg["workerImage"],run.lock.fileno(),seam.screen,seam.observe,fence,record=read_record)
             else:
+                if candidate["next"]=="merge-verified-train":
+                    candidate = self.carry_threads(run,candidate,fence)
                 run.observation,run.preparation,run.report = promotion_finish.finish(run.binding,run.observation,run.slot,
                     candidate,state,storage,run.lock.fileno(),read_record,seam.observe,fence,self.provenance)
         except ReviewEvidenceChanged:

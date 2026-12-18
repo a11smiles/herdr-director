@@ -457,14 +457,15 @@ def check_scanning(number, slug,head=None,allow_billing=False):
     return scanning_problems(number,slug,head,checks,allow_billing)
 
 
-def scanning_problems(number,slug,head,checks,allow_billing=False):
+def scanning_problems(number,slug,head,checks,allow_billing=False,threads=True):
     problems = check_problems(checks)
     failed = {c["name"] for c in checks if SCANNING.fullmatch(str(c.get("name"))) and c.get("bucket")=="fail"}
     if allow_billing and failed:
         exempt = billing_disabled(slug,head,failed,gh)
         problems = check_problems([dict(c,bucket="pass") if c["name"] in exempt and c["bucket"]=="fail" else c for c in checks])
     problems += alert_problems(gh("api", "repos/%s/code-scanning/alerts?ref=refs/pull/%s/head&state=open" % (slug, number)))
-    return problems + thread_problems(review_threads(number, slug))
+    # A train carries its review threads to the backlog, so its check reading leaves them out.
+    return problems + (thread_problems(review_threads(number, slug)) if threads else [])
 
 
 def classify_checks(checks):

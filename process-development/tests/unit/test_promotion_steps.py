@@ -106,6 +106,25 @@ class PublicationTests(StepCase):
         self.assertEqual((run.preparation, run.report), (finished[1], "report"))
         self.assertEqual(finish.call_args.args[:3], (run.binding, self.observation, SLOT))
 
+    def test_the_merge_step_first_hands_open_review_threads_to_the_backlog_and_a_failed_hand_off_never_stops_it(self):
+        candidate = dict(next="merge-verified-train", carriedThreads=["old"])
+        finished = (self.observation, None, "report")
+        record = Mock(return_value=dict(included=[dict(pr=3, issue=7)]))
+        for name, carry, expected in (("recorded", Mock(return_value=["t1"]), dict(next="merge-verified-train", carriedThreads=["t1"])),
+                                      ("none open", Mock(return_value=[]), dict(next="merge-verified-train")),
+                                      ("unreadable", Mock(side_effect=Refused("GitHub returned incomplete review threads")), candidate)):
+            run = self.run_for()
+            with self.subTest(name), patch.object(promotion.promotion_finish, "finish", return_value=finished) as finish, \
+                    patch.object(promotion, "read_record", record), \
+                    patch("kit.runtime.train_threads.carry_review_threads", carry):
+                self.assertTrue(self.service.publish_train(run, candidate))
+                self.assertEqual(finish.call_args.args[3], expected)
+                self.assertEqual(carry.call_args.args[3:5], (self.train, [dict(pr=3, issue=7)]))
+        with patch.object(promotion.promotion_finish, "finish", return_value=finished), \
+                patch("kit.runtime.train_threads.carry_review_threads") as carry:
+            self.assertTrue(self.service.publish_train(self.run_for(), dict(next="publish-final-description")))
+            carry.assert_not_called()
+
     def test_changed_review_evidence_restarts_preparation_unless_the_train_has_merged(self):
         changed = dict(branch="train/x", train=dict(self.train, head="c" * 40))
         run = self.run_for(observe=Mock(return_value=changed), prepare=Mock(return_value=dict(next="refresh-train-assembly")))

@@ -191,7 +191,7 @@ def current_train_checks(binding, train, run=subprocess.run, *, member=False):
     if failed:
         raise TrainRejected("failed hosted checks: "+", ".join(failed))
     if scanning:
-        if gate["scanning_problems"](str(train["pr"]),binding["slug"],train["head"],checks):
+        if gate["scanning_problems"](str(train["pr"]),binding["slug"],train["head"],checks,threads=False):
             return False
     return bool(checks) and all(row["bucket"] in (("pass",) if gate["SCANNING"].fullmatch(row["name"])
                                                   else gate["PASSING_CHECKS"]) for row in checks)
@@ -245,14 +245,14 @@ def require_verified_provenance(train,prepared,storage):
         raise Refused("the final provenance evidence differs from the train at merge time")
 
 
-def inspect_open_train(binding,branch,train):
-    """The hosted train exactly as reviewed: open, on its branch, unedited, with no open threads or conflicts."""
+def inspect_open_train(binding,branch,train,carried=()):
+    """The hosted train exactly as reviewed: open, on its branch, unedited and free of conflicts. A review thread
+    never rejects it: `uncarried` lists the open threads the backlog does not hold yet."""
     pull = inspect_pull(binding,train["pr"],train["head"],include_body=True,promotion=True)
     if (pull["state"]!="OPEN" or pull["base"]!=binding["branch"] or pull["headBranch"]!=branch
             or hashlib.sha256(pull["body"].encode()).hexdigest()!=train["body"]):
         raise ReviewEvidenceChanged("the hosted train changed after provenance review")
-    if pull["unresolved"]:
-        raise TrainRejected("train has unresolved review threads")
+    pull["uncarried"] = [row["thread"] for row in pull["unresolved"] if row["thread"] not in carried]
     if pull.get("mergeable")=="CONFLICTING" or pull["mergeState"]=="DIRTY":
         raise TrainRejected("train conflicts with the default branch")
     return pull
@@ -276,7 +276,10 @@ def promote_verified(binding,observation,prepared,storage,lock,*,run=subprocess.
         if git(source["root"],"rev-parse","HEAD")!=train["base"]:
             raise ReviewEvidenceChanged("default branch advanced before the merge")
         branch = observation["branch"]
-        pull = inspect_open_train(binding,branch,train)
+        pull = inspect_open_train(binding,branch,train,prepared.get("carriedThreads",()))
+        if pull["uncarried"]:
+            # A thread opened since the last pass is recorded for the backlog on the next one; the merge waits for that.
+            return None
         if pull["draft"]:
             run(["gh","pr","ready",str(train["pr"]),"--repo",binding["slug"]],check=True,cwd=source["root"],
                 pass_fds=(lock,),text=True,capture_output=True,timeout=90)
