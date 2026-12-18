@@ -279,8 +279,32 @@ def teamed_issues(state):
     return issues
 
 
+def slot_queue(state):
+    """The Tasks released from a hold or a park that wait for a free team slot, longest wait first."""
+    rows=[(task["slotWait"],int(key)) for key,task in state.get("tasks",{}).items()
+          if task.get("slotWait") and task.get("stage") not in {"complete","done","owner-decision"}
+          and key not in state.get("landedTasks",{})]
+    return [issue for _,issue in sorted(rows)]
+
+
+def require_slot(state,occupied,cap,issue=None):
+    """Refuse a team slot beyond the cap. A released Task takes the next free slot in its turn, and no other new
+    Task takes a slot that a released Task is waiting for."""
+    from .broker import CapacityFull
+    queue=slot_queue(state)
+    free=cap-len(occupied)
+    if issue in queue:
+        if queue.index(issue)>=free:
+            raise CapacityFull("project issue cap reached: the Task waits for the next free team slot")
+    elif issue not in occupied and free-len(queue)<=0:
+        raise CapacityFull("project issue cap reached")
+
+
 def occupied_issues(state, terminals):
     from .owner_park import parked
+    # A released Task that waits for a slot holds none, exactly like a parked one.
+    state=dict(state,tasks={key:dict(task,stage="owner-decision") if task.get("slotWait") else task
+                            for key,task in state.get("tasks",{}).items()})
     occupied=set(terminals)
     for key,task in state.get("tasks",{}).items():
         if ("slotEpoch" in task and task["slotEpoch"]==state.get("epoch") and

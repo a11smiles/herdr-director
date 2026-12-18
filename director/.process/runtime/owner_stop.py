@@ -106,7 +106,7 @@ def refundable(state,issue,task):
     own=task.get("ownerDecision") or {}
     last=stopping_action(state,issue,task)
     if (not last or last["stage"] not in ("conformance","qa") or last.get("disposition")!="exhausted" or not last.get("finding")
-            or task.get("gateDecision") or task.get("exhaustedLaunch") or own.get("held") or own.get("waitsOn") or last_turn(state,last)
+            or task.get("gateDecision") or task.get("exhaustedLaunch") or own.get("held") or own.get("waitsOn") or own.get("waitsOnTasks") or last_turn(state,last)
             or last["ordinal"]<5 or state.get("stages",{}).get(f"{issue}/{last['stage']}",[])[-1:]!=[last["id"]]):
         return None
     return last
@@ -206,7 +206,8 @@ def resume(state,issue,task):
             turns[stage]=max(turns.get(stage,0),used+5-base)
     if turns:
         task["ownerTurns"]=turns
-    task.update(stage=own.get("resume",own["stage"]),active=None,ownerReopened=reopened)
+    # A resumed Task waits for the next free team slot, ahead of any newly selected Task.
+    task.update(stage=own.get("resume",own["stage"]),active=None,ownerReopened=reopened,slotWait=int(time.time()))
     task.pop("exhaustedLaunch",None)
     task.pop("spentStage",None)
     state.get("reviewAssignments",{}).pop(own["receipt"],None)

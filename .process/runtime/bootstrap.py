@@ -182,7 +182,8 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
     if channel.enabled() and selected is None and ongoing and all(r.get("terminal") for r in ongoing):
         cap,live=channel.broker.capacity()
         from .director import occupied_issues
-        if all(r["terminal"] in live for r in ongoing) and len(occupied_issues(state,live))<cap:
+        from .director import slot_queue
+        if all(r["terminal"] in live for r in ongoing) and len(occupied_issues(state,live))+len(slot_queue(state))<cap:
             ongoing=[]
     if not channel.enabled():
         action=dict(next="observe-project-hold")
