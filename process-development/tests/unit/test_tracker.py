@@ -199,4 +199,5 @@ class TrackerTests(unittest.TestCase):
         for pages in ([self.page(1)], [self.page(1,"next"),self.page(1)],
                       [{"errors":[{"message":"unavailable"}]}], [self.page(1,"next"),self.page(2,count=3)]):
             with self.subTest(pages=pages), self.assertRaises(Refused):
-                status_queue(self.config,"Complete",read=Mock(side_effect=[{"id":"P"},*pages]))
+                # a count that moves between pages is read again from the start before it is refused
+                status_queue(self.config,"Complete",read=Mock(side_effect=[{"id":"P"},*pages]*4))

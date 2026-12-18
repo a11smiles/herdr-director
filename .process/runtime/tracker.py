@@ -54,7 +54,22 @@ def query(argv):
     return json.loads(result.stdout)
 
 
-def project_items(binding,query_text,read,extra=(),*,status=None):
+class BoardMoved(Refused):
+    """The board gained or lost an item between two pages of one read."""
+
+
+def project_items(binding,query_text,read,extra=(),*,status=None,tries=4):
+    # The process files and closes issues while it reads the board, so a count that moves between pages is ordinary:
+    # the read starts over instead of ending the pass that asked for it.
+    for attempt in range(tries):
+        try:
+            return board_pages(binding,query_text,read,extra,status=status)
+        except BoardMoved:
+            if attempt==tries-1:
+                raise
+
+
+def board_pages(binding,query_text,read,extra=(),*,status=None):
     tracker = binding["project"]["tracker"]
     if tracker["kind"] != "github-project" or type(tracker["number"]) is not int or tracker["number"] < 1:
         raise Refused("invalid GitHub Project registration")
@@ -85,7 +100,7 @@ def project_items(binding,query_text,read,extra=(),*,status=None):
         if count is None:
             count = items["totalCount"]
         if type(count) is not int or count < 0 or items["totalCount"] != count or not isinstance(items["nodes"],list):
-            raise Refused("Project changed during pagination")
+            raise BoardMoved("Project changed during pagination")
         for row in items["nodes"]:
             item_id = row["id"]
             if not isinstance(item_id,str) or not item_id or item_id in seen:

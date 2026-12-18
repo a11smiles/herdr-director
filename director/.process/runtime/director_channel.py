@@ -11,6 +11,8 @@ import tempfile
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+
+from .journal import Conflict
 from datetime import date
 
 from .dispatch import Refused, BudgetExhausted
@@ -177,7 +179,9 @@ def where(error):
     import traceback
     frames = traceback.extract_tb(error.__traceback__)
     place = f"{Path(frames[-1].filename).name}:{frames[-1].lineno} {frames[-1].name}" if frames else "no traceback"
-    return f"{str(error)[:300]!r} at {place}"
+    # The callers too: every journal write ends in the same innermost frame, and only the path tells them apart.
+    path = " < ".join(f"{Path(frame.filename).name}:{frame.lineno} {frame.name}" for frame in reversed(frames[-5:-1]))
+    return f"{str(error)[:300]!r} at {place}" + (f" (from {path})" if path else "")
 
 
 class DirectorCall:
@@ -196,6 +200,21 @@ def seat_failure(error):
     if isinstance(error,Refused):
         return text or type(error).__name__
     return "its team could not be launched: "+type(error).__name__+(" "+text if text else "")
+
+
+def past_conflicts(step,*,tries=4,said=None):
+    """Run one step of a selection pass again when another writer changed the journal under it.
+
+    The journal has many writers. A pass that reads it, measures for a while and then writes loses that race often;
+    losing it is no reason to drop the pass and leave the free seats empty for another minute."""
+    for attempt in range(tries):
+        try:
+            return step()
+        except Conflict as error:
+            if attempt==tries-1:
+                raise
+            (said or (lambda text:print(text,file=sys.stderr,flush=True)))(
+                f"Selection step repeated ({attempt+2} of {tries}): the journal changed under it, {where(error)}")
 
 
 def unselected(action):
@@ -617,7 +636,8 @@ class DirectorChannel:
             refused=[]
             while True:
                 skipped={issue for issue,_ in refused}
-                result=register_selected(self.cfg,self.store,binding,queue,frozenset(claimed)|skipped,epoch,enabled,**options)
+                result=past_conflicts(lambda:register_selected(self.cfg,self.store,binding,queue,frozenset(claimed)|skipped,
+                                                               epoch,enabled,**options))
                 if own:
                     self.report_open_iterations(binding,queue,result,claimed)
                 if result["next"]!="resume-existing-pr":

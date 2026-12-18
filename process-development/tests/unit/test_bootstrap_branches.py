@@ -169,6 +169,7 @@ class FirstActionRouteTests(BootstrapFixture):
         self.store.state["actions"] = {"x": dict(id="x", status="reserved", transport="not-sent", stage="refinement",
                                                  terminal=None)}
         self.channel.recover_delivery = Mock(side_effect=lambda row: dict(row, transport="sent"))
+        self.broker.capacity.return_value = (1, ["t1"])  # every seat taken: the pass waits on what is out
         with patch.object(bootstrap, "find_launch", return_value=None), \
                 patch.object(bootstrap, "terminal_identity", return_value=("x", None)):
             action = self.start()["action"]
@@ -182,6 +183,18 @@ class FirstActionRouteTests(BootstrapFixture):
             action = self.start(clock=lambda: 125)["action"]
         self.assertEqual(action, dict(next="reconcile-existing-stage", issue=5, stage="development"))
         self.assertEqual(self.store.state["directorBootstrap"]["wakeAt"], 180)
+        with self.subTest("with a seat free, neither an unsent turn nor a waiting Task holds selection back"):
+            self.broker.capacity.return_value = (3, ["t1"])
+            self.store.state.pop("directorBootstrap", None)
+            self.store.state["actions"] = {"x": dict(id="x", status="reserved", transport="not-sent", stage="refinement",
+                                                     terminal=None)}
+            self.channel.recover_delivery = Mock(side_effect=RuntimeError("launch failed"))
+            with patch.object(bootstrap, "recovery_owns_stage", return_value=False):
+                self.assertEqual(self.start(clock=lambda: 125)["action"]["next"], "no-eligible-task")
+            self.channel.recover_delivery.assert_called_once()
+            self.channel.select.assert_called_once()
+            self.channel.select.reset_mock()
+            self.store.state["actions"] = {}
         with self.subTest("a Task parked for its owner never holds the Director back from new work"):
             self.store.state.pop("directorBootstrap", None)
             self.store.state["tasks"]["5"].update(stage="owner-decision", ownerDecision=dict(receipt="r"))
