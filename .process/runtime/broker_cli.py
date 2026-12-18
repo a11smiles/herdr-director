@@ -301,9 +301,9 @@ def destination(config,store,stage):
         directions=effective(config,state,action["issue"],action["stage"]+"/"+action["id"])
         if directions:
             brief+="\nRead the applicable owner instructions in /run/process-grant/directions.json."
-            from .question_hold import SCOPE,SCOPE_REPORT
+            from .question_hold import SCOPE,scope_note
             if any(isinstance(row.get("scope"),dict) and row["scope"].get("action")==SCOPE for row in directions):
-                brief+="\n"+SCOPE_REPORT
+                brief+="\n"+scope_note(state,action["issue"])
         if action.get("interruptedWork"):
             brief+="\nResume the previous developer's scoped work from /run/process-grant/interrupted-work.tar. Read its manifest and compare the files with the approved plan before committing. Keep the required tests, attribution and review gates."
         source = source_for(config, state, action["issue"])

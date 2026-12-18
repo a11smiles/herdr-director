@@ -40,6 +40,10 @@ OWNERS={
     "exemptions":"decision: the delivery-gate decision (gate_findings.stalled)",
 }
 FINDING_GATES=("checks","threads")
+# Stages that already own a published Task's failed gates, or wait on a decision about them.
+SETTLED_STAGES=frozenset(("publish-task-pr","verify-task-completion","development","recover-development","complete",
+                          "owner-decision","adjudicate-delivery-gate","adjudicate-review-scope"))
+TEST_FILE=re.compile(r"(?:FAIL|FAILED|ERROR)[: ]+([\w@./-]+\.[A-Za-z]{1,5})(?=$|[\s:(])")
 ANSI=re.compile(r"(?:\x1b|\^\[)\[[0-9;]*[A-Za-z]")
 STAMP=re.compile(r"^﻿?[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z ")
 MARKER=re.compile(r"fail|error|●|✕|✗|\bnot ok\b|traceback|panicked|exception",re.IGNORECASE)
@@ -137,6 +141,47 @@ def failed_checks(binding,head,*,read=None,log=job_log):
     return found
 
 
+def changed_files(binding,pr,*,read=None):
+    """The paths the pull request changes, or None when the host does not say."""
+    if read is None:
+        from .tracker import query as read
+    try:
+        return [row["path"] for row in read(["pr","view",str(pr),"--repo",binding["slug"],"--json","files"])["files"]]
+    except (Refused,KeyError,TypeError):
+        return None
+
+
+def outside_diff(row,files):
+    """Whether every test file a failed check names is one the pull request does not change. Such a failure is
+    more often the default branch or a loaded runner than the Task's change, so it is run again first."""
+    named={match.group(1) for line in row.get("failing",[]) for match in [TEST_FILE.search(line)] if match}
+    if not named or files is None:
+        return False
+    return not any(path==name or path.endswith("/"+name) for name in named for path in files)
+
+
+def running(binding,head,*,read=None):
+    """Whether a hosted check is still running on `head`."""
+    if read is None:
+        from .tracker import query as read
+    pages=read(["api","--paginate","--slurp",f"repos/{binding['slug']}/commits/{head}/check-runs?per_page=100"])
+    return any(row.get("status")!="completed" for page in pages for row in page.get("check_runs",[]))
+
+
+def parked(state,task):
+    """Whether a Task sits in a stage the completion check does not visit while its recorded check still says the
+    published head failed a gate this module owns. Such a Task is routed from where it is: a review or handoff of
+    the same head cannot change what the hosted check said."""
+    check=task.get("completionCheck") or {}
+    published=task.get("publication") or {}
+    artifact=state.get("actions",{}).get(task.get("artifact")) or {}
+    owed=check.get("next")=="resolve-task-gates" or (check.get("next")=="await-task-checks" and check.get("rerun"))
+    return bool(owed and task.get("stage") not in SETTLED_STAGES and not task.get("active") and published.get("pr")
+                and not published.get("merged") and check.get("head")==published.get("head")==artifact.get("head")
+                and any(name in FINDING_GATES for name in check.get("failed",[]))
+                and not (task.get("gateCorrection") or task.get("correction") or task.get("gateDecision")))
+
+
 def rerun_failed(slug,run_id,*,run=subprocess.run):
     reply=run(["gh","api","-X","POST",f"repos/{slug}/actions/runs/{run_id}/rerun-failed-jobs"],text=True,
               capture_output=True,stdin=subprocess.DEVNULL,timeout=90)
@@ -170,6 +215,12 @@ def instruction(checks,threads,branch):
                      +". The failing lines of each log are under checks in correction.json. Reproduce the failure "
                      "with the project's own command, fix its cause in the code or its tests, and run the project's "
                      "full checks before you commit.")
+        outside=[row["name"] for row in checks if row.get("outside")]
+        if outside:
+            parts.append(f"The test that failed in {', '.join(outside)} is in a file your pull request does not change, "
+                         f"and it failed again each time the check was run again. It may be failing on {branch} itself: "
+                         f"merge the current {branch} into your head first, as a merge commit, and run the test again. "
+                         "Change the code or the test only if it still fails after that merge.")
     if threads:
         parts.append("The pull request has review comments nobody resolved, listed under threads in correction.json "
                      "with their file and line. Change the code where a comment is right, and leave it as it is where "
@@ -190,7 +241,7 @@ def summary(packet):
 
 
 def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun_failed,comments=thread_comments,
-          reran=None):
+          reran=None,files=changed_files):
     """The journal changes for a Task whose completion check failed on hosted checks or review threads: wait on a
     re-run, return to development with the finding, or go to the delivery-gate decision once its corrections are
     spent. None when neither gate failed or the Task already has a correction in hand."""
@@ -205,8 +256,12 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
     checks=[]
     if "checks" in failed:
         rows=measure(binding,head)
-        again=[row for row in rows if not row["real"] and row.get("run") and (row.get("attempt") or 1)<=RERUNS]
-        if again and not any(row["real"] for row in rows):
+        changed=files(binding,published.get("pr")) if any(row["real"] for row in rows) else None
+        for row in rows:
+            row["outside"]=bool(row["real"] and outside_diff(row,changed))
+        again=[row for row in rows if (not row["real"] or row["outside"]) and row.get("run")
+               and (row.get("attempt") or 1)<=RERUNS]
+        if again and not any(row["real"] and not row["outside"] for row in rows):
             for run_id,attempt in sorted({(row["run"],row.get("attempt") or 1) for row in again}):
                 if reran is None or (run_id,attempt) not in reran:
                     rerun(binding["slug"],run_id)
@@ -214,8 +269,10 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
                         reran.add((run_id,attempt))
             return dict(completionCheck=dict(next="await-task-checks",head=head,pr=published.get("pr"),
                                              checks=sorted(row["name"] for row in again),
-                                             rerun=sorted({row["run"] for row in again})))
-        checks=[{key:row[key] for key in ("name","conclusion","url","step","failing","excerpt")} for row in rows]
+                                             rerun=sorted({row["run"] for row in again}),
+                                             failed=result.get("failed",[]),evidence=result.get("evidence"),
+                                             outside=sorted(row["name"] for row in again if row["outside"])))
+        checks=[{key:row[key] for key in ("name","conclusion","url","step","failing","excerpt","outside")} for row in rows]
     threads=[]
     if "threads" in failed and result.get("evidence"):
         try:
@@ -323,5 +380,6 @@ def announce(issue,changes,storage,out=None):
         print(f"Task #{issue} delivery gates go to a decision: {changes['gateDecision']['reason']}",file=out,flush=True)
     elif (changes.get("completionCheck") or {}).get("rerun"):
         check=changes["completionCheck"]
-        print(f"Task #{issue} hosted check run again (no failure in its log): {', '.join(check['checks'])}",
-              file=out,flush=True)
+        why=("its failing test is in a file the pull request does not change" if check.get("outside")
+             else "no failure in its log")
+        print(f"Task #{issue} hosted check run again ({why}): {', '.join(check['checks'])}",file=out,flush=True)

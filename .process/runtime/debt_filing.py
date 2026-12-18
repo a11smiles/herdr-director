@@ -97,6 +97,16 @@ def observe_filing_exit(cfg, store, observed, enabled, *, read=launch_info, cloc
     action = state["actions"][receipt]
     if not action.get("filingExitConfirmed"):
         info = read(receipt, worker_launch_parent(state, receipt), cfg["worktree"])
+        since = observed.get("sendClaimedAt") or observed.get("reservedAt")
+        if (info is None and since is not None and int(clock()) >= since + GONE_AFTER
+                and not (outbox / "settle.json").exists() and enabled()):
+            # No terminal carries this session any more and it submitted nothing: it can never settle by itself. Its
+            # turn ends so that it stops holding a filing slot, and the next turn starts.
+            release_worker_grant(outbox.parent, cfg["project"], receipt)
+            action.update(status="settled", disposition="exhausted" if observed["ordinal"] >= 5 else "interrupted",
+                          terminalGone=True)
+            store.append(tip, state)
+            return
         if idle_past_bound(cfg, observed, info, outbox, int(clock())) and enabled():
             # An idle session is never left open: the turn ends, its terminal closes and the next turn starts.
             for verb in ("kill", "rm"):
@@ -136,12 +146,21 @@ def close_unfiled(store,identity,item,reason):
 
 
 FILING_SESSIONS=2
+GONE_AFTER=300
 
 
 def filing_sessions(state):
     """The backlog-filing sessions of this project that have not settled."""
     return sum(1 for row in state.get("actions",{}).values()
                if row.get("stage")=="backlog-filing" and row.get("status")!="settled")
+
+
+def answer_filing_waits(state):
+    """Whether work an owner's answer needs still waits for its filing session: debt filings start after it."""
+    busy={row.get("cause") for row in state.get("actions",{}).values()
+          if row.get("stage")=="backlog-filing" and row.get("status")!="settled"}
+    return any(item.get("answerScope") and item["status"]=="awaiting-architect" and identity not in busy
+               for identity,item in state.get("incidentalFindings",{}).items())
 
 
 def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_context):
@@ -169,7 +188,7 @@ def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_c
             return
     # Filing sits beside the issue teams and never waits for a delivery slot; its own bound keeps a burst of
     # findings from opening a session each. A finding past the bound starts when an earlier filing settles.
-    if filing_sessions(state)>=FILING_SESSIONS:
+    if filing_sessions(state)>=FILING_SESSIONS or (not item.get("answerScope") and answer_filing_waits(state)):
         return
     storage=Path(cfg["witness"]).with_suffix(".incidental-evidence")
     packet=dict(finding=identity,observation=json.loads(read_plan(storage,item["digest"])),
@@ -198,8 +217,8 @@ def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_c
     def admit(live,*args):
         if not enabled() or live["owner"]!=state["owner"] or live["incidentalFindings"].get(identity)!=item:
             raise Refused("backlog assignment lost its receipt or owner")
-        if filing_sessions(live)>=FILING_SESSIONS:
-            raise Refused("two backlog filings are already open")
+        if filing_sessions(live)>=FILING_SESSIONS or (not item.get("answerScope") and answer_filing_waits(live)):
+            raise Refused("two backlog filings are already open, or an owner's answer waits for its filing")
         action=reserve(live,*args)
         action["evidence"]=evidence
         return action
@@ -486,7 +505,8 @@ class DebtService:
             except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
                 print("Product Question filing pending",identity,type(error).__name__,*([str(error)] if isinstance(error,Refused) else []),
                       file=sys.stderr,flush=True)
-        for identity,item in state.get("incidentalFindings",{}).items():
+        # Work an owner's answer needs is filed ahead of debt: a held Task waits on it.
+        for identity,item in sorted(state.get("incidentalFindings",{}).items(),key=lambda row:not row[1].get("answerScope")):
             if item["status"]=="filed":
                 continue
             binding=project_binding(self.cfg["worktree"])
