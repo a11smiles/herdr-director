@@ -53,7 +53,8 @@ def verify_filing(packet,action,spec,outcome):
                 or not reason.strip() or "\n" in reason.strip() or len(reason)>400):
             raise Refused("a finding closed without a filing needs its identity and a one-line reason in notFiled")
         return
-    if packet.get("answerScope"):
+    if packet.get("answerScope") and not (packet["answerScope"]["requirement"].get("full") and isinstance(spec,dict)
+                                          and "requirement" in spec):
         from .question_hold import verify_scope
         return verify_scope(packet,action,spec,outcome)
     if outcome!="approved" or not isinstance(spec,dict) or set(spec)!={"finding","feature","milestone","labels","requirement","tasks"}:

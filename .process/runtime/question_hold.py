@@ -253,7 +253,8 @@ SCOPE_REPORT=("When the owner's answer needs work outside this Task's written sc
               "process files that work as its own Task, links it as a blocker and holds this Task until it is delivered.")
 SCOPE_BRIEF=("Read /run/process-grant/packet.json and the project's issue templates. The product owner's answer in "
              "answerScope.answers needs work outside the written scope of the Task in answerScope.task; observation says "
-             "what is missing. First read answerScope.openTasks and answerScope.requirement.tasks: when an open Task "
+             "what is missing. First read answerScope.requirement.tasks, answerScope.shortlisted (the open Tasks closest "
+             "to the report, in full) and the titles of every open Task in answerScope.openTasks: when an open Task "
              "already covers the missing outcome, in any words, file nothing and submit settle approved <filing.json> "
              "holding finding, existing (that Task's number) and why (one line saying what in it covers the outcome). "
              "Otherwise write one Task for the missing outcome, to be filed under the Requirement in "
@@ -261,7 +262,10 @@ SCOPE_BRIEF=("Read /run/process-grant/packet.json and the project's issue templa
              "{title, body}. Use the normal Task body template with the layer and area the work belongs to and its "
              "observable acceptance criteria, quote the owner's answer and cite the Question and the Task. The broker "
              "computes placement and links the new Task as a blocker of the Task. Supply no iteration and no issue "
-             "numbers as blockers. When the answer needs nothing outside the Task after all, submit finding and "
+             "numbers as blockers. When answerScope.requirement.full is true that Requirement takes no more Tasks and is "
+             "never changed: submit instead finding, feature (answerScope.feature), milestone, labels including debt, "
+             "requirement {title, body} and tasks [{title, body}], each with one observable criterion and @requirement "
+             "for the new parent number in the Task bodies. When the answer needs nothing outside the Task after all, submit finding and "
              "notFiled, a one-line reason. Always settle: never stop to ask and never wait for a decision.")
 
 
@@ -270,9 +274,10 @@ def scope_report(state,issue,observation):
     return observation.get("title","").strip().casefold().startswith(SCOPE_MARK) and issue in answered_tasks(state)
 
 
-def scope_packet(cfg,state,binding,item,*,read=None):
+def scope_packet(cfg,state,binding,item,*,read=None,size=None):
     """What the filing session reads to place the missing work: the Question, the answer, the Task, its Requirement
     with its Tasks, and every open Task so that an existing one is reused."""
+    from .plans import read_plan
     from .product_questions import report_for
     if read is None:
         from .tracker import query as read
@@ -289,10 +294,27 @@ def scope_packet(cfg,state,binding,item,*,read=None):
             if (row.get("type") or {}).get("name")=="Task" and row["number"]!=issue]
     questions=[report_for(cfg,row) for row in state.get("productQuestions",{}).values()
                if int(row["issue"])==issue and row.get("answer")]
-    return dict(task=shown(read(["api",f"{base}/issues/{issue}"])),
-                requirement=dict(shown(parent),tasks=[dict(shown(row),state=row["state"]) for row in children]),
+    if size is None:
+        from .requirement_size import requirement_size as size
+    feature=read(["api",f"{base}/issues/{parent['number']}/parent"]).get("number")
+    report=json.loads(read_plan(Path(cfg["witness"]).with_suffix(".incidental-evidence"),item["digest"]))
+    close=shortlist(" ".join(str(value) for value in report.values()),opened)
+    return dict(task=shown(read(["api",f"{base}/issues/{issue}"])),feature=feature,
+                requirement=dict(shown(parent),full=bool(size(binding,parent["number"],adding="new")["overLimit"]),
+                                 tasks=[dict(shown(row),state=row["state"]) for row in children]),
                 questions=[dict(title=row["title"],body=row["body"]) for row in questions],
-                answers=answers_for(cfg,state,issue),openTasks=[shown(row,700) for row in opened])
+                answers=answers_for(cfg,state,issue),
+                openTasks=[dict(number=row["number"],title=row["title"]) for row in opened],
+                shortlisted=[shown(row,12000) for row in opened if row["number"] in close])
+
+
+def shortlist(text,tasks,limit=8):
+    """The open Tasks whose words overlap the report most: the session reads these in full and the rest by title."""
+    def words(value):
+        return {word for word in re.findall(r"[a-z0-9_/{}:.-]{4,}",(value or "").casefold())}
+    wanted=words(text)
+    scored=sorted(((len(wanted&words(row["title"]+" "+(row.get("body") or ""))),row["number"]) for row in tasks),reverse=True)
+    return {number for score,number in scored[:limit] if score}
 
 
 def verify_scope(packet,action,spec,outcome):
@@ -306,6 +328,8 @@ def verify_scope(packet,action,spec,outcome):
             raise Refused("existing must be the number of an open Task in answerScope.openTasks, with a one-line why")
         return
     task=spec.get("task")
+    if scope["requirement"].get("full"):
+        raise Refused("the Requirement is full: file a new Requirement with its Task, or name an existing Task")
     if (set(spec)!={"finding","milestone","labels","task"} or not isinstance(task,dict) or set(task)!={"title","body"}
             or any(not isinstance(task[key],str) or not task[key].strip() for key in task) or "\n" in task["title"].strip()
             or spec["milestone"] not in context["milestones"] or not isinstance(spec["labels"],list) or not spec["labels"]
@@ -330,6 +354,13 @@ def file_scope(cfg,store,binding,identity,enabled,*,write=None,child=None,link=N
     issue=int(item["issue"])
     if "notFiled" in spec:
         return close_unfiled(store,identity,item,spec["notFiled"])
+    if "requirement" in spec:
+        # The Task's Requirement is full: the work is filed under a new Requirement of the same Feature by the
+        # ordinary filing, and adopt_filed then makes its Tasks the blockers.
+        from .debt_filing import advance_filing
+        from .pull_review import review_checkout
+        with review_checkout(binding) as source:
+            return advance_filing(cfg,store,source,identity,enabled)
     number=spec.get("existing") or item.get("number")
     if not number:
         parent=read(["api",f"repos/{binding['slug']}/issues/{issue}/parent"])["number"]
@@ -340,20 +371,36 @@ def file_scope(cfg,store,binding,identity,enabled,*,write=None,child=None,link=N
                 number=(write or file_native)(source,identity,dict(milestone=spec["milestone"],labels=spec["labels"]),"Task",
                                              parent,spec["task"])
         change(store,snapshot,enabled,lambda state:not state["incidentalFindings"][identity].update(number=number))
-    try:
-        (link or edit)(binding,"blocked-by",issue,number)
-        refused=None
-    except Refused as error:
-        # The tracker links only Tasks of one Requirement. The Task's own record still names its blocker.
-        refused=str(error)
+    block_on(store,snapshot,enabled,binding,identity,issue,[number],link)
+    return number
+
+
+def block_on(store,snapshot,enabled,binding,identity,issue,numbers,link=None):
+    """Make the filed Tasks the held Task's blockers: on the tracker, and always in the Task's own record."""
+    refused=None
+    for number in numbers:
+        try:
+            (link or edit)(binding,"blocked-by",issue,number,answer=True)
+        except Refused as error:
+            refused=str(error)
     def record(state):
         task=state.get("tasks",{}).get(str(issue))
-        if task is not None and number not in task.get("answerBlockers",[]):
-            task["answerBlockers"]=[*task.get("answerBlockers",[]),number]
-        state["incidentalFindings"][identity].update(status="filed",number=number,**({"linkRefused":refused} if refused else {}))
+        if task is not None:
+            task["answerBlockers"]=[*task.get("answerBlockers",[]),*(n for n in numbers if n not in task.get("answerBlockers",[]))]
+        state["incidentalFindings"][identity].update(status="filed",blocking=numbers,**({"linkRefused":refused} if refused else {}))
+        if len(numbers)==1:
+            state["incidentalFindings"][identity]["number"]=numbers[0]
         return True
-    change(store,snapshot,enabled,record)
-    return number
+    return change(store,snapshot,enabled,record)
+
+
+def adopt_filed(store,snapshot,enabled,binding,link=None):
+    """A scope filing that went under a new Requirement, because the Task's own was full, blocks its Task too."""
+    done=False
+    for identity,item in snapshot.get("incidentalFindings",{}).items():
+        if item.get("answerScope") and item["status"]=="filed" and item.get("tasks") and "blocking" not in item:
+            done|=block_on(store,snapshot,enabled,binding,identity,int(item["issue"]),item["tasks"],link)
+    return done
 
 
 def task_blockers(state):
@@ -391,7 +438,7 @@ def declared_body(body,task):
     return body[:found.start(1)]+"\n"+names+"\n\n"+body[found.end(1):]
 
 
-def edit(binding,verb,task,question,*,text=None,run=subprocess.run):
+def edit(binding,verb,task,question,*,text=None,answer=False,run=subprocess.run):
     """Write through the project's registered issue editor: the blocked-by relationship, or a Question's text."""
     from .config import registered_program
     from .pull_review import review_checkout
@@ -399,7 +446,8 @@ def edit(binding,verb,task,question,*,text=None,run=subprocess.run):
         root=Path(source["root"])
         result=run([registered_program(source,"editIssue"),verb,str(task),str(question)],cwd=root,
                    **(dict(input=text) if text is not None else dict(stdin=subprocess.DEVNULL)),capture_output=True,text=True,timeout=300,
-                   env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)))
+                   env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root),
+                            **({"PROCESS_ANSWER_BLOCKER":f"{task}:{question}"} if answer else {})))
     if result.returncode:
         raise Refused(f"issue editor refused {verb} #{task} #{question}: "+" ".join((result.stderr or "").split())[:300])
 
@@ -559,10 +607,12 @@ class QuestionHolds(OwnerStops):
         _,state=self.store.read()
         if (not state or (state.get("owner") or {}).get("machine")!=self.cfg["machine"]
                 or not (waiting(state) or answered_tasks(state))):
+            # Nothing waits on a Question and no Task carries an answer: there is nothing to hold, release or adopt.
             return
         binding=project_binding(self.cfg["worktree"])
         if binding["slug"]!=state["project"]:
             raise Refused("Question holds belong to another registered checkout")
+        adopt_filed(self.store,state,self.enabled,binding)
         board=self.look(binding,state)
         advance(self.cfg,self.store,binding,state,self.enabled,closed=self.closed,answered=self.answered,read=self.read)
         for issue,blockers in self.blockers.items():

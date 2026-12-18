@@ -143,7 +143,12 @@ def link(kind, number, other):
     suffix, field = ("sub_issues", "sub_issue_id") if sub else ("dependencies/blocked_by", "issue_id")
     parent = set_status.gh("api", issue_path(number))
     child = set_status.gh("api", issue_path(other))
-    if not sub:
+    # A Task filed for an owner's answer blocks the Task that raised the Question wherever it sits: the broker names
+    # the one pair it means, and both must be open Tasks of this repository.
+    answer = (not sub and os.environ.get("PROCESS_ANSWER_BLOCKER") == "%d:%d" % (number, other)
+              and all(set_status.type_name(row, n) == "Task" and row.get("state") == "open"
+                      for row, n in ((parent, number), (child, other))))
+    if not sub and not answer:
         target=new_issue.read_issue(number)
         own=new_issue.read_parent(target.parent)
         blockers,parents=new_issue.read_blockers([other],own)
