@@ -723,12 +723,24 @@ def launch_unrecorded(store, action_id, error, *, clock=time.time):
             and clock() - action.get("sendClaimedAt", 0) < LAUNCH_RECORD_SECONDS)
 
 
+def refusal_reset(cfg,action_id):
+    """Take the mark the lead's decision left for this action. True once, when there was one."""
+    try:
+        (action_area(cfg,action_id)/"refusal-reset").unlink()
+        return True
+    except (OSError,KeyError,Refused):
+        return False
+
+
 def note_receipt_refusal(cfg, store, seen, action_id, text, *, send=None, observe=None):
     """Count a worker receipt refused for the same reason and return the lines to log. The refusal is said once and
     its worker is told once while its terminal lives. After RECEIPT_REFUSALS cycles it is recorded on the action,
     where it becomes its lead's step, and that is said once. Nothing is said after that."""
     from .journal import Conflict
     prior = seen.get(action_id)
+    if prior and refusal_reset(cfg,action_id):
+        # The lead answered this refusal: the same handoff coming back is counted, said and recorded afresh.
+        prior = None
     count = prior[1]+1 if prior and prior[0]==text else 1
     seen[action_id] = (text,count)
     if store is None:

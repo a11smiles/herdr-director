@@ -693,6 +693,14 @@ class Broker:
                 or not all(isinstance(request[k],str) and 0<len(request[k].strip())<=4000 for k in ("source","reason"))):
             raise Refused("invalid signed plan scope decision")
         tip,state=self.store.read()
+        result,changed=self.decide_successor(state,request)
+        if changed:
+            self.store.append(tip,state)
+        return result
+
+    def decide_successor(self,state,request):
+        """Record a plan scope decision in `state`: the Task returns to its plan with the decided criteria and
+        resources. Returns the reply and whether the state changed; the caller writes the journal."""
         if not state or (state.get("owner") or {}).get("machine")!=self.machine:
             raise Refused("plan scope change requires the owning broker")
         check_epoch(state,request["epoch"])
@@ -703,7 +711,7 @@ class Broker:
         decision["resources"]=resources
         identity=hashlib.sha256(canonical(decision)).hexdigest()
         if identity in task.get("scopeDecisions",{}):
-            return dict(issue=issue,decision=identity)
+            return dict(issue=issue,decision=identity),False
         if (not request["approved"] or task.get("approvedPlan")!=request["approved"] or task.get("active")
                 or task.get("stage") not in {"development","conformance","qa","completion"} or str(issue) in state.get("landedTasks",{})):
             raise Refused("scope decision must identify the current inactive approved plan")
@@ -719,8 +727,7 @@ class Broker:
             task.pop(key,None)
         if "probeContracts" in task:
             task["probeContracts"]=[p for p in task["probeContracts"] if p["criterion"] in request["criteria"]]
-        self.store.append(tip,state)
-        return dict(issue=issue,decision=identity)
+        return dict(issue=issue,decision=identity),True
 
     def _submit_plan(self, request):
         fields = {"schema","operation","project","issue","epoch","previous","text","expires"}

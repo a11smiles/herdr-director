@@ -10,6 +10,7 @@ async function main() {
   const [operation, rawIssue, ...extra] = process.argv.slice(2);
   const dispatch = operation === "dispatch" || operation === "recover-development";
   const roleDispatch = operation === "dispatch-role";
+  const scopeDecision = operation === "amend-plan-scope";
   const reviewEvidence = ["review-evidence","completion-evidence"].includes(operation);
   const blockers = operation === "blockers";
   const answer = operation === "answer";
@@ -30,7 +31,24 @@ async function main() {
   if (permit && (!rawIssue || extra.length)) throw Error("expected permit-review <decision.json>");
   if (roleDispatch && (extra.length !== 1 || !/^[a-z][a-z0-9-]{0,63}$/.test(extra[0])
       || !Number.isSafeInteger(issue) || issue < 1 || String(issue) !== rawIssue)) throw Error("expected dispatch-role <issue> <assigned-role>");
-  if (!permit && !selecting && !splitReview && !roleDispatch && (extra.length || !(dispatch || reviewEvidence || blockers ? Number.isSafeInteger(issue) && issue > 0 && String(issue) === rawIssue :
+  let scopeBytes = null;
+  if (scopeDecision) {
+    const usage = "expected amend-plan-scope <issue> --add <path> [--add <path> ...] --reason <text>, or " +
+      "amend-plan-scope <issue> --revert --reason <text>";
+    const add = [];
+    let reason = null, revert = false;
+    for (let i = 0; i < extra.length; i++) {
+      if (extra[i] === "--add" && extra[i + 1] !== undefined) add.push(extra[++i]);
+      else if (extra[i] === "--reason" && extra[i + 1] !== undefined && reason === null) reason = extra[++i];
+      else if (extra[i] === "--revert" && !revert) revert = true;
+      else throw Error(usage);
+    }
+    if (!Number.isSafeInteger(issue) || issue < 1 || String(issue) !== rawIssue || !reason || !reason.trim() ||
+        revert === (add.length > 0)) throw Error(usage);
+    scopeBytes = Buffer.from(JSON.stringify(revert ? {revert: true, reason} : {add, reason}));
+    if (scopeBytes.length > 16384) throw Error("scope decision exceeds its size limit");
+  }
+  if (!permit && !selecting && !splitReview && !roleDispatch && !scopeDecision && (extra.length || !(dispatch || reviewEvidence || blockers ? Number.isSafeInteger(issue) && issue > 0 && String(issue) === rawIssue :
                         answer || ruling || direction || acceptReview || session ? /^[a-f0-9]{64}$/.test(rawIssue) :
                         listing ? rawIssue === undefined || Number.isSafeInteger(issue) && issue >= 0 && String(issue) === rawIssue :
                         noArgument.includes(operation) && rawIssue === undefined))) {
@@ -56,6 +74,13 @@ async function main() {
     const file=path.join(inbox,"review-"+packet.id);
     try {fs.writeFileSync(file,bytes,{flag:"wx",mode:0o644});}
     catch(error) {if(error.code!=="EEXIST" || !fs.readFileSync(file).equals(bytes)) throw error;}
+  }
+  if (scopeDecision) {
+    packet.issue = issue;
+    packet.id = createHash("sha256").update(scopeBytes).digest("hex");
+    const file = path.join(inbox, "scope-" + packet.id);
+    try {fs.writeFileSync(file, scopeBytes, {flag: "wx", mode: 0o644});}
+    catch (error) {if (error.code !== "EEXIST" || !fs.readFileSync(file).equals(scopeBytes)) throw error;}
   }
   if (dispatch || reviewEvidence || blockers) packet.issue = issue;
   if (roleDispatch) Object.assign(packet,{issue,role:extra[0]});

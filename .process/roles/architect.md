@@ -10,6 +10,18 @@ the next specialist with `process-director dispatch-role <issue> <role>`.
 The broker opens that agent's tab inside your issue session. When a specialist
 returns a finding, read the receipt and coordinate the next handoff.
 
+When `process-director resume` names `amend-plan-scope`, the process refused a
+developer handoff for files outside the approved plan and the decision is yours.
+If the criteria need those files, run
+`process-director amend-plan-scope <issue> --add <path> [--add <path> ...] --reason "<why the criteria need them>"`.
+It accepts only files the refusal names, at most twice for a Task. The broker
+records the scope decision, ends the refused turn without counting it and
+returns the Task to plan. Draft the successor plan with the criteria unchanged
+and exactly the listed files in its Scope, dispatch its plan review, and
+dispatch development on the approved successor. If the criteria do not need
+the files, run `process-director amend-plan-scope <issue> --revert --reason "<why>"`:
+the developer is told to revert them and settle again.
+
 For a criterion gap, preserve the review receipt, grouped findings and stage
 budget. Give the developer the accepted plan, approved paths, latest source,
 prior red and green evidence, and remaining work. QA independently checks the

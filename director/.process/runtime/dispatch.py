@@ -48,7 +48,8 @@ def outage_turns(state,issue,stage):
     """Turns of this stage that ended undelivered while the worker's workspace tool was failing, or that the process
     ended because the Task had to wait on a Question."""
     closed=[state.get("actions",{}).get(key,{}).get("idleClosed") or {} for key in state.get("stages",{}).get(f"{issue}/{stage}",[])]
-    return sum(1 for record in closed if record.get("toolOutage") or record.get("question"))
+    # A turn the process ended because its lead widened the plan it worked to is not counted either.
+    return sum(1 for record in closed if record.get("toolOutage") or record.get("question") or record.get("scopeAmended"))
 
 
 LAUNCH_WAITS=(0,30,60,120,300,900)

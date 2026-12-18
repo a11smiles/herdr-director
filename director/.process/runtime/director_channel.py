@@ -84,7 +84,7 @@ def request_at(path):
     op = packet.get("operation") if isinstance(packet,dict) else None
     by_issue={"dispatch","recover-development","blockers","review-evidence","completion-evidence"}
     by_id={"session","archive-session","reap-session","coaching-report","ack-coaching","permit-review","accept-review","answer","ruling","direction"}
-    shapes={"dispatch-role":{"issue","role"},"split-review":{"id","targets"},"directions":{"after"},"next":{"streams"},
+    shapes={"dispatch-role":{"issue","role"},"amend-plan-scope":{"issue","id"},"split-review":{"id","targets"},"directions":{"after"},"next":{"streams"},
             "start":set(),"resume":set(),"sessions":set(),"cleanup-candidates":set(),
             "pause-intake":set(),"resume-intake":set(),"intake-status":set()}
     fields={"nonce","operation"} | ({"issue"} if op in by_issue else {"id"} if op in by_id else shapes.get(op,set()))
@@ -854,6 +854,8 @@ class DirectorChannel:
         operation = packet["operation"]
         if operation=="dispatch-role":
             operation="dispatch"
+        if operation=="amend-plan-scope":
+            raise Refused("a plan scope decision belongs to the Task's lead, from its own session")
         if operation == "start" and launch.get("startedAtMs") and state["owner"] == {"machine": self.cfg["machine"], "terminal": terminal}:
             operation = "resume"
         return DirectorCall(packet, operation, response, ticket, previous_nonce, tip, state, terminal)
