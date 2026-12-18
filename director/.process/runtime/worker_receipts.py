@@ -691,7 +691,9 @@ class ReceiptCollector:
             except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 # Diagnostics contain no worker-supplied text, signatures or credentials.
                 self.retry_after[action_id] = now + 30
-                print("Worker receipt pending", action_id, type(error).__name__, file=sys.stderr, flush=True)
+                # A refusal is worded by the process itself and names the cause.
+                print("Worker receipt pending", action_id, type(error).__name__,
+                      *([str(error)[:400]] if isinstance(error, Refused) else []), file=sys.stderr, flush=True)
             complete=True
             for report in (area/"outbox").glob("*.json"):
                 if not re.fullmatch(r"(incidental|product-question|rate-limit)-[a-f0-9]{64}\.json",report.name):

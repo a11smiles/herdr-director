@@ -362,6 +362,10 @@ class CollectorTests(GrantFixture):
             self.assertEqual(len(calls), 1)
             self.poll(collector, 41)
             self.assertEqual(len(calls), 2)
+        def refusing(cfg, db, action_id, enabled=None):
+            raise Refused("settlement names another candidate")
+        with patch("kit.runtime.worker_receipts.receive", refusing):
+            self.assertIn("Refused settlement names another candidate", self.poll(collector, 200))
         quiet = ReceiptCollector({k: v for k, v in self.cfg.items() if k != "checkoutRoot"}, store)
         self.poll(quiet, 100)
         self.assertEqual(quiet.next_scan, 0)
