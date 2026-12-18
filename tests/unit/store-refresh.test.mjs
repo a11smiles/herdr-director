@@ -110,6 +110,33 @@ test("refreshContext keeps fresh numeric readings from files and merges non-Clau
   assert.deepEqual(Object.keys(S.ctx), ["term/1"]);
 });
 
+test("refreshContext also reads the process's meters from the user's temp folder, the newer reading winning", async () => {
+  const temp = join(root, "T/herdr-context");
+  mkdirSync(temp, { recursive: true });
+  const now = Date.now();
+  for (const [folder, name, v] of [[`${dir}/context`, "both", { pct: 10, at: now - 5000 }], [temp, "both", { pct: 44, at: now }],
+    [`${dir}/context`, "kept", { pct: 20, at: now }], [temp, "kept", { pct: 99, at: now - 9000 }],
+    [temp, "mac__t7", { pct: 61.5, at: now, source: "claude-code", by: "process" }], [temp, "stale", { pct: 5, at: 1 }]]) {
+    writeFileSync(join(folder, `${name}.json`), JSON.stringify(v));
+    files.set(`${folder}/${name}.json`, JSON.stringify(v));
+  }
+  for (const name of ["term__1", "old", "bad"]) rmSync(join(dir, `context/${name}.json`), { force: true });
+  await st.refreshContext();  // the folder was looked up within the last minute and was absent: not asked again yet
+  assert.deepEqual(Object.keys(S.ctx).sort(), ["both", "kept"]);
+  assert.equal(st.ctxOf("both").pct, 10);
+  const realNow = Date.now;
+  Date.now = () => realNow() + 61000;
+  try {
+    answers.push([(c, a) => c === "sh" && a[1]?.includes(st.CONTEXT_TEMP_DIR), ok(temp)]);
+    await st.refreshContext();
+  } finally { Date.now = realNow; }
+  assert.match(calls.find(([c, a]) => c === "sh" && a[1]?.includes("herdr-context"))[1][1], /DARWIN_USER_TEMP_DIR.*\[ ! -L "\$d" \] && \[ -O "\$d" \]/);
+  assert.deepEqual(Object.keys(S.ctx).sort(), ["both", "kept", "mac/t7"]);
+  assert.equal(st.ctxOf("both").pct, 44);
+  assert.equal(st.ctxOf("kept").pct, 20);
+  assert.equal(st.ctxOf("mac/t7").pct, 61.5);
+});
+
 test("request screens are read for blocked agents and turned into answer buttons", async () => {
   H.sessionData.spaces = [{ id: "s1", name: "a", branch: null, folder: "/x", machine: null, status: "blocked" }];
   H.sessionData.agents = [{ address: "t1", space: "s1", program: { name: "claude", key: "claude" }, status: "blocked" }];

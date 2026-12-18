@@ -1,16 +1,20 @@
 """Tell the Herdr control panel how full each process-launched Claude session's context window is.
 
-The panel reads `<Herdr home>/director/context/<terminal>.json` ({"pct", "at", "source", ...}). An ordinary Claude
-session writes that file from its status line, but a hosted worker's Claude runs with every hook and user setting
-off, so nothing writes one for a lead, developer, reviewer or filing architect. This reads each hosted Claude's own
-session log on this computer and writes the same file. The arithmetic is the status line's: the last assistant
-turn's input, cache-read and cache-creation tokens over the model's window. Codex workers need nothing here: the
-panel's own helper finds their host process and session log."""
+An ordinary Claude session tells the panel from its status line, but a hosted worker's Claude runs with every hook
+and user setting off, so nothing reports a lead, developer, reviewer or filing architect. This reads each hosted
+Claude's own session log on this computer and writes `<terminal>.json` ({"pct", "at", "source", ...}) with the
+status line's arithmetic: the last assistant turn's input, cache-read and cache-creation tokens over the model's
+window. The file goes to `herdr-context` in the user's private temp folder, which the panel reads. A panel
+installed before it learned that folder reads only Herdr's own `director/context`, so until the installed panel
+names the temp folder the same file is written there too, and removed once it does. Codex workers need nothing
+here: the panel's own helper finds their host process and session log."""
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -19,15 +23,66 @@ import time
 WRAPPER="/worker-kit/runtime/hosted_worker.py"
 TAIL=400_000
 SMALL,LARGE=200_000,1_000_000
+TEMP_NAME="herdr-context"
+MARKER="CONTEXT_TEMP_DIR"
 FAILURES=(OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError)
 
 
-def panel_folder(env=None):
-    """Where the panel reads context files, or None when Herdr's Director is not installed on this computer."""
+def herdr_home(env=None):
     env=os.environ if env is None else env
-    home=env.get("HERDR_APP_HOME") or os.path.expanduser("~/.config/herdr-app")
-    folder=Path(home)/"director"/"context"
+    return Path(env.get("HERDR_APP_HOME") or os.path.expanduser("~/.config/herdr-app"))
+
+
+def panel_folder(env=None):
+    """Herdr's own context folder, or None when Herdr's Director is not installed on this computer."""
+    folder=herdr_home(env)/"director"/"context"
     return folder if folder.is_dir() else None
+
+
+def panel_reads_temp(env=None):
+    """Whether the installed panel already reads the temp folder: its source names it."""
+    try:
+        return MARKER in (herdr_home(env)/"mods"/"director"/"lib"/"store.js").read_text(errors="replace")
+    except OSError:
+        return False
+
+
+def temp_folder(run=subprocess.run,platform=None):
+    """The folder the panel and every broker agree on: the user's own temp directory, whatever TMPDIR a launcher set."""
+    base=None
+    if (platform or sys.platform)=="darwin":
+        try:
+            base=run(["getconf","DARWIN_USER_TEMP_DIR"],capture_output=True,text=True,timeout=5).stdout.strip() or None
+        except FAILURES:
+            base=None
+    return Path(base or tempfile.gettempdir())/TEMP_NAME
+
+
+def private_folder(folder):
+    """Make the folder for its owner alone if it is missing; True only for a real folder that is ours and that no
+    one else can write."""
+    try:
+        try:
+            os.mkdir(folder,0o700)
+        except FileExistsError:
+            pass
+        found=os.lstat(folder)
+    except OSError:
+        return False
+    return stat.S_ISDIR(found.st_mode) and found.st_uid==os.getuid() and not found.st_mode&0o022
+
+
+def remove_interim(folder):
+    """Remove from Herdr's folder the files this meter wrote there; a status line's own file is left."""
+    removed=0
+    for path in folder.glob("*.json"):
+        try:
+            if json.loads(path.read_text()).get("by")=="process":
+                path.unlink()
+                removed+=1
+        except (OSError,ValueError,AttributeError):
+            continue
+    return removed
 
 
 def hosted_sessions(run=subprocess.run):
@@ -99,11 +154,23 @@ def learned_windows(folder,seen,*,homes=None,now=time.time):
     return dict(value for value in seen.values() if value)
 
 
+def documented_window(model):
+    """The model's window from Anthropic's model table (Claude API models overview, as of 2026-11): every Claude
+    model from 4.6 on has a 1M window, which is also its default; Haiku 4.5 and earlier models have 200K, or 1M
+    where Claude Code names the long-context variant with "[1m]". None for a name that is not a Claude model id."""
+    if "[1m]" in model.lower():
+        return LARGE
+    version=re.fullmatch(r"claude-(?:[a-z]+-)?(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(?:-[a-z]+)?",model.lower().split("[")[0])
+    if not version:
+        return None
+    return LARGE if (int(version.group(1)),int(version.group(2) or 0))>=(4,6) else SMALL
+
+
 def window_of(model,used,learned):
-    """The model's window: what Claude Code reported for it here, else the status line's own fallback."""
-    if model in learned:
-        return max(learned[model],LARGE if used>learned[model] else 0)
-    return LARGE if "1m" in model.lower() or used>SMALL else SMALL
+    """The model's window: what Claude Code reported for it here, else the documented one, else the status line's
+    fallback; never smaller than what the session already holds."""
+    window=learned.get(model) or documented_window(model) or SMALL
+    return LARGE if used>window else window
 
 
 def write(folder,terminal,record):
@@ -119,10 +186,20 @@ def write(folder,terminal,record):
         Path(handle.name).unlink(missing_ok=True)
 
 
-def sweep(seen,*,env=None,run=subprocess.run,now=time.time,sessions=hosted_sessions):
-    """Write the context file of every hosted Claude running here; returns {terminal: percent written}."""
-    folder=panel_folder(env)
-    if folder is None:
+def sweep(seen,*,env=None,run=subprocess.run,now=time.time,sessions=hosted_sessions,temp=temp_folder):
+    """Write the context file of every hosted Claude running here; returns {terminal: percent written}.
+
+    `seen` is this meter's memory between sweeps: the windows it learned, and whether the interim copies are gone."""
+    folder=temp(run)
+    folders=[folder] if private_folder(folder) else []
+    panel=panel_folder(env)
+    if panel is not None and panel_reads_temp(env):
+        if not seen.get("interim-removed"):
+            remove_interim(panel)
+            seen["interim-removed"]=True
+    elif panel is not None:
+        folders.append(panel)
+    if not folders:
         return {}
     written={}
     learned=None
@@ -135,11 +212,12 @@ def sweep(seen,*,env=None,run=subprocess.run,now=time.time,sessions=hosted_sessi
                 continue
             used,model,session=turn
             if learned is None:
-                learned=learned_windows(folder,seen,now=now)
+                learned=learned_windows(panel,seen.setdefault("sessions",{}),now=now) if panel is not None else {}
             window=window_of(model,used,learned)
             record=dict(pct=round(min(100.0,used/window*100),1),at=int(now()*1000),source="claude-code",tokens=used,
                         window=window,session=session,by="process")
-            write(folder,terminal,record)
+            for target in folders:
+                write(target,terminal,record)
             written[terminal]=record["pct"]
         except FAILURES:
             continue
