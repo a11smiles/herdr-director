@@ -106,7 +106,7 @@ def refundable(state,issue,task):
     own=task.get("ownerDecision") or {}
     last=stopping_action(state,issue,task)
     if (not last or last["stage"] not in ("conformance","qa") or last.get("disposition")!="exhausted" or not last.get("finding")
-            or task.get("gateDecision") or task.get("exhaustedLaunch") or own.get("held") or own.get("waitsOn") or own.get("waitsOnTasks") or last_turn(state,last)
+            or task.get("gateDecision") or task.get("exhaustedLaunch") or own.get("held") or own.get("waitsOn") or own.get("waitsOnTasks") or own.get("waitsOnFiling") or last_turn(state,last)
             or last["ordinal"]<5 or state.get("stages",{}).get(f"{issue}/{last['stage']}",[])[-1:]!=[last["id"]]):
         return None
     return last

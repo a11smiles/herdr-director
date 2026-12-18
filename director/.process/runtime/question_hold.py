@@ -178,8 +178,85 @@ def rejoin(state,issue,task,stage,now):
 
 
 def blocked(task):
-    """Whether this Task is stopped until the Tasks its answer needs first are delivered."""
-    return parked(task) and bool(task["ownerDecision"].get("waitsOnTasks"))
+    """Whether this Task is stopped until the Tasks its answer needs first are filed and delivered."""
+    return parked(task) and bool(task["ownerDecision"].get("waitsOnTasks") or task["ownerDecision"].get("waitsOnFiling"))
+
+
+def answered_numbers(state,issue):
+    """The answered Questions this Task raised, by number."""
+    return sorted(row["number"] for row in state.get("productQuestions",{}).values()
+                  if int(row["issue"])==int(issue) and row.get("applied") and row.get("answer") and row.get("number"))
+
+
+def scope_findings(state,issue):
+    """The reports that this Task's answers need work outside it, oldest first, for the Questions answered now."""
+    key=answered_numbers(state,issue)
+    return [(identity,item) for identity,item in state.get("incidentalFindings",{}).items()
+            if item.get("answerScope") and int(item["issue"])==int(issue) and not item.get("mergedInto")
+            and item.get("questions",key)==key]
+
+
+def scope_pending(state,issue):
+    """The identity of the report whose Task is not filed yet: the Task it came from cannot be delivered as scoped."""
+    return next((identity for identity,item in scope_findings(state,issue) if item["status"]!="filed"),None)
+
+
+def scope_reported(state,issue):
+    """The report a further report of the same gap attaches to, or None when a new one is taken. A new report is
+    taken only after every earlier one ended with a blocker Task that was delivered, and never more than three."""
+    found=scope_findings(state,issue)
+    task=state.get("tasks",{}).get(str(issue)) or {}
+    for identity,item in found:
+        if item["status"]!="filed" or not item.get("blocking") or blocked(task):
+            return identity
+    return found[-1][0] if len(found)>=3 else None
+
+
+def attach_report(item,source,digest):
+    """Record a repeated report on the one finding of its gap."""
+    sources=item.get("sources",[item["source"]])
+    if source not in sources:
+        item["sources"]=[*sources,source]
+    if digest!=item["digest"] and digest not in item.get("reports",[]):
+        item["reports"]=[*item.get("reports",[]),digest]
+
+
+def collapse(state):
+    """Leave one open report per Task and answered Questions: the later ones attach to the first."""
+    changed=False
+    busy={row.get("cause") for row in state.get("actions",{}).values()
+          if row.get("stage")=="backlog-filing" and row.get("status")!="settled"}
+    for issue in {int(item["issue"]) for item in state.get("incidentalFindings",{}).values() if item.get("answerScope")}:
+        rows=scope_findings(state,issue)
+        if rows and "questions" not in rows[0][1]:
+            rows[0][1]["questions"]=answered_numbers(state,issue)
+            changed=True
+        keep=next((row for row in rows if row[0] in busy or row[1]["status"]!="awaiting-architect"),rows[0] if rows else None)
+        for identity,item in rows:
+            if identity!=keep[0] and item["status"]=="awaiting-architect" and identity not in busy:
+                for source in item.get("sources",[item["source"]]):
+                    attach_report(keep[1],source,item["digest"])
+                item.update(status="filed",mergedInto=keep[0],notFiled="the same report as "+keep[0][:12])
+                changed=True
+    return changed
+
+
+def scope_note(state,issue):
+    """What a worker of an answered Task is told about work the answer needs outside the Task."""
+    known=scope_reported(state,issue)
+    found=scope_findings(state,issue)
+    if not found:
+        return SCOPE_REPORT
+    item=state["incidentalFindings"][known] if known else found[-1][1]
+    numbers=item.get("blocking") or ([item["number"]] if item.get("number") else [])
+    if not known:
+        return ("Work the owner's answer needs outside this Task's written scope was reported before and filed as "
+                +" and ".join(f"Task #{n}" for n in numbers)+". Report only work the answer needs that is covered "
+                "neither by this Task nor by that one. "+SCOPE_REPORT)
+    where=("It is filed as "+" and ".join(f"Task #{n}" for n in numbers)+", which blocks this Task" if numbers
+           else "It was judged and needs no Task of its own" if item["status"]=="filed" else "Its Task is being filed")
+    return ("Work the owner's answer needs outside this Task's written scope is already reported. "+where+". Do not "
+            "report it again and do not build it here: build and judge only this Task's own written scope against the answer.")
 
 
 def answered_tasks(state):
@@ -196,6 +273,18 @@ def answered_tasks(state):
 def hold_on_tasks(state,issue,task,blockers,now):
     """Stop the Task until the open Tasks the tracker records as blocking it are delivered, and release it after."""
     own=task["ownerDecision"] if blocked(task) else None
+    filing=scope_pending(state,issue)
+    if filing and not blockers:
+        # The report itself shows the Task cannot be delivered as scoped: it stops before its blocker is even filed.
+        if own or task.get("stage")=="owner-decision" or task.get("active"):
+            return False
+        asked=" and ".join(f"#{number}" for number in answered_numbers(state,issue))
+        receipt=hashlib.sha256(canonical([state["project"],issue,"scope-hold",filing])).hexdigest()
+        task["ownerDecision"]=dict(stage=task["stage"],resume=task["stage"],receipt=receipt,ask=False,at=now,
+                                   waitsOnTasks=[],waitsOnFiling=filing,
+                                   reason=f"it waits on the Task being filed for the owner's answer to {asked}: that work "
+                                          "is outside this Task and is delivered first. This Task resumes by itself after that")
+        return park(state,issue,task)
     if own and not blockers:
         task.pop("ownerDecision")
         rejoin(state,issue,task,own["resume"],now)
@@ -405,6 +494,8 @@ def scope_packet(cfg,state,binding,item,*,read=None,size=None):
                 questions=[dict(title=row["title"],body=row["body"]) for row in questions],
                 answers=answers_for(cfg,state,issue),
                 openTasks=[dict(number=row["number"],title=row["title"]) for row in opened],
+                alsoReported=[json.loads(read_plan(Path(cfg["witness"]).with_suffix(".incidental-evidence"),digest))
+                              for digest in item.get("reports",[])[:5]],
                 shortlisted=[shown(row,12000) for row in opened if row["number"] in close])
 
 
@@ -488,6 +579,12 @@ def block_on(store,snapshot,enabled,binding,identity,issue,numbers,link=None):
         if task is not None:
             task["answerBlockers"]=[*task.get("answerBlockers",[]),*(n for n in numbers if n not in task.get("answerBlockers",[]))]
         state["incidentalFindings"][identity].update(status="filed",blocking=numbers,**({"linkRefused":refused} if refused else {}))
+        if task is not None and blocked(task) and task["ownerDecision"].get("waitsOnFiling")==identity:
+            # The hold that began with the report now names the Task it waits on.
+            own=task["ownerDecision"]
+            own.pop("waitsOnFiling")
+            own.update(waitsOnTasks=sorted(numbers),reason=" and ".join(f"Task #{n}" for n in sorted(numbers))
+                       +" blocks it and is delivered first. This Task resumes by itself after that")
         if len(numbers)==1:
             state["incidentalFindings"][identity]["number"]=numbers[0]
         return True
@@ -692,7 +789,7 @@ class QuestionHolds(OwnerStops):
         super().__init__(cfg,store,enabled,clock=clock,work=work)
         self.read,self.queue,self.report=read,queue,report
         self.looked,self.prompted=0,{}
-        self.closed,self.answered,self.blockers=set(),set(),{}
+        self.closed,self.answered,self.blockers,self.recorded=set(),set(),{},{}
 
     def run(self):
         try:
@@ -713,12 +810,24 @@ class QuestionHolds(OwnerStops):
         if binding["slug"]!=state["project"]:
             raise Refused("Question holds belong to another registered checkout")
         adopt_filed(self.store,state,self.enabled,binding)
+        if collapse(json.loads(json.dumps(state))):
+            change(self.store,state,self.enabled,collapse)
+            _,state=self.store.read()
         for identity in untold(state):
             change(self.store,state,self.enabled,lambda live:identity in untold(live) and retell(live,identity,int(time.time())))
         board=self.look(binding,state)
         advance(self.cfg,self.store,binding,state,self.enabled,closed=self.closed,answered=self.answered,read=self.read)
-        for issue,blockers in self.blockers.items():
-            if blockers and str(issue) in state.get("tasks",{}) and end_active(self.cfg,self.store,state,self.enabled,str(issue)):
+        for issue in answered_tasks(state):
+            blockers=self.blockers.get(issue)
+            if self.recorded.get(issue,[])!=state["tasks"][str(issue)].get("answerBlockers",[]):
+                # A blocker was recorded since the tracker was read: it is read again before anything is released.
+                self.looked=0
+                continue
+            if blockers is None:
+                if not scope_pending(state,issue):
+                    continue
+                blockers=[]
+            if (blockers or scope_pending(state,issue)) and end_active(self.cfg,self.store,state,self.enabled,str(issue)):
                 # Nothing more of the Task is built until its blocker is delivered.
                 continue
             change(self.store,state,self.enabled,lambda live:str(issue) in live.get("tasks",{}) and issue in answered_tasks(live)
@@ -742,6 +851,7 @@ class QuestionHolds(OwnerStops):
         board=(self.queue or status_queue)(binding,"Answered") if numbers else None
         self.answered={item["issue"] for item in board["items"]}&numbers if board else set()
         for issue in answered_tasks(state):
+            self.recorded[issue]=list(state["tasks"][str(issue)].get("answerBlockers",[]))
             try:
                 self.blockers[issue]=open_task_blockers(binding,issue,self.report,read=read,
                                                         recorded=state["tasks"][str(issue)].get("answerBlockers",[]))

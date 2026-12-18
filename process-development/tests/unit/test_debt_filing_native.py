@@ -288,7 +288,8 @@ class DebtServiceTests(unittest.TestCase):
                          "c": dict(job="coaching", state="open")}
         state["productQuestions"] = {"q1": dict(status="open"), "q2": dict(status="filed")}
         state["incidentalFindings"] = {"i1": dict(status="ready-to-file"), "i2": dict(status="awaiting-architect"),
-                                       "i3": dict(status="filed"), "i4": dict(status="ready-to-file")}
+                                       "i3": dict(status="filed"), "i4": dict(status="ready-to-file"),
+                                       "i5": dict(status="awaiting-architect", answerScope=True)}
         service = DebtService(self.cfg, self.store, lambda: True, "cap", session_enabled=lambda: True)
         with self.environment() as seen:
             seen["advance"].side_effect = [OSError("tracker"), None]
@@ -296,7 +297,8 @@ class DebtServiceTests(unittest.TestCase):
         self.assertEqual([c.args[3] for c in seen["sweep"].call_args_list], ["s1"])
         self.assertEqual([c.args[3] for c in seen["question"].call_args_list], ["q1"])
         self.assertEqual([c.args[3] for c in seen["advance"].call_args_list], ["i1", "i4"])
-        self.assertEqual(seen["assign"].call_args.args[3], "i2")
+        # work an owner's answer needs is assigned ahead of debt
+        self.assertEqual([c.args[3] for c in seen["assign"].call_args_list], ["i5", "i2"])
         self.assertEqual(seen["assign"].call_args.args[5], "cap")
         with self.environment() as seen:
             DebtService(self.cfg, self.store, lambda: False, None).advance()
