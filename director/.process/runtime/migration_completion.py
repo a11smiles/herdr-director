@@ -204,7 +204,44 @@ def close_advisory(store,binding,snapshot,enabled,key,entry,*,inspect=inspect_pu
     return False
 
 
-def record_security(cfg,store,binding,snapshot,enabled,*,review=None,resolve=None,inspect=inspect_pull,advise=None):
+def close_answered(cfg,store,binding,snapshot,enabled,key,entry,*,answers=None,resolve=None,load=read_plan):
+    """Once QA approved the head that answers review comments, post each answer and resolve its comment."""
+    from .review_repair import thread_correction
+    action=thread_correction(snapshot,int(key),entry)
+    if (not action or "threadsResolved" in action or key in snapshot.get("tasks",{})
+            or not any((row.get("existingPr"),row.get("inputHead"),row.get("status"),row.get("disposition"))
+                       ==(entry["pr"],entry["head"],"settled","approved")
+                       for row in (snapshot["actions"][r] for r in snapshot.get("stages",{}).get(f"{key}/qa",[])))):
+        return False
+    if resolve is None:
+        from .security_threads import resolve_answered as resolve
+    if answers is None:
+        from .security_threads import developer_answers as answers
+    def fence():
+        tip,state=store.read()
+        check_epoch(state,snapshot["epoch"])
+        if not enabled() or state["owner"]!=snapshot["owner"] or state["migrationInventory"].get(key,{}).get("head")!=entry["head"]:
+            raise Refused("existing PR review comments lost their owner or observed handoff")
+        return tip,state
+    try:
+        threads=json.loads(load(Path(cfg["witness"]).with_suffix(".pr-evidence"),action["threadRejection"]))["threads"]
+        closed=resolve(binding,entry["pr"],entry["head"],threads,answers(binding,action["inputHead"],entry["head"]),fence)
+        for _ in range(8):
+            try:
+                tip,state=fence()
+                state["actions"][action["id"]]["threadsResolved"]=closed
+                state["migrationInventory"][key].pop("completionSource",None)
+                store.append(tip,state)
+                return True
+            except Conflict:
+                continue
+    except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+        print(f"Existing Task #{key} review comments pending: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
+    return False
+
+
+def record_security(cfg,store,binding,snapshot,enabled,*,review=None,resolve=None,inspect=inspect_pull,advise=None,
+                    answered=close_answered):
     """Publish each settled security verdict of an existing PR and let its completion be measured again."""
     if review is None:
         from .reviewer_launch import run_task_security as review
@@ -217,6 +254,7 @@ def record_security(cfg,store,binding,snapshot,enabled,*,review=None,resolve=Non
         settled=[snapshot["actions"][r] for r in snapshot.get("stages",{}).get(f"{key}/security",[])
                  if snapshot["actions"][r].get("head")==entry.get("head") and snapshot["actions"][r]["status"]=="settled"]
         changed=close_advisory(store,binding,snapshot,enabled,key,entry,inspect=inspect,advise=advise) or changed
+        changed=answered(cfg,store,binding,snapshot,enabled,key,entry) or changed
         if (not owed_security(entry) or key in snapshot.get("tasks",{}) or not settled
                 or ((entry.get("securityReview") or {}).get("action")==settled[-1]["id"]
                     and (entry["securityReview"].get("verdict")!="fail" or entry.get("securityFindings")))):

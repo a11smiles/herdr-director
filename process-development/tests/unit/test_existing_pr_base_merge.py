@@ -131,10 +131,16 @@ class DelegationTests(unittest.TestCase):
             with patch("kit.runtime.issue_team.rejected_criterion", return_value=None), \
                     patch("kit.runtime.review_repair.rejection_for_assignment", return_value=None), \
                     patch("kit.runtime.issue_team.team_status", return_value=dict(stage="security", nextAction=None)), \
+                    patch("kit.runtime.review_repair.delegate_thread_repair", return_value="answering") as threads, \
                     patch("kit.runtime.review_repair.delegate_base_merge", return_value="merging") as merge:
                 self.assertEqual(channel.dispatch_member(Path(scratch), dict(issue=5, nonce="n", role="dev"), state), "merging")
                 merge.assert_called_once_with(channel, 5)
+                threads.assert_not_called()
+                # a head that merges and has review comments nobody resolved: the developer answers them next
                 merge.return_value = None
+                self.assertEqual(channel.dispatch_member(Path(scratch), dict(issue=5, nonce="n", role="dev"), state), "answering")
+                threads.assert_called_once_with(channel, 5)
+                threads.return_value = None
                 with self.assertRaisesRegex(Refused, "security review requires the configured security role"):
                     channel.dispatch_member(Path(scratch), dict(issue=5, nonce="n", role="dev"), state)
 
@@ -164,7 +170,12 @@ class NextOwnerTests(unittest.TestCase):
         # a head that merges goes on to what its completion still owes
         entry["delivery"]["mergeable"] = "MERGEABLE"
         self.assertFalse(issue_team.base_conflict(entry))
+        # review comments nobody resolved are the developer's, before the security review of the head
         entry["completionCheck"] = dict(next="resolve-existing-pr-gates", pr=442, head=HEAD, failed=["threads", "security"])
+        owed = issue_team.owed_step(self.channel, self.state, lead)
+        self.assertTrue(owed.startswith("correct-existing-pr-threads: PR #442 has review comments nobody resolved."), owed)
+        self.assertIn("process-director dispatch-role 412 developer", owed)
+        entry["completionCheck"]["failed"] = ["security"]
         self.assertEqual(issue_team.owed_step(self.channel, self.state, lead), "resolve-existing-pr-gates")
         self.assertFalse(issue_team.base_conflict(dict(entry, next="verify-landed-task", delivery=dict(mergeable="CONFLICTING"))))
 
