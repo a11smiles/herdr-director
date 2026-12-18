@@ -93,8 +93,7 @@ class QuestionHoldTests(unittest.TestCase):
         self.assertEqual((packet["options"], packet["action"]), (["noted"], "owner-stop/" + own["receipt"]))
         self.assertIn('Task #7 waits on Question #518 "Where does the web app get the user" https://github.com/r/issues/518',
                       packet["evidence"])
-        from kit.runtime.alerts import question_text
-        title, text = question_text(dict(issue=7), dict(packet, reason="held"), None)
+        title, text = question_hold.alert_text(7, packet)
         self.assertEqual(title, "Task #7 waits on your answer to a Question")
         self.assertTrue(text.startswith("Task #7 waits on Question #518") and "\n" not in text)
         rec = dict(issue=7)

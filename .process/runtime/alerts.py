@@ -137,7 +137,8 @@ def question_text(rec,details,root):
         # A parked Task asks one plain thing: whether to resume it.
         if details["options"]==["noted"]:
             # A Task held on a Question asks nothing here: the Alert points at the Question to answer.
-            return f"Task #{rec['issue']} waits on your answer to a Question"," ".join(details["evidence"].split())
+            from .question_hold import alert_text
+            return alert_text(rec["issue"],details)
         return f"Task #{rec['issue']} is parked and waits for you"," ".join(f"{details['reason']}. {details['evidence']}".split())
     if len(details["evidence"]) <= 1200:
         question += " Evidence: " + details["evidence"]

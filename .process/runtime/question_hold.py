@@ -102,6 +102,11 @@ def alert(state,issue,task,own):
                 measurement=hashlib.sha256(evidence.encode()).hexdigest())
 
 
+def alert_text(issue,details):
+    """The Alert's title and its one line of text."""
+    return f"Task #{issue} waits on your answer to a Question"," ".join(details["evidence"].split())
+
+
 def end_turn(state,action,now):
     """End the running worker turn of a Task that must stop. The turn is not counted against its stage."""
     from .idle_worker import end_turn as close
