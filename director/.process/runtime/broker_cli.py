@@ -278,6 +278,8 @@ def destination(config,store,stage):
                 brief += ("\n"+correction["instruction"]+" The files in conflict are: "+", ".join(correction["files"])
                           +". The same facts are in /run/process-grant/correction.json. Every new commit carries the "
                           "task's usual Refs and Lane lines.")
+            elif correction.get("gate") in {"checks","threads"} and correction.get("instruction"):
+                brief += ("\n"+correction["instruction"]+" The same facts are in /run/process-grant/correction.json.")
             else:
                 brief += "\nAddress only the measured delivery gate in /run/process-grant/correction.json within the approved scope."
         if "reviewReceipt" in action:

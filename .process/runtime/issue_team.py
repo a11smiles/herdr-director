@@ -322,6 +322,9 @@ def team_status(channel,state,issue):
     from .base_merge import lead_step
     if not next_action and task and stage=="development":
         next_action=lead_step(task,issue,role)
+    if not next_action and task and stage=="development":
+        from .gate_findings import lead_step as finding_step
+        next_action=finding_step(channel.cfg,task,issue,role)
     if not next_action and stage=="development" and not task.get("active") and (task.get("launchAdmission") or {}).get("requiresStart"):
         next_action=development_handoff(task,issue,role)
     return dict(issue=issue,stage=stage,role=role,
