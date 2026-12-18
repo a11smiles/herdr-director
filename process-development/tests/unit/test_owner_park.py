@@ -176,6 +176,10 @@ class ReleasedSlotTests(unittest.TestCase):
         state = self.parked_state().state
         self.assertEqual(occupied_issues(state, set()), set())
         state["migrationInventory"]["7"].pop("ownerDecision")
+        # nobody works it yet: selection seats it in its turn, and its seated team then holds the slot
+        self.assertEqual(occupied_issues(state, set()), set())
+        state["actions"]["lead"] = dict(id="lead", issue=7, stage="issue-team", status="reserved", epoch=state["epoch"])
+        state["issueTeams"] = {"7": "lead"}
         self.assertEqual(occupied_issues(state, set()), {7})
 
     def test_history_keeps_the_park_on_the_same_head_and_ends_it_with_fresh_turns_on_a_new_one(self):

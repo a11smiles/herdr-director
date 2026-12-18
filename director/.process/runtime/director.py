@@ -400,10 +400,8 @@ def occupied_issues(state, terminals):
             # An existing PR that waits for its owner, or for a free slot after its owner resumed it, holds no
             # slot: its team was released.
             continue
-        if (action.get("existingPr") and adopted.get("pr")==action["existingPr"] and
-                (adopted.get("completionCheck") or {}).get("next")!="complete" and
-                state.get("directorHandoffs",{}).get(str(action.get("epoch")),{}).get(action["id"])!="already-finished"):
-            continuing=True
+        # A settled turn on an existing pull request holds no seat by itself. Its seated lead or an open turn holds
+        # it; once both have ended nobody works it, and selection seats it again in its turn.
         if ((terminal in terminals and (action["status"]!="settled" or unfinished)) or (action.get("epoch",state.get("epoch"))==state.get("epoch")
                 and (action["status"]!="settled" or continuing))):
             occupied.add(issue)
@@ -411,6 +409,29 @@ def occupied_issues(state, terminals):
         if review.get("running") and review.get("issue"):
             occupied.add(review["issue"])
     return occupied
+
+
+def seat_holders(state,terminals):
+    """One phrase per occupied team seat, in order: the Task, where it stands, and whether anyone works it."""
+    teams=state.get("issueTeams",{})
+    rows=[]
+    for holder in sorted(occupied_issues(state,terminals),key=str):
+        if type(holder) is not int:
+            rows.append(f"terminal {holder}, which no recorded action owns")
+            continue
+        task=state.get("tasks",{}).get(str(holder))
+        adopted=state.get("migrationInventory",{}).get(str(holder),{})
+        lead=state.get("actions",{}).get(teams.get(str(holder))) or {}
+        where=(f"at {task.get('stage')}" if task else
+               f"existing PR #{adopted['pr']}" if adopted.get("pr") else "with a turn out")
+        if lead.get("status") not in (None,"settled") and lead.get("terminal") in terminals:
+            team=f"its lead open in {lead['terminal']}"
+        elif lead.get("status") not in (None,"settled"):
+            team="its lead recorded but not running"
+        else:
+            team="no lead"
+        rows.append(f"#{holder} {where}, {team}")
+    return rows
 
 
 def available_slots(open_sessions, reservations, cap):

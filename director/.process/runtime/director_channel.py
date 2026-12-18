@@ -198,6 +198,25 @@ def seat_failure(error):
     return "its team could not be launched: "+type(error).__name__+(" "+text if text else "")
 
 
+def unselected(action):
+    """Why a finished minute pass chose no Task without asking selection, or None when selection spoke for itself."""
+    route=action.get("next")
+    if route=="reconcile-existing-action":
+        state="is open" if action.get("observed") else "is not open: it is recovered first"
+        return f"the {action.get('stage')} turn {str(action.get('receipt'))[:8]} is still out and its terminal {state}"
+    if route=="reconcile-existing-stage":
+        return f"Task #{action.get('issue')} waits at {action.get('stage')} and is taken up first"
+    if route=="observe-capacity":
+        return "every team seat is taken"
+    if route=="observe-project-hold":
+        return "the project is on hold"
+    if route=="await-project-admission":
+        return f"Task #{action.get('issue')} waits for the machine: {action.get('reason')}"
+    if route=="no-eligible-task" and action.get("reason")=="new task assignments are paused":
+        return "new task assignments are paused"
+    return None
+
+
 class DirectorChannel:
     def __init__(self, cfg, store, broker, authority,*,enabled=None,on_start=None,inventory_capacity=None,team_transport=None):
         self.cfg, self.store = cfg, store
@@ -223,6 +242,7 @@ class DirectorChannel:
     def collect_bootstrap(self):
         future,self.boot_future=self.boot_future,None
         completed=future.result()
+        self.say_no_selection(unselected((completed or {}).get("action") or {}))
         if completed and launched_issue(completed.get("action",{})):
             self.boot_check_at=0
 
@@ -248,10 +268,28 @@ class DirectorChannel:
         launch=state.get("directorLaunch") or {}
         if (launch.get("state")!="launched" or launch.get("terminal")!=owner["terminal"] or
                 find_director(launch["id"],self.cfg["worktree"])!=owner["terminal"]):
+            self.say_no_selection("the Director's terminal "+str(owner.get("terminal"))+" is not running its recorded launch")
             return
         if still_at_capacity(self,state,saved):
+            self.say_no_selection(self.full_seats(state))
             return
         self.boot_future=self.pool.submit(continue_queue,self,mailbox(self.cfg,launch["id"]),owner,state["epoch"])
+
+    def full_seats(self,state):
+        """Why no Task is selected while every team seat is taken: who holds each seat."""
+        from .director import seat_holders
+        try:
+            cap,live=self.broker.capacity()
+            return f"every team seat is taken ({cap}): "+"; ".join(seat_holders(state,live))
+        except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+            return "every team seat is taken, and who holds them could not be read ("+type(error).__name__+")"
+
+    def say_no_selection(self,reason,*,out=None):
+        """Say once per change why the minute pass selects nothing, so a pass that does not run is never silent."""
+        if reason!=getattr(self,"no_selection",None):
+            self.no_selection=reason
+            if reason:
+                (out or (lambda text:print(text,file=sys.stderr,flush=True)))("Selection not run: "+reason)
 
     def close(self):
         self.team_pool.shutdown(wait=True)
