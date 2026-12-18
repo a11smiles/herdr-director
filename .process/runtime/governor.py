@@ -283,6 +283,8 @@ def provider_answer(cwd,target,prompt,contract,*,run=subprocess.run,timeout=120,
     harness=target["harness"]
     env=dict(os.environ,PROCESS_ROLE=harness+"-governor")
     if harness=="claude":
+        from .worker_identity import session_variables
+        env.update(session_variables(harness))
         argv=["claude","-p","--tools","","--disable-slash-commands","--setting-sources","",
               "--settings",'{"disableAllHooks":true}',"--system-prompt","Decide from the supplied evidence only.",
               "--no-session-persistence","--strict-mcp-config",

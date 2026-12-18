@@ -147,6 +147,11 @@ def governed_command(spec, worker, image, grant, *, director=False):
         # Herdr can discard caller environment variables when it creates the terminal.
         # Only the host supervisor needs this path for login and session metrics.
         host_env=["/usr/bin/env","CODEX_HOME="+str(Path(os.environ["CODEX_HOME"]).resolve())]
+    from .worker_identity import supervisor_variables
+    # The project's selected Claude account reaches the supervisor the same way, whatever the terminal inherits.
+    account=supervisor_variables(spec["harness"])
+    if account:
+        host_env=["/usr/bin/env",*account]
     return [*host_env,sys.executable,"-IB",str(supervisor),"director" if director else "worker",spec["harness"],spec.get("model",""),
             str(grant.resolve()),image,*options]
 

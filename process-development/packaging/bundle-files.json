@@ -347,6 +347,7 @@
   "runtime/worker-tool.cjs",
   "runtime/worker.py",
   "runtime/worker_receipts.py",
+  "runtime/worker_identity.py",
   "runtime/workflow.py",
   "runtime/workspace.py",
   "scripts/agent-ledger",
