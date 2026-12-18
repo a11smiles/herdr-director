@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 from urllib.parse import quote
@@ -289,3 +290,52 @@ def reconcile_task(cfg,store,binding,issue,receipt,enabled,*,read=query,write=ed
             if current_body()!=after:
                 raise Refused("scope amendment awaits exact native readback")
     raise Refused("scope amendment needs journal reconciliation")
+
+
+BOX=re.compile(r"^- \[([ xX])\] (?:\d+[.)][ \t]+)?(.*)$")
+
+
+def numbered_body(body):
+    """The Task body with its acceptance criteria numbered in their written order, or None when the process may not
+    do that itself: no criteria section, no criterion, a ticked box, or QA evidence already recorded against them."""
+    lines=body.split("\n")
+    start=next((i for i,line in enumerate(lines) if re.match(r"^###\s+Acceptance criteria\s*$",line.rstrip("\r"))),None)
+    if start is None or "<!-- criteria-ledger" in body:
+        return None
+    count=0
+    for index in range(start+1,len(lines)):
+        text=lines[index].rstrip("\r")
+        if text.startswith("### "):
+            break
+        box=BOX.match(text)
+        if box:
+            if box[1]!=" ":
+                return None
+            count+=1
+            lines[index]=f"- [ ] {count}. {box[2]}"+("\r" if lines[index].endswith("\r") else "")
+    return "\n".join(lines) if count else None
+
+
+def number_criteria(binding,issue,*,read=query,write=edit_body,head=None):
+    """Number a Task's unnumbered acceptance criteria through the registered issue writer, so that a description
+    in the wrong form never keeps the Task from starting. True once the tracker reads back the numbered body."""
+    def current():
+        row=read(["api",f"repos/{binding['slug']}/issues/{issue}"])
+        if row.get("number")!=issue or row.get("state")!="open":
+            raise Refused("criteria numbering requires the current open Task")
+        return row.get("body") or ""
+    try:
+        before=current()
+        after=numbered_body(before)
+        if after is None or after==before:
+            return False
+        if head is None:
+            from .base_merge import default_head
+            head=default_head
+        def fence():
+            if current()!=before:
+                raise Refused("Task body changed before its criteria were numbered")
+        write(binding,issue,after,head(binding),fence)
+        return True
+    except (Refused,OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError):
+        return False

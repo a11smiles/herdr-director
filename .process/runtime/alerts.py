@@ -126,14 +126,16 @@ SELF_RECOVERED=("task-recovery/","overdue-review/")
 
 def question_is_stale(state,rec,details):
     from .owner_stop import stale
-    return details["action"].startswith(SELF_RECOVERED) or review_question_stale(state,rec,details) or stale(state,rec,details)
+    from .owner_park import stale as park_stale
+    return (details["action"].startswith(SELF_RECOVERED) or review_question_stale(state,rec,details)
+            or stale(state,rec,details) or park_stale(state,rec,details))
 
 
 def question_text(rec,details,root):
     title = (f"Implementation decision for #{rec['issue']}" if rec["issue"] is not None
              else "Project coaching review requires a decision")
     question = f"{details['reason']}. Which route satisfies the written criteria? " + " ".join(details["criteria"])
-    if str(details.get("action")).startswith("owner-stop/"):
+    if str(details.get("action")).startswith(("owner-stop/","owner-park/")):
         # A parked Task asks one plain thing: whether to resume it.
         return f"Task #{rec['issue']} is parked and waits for you"," ".join(f"{details['reason']}. {details['evidence']}".split())
     if len(details["evidence"]) <= 1200:
@@ -232,6 +234,12 @@ def apply_owner_stop(state,rec,details,task,answer):
     apply(state,rec,details,task,answer)
 
 
+def apply_owner_park(state,rec,details,answer):
+    """A parked existing PR resumes, or stays parked, by its owner's answer."""
+    from .owner_park import apply
+    apply(state,rec,details,answer)
+
+
 def apply_answer(state,rec,key,details,answer):
     """Route a correlated owner answer to the workflow state that asked for it."""
     task = state.get("tasks",{}).get(str(rec["issue"]),{})
@@ -241,6 +249,7 @@ def apply_answer(state,rec,key,details,answer):
     apply_delivery_gate(rec,details,task,answer)
     apply_review_route(state,rec,details,task,answer)
     apply_owner_stop(state,rec,details,task,answer)
+    apply_owner_park(state,rec,details,answer)
 
 
 def advance_question(cfg,store,key,run=subprocess.run):
