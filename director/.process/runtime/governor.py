@@ -1,6 +1,6 @@
 """Validate a signed, attributable implementation ruling against its original packet."""
 
-from .dispatch import Refused, acknowledge, check_epoch, reserve, settle
+from .dispatch import Refused, acknowledge, check_epoch, reserve, settle, turns_used
 from .authority import canonical
 from .journal import Conflict
 import hashlib
@@ -391,7 +391,7 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,
         if packet.get("conditional"):
             stage=task["stage"]
             action["conditionalTask"]=dict(stage=stage,active=task["active"],plan=task.get("approvedPlan"),
-                artifact=task.get("artifact"),turns=len(state["stages"].get(f"{packet['issue']}/{stage}",[])))
+                artifact=task.get("artifact"),turns=turns_used(state,f"{packet['issue']}/{stage}"))
         action_id = action["id"]
         cases[digest] = action_id
         measurements[measurement_key] = action_id

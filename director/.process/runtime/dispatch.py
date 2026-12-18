@@ -61,6 +61,13 @@ def unstarted(action):
                 and action.get("transport")=="exec-refused" and not action.get("terminal"))
 
 
+def turns_used(state,stage_key):
+    """How many turns a stage has had: its recorded actions that reached a worker. This is the one count every
+    reader of a stage's budget uses, so a launch that never started is a turn nowhere."""
+    actions=state.get("actions",{})
+    return sum(1 for key in state.get("stages",{}).get(stage_key,[]) if not unstarted(actions.get(key)))
+
+
 def launch_wait(state,history,now):
     """Refuse a new launch while the last ones failed before their worker started and the wait since the last has
     not passed. The first retry is immediate, then the waits grow and stay at fifteen minutes; from the fifth
@@ -110,6 +117,9 @@ def last_turn(state,rec):
     """Whether this action is the last counted turn of its stage: the fifth, after the turns the process gave back
     and the turns it added (an owner's resume, a gate correction, a new finding)."""
     issue=rec.get("issue")
+    if unstarted(rec):
+        # A launch that never started is no turn, so it is never a stage's last.
+        return False
     return rec["ordinal"]-refunded_turns(state,issue,rec["stage"])-owner_turns(state,issue,rec["stage"])==5
 
 
@@ -150,7 +160,7 @@ def exhausted_stages(state,task,issue,stages):
     closed=[]
     for stage in stages:
         key=f"{issue}/{stage}"
-        used=len(state.get("stages",{}).get(key,[]))+state.get("nativeReviewCharges",{}).get(key,0)
+        used=turns_used(state,key)+state.get("nativeReviewCharges",{}).get(key,0)
         if used>=remaining.get(stage,5)+owner_turns(state,issue,stage)+refunded_turns(state,issue,stage):
             closed.append(stage)
     return closed

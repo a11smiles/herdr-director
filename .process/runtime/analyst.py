@@ -7,7 +7,7 @@ import subprocess
 from .authority import canonical
 from .admission import LaunchHeld
 from .broker import CapacityFull,require_capacity
-from .dispatch import BudgetExhausted,Refused,reserve
+from .dispatch import BudgetExhausted,Refused,reserve,unstarted
 from .effects import deliver,send_reserved
 from .journal import Conflict
 from .harness import launch_argv
@@ -230,7 +230,7 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
             digests={str(r["number"]):hashlib.sha256(canonical(r["criteria"])).hexdigest() for r in context["tasks"]}
             return dict(result,receipt=last["id"],taskCriteria=digests,next="ready" if result["ready"] else "correct-requirement")
     failed_send=last and last.get("disposition")=="not-delivered"
-    if last and (last["ordinal"]>=5 or (last["contextDigest"]==context["digest"] and not changed_source and not failed_send)):
+    if last and ((last["ordinal"]>=5 and not unstarted(last)) or (last["contextDigest"]==context["digest"] and not changed_source and not failed_send)):
         return pending(last,"resolve-requirement-review")
     # A review asked for a Task that a held Task waits on takes the slot kept for that Task.
     require_capacity(state,capacity,number,behalf=behalf)
