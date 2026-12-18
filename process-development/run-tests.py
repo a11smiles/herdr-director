@@ -69,9 +69,14 @@ def retained_groups(names, shard):
     return sorted(groups[index-1])
 
 
+# The context panel's folder is one fixed, lasting folder that every broker makes, a test's broker included. It is
+# not a folder of one piece of work.
+LASTING = {"herdr-context"}
+
+
 def left_behind(scratch):
-    """The entries tests left in the run's temporary folder, oldest name first."""
-    return sorted(entry.name for entry in os.scandir(scratch))
+    """The entries tests left in the run's temporary folder, in name order."""
+    return sorted(entry.name for entry in os.scandir(scratch) if entry.name not in LASTING)
 
 
 def main():
