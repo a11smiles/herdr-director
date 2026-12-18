@@ -41,6 +41,10 @@ class MachineJournal:
     def read(self):
         return self.store.read()
 
+    def read_fresh(self):
+        """The signed journal observed now, for a reader its shared read may not serve."""
+        return getattr(self.store, "read_fresh", self.store.read)()
+
     def hold(self):
         """The signed journal's writer hold, for a caller that measures and then appends through this booking."""
         hold = getattr(self.store, "hold", None)
