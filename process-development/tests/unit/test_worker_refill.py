@@ -247,7 +247,7 @@ class WorkerReleaseTests(unittest.TestCase):
                         if not retained:
                             (repo/"test_pipe.py").write_text(check)
                             extra=commit("Attempt to ship the disposable probe")
-                            with self.assertRaisesRegex(Refused,"preserve the delivery head"):
+                            with self.assertRaisesRegex(Refused,"must leave the delivery head at"):
                                 verify_proof(assigned,dict(report,green=observe(extra)),base,extra,repo)
                             git(repo,"switch","--detach",base)
                         file=root/"probe.json"

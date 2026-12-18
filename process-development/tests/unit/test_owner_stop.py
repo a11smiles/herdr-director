@@ -164,12 +164,11 @@ class ReferralTests(unittest.TestCase):
     def test_a_proof_the_worker_cannot_run_is_accepted_with_its_reason_in_place_of_red_and_green(self):
         report = dict(assignment=PROOF, command="./gradlew assembleRelease", unavailable="no JDK or Android SDK in this worker")
         self.assertIsNone(verify_proof(PROOF, report, HEAD, HEAD, "/nowhere"))
-        for name, bad, head in (("another assignment", dict(report, assignment=dict(PROOF, check="x")), HEAD),
-                                ("no command", dict(report, command=" "), HEAD),
-                                ("a disposable proof that moved the head", report, "f" * 40),
-                                ("an empty reason", dict(report, unavailable=" "), HEAD)):
+        for name, bad in (("another assignment", dict(report, assignment=dict(PROOF, check="x"))),
+                          ("no command", dict(report, command=" ")),
+                          ("an empty reason", dict(report, unavailable=" "))):
             with self.subTest(name), self.assertRaises(Refused):
-                verify_proof(PROOF, bad, HEAD, head, "/nowhere")
+                verify_proof(PROOF, bad, HEAD, HEAD, "/nowhere")
 
 
 class ParkTests(unittest.TestCase):

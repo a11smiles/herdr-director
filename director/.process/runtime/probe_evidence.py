@@ -68,37 +68,92 @@ def proof_assignment(task,finding):
     return assignment
 
 
+class ProofRefused(Refused):
+    """A refused proof names the field that failed and carries a valid submission for the same action."""
+    def __init__(self,detail,assignment,head=None):
+        self.example=proof_examples(assignment,head)
+        super().__init__(f"proof.json {detail}. A valid proof for this action when the check cannot run here: "
+                         +json.dumps(self.example["unavailable"],separators=(",",":"))
+                         +" The red and green shape is in the example field of settle-refused.json.")
+
+
+def proof_examples(assignment,head=None):
+    """A valid proof of each shape for this assignment, to show a worker that cannot see the rule."""
+    base=dict(assignment=assignment,command="<the exact command that reproduces the check>")
+    return dict(unavailable=dict(base,unavailable="<one sentence naming what this worker lacks to run the check>"),
+                redGreen=dict(base,red=dict(head="<a failing ancestor commit>",exit=1,observation="<what failed there>"),
+                              green=dict(head=head or "<the submitted head>",exit=0,observation="<what passed here>")))
+
+
+def proof_command(value):
+    """The reproduction command as one line, given as text or as an argument list; None when it names nothing."""
+    if isinstance(value,list) and value and all(isinstance(part,str) and part.strip() for part in value):
+        value=" ".join(value)
+    return " ".join(value.split()) if isinstance(value,str) and value.strip() else None
+
+
 def unavailable_proof(report):
     """Whether the developer reports that the assigned check cannot run in its worker, in place of red and green."""
-    return (isinstance(report,dict) and set(report)=={"assignment","command","unavailable"}
-            and isinstance(report["unavailable"],str) and bool(report["unavailable"].strip()))
+    return isinstance(report,dict) and "unavailable" in report and not ("red" in report and "green" in report)
 
 
-def verify_proof(assignment,report,base,head,repository):
+def normalized_proof(assignment,report,head=None,action=None):
+    """The proof in its documented shape. Harmless variation is accepted: the worker cannot read this rule."""
+    def refuse(detail):
+        raise ProofRefused(detail,assignment,head)
+    if not isinstance(report,dict):
+        refuse("must be one JSON object")
+    given=report.get("assignment")
+    named=(given==assignment or (action is not None and given==action)
+           or (isinstance(given,dict) and all(given.get(key)==value for key,value in assignment.items())))
+    if not named:
+        refuse("field assignment: expected the object in proof-assignment.json, copied unchanged")
+    if "check" in report and report["check"]!=assignment["check"]:
+        refuse(f"field check: this action is assigned the check {assignment['check']}")
+    command=proof_command(report.get("command"))
+    if not command:
+        refuse("field command: expected the reproduction command as text or as a list of arguments")
     if unavailable_proof(report):
-        # A check the worker image cannot run is named and carried to the reviewers; it never stops the Task.
-        if report["assignment"]!=assignment or not isinstance(report["command"],str) or not report["command"].strip():
-            raise Refused("proof evidence must identify the assigned check and reproduction command")
-        if assignment["purpose"]=="disposable" and head!=base:
-            raise Refused("disposable proof must preserve the delivery head")
-        return
-    if (not isinstance(report,dict) or set(report)!={"assignment","red","green","command"}
-            or report["assignment"]!=assignment or not isinstance(report["command"],str) or not report["command"].strip()):
-        raise Refused("proof evidence must identify the assigned check and reproduction command")
+        if not isinstance(report["unavailable"],str) or not report["unavailable"].strip():
+            refuse("field unavailable: expected one sentence naming what this worker lacks to run the check")
+        return dict(assignment=assignment,command=command,unavailable=" ".join(report["unavailable"].split()))
     for phase in ("red","green"):
-        row=report[phase]
-        if (not isinstance(row,dict) or set(row)!={"head","exit","observation"} or type(row["exit"])!=int
-                or (row["exit"]==0)!=(phase=="green") or not isinstance(row["observation"],str)
-                or not row["observation"].strip() or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}",str(row["head"]))):
-            raise Refused("proof requires a failing red observation and a passing green observation")
-    red=report["red"]["head"]
-    if (report["green"]["head"]!=head or red==head or report["red"]["observation"]==report["green"]["observation"]
-            or subprocess.run(["git","--no-replace-objects","-C",repository,"merge-base","--is-ancestor",red,head],
-                              capture_output=True,timeout=30).returncode):
-        raise Refused("red and green must identify the tested source revisions")
+        row=report.get(phase)
+        if not isinstance(row,dict):
+            refuse(f"field {phase}: expected an object with head, exit and observation, or the field unavailable "
+                   "in place of red and green")
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}",str(row.get("head"))):
+            refuse(f"field {phase}.head: expected the full commit that was tested")
+        if type(row.get("exit"))!=int or (row["exit"]==0)!=(phase=="green"):
+            refuse(f"field {phase}.exit: expected "+("0, the passing run" if phase=="green" else "the nonzero exit of the failing run"))
+        if not isinstance(row.get("observation"),str) or not row["observation"].strip():
+            refuse(f"field {phase}.observation: expected what the run showed")
+    return dict(assignment=assignment,command=command,
+                **{phase:{name:report[phase][name] for name in ("head","exit","observation")} for phase in ("red","green")})
+
+
+def verify_proof(assignment,report,base,head,repository,action=None):
+    proof=normalized_proof(assignment,report,head,action)
+    def refuse(detail):
+        raise ProofRefused(detail,assignment,head)
+    if "unavailable" in proof:
+        # A check the worker image cannot run is named and carried to the reviewers; it never stops the Task,
+        # whether or not the developer also delivered a change.
+        return
+    red=proof["red"]["head"]
+    if proof["green"]["head"]!=head:
+        refuse(f"field green.head: expected the submitted head {head}")
+    if red==head:
+        refuse("field red.head: expected an earlier commit where the check fails, not the submitted head")
+    if proof["red"]["observation"]==proof["green"]["observation"]:
+        refuse("fields red.observation and green.observation: expected two different observations")
+    if subprocess.run(["git","--no-replace-objects","-C",repository,"merge-base","--is-ancestor",red,head],
+                      capture_output=True,timeout=30).returncode:
+        refuse(f"field red.head: expected an ancestor of the submitted head {head}")
     if assignment["purpose"]=="disposable":
         if head!=base:
-            raise Refused("disposable proof must preserve the delivery head")
+            refuse(f"is a disposable proof, which must leave the delivery head at {base}; the submitted head is {head}. "
+                   "Submit the unavailable shape when the check cannot be shown without that change")
     else:
         path=assignment["path"]
         diff=subprocess.run(["git","--no-replace-objects","--literal-pathspecs","-C",repository,"diff","--quiet",
@@ -106,7 +161,7 @@ def verify_proof(assignment,report,base,head,repository):
         exists=subprocess.run(["git","--no-replace-objects","-C",repository,"cat-file","-t",head+":"+path],
                               capture_output=True,timeout=30)
         if diff.returncode!=1 or exists.stdout.strip()!=b"blob":
-            raise Refused("retained proof requires the changed approved regression file at the submitted head")
+            refuse(f"is a retained proof, which must change the approved regression file {path} at the submitted head")
 
 
 def observed(contract,row):
@@ -149,7 +204,9 @@ def assess(contract,rows,head):
             raise Refused("probe environment or window differs from the approved contract")
         phase=row.get("phase")
         if phase not in {"red","green"} or (row.get("head")==head)!=(phase=="green"):
-            raise Refused("probe observation belongs to another candidate or phase")
+            raise Refused(f"probe observation for {cell[0]}/{cell[1]} has phase {phase!r} and head {row.get('head')}: "
+                          f"a green observation must name the reviewed head {head}, a red one an earlier commit, "
+                          "and phase must be red or green")
         if not isinstance(row.get("fixture"),str) or not isinstance(row.get("head"),str):
             raise Refused("missing probe fixture or source revision")
         comparison=(*cell,row["fixture"])
