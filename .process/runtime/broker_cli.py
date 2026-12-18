@@ -1009,11 +1009,28 @@ HANDLERS = {"serve":_serve,"prepare-iteration":_prepare_iteration,"assess-requir
             "apply":_apply}
 
 
+# Seconds a serving broker waits before it starts again after the journal's remote gave no answer.
+REMOTE_WAIT = 30
+
+
+def _run_operation(args, *, sleep=time.sleep):
+    """Run the operation. A serving broker whose remote cannot be reached waits and starts again: exiting hands the
+    same failure to the service manager, which restarts it at once and asks the remote even more often."""
+    from .journal import RemoteUnavailable
+    while True:
+        try:
+            return HANDLERS[args.operation](BrokerRuntime(args),args)
+        except RemoteUnavailable as error:
+            if args.operation != "serve":
+                raise
+            print(f"Broker start waits {REMOTE_WAIT} s: {error}",file=sys.stderr,flush=True)
+            sleep(REMOTE_WAIT)
+
+
 def main(argv=None):
     parser,args=_parse(argv)
     try:
-        rt=BrokerRuntime(args)
-        result=HANDLERS[args.operation](rt,args)
+        result=_run_operation(args)
         if result is not _PRINTED:
             print(json.dumps(result,sort_keys=True))
     except (BudgetExhausted,ReviewStopped) as error:
