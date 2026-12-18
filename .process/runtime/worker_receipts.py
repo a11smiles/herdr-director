@@ -58,6 +58,11 @@ def source_for(cfg, state, issue):
     head = action["head"]
     if action["issue"] != issue or action["stage"] != "development" or action["disposition"] != "approved":
         raise Refused("developer artifact does not belong to this task")
+    from .base_merge import pending_source
+    merged = pending_source(cfg,state["tasks"][str(issue)],head)
+    if merged:
+        # The default branch moved under this head: the developer's turn starts on the merge the process prepared.
+        return merged
     return dict(repository=str(action_area(cfg,artifact)/("verified-"+head+".git")), revision=head,
                 verifiedHistory=True)
 
@@ -214,9 +219,20 @@ def verify_worker_head(cfg, area, state, action, head, attribution=None):
         text = read_plan(witness_area(cfg,".plans"),action["plan"]).decode()
         scope = extract_scope(text,state["tasks"][str(action["issue"])]["criteria"])
         source = source_for(cfg, state, action["issue"])
+    from .base_merge import pending,unresolved
+    merge = None if action.get("repairPr") else pending(state["tasks"][str(action["issue"])])
+    if merge and action.get("gateEvidence")==merge["digest"]:
+        # Resolving the merge touches exactly the files left in conflict, whatever the plan's scope names.
+        scope = [*scope,*merge["files"]]
+    else:
+        merge = None
     from .instruction_sources import protected_files
     import_head(area, source, head, scope=scope,attribution=attribution,
                 protected=protected_files(cfg))
+    if merge:
+        left = unresolved(area/("verified-"+head+".git"),head,merge["files"])
+        if left:
+            raise Refused("conflict markers remain in "+", ".join(left)+": resolve them and commit again")
 
 
 def verify_worker_finding(cfg, area, state, action, digest):

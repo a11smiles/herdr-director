@@ -242,7 +242,12 @@ def destination(config,store,stage):
                 brief+="\nThe prior submission was refused: "+action["metadataRefusal"]
         if "gateEvidence" in action:
             correction=json.loads(read_plan(Path(config["witness"]).with_suffix(".pr-evidence"),action["gateEvidence"]))
-            brief += "\nAddress only the measured delivery gate in /run/process-grant/correction.json within the approved scope."
+            if correction.get("gate")=="base-moved":
+                brief += ("\n"+correction["instruction"]+" The files in conflict are: "+", ".join(correction["files"])
+                          +". The same facts are in /run/process-grant/correction.json. Every new commit carries the "
+                          "task's usual Refs and Lane lines.")
+            else:
+                brief += "\nAddress only the measured delivery gate in /run/process-grant/correction.json within the approved scope."
         if "reviewReceipt" in action:
             if "measurement" in action:
                 correction = json.loads(read_plan(Path(config["witness"]).with_suffix(".measurements"),action["measurement"]))
