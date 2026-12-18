@@ -248,6 +248,16 @@ class SweepTests(unittest.TestCase):
         found = assessment.open_pulls(binding, state, read=Mock(return_value=rows))
         self.assertEqual(found, [(1, "h1", None, True), (2, "h2", 7, False), (3, "h3", 9, False)])
 
+    def test_a_task_still_being_delivered_is_left_to_its_own_publication(self):
+        rows = [dict(number=n, headRefOid="h%d" % n, headRefName="issue-%d" % n, baseRefName="main",
+                     closingIssuesReferences=[dict(number=n)]) for n in (2, 3, 4, 5)]
+        state = dict(tasks={"2": dict(stage="publish-task-pr", publication=dict(pr=2, head="h2")),
+                            "3": dict(stage="development", publication=dict(pr=3, head="h3")),
+                            "4": dict(stage="verify-task-completion", publication=None),
+                            "5": dict(stage="complete", publication=dict(pr=5, head="h5"))})
+        found = assessment.open_pulls(dict(slug="o/n", branch="main"), state, read=Mock(return_value=rows))
+        self.assertEqual(found, [(5, "h5", 5, False)])
+
     def test_each_cycle_checks_a_few_pull_requests_and_returns_to_one_only_after_its_interval(self):
         now = [0]
         sweep = assessment.MetadataSweep(dict(), None, lambda: True, clock=lambda: now[0], every=1800, batch=2)
