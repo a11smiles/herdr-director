@@ -90,16 +90,22 @@ class ReconcileTests(unittest.TestCase):
                 dict(id=other["herdr.space"],name="other #9",tabs=[dict(id=other["herdr.tab"],name="task-cccc")]),
                 dict(id="sp1",name="glory",tabs=[dict(id="tb2",name="1")])]
         run=Mock(return_value=listing(*spaces))
-        made=reconcile(PROJECT,run=run,learn=Mock())
+        made=reconcile(PROJECT,run=run,learn=Mock(),owns=lambda:True)
         self.assertEqual(made,[("mini/"+self.space,"[#157] Scrub PII"),("mini/"+self.tab,"developer-157")])
         self.assertEqual([call.args[0][2] for call in run.call_args_list[1:]],["space.rename","tab.rename"])
 
     def test_correct_names_are_left_alone_and_a_closed_window_changes_nothing(self):
         space=dict(id=self.space,name="[#157] Scrub PII",tabs=[dict(id=self.tab,name="developer-157")])
         run=Mock(return_value=listing(space))
-        self.assertEqual(reconcile(PROJECT,run=run,learn=Mock()),[])
+        self.assertEqual(reconcile(PROJECT,run=run,learn=Mock(),owns=lambda:True),[])
         self.assertEqual(run.call_count,1)
-        self.assertEqual(reconcile(PROJECT,run=Mock(side_effect=FileNotFoundError("herdr-app")),learn=Mock()),[])
+        # While the installed helper still writes the title, the session is left to it and only the tab is named.
+        learn=Mock()
+        held=dict(id=self.space,name="glory #157",tabs=[dict(id=self.tab,name="task-aaaa")])
+        self.assertEqual(reconcile(PROJECT,run=Mock(return_value=listing(held)),learn=learn,owns=lambda:False),
+                         [(self.tab,"developer-157")])
+        learn.assert_not_called()
+        self.assertEqual(reconcile(PROJECT,run=Mock(side_effect=FileNotFoundError("herdr-app")),learn=Mock(),owns=lambda:True),[])
 
     def test_a_failed_rename_does_not_stop_the_other_sessions(self):
         second=labels(helper("t1","n","/repo","d"*64,["w"],project=PROJECT,issue=160,role="qa-analyst"))
@@ -111,7 +117,40 @@ class ReconcileTests(unittest.TestCase):
             if argv[2]=="space.rename":
                 raise OSError("window")
             return Mock()
-        self.assertEqual(reconcile(PROJECT,run=run,learn=Mock()),[(second["herdr.tab"],"qa-analyst-160")])
+        self.assertEqual(reconcile(PROJECT,run=run,learn=Mock(),owns=lambda:True),[(second["herdr.tab"],"qa-analyst-160")])
+
+
+class TitleOwnerTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        self.home=Path(tempfile.mkdtemp())
+        self.helper=self.home/"director/bin/director-automation"
+        self.helper.parent.mkdir(parents=True)
+        self.switch=self.home/"session-title-interim"
+        self.env=dict(HERDR_APP_HOME=str(self.home))
+
+    def owns(self):
+        return tab_names.owns_session_title(env=self.env,switch=self.switch)
+
+    def test_an_old_helper_leaves_the_choice_to_the_machine_switch_and_naming_is_the_default(self):
+        self.helper.write_text("def name_issue_tabs(windows): pass\n")
+        self.assertTrue(self.owns())
+        self.switch.write_text("on\n")
+        self.assertTrue(self.owns())
+        self.switch.write_text(" OFF\n")
+        self.assertFalse(self.owns())
+
+    def test_a_helper_that_leaves_the_title_alone_ends_the_switch(self):
+        self.switch.write_text("off")
+        self.helper.write_text("x = 1\n"+tab_names.MARKER+"\n")
+        self.assertTrue(self.owns())
+
+    def test_a_machine_without_the_helper_has_no_second_writer(self):
+        self.switch.write_text("off")
+        self.assertTrue(self.owns())
+        self.helper.mkdir()
+        self.assertFalse(self.owns())
 
 
 class TabNamesServiceTests(unittest.TestCase):

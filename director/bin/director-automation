@@ -595,6 +595,11 @@ def archive_all(windows=None):
                 save_runs(aid, prune(runs))
 
 
+# The process names an issue session "[#<n>] <title>" (it reads the title); this helper never writes another name
+# over it. The process reads this marker to know the installed helper no longer renames a session back.
+SESSION_TITLE_OWNER = "process"
+
+
 def name_issue_tabs(windows):
     app=which("herdr-app")
     active={hashlib.sha256(repo.casefold().encode()).hexdigest()[:32]:repo for repo,window in windows.items() if window}
@@ -607,8 +612,8 @@ def name_issue_tabs(windows):
         match=re.fullmatch(r"issue-([a-f0-9]{32})-([1-9][0-9]*)",space["id"])
         if not match or match[1] not in active:
             continue
-        name=f"{active[match[1]].split('/')[-1]} #{match[2]}"
-        if space["name"]!=name:
+        name=f"[#{match[2]}]"
+        if space["name"]!=name and not space["name"].startswith(name+" "):
             sh([app,"do","space.rename","--id",space["id"],"--name",name],timeout=5)
         for tab in space["tabs"]:
             agent=re.fullmatch(r"agent-([a-z0-9_-]+-"+match[2]+r")-[0-9a-f]{64}",tab["id"])
