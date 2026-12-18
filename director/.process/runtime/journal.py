@@ -235,6 +235,11 @@ class SignedJournal:
             self._remember(head, state)
             return head, state
 
+    def read_fresh(self):
+        """Observe the journal now. For a reader whose shared read lacks a record another process has just written."""
+        self._shared = None
+        return self.read()
+
     def _read_verified(self):
         head, envelope = self.journal.read()
         if head is None:
