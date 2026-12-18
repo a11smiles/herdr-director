@@ -131,8 +131,9 @@ def ask(installed_home, parent, qid, title, question, options, *, receipt=None, 
         str(Path(installed_home) / "director/bin/director-ask"),
         *(["--log",str(log)] if receipt else []),
         qid,
-        title,
-        question,
+        # Herdr drops a question whose title or text spans lines; it then never shows in the Alerts view.
+        " ".join(title.split()),
+        " ".join(question.split()),
         *options,
     ]
 

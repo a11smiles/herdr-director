@@ -62,6 +62,11 @@ def check_disposition(argv):
 def b64(s):
     return base64.b64encode(s.encode()).decode()
 
+def one_line(s):
+    """Herdr drops a status report whose title or message spans lines, and the question then never reaches the
+    Alerts view. The screen keeps the text as written; the report carries it on one line."""
+    return " ".join(s.split())
+
 def report(state, extra=""):
     try:
         with open("/dev/tty", "w") as t:
@@ -120,7 +125,7 @@ def main(argv):
         for i, o in enumerate(opts, 1):
             print("  %d. %s" % (i, o))
         print("\nType a number or your own answer, then press Enter.", flush=True)
-        report("blocked", ":kind=question:title=%s:msg=%s" % (b64(title), b64(msg)))
+        report("blocked", ":kind=question:title=%s:msg=%s" % (b64(one_line(title)), b64(one_line(msg))))
     line = read_answer(len(opts), show_question)
     m = re.fullmatch(r"<hc[^>]*>(.*)</hc>", line, re.S)  # hc send from an agent wraps the text
     line = (m.group(1) if m else line).strip()

@@ -59,10 +59,10 @@ class QuestionLifecycleHelperTests(unittest.TestCase):
         self.assertFalse(question_is_stale(state,rec,dict(action="parent-capacity")))
 
     def test_question_text_inlines_short_evidence_and_points_to_long_evidence(self):
-        details=dict(reason="Stopped",criteria=["Criterion 1.","Criterion 2."],evidence="short")
+        details=dict(reason="Stopped",criteria=["Criterion 1.","Criterion 2."],evidence="short\nlines")
         title,text=question_text(dict(issue=9,details="d"*64),details,Path("/root"))
         self.assertEqual(title,"Implementation decision for #9")
-        self.assertEqual(text,"Stopped. Which route satisfies the written criteria? Criterion 1. Criterion 2.\n\nEvidence\nshort")
+        self.assertEqual(text,"Stopped. Which route satisfies the written criteria? Criterion 1. Criterion 2. Evidence: short lines")
         title,text=question_text(dict(issue=None,details="d"*64),dict(details,evidence="x"*1201),Path("/root"))
         self.assertEqual(title,"Project coaching review requires a decision")
         self.assertTrue(text.endswith("Full evidence and options are in /root/"+"d"*64))

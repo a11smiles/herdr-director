@@ -93,6 +93,8 @@ class HerdrTests(unittest.TestCase):
         cmd = ask("/installed", "t3", "m1", "a", 'quote " literal', ["ok"])
         self.assertEqual(cmd[-4:], ["m1", "a", 'quote " literal', "ok"])
         self.assertIn("--outlive-parent", cmd)
+        # a question that spans lines never reaches the Alerts view, so it is sent on one line
+        self.assertEqual(ask("/installed", "t3", "m1", "a\nb", "why\n\nEvidence\n  x", ["ok"])[-4:], ["m1", "a b", "why Evidence x", "ok"])
 
     def test_an_explicit_director_launch_binds_the_full_receipt_to_the_session_helper(self):
         receipt = "a" * 64
