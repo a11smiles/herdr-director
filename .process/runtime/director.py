@@ -269,6 +269,16 @@ def claim(state, machine, terminal):
 BESIDE_TEAMS=frozenset({"delivery-review","backlog-filing","principal-review","train-provenance","promotion-provenance"})
 
 
+def teamed_issues(state):
+    """The issues whose team has a lead assigned in this epoch: the teams the project cap already seats."""
+    issues=set()
+    for key in (state or {}).get("issueTeams",{}).values():
+        lead=state["actions"].get(key) or {}
+        if lead.get("status")!="settled" and lead.get("epoch")==state.get("epoch"):
+            issues.add(lead["issue"])
+    return issues
+
+
 def occupied_issues(state, terminals):
     from .owner_park import parked
     occupied=set(terminals)
