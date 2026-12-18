@@ -72,6 +72,11 @@ def candidate(state, issue, stage):
 
 
 def record_stop(state, task, action):
+    dispute=action.get("dispute")
+    if dispute and not dispute.get("dismissed") and action.get("disposition")=="revision-required":
+        # The finding was rejected twice on one head with the developer disputing it: the Governor rules, no third lap.
+        task["disputeCase"]=dict(state="pending",receipt=action["id"],first=dispute["receipt"],
+                                 development=dispute["development"],head=dispute["head"],stage=action["stage"])
     if action["stage"] not in {"plan","conformance"} or not action.get("finding"):
         return
     history = state["stages"][str(action["issue"])+"/"+action["stage"]]

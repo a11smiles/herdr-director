@@ -176,8 +176,15 @@ def authorize_correction(state,issue,correction,head,authorized,epoch):
         return state["actions"][task["active"]]
     if task["stage"] not in ("qa","conformance","completion") or task["active"]:
         raise Refused("finish the active review before correction")
+    if (task.get("disputeCase") or {}).get("state")=="pending" or task.get("disputedReview"):
+        raise Refused("this finding is disputed: its head is reviewed or ruled on before another correction")
     action=reserve(state,issue,"development","correction/"+cause,epoch,approved_correction=True)
     task.update(stage="development",active=action["id"],correction=cause)
+    case=task.get("disputeCase") or {}
+    if case.get("state")=="change":
+        # The developer receives the ruling on the finding it disputed.
+        action["disputeRuling"]=case.get("instruction") or ""
+        task.pop("disputeCase")
     return action
 
 
@@ -211,6 +218,39 @@ def forward_referral(state,issue,action):
     return True
 
 
+def open_dispute(state,issue,action):
+    """Send a rejected head back to the review that rejected it when the developer answered with no change.
+
+    A correction turn that settles approved on the head it was given disputes the finding. The same review stage
+    judges that head once more with the developer's response. One finding gets one such review; True when granted."""
+    task=state["tasks"][str(issue)]
+    review=state["actions"].get(action.get("reviewReceipt"),{})
+    head=action.get("head")
+    stage=review.get("stage")
+    history=state["stages"].get(f"{issue}/{stage}",[])
+    if (action.get("stage")!="development" or action.get("disposition")!="approved" or not head
+            or action.get("inputHead")!=head or "measurement" in action or action.get("gateEvidence")
+            or stage not in ("conformance","qa") or review.get("disposition")!="revision-required"
+            or review.get("inputHead")!=head or review.get("dispute") or not history or history[-1]!=review["id"]
+            or task.get("active") or task.get("artifact")!=action["id"] or task.get("disputedReview")
+            or task.get("disputeCase") or review["id"] in task.get("disputed",[])):
+        return False
+    task.setdefault("disputed",[]).append(review["id"])
+    task["disputedReview"]=dict(receipt=review["id"],development=action["id"],head=head,stage=stage)
+    task["stage"]=stage
+    if stage=="qa":
+        task.get("rechecks",{}).pop("conformance",None)
+    permit_dispute(task,head)
+    return True
+
+
+def permit_dispute(task,head):
+    stop=task.get("reviewStop")
+    if stop and stop["stage"]==task["stage"]:
+        # The stopped review takes this same head once more, by the process's own forward default.
+        task.update(reviewPermit={"receipt":stop["receipt"],"candidate":head},forwardPermit=stop["receipt"])
+
+
 def carried_review(state,issue,task):
     """The checks a development referral carried to the review this Task's stage still owes on its delivered head."""
     stage=task.get("stage")
@@ -234,5 +274,6 @@ def finish_stage(state,issue,action_id,epoch,outcome):
                 task["rechecks"]["completion"]=action_id
         task.update(stage=NEXT[action["stage"]],correction=None)
         restore_inherited_stop(state,issue)
+        open_dispute(state,issue,action)
     elif action["disposition"] in ("exhausted","referred-to-owner") and not forward_referral(state,issue,action):
         task["stage"]="owner-decision"

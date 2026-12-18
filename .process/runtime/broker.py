@@ -106,7 +106,11 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
         head=artifact["head"]
         proof=artifact.get("assessment") if artifact.get("proofAssignment") else None
         unshown=unverified_checks(task,head)
+        disputed=task.get("disputedReview") or {}
         for prior in state["stages"].get(str(issue)+"/"+stage, []):
+            if disputed.get("stage")==stage and disputed.get("head")==head:
+                # The developer disputed the last finding without a change: this head is judged once more.
+                break
             reviewed = state["actions"][prior]
             if prior in task.get("ownerReopened",()):
                 # A turn that ended without a verdict, or that the owner resumed, never closes its head to review.
@@ -171,6 +175,12 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
         if stage in {"development","conformance","qa"} and task.get("unverifiedChecks"):
             # A check the worker image cannot run stays named on every later turn and head of the Task.
             action["unverifiedChecks"]=[dict(row) for row in task["unverifiedChecks"]]
+        disputed=task.get("disputedReview") or {}
+        if disputed.get("stage")==stage and disputed.get("head")==artifact["head"]:
+            # This turn judges the disputed finding on the unchanged head, with the developer's response attached.
+            action["dispute"]=task.pop("disputedReview")
+            if action["dispute"].get("dismissed"):
+                task.pop("disputeCase",None)
     requests[key] = action["id"]
     return action
 

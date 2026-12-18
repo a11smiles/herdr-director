@@ -87,6 +87,24 @@ def unshown_note(rows):
             "referred-to-owner for it.")
 
 
+# What a conformance verdict is about, on every turn.
+CONFORMANCE_NOTE=(" Judge the delivered code at the assigned head against the written criteria by reading and running "
+                  "it. In observed cite the file and line, or the command and its output, that shows the gap. The plan "
+                  "is context: a gap in the plan's wording is not a finding when the code meets the criterion.")
+DISPUTE_CORRECTION=(" If the delivered code already produces the finding's expected result, change nothing. Write why "
+                    "to /run/process-outbox/dispute.md (or $PROCESS_WORKER_OUTBOX/dispute.md), citing the file and "
+                    "line and the command and output that show it, then settle approved on the unchanged head. The "
+                    "same review judges that head once more with your response.")
+DISPUTE_REVIEW=(" The developer answered the last finding without changing the code. Read "
+                "/run/process-grant/correction.json: it holds that finding and the developer's response. Judge the "
+                "delivered code at the assigned head against the acceptance criterion by running and reading it. "
+                "Reject only with the file and line, or the failing command and its output, that shows the gap at this "
+                "head. A gap in the plan's wording is not a finding. Approve when the code meets the criterion.")
+DISPUTE_DISMISSED=(" The Governor dismissed the finding in /run/process-grant/correction.json. That ruling is binding: "
+                   "do not raise that finding again. Judge the remaining written criteria on the assigned head and "
+                   "approve when nothing else fails.")
+
+
 def unverified_note(rows):
     """Tell a reviewer which checks the developer could not show, so the missing run is judged and never re-litigated."""
     named=check_names(rows)
@@ -128,6 +146,16 @@ def destination(config,store,stage):
             brief+=unverified_note(action["unverifiedChecks"])
         if stage=="development" and action.get("unverifiedChecks"):
             brief+=unshown_note(action["unverifiedChecks"])
+        if stage=="conformance":
+            brief+=CONFORMANCE_NOTE
+        if stage in {"conformance","qa"} and action.get("dispute"):
+            from .worker_receipts import dispute_response
+            disputed=action["dispute"]
+            correction=dict(finding=load_review(config,state["actions"][disputed["receipt"]]),
+                            developerResponse=dispute_response(config,disputed["development"]))
+            if disputed.get("dismissed"):
+                correction["governorRuling"]=disputed.get("instruction") or "The Governor dismissed this finding."
+            brief+=DISPUTE_DISMISSED if disputed.get("dismissed") else DISPUTE_REVIEW
         if action.get("proofAssignment"):
             purpose=action["proofAssignment"]["purpose"]
             brief+=f" Read proof-assignment.json. Its purpose is {purpose}. Submit settle approved <proof.json> with the red and green observations described in worker.md."
@@ -225,6 +253,12 @@ def destination(config,store,stage):
                     groups=split_reviews(stop,lambda key:load_review(config,state["actions"][key]))
                     correction=dict(kind="plan-findings",findings=[entry for group in groups for entry in group["finding"]["findings"]])
             brief += "\nAddress the verified finding in /run/process-grant/correction.json."
+            if "disputeRuling" in action:
+                brief += (" You disputed this finding and the review rejected the same head again. "
+                          +(action["disputeRuling"] or "The Governor did not rule, so the finding stands.")
+                          +" Change the code so the finding's expected result holds, and commit it.")
+            elif "measurement" not in action and "gateEvidence" not in action:
+                brief += DISPUTE_CORRECTION
         directions=effective(config,state,action["issue"],action["stage"]+"/"+action["id"])
         if directions:
             brief+="\nRead the applicable owner instructions in /run/process-grant/directions.json."
