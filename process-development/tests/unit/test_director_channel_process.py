@@ -139,14 +139,21 @@ class ProcessGateTests(Fixture):
         held = box.process("sessions", patch.object(box.channel, "inventory_capacity", Mock(side_effect=LaunchHeld("busy"))))
         self.assertEqual(held["stop"], dict(issue=None, next="await-project-admission", reason="busy"))
         box.state["tasks"] = {"7": dict(stage="plan")}
-        for error in (BudgetExhausted("budget"), ReviewStopped("stopped")):
+        for error in (BudgetExhausted("budget"), ReviewStopped("stopped")):  # each reply says why it was refused
             with patch("kit.runtime.director_channel.stop_guidance", return_value=None):
                 stopped = box.process("dispatch", patch.object(box.channel, "dispatch", Mock(side_effect=error)), issue=7)
             self.assertEqual(stopped, dict(nonce=stopped["nonce"], accepted=False,
-                                           stop=dict(issue=7, stage="plan", next="route-owner-decision")))
+                                           stop=dict(issue=7, stage="plan", next="route-owner-decision",
+                                                     reason=f"The broker refused this dispatch: {error}.")))
         with patch("kit.runtime.director_channel.stop_guidance", return_value=dict(issue=7, next="x")):
             guided = box.process("dispatch", patch.object(box.channel, "dispatch", Mock(side_effect=ReviewStopped("s"))), issue=7)
-        self.assertEqual(guided["stop"], dict(issue=7, next="x"))
+        self.assertEqual(guided["stop"], dict(issue=7, next="x", reason="The broker refused this dispatch: s."))
+        # a correction with no development turn left names the owner route, not the step that was refused
+        with patch("kit.runtime.director_channel.stop_guidance", return_value=dict(issue=7, next="dispatch-verified-correction")), \
+                patch("kit.runtime.owner_stop.spent_correction", return_value=dict(id="c1")):
+            spent = box.process("dispatch", patch.object(box.channel, "dispatch", Mock(side_effect=BudgetExhausted("b"))), issue=7)
+        self.assertEqual(spent["stop"]["next"], "route-owner-decision")
+        self.assertIn("no turn left", spent["stop"]["reason"])
         # split rejections carry a corrective stop only for the owning Director
         box.state["actions"]["c" * 64] = dict(issue=11)
         split = box.process("split-review", patch.object(box.channel.pool, "submit", Mock(side_effect=Refused("bad split"))),
