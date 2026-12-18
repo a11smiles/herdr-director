@@ -57,6 +57,9 @@ FLOOR = {"core": 300, "graphql": 300, "search": 2}
 SECONDARY_WAITS = (60, 120, 240, 480)
 PRIMARY_TRIES = 3
 LIMITS_AGE = 60
+# Set by the test runner: its stand-in tools answer at once and are never GitHub, so their requests are not spaced.
+# Holds, waits and resends work as everywhere else.
+UNPACED = "PROCESS_GITHUB_GATEWAY_UNPACED"
 NETWORK = {"ls-remote", "fetch", "clone", "push", "pull"}
 LOCAL = {"auth", "config", "version", "--version", "help", "--help", "completion", "alias", "extension"}
 WRITES = {"create", "edit", "merge", "close", "reopen", "comment", "ready", "review", "delete", "lock", "unlock", "pin",
@@ -168,8 +171,9 @@ def reads_stdin(argv):
 class Shared:
     """What every request of this user's processes reads and writes under one lock."""
 
-    def __init__(self, folder, *, clock=time.time, sleep=time.sleep):
+    def __init__(self, folder, *, clock=time.time, sleep=time.sleep, spacing=None):
         self.folder, self.clock, self.sleep = Path(folder), clock, sleep
+        self.spacing = SPACING if spacing is None else spacing
 
     def _locked(self, change):
         self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -198,7 +202,7 @@ class Shared:
             held = max((value for key, value in record["blocked"].items()
                         if key in (resource, "all") and isinstance(value, (int, float))), default=0)
             start = max(now, held, float(record["next"].get(kind) or 0))
-            record["next"][kind] = start+SPACING[kind]
+            record["next"][kind] = start+self.spacing[kind]
             return start-now
         wait = self._locked(reserve)
         if wait > 0:
@@ -324,7 +328,7 @@ def main(tool, argv=None, *, env=None):
             request = gh_request(argv) if tool == "gh" else git_request(argv, path)
         if request is None:
             os.execve(path, [path, *argv], outside(env) if env.get(INSIDE) or tool == "gh" else env)
-        shared = Shared(env[STATE])
+        shared = Shared(env[STATE], spacing=dict.fromkeys(SPACING, 0) if env.get(UNPACED) else None)
         gh = path if tool == "gh" else real("gh", env)
         if os.isatty(1) and os.isatty(2):
             # A person at a terminal: the request takes its turn and runs as it is.

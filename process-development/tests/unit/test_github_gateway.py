@@ -174,6 +174,10 @@ class PathTests(unittest.TestCase):
             self.assertFalse((Path(tmp)/"state").exists())
             self.assertEqual(run("ls-remote", "https://github.com/o/r", "HEAD").stdout, "real ls-remote https://github.com/o/r HEAD\n")
             self.assertIn('"git"', (Path(tmp)/"state"/"pace.json").read_text())
+            started = __import__("time").monotonic()
+            for _ in range(3):
+                run("ls-remote", "https://github.com/o/r", "HEAD", **{gateway.UNPACED: "1"})
+            self.assertLess(__import__("time").monotonic()-started, 2.5)
 
     def test_the_gh_shim_sends_a_request_through_and_passes_its_output_and_exit_code_back(self):
         with tempfile.TemporaryDirectory() as tmp:

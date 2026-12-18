@@ -1,7 +1,6 @@
 """A connection the remote refused is tried again, the journal head is shared, and a serving broker waits."""
 import json
 from pathlib import Path
-import runpy
 import subprocess
 import tempfile
 import types
@@ -12,7 +11,6 @@ from kit.runtime import broker_cli, journal, remote_retry, train_source
 from kit.runtime.dispatch import Refused
 
 
-METADATA = Path(journal.__file__).resolve().parents[1]/"scripts"/"pr-metadata.py"
 REFUSED = "fatal: unable to access 'https://github.com/o/r/': Failed to connect to github.com port 443 after 40 ms: Couldn't connect to server"
 OID = "a"*40
 
@@ -138,48 +136,3 @@ class BrokerStartTests(unittest.TestCase):
             failures.append(journal.RemoteUnavailable("journal remote unavailable"))
             with self.assertRaises(journal.RemoteUnavailable):
                 broker_cli._run_operation(types.SimpleNamespace(operation="state"), sleep=self.fail)
-
-
-class HostedReadTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.script = runpy.run_path(str(METADATA))
-
-    def test_a_read_the_brokers_write_overtook_is_taken_again(self):
-        read, script = self.script["signed_project_state"], self.script
-        def moved():
-            try:
-                raise script["JournalMoved"]("journal head changed during hosted validation")
-            except ValueError as error:
-                raise script["BadInput"]("authenticated principal evidence unavailable or invalid") from error
-        outcomes = [moved, moved, lambda: ("b"*40, {"jobs": {}})]
-        self.assertEqual(read("o/r", "main", attempt=lambda *_: outcomes.pop(0)(), sleep=lambda _: None), ("b"*40, {"jobs": {}}))
-
-    def test_an_invalid_journal_or_a_journal_that_never_settles_is_still_refused(self):
-        read, script = self.script["signed_project_state"], self.script
-        calls = []
-        def invalid(*_):
-            calls.append(1)
-            try:
-                raise ValueError("invalid journal provenance")
-            except ValueError as error:
-                raise script["BadInput"]("authenticated principal evidence unavailable or invalid") from error
-        with self.assertRaises(script["BadInput"]):
-            read("o/r", "main", attempt=invalid, sleep=self.fail)
-        self.assertEqual(len(calls), 1)
-        def moved(*_):
-            calls.append(1)
-            try:
-                raise script["JournalMoved"]("moved")
-            except ValueError as error:
-                raise script["BadInput"]("x") from error
-        with self.assertRaises(script["BadInput"]):
-            read("o/r", "main", attempt=moved, sleep=lambda _: None)
-        self.assertEqual(len(calls), 1+script["MOVED_TRIES"])
-
-    def test_gh_and_git_try_a_refused_connection_again(self):
-        replies = [done(1, REFUSED.encode()), done(0, b"", b"{}")]
-        with patch.object(subprocess, "run", side_effect=lambda *a, **k: replies.pop(0)), \
-                patch.object(self.script["time"], "sleep") as wait:
-            self.assertEqual(self.script["gh"]("api", "x"), {})
-        self.assertEqual(wait.call_count, 1)

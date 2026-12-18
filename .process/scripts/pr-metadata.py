@@ -517,7 +517,9 @@ UNREACHED = (b"Failed to connect", b"Couldn't connect", b"Could not resolve host
 def git(*args, check=True, text=True, input=None, wait=time.sleep):
     """Run git. A fetch, ls-remote or push whose connection to the host was refused or dropped is run again after a
     short wait, four times at most: one refused connection is not a host that is unavailable."""
-    for pause in ((0.2, 0.5, 1.0, 2.0, None) if args and args[0] in ("fetch", "ls-remote", "push") else (None,)):
+    # Where the GitHub gateway stands in front of git it runs the command again itself, for every caller.
+    for pause in ((0.2, 0.5, 1.0, 2.0, None) if args and args[0] in ("fetch", "ls-remote", "push")
+                  and not os.environ.get("PROCESS_GITHUB_GATEWAY") else (None,)):
         try:
             done = subprocess.run(["git", *args], capture_output=True, text=text, input=input)
         except OSError as error:
