@@ -123,7 +123,11 @@ class ReadyCheckPureTests(ReadyCheckBase):
         self.assertFalse(rc["is_question"]({"labels": [{"name": "q"}]}, {}))
         self.assertFalse(rc["is_question"]({"type": None, "labels": None}, labels))
         for body, expected in (("Closed 2026-02-28.", True), ("  Closed 2026-02-28.\n", True), ("Closed 2026-02-30.", False),
-                               ("closed 2026-02-28.", False), (None, False), ("Closed 2026-02-28. thanks", False)):
+                               ("closed 2026-02-28.", False), (None, False), ("Closed 2026-02-28. thanks", False),
+                               # the closing comment the process itself posts carries its hidden marker first
+                               ("<!-- process-question-review:" + "f" * 64 + " -->\nClosed 2026-12-18.", True),
+                               ("<!-- process-question-review:" + "f" * 64 + " -->\nOption 2.\nClosed 2026-12-18.", False),
+                               ("<!-- note -->\nClosed 2026-12-18.", False)):
             self.assertEqual(rc["answered_comment"](body), expected, body)
         self.rest("5/comments", [{"body": "hi"}, {"body": "Closed 2026-01-02."}])
         self.rest("6/comments", [{"body": "Closed 2026-01-02."}, {"body": "reopened"}])
