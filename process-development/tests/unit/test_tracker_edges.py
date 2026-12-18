@@ -123,10 +123,20 @@ class TrackerEdgeTests(unittest.TestCase):
             node["items"]["pageInfo"].update(hasNextPage=index < len(rows), endCursor=f"c{index}")
         def select(**options):
             return selection_queue(self.config, today, read=Mock(side_effect=[{"id": "P"}, *rows]), **options)
-        carried = select(include_items=True, tracked={4, 6, 7})
+        carried = select(include_items=True, tracked={4, 6, 7}, selected="MVP1")
         self.assertEqual([(row["issue"], row["iteration"]) for row in carried["issues"]], [(4, "Z"), (8, "A")])
         self.assertEqual(carried["iteration"], "A")
-        self.assertEqual([row["issue"] for row in select(tracked={4})["issues"]], [8])
+        self.assertEqual([row["issue"] for row in select(tracked={4}, selected="MVP1")["issues"]], [8])
+        with self.subTest("with no iteration named, the earlier iteration is worked first and the later one follows"):
+            rows[2]["data"]["node"]["items"]["nodes"][0]["status"]["name"] = "In Progress"
+            self.config["project"]["tracker"]["openStatuses"] = ["In Progress", "Planned"]
+            queue = select(include_items=True)
+            self.assertEqual((queue["iteration"], [(row["issue"], row["iteration"]) for row in queue["issues"]]),
+                             ("Z", [(4, "Z"), (5, "Z"), (7, "Z"), (8, "A")]))
+            self.assertEqual([(row["issue"], row["iteration"]) for row in queue["existing"]], [(6, "Z")])
+            self.assertEqual(queue["earlier"], [dict(iteration="Z", title="Old", tasks=[
+                dict(issue=4, status="Not Ready"), dict(issue=5, status="Not Ready"), dict(issue=6, status="In Progress"),
+                dict(issue=7, status="Not Ready")])])
 
     def test_readiness_without_a_measured_sizing_has_no_gaps(self):
         with tempfile.TemporaryDirectory() as root:

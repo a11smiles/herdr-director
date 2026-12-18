@@ -22,7 +22,7 @@ from .plans import read_plan
 from .broker import CapacityFull,require_capacity
 from .config import project_binding
 from .update import export_worker_payload
-from .tracker import selection_queue, recommend, ready_in_checkout
+from .tracker import selection_queue, recommend, ready_in_checkout, open_iteration_report, task_readiness
 from .iteration import selected_iteration
 from .admission import LaunchHeld
 from .skills import herdr_guidance
@@ -532,12 +532,35 @@ class DirectorChannel:
                 from .analyst import task_review
                 options["coverage"]=lambda issue:task_review(self.cfg,self.store,binding,issue,self.enabled,self.broker.capacity)
             result=register_selected(self.cfg,self.store,binding,queue,claimed,epoch,enabled,**options)
+            if eligible is None and required_status is None:
+                self.report_open_iterations(binding,queue,result,claimed)
             if result["next"]=="resume-existing-pr":
                 assigned=self.assign_team(result["issue"],self.store.read()[1])
                 return dict(next="dispatched",issue=result["issue"],receipt=assigned["id"],
                             terminal=assigned.get("terminal"),stage=assigned["stage"])
             return result
-        return recommend(queue, claimed, lambda issue: ready_in_checkout(binding["root"], issue))
+        result=recommend(queue, claimed, lambda issue: ready_in_checkout(binding["root"], issue))
+        if eligible is None and required_status is None:
+            self.report_open_iterations(binding,queue,result,claimed)
+        return result
+
+    def report_open_iterations(self,binding,queue,result,claimed):
+        """Say once which Tasks keep an earlier iteration open when selection moved on to a later one."""
+        earlier=queue.get("earlier")
+        if not earlier:
+            return
+        seen=(result.get("issue"),[(group["iteration"],[(task["issue"],task["status"],task["issue"] in claimed)
+                                                         for task in group["tasks"]]) for group in earlier])
+        if seen==getattr(self,"open_iterations",None):
+            return
+        self.open_iterations=seen
+        def gaps(issue):
+            try:
+                return [gap["reason"] for gap in task_readiness(binding["root"],issue,assign=lambda *_:False)["gaps"]]
+            except (Refused,OSError,subprocess.SubprocessError) as error:
+                return [str(error) or "readiness could not be measured"]
+        for line in open_iteration_report(earlier,result.get("issue"),claimed,gaps):
+            print(line,file=sys.stderr,flush=True)
 
     def next_task(self, packet, state):
         if state.get("taskIntakePaused"):

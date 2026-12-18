@@ -29,6 +29,9 @@ def selected_iteration(binding):
 
 
 def check_iteration(binding,issue,*,read=query):
+    """Hold a launch only against an iteration the Director's settings name. With none named, the working iteration
+    is the earliest one with unfinished Tasks (tracker.working_iterations): it orders new selection and never
+    stops a Task that is already under work in a later iteration."""
     selected=selected_iteration(binding)
     if selected is None:
         return
