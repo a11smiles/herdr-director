@@ -124,7 +124,9 @@ class TitleOwnerTests(unittest.TestCase):
     def setUp(self):
         import tempfile
         from pathlib import Path
-        self.home=Path(tempfile.mkdtemp())
+        scratch=tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.home=Path(scratch.name)
         self.helper=self.home/"director/bin/director-automation"
         self.helper.parent.mkdir(parents=True)
         self.switch=self.home/"session-title-interim"
