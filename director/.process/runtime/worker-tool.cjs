@@ -49,6 +49,8 @@ function result(method, params) {
         content: [{ type: "text", text: JSON.stringify({
           exit: run.status, signal: run.signal, stdout: run.stdout, stderr: run.stderr,
           error: run.error?.code,
+          ...(run.error?.code === "EAGAIN" ? { hint: "The worker is at its process limit and nothing was run. " +
+            "Wait for the commands you started earlier to end or stop them, then call again; run one at a time." } : {}),
         }) }],
       };
     }

@@ -783,6 +783,7 @@ class ReceiptCollector:
         self.clock = clock
         self.next_scan = 0
         self.retry_after = {}
+        self.idle_check = {}
         self.project_prefix = hashlib.sha256(cfg["project"].encode()).hexdigest() + "-"
 
     def poll(self):
@@ -824,6 +825,15 @@ class ReceiptCollector:
                 # A refusal is worded by the process itself and names the cause.
                 print("Worker receipt pending", action_id, type(error).__name__,
                       *([str(error)[:400]] if isinstance(error, Refused) else []), file=sys.stderr, flush=True)
+            if self.store is not None and not settled.exists() and now >= self.idle_check.get(action_id, 0):
+                self.idle_check[action_id] = now + 60
+                try:
+                    from .idle_worker import attend
+                    moved = attend(self.cfg, self.store, area, action_id, enabled=self.enabled)
+                    if moved:
+                        print("Idle worker", action_id, moved, file=sys.stderr, flush=True)
+                except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                    print("Idle worker check pending", action_id, type(error).__name__, file=sys.stderr, flush=True)
             complete=True
             for report in (area/"outbox").glob("*.json"):
                 if not re.fullmatch(r"(incidental|product-question|rate-limit)-[a-f0-9]{64}\.json",report.name):

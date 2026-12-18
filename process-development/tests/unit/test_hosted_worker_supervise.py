@@ -71,7 +71,8 @@ class Harness(unittest.TestCase):
                 return Mock(returncode=run_status)
 
             @contextmanager
-            def endpoint(docker, ident):
+            def endpoint(docker, ident, outage):
+                self.assertEqual(outage, grant.parent / "tool-outage.json")
                 seen["endpoint"] = (docker, ident)
                 yield ("http://127.0.0.1:9/mcp", "token")
             patches = [patch.object(hosted_worker.shutil, "which", return_value="/usr/bin/docker"),
@@ -207,12 +208,14 @@ class EndpointRequestTests(unittest.TestCase):
         from urllib.error import HTTPError
         from urllib.request import Request, urlopen
         good = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode()
-        replies = [Mock(stdout=b'{"result":1}'), Mock(stdout=b""), hosted_worker.subprocess.TimeoutExpired("d", 1)]
+        replies = [Mock(stdout=b'{"result":1}', returncode=0), Mock(stdout=b"", returncode=0),
+                   hosted_worker.subprocess.TimeoutExpired("d", 1)]
         with patch.object(hosted_worker.subprocess, "run", side_effect=replies) as docker, \
                 hosted_worker.codex_endpoint("/usr/bin/docker", IDENT) as (url, token):
             self.assertEqual(self.post(url, token, good), (200, b'{"result":1}'))
             self.assertEqual(self.post(url, token, good), (202, b""))
-            self.assertEqual(self.post(url, token, good)[0], 503)
+            status, slow = self.post(url, token, good)
+            self.assertEqual((status, json.loads(slow)["error"]["message"]), (200, hosted_worker.SLOW))
             self.assertEqual(docker.call_args.args[0][:4], ["/usr/bin/docker", "exec", "-i", IDENT])
             self.assertEqual(self.post(url, token, good, path="/other")[0], 403)
             self.assertEqual(self.post(url, token, b"not json")[0], 400)
