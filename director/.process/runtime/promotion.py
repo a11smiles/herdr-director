@@ -310,7 +310,8 @@ def stamp_promotion(store,machine,epoch,slot,observation,report,preparation=None
             if preparation and preparation["next"]=="empty-promotion":
                 record.update(state="complete",result="empty-train",receipt=preparation["emptyEvidence"])
             elif preparation and preparation["next"]=="reject-train":
-                record.update(state="complete",result="rejected-train",receipt=preparation["rejection"])
+                record.update(state="complete",result="rejected-train",receipt=preparation["rejection"],
+                              rejectedAt=int(time.time()))
             if preparation and preparation["next"]=="resolve-train-security-findings":
                 record.update(state="complete",result="assembly-security-failed",receipt=preparation["principalReport"]["assessment"])
         else:
@@ -319,6 +320,44 @@ def stamp_promotion(store,machine,epoch,slot,observation,report,preparation=None
         try:
             store.append(revision,state)
             return record
+        except Conflict:
+            continue
+    raise Conflict("promotion slot journal busy")
+
+
+REJECTION_COOL_OFF = 1800
+REJECTION_RETRIES = 3
+
+
+def reopen_rejected(store,machine,binding,observe,*,clock=time.time):
+    """Run the latest promotion slot again after its train was rejected, so one rejection does not hold every member
+    until the next slot. The train is prepared afresh: it is screened, measured and checked again, and evidence for an
+    unchanged head is reused. A slot is reopened at most REJECTION_RETRIES times, each after a cool-off; a rejection
+    recorded without its time is due at once. A slot that a later one has followed stays rejected."""
+    for _ in range(8):
+        revision,state = store.read()
+        if not state or (state.get("owner") or {}).get("machine") != machine:
+            return None
+        slots = [slot for slot,record in state.get("jobs",{}).items() if record["job"] == "train-promotion"]
+        if not slots:
+            return None
+        slot = max(slots)
+        record = state["jobs"][slot]
+        retries = record.get("rejectionRetries",0)
+        if (record["state"] != "complete" or record.get("result") != "rejected-train" or retries >= REJECTION_RETRIES
+                or ("rejectedAt" in record and clock() < record["rejectedAt"]+REJECTION_COOL_OFF)):
+            return None
+        train = observe(binding,slot)["train"]
+        previous = (record.get("promotion") or {}).get("train")
+        if not train or train["merge"] or (previous and previous["pr"] != train["pr"]):
+            return None
+        record.setdefault("rejections",[]).append(record.pop("receipt"))
+        for key in ("result","rejectedAt","preparation"):
+            record.pop(key,None)
+        record.update(state="reserved",next="verify-promotion-gates",rejectionRetries=retries+1,epoch=state["epoch"])
+        try:
+            store.append(revision,state)
+            return slot
         except Conflict:
             continue
     raise Conflict("promotion slot journal busy")
@@ -576,6 +615,10 @@ class PromotionService:
             _,state = self.store.read()
             if not state or (state.get("owner") or {}).get("machine") != self.cfg["machine"]:
                 return
+            if any(record["job"] == "train-promotion" and record.get("result") == "rejected-train"
+                   for record in state.get("jobs",{}).values()):
+                if reopen_rejected(self.store,self.cfg["machine"],project_binding(self.cfg["worktree"]),observe):
+                    _,state = self.store.read()
             pending = [slot for slot,record in state.get("jobs",{}).items()
                        if record["job"] == "train-promotion" and record["state"] != "complete"]
             if not pending:
