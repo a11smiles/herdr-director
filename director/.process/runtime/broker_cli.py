@@ -66,9 +66,18 @@ DEVELOPER_NOTE=(" The worker has no network. For pnpm projects install from the 
                 "terminal, so never wait for an answer or for access. When a check cannot run in this worker, deliver "
                 "the work, settle, and name that check in your report: hosted CI and independent QA run it. A missing "
                 "tool, SDK, service or network is never a reason to settle referred-to-owner.")
-UNAVAILABLE_PROOF=(" When this worker cannot run that check at all, submit settle approved <proof.json> holding "
-                   "assignment, command and unavailable, one sentence naming what is missing here, in place of red "
-                   "and green. The reviewers receive it and the Task moves on.")
+def proof_note(assignment):
+    """Show the developer both valid proof shapes for its own assignment: it cannot read the broker's rule."""
+    from .probe_evidence import proof_examples
+    example=proof_examples(assignment)
+    shown=lambda row:json.dumps(row,separators=(",",":"))
+    return (" proof.json is one JSON object. assignment is the object in proof-assignment.json, copied unchanged. "
+            "command is the reproduction command, as text or as a list of arguments. With red and green: "
+            +shown(example["redGreen"])+
+            " When this worker cannot run that check at all, a missing tool, service, credential or network, leave "
+            "out red and green and give unavailable instead: "+shown(example["unavailable"])+
+            " The reviewers receive it and the Task moves on. That shape is accepted whether or not you also "
+            "delivered a change.")
 UNAVAILABLE_REVIEW=(" When it holds unavailable in place of red and green, the developer's worker could not run the "
                     "check. Run it when this worker can. Otherwise judge the criterion from the delivered change and "
                     "the checks that do run, name the check as not run in your report, and never reject for the "
@@ -159,7 +168,7 @@ def destination(config,store,stage):
         if action.get("proofAssignment"):
             purpose=action["proofAssignment"]["purpose"]
             brief+=f" Read proof-assignment.json. Its purpose is {purpose}. Submit settle approved <proof.json> with the red and green observations described in worker.md."
-            brief+=UNAVAILABLE_PROOF
+            brief+=proof_note(action["proofAssignment"])
         qa = None
         lane = None
         prior_handoff = None

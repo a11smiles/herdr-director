@@ -272,8 +272,12 @@ class Assessment:
 def assess_proof(env):
     action = env.action
     raw=assessment_bytes(env.area,env.digest)
-    verify_proof(action["proofAssignment"],json.loads(raw),action["inputHead"],action["head"],
-                 env.area/("verified-"+action["head"]+".git"))
+    try:
+        report=json.loads(raw)
+    except ValueError:
+        report=None
+    verify_proof(action["proofAssignment"],report,action["inputHead"],action["head"],
+                 env.area/("verified-"+action["head"]+".git"),action["id"])
     return save_bytes(witness_area(env.cfg,".review-evidence"),raw)
 
 
@@ -544,10 +548,75 @@ def checked_assessment(cfg, area, state, action, digest, outcome):
     except SettlementRefused:
         raise
     except Refused as error:
-        raise SettlementRefused(str(error)) from error
+        refusal=SettlementRefused(str(error))
+        # A refused proof carries a valid submission for this action, for the worker that cannot see the rule.
+        refusal.example=getattr(error,"example",None)
+        raise refusal from error
 
 
-def return_settlement(cfg, store, area, action_id, reason, *, send=None, observe=None):
+def refusal_text(reason,example):
+    """The message typed to a worker whose settlement was refused: the failed field, and where the example is."""
+    text="The broker refused your settlement: "+" ".join(reason.split())[:1400]
+    if example:
+        text+=" settle-refused.json under your process grant holds this reason and an example field with a valid submission of each shape for this action."
+    return text+" Read settle-refused.json under your process grant, correct the submission and run process-worker settle again."
+
+
+def tell_worker(cfg, state, action_id, text, *, send=None, observe=None):
+    """Type the text into the action's own live terminal. True when it was sent."""
+    from .herdr import launch_info,terminal_identity
+    action=state["actions"][action_id]
+    try:
+        info=(observe or launch_info)(*terminal_identity(state,action_id),cfg["worktree"])
+    except (OSError,ValueError,KeyError,subprocess.SubprocessError):
+        return False
+    if not (info and info.get("state")=="live" and info.get("address")==action.get("terminal")):
+        return False
+    (send or notify_worker)(action["terminal"],text)
+    return True
+
+
+def reconsider_refused_proof(cfg, store, area, action_id, *, clock=time.time, send=None, observe=None):
+    """Take up once more a proof refused under an earlier rule, so its waiting worker moves without anyone typing.
+
+    The signed submission is still on disk. While its request is valid it goes back to the outbox and is judged by
+    the current rule. Once it has expired, the worker is sent the refusal again with a valid example to resubmit."""
+    note=area/"grant/settle-refused.json"
+    outbox=area/"outbox"
+    if not note.is_file() or (outbox/"settle.json").exists() or (area/"received-settle").exists():
+        return None
+    try:
+        refused=json.loads(note.read_text())
+    except (OSError,ValueError):
+        return None
+    digest=str(refused.get("settlement"))
+    if (refused.get("receipt")!=action_id or "example" in refused or "proof" not in str(refused.get("reason"))
+            or not re.fullmatch("[0-9a-f]{64}",digest) or (area/("reconsidered-"+digest)).exists()):
+        return None
+    _,state=store.read()
+    action=(state or {}).get("actions",{}).get(action_id) or {}
+    if action.get("status")!="acknowledged" or action.get("epoch")!=state.get("epoch") or not action.get("proofAssignment"):
+        return None
+    (area/("reconsidered-"+digest)).touch(mode=0o600)
+    source=outbox/("refused-settle-"+digest+".json")
+    try:
+        raw=source.read_bytes()
+        expires=json.loads(raw)["request"]["expires"]
+    except (OSError,ValueError,KeyError,TypeError):
+        raw,expires=None,0
+    if raw and type(expires) is int and expires>clock()+120 and hashlib.sha256(raw).hexdigest()==digest:
+        (outbox/"settle.json").write_bytes(raw)
+        return "resubmitted"
+    from .probe_evidence import proof_examples
+    example=proof_examples(action["proofAssignment"],action.get("head"))
+    reason=("proof.json was refused under a rule that has since been relaxed. assignment may be the object in "
+            "proof-assignment.json, command may be text or a list of arguments, and extra fields are ignored. "
+            "A valid proof for this action when the check cannot run here: "+json.dumps(example["unavailable"],separators=(",",":")))
+    publish_grant_reply(note,dict(refused,reason=reason,example=example))
+    return "told" if tell_worker(cfg,state,action_id,refusal_text(reason,example),send=send,observe=observe) else "recorded"
+
+
+def return_settlement(cfg, store, area, action_id, reason, *, send=None, observe=None, example=None):
     """Hand a refused settlement back: record the reason in the grant, free the outbox slot and tell the worker.
 
     A reviewer whose terminal has ended cannot resubmit, so its Requirement review is closed as not delivered and
@@ -561,7 +630,8 @@ def return_settlement(cfg, store, area, action_id, reason, *, send=None, observe
     raw=(outbox/"settle.json").read_bytes()
     digest=hashlib.sha256(raw).hexdigest()
     publish_grant_reply(area/"grant/settle-refused.json",dict(receipt=action_id,settlement=digest,
-                        assessment=packet["request"].get("assessment"),reason=reason))
+                        assessment=packet["request"].get("assessment"),reason=reason,
+                        **({"example":example} if example else {})))
     os.replace(outbox/"settle.json",outbox/("refused-settle-"+digest+".json"))
     _,state=store.read()
     action=state["actions"][action_id]
@@ -570,9 +640,7 @@ def return_settlement(cfg, store, area, action_id, reason, *, send=None, observe
     except (OSError,ValueError,KeyError,subprocess.SubprocessError):
         return
     if info and info.get("state")=="live" and info.get("address")==action.get("terminal"):
-        text=("The broker refused your settlement: "+" ".join(reason.split())[:600]+
-              " Read settle-refused.json under your process grant, correct the submission and run process-worker settle again.")
-        (send or notify_worker)(action["terminal"],text)
+        (send or notify_worker)(action["terminal"],refusal_text(reason,example))
         return
     if action["stage"]!="requirement-review" or (info and info.get("state")!="finished"):
         return
@@ -702,6 +770,10 @@ class ReceiptCollector:
                 continue
             ack_ready = (area/"outbox/ack.json").is_file() and not (area/"received-ack").exists()
             try:
+                if not settled.exists() and (area/"grant/settle-refused.json").is_file():
+                    moved=reconsider_refused_proof(self.cfg,self.store,area,action_id)
+                    if moved:
+                        print("Refused proof taken up again",action_id,moved,file=sys.stderr,flush=True)
                 if not settled.exists() and (ack_ready or (area/"outbox/settle.json").is_file()):
                     action = receive(self.cfg, self.store, action_id, enabled=self.enabled)
                     for status, marker in (("acknowledged", "ack"), ("settled", "settle")):
@@ -713,7 +785,8 @@ class ReceiptCollector:
                 # The refusal is worded by the process itself and tells the worker what to correct.
                 print("Worker settlement refused", action_id, str(refusal)[:400], file=sys.stderr, flush=True)
                 try:
-                    return_settlement(self.cfg, self.store, area, action_id, str(refusal))
+                    return_settlement(self.cfg, self.store, area, action_id, str(refusal),
+                                      example=getattr(refusal,"example",None))
                 except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                     print("Worker refusal pending", action_id, type(error).__name__, file=sys.stderr, flush=True)
             except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:

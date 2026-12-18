@@ -51,8 +51,8 @@ class ProbeContractRefusalTests(unittest.TestCase):
         refuses("individual probe observation", [None])
         refuses("differs from the approved contract", [dict(good, environment="Z")])
         refuses("differs from the approved contract", [dict(good, window=None)])
-        refuses("another candidate or phase", [dict(good, phase="green", head="a" * 40)])
-        refuses("another candidate or phase", [dict(good, phase="amber")])
+        refuses("a green observation must name the reviewed head", [dict(good, phase="green", head="a" * 40)])
+        refuses("has phase 'amber'", [dict(good, phase="amber")])
         refuses("missing probe fixture", [dict(good, fixture=None)])
         refuses("repeat of an unchanged", [good, dict(good)])
         refuses("retain every approved probe", None, reported=[])
@@ -97,15 +97,21 @@ class ProofVerificationRefusalTests(unittest.TestCase):
                 report[key] = value if not isinstance(value, dict) else dict(report[key], **value)
             return report
         refusals = [
-            ("assigned check and reproduction", changed(command=" ")),
-            ("assigned check and reproduction", changed(assignment=dict(self.assignment, check="other"))),
-            ("failing red observation", changed(red=dict(exit=0))),
-            ("failing red observation", changed(green=dict(exit=1))),
-            ("failing red observation", changed(red=dict(head="short"))),
-            ("tested source revisions", changed(red=dict(head=self.base))),
-            ("tested source revisions", changed(red=dict(observation="closed"))),
-            ("tested source revisions", changed(green=dict(head=self.red))),
-            ("tested source revisions", changed(red=dict(head="f" * 40))),
+            ("field command: expected the reproduction command", changed(command=" ")),
+            ("field command", changed(command=["node", ""])),
+            ("field assignment: expected the object in proof-assignment.json", changed(assignment=dict(self.assignment, check="other"))),
+            ("field assignment", changed(assignment="f" * 64)),
+            ("field check: this action is assigned the check probe", changed(check="other")),
+            ("field red.exit: expected the nonzero exit", changed(red=dict(exit=0))),
+            ("field green.exit: expected 0", changed(green=dict(exit=1))),
+            ("field red.head: expected the full commit", changed(red=dict(head="short"))),
+            ("field green.observation", changed(green=dict(observation=" "))),
+            ("field red: expected an object", changed(red=None)),
+            ("field red.head: expected an earlier commit", changed(red=dict(head=self.base))),
+            ("two different observations", changed(red=dict(observation="closed"))),
+            ("field green.head: expected the submitted head " + self.base, changed(green=dict(head=self.red))),
+            ("field red.head: expected an ancestor", changed(red=dict(head="f" * 40))),
+            ("must be one JSON object", ["not", "an", "object"]),
         ]
         for message, report in refusals:
             with self.subTest(message=message, report=str(report)[-60:]), self.assertRaisesRegex(Refused, message):
@@ -113,6 +119,6 @@ class ProofVerificationRefusalTests(unittest.TestCase):
         retained = dict(purpose="retained", criterion="C", check="probe", path="test_driver.py", requirementQuote="C")
         report = dict(self.report, assignment=retained, green=dict(self.report["green"], head=self.head))
         self.assertIsNone(verify_proof(retained, report, self.base, self.head, self.repo))
-        with self.subTest("the approved regression file did not change"), self.assertRaisesRegex(Refused, "changed approved regression"):
+        with self.subTest("the approved regression file did not change"), self.assertRaisesRegex(Refused, "must change the approved regression file driver.py"):
             verify_proof(dict(retained, path="driver.py"), dict(report, assignment=dict(retained, path="driver.py")),
                          self.head, self.head, self.repo)

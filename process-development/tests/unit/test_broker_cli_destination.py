@@ -123,7 +123,7 @@ class DestinationTests(unittest.TestCase):
                             split_reviews=Mock(return_value=[dict(finding=dict(findings=["early"]))]))
             for text in ("## Criterion N", "previous \"old\"", "Include resources", "Read proof-evidence.json",
                          "Its purpose is red-green", "Read the assigned plan", "review-history.json",
-                         "holding assignment, command and unavailable", "never reject for the missing run alone"):
+                         "leave out red and green and give unavailable instead", "never reject for the missing run alone"):
                 self.assertIn(text, refinement.brief)
             self.assertNotIn("worker could not run the check the last review", refinement.brief)
             review = Fixture("conformance", scratch, unverifiedChecks=[dict(check="android-mapping-upload", receipt="r")])
