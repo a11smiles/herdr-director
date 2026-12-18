@@ -302,6 +302,28 @@ def publish_task(binding,state,issue,source,storage,qa_storage,fence,*,lookup=br
         return result
 
 
+def returned_gate(state,key,task):
+    """The Not Ready verdict on this finished Task's published head that passed every criterion and has not had
+    its gates measured again. A verdict that failed a criterion has already moved the Task out of `complete`."""
+    lead=state.get("actions",{}).get(state.get("issueTeams",{}).get(key)) or {}
+    verdict=lead.get("reviewVerdict") or {}
+    published=task.get("publication") or {}
+    if (verdict.get("action") and verdict.get("status")!="Ready" and published.get("pr")
+            and (verdict.get("pr"),verdict.get("head"))==(published["pr"],published.get("head"))
+            and verdict["action"] not in (lead.get("criterionRejection"),lead.get("qaRecheck"),task.get("gateRechecked"))):
+        return verdict["action"]
+    return None
+
+
+def risk_recheck(task,result,storage):
+    """The changes that ask the conformance reviewer for a risk verdict grounded in the pull request's own files:
+    an uncharged recheck of the published head, after which the completion check writes the block."""
+    from .authority import canonical
+    digest=save_bytes(storage,canonical(dict(gate="risk",pr=result["pr"],head=result["head"],named=result["named"])))
+    return dict(stage="conformance",riskRecheck=dict(head=result["head"],digest=digest,named=result["named"]),
+                rechecks=dict(task.get("rechecks",{}),conformance=digest))
+
+
 def provenance_handoff(state,task,issue,result):
     from .dispatch import exhausted_stages
     digest=result["digest"]
@@ -356,12 +378,18 @@ class TaskPublication:
                 dropped = not starting and self._train_dropped(state,key,task)
                 # A published Task whose recorded check failed a gate is routed whatever stage it was left in.
                 parked = not starting and not dropped and gate_findings.parked(state,task)
-                if (not starting and not dropped and not parked
+                # A finished Task whose review said Not Ready with every criterion passed, or whose published risk
+                # rationale the sweep found ungrounded, has its gates and metadata measured once more.
+                returned = (not starting and not dropped and task["stage"]=="complete" and not task.get("active")
+                            and (returned_gate(state,key,task) or (self.metadata and key in self.metadata.flagged)))
+                if (not starting and not dropped and not parked and not returned
                         and task["stage"] not in {"publish-task-pr","verify-task-completion"}
                         ) or key in state.get("landedTasks",{}):
                     continue
+                if self.metadata:
+                    self.metadata.flagged.discard(key)
                 turn = _Turn(binding=binding,state=state,key=key,task=task,issue=int(key),witness=witness,starting=starting,
-                             parked=parked,
+                             parked=parked,returned=returned,
                              funcs=funcs,fence=self._fence(state,key,task),measured_tip=None)
                 if dropped:
                     # A train left this finished Task out for a conflict: once its head conflicts with the default
@@ -472,6 +500,12 @@ class TaskPublication:
             return self._start_changes(turn)
         if getattr(turn,"parked",False):
             return self._parked_changes(turn)
+        if getattr(turn,"returned",False):
+            changes = self._completion_changes(turn)
+            verdict = returned_gate(turn.state,turn.key,turn.task)
+            if verdict:
+                changes["gateRechecked"] = verdict
+            return changes
         if turn.task["stage"]=="verify-task-completion":
             return self._completion_changes(turn)
         return self._publish_changes(turn)
@@ -521,6 +555,10 @@ class TaskPublication:
             changes.update(provenance_handoff(state,task,issue,result))
         if result["next"]=="correct-task-metadata":
             changes.update(self._metadata_changes(turn,result))
+        if result["next"]=="recheck-task-risk":
+            changes.update(risk_recheck(task,result,witness.with_suffix(".pr-evidence")))
+            print(f"Task #{turn.key} returns to conformance for its risk verdict: the recorded rationale names "
+                  f"{', '.join(result['named'])[:300]}, which PR #{result['pr']} does not change",file=sys.stderr,flush=True)
         if result.get("failed")==["security"]:
             changes.update(security_correction(state,issue,witness.with_suffix(".pr-evidence"),witness.with_suffix(".plans")))
         if result.get("next")=="review-task-security" and result==task.get("completionCheck") and self.security:

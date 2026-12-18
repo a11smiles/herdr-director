@@ -22,6 +22,15 @@ CONFIDENCE=("C0","C1","C2","C3","C4")
 RISK_FILE="risk-evidence.json"
 CONFIDENCE_FILE="confidence-request.json"
 PREDATES_RISK="matrix floor; reviewer verdict predates the risk field"
+OUTSIDE_RISK="matrix floor; the reviewer's rationale named files this pull request does not change"
+OUTSIDE_NOTE="the recorded risk rationale names "
+# What a rationale can name that is checked against the pull request's changed files.
+SOURCE=("sql|tsx?|jsx?|mjs|cjs|py|json|ya?ml|tf|hcl|sh|md|gradle|pbxproj|toml|go|rs|rb|java|kt|swift|css|scss|html|"
+        "xml|plist|lock|cs|c|h|cpp|php")
+NAMED_PATH=re.compile(r"(?<![\w@./-])(?:[\w@.-]+/)+[\w@.-]+|(?<![\w@./-])[\w@-]+(?:\.[\w-]+)*\.(?:"+SOURCE+r")(?![\w/])")
+NAMED_MIGRATION=re.compile(r"\bmigrations?\s+#?([0-9]{2,})\b",re.IGNORECASE)
+RUNTIMES=frozenset(("node.js","next.js","react.js","vue.js","express.js","nuxt.js","d3.js","three.js"))
+FILES_LISTED=400
 HARNESS={"claude":("claude-code","Claude Code"),"codex":("codex","Codex"),"copilot":("copilot-cli","GitHub Copilot CLI")}
 DEFAULT_MODEL={"codex":"gpt-6.2-astra"}
 SWEEP_SECONDS=1800
@@ -45,14 +54,53 @@ def identity(target):
     return dict(id=ident,role=target["role"],harness=name,model=model)
 
 
-def matrix_floor(checkout,base,head,*,run=subprocess.run):
-    """{"floor","domains","rules"} of the paths a Task's commits change since `base`, from the risk matrix the
-    project registers at that base; None when it cannot be measured (the verdict is then not asked for, and the
-    matrix decides at publication)."""
+def ungrounded(rationale,files):
+    """The paths and migration numbers a risk rationale names that are not among the pull request's changed
+    files. A rationale about a file the change does not touch was written about some other diff."""
+    files=[path for path in files if isinstance(path,str)]
+    named=[]
+    for match in NAMED_PATH.finditer(rationale or ""):
+        token=match.group(0).strip(".,;:()'\"`")
+        parts=token.split("/")
+        if token.lower() in RUNTIMES or (len(parts)==2 and "." not in parts[-1]) or token.replace("/","").replace(".","").isdigit():
+            continue  # "and/or", "R2/R3", a version: not a path
+        inside=any(path==token or path.endswith("/"+token) or path.startswith(token.rstrip("/")+"/")
+                   or ("/"+token.strip("/")+"/") in "/"+path for path in files)
+        if not inside and token not in named:
+            named.append(token)
+    for match in NAMED_MIGRATION.finditer(rationale or ""):
+        number=match.group(1)
+        inside=any(number in path.rsplit("/",1)[-1] and ("migrat" in path.lower() or path.rsplit("/",1)[-1].startswith(number))
+                   for path in files)
+        if not inside and "migration "+number not in named:
+            named.append("migration "+number)
+    return named
+
+
+def own_base(git,base,head,run,known=()):
+    """The commit a Task's own changes are measured from: the newest default-branch commit already merged into
+    its head, else `base`. `known` names default-branch commits and refs (the base the process last merged in, the
+    branch itself where the repository carries it). Commits merged in from the default branch are not the Task's."""
+    best=base
+    for name in known:
+        found=run([*git,"merge-base",str(name),head],capture_output=True,text=True,timeout=60) if name else None
+        commit=found.stdout.strip() if found is not None and found.returncode==0 else ""
+        if commit and commit!=best and run([*git,"merge-base","--is-ancestor",best,commit],capture_output=True,
+                                           timeout=60).returncode==0:
+            best=commit
+    return best
+
+
+def matrix_floor(checkout,base,head,*,run=subprocess.run,known=()):
+    """{"floor","domains","rules","files"} of the paths a Task's own commits change, from the risk matrix the
+    project registers at `base`; None when it cannot be measured (the verdict is then not asked for, and the
+    matrix decides at publication). The paths are the pull request's own: what `head` changes since the newest
+    default-branch commit merged into it (`known`), which is what its three-dot diff against the base branch shows."""
     from .coaching_changes import metadata_rules
     git=["git","-c","core.hooksPath=/dev/null","-C",str(checkout)]
     try:
-        changed=run([*git,"diff","--name-only","--no-renames",base,head,"--"],capture_output=True,text=True,timeout=60)
+        changed=run([*git,"diff","--name-only","--no-renames",own_base(git,base,head,run,known),head,"--"],
+                    capture_output=True,text=True,timeout=60)
         project=run([*git,"show",base+":.process/project.json"],capture_output=True,text=True,timeout=60)
         if changed.returncode or project.returncode:
             return None
@@ -63,7 +111,8 @@ def matrix_floor(checkout,base,head,*,run=subprocess.run):
     except (OSError,ValueError,KeyError,TypeError,AttributeError,subprocess.SubprocessError,SystemExit):
         return None
     return dict(floor=floor,domains=domains,rules=[dict(minLevel=row["minLevel"],domains=row["domains"],
-                                                         files=row["files"][:20]) for row in matched])
+                                                         files=row["files"][:20]) for row in matched],
+                files=paths if len(paths)<=FILES_LISTED else None)
 
 
 def risk_example(evidence):
@@ -75,11 +124,24 @@ def risk_brief(evidence):
     sources="; ".join("%s from %s (%s)"%(row["minLevel"],", ".join(row["files"][:5]),", ".join(row["domains"]))
                       for row in evidence["rules"]) or "no risk rule matches a changed path"
     allowed=", ".join(LEVELS[LEVELS.index(evidence["floor"]):])
+    files=evidence.get("files")
+    own=("" if files is None else " This pull request's own changes are %d file%s: %s. Commits merged in from the "
+         "default branch are not its changes, even where your checkout's history shows them: rate only these files, "
+         "and name no other file or migration in the rationale."
+         %(len(files),"" if len(files)==1 else "s",", ".join(files[:40])+(" and more" if len(files)>40 else "")))
     return ("\nYour approval also records this change's risk for its pull request. The risk matrix gives the floor "
             +evidence["floor"]+": "+sources+". "+RISK_LEVELS+" Confirm the floor, or raise it when the change is "
             "riskier than its paths show; a level below the floor is refused. Approve with settle approved "
             "<risk.json>, a JSON file of exactly this shape: "+json.dumps(risk_example(evidence),separators=(",",":"))
-            +" with level one of "+allowed+". The floor and its sources are in /run/process-grant/"+RISK_FILE+".")
+            +" with level one of "+allowed+". The floor and its sources are in /run/process-grant/"+RISK_FILE+"."+own)
+
+
+def recheck_brief(named):
+    """What the conformance reviewer is told when its earlier risk rationale named files outside the change."""
+    return ("\nThis turn is a recheck of the risk verdict only. The code is the head you already approved. Your "
+            "earlier rationale named "+", ".join(named)+", which this pull request does not change, so it was not "
+            "published. Confirm conformance as before and give the risk level and a rationale grounded in this pull "
+            "request's own files.")
 
 
 def verify_risk(evidence,report):
@@ -97,6 +159,10 @@ def verify_risk(evidence,report):
     elif not isinstance(risk["rationale"],str) or not risk["rationale"].strip() or "\n" in risk["rationale"].strip() \
             or risk["rationale"].strip().lower()=="unknown" or risk["rationale"].startswith("<"):
         reason="risk.rationale is one sentence saying why this level and not the next one up"
+    elif evidence.get("files") is not None and ungrounded(risk["rationale"],evidence["files"]):
+        reason=("risk.rationale names %s, which this pull request does not change; its own changes are %s (commits "
+                "merged in from the default branch are not its changes). Rate and explain only those files"
+                %(", ".join(ungrounded(risk["rationale"],evidence["files"])),", ".join(evidence["files"][:40])))
     if reason:
         refusal=Refused(reason+". Accepted shape: "+json.dumps(risk_example(evidence),separators=(",",":")))
         refusal.example=risk_example(evidence)
@@ -177,6 +243,13 @@ def recorded(cfg,state,issue,head,evidence,*,load=read_plan):
                       rationale=verdict["rationale"])
         except (OSError,ValueError,KeyError,TypeError):
             risk=None
+        attribution=evidence.get("attribution") or {}
+        changed=[*(attribution.get("files") or []),*(attribution.get("excluded") or [])]
+        named=ungrounded(risk["rationale"],changed) if risk and changed else []
+        if named:
+            # A rationale about files this pull request does not change is never published; nor is its level.
+            risk=dict(level=floor,rationale=OUTSIDE_RISK)
+            notes.append(OUTSIDE_NOTE+", ".join(named)+", which the pull request does not change")
     if risk is None:
         risk=dict(level=floor,rationale=PREDATES_RISK)
         notes.append("risk from the matrix floor "+floor)
@@ -195,6 +268,26 @@ def recorded(cfg,state,issue,head,evidence,*,load=read_plan):
         notes.append("confidence from the ceiling "+level)
     confidence=dict(level=level,assessor=approver(cfg,"qa",qa) if qa else approver(cfg,"conformance",conformance))
     return dict(risk=risk,confidence=confidence),notes
+
+
+def outside(notes):
+    """What a recorded rationale named outside the pull request, from the notes of `recorded`; [] when grounded."""
+    for note in notes:
+        if note.startswith(OUTSIDE_NOTE):
+            return note[len(OUTSIDE_NOTE):].rsplit(", which the pull request does not change",1)[0].split(", ")
+    return []
+
+
+def published_outside(body,evidence):
+    """What the risk rationale in a hosted block names outside the pull request's changed files."""
+    found=re.search(r"<!-- pr-metadata:[ \t]*\r?\n(.*?)\r?\n[ \t]*-->",body or "",re.DOTALL)
+    attribution=evidence.get("attribution") or {}
+    changed=[*(attribution.get("files") or []),*(attribution.get("excluded") or [])]
+    try:
+        rationale=json.loads(found.group(1))["assessments"]["risk"]["rationale"]
+    except (AttributeError,ValueError,KeyError,TypeError):
+        return []
+    return ungrounded(rationale,changed) if changed and isinstance(rationale,str) else []
 
 
 def script(binding,number,head,*flags,run=subprocess.run):
@@ -254,13 +347,19 @@ def needs_writing(measurement,assess,body,notes=()):
 
 def assess_task(cfg,state,issue,binding,pr,head,measurement,body,fence,*,write=write_block,log=None):
     """Write a Task PR's assessed fields from the recorded verdicts when the hosted block lacks them. True when
-    the description was written; a write that fails is logged and left to the correction path."""
+    the description was written; a write that fails is logged and left to the correction path. When the recorded
+    risk rationale names files the pull request does not change, nothing is written and the step that asks the
+    conformance reviewer for a fresh verdict on this head is returned instead, once for each head."""
     log=log or announce
     try:
         assess,notes=recorded(cfg,state,issue,head,measurement["evidence"])
     except (OSError,KeyError,TypeError,ValueError) as error:
         log("PR #%d metadata not written from the recorded verdicts: %s"%(pr,str(error)[:300] or type(error).__name__))
         return False
+    named=outside(notes)
+    task=state.get("tasks",{}).get(str(issue)) or {}
+    if named and task and (task.get("riskRecheck") or {}).get("head")!=head:
+        return dict(next="recheck-task-risk",named=named)
     if not needs_writing(measurement,assess,body,notes):
         return False
     try:
@@ -320,12 +419,22 @@ def repair_pull(cfg,state,binding,pr,head,issue,*,measure,write=write_block,log=
     """Validate one open Task PR's block and repair it through the writer when invalid. The outcome, for the log."""
     measurement=measure(binding,pr,head)
     if measurement.get("valid") and measurement.get("current"):
-        return "valid"
+        # A block can be well formed and still explain its risk with files the pull request does not change.
+        named=published_outside(body(binding,pr),measurement.get("evidence") or {})
+        if not named:
+            return "valid"
+        log("PR #%d metadata held: the published risk rationale names %s, which the pull request does not change"
+            %(pr,", ".join(named)))
+        return "ungrounded"
     if measurement.get("malformed"):
         log("PR #%d metadata invalid: %s"%(pr,first_reason(measurement["validationReport"])))
         return "invalid"
     before=first_reason(measurement["validationReport"] if not measurement.get("valid") else measurement["attributionReport"])
-    assess,_=recorded(cfg,state,issue,head,measurement["evidence"])
+    assess,notes=recorded(cfg,state,issue,head,measurement["evidence"])
+    if outside(notes):
+        # The reviewer is asked again by the Task's own completion check; the sweep publishes no stand-in.
+        log("PR #%d metadata held: %s"%(pr,next(note for note in notes if note.startswith(OUTSIDE_NOTE))))
+        return "ungrounded"
     try:
         if same_text(write(binding,pr,head,assess,write=False),body(binding,pr)):
             # The writer has nothing to change: what is left is a gate, not a field the process fills.
@@ -387,6 +496,7 @@ class MetadataSweep:
         self.cfg,self.store,self.enabled,self.clock,self.every,self.batch=cfg,store,enabled,clock,every,batch
         self.checked={}
         self.said={}
+        self.flagged=set()
         self.next_at=0
 
     def due(self,pulls):
@@ -431,5 +541,7 @@ class MetadataSweep:
                 except (Refused,OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
                     outcome="invalid"
                     say("PR #%d metadata invalid: %s"%(pr,str(error)[:200] or type(error).__name__))
+                if outcome=="ungrounded" and issue is not None:
+                    self.flagged.add(str(issue))
                 results.append((pr,outcome))
         return results

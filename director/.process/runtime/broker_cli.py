@@ -311,9 +311,15 @@ def destination(config,store,stage):
         if stage=="conformance" and task.get("artifact") and (task.get("started") or {}).get("head"):
             # The approval records the change's risk: the matrix gives the floor, the reviewer confirms or raises it.
             from .metadata_assessment import matrix_floor,risk_brief
-            risk = matrix_floor(source["repository"],task["started"]["head"],source["revision"])
+            # The default branch the process merged into this head is not part of the change being rated.
+            risk = matrix_floor(source["repository"],task["started"]["head"],source["revision"],
+                                known=[(task.get("baseMerge") or {}).get("base")])
             if risk:
                 brief+=risk_brief(risk)
+                asked=task.get("riskRecheck") or {}
+                if asked.get("digest") and action.get("riskRecheck")==asked["digest"]:
+                    from .metadata_assessment import recheck_brief
+                    brief+=recheck_brief(asked.get("named") or ["files"])
         confidence = stage=="qa" and not action.get("existingPr")
         if confidence:
             from .metadata_assessment import confidence_brief
