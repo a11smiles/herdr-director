@@ -454,6 +454,79 @@ def ci_wakeup(channel,area):
         return wait["nonce"]
 
 
+LEAD_REMINDERS=2
+PROCESS_HELD=("route-owner-decision",)
+
+
+def owed_step(channel,state,lead):
+    """The step this lead owes its Task, in words, or None while a worker or the process holds the next move."""
+    issue=lead["issue"]
+    rows=[row for row in state["actions"].values() if row.get("issue")==issue and row.get("epoch")==state.get("epoch")
+          and row.get("status") in ("reserved","launched","acknowledged")
+          and row.get("stage") not in ("issue-team","backlog-filing")]
+    own=[row for row in rows if row.get("architectRequest",{}).get("selfStage") and row.get("terminal")==lead["terminal"]]
+    if own:
+        return (f"your {own[0]['stage']} assignment {own[0]['id'][:12]} is ready in this session: read "
+                f"{stage_packet(own[0]['id'])['instructions']}, carry it out and settle it")
+    if rows or str(issue) not in state.get("tasks",{}) and not state.get("migrationInventory",{}).get(str(issue)):
+        return None
+    status=team_status(channel,state,issue)
+    step=status["nextAction"]
+    if step:
+        if step.get("next") in PROCESS_HELD or str(step.get("next","")).startswith("await"):
+            return None
+        return step["next"]+(": "+" ".join(str(step["reason"]).split()) if step.get("reason") else "")
+    if status["role"] and status["stage"] in channel.cfg.get("targets",{}):
+        return f"dispatch {status['stage']} with process-director dispatch-role {issue} {status['role']}"
+    return None
+
+
+def unanswered_request(area):
+    """Whether the lead still waits on the broker for a request it sent."""
+    return any(not (area/"grant/team-replies"/path.name[len("request-"):]).exists()
+               for path in (area/"outbox").glob("request-*"))
+
+
+def remind_idle_lead(channel,area,state,lead,*,clock=time.time,observe=launch_info,send=None):
+    """Tell a lead that sits idle what its Task waits on, twice at most for each step. A lead is never closed here."""
+    from .idle_worker import REMIND_AFTER,idle_since
+    if not channel.enabled() or lead["status"]!="acknowledged" or unanswered_request(area):
+        return False
+    if any("releasedAt" not in hold for hold in lead.get("rateHolds",{}).values()):
+        return False
+    try:
+        step=owed_step(channel,state,lead)
+    except (KeyError,TypeError,ValueError):
+        step=None
+    if not step:
+        return False
+    key=hashlib.sha256(step.encode()).hexdigest()[:16]
+    record=lead.get("idleReminders") or {}
+    count=record.get("count",0) if record.get("step")==key else 0
+    if count>=LEAD_REMINDERS:
+        return False
+    since=idle_since(lead,observe(lead["id"],worker_launch_parent(state,lead["id"]),channel.cfg["worktree"]))
+    now=int(clock())
+    if since is None or now-since<REMIND_AFTER:
+        return False
+    tip,live=channel.store.read()
+    current=live["actions"].get(lead["id"],{})
+    if (live["epoch"]!=state["epoch"] or live.get("owner")!=state.get("owner") or current.get("status")!="acknowledged"
+            or live.get("issueTeams",{}).get(str(lead["issue"]))!=lead["id"]
+            or (current.get("idleReminders") or {})!=record):
+        return False
+    # The reminder is claimed in the journal first, so a restart never repeats it.
+    current["idleReminders"]=dict(step=key,count=count+1,at=now)
+    try:
+        channel.store.append(tip,live)
+    except Conflict:
+        return False
+    text=(f"resume. Task #{lead['issue']} waits on you: {step}. A request that timed out earlier has been answered "
+          "since; run process-director resume for the current state and act on it now.")
+    (send or (lambda terminal,text:subprocess.run(["hc","send",terminal,text],check=True,capture_output=True,timeout=15)))(lead["terminal"],text)
+    return True
+
+
 def wake_architect(channel,area,state,lead):
     from .herdr import find_launch,worker_launch_parent
     from .worker_receipts import publish_grant_reply
@@ -503,6 +576,14 @@ def wake_architect(channel,area,state,lead):
             wake.append(adopted["securityReview"])
     if ci:
         wake.append(ci)
+    try:
+        owed=owed_step(channel,state,lead)
+    except (KeyError,TypeError,ValueError):
+        # A Task whose next step cannot be read is still woken by the keys above.
+        owed=None
+    if owed:
+        # Whatever the lead owes next is its cue, including a step no key above names.
+        wake.append(["owed",owed])
     path=area/("wake-"+hashlib.sha256(canonical(wake)).hexdigest())
     if path.exists() or not channel.enabled():
         return
@@ -552,6 +633,14 @@ def service_lead(channel,state,lead):
     area=action_area(channel.cfg,lead["id"])
     service_request(channel,area,state,lead)
     wake_architect(channel,area,state,lead)
+    checks=channel.__dict__.setdefault("leadIdleChecks",{})
+    if time.monotonic()>=checks.get(lead["id"],0):
+        checks[lead["id"]]=time.monotonic()+60
+        try:
+            if remind_idle_lead(channel,area,state,lead):
+                print("Idle lead",lead["id"],"reminded",file=sys.stderr,flush=True)
+        except (OSError,RuntimeError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+            print("Idle lead check pending",lead["id"],type(error).__name__,file=sys.stderr,flush=True)
 
 
 def reconcile_lead_exit(channel,state,lead,*,observe=launch_info):

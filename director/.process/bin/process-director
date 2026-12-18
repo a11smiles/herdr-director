@@ -69,7 +69,11 @@ async function main() {
   const requestName = process.env.PROCESS_ISSUE_TEAM_MAILBOX === "1" ? "request-" + nonce : "request";
   fs.renameSync(staged, path.join(inbox, requestName));
   // A dispatch replies after the broker has checked the Task and launched its worker, which takes minutes.
-  const end = Date.now() + (operation === "start" || operation === "resume" || selecting || splitReview || blockers ? 30 * 60000 : dispatch || roleDispatch ? 10 * 60000 : 60000);
+  // A request outlasts a broker that is restarting or busy: the shortest wait covers a restart. A lead calls from
+  // inside its worker, whose tool ends a command at five minutes, so it stops just short of that with an answer.
+  const team = process.env.PROCESS_ISSUE_TEAM_MAILBOX === "1";
+  const wait = operation === "start" || operation === "resume" || selecting || splitReview || blockers ? 30 * 60000 : dispatch || roleDispatch ? 10 * 60000 : 240000;
+  const end = Date.now() + (team ? Math.min(wait, 270000) : wait);
   do {
     try {
       let bytes;
@@ -95,6 +99,12 @@ async function main() {
     }
     await delay(200);
   } while (Date.now() < end);
-  throw Error("Director broker response timed out");
+  if (team && (dispatch || roleDispatch)) {
+    throw Error("The broker has this dispatch and is still preparing it. It is not lost: do not send it again. " +
+      "End your turn; resume is typed into this session when the assignment is ready or its worker has settled.");
+  }
+  throw Error(team ? "The broker has not answered yet. It is busy or restarting, and the request is still queued. " +
+    "Run the same command once more; do not treat this as a broker failure."
+    : "Director broker response timed out");
 }
 main().catch(error => {console.error(error.message); process.exitCode = 1;});
