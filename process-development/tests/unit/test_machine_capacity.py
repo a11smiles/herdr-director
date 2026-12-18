@@ -88,6 +88,18 @@ class MachineCapacityTests(unittest.TestCase):
             revision,state = second.read()
             reserve(state, 2, "plan", "start", 1)
             second.append(revision,state)
+        # the booking passes the signed journal's writer hold through, and takes it before its own lock
+        from contextlib import contextmanager
+        order=[]
+        @contextmanager
+        def hold():
+            order.append("hold")
+            yield
+        first.store.hold=hold
+        with first.hold():
+            revision,state = first.read()
+            first.append(revision,state)
+        self.assertEqual(order,["hold","hold"])
 
     def test_projects_fill_independently_to_their_configured_issue_limits(self):
         projects=[(self.project("glory"),3),(self.project("multipli"),4)]
