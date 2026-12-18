@@ -106,7 +106,7 @@ def refundable(state,issue,task):
     own=task.get("ownerDecision") or {}
     last=stopping_action(state,issue,task)
     if (not last or last["stage"] not in ("conformance","qa") or last.get("disposition")!="exhausted" or not last.get("finding")
-            or task.get("gateDecision") or task.get("exhaustedLaunch") or own.get("held") or last_turn(state,last)
+            or task.get("gateDecision") or task.get("exhaustedLaunch") or own.get("held") or own.get("waitsOn") or last_turn(state,last)
             or last["ordinal"]<5 or state.get("stages",{}).get(f"{issue}/{last['stage']}",[])[-1:]!=[last["id"]]):
         return None
     return last
@@ -149,6 +149,9 @@ def forward_or_park(state,issue,task,now):
 
 
 def notice(own):
+    if own.get("waitsOn"):
+        from .question_hold import notice_lines
+        return "\n".join([MARK%own["receipt"],"",*notice_lines(own)])
     lines=[MARK%own["receipt"],"",f"Product owner: work on this Task stopped at {own['stage']}: {own['reason']}.",
            "The team has been released and its slot went to other work."]
     if own.get("ask"):
@@ -169,6 +172,10 @@ def packet(state,issue,task,own):
 
 def question(cfg,store,state,issue,task,own):
     from .alerts import queue_question
+    if own.get("waitsOn"):
+        from .question_hold import alert
+        return queue_question(cfg,store,state["epoch"],alert(state,issue,task,own),
+                              dict(route="owner",reason=f"Task #{issue} is held: {own['reason']}"))
     return queue_question(cfg,store,state["epoch"],packet(state,issue,task,own),
                           dict(route="owner",reason=f"Task #{issue} is parked: {own['reason']}"))
 
@@ -224,7 +231,10 @@ def apply(state,rec,details,task,answer):
     """Route the owner's answer to a parked Task: resume it, or record that it stays parked."""
     if stale(state,rec,details) or not details["action"].startswith("owner-stop/") or answer not in details["options"]:
         return
-    if answer==RESUME:
+    if task["ownerDecision"].get("waitsOn"):
+        # The Alert only points at the Question: the recorded answer to the Question is what resumes the Task.
+        pass
+    elif answer==RESUME:
         resume(state,rec["issue"],task)
     else:
         task["ownerDecision"]["held"]=True

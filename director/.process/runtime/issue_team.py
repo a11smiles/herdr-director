@@ -136,9 +136,12 @@ def assign(channel,issue,state):
                "Read returned evidence, route fixes to development and the corrected head "
                "back to independent QA. Nobody answers questions in this terminal. Send every rejection to "
                "development again until the broker itself returns route-owner-decision; never hold for a decision "
-               "the broker has not asked for. After filing a product question, continue on its recommended default "
-               "and name that assumption in the plan. When waiting for a worker, finish this response and stay available "
+               "the broker has not asked for. A product question a worker files stops this Task until the product owner "
+               "answers it: never continue on its recommended default. When waiting for a worker, finish this response and stay available "
                "for the broker's resume message. Never declare a result for a specialist.")
+        from .question_hold import answers_for
+        for text in answers_for(cfg,live,issue):
+            brief+="\nBinding owner instruction: "+text
         args=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         image=cfg["workerImage"]
         worker=(provision(area,cfg["project"],action["id"],image,args,spec) if "localInference" in spec

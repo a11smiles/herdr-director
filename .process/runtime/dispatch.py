@@ -44,14 +44,15 @@ def idle_closed(action):
 
 
 def outage_turns(state,issue,stage):
-    """Turns of this stage that ended undelivered while the worker's workspace tool was failing."""
-    return sum(1 for key in state.get("stages",{}).get(f"{issue}/{stage}",[])
-               if (state.get("actions",{}).get(key,{}).get("idleClosed") or {}).get("toolOutage"))
+    """Turns of this stage that ended undelivered while the worker's workspace tool was failing, or that the process
+    ended because the Task had to wait on a Question."""
+    closed=[state.get("actions",{}).get(key,{}).get("idleClosed") or {} for key in state.get("stages",{}).get(f"{issue}/{stage}",[])]
+    return sum(1 for record in closed if record.get("toolOutage") or record.get("question"))
 
 
 def refunded_turns(state,issue,stage):
-    """Turns of this stage that do not count against its limit: those spent on a finding the process overturned, and
-    those lost to an outage of the workspace tool."""
+    """Turns of this stage that do not count against its limit: those spent on a finding the process overturned,
+    those lost to an outage of the workspace tool and those ended for a Question."""
     return overturned_turns(state,issue,stage)+outage_turns(state,issue,stage)
 
 
