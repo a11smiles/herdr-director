@@ -359,6 +359,12 @@ def finish_stage(state,issue,action_id,epoch,outcome):
             if task.pop("gateCorrection",None) or task.get("publication"):
                 task["rechecks"]["completion"]=action_id
         task.update(stage=NEXT[action["stage"]],correction=None)
+        if action["stage"]=="development":
+            from .convergence import stop_unchanged,unchanged_loop
+            review=unchanged_loop(state,issue,task)
+            if review:
+                # The same head came back a second time: no stage that already has its receipt is registered again.
+                stop_unchanged(state,issue,task,review)
         asked=task.get("riskRecheck") or {}
         if (action["stage"]=="conformance" and asked.get("head") and action.get("riskRecheck")==asked.get("digest")
                 and action.get("inputHead")==asked["head"]==(task.get("publication") or {}).get("head")):

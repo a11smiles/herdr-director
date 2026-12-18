@@ -90,6 +90,44 @@ class StopTests(unittest.TestCase):
             own = state["tasks"]["7"]["ownerDecision"]
             self.assertEqual((own["stopped"], own["governor"], own["ask"]), ("the qa turn budget is used up", "stop", False))
 
+    def test_a_finding_answered_twice_without_a_change_goes_to_the_governor_with_turns_left(self):
+        def unchanged():
+            state = spent(turns=3)
+            for key in ("d2", "d3"):
+                state["actions"][key].update(cause="correction/" + key, inputHead=HEAD)
+            state["actions"]["c1"]["settledAt"] = 5
+            return state
+        state = unchanged()
+        task = state["tasks"]["7"]
+        self.assertEqual(convergence.unchanged_loop(state, 7, task)["id"], "c1")
+        for label, change in (("the head changed", lambda s: s["actions"]["d3"].update(inputHead=EARLIER)),
+                              ("only one answer", lambda s: s["actions"]["d2"].update(cause="initial")),
+                              ("the developer disputed it", lambda s: s["tasks"]["7"].update(disputedReview=dict(stage="qa"))),
+                              ("a ruling gave it turns", lambda s: s["tasks"]["7"].update(governorBinding=dict(receipt="c1"))),
+                              ("the review approved", lambda s: s["actions"]["c1"].update(disposition="approved"))):
+            with self.subTest(label):
+                other = unchanged()
+                change(other)
+                self.assertIsNone(convergence.unchanged_loop(other, 7, other["tasks"]["7"]))
+        store, nobody = MemoryStore(), Mock(side_effect=AssertionError("nobody is asked"))
+        store.state = state
+        self.assertTrue(owner_stop.advance({}, store, None, copy.deepcopy(state), lambda: True, post=nobody, ask=nobody))
+        task, own = store.state["tasks"]["7"], store.state["tasks"]["7"]["ownerDecision"]
+        self.assertEqual((task["stage"], own["governor"], own["resume"], own["ask"], store.state["actions"]["lead"]["disposition"]),
+                         ("owner-decision", "c1", "conformance", False, "owner-decision"))
+        self.assertEqual(own["reason"], "development answered the conformance finding twice without changing the head, and the "
+                                        "Governor rules on it")
+        with self.subTest("the turn that returns the same head a second time registers no review again"):
+            from kit.runtime import workflow
+            state = unchanged()
+            task = state["tasks"]["7"]
+            state["actions"]["d3"].update(status="acknowledged", disposition=None)
+            task.update(stage="development", active="d3", correction="x" * 64, resolved=[], rechecks={})
+            with patch.object(workflow, "settle", side_effect=lambda s, key, epoch, outcome: s["actions"][key].update(
+                    status="settled", disposition="approved")):
+                workflow.finish_stage(state, 7, "d3", 1, {})
+            self.assertEqual((task["stage"], task["spentStage"]["receipt"], task["spentStage"]["unchanged"]), ("owner-decision", "c1", True))
+
     def test_a_park_that_asked_the_owner_about_turns_is_withdrawn_for_a_ruling(self):
         state = spent()
         task = state["tasks"]["7"]

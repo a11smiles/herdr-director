@@ -358,7 +358,7 @@ class OwnerStops:
 
 def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,clock=time.time):
     """Move every Task at owner-decision one step: forward or park it, post its notice, then queue its Alert."""
-    from .convergence import owed_ruling,reroute
+    from .convergence import owed_ruling,reroute,stop_unchanged,unchanged_loop
     from .stop_rulings import park_review_loop,review_loop,review_words
     changed=False
     for key,task in snapshot.get("tasks",{}).items():
@@ -375,6 +375,15 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
                     summary=summarize(cfg,review)
                     changed|=_write(store,snapshot,enabled,key,task,
                                     lambda state,live:route_spent(state,issue,live,int(clock()),summary))
+                elif (key not in snapshot.get("landedTasks",{}) and task.get("stage") in ("conformance","qa") and not task.get("active")
+                      and unchanged_loop(snapshot,issue,task)):
+                    # Left at a review stage by an earlier release with the same head answered twice: the Governor rules.
+                    def stop(state,live):
+                        found=unchanged_loop(state,issue,live)
+                        if found and live.get("stage") in ("conformance","qa") and not live.get("active"):
+                            stop_unchanged(state,issue,live,found)
+                            forward_or_park(state,issue,live,int(clock()))
+                    changed|=_write(store,snapshot,enabled,key,task,stop)
                 elif key not in snapshot.get("landedTasks",{}) and (review:=review_loop(snapshot,issue,task)):
                     # QA approved again the unchanged head a delivery review could not verify: no further review of
                     # that head can differ, so the Governor decides and the seat is given up.

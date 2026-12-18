@@ -63,6 +63,30 @@ def latest_rejection(state,issue):
     return max(rows,key=lambda row:row.get("settledAt",0)) if rows else None
 
 
+def unchanged_loop(state,issue,task):
+    """The review rejection development answered twice in a row without changing the head, or None.
+
+    The review judged the unchanged head again after the first answer and rejected it again: one more round of the
+    same head cannot end differently, and the stages that already approved it have nothing new to review."""
+    history=[state["actions"][key] for key in state.get("stages",{}).get(f"{issue}/development",[])]
+    review=latest_rejection(state,issue)
+    if (len(history)<2 or not review or task.get("gateCorrection") or task.get("publication") or task.get("gateDecision")
+            or task.get("disputedReview") or task.get("spentStage")
+            or (task.get("governorBinding") or {}).get("receipt")==review["id"]):
+        # A ruling that gave this finding more turns stands until development has used one.
+        return None
+    head=history[-1].get("head")
+    same=all(row.get("status")=="settled" and row.get("disposition")=="approved" and str(row.get("cause","")).startswith("correction/")
+             and row.get("head")==head and row.get("inputHead")==head for row in history[-2:])
+    return review if same and head and review.get("inputHead")==head else None
+
+
+def stop_unchanged(state,issue,task,review):
+    """Hand the loop to the Governor now instead of sending the same head through the reviews again."""
+    task["spentStage"]=dict(stage="development",back=review["stage"],receipt=review["id"],unchanged=True)
+    task.update(stage="owner-decision",active=None)
+
+
 def open_review(state,issue,task,last):
     """The review rejection left open because a stage of its correction loop has no turn left, or None."""
     spent=task.get("spentStage")
@@ -97,6 +121,8 @@ def ruling_stop(state,issue,task,last,now):
     defect=len([row for row in rows if row.get("choice")])>=RULINGS or len(rows)>=CASES
     receipt=hashlib.sha256(canonical([state["project"],issue,"governor-ruling",review["id"],len(rows)])).hexdigest()
     reason=(f"development and the {review['stage']} review did not converge after {len(rows)} Governor cases" if defect
+            else f"development answered the {review['stage']} finding twice without changing the head, and the Governor rules on it"
+            if (task.get("spentStage") or {}).get("unchanged")
             else f"the {spent} turns are used up with a {review['stage']} finding open, and the Governor rules on it")
     return dict(stage=spent,resume=review["stage"],receipt=receipt,reason=reason,ask=False,at=now,governor=review["id"],
                 **({"defect":True} if defect else {"noticed":True}))
