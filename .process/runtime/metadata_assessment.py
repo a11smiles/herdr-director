@@ -418,6 +418,18 @@ def spent_train(row,rows):
     return bool(included) and not {entry["number"] for entry in rows}.intersection(included)
 
 
+def undelivered(state,issue,pr,head):
+    """Whether this is an existing pull request whose team still owes this head a review: registered for the Task,
+    and not measured complete at this head."""
+    entry=state.get("migrationInventory",{}).get(str(issue)) or {}
+    check=entry.get("completionCheck") or {}
+    return bool(str(issue) not in state.get("tasks",{}) and entry.get("pr")==pr and entry.get("next")=="resume-existing-pr"
+                and (check.get("next"),check.get("head"))!=("complete",head))
+
+
+SECURITY_OWED="needs a completed security review"
+
+
 def first_reason(report):
     return next((line[2:] for line in report.splitlines() if line.startswith("- ")),report.strip()[:200] or "unknown")
 
@@ -445,6 +457,19 @@ def repair_pull(cfg,state,binding,pr,head,issue,*,measure,write=write_block,log=
         return "invalid"
     before=first_reason(measurement["validationReport"] if not measurement.get("valid") else measurement["attributionReport"])
     assess,notes=recorded(cfg,state,issue,head,measurement["evidence"])
+    owed=undelivered(state,issue,pr,head)
+    if owed and not assess:
+        # Nobody has approved this head yet, so there is no assessor to name: a block that says "unknown" is never
+        # published as a stand-in. The block is written from the verdict once the head's QA approves it.
+        log("PR #%d metadata waits: no role has approved %s yet; its block names its assessor when QA approves this head"
+            %(pr,head[:12]))
+        return "pending"
+    def waits(reason):
+        # A level that needs a security review is not a field to repair: the Task's team owes this head the review.
+        if owed and SECURITY_OWED in reason:
+            log("PR #%d metadata waits: %s; its team dispatches the security review of %s after QA"%(pr,reason,head[:12]))
+            return True
+        return False
     if outside(notes):
         # The reviewer is asked again by the Task's own completion check; the sweep publishes no stand-in.
         log("PR #%d metadata held: %s"%(pr,next(note for note in notes if note.startswith(OUTSIDE_NOTE))))
@@ -452,6 +477,8 @@ def repair_pull(cfg,state,binding,pr,head,issue,*,measure,write=write_block,log=
     try:
         if same_text(write(binding,pr,head,assess,write=False),body(binding,pr)):
             # The writer has nothing to change: what is left is a gate, not a field the process fills.
+            if waits(before):
+                return "pending"
             log("PR #%d metadata invalid: %s"%(pr,before))
             return "invalid"
         fence()
@@ -463,7 +490,10 @@ def repair_pull(cfg,state,binding,pr,head,issue,*,measure,write=write_block,log=
     if after.get("valid"):
         log("PR #%d metadata repaired: %s"%(pr,before))
         return "repaired"
-    log("PR #%d metadata repaired: %s; still invalid: %s"%(pr,before,first_reason(after["validationReport"])))
+    left=first_reason(after["validationReport"])
+    if waits(left):
+        return "pending"
+    log("PR #%d metadata repaired: %s; still invalid: %s"%(pr,before,left))
     return "invalid"
 
 

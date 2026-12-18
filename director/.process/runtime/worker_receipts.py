@@ -708,6 +708,19 @@ def reconsider_refused_proof(cfg, store, area, action_id, *, clock=time.time, se
 
 
 RECEIPT_REFUSALS = 3
+EARLY_ACK = "acknowledgment lacks matching launch receipt"
+LAUNCH_RECORD_SECONDS = 300
+
+
+def launch_unrecorded(store, action_id, error, *, clock=time.time):
+    """Whether an acknowledgment was refused only because its worker answered before the launch was recorded: the
+    action is still reserved with its send claimed and no terminal yet. That is a worker that started quickly, not a
+    refusal: the acknowledgment is taken up again a moment later and nothing is logged."""
+    if store is None or not isinstance(error, Refused) or str(error) != EARLY_ACK:
+        return False
+    action = ((store.read()[1] or {}).get("actions") or {}).get(action_id) or {}
+    return (action.get("status") == "reserved" and action.get("transport") == "send-claimed" and not action.get("terminal")
+            and clock() - action.get("sendClaimedAt", 0) < LAUNCH_RECORD_SECONDS)
 
 
 def note_receipt_refusal(cfg, store, seen, action_id, text, *, send=None, observe=None):
@@ -933,6 +946,13 @@ class ReceiptCollector:
                     print("Worker refusal pending", action_id, type(error).__name__, file=sys.stderr, flush=True)
             except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 # Diagnostics contain no worker-supplied text, signatures or credentials.
+                try:
+                    early = launch_unrecorded(self.store, action_id, error)
+                except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                    early = False
+                if early:
+                    self.retry_after[action_id] = now + 2
+                    continue
                 self.retry_after[action_id] = now + 30
                 # A refusal is worded by the process itself and names the cause.
                 # One write, so nothing else printed at the same moment lands inside the line.

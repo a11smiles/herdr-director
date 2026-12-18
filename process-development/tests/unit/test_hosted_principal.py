@@ -289,5 +289,49 @@ class HostedPrincipalTest(unittest.TestCase):
                     verify(slug, pr, "main", record, metadata)
 
 
+    def test_the_signed_journal_is_read_again_when_its_head_moved_or_github_failed_a_request(self):
+        module = runpy.run_path(str(METADATA))
+        read, moved, failed, bad = module["signed_project_state"], module["JournalMoved"], module["Failure"], module["BadInput"]
+        signed = ("b" * 40, {"tasks": {}})
+        def attempt(*replies):
+            replies, waits = list(replies), []
+            def once(slug, branch):
+                reply = replies.pop(0)
+                if isinstance(reply, Exception):
+                    raise reply
+                return reply
+            with patch.dict(read.__globals__, read_signed_state=once):
+                try:
+                    return read("org/project", "main", wait=waits.append), waits, len(replies)
+                except bad as refusal:
+                    return (str(refusal), type(refusal.__cause__).__name__), waits, len(replies)
+        # the journal took new commits during two reads and one request failed: the fourth read is the evidence
+        self.assertEqual(attempt(moved("head changed"), failed("gh api failed"), moved("head changed"), signed),
+                         (signed, [0.5, 1.0, 2.0], 0))
+        # a journal that keeps moving is read six times and a failing host three times before the evidence is refused
+        unavailable = "authenticated principal evidence unavailable or invalid"
+        self.assertEqual(attempt(*[moved("head changed")] * 7), ((unavailable, "JournalMoved"), [0.5, 1.0, 2.0, 4.0, 4.0], 1))
+        self.assertEqual(attempt(*[failed("gh api failed")] * 4), ((unavailable, "Failure"), [0.5, 1.0], 1))
+        # evidence that is wrong, not late, is refused at once
+        self.assertEqual(attempt(ValueError("invalid journal provenance"), signed), ((unavailable, "ValueError"), [], 1))
+
+
+    def test_a_fetch_whose_connection_was_refused_is_run_again_and_other_git_commands_are_not(self):
+        module = runpy.run_path(str(METADATA))
+        git, failure = module["git"], module["Failure"]
+        refused = subprocess.CompletedProcess([], 128, "", "fatal: unable to access 'https://github.com/o/r/': Failed to connect "
+                                              "to github.com port 443 after 40 ms: Couldn't connect to server")
+        done, waits = subprocess.CompletedProcess([], 0, "", ""), []
+        with patch("subprocess.run", side_effect=[refused, refused, done]) as run:
+            self.assertEqual(git("fetch", "--quiet", "origin", wait=waits.append).returncode, 0)
+        self.assertEqual((run.call_count, waits), (3, [0.2, 0.5]))
+        with patch("subprocess.run", return_value=refused) as run, self.assertRaisesRegex(failure, "git ls-remote failed: fatal"):
+            git("ls-remote", "origin", wait=waits.append)
+        self.assertEqual((run.call_count, waits[2:]), (5, [0.2, 0.5, 1.0, 2.0]))
+        with patch("subprocess.run", return_value=refused) as run, self.assertRaises(failure):
+            git("rev-parse", "HEAD", wait=waits.append)
+        self.assertEqual((run.call_count, len(waits)), (1, 6))
+
+
 if __name__ == "__main__":
     unittest.main()

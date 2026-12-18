@@ -235,6 +235,26 @@ class SweepTests(unittest.TestCase):
         malformed = dict(measurement("- the pr-metadata block isn't JSON"), malformed=True)
         self.assertEqual(repair(malformed)[:2], ("invalid", ["PR #12 metadata invalid: the pr-metadata block isn't JSON"]))
 
+    def test_an_existing_pr_whose_head_still_owes_a_review_waits_instead_of_taking_a_stand_in_or_a_repair_loop(self):
+        gate = "- assessments.risk.level R3 needs a completed security review; securityReview is not-performed"
+        owed = dict(next="resume-existing-pr", pr=12, head=HEAD)
+        # nobody approved this head: no block naming "unknown" is written, and the PR is said to wait
+        outcome, lines, write = repair(measurement(self.reason), state=dict(actions={}, migrationInventory={"7": owed}))
+        self.assertEqual((outcome, write.call_count), ("pending", 0))
+        self.assertEqual(lines, ["PR #12 metadata waits: no role has approved aaaaaaaaaaaa yet; its block names its assessor "
+                                 "when QA approves this head"])
+        # QA approved it and the security review has not run: the block is written once and the PR waits for the review
+        state = dict(APPROVED, migrationInventory={"7": owed})
+        waits = ["PR #12 metadata waits: %s; its team dispatches the security review of aaaaaaaaaaaa after QA" % gate[2:]]
+        outcome, lines, write = repair(measurement(self.reason), measurement(gate), state=state)
+        self.assertEqual((outcome, lines, write.call_args.args[3]["confidence"]["assessor"]["role"]), ("pending", waits, "codex-qa-analyst"))
+        outcome, lines, write = repair(measurement(gate), hosted="same", wanted="same", state=state)
+        self.assertEqual((outcome, lines, [call.kwargs for call in write.call_args_list]), ("pending", waits, [dict(write=False)]))
+        # measured complete at this head it is a delivered pull request again, and an invalid block is called invalid
+        done = dict(state, migrationInventory={"7": dict(owed, completionCheck=dict(next="complete", head=HEAD))})
+        self.assertEqual(repair(measurement(gate), hosted="same", wanted="same", state=done)[:2],
+                         ("invalid", ["PR #12 metadata invalid: " + gate[2:]]))
+
     def test_open_task_and_train_pull_requests_are_found_and_others_left_alone(self):
         rows = [dict(number=1, headRefOid="h1", headRefName="train/2026", baseRefName="main", closingIssuesReferences=[]),
                 dict(number=2, headRefOid="h2", headRefName="issue-7", baseRefName="main", closingIssuesReferences=[]),

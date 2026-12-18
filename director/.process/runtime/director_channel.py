@@ -698,7 +698,7 @@ class DirectorChannel:
         try:
             self.scheduled_bootstrap(time.time())
         except (Refused,RuntimeError,OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
-            print("Director bootstrap observation pending",type(error).__name__,(str(error) if isinstance(error,Refused) else ""),file=sys.stderr,flush=True)
+            print("Director bootstrap observation pending",type(error).__name__,where(error),file=sys.stderr,flush=True)
         parent = Path(self.cfg["witness"]).parent
         for area in parent.glob(self.prefix + "*"):
             try:

@@ -144,6 +144,31 @@ class ExistingPrTests(unittest.TestCase):
         park_pass(kept, ask)
         self.assertTrue(owner_park.parked(kept.read()[1]["migrationInventory"]["413"]))
 
+    def test_a_seated_pr_whose_development_turns_are_used_up_gets_the_one_turn_its_comments_are_owed(self):
+        turns = [f"dev{n}" for n in range(5)]
+        store = store_of(issueTeams={"413": "lead"}, tasks={}, stages={"413/development": turns},
+                         migrationInventory={"413": existing()}, reviewThreads={"440": dict(head=HEAD, threads=[thread("T1")])})
+        store.state["actions"].update({key: dict(id=key, epoch=1, issue=413, stage="development", status="settled", terminal="t",
+                                                 disposition="approved", repairPr=440, inputHead=NEXT, cause=key) for key in turns})
+        store.state["actions"]["lead"] = dict(id="lead", epoch=1, issue=413, stage="issue-team", status="acknowledged",
+                                              idleReminders=dict(step="s", count=2, at=1))
+        entry = store.state["migrationInventory"]["413"]
+        # the comments keep the PR from being parked, and the budget refuses their turn: nothing could move
+        self.assertTrue(review_repair.thread_turn_due(store.state, 413, entry))
+        ask = Mock()
+        with patch("sys.stderr", io.StringIO()) as log:
+            self.assertTrue(park_pass(store, ask))
+            self.assertFalse(park_pass(store, ask))  # one turn more, once
+        state = store.read()[1]
+        entry = state["migrationInventory"]["413"]
+        self.assertEqual((entry["ownerTurns"], owner_park.parked(entry)), ({"development": 1}, False))
+        # its lead keeps the seat and is told again, though it was told twice before
+        self.assertEqual((state["actions"]["lead"]["status"], "idleReminders" in state["actions"]["lead"], "slotWait" in entry),
+                         ("acknowledged", False, False))
+        self.assertEqual(log.getvalue().count("Existing Task #413: PR #440 has review comments no developer has been sent and its "
+                                              "development turns are used up; the comments get one turn more"), 1)
+        ask.assert_not_called()
+
     def test_comments_ride_another_correction_of_the_same_head(self):
         state = dict(migrationInventory={"413": existing()}, actions={}, stages={},
                      reviewThreads={"440": dict(head=HEAD, threads=[thread("T1")])})
