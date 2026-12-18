@@ -258,6 +258,11 @@ def attach_stage(lead_area,stage_area,receipt,brief):
     return packet
 
 
+def base_conflict(entry):
+    """Whether this existing PR's measured head conflicts with the default branch."""
+    return (entry.get("next")=="resume-existing-pr" and (entry.get("delivery") or {}).get("mergeable")=="CONFLICTING")
+
+
 def team_status(channel,state,issue):
     from .director_channel import correction_for_head
     from .workflow import draft_cause
@@ -278,6 +283,9 @@ def team_status(channel,state,issue):
                  and (not recheck or row.get("recheckVerdict")==recheck)
                  and row["stage"]=="qa" and row["status"]=="settled" and row.get("disposition")=="approved"),None)
         if rejection_for_assignment(state,dict(prior,issue=issue)) or rejected_criterion(state,issue,prior):
+            stage="development"
+        elif base_conflict(prior):
+            # Nothing is reviewed on a head that no longer merges with the default branch.
             stage="development"
         elif qa and (gate:=prior.get("planGate") or {}).get("approved") and gate.get("scope") and gate.get("conforms") is False:
             stage="conformance"
@@ -301,6 +309,12 @@ def team_status(channel,state,issue):
             stage,role="owner-decision",None
             next_action=dict(next="route-owner-decision",issue=issue,head=prior["head"],
                              stage="development",reason="development turn budget exhausted")
+    if not next_action and not task and stage=="development" and base_conflict(prior) and not (
+            rejection_for_assignment(state,dict(prior,issue=issue)) or rejected_criterion(state,issue,prior)):
+        next_action=dict(next="correct-existing-pr-base",issue=issue,pr=prior["pr"],head=prior["head"],role=role,
+                         reason=f"PR #{prior['pr']} no longer merges with the default branch. Dispatch development with "
+                                f"process-director dispatch-role {issue} {role}: the developer resolves the merge the "
+                                "process prepared, and QA, security and delivery review then run on the corrected head.")
     if (not next_action and stage in {"await-publication-verification","security"} and not task
             and prior.get("completionCheck",{}).get("next")=="resolve-existing-pr-gates"):
         next_action=prior["completionCheck"]

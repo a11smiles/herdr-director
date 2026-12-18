@@ -21,8 +21,10 @@ def eligible(pull):
     return ((planned or gate.get("reason")=="no-record")
             and delivery.get("criteria",0)>0 and delivery.get("missingQa")==[]
             and delivery.get("qaWithoutExactHead")==[] and delivery.get("criterionProblems")==[]
-            and delivery.get("reviewedHead") and delivery.get("unresolved")==[] and delivery.get("pendingChecks")==[]
-            and delivery.get("mergeable")=="MERGEABLE")
+            and delivery.get("reviewedHead") and delivery.get("pendingChecks")==[])
+    # Open review threads and a conflict with the default branch do not end the handoff: the completion measures
+    # both as failed gates, and each has an owner (the developer's prepared merge, the security pass that closes
+    # advisory threads). Leaving them out here left a QA-approved PR with nobody owning its next step.
 
 
 def complete_existing(binding, issue, pull, storage, fence, *, measure=review_packet, inspect=inspect_pull,
