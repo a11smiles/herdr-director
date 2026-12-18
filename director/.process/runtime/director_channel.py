@@ -172,6 +172,14 @@ def correction_for_head(state,issue,task):
 NO_REPLY = object()
 
 
+def where(error):
+    """The message of a failure and the innermost place that raised it, on one line, for the broker's log."""
+    import traceback
+    frames = traceback.extract_tb(error.__traceback__)
+    place = f"{Path(frames[-1].filename).name}:{frames[-1].lineno} {frames[-1].name}" if frames else "no traceback"
+    return f"{str(error)[:300]!r} at {place}"
+
+
 class DirectorCall:
     """One unanswered Director request with the state it was read against."""
 
@@ -674,7 +682,7 @@ class DirectorChannel:
         from .issue_team import service
         if self.cfg.get("checkoutRoot") and (self.team_future is None or self.team_future.done()):
             if self.team_future and self.team_future.exception():
-                print("Issue mailbox polling failed",type(self.team_future.exception()).__name__,file=sys.stderr,flush=True)
+                print("Issue mailbox polling failed",type(self.team_future.exception()).__name__,where(self.team_future.exception()),file=sys.stderr,flush=True)
             self.team_future=self.team_pool.submit(service,self)
         try:
             self.scheduled_bootstrap(time.time())
@@ -685,7 +693,7 @@ class DirectorChannel:
             try:
                 self.process(area)
             except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
-                print("Director request pending", type(error).__name__, file=sys.stderr, flush=True)
+                print("Director request pending", type(error).__name__, where(error), file=sys.stderr, flush=True)
 
     def process(self, area):
         call = self.receive(area)
