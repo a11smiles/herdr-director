@@ -94,24 +94,48 @@ class KeptSlotTests(unittest.TestCase):
         with self.assertRaises(CapacityFull):
             take(full, 40)
 
-    def test_selection_waits_for_the_review_that_makes_a_blocker_startable(self):
+    def test_a_kept_slot_is_lent_while_its_blocker_cannot_start_and_the_blocker_is_seated_first_once_it_can(self):
+        import io
+        from unittest.mock import patch
         store = MemoryStore()
-        store.state.update(seats(), scopeIntake={"issue": 10, "since": "2026-12-01T00:00:00+00:00"})
+        store.state.update(seats(), scopeIntake={"issue": 10, "since": "2026-12-01T00:00:00+00:00"}, epoch=1)
         rows = [dict(issue=n, parent=9, status="Todo") for n in (30, 40)]
-        asked = []
+        asked, startable = [], []
         def coverage(issue):
             asked.append(issue)
-            ready = issue != 40
-            return dict(issue=issue, ready=ready, requirement=9, next="ready" if ready else "await-requirement-review")
+            ready = issue != 40 or bool(startable)
+            return dict(issue=issue, ready=ready, requirement=9, next="ready" if ready else "correct-requirement",
+                        gaps=[] if ready else [dict(reason="missing written acceptance criteria")])
         def observe(binding, row):
             return dict(createdAt="2026-12-02T00:00:00Z", closedByPullRequestsReferences=dict(totalCount=0)), ["One result"]
+        def select(root, claimed):
+            with patch("sys.stderr", io.StringIO()) as log:
+                result = register_selected(dict(machine="host", witness=root + "/head"), store, dict(slug="r", root=root),
+                                           dict(issues=rows, iteration="week"), claimed, 1, lambda: True, observe=observe,
+                                           ready=lambda *_: True, coverage=coverage, blockers=lambda *_: [])
+            return result, log.getvalue()
         with tempfile.TemporaryDirectory() as root:
-            result = register_selected(dict(machine="host", witness=root + "/head"), store, dict(slug="r", root=root),
-                                       dict(issues=rows, iteration="week"), [1, 2, 7], 1, lambda: True, observe=observe,
-                                       ready=lambda *_: True, coverage=coverage, blockers=lambda *_: [])
-        # Task 30 is first in the queue and ready, and it is not taken: the blocker's review is awaited
-        self.assertEqual((result["next"], result["blocker"], asked), ("await-requirement-review", 40, [40]))
-        self.assertNotIn("30", store.state["tasks"])
+            # the blocker is considered first, cannot start, and the next Task takes the slot instead of nobody
+            result, said = select(root, [1, 2, 7])
+            self.assertEqual((result["next"], result["issue"], asked), ("dispatch", 30, [40, 30]))
+            self.assertEqual(store.state["slotLent"]["40"]["reason"], "correct-requirement (missing written acceptance criteria)")
+            self.assertIn("Slot kept for #40 lent to the next Task selected: #40 is not startable "
+                          "(correct-requirement (missing written acceptance criteria))", said)
+            state = store.read()[1]
+            # the other blocker is not in the queue at all, so it keeps no slot empty either
+            self.assertIn("Slot kept for #41 lent to the next Task selected: #41 is not startable (it is not in the selection queue)", said)
+            self.assertEqual((kept_slots(state, {1, 2}), kept_slots(state, {1, 2}, lent=False)), ({}, {7: [40, 41]}))
+            # a queued Task is told nothing about the blockers any more
+            state["tasks"]["8"] = dict(stage="qa", active=None, slotEpoch=1, scope_evidence="e", slotWait=5)
+            state["tasks"].pop("30", None)
+            take(state, 8)
+            # once it can start it is seated ahead of everything, also of the queue, and keeps its slot again
+            store.state = state
+            startable.append(True)
+            result, said = select(root, [1, 2, 7, 30])
+            self.assertEqual((result["next"], result["issue"], "40" in store.state["slotLent"], said.count("lent")),
+                             ("dispatch", 40, False, 0))
+            take(store.read()[1], 40)
 
     def test_the_review_asked_for_a_blocker_takes_the_kept_slot(self):
         store = MemoryStore()
