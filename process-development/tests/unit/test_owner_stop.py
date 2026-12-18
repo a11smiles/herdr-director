@@ -9,11 +9,12 @@ from kit.runtime.broker import admitted_stage
 from kit.runtime.broker_cli import unverified_note
 from kit.runtime.director import occupied_issues
 from kit.runtime.dispatch import BudgetExhausted, Refused, acknowledge, new_state
-from kit.runtime.issue_team import admit_team
+from kit.runtime.director_channel import correction_for_head
+from kit.runtime.issue_team import admit_team, team_status
 from kit.runtime.owner_stop import HOLD, RESUME, close_lead, describe, forward_or_park, notice, packet, resume
 from kit.runtime.probe_evidence import verify_proof
 from kit.runtime.reviews import Correction
-from kit.runtime.workflow import authorize_correction, authorize_stage, begin_task, finish_stage, forward_referral
+from kit.runtime.workflow import authorize_correction, authorize_stage, begin_task, carried_review, finish_stage, forward_referral
 from test_effects import MemoryStore
 
 HEAD = "e" * 40
@@ -63,6 +64,10 @@ def next_turn(state):
     return authorize_stage(state, 31, "conformance", 1)
 
 
+def lead_view(channel, state):
+    return team_status(channel, state, 31)
+
+
 def seated(state):
     return occupied_issues(state, set())
 
@@ -86,6 +91,17 @@ class ReferralTests(unittest.TestCase):
                          [dict(receipt=action["id"], head=HEAD, check="android-mapping-upload", criterion="AC-1")])
         self.assertEqual(self.task["rechecks"], dict(conformance=action["id"], qa=action["id"]))
         self.assertEqual(self.state["reviewAssignments"], {})
+        with self.subTest("the lead is routed to that review, never back to development"):
+            self.task["scope_evidence"] = "s"
+            carried = carried_review(self.state, 31, self.task)
+            self.assertEqual((carried["stage"], carried["head"], carried["receipt"]), ("conformance", HEAD, action["id"]))
+            self.assertIsNone(correction_for_head(self.state, 31, self.task))
+            channel = Mock(cfg=dict(targets=dict(conformance=dict(role="reviewer"))))
+            status = lead_view(channel, self.state)
+            self.assertEqual((status["stage"], status["role"], status["nextAction"]["next"], status["nextAction"]["head"]),
+                             ("conformance", "reviewer", "dispatch-review-of-delivered-head", HEAD))
+            self.assertIn("do not dispatch development", status["nextAction"]["reason"])
+            del self.task["scope_evidence"]
         with self.subTest("the same head is reviewed once more and the reviewer is told which check was not shown"):
             again = review_again(self.state, "c1")
             self.assertEqual(again["unverifiedChecks"][0]["check"], "android-mapping-upload")
@@ -97,6 +113,8 @@ class ReferralTests(unittest.TestCase):
         with self.subTest("that review of this head is then closed like any other"):
             acknowledge(self.state, again["id"], 1, "t3")
             finish_stage(self.state, 31, again["id"], 1, "revision-required")
+            self.assertIsNone(carried_review(self.state, 31, self.task))
+            self.assertEqual(correction_for_head(self.state, 31, self.task), again["id"])
             self.task["rechecks"] = {}
             with self.assertRaises(Refused):
                 review_again(self.state, "c2")

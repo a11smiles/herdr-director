@@ -211,6 +211,15 @@ def forward_referral(state,issue,action):
     return True
 
 
+def carried_review(state,issue,task):
+    """The checks a development referral carried to the review this Task's stage still owes on its delivered head."""
+    stage=task.get("stage")
+    receipt=task.get("rechecks",{}).get(stage) if stage in ("conformance","qa") else None
+    head=(state["actions"].get(task.get("artifact")) or {}).get("head")
+    rows=[row for row in task.get("unverifiedChecks",[]) if row["receipt"]==receipt and row.get("head")==head]
+    return dict(stage=stage,head=head,receipt=receipt,checks=rows) if rows and not task.get("active") else None
+
+
 def finish_stage(state,issue,action_id,epoch,outcome):
     task=current(state,issue)
     if task["active"]!=action_id:raise Refused("action is not the current stage")

@@ -292,6 +292,15 @@ def team_status(channel,state,issue):
     if (not next_action and stage in {"await-publication-verification","security"} and not task
             and prior.get("completionCheck",{}).get("next")=="resolve-existing-pr-gates"):
         next_action=prior["completionCheck"]
+    from .workflow import carried_review
+    carried=carried_review(state,issue,task) if task else None
+    if not next_action and carried:
+        names=", ".join(sorted(row["check"] for row in carried["checks"] if row.get("check"))) or "the check the last review asked for"
+        next_action=dict(next="dispatch-review-of-delivered-head",issue=issue,stage=carried["stage"],head=carried["head"],
+                         unverifiedChecks=carried["checks"],
+                         reason=f"The developer could not show {names} in its worker and delivered no further change. "
+                                f"Dispatch {carried['stage']} on this head now; do not dispatch development. The reviewer "
+                                "is told which check was not shown.")
     if not next_action and stage=="development" and not task.get("active") and (task.get("launchAdmission") or {}).get("requiresStart"):
         next_action=development_handoff(task,issue,role)
     return dict(issue=issue,stage=stage,role=role,
@@ -448,6 +457,11 @@ def wake_architect(channel,area,state,lead):
     if task.get("reviewRoute") or task.get("reviewPermit"):
         # A ruling on a stopped review, or a permit to review the corrected candidate, is the lead's cue to dispatch.
         wake.append([task.get("reviewRoute"),task.get("reviewPermit")])
+    from .workflow import carried_review
+    carried=carried_review(state,lead["issue"],task) if task else None
+    if carried:
+        # A referral carried forward is the lead's cue to dispatch the review of the delivered head.
+        wake.append(["carried-review",carried["stage"],carried["receipt"]])
     adopted=state.get("migrationInventory",{}).get(str(lead["issue"]),{})
     gate=adopted.get("planGate")
     if gate:
