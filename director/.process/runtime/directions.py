@@ -32,7 +32,9 @@ def applicable(state,issue,action):
 
 
 def effective(cfg,state,issue,action):
-    return [direction_text(cfg,row) for row in applicable(state,issue,action)]
+    from .question_hold import with_question
+    # An owner's answer is read with the Question it answers: "Option 1" alone tells an offline worker nothing.
+    return [with_question(cfg,state,direction_text(cfg,row)) for row in applicable(state,issue,action)]
 
 
 def dispatch_hold(state,issue,stage):
