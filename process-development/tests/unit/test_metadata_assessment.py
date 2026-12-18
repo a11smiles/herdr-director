@@ -266,6 +266,14 @@ class SweepTests(unittest.TestCase):
         now[0] = 1900
         task.side_effect = Refused("gh unavailable")
         self.assertEqual(run(), [(1, "repaired"), (2, "invalid")])
+        # A host that cannot list the pull requests is asked again only after a full interval.
+        failing = Mock(side_effect=Refused("GitHub unavailable"))
+        now[0] = 2000
+        with self.assertRaises(Refused):
+            sweep.run(dict(root="/r"), dict(), pulls=failing)
+        now[0] = 3000
+        self.assertEqual(sweep.run(dict(root="/r"), dict(), pulls=failing), [])
+        failing.assert_called_once()
         idle = assessment.MetadataSweep(dict(), None, lambda: False)
         self.assertEqual(idle.run(dict(), dict(), pulls=pulls), [])
 
