@@ -236,7 +236,13 @@ class Journey(unittest.TestCase):
         self.assertEqual(settled["actions"][developer["id"]]["head"], head)
         self.assertEqual(settled["tasks"][str(issue)]["stage"], "conformance")
         conformance, env = specialist("codex-plan-reviewer", "conformance")
-        self.assertEqual(rh.run([rh.kit / "bin/process-worker", "settle", "approved"], env).returncode, 0)
+        # The approval records the change's risk: the reviewer confirms the matrix floor its grant holds.
+        floor = json.loads((Path(env["PROCESS_WORKER_GRANT"]) / "risk-evidence.json").read_text())["floor"]
+        verdict = rh.area(conformance["id"]) / "risk.json"
+        verdict.write_text(json.dumps(dict(risk=dict(level=floor, rationale="One new module with no sensitive path."))))
+        bare = rh.run([rh.kit / "bin/process-worker", "settle", "approved"], env)
+        self.assertIn("a conformance approval records the change's risk", bare.stderr + bare.stdout)
+        self.assertEqual(rh.run([rh.kit / "bin/process-worker", "settle", "approved", verdict], env).returncode, 0)
         rh.wait(lambda s: s["actions"][conformance["id"]]["status"] == "settled", "conformance verdict")
         qa, _ = specialist("codex-qa-analyst", "qa")
         self.assertEqual(qa["inputHead"], head)
