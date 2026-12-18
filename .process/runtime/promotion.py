@@ -180,10 +180,11 @@ def promotion_screen(binding,branch,included,lock,storage,*,queue=train_inventor
     with review_checkout(binding) as source:
         result = screen(source,branch,selected,lock) if selected else dict(joined=[],report=None)
     # A rebuilt train keeps its members in the order they joined; the Ready inventory lists them by age. The train
-    # matches when it holds the same heads, in any order.
+    # matches when every member is still Ready at the head it carries, in any order. Work that became Ready after
+    # the train was built does not send it back to be rebuilt: it rides the next train.
     def members(rows):
-        return sorted((row["pr"],row["head"]) for row in rows)
-    matched = members(included)==members(result["joined"])
+        return {(row["pr"],row["head"]) for row in rows}
+    matched = members(included)<=members(result["joined"]) if included else not result["joined"]
     return dict(matched=matched,evidence=save_bytes(storage,canonical(dict(ready=ready,screen=result))))
 
 
