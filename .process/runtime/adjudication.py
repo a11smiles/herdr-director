@@ -204,6 +204,83 @@ def return_forwarded_scope(state):
     return moved
 
 
+def open_stalled_disputes(state):
+    """Grant the same-head review to each Task left idle after its developer answered a finding with no change."""
+    from .workflow import open_dispute
+    moved = []
+    for issue, task in state.get("tasks",{}).items():
+        action = state["actions"].get(task.get("artifact"),{})
+        if task.get("stage") in ("conformance","qa") and open_dispute(state,int(issue),action):
+            moved.append(int(issue))
+    return moved
+
+
+def dispute_packet(cfg,state,issue,case):
+    from .worker_receipts import dispute_response,load_review
+    task = state["tasks"][str(issue)]
+    facts = dict(head=case["head"],stage=case["stage"],
+                 question=("The review rejected this head, the developer answered without changing it, and the review "
+                           "rejected it again. Decide from the evidence whether the delivered code at this head meets "
+                           "the cited acceptance criterion. Choose developer-changes-code when the finding holds, and "
+                           "state in closure what must change. Choose dismiss-finding when the code already meets the "
+                           "criterion or the finding only faults the plan's wording."),
+                 firstFinding=load_review(cfg,state["actions"][case["first"]]),
+                 developerResponse=dispute_response(cfg,case["development"]),
+                 secondFinding=load_review(cfg,state["actions"][case["receipt"]]))
+    evidence = json.dumps(facts,sort_keys=True,ensure_ascii=False)
+    risk = cfg.get("taskSources",{}).get(str(issue),{}).get("implementationRisk","medium")
+    return dict(project=cfg["project"],issue=issue,action=f"dispute/{case['stage']}/{case['receipt']}/{case['head']}",
+                risk="medium" if risk=="unknown" else risk,category="implementation",
+                options=["developer-changes-code","dismiss-finding"],nextActors=["developer","reviewer"],
+                criteria=task["criteria"],evidence=evidence,measurement=hashlib.sha256(evidence.encode()).hexdigest())
+
+
+def rule_disputes(cfg,store,authority,evaluate):
+    """Have the Governor rule on each finding rejected twice on one head; without a ruling the code must change."""
+    from .workflow import permit_dispute
+    _, state = store.read()
+    if not state or (state.get("owner") or {}).get("machine") != cfg["machine"]:
+        return
+    for issue, task in state.get("tasks",{}).items():
+        case = task.get("disputeCase") or {}
+        if case.get("state")!="pending" or task.get("stage")!=case["stage"] or task.get("active"):
+            continue
+        try:
+            packet = dispute_packet(cfg,state,int(issue),case)
+            result = decide_case(store,cfg["machine"],state["epoch"],packet,authority,cfg["governorEvidence"],evaluate,
+                                 target=governor_target(cfg))
+        except Conflict:
+            raise
+        except (RuntimeError,ValueError,OSError,KeyError,subprocess.SubprocessError):
+            # No ruling: the finding stands and the stage's turn limit ends the cycle.
+            result = dict(route="owner")
+        if result["route"]=="await-evidence":
+            continue
+        dismissed = result["route"]=="implement" and result.get("choice")=="dismiss-finding"
+        ruled = result["route"]=="implement"
+        for _ in range(8):
+            tip, fresh = store.read()
+            check_epoch(fresh,state["epoch"])
+            current = fresh["tasks"][issue]
+            if current.get("disputeCase")!=case or current.get("stage")!=case["stage"] or current.get("active"):
+                break
+            instruction = ("The Governor ruled: "+str(result.get("closure") or "").strip()) if ruled else None
+            if dismissed:
+                current["disputeCase"] = dict(case,state="dismissed")
+                current["disputedReview"] = dict(receipt=case["receipt"],development=case["development"],head=case["head"],
+                                                 stage=case["stage"],dismissed=True,instruction=instruction)
+                permit_dispute(current,case["head"])
+            else:
+                current["disputeCase"] = dict(case,state="change",instruction=instruction)
+            try:
+                store.append(tip,fresh)
+                break
+            except Conflict:
+                continue
+        else:
+            raise Conflict("dispute ruling needs reconciliation")
+
+
 def forward_reason(reason=None):
     text = FORWARD
     if reason:
@@ -218,7 +295,7 @@ def forward_owner_routes(cfg,store):
         tip, state = store.read()
         if not state or (state.get("owner") or {}).get("machine") != cfg["machine"]:
             return []
-        moved = return_forwarded_scope(state)
+        moved = return_forwarded_scope(state)+open_stalled_disputes(state)
         for issue, task in state.get("tasks",{}).items():
             stop = task.get("reviewStop")
             if (not stop or task["stage"]!=stop["stage"] or task.get("reviewRoute")!="owner" or task.get("reviewPermit")
@@ -253,6 +330,7 @@ def forward_owner_routes(cfg,store):
 
 def adjudicate_one(cfg, store, authority, evaluate):
     forward_owner_routes(cfg,store)
+    rule_disputes(cfg,store,authority,evaluate)
     _, state = store.read()
     if not state or (state.get("owner") or {}).get("machine") != cfg["machine"]:
         return

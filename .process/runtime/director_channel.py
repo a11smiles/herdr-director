@@ -156,6 +156,9 @@ def correction_for_head(state,issue,task):
     if carried_review(state,issue,task):
         # The developer referred this rejection and its head goes to review again: it is not corrected a second time.
         return None
+    if task.get("disputedReview") or (task.get("disputeCase") or {}).get("state")=="pending":
+        # The developer disputed this rejection without a change: its head is reviewed again, or the Governor rules.
+        return None
     receipt=history[-1]
     head=state["actions"][task["artifact"]]["head"]
     measurement=task.get("currentMeasurement") or {}

@@ -72,6 +72,17 @@ def load_review(cfg, action):
     return json.loads(raw)
 
 
+def dispute_response(cfg, development):
+    """The developer's written answer to a finding it left unchanged, read from its outbox as plain text."""
+    try:
+        fd=os.open(action_area(cfg,development)/"outbox"/"dispute.md",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    except OSError:
+        return "The developer gave no written response. It settled approved without changing the head."
+    with os.fdopen(fd,"rb") as file:
+        text=file.read(8000).decode("utf-8","replace").strip()
+    return text or "The developer gave no written response. It settled approved without changing the head."
+
+
 def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correction=None,qa=None,prior_handoff=None,
                 review_history=None,proof_evidence=None,cases=None,qa_commands=(),lane=None):
     area = action_area(cfg,action["id"])

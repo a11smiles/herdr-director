@@ -118,6 +118,8 @@ def send_reserved(store,action_id,epoch,send):
                 task["active"]=None
                 if failed.get("qaRecheckAuthorization"):
                     task.setdefault("rechecks",{}).setdefault("qa",failed["qaRecheckAuthorization"])
+                if "dispute" in failed:
+                    task["disputedReview"]=failed["dispute"]
                 if "reviewAuthorization" in failed:
                     authorization=failed["reviewAuthorization"]
                     task.update(reviewStop=authorization["stop"],reviewPermit=authorization["permit"])

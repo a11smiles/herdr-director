@@ -37,8 +37,12 @@ def stop_guidance(state, issue):
         correction = "dispatch-verified-correction"
     route = task.get("reviewRoute") if task.get("adjudicatedCandidate") == proposed else None
     permit = task.get("reviewPermit") == {"receipt": stop["receipt"], "candidate": proposed}
+    case = task.get("disputeCase") or {}
     if permit:
         next_step = "dispatch-approved-candidate"
+    elif case.get("state")=="pending" and case.get("receipt")==stop["receipt"]:
+        # A finding rejected twice on one head is the Governor's to rule on; the broker falls back by itself.
+        next_step = "await-governor-receipt"
     elif not proposed or proposed == reviewed:
         next_step = correction
     elif route == "return-for-correction":
@@ -54,6 +58,16 @@ def stop_guidance(state, issue):
               "finding": stop["finding"], "candidate": proposed}
     if route and task.get("reviewRouteReason"):
         result["reason"] = task["reviewRouteReason"]
+    if case.get("receipt")==stop["receipt"] and case.get("state")=="change":
+        result["reason"] = ("The developer disputed this finding and the review rejected it again on the same head. "
+                            +(case.get("instruction") or "The Governor did not rule.")
+                            +" Dispatch development to change the code; the developer receives this ruling.")
+    if next_step=="dispatch-approved-candidate" and (task.get("disputedReview") or {}).get("head")==proposed:
+        result["reason"] = ("The Governor dismissed the finding; dispatch this review stage on the same head."
+                            if task["disputedReview"].get("dismissed") else
+                            "The developer answered the finding without a code change. Dispatch this review stage on "
+                            "the same head now; do not dispatch development. The reviewer receives the finding and "
+                            "the developer's response.")
     return result
 
 

@@ -302,6 +302,12 @@ def team_status(channel,state,issue):
                          reason=f"The developer's worker could not run {names} and it delivered no further change. "
                                 f"Dispatch {carried['stage']} on this head now; do not dispatch development. The reviewer "
                                 "is told which check was not shown.")
+    disputed=task.get("disputedReview") if task else None
+    if not next_action and disputed and not task.get("active") and disputed.get("stage")==task.get("stage"):
+        next_action=dict(next="dispatch-review-of-delivered-head",issue=issue,stage=disputed["stage"],head=disputed["head"],
+                         reason="The developer answered the last finding without a code change. Dispatch "
+                                f"{disputed['stage']} on this head now; do not dispatch development. The reviewer "
+                                "receives the finding and the developer's response.")
     if not next_action and stage=="development" and not task.get("active") and (task.get("launchAdmission") or {}).get("requiresStart"):
         next_action=development_handoff(task,issue,role)
     return dict(issue=issue,stage=stage,role=role,
@@ -469,6 +475,9 @@ def wake_architect(channel,area,state,lead):
         if owed:
             # The carried head was rejected after all: the correction is the lead's cue to dispatch development.
             wake.append(["correct-after-carried-review",owed])
+    if task.get("disputedReview") or task.get("disputeCase"):
+        # A disputed finding's same-head review, and then the Governor's ruling on it, are each the lead's cue.
+        wake.append(["dispute",task.get("disputedReview"),task.get("disputeCase")])
     adopted=state.get("migrationInventory",{}).get(str(lead["issue"]),{})
     gate=adopted.get("planGate")
     if gate:
