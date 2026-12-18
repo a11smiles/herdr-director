@@ -118,7 +118,8 @@ def registered_remote(binding,profile):
 def previous_validator(root, path):
     previous = {
         ".github/process-validator/config.json": {"c2f6b390559a407754caedf75f0864bd4b7f801c6c5563199d14ee3ead15d66e"},
-        ".github/workflows/trusted-train.yml": {"17cc2f63eb90eafac6b88392a8a1c736b574c0138a4a78b8928ae91981e19583"},
+        ".github/workflows/trusted-train.yml": {"17cc2f63eb90eafac6b88392a8a1c736b574c0138a4a78b8928ae91981e19583",
+                                                "72ce8bf3e89d7706c167fac1cf5bbfd230347a902dbff71e5ec7f6e0aa719916"},
         ".github/workflows/pr-metadata.yml": {"3191d579892f472be37335efe1a33dad573a1f0dd518289a660c39972027248f",
                                              "a82da9252f9309f2d2e5ba12c80e3cc9e9caac0c54a9bd96b13e6898e943a7a9",
                                              "9e34ff883eec9c8a1ca68f7d7849cd36d557847aa1f8c32d297392f045962792",
@@ -134,6 +135,7 @@ def previous_validator(root, path):
                                                     "7f8310af63999a8f5d3eac03ff2b567d534b3491fe14301ddff7cf1039a5cf6d",
                                                     "5a25229c5a0596021d0f47868d3fb1cfce48974e77103de3233119f71fd99959"},
         ".github/process-validator/pr-metadata.py": {"66e59cf563bed5fd28995c66995749c67e2d3f29163b6537182aba41751e903d",
+                                                   "0b44a5785d82c067d3a2d2c579ad7c17465f6f631a7cd1bcb7cc0d1e87f37a95",
                                                    "52422fcdc874fbbb87a55705582447265bd2b410c34892a0955213c526100161",
                                                    "c1f4df0a7285c912189c7ce9582030bde0cbe00e4f045276344f12899c619832",
                                                    "0107c2e5f2860a0e747a3cff11d3b68c88e51d965b1e722e771008939c298b88",

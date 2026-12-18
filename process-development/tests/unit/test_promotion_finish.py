@@ -134,10 +134,15 @@ class PromotionFinishTests(unittest.TestCase):
                     patch("kit.runtime.promotion_record.git",return_value=train["base"]), \
                     patch("kit.runtime.promotion_record.inspect_pull",return_value=pull), \
                     patch("kit.runtime.promotion_record.current_train_checks",return_value=True), \
+                    patch("kit.runtime.promotion_record.recover_train_validation",return_value="untriggered") as recover, \
+                    patch("kit.runtime.promotion_record.waiting",return_value=None) as waiting, \
                     patch("kit.runtime.promotion_record.train_metadata_check_passed",return_value=False) as hosted:
                 self.assertIsNone(promote_verified(binding,dict(branch=branch,train=train),evidence,root,3,run=merge))
                 hosted.assert_called_once_with("o/r",branch,train,ready)
-                merge.assert_not_called()
+                recover.assert_called_once_with("o/r",train,ready)
+                # No validation ran for the ready train, so it returns to draft for the next pass to mark ready again.
+                self.assertEqual(merge.call_args.args[0],["gh","pr","ready","4","--repo","o/r","--undo"])
+                self.assertIn("returned to draft",waiting.call_args.args[0])
 
     def test_metadata_workflow_requires_a_successful_run_after_ready_on_the_same_head(self):
         from kit.runtime.promotion_record import train_metadata_check_passed
@@ -239,7 +244,9 @@ class PromotionFinishTests(unittest.TestCase):
                 return finish({},copy.deepcopy(hosted),"slot",dict(next=next_step,publication={},metadata="m",provenance="p"*64,descriptionIntent=dict(publication={},metadata="m")),
                               {},storage,3,record,observe or Mock(return_value=copy.deepcopy(landed)),Mock(),Mock(),**injected)
             merge = lambda binding,obs,prep,storage,lock:done
-            _,pending,result = step("merge-verified-train",member_checks=Mock(return_value=None),merge=Mock())
+            with patch("kit.runtime.promotion_finish.waiting") as said:
+                _,pending,result = step("merge-verified-train",member_checks=Mock(return_value=None),merge=Mock())
+            self.assertIn("member pull request",said.call_args.args[0])
             self.assertEqual((pending["next"],result),("merge-verified-train",None))
             failed = {"3":dict(pr=3)}
             _,dropped,_ = step("merge-verified-train",member_checks=Mock(return_value=failed),merge=Mock())

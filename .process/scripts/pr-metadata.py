@@ -1651,9 +1651,14 @@ def verify_hosted_principal(slug, pr, default_branch, record, metadata, principa
     for delay in (0, 2, 4, 8, 16):
         if delay:
             time.sleep(delay)
-        if hosted_principal_matches(slug, pr, default_branch, record, metadata, principal_required, aggregate_required):
-            return
-    raise BadInput("authenticated principal evidence does not match this train and its members")
+        try:
+            if hosted_principal_matches(slug, pr, default_branch, record, metadata, principal_required, aggregate_required):
+                return
+            problem = BadInput("authenticated principal evidence does not match this train and its members")
+        except BadInput as error:
+            # The journal is written every few seconds; a read that lands between two revisions is read again.
+            problem = error
+    raise problem
 
 
 def canonical(value):

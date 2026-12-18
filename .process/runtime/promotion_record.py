@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
+import time
 from urllib.parse import urlencode
 
 from .dispatch import Refused
@@ -139,9 +141,8 @@ def publish_final_description(binding,intent,storage,lock,*,read=query,run=subpr
     return wanted[1]
 
 
-def train_metadata_check_passed(slug, branch, train, changed, read=query):
-    if not changed:
-        return False
+def train_validation_runs(slug, train, changed, read=query):
+    """Every hosted validation run of this train started since the description or its ready state last changed."""
     filters = urlencode(dict(event="pull_request_target", created=">="+changed, per_page=100))
     endpoint = f"repos/{slug}/actions/workflows/trusted-train.yml/runs?{filters}"
     runs = []
@@ -152,10 +153,16 @@ def train_metadata_check_passed(slug, branch, train, changed, read=query):
         if len(batch) < 100:
             break
         page += 1
-    matching = [row for row in runs if row["event"]=="pull_request_target"
-                and row["path"]==".github/workflows/trusted-train.yml"
-                and row["display_title"]==f"trusted-train-{train['pr']}"
-                and row["head_repository"]["full_name"].casefold()==slug.casefold()]
+    return [row for row in runs if row["event"]=="pull_request_target"
+            and row["path"]==".github/workflows/trusted-train.yml"
+            and row["display_title"]==f"trusted-train-{train['pr']}"
+            and row["head_repository"]["full_name"].casefold()==slug.casefold()]
+
+
+def train_metadata_check_passed(slug, branch, train, changed, read=query):
+    if not changed:
+        return False
+    matching = train_validation_runs(slug, train, changed, read)
     if not matching:
         return False
     latest = max(matching, key=lambda row: (row["run_number"], row["run_attempt"]))
@@ -166,6 +173,52 @@ def train_metadata_check_passed(slug, branch, train, changed, read=query):
     return any(job["name"]==receipt and job["status"]=="completed" and job["conclusion"]=="success" for job in jobs)
 
 
+VALIDATION_RERUNS=3
+VALIDATION_GRACE=600
+_waits={}
+
+
+def waiting(reason,*,clock=time.monotonic,out=None):
+    """Say why the merge waits, once for each new reason and again every five minutes; the merge step never waits
+    in silence. Returns None, the merge step's own word for "not yet"."""
+    now=clock()
+    if _waits.get("reason")!=reason or now-_waits.get("at",0)>=300:
+        _waits.update(reason=reason,at=now)
+        print("Train merge pending",reason,file=out or sys.stderr,flush=True)
+    return None
+
+
+def rerun_hosted(endpoint,*,run=subprocess.run):
+    reply = run(["gh","api","-X","POST",endpoint],text=True,capture_output=True,timeout=90)
+    if reply.returncode:
+        raise Refused("the hosted train validation could not be run again: "+reply.stderr.strip()[:300])
+
+
+def recover_train_validation(slug, train, changed, *, read=query, write=None, now=None):
+    """Why the hosted validation of this train has not passed yet, after acting on it: a failed run is run again up
+    to VALIDATION_RERUNS times, and a train no run has validated VALIDATION_GRACE seconds after it was marked ready
+    is reported as "untriggered" for the caller to trigger. A run that still fails after its re-runs is a measured
+    rejection, which the slot's retry reopens later."""
+    matching = train_validation_runs(slug, train, changed, read)
+    live = [row for row in matching if row.get("conclusion")!="skipped"]
+    if not live:
+        since = datetime.fromisoformat(changed.replace("Z","+00:00")).timestamp()
+        if (time.time() if now is None else now)-since>=VALIDATION_GRACE:
+            return "untriggered"
+        return "the hosted train validation has not started yet"
+    latest = max(live, key=lambda row: (row["run_number"], row["run_attempt"]))
+    if latest["status"]!="completed":
+        return "the hosted train validation is running"
+    if latest["conclusion"]=="success":
+        return "the hosted train validation passed for an earlier description; a new run is due"
+    attempt = latest.get("run_attempt") or 1
+    write = write or rerun_hosted
+    if attempt>VALIDATION_RERUNS:
+        raise TrainRejected(f"hosted train validation {latest['conclusion']} after {VALIDATION_RERUNS} re-runs")
+    write(f"repos/{slug}/actions/runs/{latest['id']}/rerun")
+    return f"the hosted train validation {latest['conclusion']}; running it again (re-run {attempt} of {VALIDATION_RERUNS})"
+
+
 class TrainRejected(Refused):
     """A measured final failure ends this promotion slot."""
 
@@ -173,7 +226,7 @@ class TrainRejected(Refused):
 def current_train_checks(binding, train, run=subprocess.run, *, member=False):
     """Use the train PR's current job results. The commit rollup also counts superseded runs."""
     gate = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/qa-gate-check.py"))
-    fields = "name,bucket,workflow,link" if member else "name,bucket"
+    fields = "name,bucket,workflow,link" if member else "name,bucket,workflow"
     result = run(["gh","pr","checks",str(train["pr"]),"--repo",binding["slug"],"--json",fields],
                  text=True,capture_output=True,timeout=90)
     if result.returncode not in (0,1,8) or not result.stdout.strip():
@@ -181,6 +234,10 @@ def current_train_checks(binding, train, run=subprocess.run, *, member=False):
     checks = json.loads(result.stdout)
     if member:
         checks = member_check_rows(binding["slug"],checks)
+    else:
+        # The hosted train validation is judged by its own run and receipt, and a failed run of it is run again
+        # (recover_train_validation); it never rejects the train from this list.
+        checks = [row for row in checks if row.get("workflow")!="trusted-train"]
     scanning = any(row["id"]=="codeql" for row in binding["project"].get("matrix",[]))
     if scanning and binding["project"].get("codeScanningBillingException") is True:
         names = {row["name"] for row in checks if row["bucket"]=="fail" and gate["SCANNING"].fullmatch(row["name"])}
@@ -279,16 +336,27 @@ def promote_verified(binding,observation,prepared,storage,lock,*,run=subprocess.
         pull = inspect_open_train(binding,branch,train,prepared.get("carriedThreads",()))
         if pull["uncarried"]:
             # A thread opened since the last pass is recorded for the backlog on the next one; the merge waits for that.
-            return None
+            return waiting("a review thread opened since the last pass is being recorded for the backlog")
+        ready = ["gh","pr","ready",str(train["pr"]),"--repo",binding["slug"]]
+        hosted = dict(check=True,cwd=source["root"],pass_fds=(lock,),text=True,capture_output=True,timeout=90)
         if pull["draft"]:
-            run(["gh","pr","ready",str(train["pr"]),"--repo",binding["slug"]],check=True,cwd=source["root"],
-                pass_fds=(lock,),text=True,capture_output=True,timeout=90)
-            return None
-        if not current_train_checks(binding,train) or pull["mergeState"] not in ("CLEAN","HAS_HOOKS","UNSTABLE"):
-            return None
+            run(ready,**hosted)
+            return waiting("the train was marked ready; its hosted validation starts now")
+        if not current_train_checks(binding,train):
+            return waiting("the train's hosted checks are still running")
+        if pull["mergeState"] not in ("CLEAN","HAS_HOOKS","UNSTABLE"):
+            return waiting("GitHub reports the train as "+str(pull["mergeState"]))
         changed = max(filter(None,(pull["lastEditedAt"],pull["readyAt"])),default=None)
-        if not pull["readyAt"] or not train_metadata_check_passed(binding["slug"],branch,train,changed):
-            return None
+        if not pull["readyAt"] or not changed:
+            return waiting("GitHub has not recorded when the train was marked ready")
+        if not train_metadata_check_passed(binding["slug"],branch,train,changed):
+            reason = recover_train_validation(binding["slug"],train,changed)
+            if reason=="untriggered":
+                # Only a ready-for-review event starts the hosted validation, so the train returns to draft and the
+                # next pass marks it ready again.
+                run(ready+["--undo"],**hosted)
+                reason = "no hosted validation ran for the train; it was returned to draft to start one"
+            return waiting(reason)
         reply = run([program,str(train["pr"]),"--json","--verified-body="+train["body"]],cwd=source["root"],
                     env=dict(os.environ,PROCESS_PROJECT_ROOT=source["root"]),pass_fds=(lock,),stdin=subprocess.DEVNULL,
                     text=True,capture_output=True,timeout=900)

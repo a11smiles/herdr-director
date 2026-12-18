@@ -131,8 +131,16 @@ def close_unfiled(store,identity,item,reason):
             continue
 
 
+FILING_SESSIONS=2
+
+
+def filing_sessions(state):
+    """The backlog-filing sessions of this project that have not settled."""
+    return sum(1 for row in state.get("actions",{}).values()
+               if row.get("stage")=="backlog-filing" and row.get("status")!="settled")
+
+
 def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_context):
-    from .broker import require_capacity
     from .effects import deliver
     from .harness import launch_argv
     from .pull_review import review_checkout
@@ -155,7 +163,10 @@ def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_c
             return
         if prior["cause"] == identity and prior.get("disposition") != "interrupted":
             return
-    require_capacity(state,capacity,item["issue"])
+    # Filing sits beside the issue teams and never waits for a delivery slot; its own bound keeps a burst of
+    # findings from opening a session each. A finding past the bound starts when an earlier filing settles.
+    if filing_sessions(state)>=FILING_SESSIONS:
+        return
     storage=Path(cfg["witness"]).with_suffix(".incidental-evidence")
     packet=dict(finding=identity,observation=json.loads(read_plan(storage,item["digest"])),
                 context=context(binding,item["issue"]))
@@ -178,7 +189,8 @@ def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_c
     def admit(live,*args):
         if not enabled() or live["owner"]!=state["owner"] or live["incidentalFindings"].get(identity)!=item:
             raise Refused("backlog assignment lost its receipt or owner")
-        require_capacity(live,capacity,item["issue"])
+        if filing_sessions(live)>=FILING_SESSIONS:
+            raise Refused("two backlog filings are already open")
         action=reserve(live,*args)
         action["evidence"]=evidence
         return action

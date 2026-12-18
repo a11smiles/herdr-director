@@ -51,7 +51,8 @@ jobs:
           tool["fetch_notes"](strict=True)
           code, messages = tool["validate_train"](slug, pr, default, tool["notes"](tool["REMOTE_NOTES"]), settings)
           if code:
-              raise SystemExit("train metadata validation failed")
+              print("\n".join(messages), flush=True)
+              raise SystemExit("train metadata validation failed: " + "; ".join(messages))
           digest = hashlib.sha256(pr["body"].encode()).hexdigest()
           receipt = f"train-{pr['number']}-{base}-{pr['headRefOid']}-{digest}"
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
