@@ -10,7 +10,7 @@ import threading
 import time
 
 from .authority import canonical
-from .dispatch import Refused,check_epoch,exhausted_stages,last_turn,refunded_turns
+from .dispatch import Refused,check_epoch,exhausted_stages,last_turn,refunded_turns,turns_used
 from .journal import Conflict
 from .owner_park import post_notice
 
@@ -202,7 +202,7 @@ def resume(state,issue,task):
         if last.get("disposition") in STOPPED:
             reopened.append(last["id"])
         if last.get("disposition")=="exhausted" or exhausted_stages(state,task,issue,[stage]):
-            used=len(history)+state.get("nativeReviewCharges",{}).get(key,0)-refunded_turns(state,issue,stage)
+            used=turns_used(state,key)+state.get("nativeReviewCharges",{}).get(key,0)-refunded_turns(state,issue,stage)
             base=task.get("historyBaseline",{}).get("remaining",{}).get(stage,5)
             turns[stage]=max(turns.get(stage,0),used+5-base)
     if turns:
