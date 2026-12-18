@@ -225,5 +225,53 @@ class StampPromotionTests(unittest.TestCase):
             stamp_promotion(stuck, "local", 1, SLOT, self.open, None)
 
 
+class ReopenRejectedTests(unittest.TestCase):
+    def setUp(self):
+        from kit.runtime.promotion import reopen_rejected
+        self.reopen = reopen_rejected
+        self.store = MemoryStore()
+        self.store.state.update(owner=dict(machine="local"), project=SLUG, epoch=4)
+        self.open = dict(branch=BRANCH, train=dict(pr=17, head=HEAD, base=BASE, merge=None, body="d" * 64))
+        self.job = dict(job="train-promotion", state="complete", epoch=1, next="reject-train", result="rejected-train",
+                        receipt="r1", preparation=dict(next="reject-train"), promotion=self.open, matrices=dict(m=1))
+        self.store.state["jobs"] = {SLOT: self.job}
+        self.observe = Mock(return_value=self.open)
+
+    def run_at(self, now=10_000, machine="local"):
+        return self.reopen(self.store, machine, dict(slug=SLUG), self.observe, clock=lambda: now)
+
+    def test_the_latest_rejected_slot_runs_again_after_its_cool_off_at_most_three_times(self):
+        self.assertEqual(self.run_at(), SLOT)
+        job = self.store.state["jobs"][SLOT]
+        self.assertEqual((job["state"], job["next"], job["rejectionRetries"], job["rejections"], job["epoch"], job["matrices"]),
+                         ("reserved", "verify-promotion-gates", 1, ["r1"], 4, dict(m=1)))
+        self.assertFalse({"result", "receipt", "preparation", "rejectedAt"} & set(job))
+        self.assertIsNone(self.run_at())
+        for count, receipt in ((2, "r2"), (3, "r3")):
+            self.store.state["jobs"][SLOT].update(state="complete", result="rejected-train", receipt=receipt, rejectedAt=10_000)
+            self.assertIsNone(self.run_at(now=10_000 + 1799))
+            self.assertEqual(self.run_at(now=10_000 + 1800), SLOT)
+            job = self.store.state["jobs"][SLOT]
+            self.assertEqual((job["rejectionRetries"], job["rejections"][-1]), (count, receipt))
+        self.store.state["jobs"][SLOT].update(state="complete", result="rejected-train", receipt="r4", rejectedAt=0)
+        self.assertIsNone(self.run_at())
+        self.assertEqual(self.store.state["jobs"][SLOT]["state"], "complete")
+
+    def test_a_followed_slot_a_closed_or_merged_train_and_another_owner_stay_rejected(self):
+        later = SLOT.replace("T14:00", "T20:00")
+        self.store.state["jobs"][later] = dict(job="train-promotion", state="reserved", epoch=4)
+        self.assertIsNone(self.run_at())
+        self.observe.assert_not_called()
+        del self.store.state["jobs"][later]
+        for train in (None, dict(pr=17, head=HEAD, merge=MERGE), dict(self.open["train"], pr=18)):
+            self.observe.return_value = dict(branch=BRANCH, train=train)
+            self.assertIsNone(self.run_at())
+        self.observe.return_value = self.open
+        self.assertIsNone(self.run_at(machine="elsewhere"))
+        self.assertEqual(self.store.state["jobs"][SLOT]["state"], "complete")
+        self.store.state["jobs"] = {}
+        self.assertIsNone(self.run_at())
+
+
 if __name__ == "__main__":
     unittest.main()
