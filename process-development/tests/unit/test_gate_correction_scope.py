@@ -99,6 +99,10 @@ class RefusalTests(unittest.TestCase):
         # another reason is said again, and a failure that is not a refusal is never handed over
         self.assertEqual(note("OSError"), [f"Worker receipt pending {ACTION} OSError"])
         self.assertEqual([note("OSError") for _ in range(4)], [[], [], [], []])
+        # a collector with no journal says the refusal once and records nothing
+        alone = {}
+        self.assertEqual([worker_receipts.note_receipt_refusal({}, None, alone, ACTION, text) for _ in range(4)],
+                         [[f"Worker receipt pending {ACTION} {text}"], [], [], []])
 
 
 if __name__ == "__main__":
