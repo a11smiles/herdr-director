@@ -15,6 +15,21 @@ def review_cause(prepared):
     return cause + "/" + prepared["inputs"] if "inputs" in prepared else cause
 
 
+def repair_owed(state,issue):
+    """Whether the process is still repairing a published Task after its last review: its publication or
+    completion check is running, its conformance reviewer owes the risk verdict the process asked for, or the gates
+    its last Not Ready named are not yet measured again. A review of it now would only repeat the last finding."""
+    task=state.get("tasks",{}).get(str(issue))
+    published=(task or {}).get("publication") or {}
+    if not task or not published.get("pr") or str(issue) in state.get("landedTasks",{}):
+        return False
+    from .workflow import risk_recheck_owed
+    if task.get("stage") in ("publish-task-pr","verify-task-completion") or risk_recheck_owed(task,published.get("head")):
+        return True
+    from .task_publication import returned_gate
+    return task.get("stage")=="complete" and bool(returned_gate(state,str(issue),task))
+
+
 def admit_review(state,issue,stage,cause,epoch,*,slot,evidence):
     check_epoch(state,epoch)
     if str(issue) in state.get("landedTasks",{}):
@@ -49,6 +64,8 @@ def admit_review(state,issue,stage,cause,epoch,*,slot,evidence):
         raise Refused("commissioned review history required")
     if task.get("active"):
         raise Refused("task still has an active implementation stage")
+    if repair_owed(state,issue):
+        raise Refused("the process is still repairing this Task after its last review")
     if sum(a["stage"] == stage and a["status"] != "settled" for a in state["actions"].values()) >= 3:
         raise Refused("three hourly reviews already admitted")
     action = reserve(state,issue,stage,cause,epoch,verified_delivery_head=bool(history))

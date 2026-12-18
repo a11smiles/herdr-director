@@ -341,6 +341,8 @@ def team_status(channel,state,issue):
                          reason="The developer answered the last finding without a code change. Dispatch "
                                 f"{disputed['stage']} on this head now; do not dispatch development. The reviewer "
                                 "receives the finding and the developer's response.")
+    if not next_action and task and stage=="conformance":
+        next_action=risk_step(state,task,issue,role)
     from .base_merge import lead_step
     if not next_action and task and stage=="development":
         next_action=lead_step(task,issue,role)
@@ -527,9 +529,12 @@ def owed_step(channel,state,lead):
             return None
         return step["next"]+(": "+" ".join(str(step["reason"]).split()) if step.get("reason") else "")
     if status["role"] and status["stage"] in channel.cfg.get("targets",{}):
-        from .workflow import stage_admitted
-        if not stage_admitted(state,issue,status["stage"]):
-            # A dispatch the broker would refuse is never asked for: the stall watch reports a Task that cannot move.
+        from .workflow import stage_refusal
+        refused=stage_refusal(state,issue,status["stage"])
+        if refused:
+            # A dispatch the broker would refuse is never asked for. A lead is not reminded of a step it cannot
+            # take: that the Task cannot move is a defect of the process, and it is said once in the log.
+            no_admissible_step(issue,status["stage"],refused)
             return None
         step=f"dispatch {status['stage']} with process-director dispatch-role {issue} {status['role']}"
         task=state.get("tasks",{}).get(str(issue)) or {}
@@ -540,6 +545,37 @@ def owed_step(channel,state,lead):
             step+=f" ({status['stage']} is open for the corrected head {head[:12]}; an earlier refusal no longer holds)"
         return step
     return None
+
+
+def risk_step(state,task,issue,role):
+    """What the lead is told while its conformance reviewer owes the risk verdict the process asked for, or None."""
+    from .workflow import risk_recheck_owed
+    delivered=(state["actions"].get(task.get("artifact")) or {}).get("head")
+    if task.get("active") or not risk_recheck_owed(task,delivered):
+        return None
+    named=", ".join(task["riskRecheck"].get("named") or ["files outside the change"])
+    return dict(next="dispatch-role",issue=issue,role=role,head=delivered,
+                reason=f"the published risk rationale named {named}, which the pull request does not change. Dispatch "
+                       f"conformance now for a fresh risk verdict on the same head {str(delivered)[:12]}: this dispatch is "
+                       "admitted although the head already has an approved review, an earlier refusal of it no longer "
+                       "holds, and it is not charged. Do not dispatch development. The completion check takes the "
+                       "verdict and the pull request is reviewed again.")
+
+
+STUCK={}
+STUCK_AFTER=300
+
+
+def no_admissible_step(issue,stage,refused,*,clock=time.monotonic,out=None):
+    """Log once, after it has stood five minutes, that a Task has no step its lead could take."""
+    key=(issue,stage,refused)
+    first=STUCK.setdefault(key,[clock(),False])
+    if first[1] or clock()-first[0]<STUCK_AFTER:
+        return False
+    first[1]=True
+    print(f"Task #{issue} has no admissible next step at {stage}: dispatching {stage} is refused ({refused}); every "
+          f"other stage is refused because {stage} is the registered next stage",file=out or sys.stderr,flush=True)
+    return True
 
 
 def unanswered_request(area):
