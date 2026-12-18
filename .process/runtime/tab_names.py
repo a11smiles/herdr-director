@@ -6,6 +6,8 @@ tab, so a pass needs only the window's own listing. A tab the desktop attaches l
 the next pass here corrects it."""
 import hashlib
 import json
+import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -48,6 +50,31 @@ def worker_name(role,issue,action_id,fallback,kind=None,*,names=None):
     return agent[:32-len(tail)].rstrip("-_")+tail
 
 
+MARKER='SESSION_TITLE_OWNER = "process"'
+SWITCH=Path.home()/".process"/"state"/"session-title-interim"
+
+
+def owns_session_title(*,env=None,switch=None):
+    """Whether this process names issue sessions now. The installed Director automation helper used to rename every
+    issue session "<repo> #<n>" on its own tick, so two writers made the title flicker. A helper carrying MARKER
+    leaves the title to the process, and so does a machine with no helper. Until then the machine-local file
+    `~/.process/state/session-title-interim` decides: `off` leaves the title to the helper (steady "<repo> #<n>"),
+    anything else, or no file, keeps naming (the title flickers until the helper is updated)."""
+    env=os.environ if env is None else env
+    helper=Path(env.get("HERDR_APP_HOME") or Path.home()/".config/herdr-app")/"director/bin/director-automation"
+    try:
+        if MARKER in helper.read_text(errors="replace"):
+            return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    try:
+        return (SWITCH if switch is None else Path(switch)).read_text().strip().lower()!="off"
+    except OSError:
+        return True
+
+
 def project_id(project):
     return hashlib.sha256(project.casefold().encode()).hexdigest()[:32]
 
@@ -80,9 +107,11 @@ def learn_title(project,issue,*,run=subprocess.run):
         return
 
 
-def reconcile(project,*,run=subprocess.run,learn=learn_title):
-    """Rename this project's issue sessions and worker tabs that carry another name; the renames made."""
+def reconcile(project,*,run=subprocess.run,learn=learn_title,owns=owns_session_title):
+    """Rename this project's issue sessions and worker tabs that carry another name; the renames made. A session is
+    renamed only while this process owns its title (owns_session_title); a tab always."""
     made=[]
+    titled=owns()
     try:
         spaces=json.loads(run(["herdr-app","ls"],capture_output=True,text=True,check=True,timeout=2).stdout)["spaces"]
     except FAILURES:
@@ -92,8 +121,10 @@ def reconcile(project,*,run=subprocess.run,learn=learn_title):
             found=SPACE.fullmatch(space["id"].rpartition("/")[2])
             if not found or found[1]!=project_id(project):
                 continue
-            learn(project,found[2])
-            wanted=[("space.rename",space,space_name(project,found[2]))]
+            wanted=[]
+            if titled:
+                learn(project,found[2])
+                wanted=[("space.rename",space,space_name(project,found[2]))]
             wanted+=[("tab.rename",tab,tab_name(tab["id"])) for tab in space.get("tabs",[])]
             for command,item,name in wanted:
                 if name and item["name"]!=name:
