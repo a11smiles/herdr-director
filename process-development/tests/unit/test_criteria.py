@@ -61,7 +61,11 @@ class CriteriaPureTests(CriteriaBase):
         refuse = self.c["debt_items_refusal"]
         ok = {"requirement": item("Req", "Then the report cites #7"), "tasks": [item("T1")]}
         self.assertIsNone(refuse(ok, 7))
+        self.assertIsNone(refuse({**ok, "tasks": [item("T1"), {**item("T2"), "after": [1]}]}, 7))
         cases = [
+            ({**ok, "tasks": [{**item("T1"), "after": [1]}]}, "distinct earlier Tasks"),
+            ({**ok, "tasks": [item("T1"), {**item("T2"), "after": [1, 1]}]}, "distinct earlier Tasks"),
+            ({**ok, "requirement": {**ok["requirement"], "after": []}}, "distinct earlier Tasks"),
             ({**ok, "tasks": []}, "one to ten direct Tasks"),
             ({**ok, "tasks": [item("T%d" % n) for n in range(11)]}, "one to ten direct Tasks"),
             ({**ok, "tasks": [item("Req")]}, "distinct title"),

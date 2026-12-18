@@ -406,15 +406,23 @@ class FilingTests(Harness):
         self.gh.answers["bb_bug%d" % index] = search({"number": 50, "state": "OPEN", "body": "x\n" + bug_marker("mod.A.t3")},
                                                       {"number": 49, "state": "CLOSED", "body": bug_marker("mod.A.t3")})
         self.gh.answers["bb_task%d" % index] = search({"number": 51, "state": "OPEN", "body": task_marker("mod.A.t3")})
-        self.gh.issues[50] = node(50, body=bug_marker("mod.A.t3"))
+        # #50 also names mod.A.t4 and already holds 10 Tasks: t4 goes to a new Bug, never an eleventh Task under #50
+        other = tests.index("mod.A.t4")
+        both = bug_marker("mod.A.t3") + "\n" + bug_marker("mod.A.t4")
+        self.gh.answers["bb_bug%d" % other] = search({"number": 50, "state": "OPEN", "body": both})
+        self.gh.issues[50] = dict(node(50, body=both), subIssues={"nodes": [{"issueType": {"name": "Task"}}] * 10})
         self.gh.issues[51] = node(51, kind="Task", labels=("stream:unit", "area:a"), parent=50, body=task_marker("mod.A.t3"))
         self.gh.areas = {0: [{"number": 70, "labels": {"nodes": [{"name": "area:a"}]}}]}
         code, out, err = self.run_main(["--detail", self.detail(rows=[row])])
         self.assertEqual((code, err), (0, ""))
         self.assertEqual([len(re.findall(r"bb_\w+:", call[0])) for call in self.gh.calls], [20, 7, 2])  # 27 aliases, then the cited
         entries = self.many()["entries"]
-        self.assertEqual(len(entries), 12)
-        self.assertEqual(entries[0][0], "Baseline: unit fails on main (11 tests)")
+        self.assertEqual(len(entries), 13)  # 11 tests with no usable Bug: two Bugs of at most 10 tests, and 11 Tasks
+        self.assertEqual([entry[0] for entry in entries if entry[0].startswith("Baseline:")],
+                         ["Baseline: unit fails on main (10 tests), part 1 of 2",
+                          "Baseline: unit fails on main (1 tests), part 2 of 2"])
+        parents = [entry[entry.index("--parent") + 1] for entry in entries if "--parent" in entry]
+        self.assertEqual(parents, ["@1"] * 10 + ["@2"])
         self.assertIn("#50 cited", out)
         self.assertIn("#51", out)
         self.assertEqual(sum(1 for entry in entries if "--parent" in entry), 11)

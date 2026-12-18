@@ -38,3 +38,15 @@ class IterationPlacementTests(unittest.TestCase):
         self.assertEqual(self.place("Task", ["debt"], parent=requirement), "MVP4")
         unscheduled = self.native["Parent"](902, "Requirement", None)
         self.assertIsNone(self.place("Task", ["debt"], parent=unscheduled))
+
+    def test_an_agent_files_no_more_than_ten_tasks_under_one_bug_or_requirement(self):
+        check, status, refusal = self.native["check_task_parent"], self.native["set_status"], self.native["Refusal"]
+        rows = [{"type": {"name": "Task"}}] * 9 + [{"type": {"name": "Question"}}, {"type": None}]
+        with patch.object(status, "sub_issues", lambda number: rows):
+            check(7, "Bug")
+            rows.append({"type": {"name": "Task"}})
+            with self.assertRaisesRegex(refusal, "Bug #7 already holds 10 Tasks: an agent files no more than 10"):
+                check(7, "Bug")
+            check(7, "Requirement")
+        with self.assertRaisesRegex(refusal, "a Task needs a native Requirement or Bug parent"):
+            check(7, "Feature")
