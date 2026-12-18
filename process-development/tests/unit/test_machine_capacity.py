@@ -140,7 +140,8 @@ class MachineCapacityTests(unittest.TestCase):
             send_reserved(first,action["id"],1,send)
         self.assertEqual((sent,first.read()[1]["actions"][action["id"]]["transport"]),([],"not-sent"))
         # A train review names no issue and backlog filing holds no team slot: both send over a full project.
-        for extra in (dict(stage="train-review"),dict(stage="backlog-filing",issue=9)):
+        for extra in (dict(stage="train-review"),dict(stage="backlog-filing",issue=9),dict(stage="principal-review",issue=502),
+                      dict(stage="promotion-provenance",issue=502),dict(stage="train-provenance",issue=502)):
             revision,state=first.read()
             state["actions"]["side"]=dict(extra,id="side",status="reserved",transport="not-sent",epoch=1)
             first.append(revision,state)

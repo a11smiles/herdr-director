@@ -264,6 +264,11 @@ def claim(state, machine, terminal):
     return state["epoch"]
 
 
+# Work that runs beside the issue teams and holds none of their slots. A train review carries its train's PR number
+# in the issue field; that number is never a seated issue.
+BESIDE_TEAMS=frozenset({"delivery-review","backlog-filing","principal-review","train-provenance","promotion-provenance"})
+
+
 def occupied_issues(state, terminals):
     from .owner_park import parked
     occupied=set(terminals)
@@ -282,11 +287,7 @@ def occupied_issues(state, terminals):
             occupied.discard(terminal)
         if type(issue) is not int:
             continue
-        if action.get("stage")=="delivery-review":
-            # The hourly review of finished work runs beside the issue teams and holds none of their slots.
-            continue
-        if action.get("stage")=="backlog-filing":
-            # Filing an incidental finding is not issue-team work and holds none of the team slots.
+        if action.get("stage") in BESIDE_TEAMS:
             continue
         task=state.get("tasks",{}).get(str(issue),{})
         if action.get("stage")=="issue-team" and task.get("stage")=="await-split-delivery":
