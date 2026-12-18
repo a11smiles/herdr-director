@@ -8,6 +8,7 @@ import time
 
 from .authority import canonical
 from .broker import CapacityFull
+from .admission import FilesHeld
 from .dispatch import Refused,check_epoch
 from .journal import Conflict
 from .effects import deliver,send_herdr,team_request
@@ -74,10 +75,16 @@ def admit_team(channel,state,issue,epoch):
         if channel.broker.capacity:
             from .director import occupied_issues
             limit,observed=channel.broker.capacity()
-            from .director import require_slot
-            require_slot(state,occupied_issues(state,observed),limit,issue)
+            from .director import require_slot,seat_held
+            occupied=occupied_issues(state,observed)
+            if not seat_held(state,issue,observed):
+                # Earlier work of this issue is no seat: a lead for it is admitted like any other new team.
+                occupied=occupied-{issue}
+            require_slot(state,occupied,limit,issue)
         # The lead being admitted takes the slot the Task waited for.
-        task.pop("slotWait",None)
+        for waited in (task,prior):
+            waited.pop("slotWait",None)
+            waited.pop("slotResumed",None)
         verify_iteration=getattr(channel.broker,"check_iteration",None)
         if verify_iteration:
             verify_iteration(issue)
@@ -551,6 +558,10 @@ def owed_step(channel,state,lead):
     if step:
         if step.get("next") in PROCESS_HELD or str(step.get("next","")).startswith("await"):
             return None
+        from .admission import file_waits
+        if any(number==issue for number,_ in file_waits(state)):
+            # Its dispatch waits for files another Task is editing: the process sends it, the lead is not asked again.
+            return None
         failed=unstarted_run(state,issue)
         if failed and launch_waits(state,issue):
             # The process allows no launch yet: the lead is not asked for a dispatch it would be refused.
@@ -830,7 +841,7 @@ def service_lead(channel,state,lead):
     if time.monotonic()>=checks.get(lead["id"],0):
         checks[lead["id"]]=time.monotonic()+60
         try:
-            if retry_unstarted_launch(channel,state,lead):
+            if retry_unstarted_launch(channel,state,lead) or send_waiting_dispatch(channel,area,state,lead):
                 return
             if remind_idle_lead(channel,area,state,lead):
                 print("Idle lead",lead["id"],"reminded",file=sys.stderr,flush=True)
@@ -861,6 +872,105 @@ def reconcile_lead_exit(channel,state,lead,*,observe=launch_info):
     return True
 
 
+def change_file_waits(channel,change):
+    from .journal import Conflict
+    for _ in range(8):
+        tip,live=channel.store.read()
+        before=json.dumps(live.get("fileWaits",{}),sort_keys=True)
+        change(live.setdefault("fileWaits",{}),live)
+        if not live["fileWaits"]:
+            live.pop("fileWaits")
+        if json.dumps(live.get("fileWaits",{}),sort_keys=True)==before:
+            return False
+        try:
+            channel.store.append(tip,live)
+            return True
+        except Conflict:
+            continue
+    return False
+
+
+def queue_file_wait(channel,lead,packet,held,*,clock=time.time):
+    """Record a dispatch refused because another Task edits its files. The wait is said once; a repeated refusal
+    keeps its place in the order."""
+    key=str(lead["issue"])
+    def change(waits,live):
+        prior=waits.get(key) or {}
+        if prior.get("lead")!=lead["id"] or prior.get("role")!=packet.get("role"):
+            prior=dict(since=int(clock()))
+        waits[key]=dict(prior,lead=lead["id"],role=packet.get("role"),files=held.files,reason=str(held))
+    _,before=channel.store.read()
+    known=(before.get("fileWaits",{}).get(key) or {})
+    change_file_waits(channel,change)
+    if (known.get("lead"),known.get("reason"))!=(lead["id"],str(held)):
+        print(f"Dispatch for #{key} ({packet.get('role')}) waits for files: {held}. The process sends it when they are free",
+              file=sys.stderr,flush=True)
+
+
+def end_file_wait(channel,issue):
+    _,live=channel.store.read()
+    if str(issue) in live.get("fileWaits",{}):
+        change_file_waits(channel,lambda waits,_:waits.pop(str(issue),None))
+
+
+HELD_WORDS=("write scope overlaps","write scope reserved","hot-file claim held")
+
+
+def adopt_refused_wait(channel,area,state,lead,*,clock=time.time):
+    """Queue the developer dispatch a lead was last refused for files before refusals were queued, so that the
+    process sends it. The developer is the only member whose dispatch claims files. True when one was queued."""
+    issue=lead["issue"]
+    if area is None or str(issue) in state.get("fileWaits",{}) or lead["status"]!="acknowledged":
+        return False
+    replies=sorted((path for path in (area/"grant/team-replies").glob("*") if path.is_file()),
+                   key=lambda path:path.stat().st_mtime)
+    try:
+        last=json.loads(replies[-1].read_bytes()) if replies else {}
+    except (OSError,ValueError):
+        return False
+    reason=str((last.get("stop") or {}).get("reason") or "") if isinstance(last,dict) else ""
+    marker=area/"file-wait-adopted"
+    if (last.get("accepted") is not False or not reason.startswith(HELD_WORDS)
+            or (marker.is_file() and marker.read_text()==replies[-1].name)):
+        return False
+    # One refusal is adopted once: after its dispatch was sent the same reply queues nothing again.
+    marker.write_text(replies[-1].name)
+    role=channel.cfg["targets"]["development"]["role"]
+    queue_file_wait(channel,lead,dict(role=role),FilesHeld(reason,[]),clock=clock)
+    return True
+
+
+def send_waiting_dispatch(channel,area,state,lead):
+    """Send, for the lead that asked, the dispatch that waited for files, once they are free and no Task that waited
+    longer wants them. True when it was sent."""
+    from .admission import file_waits
+    issue=lead["issue"]
+    if adopt_refused_wait(channel,area,state,lead):
+        _,state=channel.store.read()
+    wait=next((row for number,row in file_waits(state) if number==issue),None)
+    if (not wait or wait.get("lead")!=lead["id"] or lead["status"]!="acknowledged" or not channel.enabled()
+            or any(row.get("issue")==issue and row.get("status")!="settled" and row.get("stage") not in ("issue-team","backlog-filing")
+                   for row in state["actions"].values())):
+        return False
+    packet=dict(operation="dispatch-role",issue=issue,role=wait["role"],
+                nonce=hashlib.sha256(canonical([lead["id"],"file-wait",wait["since"]])).hexdigest()[:32])
+    try:
+        result=member_request(channel,area,state,lead,packet)
+    except FilesHeld as held:
+        queue_file_wait(channel,lead,packet,held)
+        return False
+    except Refused as error:
+        # The step changed while it waited: the lead is told its step afresh by the usual reminder.
+        end_file_wait(channel,issue)
+        print(f"Dispatch for #{issue} that waited for files is no longer sent: {' '.join(str(error).split())[:300]}",
+              file=sys.stderr,flush=True)
+        return False
+    end_file_wait(channel,issue)
+    print(f"Dispatch for #{issue} ({wait['role']}) sent by the process once its files were free: "
+          f"{str(result.get('id') or result.get('receipt') or result.get('next'))[:12]}",file=sys.stderr,flush=True)
+    return True
+
+
 def service_request(channel,area,state,lead):
     from .director_channel import request_at
     from .worker_receipts import publish_grant_reply
@@ -881,6 +991,17 @@ def service_request(channel,area,state,lead):
     try:
         result=member_request(channel,area,state,lead,packet)
         reply=dict(nonce=packet["nonce"],accepted=True,result=result)
+        if packet.get("operation")=="dispatch-role" and str(packet.get("issue")) in state.get("fileWaits",{}):
+            end_file_wait(channel,packet["issue"])
+    except FilesHeld as held:
+        queue_file_wait(channel,lead,packet,held)
+        # This refusal is queued here: it is never taken for one from before refusals were queued.
+        (area/"file-wait-adopted").write_text(packet["nonce"])
+        reply=dict(nonce=packet["nonce"],accepted=False,
+                   stop=dict(issue=lead["issue"],next="await-project-admission",
+                             reason=f"{held}. Only one Task edits a file at a time. Your dispatch is queued: the process "
+                                    "sends it by itself as soon as the files are free, in the order Tasks asked. Do "
+                                    "not dispatch it again."))
     except Refused as error:
         _,live=channel.store.read()
         reply=dict(nonce=packet["nonce"],accepted=False,

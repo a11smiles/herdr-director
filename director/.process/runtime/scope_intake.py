@@ -363,7 +363,7 @@ def admit_sibling(ctx,row,task,criteria,sibling):
 def start_group(ctx,row,task,criteria):
     """The Tasks to register together: the selected one, plus same-parent siblings while capacity allows."""
     issues=ctx.queue["issues"]
-    slots=free_slots(ctx.store.read()[1],ctx.capacity)
+    slots=free_slots(ctx.store.read()[1],ctx.capacity,row["issue"])
     position=issues.index(row)
     previously_waiting={review["issue"] for review in ctx.pending if review.get("next")=="await-requirement-review"}
     earlier=[]
@@ -396,7 +396,7 @@ def register_candidates(ctx,issue,candidates):
         raise Refused("scope registration lost its cutover or project owner")
     if origin and any(t.get("registrationOrigin")==origin for t in state.get("tasks",{}).values()):
         return dict(next="refresh-selection",issue=issue)
-    limit=free_slots(state,capacity) if capacity else 1
+    limit=free_slots(state,capacity,issue) if capacity else 1
     registered=[]
     for selected,body,written in candidates[:limit]:
         number=selected["issue"]
@@ -672,11 +672,20 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
     return selection_log(ctx,dict(next="no-eligible-task",iteration=queue["iteration"]) if waiting(result) else result)
 
 
-def free_slots(state,capacity):
+def free_slots(state,capacity,issue=None):
+    """How many new Tasks may be seated now, the named one first. The slots that released Tasks wait for and the
+    slot kept for a Task a held Task waits on are not counted, except for that Task itself."""
     from .broker import CapacityFull
-    from .director import occupied_issues
+    from .director import kept_slots,occupied_issues,require_slot,slot_queue
     cap,live=capacity()
-    count=cap-len(occupied_issues(state,live))
+    occupied=occupied_issues(state,live)
+    count=cap-len(occupied)
     if count<1:
         raise CapacityFull("project issue cap reached")
-    return count
+    if issue is None:
+        return count
+    require_slot(state,occupied,cap,issue)
+    kept=kept_slots(state,set(occupied))
+    if any(issue in numbers for numbers in kept.values()):
+        return 1
+    return max(1,count-len(slot_queue(state))-len(kept))

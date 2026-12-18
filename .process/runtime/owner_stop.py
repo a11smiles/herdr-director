@@ -209,7 +209,8 @@ def resume(state,issue,task):
         task["ownerTurns"]=turns
     # A resumed Task waits for the next free team slot, ahead of any newly selected Task.
     kept=[key for key in task.get("ownerReopened",[]) if key not in reopened] if own.get("resume")=="conformance" else []
-    task.update(stage=own.get("resume",own["stage"]),active=None,ownerReopened=[*reopened,*kept],slotWait=int(time.time()))
+    task.update(stage=own.get("resume",own["stage"]),active=None,ownerReopened=[*reopened,*kept],slotWait=int(time.time()),
+                slotResumed=True)
     task.pop("exhaustedLaunch",None)
     task.pop("spentStage",None)
     state.get("reviewAssignments",{}).pop(own["receipt"],None)

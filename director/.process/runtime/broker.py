@@ -41,6 +41,10 @@ def require_project_resources(state, issue, stage, measure, capacity):
         task["launchAdmission"] = measure(state,issue)
         task.pop("recheckClaims",None)
         require_capacity(state,capacity,issue)
+    elif stage == "development" and task.get("launchAdmission"):
+        # Its claim was released while it was complete, parked or held: it holds again only if nobody took the files.
+        from .admission import claim_conflict
+        claim_conflict(state,issue)
 
 
 def group_admission_inputs(state, issue, grant):
