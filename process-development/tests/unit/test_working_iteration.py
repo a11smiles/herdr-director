@@ -9,6 +9,9 @@ from unittest.mock import Mock, patch
 from kit.runtime.director_channel import DirectorChannel
 from kit.runtime.iteration import check_iteration
 from kit.runtime import scope_intake
+from kit.runtime.review_repair import RepairCriteriaMissing
+from kit.runtime.scope_reconciliation import number_criteria, numbered_body
+from test_effects import MemoryStore, intake_context
 from kit.runtime.tracker import Refused, earlier_iterations, open_iteration_report, working_iterations
 
 
@@ -131,3 +134,100 @@ class BlockerFirstTests(unittest.TestCase):
             considered.return_value = registered
             self.assertEqual(scope_intake.work_blockers(reviewed, blocked, {5}), registered)
         self.assertEqual(considered.call_args.args[1], backlog)
+
+
+UNNUMBERED = "### Outcome\n\nOne rule.\n\n### Acceptance criteria\n\n- [ ] Tests show the rule.\n- [ ] 7. The example passes.\n\n### Context\n\n- [ ] not a criterion\n"
+NUMBERED = UNNUMBERED.replace("- [ ] Tests", "- [ ] 1. Tests").replace("- [ ] 7. The", "- [ ] 2. The")
+
+
+class DescriptionRepairTests(unittest.TestCase):
+    def test_unnumbered_criteria_are_numbered_in_written_order_and_validated_ones_are_left_alone(self):
+        self.assertEqual(numbered_body(UNNUMBERED), NUMBERED)
+        self.assertEqual(numbered_body(NUMBERED), NUMBERED)
+        self.assertEqual(numbered_body(UNNUMBERED.replace("\n", "\r\n")), NUMBERED.replace("\n", "\r\n"))
+        for name, body in (("no criteria section", "### Outcome\n- [ ] Something\n"), ("no criterion", "### Acceptance criteria\n\nNone yet.\n"),
+                           ("a ticked box", UNNUMBERED.replace("- [ ] Tests", "- [x] Tests")),
+                           ("recorded QA evidence", UNNUMBERED + "<!-- criteria-ledger {} -->\n")):
+            with self.subTest(name):
+                self.assertIsNone(numbered_body(body))
+
+    def test_the_numbered_description_goes_through_the_registered_writer_only_when_it_changes(self):
+        binding = dict(slug="o/r")
+        def issue(body, **fields):
+            return dict(dict(number=480, state="open", body=body), **fields)
+        read, write = Mock(return_value=issue(UNNUMBERED)), Mock()
+        self.assertTrue(number_criteria(binding, 480, read=read, write=write, head=lambda found: "head"))
+        self.assertEqual(write.call_args.args[:4], (binding, 480, NUMBERED, "head"))
+        write.call_args.args[4]()
+        read.return_value = issue("moved")
+        with self.assertRaisesRegex(Refused, "body changed"):
+            write.call_args.args[4]()
+        for name, answer in (("already numbered", issue(NUMBERED)), ("closed", issue(UNNUMBERED, state="closed")),
+                             ("another issue", issue(UNNUMBERED, number=9))):
+            with self.subTest(name):
+                write.reset_mock()
+                self.assertFalse(number_criteria(binding, 480, read=Mock(return_value=answer), write=write, head=lambda found: "head"))
+                write.assert_not_called()
+        refused = Mock(side_effect=Refused("writer refused"))
+        self.assertFalse(number_criteria(binding, 480, read=Mock(return_value=issue(UNNUMBERED)), write=refused, head=lambda found: "head"))
+
+
+class WorkedNotSkippedTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = folder.name
+        self.store = MemoryStore()
+        self.store.state.update(owner=dict(machine="m"), scopeIntake=dict(issue=10, since="2026-12-01T00:00:00+00:00"))
+        self.task = dict(createdAt="2026-12-02T00:00:00Z", closedByPullRequestsReferences=dict(totalCount=0), body="")
+
+    def ctx(self, rows, **options):
+        options.setdefault("ready", lambda *_: True)
+        return intake_context(dict(machine="m", witness=self.root + "/head"), self.store, dict(slug="r", root=self.root, project={}),
+                              dict(iteration="M1", titles=dict(M1="MVP1"), issues=rows), [], 1, lambda: True, **options)
+
+    def test_a_description_in_the_wrong_form_is_repaired_and_the_task_started(self):
+        row = dict(issue=480, parent=479, status="Todo")
+        reads = []
+        def observe(binding, item):
+            reads.append(item["issue"])
+            if len(reads) == 1:
+                raise RepairCriteriaMissing("scope registration needs each written criterion in numbered order")
+            return dict(self.task), ["One result"]
+        ctx = self.ctx([row], observe=observe)
+        ctx.repair = Mock(return_value=True)
+        result = scope_intake.consider_row(ctx, row)
+        self.assertEqual((result["next"], result["issue"]), ("dispatch", 480))
+        ctx.repair.assert_called_once_with(ctx.binding, 480)
+        missing = Mock(side_effect=RepairCriteriaMissing("scope registration needs each written criterion in numbered order"))
+        for repair in (None, Mock(return_value=False)):
+            ctx = self.ctx([dict(row, issue=481)], observe=missing)
+            ctx.repair = repair
+            self.assertIsNone(scope_intake.consider_row(ctx, dict(row, issue=481)))
+            self.assertEqual((ctx.unready, ctx.passed), ([481], [(481, "scope registration needs each written criterion in numbered order")]))
+
+    def test_a_task_returned_as_not_ready_without_a_pull_request_is_started_by_its_team(self):
+        row = dict(issue=41, parent=9, status="Not Ready")
+        inspect = Mock(side_effect=AssertionError("a Task with no pull request has no delivery history to reconcile"))
+        ctx = self.ctx([row], observe=lambda binding, item: (dict(self.task), ["One result"]), inspect=inspect)
+        result = scope_intake.consider_row(ctx, row)
+        self.assertEqual((result["next"], result["issue"], self.store.state["tasks"]["41"]["criteria"]), ("dispatch", 41, ["One result"]))
+        self.assertEqual((ctx.legacy, ctx.passed), ([], []))
+
+    def test_the_log_names_the_selected_task_its_route_and_each_task_passed_over_once(self):
+        rows = [dict(issue=413, status="Not Ready", iteration="M1"), dict(issue=361, status="Planned", iteration="M1")]
+        ctx = self.ctx(rows)
+        ctx.queue["others"] = [dict(issue=600, status="Todo", iteration=None)]
+        ctx.passes(413, "PR #440 waits for its owner (stage limit reached)")
+        said = []
+        result = dict(next="dispatch", issue=361)
+        self.assertIs(scope_intake.selection_log(ctx, result, emit=said.append), result)
+        scope_intake.selection_log(ctx, result, emit=said.append)
+        self.assertEqual(said, ["Selected #361 from MVP1: dispatch", "Passed over #413: PR #440 waits for its owner (stage limit reached)"])
+        scope_intake.selection_log(ctx, dict(next="dispatch", issue=600), emit=said.append)
+        self.assertEqual(said[2], "Selected #600 from the backlog: dispatch")
+        scope_intake.selection_log(ctx, dict(next="no-eligible-task", reason="nothing can start"), emit=said.append)
+        self.assertEqual(said[4], "Selected nothing: no-eligible-task (nothing can start)")
+        ctx.queue["filtered"] = True
+        scope_intake.selection_log(ctx, result, emit=said.append)
+        self.assertEqual(len(said), 6)

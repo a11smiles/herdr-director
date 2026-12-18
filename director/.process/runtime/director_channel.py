@@ -507,11 +507,11 @@ class DirectorChannel:
         queue = selection_queue(binding, date.today(), streams=streams, active=active,include_items=automatic,tracked=tracked,
                                 selected=selected_iteration(binding))
         if eligible is not None:
-            queue=dict(queue,issues=[r for r in queue["issues"] if r["issue"] in eligible],
+            queue=dict(queue,filtered=True,issues=[r for r in queue["issues"] if r["issue"] in eligible],
                        existing=[r for r in queue.get("existing",[]) if r["issue"] in eligible],
                        finished=[n for n in queue.get("finished",[]) if n in eligible])
         if required_status is not None:
-            queue=dict(queue,issues=[r for r in queue["issues"] if r["status"]==required_status],
+            queue=dict(queue,filtered=True,issues=[r for r in queue["issues"] if r["status"]==required_status],
                        existing=[r for r in queue.get("existing",[]) if r["status"]==required_status],finished=[])
         if self.cfg.get("automaticSources"):
             def enabled():
@@ -526,6 +526,8 @@ class DirectorChannel:
             options={"origin":origin} if origin else {}
             if eligible is None and required_status is None:
                 options["blockers"]=open_blockers
+            from .scope_reconciliation import number_criteria
+            options["repair"]=number_criteria
             if start_group and origin and eligible is None and required_status is None and self.broker.capacity is not None:
                 options["capacity"]=self.broker.capacity
             if required_status=="Not Ready" and eligible and len(eligible)==1:
