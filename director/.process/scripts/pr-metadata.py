@@ -1227,7 +1227,9 @@ def scope_digest(scope):
 
 
 def recorded_security_review(state, pr, head, review, marker, read_task=None):
-    for work in (*state.get("tasks", {}).values(), *state.get("jobs", {}).values()):
+    # An existing PR the process adopted keeps its receipt on its inventory entry, not on a registered Task.
+    for work in (*state.get("tasks", {}).values(), *state.get("jobs", {}).values(),
+                 *state.get("migrationInventory", {}).values()):
         receipt = work.get("securityReview") or {}
         if (type(review.get("databaseId")) is not int or receipt.get("review") != review["databaseId"]
                 or receipt.get("head") != head or receipt.get("verdict") != marker["verdict"]
