@@ -767,8 +767,19 @@ def unanswered_request(area):
                for path in (area/"outbox").glob("request-*"))
 
 
+LATER_EVERY=1800
+LATER_DEFECT=4
+
+
+def reminder_due(count,last,now):
+    """Whether an idle lead is told its owed step again. The first reminders come as soon as it idles; after them
+    it is told once every half hour for as long as the step is owed, so a seat is never held in silence."""
+    return count<LEAD_REMINDERS or now-last>=LATER_EVERY
+
+
 def remind_idle_lead(channel,area,state,lead,*,clock=time.time,observe=launch_info,send=None):
-    """Tell a lead that sits idle what its Task waits on, twice at most for each step. A lead is never closed here."""
+    """Tell a lead that sits idle what its Task waits on: twice for each step, then once every half hour while the
+    step is still owed. A lead is never closed here."""
     from .idle_worker import REMIND_AFTER,idle_since
     if not channel.enabled() or lead["status"]!="acknowledged" or unanswered_request(area):
         return False
@@ -783,10 +794,10 @@ def remind_idle_lead(channel,area,state,lead,*,clock=time.time,observe=launch_in
     key=hashlib.sha256(step.encode()).hexdigest()[:16]
     record=lead.get("idleReminders") or {}
     count=record.get("count",0) if record.get("step")==key else 0
-    if count>=LEAD_REMINDERS:
+    now=int(clock())
+    if not reminder_due(count,record.get("at",0),now):
         return False
     since=idle_since(lead,observe(lead["id"],worker_launch_parent(state,lead["id"]),channel.cfg["worktree"]))
-    now=int(clock())
     if since is None or now-since<REMIND_AFTER:
         return False
     tip,live=channel.store.read()
@@ -801,6 +812,9 @@ def remind_idle_lead(channel,area,state,lead,*,clock=time.time,observe=launch_in
         channel.store.append(tip,live)
     except Conflict:
         return False
+    if count+1==LEAD_REMINDERS+LATER_DEFECT:
+        print(f"Task #{lead['issue']} lead {lead['id'][:12]} has not acted on its owed step after {count+1} reminders: "
+              f"{step[:200]}. This is a defect in the process",file=sys.stderr,flush=True)
     text=(f"resume. Task #{lead['issue']} waits on you: {step}. A request that timed out earlier has been answered "
           "since; run process-director resume for the current state and act on it now.")
     (send or (lambda terminal,text:subprocess.run(["hc","send",terminal,text],check=True,capture_output=True,timeout=15)))(lead["terminal"],text)

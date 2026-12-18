@@ -24,10 +24,12 @@ def refused_handoff(state, issue):
     """The open worker turn of this Task whose handoff the process keeps refusing for plan scope, or None."""
     return next((row for row in state.get("actions", {}).values()
                  if row.get("issue") == issue and row.get("epoch") == state.get("epoch") and row.get("status") != "settled"
-                 and MARK in (row.get("receiptRefusal") or {}).get("reason", "")), None)
+                 and (row.get("scopeRefusal") or MARK in (row.get("receiptRefusal") or {}).get("reason", ""))), None)
 
 
 def refused_files(action):
+    if action.get("scopeRefusal"):
+        return list(action["scopeRefusal"]["files"])
     reason = action["receiptRefusal"]["reason"]
     return [name.strip() for name in reason[reason.index(MARK) + len(MARK):].split(", ") if name.strip()]
 
@@ -88,6 +90,7 @@ def end_handoff(state, handoff, now):
     handoff.update(status="settled", disposition="interrupted", settledAt=now,
                    idleClosed=dict(terminal=handoff.get("terminal"), reminders=0, at=now, toolOutage=False, scopeAmended=True))
     handoff.pop("receiptRefusal", None)
+    handoff.pop("scopeRefusal", None)
     task = state["tasks"][str(handoff["issue"])]
     if task.get("active") == handoff["id"]:
         task["active"] = None
@@ -146,8 +149,23 @@ def revert(channel, state, lead, decision, *, send=None, clock=time.time):
             raise Refused(f"the developer was already told {REVERTS} times to revert these files: report the Task to the "
                           "Director as a blocker")
         files = refused_files(handoff)
+        if (handoff.get("receiptRefusal") or {}).get("also") == "expired request":
+            # Its signed receipt has expired, so this developer can settle nothing more: the turn is ended without
+            # being counted and the lead dispatches development again for the head without those files.
+            end_handoff(live, handoff, int(clock()))
+            try:
+                channel.store.append(tip, live)
+            except Conflict:
+                continue
+            print(f"Task #{issue} plan scope kept by its lead: the expired developer turn {handoff['id'][:12]} is ended "
+                  "and development is dispatched again", file=sys.stderr, flush=True)
+            return dict(next="dispatch-role", issue=issue, files=files,
+                        reason="The developer's receipt had expired, so its turn is ended without being counted. Run "
+                               "process-director resume and dispatch development again; tell the developer to deliver "
+                               "the change without " + ", ".join(files) + ".")
         handoff["scopeReverts"] = asked + 1
-        handoff.pop("receiptRefusal")
+        handoff.pop("receiptRefusal", None)
+        handoff.pop("scopeRefusal", None)
         try:
             channel.store.append(tip, live)
         except Conflict:

@@ -723,6 +723,47 @@ def launch_unrecorded(store, action_id, error, *, clock=time.time):
             and clock() - action.get("sendClaimedAt", 0) < LAUNCH_RECORD_SECONDS)
 
 
+SCOPE_MARK = "developer changes exceed the approved plan scope: "
+
+
+def remeasured_scope(cfg,state,action):
+    """The plan scope refusal of the handoff this worker left, measured again from its signed receipt, or None.
+
+    A receipt refused for hours expires, and the expiry is then the only refusal the process reports. What the
+    handoff changed outside the plan is still the lead's decision, so it is read from the handoff itself."""
+    try:
+        area = action_area(cfg,action["id"])
+        packet = read_outbox(area,"settle",action["id"])
+        if packet is None or not packet["request"].get("head"):
+            return None
+        verify_worker_head(cfg,area,state,dict(action),packet["request"]["head"],packet["request"].get("attribution"))
+    except Refused as refusal:
+        return str(refusal) if SCOPE_MARK in str(refusal) else None
+    except (OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError):
+        return None
+    return None
+
+
+def record_refusal(action,reason,count,remeasure):
+    """Record a repeated refusal on its turn. A plan scope refusal names the files its lead decides on: it is kept
+    with its file list, and a later refusal of the same handoff for another reason never replaces it."""
+    if SCOPE_MARK not in reason and action.get("stage")=="development" and not action.get("scopeRefusal") and reason=="expired request":
+        found = remeasure()
+        if found:
+            action["scopeRefusal"] = dict(reason=found,files=scope_files(found))
+    if SCOPE_MARK in reason:
+        action["scopeRefusal"] = dict(reason=reason,files=scope_files(reason))
+    kept = action.get("scopeRefusal")
+    if kept and SCOPE_MARK not in reason:
+        action["receiptRefusal"] = dict(reason=kept["reason"],count=count,also=reason)
+    else:
+        action["receiptRefusal"] = dict(reason=reason,count=count)
+
+
+def scope_files(reason):
+    return [name.strip() for name in reason[reason.index(SCOPE_MARK)+len(SCOPE_MARK):].split(", ") if name.strip()]
+
+
 def refusal_reset(cfg,action_id):
     """Take the mark the lead's decision left for this action. True once, when there was one."""
     try:
@@ -761,12 +802,18 @@ def note_receipt_refusal(cfg, store, seen, action_id, text, *, send=None, observ
         return [f"Worker receipt pending {action_id} {text}"]
     if count!=RECEIPT_REFUSALS or not text.startswith("Refused "):
         return []
+    found = []
     for _ in range(8):
         tip,state = store.read()
         action = (state or {}).get("actions",{}).get(action_id)
         if not action or action["status"]=="settled":
             return []
-        action["receiptRefusal"] = dict(reason=text[len("Refused "):],count=count)
+        def measured(state=state,action=action):
+            # Measured once: the journal write below is retried, the handoff is not read again for each try.
+            if not found:
+                found.append(remeasured_scope(cfg,state,action))
+            return found[0]
+        record_refusal(action,text[len("Refused "):],count,measured)
         try:
             store.append(tip,state)
             return [f"Worker receipt {action_id} refused {count} times ({text}): it is now its lead's step"]

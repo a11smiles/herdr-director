@@ -133,6 +133,35 @@ class AmendTests(unittest.TestCase):
         self.assertIn("process-director amend-plan-scope 432 --revert --reason", step)
 
 
+class KeptRefusalTests(unittest.TestCase):
+    def test_a_scope_refusal_is_kept_with_its_files_when_the_receipt_later_expires(self):
+        turn = dict(stage="development")
+        worker_receipts.record_refusal(turn, MARK + "a.hcl, b.hcl", 3, lambda: None)
+        self.assertEqual(turn["scopeRefusal"]["files"], ["a.hcl", "b.hcl"])
+        worker_receipts.record_refusal(turn, "expired request", 3, Mock(side_effect=AssertionError("not measured again")))
+        self.assertEqual(turn["receiptRefusal"], dict(reason=MARK + "a.hcl, b.hcl", count=3, also="expired request"))
+        state = journal()
+        state["actions"][DEV].update(turn)
+        self.assertEqual(scope_amendment.refused_files(scope_amendment.refused_handoff(state, 432)), ["a.hcl", "b.hcl"])
+        self.assertIn("amend-plan-scope 432 --add", issue_team.refused_receipt_step(state["actions"][DEV]))
+
+    def test_an_expired_receipt_with_no_recorded_scope_is_measured_from_the_handoff(self):
+        turn = dict(stage="development")
+        worker_receipts.record_refusal(turn, "expired request", 3, lambda: MARK + "a.hcl")
+        self.assertEqual((turn["scopeRefusal"]["files"], turn["receiptRefusal"]["reason"], turn["receiptRefusal"]["also"]),
+                         (["a.hcl"], MARK + "a.hcl", "expired request"))
+        for other in (dict(stage="development"), dict(stage="qa")):
+            worker_receipts.record_refusal(other, "expired request", 3, lambda: None)
+            self.assertEqual(other, dict(stage=other["stage"], receiptRefusal=dict(reason="expired request", count=3)))
+
+    def test_an_idle_lead_is_told_twice_then_every_half_hour_while_the_step_is_owed(self):
+        self.assertTrue(issue_team.reminder_due(0, 0, 100))
+        self.assertTrue(issue_team.reminder_due(1, 90, 100))
+        self.assertFalse(issue_team.reminder_due(2, 100, 100 + 1799))
+        self.assertTrue(issue_team.reminder_due(2, 100, 100 + 1800))
+        self.assertTrue(issue_team.reminder_due(9, 100, 100 + 1800))
+
+
 class RevertTests(unittest.TestCase):
     def test_the_developer_is_told_to_revert_and_the_refusal_is_counted_afresh(self):
         with tempfile.TemporaryDirectory() as root:
@@ -149,6 +178,16 @@ class RevertTests(unittest.TestCase):
             self.assertIn("Revert your changes to infra/tests/a.hcl, infra/tests/b.hcl", sent[0][1])
             self.assertTrue(worker_receipts.refusal_reset(link.cfg, DEV))
             self.assertFalse(worker_receipts.refusal_reset(link.cfg, DEV))
+
+    def test_a_revert_of_an_expired_handoff_ends_the_turn_for_a_new_development_turn(self):
+        state = journal()
+        state["actions"][DEV]["receiptRefusal"]["also"] = "expired request"
+        store, sent = Store(state), Mock()
+        result = scope_amendment.revert(channel(store), state, state["actions"]["l" * 64], dict(revert=True, reason="r"), send=sent)
+        dev, task = store.state["actions"][DEV], store.state["tasks"]["432"]
+        self.assertEqual((result["next"], dev["status"], dev["disposition"], task["active"], task["stage"]),
+                         ("dispatch-role", "settled", "interrupted", None, "development"))
+        sent.assert_not_called()
 
     def test_a_third_revert_is_refused(self):
         state = journal()

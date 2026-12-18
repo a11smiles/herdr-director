@@ -75,9 +75,16 @@ class LeadReminderTests(unittest.TestCase):
         self.assertFalse(self.remind())
         self.now += REMIND_AFTER
         self.assertTrue(self.remind())
-        self.now += 10 * REMIND_AFTER
+        self.now += 1799
         self.assertFalse(self.remind())
         self.assertEqual(self.store.state["actions"]["lead"]["idleReminders"]["count"], 2)
+        with self.subTest("a step still owed is named again every half hour: the seat is never held in silence"):
+            self.now += 1
+            self.assertTrue(self.remind())
+            self.assertFalse(self.remind())
+            self.assertEqual(self.store.state["actions"]["lead"]["idleReminders"]["count"], 3)
+            self.sent.pop()
+            self.now += REMIND_AFTER
         self.assertEqual(self.store.state["actions"]["lead"]["status"], "acknowledged")
         self.status = dict(self.status, nextAction=dict(next="dispatch-verified-correction"))
         self.assertTrue(self.remind())
