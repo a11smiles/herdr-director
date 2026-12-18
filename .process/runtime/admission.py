@@ -8,7 +8,7 @@ import subprocess
 
 from .config import project_binding
 from .dispatch import Refused
-from .tracker import ready_in_checkout
+from .tracker import started_gaps
 
 
 class LaunchHeld(Refused):
@@ -93,8 +93,10 @@ def project_admission(cfg, state, issue):
     if resources is None:
         raise LaunchHeld("scope registrar must supply the task's file, SQL and heavy-run requirements")
     root = Path(binding["root"])
-    if not ready_in_checkout(root,issue):
-        raise LaunchHeld("the task failed its readiness checks")
+    gaps=started_gaps(root,issue)
+    if gaps:
+        # The lead is told which check holds the launch, so it can route the correction.
+        raise LaunchHeld("the task failed its readiness checks: "+"; ".join(gaps)[:600])
     script = Path(__file__).resolve().parents[1]/"scripts/launch-rules"
     args = [script,str(issue)]
     for flag in ("sql","heavy"):
