@@ -110,31 +110,36 @@ test("refreshContext keeps fresh numeric readings from files and merges non-Clau
   assert.deepEqual(Object.keys(S.ctx), ["term/1"]);
 });
 
-test("refreshContext also reads the process's meters from the user's temp folder, the newer reading winning", async () => {
-  const temp = join(root, "T/herdr-context");
-  mkdirSync(temp, { recursive: true });
+test("refreshContext also reads the process's meters from the user's temp folder through a shell, the newer reading winning", async () => {
   const now = Date.now();
-  for (const [folder, name, v] of [[`${dir}/context`, "both", { pct: 10, at: now - 5000 }], [temp, "both", { pct: 44, at: now }],
-    [`${dir}/context`, "kept", { pct: 20, at: now }], [temp, "kept", { pct: 99, at: now - 9000 }],
-    [temp, "mac__t7", { pct: 61.5, at: now, source: "claude-code", by: "process" }], [temp, "stale", { pct: 5, at: 1 }]]) {
-    writeFileSync(join(folder, `${name}.json`), JSON.stringify(v));
-    files.set(`${folder}/${name}.json`, JSON.stringify(v));
+  for (const [name, v] of [["both", { pct: 10, at: now - 5000 }], ["kept", { pct: 20, at: now }]]) {
+    writeFileSync(join(dir, `context/${name}.json`), JSON.stringify(v));
+    files.set(`${dir}/context/${name}.json`, JSON.stringify(v));
   }
   for (const name of ["term__1", "old", "bad"]) rmSync(join(dir, `context/${name}.json`), { force: true });
-  await st.refreshContext();  // the folder was looked up within the last minute and was absent: not asked again yet
-  assert.deepEqual(Object.keys(S.ctx).sort(), ["both", "kept"]);
-  assert.equal(st.ctxOf("both").pct, 10);
-  const realNow = Date.now;
-  Date.now = () => realNow() + 61000;
-  try {
-    answers.push([(c, a) => c === "sh" && a[1]?.includes(st.CONTEXT_TEMP_DIR), ok(temp)]);
-    await st.refreshContext();
-  } finally { Date.now = realNow; }
-  assert.match(calls.find(([c, a]) => c === "sh" && a[1]?.includes("herdr-context"))[1][1], /DARWIN_USER_TEMP_DIR.*\[ ! -L "\$d" \] && \[ -O "\$d" \]/);
+  const listed = [["both.json", { pct: 44, at: now }], ["kept.json", { pct: 99, at: now - 9000 }], ["stale.json", { pct: 5, at: 1 }],
+    ["mac__t7.json", { pct: 61.5, at: now, source: "claude-code", by: "process" }], ["note.txt", { pct: 1, at: now }]]
+    .map(([name, v]) => `${name}\t${JSON.stringify(v)}`).concat(["torn.json\t{", "no tab here", ""]).join("\n");
+  const temp = (c, a) => c === "sh" && a[1] === st.CONTEXT_TEMP_FILES;
+  calls.length = 0;
+  answers.push([temp, ok(listed)]);
+  await st.refreshContext();
+  // fs reads only inside the mod's granted roots, so the temp folder is never given to it: the shell lists it
+  assert.equal(calls.filter(([c, a]) => temp(c, a)).length, 1);
+  assert.match(st.CONTEXT_TEMP_FILES, /DARWIN_USER_TEMP_DIR.*\/herdr-context".*\[ ! -L "\$d" \] && \[ -O "\$d" \] \|\| exit 0/);
+  assert.equal(st.CONTEXT_TEMP_DIR, "herdr-context");
   assert.deepEqual(Object.keys(S.ctx).sort(), ["both", "kept", "mac/t7"]);
   assert.equal(st.ctxOf("both").pct, 44);
   assert.equal(st.ctxOf("kept").pct, 20);
   assert.equal(st.ctxOf("mac/t7").pct, 61.5);
+  for (const answer of [{ code: 1, stdout: listed, stderr: "" }, new Error("no shell")]) {
+    answers.length = 0;
+    answers.push([temp, answer]);
+    await st.refreshContext();
+    assert.deepEqual(Object.keys(S.ctx).sort(), ["both", "kept"]);
+    assert.equal(st.ctxOf("both").pct, 10);
+  }
+  answers.length = 0;
 });
 
 test("request screens are read for blocked agents and turned into answer buttons", async () => {
