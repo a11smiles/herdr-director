@@ -442,6 +442,9 @@ def wake_architect(channel,area,state,lead):
     task=state.get("tasks",{}).get(str(lead["issue"]),{})
     started=task.get("started") or {}
     wake=[receipts,lead.get("reviewVerdict"),started,task.get("stage"),(task.get("completionCheck") or {}).get("next")]
+    if task.get("reviewRoute") or task.get("reviewPermit"):
+        # A ruling on a stopped review, or a permit to review the corrected candidate, is the lead's cue to dispatch.
+        wake.append([task.get("reviewRoute"),task.get("reviewPermit")])
     adopted=state.get("migrationInventory",{}).get(str(lead["issue"]),{})
     gate=adopted.get("planGate")
     if gate:

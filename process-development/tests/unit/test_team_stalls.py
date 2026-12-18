@@ -79,6 +79,12 @@ class IdleLeadTests(unittest.TestCase):
             for _ in range(2):
                 wake_architect(channel, Path(tmp), state, lead)
             self.assertEqual(send.call_count, 2)
+            # A permit to review the corrected candidate, granted while the lead waited, resumes it once more.
+            state.setdefault("tasks", {})["413"] = dict(stage="plan", reviewRoute="review-corrected-candidate",
+                                         reviewPermit=dict(candidate="c", receipt="r"))
+            for _ in range(2):
+                wake_architect(channel, Path(tmp), state, lead)
+            self.assertEqual(send.call_count, 3)
 
 
 class DeveloperBriefTests(unittest.TestCase):
