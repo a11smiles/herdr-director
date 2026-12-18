@@ -121,6 +121,8 @@ def send_reserved(store,action_id,epoch,send):
                 if "reviewAuthorization" in failed:
                     authorization=failed["reviewAuthorization"]
                     task.update(reviewStop=authorization["stop"],reviewPermit=authorization["permit"])
+                    if authorization.get("forward"):
+                        task["forwardPermit"]=authorization["stop"]["receipt"]
                 if failed["ordinal"]==5:
                     task["stage"]="owner-decision"
                     task["exhaustedLaunch"]=action_id

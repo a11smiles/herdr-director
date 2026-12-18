@@ -107,8 +107,10 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
                     raise Refused("this head and plan already have a review receipt")
     review_stop=task.get("reviewStop")
     permit=task.get("reviewPermit")
+    forward=bool(review_stop and permit and task.get("forwardPermit") and task["forwardPermit"]==review_stop.get("receipt"))
     if review_stop:
         spend_review_permission(state, issue, stage)
+        task.pop("forwardPermit",None)
     interrupted=None
     if stage=="development" and task.get("stage")=="recover-development":
         previous=task["interruptedWorker"]
@@ -136,6 +138,9 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
         action["interruptedWork"]=interrupted
     if review_stop and review_stop["stage"]==stage:
         action["reviewAuthorization"]={"stop":review_stop,"permit":permit}
+        if forward:
+            # The process granted this permit by its own forward default; no owner or Governor chose it.
+            action["reviewAuthorization"]["forward"]=True
     if stage=="plan":
         reviews=[key for key in state["stages"][f"{issue}/plan"]
                  if state["actions"][key].get("disposition")=="revision-required" and state["actions"][key].get("finding")]

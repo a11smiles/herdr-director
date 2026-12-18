@@ -3,7 +3,7 @@ import json
 from unittest.mock import Mock, patch
 
 from kit.runtime import alerts
-from kit.runtime.adjudication import forward_owner_routes, forward_reason
+from kit.runtime.adjudication import forward_owner_routes, forward_reason, return_forwarded_scope
 from kit.runtime.alerts import advance_question
 from kit.runtime.journal import Conflict
 from test_alert_question_lifecycle import AlertHarness
@@ -85,3 +85,37 @@ class OwnerRouteForwardTests(AlertHarness):
                 self.assertEqual((row["state"], row["released"]), ("superseded", True))
                 removed = [call[:3] for call in run.calls if call[:2] in (["hc", "kill"], ["hc", "rm"])]
                 self.assertEqual(removed, [["hc", "kill", terminal], ["hc", "rm", terminal]] if terminal else [])
+
+
+class ForwardedRejectionTests(AlertHarness):
+    def test_a_task_sent_to_scope_adjudication_by_a_forward_default_review_returns_to_its_stage(self):
+        def stuck(**change):
+            task = dict(stage="adjudicate-review-scope", reviewStop=dict(stage="plan", receipt="r3", finding="f"),
+                        reviewRouteReason=forward_reason("governor invocation failed"), candidatePlan="new",
+                        scopeReview=dict(issue=7, stage="plan", receipt="r3", predecessor="r2", candidate="new", owner="director"))
+            task.update(change)
+            self.store.state.update(tasks={"7": task}, actions={"r3": dict(
+                plan="new", ordinal=3, disposition="revision-required", reviewAuthorization=dict(stop=dict(receipt="r2"), permit={}))})
+            return task
+        stuck()
+        self.assertEqual(forward_owner_routes(self.cfg, self.store), [7])
+        task = self.store.state["tasks"]["7"]
+        self.assertEqual((task["stage"], task["reviewStop"]["receipt"]), ("plan", "r3"))
+        self.assertFalse({"scopeReview", "reviewRoute", "reviewRouteReason", "reviewPermit"} & set(task))
+        self.assertEqual(forward_owner_routes(self.cfg, self.store), [])
+        # the marked authorization converts without the reason text; an explicit ruling or an accepted assignment stays
+        stuck(reviewRouteReason="x")
+        self.store.state["actions"]["r3"]["reviewAuthorization"]["forward"] = True
+        self.assertEqual(return_forwarded_scope(self.store.state), [7])
+        for label, change in (("explicit ruling", dict(reviewRouteReason="the owner chose this")),
+                              ("split under way", dict(splitDelivery=dict(targets=[8, 9]))),
+                              ("another stop", dict(reviewStop=dict(stage="plan", receipt="r9", finding="f")))):
+            with self.subTest(label):
+                stuck(**change)
+                self.assertEqual(return_forwarded_scope(self.store.state), [])
+        task = stuck()
+        task["scopeReview"]["acceptedBy"] = dict(terminal="d")
+        self.assertEqual(return_forwarded_scope(self.store.state), [])
+        stuck()
+        self.store.state["actions"]["r3"]["disposition"] = "exhausted"
+        self.assertEqual(return_forwarded_scope(self.store.state), [])

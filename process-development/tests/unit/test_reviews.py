@@ -116,6 +116,37 @@ class CorrectionTests(unittest.TestCase):
             for attempt in ("v8","renamed-branch","new-worker"):
                 with self.assertRaises(Refused):
                     admitted_stage(restarted.state,1,"plan",attempt,1,require_plan=True)
+        with self.subTest('rejections of the forward default cycle in the stage until its turn limit'):
+            store = MemoryStore()
+            begin_task(store.state,1,["AC1"])
+            task = store.state["tasks"]["1"]
+            dispositions = []
+            for n in range(1,6):
+                task["candidatePlan"] = f"{n:064x}"
+                if n >= 3:
+                    with self.assertRaises(ReviewStopped):
+                        admitted_stage(store.state,1,"plan",str(n),1,require_plan=True)
+                    stop = task["reviewStop"]
+                    task.update(reviewRoute="review-corrected-candidate",adjudicatedCandidate=task["candidatePlan"],
+                                reviewPermit=dict(candidate=task["candidatePlan"],receipt=stop["receipt"]),
+                                forwardPermit=stop["receipt"])
+                action = admitted_stage(store.state,1,"plan",str(n),1,require_plan=True)
+                self.assertEqual(bool(action.get("reviewAuthorization",{}).get("forward")),n >= 3)
+                self.assertNotIn("forwardPermit",task)
+                acknowledge(store.state,action["id"],1,"t1")
+                action["finding"] = "f"*64
+                finish_stage(store.state,1,action["id"],1,"revision-required")
+                record_stop(store.state,task,action)
+                dispositions.append(action["disposition"])
+                if n in (2,3,4):
+                    self.assertEqual((task["stage"],task["reviewStop"]["receipt"]),("plan",action["id"]))
+                    self.assertFalse({"scopeReview","reviewPermit","reviewRoute"} & set(task))
+            self.assertEqual(dispositions,["revision-required"]*4+["exhausted"])
+            self.assertEqual(task["stage"],"owner-decision")
+            self.assertNotIn("scopeReview",task)
+            task["candidatePlan"] = "6"*64
+            with self.assertRaises((BudgetExhausted,ReviewStopped)):
+                admitted_stage(store.state,1,"plan","6",1,require_plan=True)
             self.assertEqual(len(restarted.state["stages"]["1/plan"]),3)
             from kit.runtime.reviews import accept_scope_review
             with self.assertRaises(Refused):
