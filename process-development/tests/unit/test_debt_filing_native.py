@@ -85,6 +85,12 @@ class ReserveRequirementTests(unittest.TestCase):
         self.assertEqual(match_requirement(None, [], crit, criterion_of, "f1", "p"), ("create", None))
         with self.assertRaisesRegex(Refused, "multiple existing"):
             match_requirement(None, [existing, child(5, "The debt is visible.")], crit, criterion_of, "f1", "p")
+        # a reserved creation waits for its marker to show, and once overdue is matched as if never reserved
+        pending = dict(finding="f1", author=5, token="t" * 48, sentAt=1000)
+        with self.assertRaisesRegex(Refused, "awaits hosted readback"):
+            match_requirement(pending, [], crit, criterion_of, "f1", "p", now=1299)
+        self.assertEqual(match_requirement(pending, [], crit, criterion_of, "f1", "p", now=1300), ("create", None))
+        self.assertEqual(match_requirement(pending, [existing], crit, criterion_of, "f1", "p", now=1300)[0], "adopt")
 
     def test_a_recorded_requirement_is_reused_until_it_or_its_criterion_changes(self):
         crit = "The debt is visible."

@@ -47,5 +47,23 @@ class CompleteCreateTests(unittest.TestCase):
         self.assertIsNone(observed(self.binding, 9, self.record, Mock(return_value=[[]])))
 
 
+class WaitingLineTests(unittest.TestCase):
+    def test_a_waiting_line_is_said_when_it_changes_and_again_only_after_a_quarter_of_an_hour(self):
+        from kit.runtime.task_create import overdue, say_changed
+        said, seen, now = [], {}, [0]
+        say = lambda text: say_changed("k", text, out=said.append, clock=lambda: now[0], said=seen)
+        self.assertTrue(say("waits"))
+        now[0] = 899
+        self.assertFalse(say("waits"))
+        self.assertTrue(say("waits for another reason"))
+        now[0] = 1800
+        self.assertTrue(say("waits for another reason"))
+        self.assertEqual(said, ["waits", "waits for another reason", "waits for another reason"])
+        # a reservation with no recorded send time has already waited
+        self.assertTrue(overdue(dict(token="t"), 10**9))
+        self.assertFalse(overdue(dict(sentAt=100), 399))
+        self.assertTrue(overdue(dict(sentAt=100), 400))
+
+
 if __name__ == "__main__":
     unittest.main()

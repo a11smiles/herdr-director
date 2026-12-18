@@ -89,6 +89,70 @@ def observed(binding, parent, record, read=query):
     return matches[0] if matches else None
 
 
+# Seconds a reserved creation waits for its Task to show on the Requirement before it is sent again. GitHub shows a
+# created sub-issue within seconds; a creation still unseen after this long was never made.
+RESEND_AFTER = 300
+REPEAT_AFTER = 900
+_SAID = {}
+
+
+def say_changed(key, text, *, out=None, clock=None, said=_SAID):
+    """Say a waiting line when it changes, and again only after a quarter of an hour: never once every pass."""
+    import sys, time
+    now = (clock or time.monotonic)()
+    last = said.get(key)
+    if last and last[0] == text and now-last[1] < REPEAT_AFTER:
+        return False
+    said[key] = (text, now)
+    (out or (lambda line: print(line, file=sys.stderr, flush=True)))(text)
+    return True
+
+
+def overdue(record, now):
+    """Whether a reserved creation has gone unseen long enough to be sent again. A reservation made before send
+    times were recorded has waited longer than that already."""
+    return now-(record.get("sentAt") or 0) >= RESEND_AFTER
+
+
+def send_again(cfg, store, binding, parent, spec, digest, enabled, prepare, send, observe, clock, out=None):
+    """Re-drive a reserved creation whose Task never showed on its Requirement; True when the caller reads again.
+
+    The first send can fail after its reservation is journalled, as when GitHub was unreachable: nothing was
+    created, and reading back for it finds nothing however long it is repeated. The same request is sent again
+    under the same marker, so a late first creation and this one would show as two and be refused. A reservation
+    left by a different request is released, and this request reserves its own."""
+    import sys
+    key = str(parent)
+    tip, state = owned_state(cfg, store, binding, enabled)
+    record = state.get("pendingTaskCreates", {}).get(key)
+    if not record:
+        return True
+    if observe(binding, parent, record):
+        complete_create(cfg, store, binding, parent, enabled, observe)
+        return True
+    now = int(clock())
+    if not overdue(record, now):
+        raise Refused("pending Task creation awaits hosted readback")
+    say = out or (lambda line: print(line, file=sys.stderr, flush=True))
+    if record["digest"] != digest:
+        del state["pendingTaskCreates"][key]
+        try:
+            store.append(tip, state)
+        except Conflict:
+            return True
+        say(f"Requirement #{parent} Task creation: a reservation for a different Task never showed on GitHub and is released")
+        return True
+    record.update(sentAt=now, sends=record.get("sends", 1)+1)
+    try:
+        store.append(tip, state)
+    except Conflict:
+        return True
+    _, fields = prepare(binding, parent, spec)
+    say(f"Requirement #{parent} Task creation: its Task never showed on GitHub and is sent again (send {record['sends']})")
+    send(binding, parent, fields, marked(spec["body"], record["token"]))
+    return True
+
+
 def complete_create(cfg, store, binding, parent, enabled, observe=observed):
     key = str(parent)
     for _ in range(12):
@@ -111,7 +175,9 @@ def complete_create(cfg, store, binding, parent, enabled, observe=observed):
 
 
 def create_task(cfg, store, binding, parent, spec, enabled, *, measure=requirement_size,
-                prepare=creation_inputs, send=create_remote, observe=observed):
+                prepare=creation_inputs, send=create_remote, observe=observed, clock=None):
+    import time
+    clock = clock or time.time
     if (type(parent) != int or parent < 1 or not isinstance(spec, dict)
             or set(spec)-{"expectedIteration"} != {"title", "body", "labels", "milestone", "blockers"}
             or any(not isinstance(spec[k], str) or not spec[k].strip() for k in ("title", "body", "milestone"))
@@ -141,7 +207,7 @@ def create_task(cfg, store, binding, parent, spec, enabled, *, measure=requireme
                     raise Refused("the original Task attachment changed after filing")
                 return {key: released[key] for key in ("number", "token", "parent")}
             if key in state.get("pendingTaskCreates", {}):
-                complete_create(cfg, store, binding, parent, enabled, observe)
+                send_again(cfg, store, binding, parent, spec, digest, enabled, prepare, send, observe, clock)
                 continue
             if key in state.get("pendingTaskLinks", {}):
                 raise Refused("reconcile the outstanding Task attachment before creation")
@@ -150,7 +216,7 @@ def create_task(cfg, store, binding, parent, spec, enabled, *, measure=requireme
                 raise Refused(f"split Requirement #{parent} or align its Tasks before creating another Task")
             author, fields = prepare(binding, parent, spec)
             token = secrets.token_hex(24)
-            pending = dict(digest=digest, token=token, author=author)
+            pending = dict(digest=digest, token=token, author=author, sentAt=int(clock()), sends=1)
             state.setdefault("pendingTaskCreates", {})[key] = pending
             try:
                 store.append(tip, state)

@@ -781,7 +781,8 @@ class TaskPublication:
                 with requirement_lock(self.cfg,int(parent)):
                     complete_create(self.cfg,self.store,binding,int(parent),self.enabled)
             except Refused as error:
-                print(f"Requirement #{parent} Task creation: {error}",file=sys.stderr,flush=True)
+                from .task_create import say_changed
+                say_changed(("create",parent),f"Requirement #{parent} Task creation: {error}")
 
     def poll(self):
         if time.monotonic()<self.next_at or (self.future and not self.future.done()):

@@ -280,8 +280,11 @@ def check_proposal(spec,proposal,identify):
     return criterion
 
 
-def match_requirement(entry,observed,criterion,identify,identity,prefix):
-    """Classify the hosted Requirements against the ledger entry: ('reuse'|'adopt'|'create', record)."""
+def match_requirement(entry,observed,criterion,identify,identity,prefix,*,now=None):
+    """Classify the hosted Requirements against the ledger entry: ('reuse'|'adopt'|'create', record).
+
+    A reserved creation that never showed under the Feature was never made, as when GitHub was unreachable for
+    its send. Once it is overdue it is matched as if nothing had been reserved, and is created again."""
     if entry and entry.get("number"):
         row=next((r for r in observed if r["number"]==entry["number"]),None)
         if not row or identify(row["body"])!=criterion:
@@ -290,9 +293,12 @@ def match_requirement(entry,observed,criterion,identify,identity,prefix):
     matches=[r for r in observed if identify(r["body"])==criterion]
     if entry:
         marker=prefix+entry["token"]+" -->\n\n"
-        matches=[r for r in matches if r["body"].startswith(marker) and r["user"]["id"]==entry["author"]]
-        if not matches:
+        marked=[r for r in matches if r["body"].startswith(marker) and r["user"]["id"]==entry["author"]]
+        from .task_create import overdue
+        if not marked and not overdue(entry,time.time() if now is None else now):
             raise Refused("pending debt Requirement creation awaits hosted readback")
+        matches=marked or matches
+        entry=entry if marked else None
     if len(matches)>1:
         raise Refused("multiple existing Requirements claim the same debt outcome")
     if matches:
@@ -335,7 +341,8 @@ def reserve_requirement(cfg,store,binding,identity,proposal,enabled,spec,childre
                 except Conflict:
                     continue
             author,fields=prepare(binding,feature,proposal,kind="Requirement",parent_kind="Feature")
-            entry=dict(finding=identity,author=author,token=secrets.token_hex(24),iteration=proposal["iteration"])
+            entry=dict(finding=identity,author=author,token=secrets.token_hex(24),iteration=proposal["iteration"],
+                       sentAt=int(time.time()))
             state[ledger][key]=entry
             try:
                 store.append(tip,state)
@@ -528,8 +535,9 @@ class DebtService:
                 elif item["status"]=="awaiting-architect":
                     assign_filing(self.cfg,self.store,binding,identity,self.enabled,self.capacity)
             except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
-                print("Backlog filing pending",identity,type(error).__name__,*([str(error)] if isinstance(error,Refused) else []),
-                      file=sys.stderr,flush=True)
+                from .task_create import say_changed
+                say_changed(("filing",identity)," ".join(["Backlog filing pending",identity,type(error).__name__,
+                                                          *([str(error)] if isinstance(error,Refused) else [])]))
 
     def poll(self):
         if time.monotonic()<self.next_at or (self.future and not self.future.done()):
