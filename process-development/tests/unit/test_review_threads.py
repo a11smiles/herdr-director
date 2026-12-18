@@ -89,6 +89,11 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(found["threads"], [dict(thread="T1", path="a.ts", line=7, author="a11smiles", finding=True),
                                             dict(thread="T3", path="a.ts", line=7, author="copilot", finding=False)])
         self.assertEqual(read.call_args.args[0][-2:], ["-f", "after=c1"])
+        # an answer with no repository, no pull request or no threads is refused by name, never a crash
+        for reply in (dict(data=dict(nodes=[])), dict(data=dict(repository=None)), dict(data=dict(repository=dict(pullRequest=None))),
+                      dict(data=dict(repository=dict(pullRequest=dict(headRefOid=HEAD, state="OPEN")))), [], dict(errors=[1])):
+            with self.subTest(reply=reply), self.assertRaisesRegex(review_threads.Refused, "review threads"):
+                review_threads.read_threads(dict(slug="o/r"), 440, read=Mock(return_value=reply))
 
 
 class ExistingPrTests(unittest.TestCase):

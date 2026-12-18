@@ -96,7 +96,8 @@ class AnalystTests(unittest.TestCase):
                 self.assertEqual(measured["ready"],ordinal>=3,measured)
                 if ordinal==1:
                     self.assertIn(dict(issue=2,criterion=1,reason="missing verification coverage"),measured["gaps"])
-                    self.assertIn("split independent outcomes",[g["reason"] for g in measured["gaps"]])
+                    self.assertNotIn(3,[g["issue"] for g in measured["gaps"]])
+                    self.assertEqual([(n["issue"],n["outcomes"]) for n in measured["notes"]],[(3,["Return the result.","Record the count."])])
                 if ordinal==2:
                     self.assertEqual(measured["gaps"],[dict(issue=3,reason="missing split assignment for the original assessment")])
                 self.assertEqual(review(),measured)

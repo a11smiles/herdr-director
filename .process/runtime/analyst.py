@@ -21,7 +21,7 @@ from .train_source import git
 from .tracker import task_readiness
 
 
-def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,review=None):
+def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,review=None,correct=None):
     from .scope_reconciliation import pending_scope
     def amendment(state):
         for parent,split in (state or {}).get("requirementSplits",{}).items():
@@ -72,6 +72,23 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
     parent=measured["size"]
     if parent is None:
         return dict(issue=issue,ready=True,next="bug-task-ready")
+    if correct is None and review is None:
+        from .requirement_correction import advance
+        correct=lambda verdict=None:advance(cfg,store,binding,parent["requirement"],enabled,verdict)
+    def correcting(verdict=None):
+        # A correct-requirement verdict is worked, not only recorded: the analyst writes the criteria it names.
+        try:
+            return correct(verdict) if correct else None
+        except LaunchHeld:
+            raise
+        except (Conflict,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+            import sys
+            print(f"Requirement #{parent['requirement']} correction did not advance: {error}",file=sys.stderr,flush=True)
+            return None
+    under_way=correcting()
+    if under_way:
+        return dict(issue=issue,requirement=parent["requirement"],ready=False,next=under_way,
+                    gaps=[dict(issue=parent["requirement"],reason="the business analyst is correcting its written criteria")])
     try:
         result=dict(review(cfg,store,binding,parent["requirement"],enabled,capacity) if review else
                     assess(cfg,store,binding,parent["requirement"],enabled,capacity,behalf=issue),issue=issue)
@@ -80,6 +97,13 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
     except (OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
         return missing(error)
     digests=result.pop("taskCriteria",{})
+    if not result["ready"] and result.get("next")=="correct-requirement":
+        from .requirement_correction import blocking
+        result=blocking(result,issue,digests)
+        if not result["ready"]:
+            step=correcting(result)
+            if step:
+                result=dict(result,next=step)
     if result["ready"]:
         _,state=store.read()
         previous=amendment(state) or transferred(state)
@@ -159,15 +183,12 @@ Each owner is {outcome,task,criteria:[{original,target}],evidence}. Number the o
 criteria from 1. Target is the written criterion number on the delivery Task. Cite the verification
 for the preserved behavior. Assign each original outcome to one distinct atomic Task and cover every
 original criterion. An absent owner or lost prerequisite keeps the split incomplete. Report only actual mappings.
-For a compound Requirement, or one whose work cannot fit its iteration, supply requirementSplit when the observed work can be partitioned:
-one {outcome,criteria:[original criterion numbers],tasks:[existing direct Task numbers]} per sibling under the
-same Feature. Group zero or more Tasks, including closed ones, with the criteria they implement or verify.
-Assign every criterion and every Task exactly once. Keep same-parent Task prerequisites within one group.
-Use the independently observed outcome wording. If the evidence cannot support such a split, identify the
-specific impediment in gaps. When an oversized single criterion needs supporting work, keep its actual
-implementation and verification with one owner. A distinct sibling may own part of the existing Task list
-using criteria:[] and supports:[{original,task,criterion}]. Cite only measured, distinct written Task
-criteria already named in the original coverage. Leave requirementSplit out of a single-outcome Requirement that fits."""
+A Requirement or Task that already exists keeps its shape: it is never split, merged, moved or replaced, and
+requirementSplit is never supplied for it. When one holds more than one independent outcome, list each outcome
+under outcomes and, if it is worth saying, add it to notes ([{issue,reason}]). Notes are reported and hold
+nothing back. Never write in gaps that an existing Requirement or Task should be split or restructured. Gaps are
+for written criteria that are missing, vague or wrong, for Tasks that are missing, and for rulings without a
+recorded answer."""
 
 
 def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_context,checkout=review_checkout,send=None,

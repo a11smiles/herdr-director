@@ -1,6 +1,7 @@
 """Resolve the Ready board inventory to ordered, exact-head train candidates."""
 from datetime import datetime
 import re
+import sys
 
 from .delivery import SHA
 from .dispatch import Refused
@@ -133,7 +134,16 @@ def train_inventory(binding,ready,*,read=query,comments=open_comments):
                         excluded.append(dict(issue=issue,pr=number,head=pr["headRefOid"],reason="head-moved" if head else "missing-ready-head"))
                         continue
                     if number not in prs and number not in commented:
-                        commented[number] = comments(binding,number,read=read)
+                        try:
+                            commented[number] = comments(binding,number,read=read)
+                        except Refused as error:
+                            # Its comments could not be read: it stays out of this train, and the inventory goes on.
+                            commented[number] = None
+                            print(f"Task #{issue}: PR #{number} is held out of the train: its review comments could "
+                                  f"not be read ({error})",file=sys.stderr,flush=True)
+                    if number in commented and commented[number] is None:
+                        excluded.append(dict(issue=issue,pr=number,head=pr["headRefOid"],reason="review-comments-unreadable"))
+                        continue
                     if commented.get(number):
                         # A pull request is not ready while a review comment on it is unresolved: it joins no train,
                         # and a train that carries it no longer matches the inventory and is rebuilt without it.
