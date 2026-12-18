@@ -267,6 +267,11 @@ def recorded(cfg,state,issue,head,evidence,*,load=read_plan):
         level=ceiling if ceiling in CONFIDENCE else "C0"
         notes.append("confidence from the ceiling "+level)
     confidence=dict(level=level,assessor=approver(cfg,"qa",qa) if qa else approver(cfg,"conformance",conformance))
+    ruled=[row["limitation"] for row in state.get("tasks",{}).get(str(issue),{}).get("governorRulings",[])
+           if row.get("limitation") and row.get("head")==head]
+    if ruled:
+        # A review settled by a Governor ruling is stated where the confidence is read.
+        confidence["limitations"]=ruled
     return dict(risk=risk,confidence=confidence),notes
 
 

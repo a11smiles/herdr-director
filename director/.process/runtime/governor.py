@@ -194,6 +194,12 @@ def decision_fields(text,classify):
     return decision
 
 
+def unfenced(text):
+    """A provider's one JSON answer without the code fence a model without an output schema puts around it."""
+    fenced=re.fullmatch(r"\s*```(?:json)?[ \t]*\n(.*?)\n```\s*",text,re.DOTALL)
+    return fenced[1] if fenced else text
+
+
 def provider_verdict(transcript,target,classify,*,native=False):
     events=[json.loads(line) for line in transcript.splitlines()]
     if any(not isinstance(e,dict) or not isinstance(e.get("type"),str) for e in events):
@@ -223,7 +229,8 @@ def provider_verdict(transcript,target,classify,*,native=False):
         answers=[m["content"] for m in turns if m.get("phase")=="final_answer"]
     if len(answers)!=1:
         raise Refused("Governor must return a single answer")
-    return json.loads(answers[0]) if native else decision_fields(answers[0],classify)
+    answer=unfenced(answers[0])
+    return json.loads(answer) if native else decision_fields(answer,classify)
 
 
 def record_session_hint(transcript,harness="codex"):
