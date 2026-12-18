@@ -176,7 +176,10 @@ class NextOwnerTests(unittest.TestCase):
         self.assertTrue(owed.startswith("correct-existing-pr-threads: PR #442 has review comments nobody resolved."), owed)
         self.assertIn("process-director dispatch-role 412 developer", owed)
         entry["completionCheck"]["failed"] = ["security"]
-        self.assertEqual(issue_team.owed_step(self.channel, self.state, lead), "resolve-existing-pr-gates")
+        owed = issue_team.owed_step(self.channel, self.state, lead)
+        self.assertTrue(owed.startswith("resolve-existing-pr-gates: PR #442 is QA-approved on " + HEAD[:12]
+                                        + " and its completion fails security. Dispatch the security review"), owed)
+        self.assertIn("process-director dispatch-role 412 security-analyst", owed)
         self.assertFalse(issue_team.base_conflict(dict(entry, next="verify-landed-task", delivery=dict(mergeable="CONFLICTING"))))
 
     def test_a_readback_of_an_existing_pr_is_not_logged_as_a_selection(self):

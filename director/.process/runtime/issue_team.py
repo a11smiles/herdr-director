@@ -328,6 +328,13 @@ def team_status(channel,state,issue):
     if (not next_action and stage in {"await-publication-verification","security"} and not task
             and prior.get("completionCheck",{}).get("next")=="resolve-existing-pr-gates"):
         next_action=prior["completionCheck"]
+        if stage=="security" and role:
+            # The lead is told what to send, not only that gates failed: the security review is its step.
+            next_action=dict(next_action,reason=(
+                f"PR #{prior['pr']} is QA-approved on {str(prior.get('head'))[:12]} and its completion fails "
+                f"{', '.join(next_action.get('failed',[]))}. Dispatch the security review of this head now with "
+                f"process-director dispatch-role {issue} {role}. The process publishes its verdict and measures the "
+                "completion again."))
     refusal=prior.get("verificationRefusal") or {}
     from .migration_completion import REFUSALS
     if (not next_action and not task and stage=="await-publication-verification" and refusal.get("count",0)>=REFUSALS
@@ -548,6 +555,11 @@ def owed_step(channel,state,lead):
         return None
     status=team_status(channel,state,issue)
     step=status["nextAction"]
+    stuck=unowned_existing(state,issue,status)
+    if stuck:
+        # Nothing here is the lead's to do: it is not reminded, and the process says once that the Task cannot move.
+        no_admissible_step(issue,status["stage"],None,why=stuck)
+        return None
     if step:
         if step.get("next") in PROCESS_HELD or str(step.get("next","")).startswith("await"):
             return None
@@ -662,16 +674,33 @@ STUCK={}
 STUCK_AFTER=300
 
 
-def no_admissible_step(issue,stage,refused,*,clock=time.monotonic,out=None):
+def no_admissible_step(issue,stage,refused,*,clock=time.monotonic,out=None,why=None):
     """Log once, after it has stood five minutes, that a Task has no step its lead could take."""
-    key=(issue,stage,refused)
+    key=(issue,stage,refused or why)
     first=STUCK.setdefault(key,[clock(),False])
     if first[1] or clock()-first[0]<STUCK_AFTER:
         return False
     first[1]=True
-    print(f"Task #{issue} has no admissible next step at {stage}: dispatching {stage} is refused ({refused}); every "
-          f"other stage is refused because {stage} is the registered next stage",file=out or sys.stderr,flush=True)
+    why=why or (f"dispatching {stage} is refused ({refused}); every other stage is refused because {stage} is the "
+                "registered next stage")
+    print(f"Task #{issue} has no admissible next step at {stage}: {why}",file=out or sys.stderr,flush=True)
     return True
+
+
+def unowned_existing(state,issue,status):
+    """Why an existing PR that waits on publication verification has no step for anyone, or None while the process
+    is measuring it or a gate it failed has an owner."""
+    entry=state.get("migrationInventory",{}).get(str(issue)) or {}
+    if status.get("stage")!="await-publication-verification" or str(issue) in state.get("tasks",{}) or not entry.get("pr"):
+        return None
+    check=entry.get("completionCheck") or {}
+    if not entry.get("verifyCompletion"):
+        from .migration_completion import unmeasured
+        return f"PR #{entry['pr']} is QA-approved and its completion is not measured: {unmeasured(entry)}"
+    if check.get("next")=="resolve-existing-pr-gates" and check.get("head")==entry.get("head"):
+        return (f"PR #{entry['pr']}'s completion fails {', '.join(check.get('failed',[]))} on {str(entry.get('head'))[:12]} "
+                "and no role has a step for it")
+    return None
 
 
 def unanswered_request(area):
