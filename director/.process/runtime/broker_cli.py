@@ -516,6 +516,8 @@ class BrokerRuntime:
         self.machine_home = Path.home() / ".process" / "state" / "admission"
         if args.operation != "state":
             self.store = MachineJournal(self.store, self.machine_home, cfg["project"], cfg["machine"], self.project_capacity)
+        from .worker_identity import bind
+        bind(cfg,self.store)
         self.challenges = Path(cfg["witness"]).with_suffix(".challenges")
         self.measurements = Path(cfg["witness"]).with_suffix(".measurements")
         self.evidence = dict(project_admission=self.admission,targets=cfg.get("targets",{}),premise_config=cfg,
