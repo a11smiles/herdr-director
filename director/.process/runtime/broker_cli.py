@@ -248,6 +248,12 @@ def destination(config,store,stage):
                       "Close only the assigned Task and retain its QA evidence. Follow the project's branch naming and PR template. "
                       "Submit settle approved <pr.json> with fields issue, head, qa, branch, title, body. "
                       f'The head is {action["inputHead"]} and the QA digest is {digest}.')
+            if "metadataEvidence" not in action:
+                brief += ("\nWhen the body carries a pr-metadata block, complete your own assessment in it before you "
+                          "settle, so the hosted validator needs no correction turn: assessments.risk.level is one of R0, "
+                          "R1, R2, R3 and never below the floor the generator reports, assessments.risk.rationale says "
+                          "why in a sentence, and assessments.risk.assessor and assessments.confidence.assessor each "
+                          "name an agents[].id or human:@<handle>. unknown is refused for these four fields.")
             if task.get("started"):
                 brief += "\nUse the registered task branch "+task["started"]["branch"]+"."
             prior=(task.get("publication") or {}).get("handoff")
@@ -261,7 +267,12 @@ def destination(config,store,stage):
                       "assessment fields named by the native validator. Keep the branch, title, QA, attribution, "
                       "risk domains, other assessors and all text outside the metadata block exactly as supplied. "
                       "Preserve each field the validator accepts, including an existing unknown confidence or rationale. "
-                      "If your assessor entry is missing, use only this registered identity: "+json.dumps(action["metadataArchitect"]))
+                      "If your assessor entry is missing, use only this registered identity: "+json.dumps(action["metadataArchitect"])
+                      +"\nThe validator found:\n"+str(correction.get("validator") or "see correction.json")
+                      +"\nAccepted values: a level is one of R0, R1, R2, R3; an assessor is an agents[].id or "
+                      "human:@<handle>, here "+action["metadataArchitect"]["id"]+"; a rationale is one sentence. Add your "
+                      "identity as the last agents[] entry when it is absent, with sessions [], commits 0, lines "
+                      '{"added":0,"removed":0} and wallSeconds, activeSeconds and tokens null.')
             if action.get("metadataRefusal"):
                 brief+="\nThe prior submission was refused: "+action["metadataRefusal"]
         if "gateEvidence" in action:
