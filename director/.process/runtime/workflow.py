@@ -184,6 +184,8 @@ def authorize_stage(state,issue,stage,epoch):
     if recheck:
         if stage=="qa":
             action["qaRecheckAuthorization"]=recheck
+        if stage=="conformance" and recheck==(task.get("riskRecheck") or {}).get("digest"):
+            action["riskRecheck"]=recheck
         task.get("rechecks",{}).pop(stage,None)
     task["active"]=action["id"]
     return action
@@ -312,6 +314,11 @@ def finish_stage(state,issue,action_id,epoch,outcome):
             if task.pop("gateCorrection",None) or task.get("publication"):
                 task["rechecks"]["completion"]=action_id
         task.update(stage=NEXT[action["stage"]],correction=None)
+        asked=task.get("riskRecheck") or {}
+        if (action["stage"]=="conformance" and asked.get("head") and action.get("riskRecheck")==asked.get("digest")
+                and action.get("inputHead")==asked["head"]==(task.get("publication") or {}).get("head")):
+            # The reviewer was asked only for a risk verdict on the published head: the completion check takes it.
+            task["stage"]="verify-task-completion"
         restore_inherited_stop(state,issue)
         open_dispute(state,issue,action)
     elif action["disposition"] in ("exhausted","referred-to-owner") and not forward_referral(state,issue,action):
