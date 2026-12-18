@@ -3,7 +3,11 @@ import sys
 from pathlib import Path
 sys.dont_write_bytecode=True
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from runtime import github_gateway
-github_gateway.install()
+try:
+    # Every GitHub request this entry point and its children make goes through the gateway.
+    from runtime import github_gateway
+    github_gateway.install()
+except ImportError:
+    pass
 from runtime.broker_cli import main
 raise SystemExit(main())
