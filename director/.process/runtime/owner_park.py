@@ -145,6 +145,8 @@ def apply(state,rec,details,answer):
     if answer==RESUME:
         head=entry["head"]
         resume_turns(state,rec["issue"],entry)
+        # Its team was released: it takes the next free slot after the Tasks a held Task waits on.
+        entry.update(slotWait=int(time.time()),slotResumed=True)
         # Selection measures the PR again because its recorded row moved, as it does after a push.
         entry["row"]=dict(entry.get("row") or {},resumedHead=head,resumedBy=details["action"])
     else:
