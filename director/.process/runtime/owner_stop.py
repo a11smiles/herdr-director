@@ -9,7 +9,7 @@ import sys
 import time
 
 from .authority import canonical
-from .dispatch import Refused,check_epoch,exhausted_stages
+from .dispatch import Refused,check_epoch,exhausted_stages,last_turn
 from .journal import Conflict
 from .owner_park import post_notice
 
@@ -62,9 +62,35 @@ def describe(state,issue,task,last,now):
     return dict(stage=stage,resume=back,receipt=receipt,reason=reason,ask=True,at=now)
 
 
+def refundable(state,issue,task):
+    """The rejection that stopped this Task as its stage's last turn although overturned turns are owed back to it."""
+    own=task.get("ownerDecision") or {}
+    last=stopping_action(state,issue,task)
+    if (not last or last["stage"] not in ("conformance","qa") or last.get("disposition")!="exhausted" or not last.get("finding")
+            or task.get("gateDecision") or task.get("exhaustedLaunch") or own.get("held") or last_turn(state,last)
+            or last["ordinal"]<5 or state.get("stages",{}).get(f"{issue}/{last['stage']}",[])[-1:]!=[last["id"]]):
+        return None
+    return last
+
+
+def restore_refunded(state,issue,task,last):
+    """Return the Task to its review stage with that turn standing as the ordinary rejection it was."""
+    from .reviews import record_stop
+    last["disposition"]="revision-required"
+    task.update(stage=last["stage"],active=None)
+    state.get("reviewAssignments",{}).pop(last["id"],None)
+    record_stop(state,task,last)
+    # A park already told and asked ends here: its Alert goes stale and the team service admits a lead again.
+    moved_on(state,issue,task)
+
+
 def forward_or_park(state,issue,task,now):
     """Carry the Task forward when its stop is a development referral with delivered work, else park it."""
     from .workflow import forward_referral
+    last=refundable(state,issue,task)
+    if last:
+        restore_refunded(state,issue,task,last)
+        return
     last=stopping_action(state,issue,task)
     if last and last["stage"]=="development" and last.get("disposition")=="referred-to-owner" and forward_referral(state,issue,last):
         return
@@ -208,7 +234,11 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
             if task.get("active") or key in snapshot.get("landedTasks",{}):
                 continue
             own=task.get("ownerDecision")
-            if not own:
+            if own and refundable(snapshot,issue,task):
+                # Parked by a release that counted overturned turns: the park is undone and nothing more is posted.
+                changed|=_write(store,snapshot,enabled,key,task,
+                                lambda state,live:restore_refunded(state,issue,live,refundable(state,issue,live)))
+            elif not own:
                 changed|=_write(store,snapshot,enabled,key,task,lambda state,live:forward_or_park(state,issue,live,int(clock())))
             elif not own.get("noticed"):
                 post(binding,issue,notice(own))
