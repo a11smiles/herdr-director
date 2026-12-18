@@ -407,7 +407,12 @@ class MetadataSweep:
         self.next_at=self.clock()+60
         from .pull_review import _read_metadata,review_checkout
         results=[]
-        rows=self.due(pulls(binding,state))
+        try:
+            rows=self.due(pulls(binding,state))
+        except Exception:
+            # A host that cannot list the pull requests is asked again after a full interval, not every cycle.
+            self.next_at=self.clock()+self.every
+            raise
         if not rows:
             return results
         with (checkout or review_checkout)(binding) as source:
