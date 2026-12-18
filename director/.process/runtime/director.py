@@ -424,12 +424,16 @@ def seat_holders(state,terminals):
         lead=state.get("actions",{}).get(teams.get(str(holder))) or {}
         where=(f"at {task.get('stage')}" if task else
                f"existing PR #{adopted['pr']}" if adopted.get("pr") else "with a turn out")
+        out=sorted({str(row.get("stage")) for row in state.get("actions",{}).values() if row.get("issue")==holder
+                    and row.get("status") not in (None,"settled") and row.get("stage") not in ("issue-team","backlog-filing")})
+        if out:
+            where+=" with "+", ".join(out)+" out"
         if lead.get("status") not in (None,"settled") and lead.get("terminal") in terminals:
             team=f"its lead open in {lead['terminal']}"
         elif lead.get("status") not in (None,"settled"):
             team="its lead recorded but not running"
         else:
-            team="no lead"
+            team="registered and waiting for its lead" if task and task.get("slotEpoch")==state.get("epoch") else "no lead"
         rows.append(f"#{holder} {where}, {team}")
     return rows
 

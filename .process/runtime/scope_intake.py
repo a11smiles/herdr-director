@@ -665,6 +665,10 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
         return bool(result) and result.get("next")=="resume-existing-pr" and parked(result)
     seen=set()
     from .question_hold import task_blockers
+    if blockers is not None and not queue.get("filtered") and refresh_pr is None and repair_issue is None:
+        for number in spent_loans(initial,task_blockers(initial)):
+            # Nothing waits on it any more, or it is delivered: the record of its lent slot goes with its reason.
+            lend_slot(ctx,number,None)
     listed={found["issue"]:found for found in [*queue.get("others",[]),*queue["issues"]]}
     for number in task_blockers(initial):
         # A Task that a held Task waits on starts before anything else, a queued existing PR included.
@@ -718,6 +722,14 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
             return selection_log(ctx,result)
     result=settle_scan(ctx)
     return selection_log(ctx,dict(next="no-eligible-task",iteration=queue["iteration"]) if waiting(result) else result)
+
+
+def spent_loans(state,blockers):
+    """The lent-slot records that no longer describe anything: the Task is delivered, or no held Task waits on it."""
+    waited=set(blockers)
+    return [int(key) for key in state.get("slotLent",{})
+            if int(key) not in waited or key in state.get("landedTasks",{})
+            or state.get("tasks",{}).get(key,{}).get("stage") in ("complete","done")]
 
 
 def lend_slot(ctx,number,reason,*,out=None):

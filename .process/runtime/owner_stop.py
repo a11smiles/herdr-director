@@ -352,6 +352,8 @@ class OwnerStops:
         if binding["slug"]!=state["project"]:
             raise Refused("owner decisions belong to another registered checkout")
         advance(self.cfg,self.store,binding,state,self.enabled)
+        from .review_wait import sweep as review_wait
+        review_wait(self.store,self.store.read()[1],self.enabled)
 
 
 def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,clock=time.time):

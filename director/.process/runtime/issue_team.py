@@ -514,7 +514,9 @@ def delegate_adopted_security(channel,state,issue,*,describe=None):
 def record_team_verdict(state,issue,receipt,*,approved):
     team=state.get("issueTeams",{}).get(str(issue))
     lead=state["actions"].get(team)
-    if not lead or lead["epoch"]!=state["epoch"] or lead["status"]=="settled":
+    from .review_wait import STOOD_DOWN
+    # A lead stood down while its finished Task waited for this review still receives the verdict.
+    if not lead or lead["epoch"]!=state["epoch"] or (lead["status"]=="settled" and lead.get("disposition")!=STOOD_DOWN):
         return
     lead["reviewVerdict"]=receipt
     if approved:
@@ -879,10 +881,11 @@ def service(channel):
             del channel.mailbox_jobs[key]
     for key in (state or {}).get("issueTeams",{}).values():
         lead=state["actions"][key]
-        if (lead.get("readyReceipt") or lead.get("disposition")=="owner-decision") and lead["status"]=="settled":
+        from .review_wait import STOOD_DOWN
+        if (lead.get("readyReceipt") or lead.get("disposition") in ("owner-decision",STOOD_DOWN)) and lead["status"]=="settled":
             area=action_area(channel.cfg,key)
             if area.is_dir() and not (area/"received-settle").exists():
-                if lead.get("disposition")=="owner-decision":
+                if lead.get("disposition") in ("owner-decision",STOOD_DOWN):
                     # A parked Task leaves no session open: its lead's terminal closes before the grant is released.
                     from .owner_stop import close_lead
                     if not close_lead(channel.cfg,state,lead):

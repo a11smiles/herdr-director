@@ -217,6 +217,14 @@ def past_conflicts(step,*,tries=4,said=None):
                 f"Selection step repeated ({attempt+2} of {tries}): the journal changed under it, {where(error)}")
 
 
+BOOKKEEPING_LIMIT=25
+
+
+def bookkeeping(result):
+    """Whether this selection answer only records something that already happened and seats nobody."""
+    return result.get("next")=="imported-merge" and type(result.get("issue")) is int
+
+
 def unselected(action):
     """Why a finished minute pass chose no Task without asking selection, or None when selection spoke for itself."""
     route=action.get("next")
@@ -261,7 +269,9 @@ class DirectorChannel:
     def collect_bootstrap(self):
         future,self.boot_future=self.boot_future,None
         completed=future.result()
-        self.say_no_selection(unselected((completed or {}).get("action") or {}))
+        action=(completed or {}).get("action") or {}
+        self.say_no_selection(self.full_seats(self.store.read()[1]) if action.get("next")=="observe-capacity"
+                              else unselected(action))
         if completed and launched_issue(completed.get("action",{})):
             self.boot_check_at=0
 
@@ -634,10 +644,16 @@ class DirectorChannel:
                 options["coverage"]=lambda issue:task_review(self.cfg,self.store,binding,issue,self.enabled,self.broker.capacity)
             own=eligible is None and required_status is None
             refused=[]
+            booked=set()
             while True:
                 skipped={issue for issue,_ in refused}
                 result=past_conflicts(lambda:register_selected(self.cfg,self.store,binding,queue,frozenset(claimed)|skipped,
                                                                epoch,enabled,**options))
+                if own and bookkeeping(result) and len(booked)<BOOKKEEPING_LIMIT:
+                    # Recording a merge that already landed seats nobody: the pass goes on to the next answer.
+                    booked.add(result["issue"])
+                    claimed=frozenset(claimed)|booked
+                    continue
                 if own:
                     self.report_open_iterations(binding,queue,result,claimed)
                 if result["next"]!="resume-existing-pr":
