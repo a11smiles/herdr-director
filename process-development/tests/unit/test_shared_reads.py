@@ -31,6 +31,11 @@ class SharedReadTests(unittest.TestCase):
                 self.assertEqual(signed.read()[0], "h3")
             finally:
                 journal._HOLD.held = False
+            # a reader missing a record another process just wrote observes the journal now
+            self.assertEqual(store(2).read_fresh()[0], "h1")
+            again = store(2)
+            again.read()
+            self.assertEqual((again.read_fresh()[0], again.read()[0]), ("h2", "h2"))
             # without sharing every read observes the journal
             plain = store(0)
             self.assertEqual([plain.read()[0], plain.read()[0]], ["h1", "h2"])

@@ -693,7 +693,9 @@ def notify_worker(terminal, text):
 
 def receive(cfg, store, action_id, *, enabled=None):
     area = action_area(cfg,action_id)
-    _, state = store.read()
+    # A receipt answers a launch another process recorded a moment ago, which a read this process is sharing may
+    # not hold yet. The journal is observed now, and the reads that follow share that observation.
+    _, state = getattr(store, "read_fresh", store.read)()
     action = state["actions"].get(action_id) if state else None
     if not action or (state.get("owner") or {}).get("machine") != cfg["machine"]:
         raise Refused("unknown worker or inactive broker")

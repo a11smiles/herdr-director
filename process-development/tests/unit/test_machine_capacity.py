@@ -122,6 +122,12 @@ class MachineCapacityTests(unittest.TestCase):
             store.append(tip,state)
             self.assertEqual(len(store.read()[1]["actions"]),limit+1)
 
+    def test_a_fresh_read_observes_the_signed_journal_now_or_reads_a_journal_that_shares_nothing(self):
+        store = self.project("first")
+        self.assertEqual(store.read_fresh(), store.read())
+        store.store.read_fresh = lambda: ("observed now", {"project": "first"})
+        self.assertEqual(store.read_fresh(), ("observed now", {"project": "first"}))
+
     def test_ambiguous_write_survives_restart_until_signed_project_is_reconciled(self):
         self.live.add("t1")
         first, second = self.project("first"), self.project("second")
