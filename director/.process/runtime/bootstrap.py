@@ -185,8 +185,9 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
     if channel.enabled() and selected is None and ongoing and all(r.get("terminal") for r in ongoing):
         cap,live=channel.broker.capacity()
         from .director import occupied_issues
-        from .director import slot_queue
-        if all(r["terminal"] in live for r in ongoing) and len(occupied_issues(state,live))+len(slot_queue(state))<cap:
+        # A free team slot is never left to wait on work that is already out: this pass seats the next Task, a
+        # blocker first, then the queue, then the backlog (require_slot keeps that order).
+        if all(r["terminal"] in live for r in ongoing) and len(occupied_issues(state,live))<cap:
             ongoing=[]
     if not channel.enabled():
         action=dict(next="observe-project-hold")

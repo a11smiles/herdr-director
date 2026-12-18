@@ -301,12 +301,15 @@ def seat_held(state,issue,terminals=()):
                and row.get("stage") not in BESIDE_TEAMS for row in state.get("actions",{}).values())
 
 
-def kept_slots(state,occupied):
+def kept_slots(state,occupied,*,lent=True):
     """The held Tasks whose blockers have no seat yet, each with the open Tasks it waits on.
 
     One slot is kept for each of them: the Tasks a held Task waits on start before any other work, and a held Task
-    with one of its blockers at work keeps no further slot."""
+    with one of its blockers at work keeps no further slot. A kept slot never sits empty: a blocker that selection
+    found not startable (state.slotLent) keeps none, so the slot goes to the next Task in the queue, and the blocker
+    takes the first slot that is free once it can start. `lent=False` lists those blockers as well."""
     from .question_hold import blocked
+    away=state.get("slotLent",{}) if lent else {}
     holds={key:(entry.get("ownerDecision") or {}).get("waitsOnTasks") or []
            for key,entry in state.get("migrationInventory",{}).items() if key not in state.get("tasks",{})}
     holds.update({key:task["ownerDecision"].get("waitsOnTasks") or [] for key,task in state.get("tasks",{}).items()
@@ -314,7 +317,8 @@ def kept_slots(state,occupied):
     kept={}
     for key,numbers in holds.items():
         waiting=[number for number in numbers if str(number) not in state.get("landedTasks",{})
-                 and state.get("tasks",{}).get(str(number),{}).get("stage") not in {"complete","done"}]
+                 and state.get("tasks",{}).get(str(number),{}).get("stage") not in {"complete","done"}
+                 and str(number) not in away]
         if waiting and not occupied.intersection(waiting):
             kept[int(key)]=waiting
     return kept
@@ -328,7 +332,8 @@ def require_slot(state,occupied,cap,issue=None,*,behalf=None):
     queue=slot_queue(state)
     free=cap-len(occupied)
     kept=kept_slots(state,set(occupied))
-    blockers={number for numbers in kept.values() for number in numbers}
+    # A blocker whose slot is lent is still seated ahead of the queue the moment a slot is free for it.
+    blockers={number for numbers in kept_slots(state,set(occupied),lent=False).values() for number in numbers}
     if issue in blockers or behalf in blockers:
         if issue not in occupied and free<=0:
             raise CapacityFull("project issue cap reached")
