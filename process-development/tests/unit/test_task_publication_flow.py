@@ -304,6 +304,20 @@ class AdvanceTests(unittest.TestCase):
         self.assertEqual(self.store.tip, tip)
         job.advance(publish=Mock(return_value=dict(pr=44, head=HEAD, merged=False)), materialize=source)
         self.assertIsNone(self.store.state["tasks"]["7"]["publicationError"])
+        # a start's file claim is remeasured and recorded with the journal writers held
+        from contextlib import contextmanager
+        held = []
+        @contextmanager
+        def hold():
+            held.append("in")
+            yield
+            held.append("out")
+        self.store.hold = hold
+        self.task(stage="development", launchAdmission=dict(requiresStart=True), approvedPlan="p", recheckClaims=True)
+        admission = Mock(side_effect=lambda *a: dict(requiresStart=True, at=list(held)))
+        self.job(admission=admission, check_start=Mock()).advance(materialize=source)
+        task = self.store.state["tasks"]["7"]
+        self.assertEqual((task["launchAdmission"]["at"], task["recheckClaims"], held), (["in"], False, ["in", "out"]))
 
     def turn(self, job, key="7", funcs=None):
         state = self.store.read()[1]
