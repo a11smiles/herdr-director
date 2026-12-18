@@ -95,7 +95,7 @@ class ForwardedRejectionTests(AlertHarness):
                         scopeReview=dict(issue=7, stage="plan", receipt="r3", predecessor="r2", candidate="new", owner="director"))
             task.update(change)
             self.store.state.update(tasks={"7": task}, actions={"r3": dict(
-                plan="new", ordinal=3, disposition="revision-required", reviewAuthorization=dict(stop=dict(receipt="r2"), permit={}))})
+                plan="new", ordinal=3, disposition="revision-required", reviewAuthorization=dict(stop=dict(stage="plan", receipt="r2"), permit={}))})
             return task
         stuck()
         self.assertEqual(forward_owner_routes(self.cfg, self.store), [7])
@@ -107,6 +107,11 @@ class ForwardedRejectionTests(AlertHarness):
         stuck(reviewRouteReason="x")
         self.store.state["actions"]["r3"]["reviewAuthorization"]["forward"] = True
         self.assertEqual(return_forwarded_scope(self.store.state), [7])
+        # so does a review that a recorded Governor ruling permitted before permits were marked
+        stuck(reviewRouteReason="x", reviewRulings=["review/plan/r2/new"])
+        self.assertEqual(return_forwarded_scope(self.store.state), [7])
+        stuck(reviewRouteReason="x", reviewRulings=["review/plan/r1/new"])
+        self.assertEqual(return_forwarded_scope(self.store.state), [])
         for label, change in (("explicit ruling", dict(reviewRouteReason="the owner chose this")),
                               ("split under way", dict(splitDelivery=dict(targets=[8, 9]))),
                               ("another stop", dict(reviewStop=dict(stage="plan", receipt="r9", finding="f")))):

@@ -180,16 +180,20 @@ FORWARD = "The Governor referred this review to the owner"
 
 
 def return_forwarded_scope(state):
-    """Put back in its stage each Task that a rejected forward-default review sent to scope adjudication."""
+    """Put back in its stage each Task that a rejected process-permitted review sent to scope adjudication."""
     moved = []
     for issue, task in state.get("tasks",{}).items():
         scope = task.get("scopeReview") or {}
         stop = task.get("reviewStop") or {}
         action = state["actions"].get(scope.get("receipt"),{})
         granted = action.get("reviewAuthorization") or {}
+        prior = granted.get("stop") or {}
+        # A review dispatched before permits were marked is recognised by the Governor ruling that permitted it.
+        ruled = (not prior.get("sourceIssue") and prior.get("receipt") and any(
+            str(ruling).startswith(f"review/{prior.get('stage')}/{prior['receipt']}/") for ruling in task.get("reviewRulings",[])))
         if (task.get("stage")!="adjudicate-review-scope" or scope.get("acceptedBy") or task.get("splitDelivery")
                 or scope.get("owner")!="director" or stop.get("receipt")!=scope.get("receipt") or stop.get("stage")!=scope.get("stage")
-                or not (granted.get("forward") or str(task.get("reviewRouteReason","")).startswith(FORWARD))
+                or not (granted.get("forward") or ruled or str(task.get("reviewRouteReason","")).startswith(FORWARD))
                 or not granted or action.get("disposition")!="revision-required"):
             continue
         # The lead corrects the cited finding again; the stage's own turn limit ends the cycle.
