@@ -307,7 +307,9 @@ class AssemblyService:
             try:
                 progressed = self.future.result()
             except Exception as error:
-                print("Train build pending",type(error).__name__,file=sys.stderr,flush=True)
+                # A refusal or a lost revision is worded by the process itself and names the cause.
+                print("Train build pending",type(error).__name__,
+                      *([str(error)[:400]] if isinstance(error,(Refused,Conflict)) else []),file=sys.stderr,flush=True)
                 progressed = False
             self.future = None
             if not progressed:
