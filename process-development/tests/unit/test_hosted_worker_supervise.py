@@ -99,7 +99,7 @@ class SuperviseTests(Harness):
                 status, plan, seen = self.supervise("worker", harness, run_status=0)
                 self.assertEqual(status, 0)
                 run = plan["runs"][0]
-                self.assertEqual(run["args"][0], harness)
+                self.assertEqual(Path(run["args"][0]).name, harness)
                 self.assertIn("--model", run["args"])
                 metrics = plan["spawned"][0]
                 self.assertEqual(metrics.args[0], "node")

@@ -57,7 +57,7 @@ class GovernorTests(unittest.TestCase):
         for harness,events in [("claude",claude),("copilot",copilot)]:
             with self.subTest(harness=harness),tempfile.TemporaryDirectory() as scratch:
                 def run(cmd,**kwargs):
-                    self.assertEqual(cmd[0],harness)
+                    self.assertEqual(os.path.basename(cmd[0]),harness)
                     self.assertEqual(cmd[cmd.index("--model")+1],engine)
                     self.assertIn(self.p["measurement"],kwargs["input"])
                     return Mock(stdout="\n".join(map(json.dumps,events)))
