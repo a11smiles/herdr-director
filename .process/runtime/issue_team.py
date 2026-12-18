@@ -932,6 +932,9 @@ def service_lead(channel,state,lead):
     if time.monotonic()>=checks.get(lead["id"],0):
         checks[lead["id"]]=time.monotonic()+60
         try:
+            from .kit_refresh import replace_stale_lead
+            if replace_stale_lead(channel,area,state,lead):
+                return
             if retry_unstarted_launch(channel,state,lead) or send_waiting_dispatch(channel,area,state,lead):
                 return
             if remind_idle_lead(channel,area,state,lead):

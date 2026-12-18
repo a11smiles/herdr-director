@@ -273,6 +273,7 @@
   "runtime/train_candidates.py",
   "runtime/train_source.py",
   "runtime/journal.py",
+  "runtime/kit_refresh.py",
   "runtime/machine_capacity.py",
   "runtime/metadata_correction.py",
   "runtime/migration.py",
