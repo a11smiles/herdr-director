@@ -144,6 +144,9 @@ def assign(channel,issue,state):
         from .question_hold import answers_for
         for text in answers_for(cfg,live,issue):
             brief+="\nBinding owner instruction: "+text
+        if answers_for(cfg,live,issue):
+            from .question_hold import SCOPE_REPORT
+            brief+="\n"+SCOPE_REPORT
         args=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         image=cfg["workerImage"]
         worker=(provision(area,cfg["project"],action["id"],image,args,spec) if "localInference" in spec

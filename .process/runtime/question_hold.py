@@ -154,17 +154,21 @@ def own_stage(action):
 def release(state,issue,task,now):
     """Return an answered Task to delivery. Delivered work is judged again from conformance against the answer."""
     own=task.pop("ownerDecision")
-    stage=own["resume"]
-    if task.get("artifact") and stage in DELIVERED:
-        reviewed=[key for name in ("conformance","qa") for key in state.get("stages",{}).get(f"{issue}/{name}",[])]
-        task["ownerReopened"]=[*task.get("ownerReopened",[]),*(key for key in reviewed if key not in task.get("ownerReopened",[]))]
-        turns=dict(task.get("ownerTurns",{}))
-        for name,count in ANSWER_TURNS:
-            # The answer is the owner's: applying it never spends the Task's own turns.
-            turns[name]=turns.get(name,0)+count
-        task["ownerTurns"]=turns
-        stage="conformance"
-    rejoin(state,issue,task,stage,now)
+    rejoin(state,issue,task,rejudged(state,issue,task,own["resume"]),now)
+
+
+def rejudged(state,issue,task,stage):
+    """The stage an answered Task continues at: delivered work goes back to conformance, with the turns that takes."""
+    if not task.get("artifact") or stage not in DELIVERED:
+        return stage
+    reviewed=[key for name in ("conformance","qa") for key in state.get("stages",{}).get(f"{issue}/{name}",[])]
+    task["ownerReopened"]=[*task.get("ownerReopened",[]),*(key for key in reviewed if key not in task.get("ownerReopened",[]))]
+    turns=dict(task.get("ownerTurns",{}))
+    for name,count in ANSWER_TURNS:
+        # The answer is the owner's: applying it never spends the Task's own turns.
+        turns[name]=turns.get(name,0)+count
+    task["ownerTurns"]=turns
+    return "conformance"
 
 
 def rejoin(state,issue,task,stage,now):
@@ -221,6 +225,10 @@ def apply_answer(state,identity,direction,now):
             own.update(waitsOn=left,questions=[q for q in own["questions"] if q["number"] in left])
         else:
             release(state,issue,task,now)
+    elif task and parked(task) and direction:
+        # Another stop holds the Task: the answer is recorded now and the Task resumes bound by it when that stop ends.
+        own=task["ownerDecision"]
+        own["resume"]=rejudged(state,issue,task,own.get("resume",own["stage"]))
     return True
 
 
@@ -234,6 +242,124 @@ def instruction(answer,parent):
             "judge the Task against it. Work the answer needs outside this Task's written scope is never added to "
             f"this Task: report it as a finding so it is filed as its own Task under #{parent} that blocks this one. "
             "The owner's words: "+text)
+
+
+SCOPE_MARK="answer scope:"
+SCOPE_REPORT=("When the owner's answer needs work outside this Task's written scope (another layer, service or contract), "
+              "do not build it here and do not leave it unsaid. Report it before you settle with "
+              "/run/process-grant/process-worker incidental <file>: JSON with title starting \"Answer scope: \" and naming "
+              "the missing outcome, observed saying what the answer requires, in which layer and area, and why this "
+              "Task's scope excludes it, and outcome giving the one verifiable result the missing work must reach. The "
+              "process files that work as its own Task, links it as a blocker and holds this Task until it is delivered.")
+SCOPE_BRIEF=("Read /run/process-grant/packet.json and the project's issue templates. The product owner's answer in "
+             "answerScope.answers needs work outside the written scope of the Task in answerScope.task; observation says "
+             "what is missing. First read answerScope.openTasks and answerScope.requirement.tasks: when an open Task "
+             "already covers the missing outcome, in any words, file nothing and submit settle approved <filing.json> "
+             "holding finding, existing (that Task's number) and why (one line saying what in it covers the outcome). "
+             "Otherwise write one Task for the missing outcome, to be filed under the Requirement in "
+             "answerScope.requirement: submit settle approved <filing.json> with finding, milestone, labels and task "
+             "{title, body}. Use the normal Task body template with the layer and area the work belongs to and its "
+             "observable acceptance criteria, quote the owner's answer and cite the Question and the Task. The broker "
+             "computes placement and links the new Task as a blocker of the Task. Supply no iteration and no issue "
+             "numbers as blockers. When the answer needs nothing outside the Task after all, submit finding and "
+             "notFiled, a one-line reason. Always settle: never stop to ask and never wait for a decision.")
+
+
+def scope_report(state,issue,observation):
+    """Whether a worker's report says the owner's answer needs work outside this Task's scope."""
+    return observation.get("title","").strip().casefold().startswith(SCOPE_MARK) and issue in answered_tasks(state)
+
+
+def scope_packet(cfg,state,binding,item,*,read=None):
+    """What the filing session reads to place the missing work: the Question, the answer, the Task, its Requirement
+    with its Tasks, and every open Task so that an existing one is reused."""
+    from .product_questions import report_for
+    if read is None:
+        from .tracker import query as read
+    base="repos/"+binding["slug"]
+    issue=int(item["issue"])
+    def shown(row,limit=6000):
+        return dict(number=row["number"],title=row["title"],body=(row.get("body") or "")[:limit])
+    parent=read(["api",f"{base}/issues/{issue}/parent"])
+    if (parent.get("type") or {}).get("name")!="Requirement" or parent.get("state")!="open":
+        raise Refused("the Task's parent is not an open Requirement")
+    children=[row for page in read(["api","--paginate","--slurp",f"{base}/issues/{parent['number']}/sub_issues?per_page=100"])
+              for row in page if (row.get("type") or {}).get("name")=="Task"]
+    opened=[row for page in read(["api","--paginate","--slurp",base+"/issues?state=open&per_page=100"]) for row in page
+            if (row.get("type") or {}).get("name")=="Task" and row["number"]!=issue]
+    questions=[report_for(cfg,row) for row in state.get("productQuestions",{}).values()
+               if int(row["issue"])==issue and row.get("answer")]
+    return dict(task=shown(read(["api",f"{base}/issues/{issue}"])),
+                requirement=dict(shown(parent),tasks=[dict(shown(row),state=row["state"]) for row in children]),
+                questions=[dict(title=row["title"],body=row["body"]) for row in questions],
+                answers=answers_for(cfg,state,issue),openTasks=[shown(row,700) for row in opened])
+
+
+def verify_scope(packet,action,spec,outcome):
+    """A scope filing names an open Task that already covers the outcome, or gives one Task to file."""
+    scope,context=packet["answerScope"],packet["context"]
+    if outcome!="approved" or not isinstance(spec,dict) or spec.get("finding")!=packet["finding"] or action["cause"]!=spec["finding"]:
+        raise Refused("the filing must settle approved and name its finding")
+    if set(spec)=={"finding","existing","why"}:
+        if (spec["existing"] not in {row["number"] for row in scope["openTasks"]} or not isinstance(spec["why"],str)
+                or not spec["why"].strip() or len(spec["why"])>400):
+            raise Refused("existing must be the number of an open Task in answerScope.openTasks, with a one-line why")
+        return
+    task=spec.get("task")
+    if (set(spec)!={"finding","milestone","labels","task"} or not isinstance(task,dict) or set(task)!={"title","body"}
+            or any(not isinstance(task[key],str) or not task[key].strip() for key in task) or "\n" in task["title"].strip()
+            or spec["milestone"] not in context["milestones"] or not isinstance(spec["labels"],list) or not spec["labels"]
+            or not set(spec["labels"])<=set(context["labels"])):
+        raise Refused("the filing needs finding, a registered milestone and labels, and task {title, body}")
+    import runpy
+    parser=runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/criteria.py"))
+    if not parser["parse"](task["body"]):
+        raise Refused("the Task body needs its acceptance criteria in the normal template")
+
+
+def file_scope(cfg,store,binding,identity,enabled,*,write=None,child=None,link=None,read=None):
+    """File the Task the answer needs under the held Task's Requirement, or take the existing one, and make it the
+    held Task's blocker: on the tracker where its rule allows the link, and always in the Task's own record."""
+    from .plans import read_plan
+    from .debt_filing import close_unfiled,file_native,filing_child
+    if read is None:
+        from .tracker import query as read
+    _,snapshot=store.read()
+    item=snapshot["incidentalFindings"][identity]
+    spec=json.loads(read_plan(Path(cfg["witness"]).with_suffix(".incidental-evidence"),item["assessment"]))
+    issue=int(item["issue"])
+    if "notFiled" in spec:
+        return close_unfiled(store,identity,item,spec["notFiled"])
+    number=spec.get("existing") or item.get("number")
+    if not number:
+        parent=read(["api",f"repos/{binding['slug']}/issues/{issue}/parent"])["number"]
+        number=(child or filing_child)(binding,parent,spec["task"]["body"])
+        if not number:
+            from .pull_review import review_checkout
+            with review_checkout(binding) as source:
+                number=(write or file_native)(source,identity,dict(milestone=spec["milestone"],labels=spec["labels"]),"Task",
+                                             parent,spec["task"])
+        change(store,snapshot,enabled,lambda state:not state["incidentalFindings"][identity].update(number=number))
+    try:
+        (link or edit)(binding,"blocked-by",issue,number)
+        refused=None
+    except Refused as error:
+        # The tracker links only Tasks of one Requirement. The Task's own record still names its blocker.
+        refused=str(error)
+    def record(state):
+        task=state.get("tasks",{}).get(str(issue))
+        if task is not None and number not in task.get("answerBlockers",[]):
+            task["answerBlockers"]=[*task.get("answerBlockers",[]),number]
+        state["incidentalFindings"][identity].update(status="filed",number=number,**({"linkRefused":refused} if refused else {}))
+        return True
+    change(store,snapshot,enabled,record)
+    return number
+
+
+def task_blockers(state):
+    """The open Tasks each held Task waits on: selection starts these first."""
+    return sorted({number for task in state.get("tasks",{}).values() if blocked(task)
+                   for number in task["ownerDecision"]["waitsOnTasks"]})
 
 
 def recorded_answer(cfg,state,row):
@@ -302,31 +428,37 @@ def describe(cfg,state,rows):
             for row in sorted(rows,key=lambda row:row["number"])]
 
 
+def end_active(cfg,store,snapshot,enabled,key,*,clock=time.time,run=subprocess.run):
+    """End the Task's running worker turn, uncharged and with its work kept. True when a turn was ended."""
+    active=snapshot["actions"].get(snapshot["tasks"][key].get("active"))
+    if not endable(snapshot,cfg,active):
+        return False
+    def close(state):
+        live=state["actions"][active["id"]]
+        if not endable(state,cfg,live) or state["tasks"][key].get("active")!=live["id"]:
+            return False
+        end_turn(state,live,int(clock()))
+        return True
+    if not change(store,snapshot,enabled,close):
+        return False
+    if own_stage(active):
+        return True
+    # The session closes after the journal says so: a late settle from it is no longer accepted.
+    run(["hc","kill",active["terminal"]],text=True,capture_output=True,timeout=15)
+    if active["stage"]!="development":
+        from .worker_receipts import action_area,release_worker_grant
+        release_worker_grant(action_area(cfg,active["id"]),cfg["project"],active["id"])
+    return True
+
+
 def stop_task(cfg,store,snapshot,enabled,issue,rows,*,quiet=False,clock=time.time,run=subprocess.run):
     """End the Task's running worker turn, then hold it. True when the journal changed."""
     key=str(issue)
-    task=snapshot["tasks"][key]
     filed=[row for row in rows.values() if row["status"]=="filed"]
     if not filed:
         return False
-    active=snapshot["actions"].get(task.get("active"))
-    if endable(snapshot,cfg,active):
-        def close(state):
-            live=state["actions"][active["id"]]
-            if not endable(state,cfg,live) or state["tasks"][key].get("active")!=live["id"]:
-                return False
-            end_turn(state,live,int(clock()))
-            return True
-        if not change(store,snapshot,enabled,close):
-            return False
-        if own_stage(active):
-            return True
-        # The session closes after the journal says so: a late settle from it is no longer accepted.
-        run(["hc","kill",active["terminal"]],text=True,capture_output=True,timeout=15)
-        if active["stage"]!="development":
-            from .worker_receipts import action_area,release_worker_grant
-            release_worker_grant(action_area(cfg,active["id"]),cfg["project"],active["id"])
-        return True
+    if endable(snapshot,cfg,snapshot["actions"].get(snapshot["tasks"][key].get("active"))):
+        return end_active(cfg,store,snapshot,enabled,key,clock=clock,run=run)
     questions=describe(cfg,snapshot,filed)
     return change(store,snapshot,enabled,lambda state:key in state.get("tasks",{}) and int(key) in waiting(state)
                   and hold(state,issue,state["tasks"][key],questions,int(clock()),quiet=quiet))
@@ -434,6 +566,9 @@ class QuestionHolds(OwnerStops):
         board=self.look(binding,state)
         advance(self.cfg,self.store,binding,state,self.enabled,closed=self.closed,answered=self.answered,read=self.read)
         for issue,blockers in self.blockers.items():
+            if blockers and str(issue) in state.get("tasks",{}) and end_active(self.cfg,self.store,state,self.enabled,str(issue)):
+                # Nothing more of the Task is built until its blocker is delivered.
+                continue
             change(self.store,state,self.enabled,lambda live:str(issue) in live.get("tasks",{}) and issue in answered_tasks(live)
                    and hold_on_tasks(live,issue,live["tasks"][str(issue)],blockers,int(time.time())))
         if board:
@@ -456,7 +591,8 @@ class QuestionHolds(OwnerStops):
         self.answered={item["issue"] for item in board["items"]}&numbers if board else set()
         for issue in answered_tasks(state):
             try:
-                self.blockers[issue]=open_task_blockers(binding,issue,self.report)
+                self.blockers[issue]=open_task_blockers(binding,issue,self.report,read=read,
+                                                        recorded=state["tasks"][str(issue)].get("answerBlockers",[]))
             except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError):
                 # An unread relationship changes nothing: the Task keeps the state its last reading gave it.
                 self.blockers.pop(issue,None)
@@ -464,12 +600,17 @@ class QuestionHolds(OwnerStops):
         return board if self.answered and not busy else None
 
 
-def open_task_blockers(binding,issue,report=None):
-    """The open Tasks of this repository that the tracker records as blocking the Task."""
+def open_task_blockers(binding,issue,report=None,*,recorded=(),read=None):
+    """The open Tasks that block the Task: those the tracker records, and those filed for its answer that the tracker's
+    rule could not link."""
     if report is None:
         from .blockers import blocker_report as report
-    return sorted(edge["number"] for edge in report(binding,issue)["relationships"]
-                  if edge["state"]=="open" and edge["type"]=="Task" and edge["repository"].casefold()==binding["slug"].casefold())
+    found={edge["number"] for edge in report(binding,issue)["relationships"]
+           if edge["state"]=="open" and edge["type"]=="Task" and edge["repository"].casefold()==binding["slug"].casefold()}
+    for number in set(recorded)-found:
+        if read(["api",f"repos/{binding['slug']}/issues/{number}"]).get("state")=="open":
+            found.add(number)
+    return sorted(found)
 
 
 def swept(state,number,since):
@@ -507,7 +648,7 @@ def advance(cfg,store,binding,snapshot,enabled,*,closed=(),answered=(),write=edi
         try:
             for identity,row in filed.items():
                 changed|=link(store,snapshot,enabled,binding,identity,row,write=write,read=read)
-            if held(task) and any(answer(cfg,store,snapshot,enabled,binding,identity,row,row["number"] in closed,
+            if parked(task) and any(answer(cfg,store,snapshot,enabled,binding,identity,row,row["number"] in closed,
                                          write=write,read=read,clock=clock) for identity,row in filed.items()):
                 changed=True
                 continue
