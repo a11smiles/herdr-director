@@ -559,7 +559,7 @@ class ServeServicesTests(unittest.TestCase):
         h = Harness(cfg=make_cfg(targets={}, agentSocket="/s", trainEnabled=True, sessionTimersEnabled=True))
         rt, _ = h.runtime(["serve"])
         names = ("ReceiptCollector", "PromotionService", "AssemblyService", "DirectorChannel", "DeliveryWatch",
-                 "TaskPublication", "DebtService", "ScheduledReview", "ReviewService", "ReleaseWatch")
+                 "TaskPublication", "DebtService", "ScheduledReview", "ReviewService", "ReleaseWatch", "ContextMeter")
         calls = []
         def service(name):
             instance = MagicMock()
@@ -575,7 +575,7 @@ class ServeServicesTests(unittest.TestCase):
             services.close()
         self.assertEqual(calls, [("poll", name) for name in (
             "ReleaseWatch", "ReceiptCollector", "DeliveryWatch", "DirectorChannel", "TaskPublication", "DebtService", "ReviewService",
-            "PromotionService", "AssemblyService", "ScheduledReview")] + [("close", name) for name in (
+            "PromotionService", "AssemblyService", "ScheduledReview", "ContextMeter")] + [("close", name) for name in (
             "DeliveryWatch", "TaskPublication", "DebtService", "AssemblyService", "DirectorChannel", "ReviewService",
             "PromotionService", "ScheduledReview")])
 
