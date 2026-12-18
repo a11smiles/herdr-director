@@ -138,8 +138,9 @@ def current(*,run=subprocess.run,check=signed_in):
 
 
 def supervisor_variables(harness,*,found=current):
-    """The variables a hosted Claude supervisor starts with: the selected account's credential scope, or an empty
-    scope for the default account. Other harnesses, and an unknown selection, add none."""
+    """The variables a hosted Claude supervisor starts with: the selected account's own config folder, as Herdr gives
+    the Director, or an empty credential scope for the default account. Other harnesses, and an unknown selection,
+    add none."""
     if harness!="claude":
         return []
     chosen=found()
@@ -148,7 +149,7 @@ def supervisor_variables(harness,*,found=current):
     key,folder=chosen
     if folder is None:
         return ["CLAUDE_SECURESTORAGE_CONFIG_DIR="]
-    return ["CLAUDE_SECURESTORAGE_CONFIG_DIR="+folder,*(["DIRECTOR_IDENTITY="+key] if key else [])]
+    return ["CLAUDE_CONFIG_DIR="+folder,"CLAUDE_SECURESTORAGE_CONFIG_DIR="+folder,*(["DIRECTOR_IDENTITY="+key] if key else [])]
 
 
 def session_variables(harness,*,found=current):

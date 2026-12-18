@@ -45,6 +45,12 @@ class ConflictReferenceTests(unittest.TestCase):
                  patch("kit.runtime.task_source.materialize_source",return_value={"repository":"issue-tree"}):
                 repair=dict(issue=413,repairPr=440,inputHead=action["inputHead"],qaRejection="failed")
                 self.assertEqual(review_repair.prepare_repair_checkout(cfg,repair)["criteria"],["Preserve team IDs"])
+                # a box ticked without QA's record is QA's to settle on the corrected head: the developer still starts
+                issue["body"]=issue["body"].replace("- [ ] 1.","- [x] 1.")
+                for kind in ("qaRejection","baseMerge"):
+                    ticked={"issue":413,"repairPr":440,"inputHead":action["inputHead"],kind:"set"}
+                    self.assertEqual(review_repair.prepare_repair_checkout(cfg,ticked)["criteria"],["Preserve team IDs"])
+                issue["body"]=issue["body"].replace("- [x] 1.","- [ ] 1.")
                 with self.assertRaises(review_repair.RepairCriteriaMissing):
                     review_repair.prepare_repair_checkout(cfg,action)
                 issue["body"]+="- [ ] unnumbered criterion\n"

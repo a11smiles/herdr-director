@@ -51,10 +51,41 @@ def eligible(pull):
     return ((planned or gate.get("reason")=="no-record")
             and delivery.get("criteria",0)>0 and delivery.get("missingQa")==[]
             and delivery.get("qaWithoutExactHead")==[] and delivery.get("criterionProblems")==[]
-            and delivery.get("reviewedHead") and delivery.get("pendingChecks")==[])
-    # Open review threads and a conflict with the default branch do not end the handoff: the completion measures
-    # both as failed gates, and each has an owner (the developer's prepared merge, the security pass that closes
-    # advisory threads). Leaving them out here left a QA-approved PR with nobody owning its next step.
+            and delivery.get("pendingChecks")==[])
+    # Open review threads, a conflict with the default branch and a head the code reviewer has not reviewed do not
+    # end the handoff: the completion measures each as a failed gate, and each has an owner (the developer's
+    # prepared merge, the security pass that closes advisory threads, the review the process asks for). Leaving
+    # them out here left a QA-approved PR with nobody owning its next step: a corrected head waited on a review
+    # nobody had requested, and its security review waited on a completion that was never measured.
+
+
+def unmeasured(entry):
+    """Why an existing PR's completion is not being measured, from what its registration recorded."""
+    gate,delivery=entry.get("planGate") or {},entry.get("delivery") or {}
+    reasons=[]
+    if not ((gate.get("approved") and gate.get("scope") and gate.get("conforms")) or gate.get("reason")=="no-record"):
+        reasons.append("its plan gate is not approved")
+    if delivery.get("missingQa"):
+        reasons.append("criteria lack a QA record")
+    if delivery.get("qaWithoutExactHead"):
+        reasons.append("its QA records are for another head")
+    if delivery.get("checks") not in (None,"SUCCESS","FAILURE","ERROR"):
+        reasons.append("its hosted checks are still running")
+    return "; ".join(reasons) or "the measurement that registered it did not find it verifiable"
+
+
+def request_code_review(binding,pr,*,run=subprocess.run):
+    """Ask the project's configured code reviewer to review the pull request's current head. The reviewer's name."""
+    reviewer=(binding["project"].get("review") or {}).get("codeReviewer")
+    if not isinstance(reviewer,str) or not reviewer.strip():
+        raise Refused("project has no configured code reviewer")
+    last=None
+    for login in dict.fromkeys((reviewer,reviewer if reviewer.endswith("[bot]") else reviewer+"[bot]")):
+        last=run(["gh","api","--method","POST",f"repos/{binding['slug']}/pulls/{pr}/requested_reviewers",
+                  "-f","reviewers[]="+login,"--silent"],capture_output=True,text=True,stdin=subprocess.DEVNULL,timeout=90)
+        if last.returncode==0:
+            return reviewer
+    raise Refused("the code review could not be requested: "+" ".join(last.stderr.split())[:200])
 
 
 def complete_existing(binding, issue, pull, storage, fence, *, measure=review_packet, inspect=inspect_pull,
@@ -204,7 +235,44 @@ def close_advisory(store,binding,snapshot,enabled,key,entry,*,inspect=inspect_pu
     return False
 
 
-def record_security(cfg,store,binding,snapshot,enabled,*,review=None,resolve=None,inspect=inspect_pull,advise=None):
+def close_answered(cfg,store,binding,snapshot,enabled,key,entry,*,answers=None,resolve=None,load=read_plan):
+    """Once QA approved the head that answers review comments, post each answer and resolve its comment."""
+    from .review_repair import thread_correction
+    action=thread_correction(snapshot,int(key),entry)
+    if (not action or "threadsResolved" in action or key in snapshot.get("tasks",{})
+            or not any((row.get("existingPr"),row.get("inputHead"),row.get("status"),row.get("disposition"))
+                       ==(entry["pr"],entry["head"],"settled","approved")
+                       for row in (snapshot["actions"][r] for r in snapshot.get("stages",{}).get(f"{key}/qa",[])))):
+        return False
+    if resolve is None:
+        from .security_threads import resolve_answered as resolve
+    if answers is None:
+        from .security_threads import developer_answers as answers
+    def fence():
+        tip,state=store.read()
+        check_epoch(state,snapshot["epoch"])
+        if not enabled() or state["owner"]!=snapshot["owner"] or state["migrationInventory"].get(key,{}).get("head")!=entry["head"]:
+            raise Refused("existing PR review comments lost their owner or observed handoff")
+        return tip,state
+    try:
+        threads=json.loads(load(Path(cfg["witness"]).with_suffix(".pr-evidence"),action["threadRejection"]))["threads"]
+        closed=resolve(binding,entry["pr"],entry["head"],threads,answers(binding,action["inputHead"],entry["head"]),fence)
+        for _ in range(8):
+            try:
+                tip,state=fence()
+                state["actions"][action["id"]]["threadsResolved"]=closed
+                state["migrationInventory"][key].pop("completionSource",None)
+                store.append(tip,state)
+                return True
+            except Conflict:
+                continue
+    except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+        print(f"Existing Task #{key} review comments pending: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
+    return False
+
+
+def record_security(cfg,store,binding,snapshot,enabled,*,review=None,resolve=None,inspect=inspect_pull,advise=None,
+                    answered=close_answered):
     """Publish each settled security verdict of an existing PR and let its completion be measured again."""
     if review is None:
         from .reviewer_launch import run_task_security as review
@@ -217,6 +285,7 @@ def record_security(cfg,store,binding,snapshot,enabled,*,review=None,resolve=Non
         settled=[snapshot["actions"][r] for r in snapshot.get("stages",{}).get(f"{key}/security",[])
                  if snapshot["actions"][r].get("head")==entry.get("head") and snapshot["actions"][r]["status"]=="settled"]
         changed=close_advisory(store,binding,snapshot,enabled,key,entry,inspect=inspect,advise=advise) or changed
+        changed=answered(cfg,store,binding,snapshot,enabled,key,entry) or changed
         if (not owed_security(entry) or key in snapshot.get("tasks",{}) or not settled
                 or ((entry.get("securityReview") or {}).get("action")==settled[-1]["id"]
                     and (entry["securityReview"].get("verdict")!="fail" or entry.get("securityFindings")))):
@@ -255,7 +324,8 @@ def record_security(cfg,store,binding,snapshot,enabled,*,review=None,resolve=Non
     return changed
 
 
-def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_existing,secure=record_security):
+def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_existing,secure=record_security,
+                       request=request_code_review):
     archive=Path(cfg["witness"]).with_suffix(".scope-evidence")
     if remeasure_approved(cfg,store,binding,snapshot,enabled) is not None:
         _,snapshot=store.read()
@@ -316,6 +386,19 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
             if entry.get("securityReview"):
                 pull["securityReview"]=entry["securityReview"]
             outcome=complete(binding,int(key),pull,archive,fence)
+            asked=None
+            if (outcome.get("next")=="resolve-existing-pr-gates" and "reviewed" in outcome.get("failed",[])
+                    and entry.get("reviewRequested")!=entry["head"]):
+                # Nobody owns a head its code reviewer has not reviewed: the process asks for that review, once.
+                try:
+                    fence()
+                    asked=request(binding,entry["pr"])
+                    print(f"Existing Task #{key}: PR #{entry['pr']} head {entry['head'][:12]} has no review by {asked}; "
+                          "the process requested it",file=sys.stderr,flush=True)
+                except (Refused,OSError,subprocess.SubprocessError) as error:
+                    asked=""
+                    print(f"Existing Task #{key}: PR #{entry['pr']} head {entry['head'][:12]} has no review by its code "
+                          f"reviewer and the request failed: {error}",file=sys.stderr,flush=True)
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
             # Recovery must retry an interrupted status write even if the issue and PR timestamps did not change.
             note_refusal(store,fence,key,entry,f"{type(error).__name__}: {error}")
@@ -326,6 +409,8 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
                 state["migrationInventory"][key].update(completionCheck=outcome,completionSource=entry["evidence"],
                                                         completionCheckedAt=int(time.time()))
                 state["migrationInventory"][key].pop("verificationRefusal",None)
+                if asked is not None:
+                    state["migrationInventory"][key]["reviewRequested"]=entry["head"]
                 if returned:
                     state["migrationInventory"][key]["gateRechecked"]=returned
                 store.append(tip,state)
