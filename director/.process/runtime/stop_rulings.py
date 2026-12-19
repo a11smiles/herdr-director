@@ -545,11 +545,50 @@ def reopen(store,epoch,key,now,entry):
     return False
 
 
+def kind(packet):
+    """The kind of decision a stop case asks for when it is a real choice of its own, or None for a plain stop: a
+    file scope to grant, a product question a developer raised, a review comment outside the file scope."""
+    try:
+        facts=json.loads(packet["evidence"])
+    except (KeyError,TypeError,ValueError):
+        return None
+    return next((name for name,key in (("scope","scopeRequest"),("product","referredQuestion"),("comment","referredComment"))
+                 if facts.get(key)),None)
+
+
+def grant_kind(store,epoch,issue,name):
+    """Give the Governor one turn beyond its spent budget for a kind of decision this Task never had that turn for.
+    Recorded on the Task, so it is one turn for each kind and no more. True when the turn was given."""
+    for _ in range(8):
+        tip,state=store.read()
+        check_epoch(state,epoch)
+        record=state.get("tasks",{}).get(str(issue)) or state.get("migrationInventory",{}).get(str(issue))
+        if not name or not record or name in record.get("kindTurns",[]):
+            return False
+        record["kindTurns"]=[*record.get("kindTurns",[]),name]
+        record["ownerTurns"]=dict(record.get("ownerTurns") or {},governor=(record.get("ownerTurns") or {}).get("governor",0)+1)
+        try:
+            store.append(tip,state)
+        except Conflict:
+            continue
+        print(f"Task #{issue}: the Governor's turns are used up and this is its first {name} decision: one turn is given for it",
+              file=sys.stderr,flush=True)
+        return True
+    return False
+
+
 def decide(cfg,store,state,authority,evaluate,target,packet):
     from .governor import decide_case
+    run=lambda:decide_case(store,cfg["machine"],state["epoch"],packet,authority,cfg["governorEvidence"],evaluate,target=target)
     try:
-        return decide_case(store,cfg["machine"],state["epoch"],packet,authority,cfg["governorEvidence"],evaluate,target=target)
+        return run()
     except BudgetExhausted:
+        # The spent turns ruled on other questions. A decision of a kind never put to the Governor gets its one turn.
+        if grant_kind(store,state["epoch"],packet["issue"],kind(packet)):
+            try:
+                return run()
+            except BudgetExhausted:
+                pass
         return dict(route="owner",reason=NO_TURNS)
 
 
@@ -611,11 +650,15 @@ def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,binding
                     answered=closed(bound,asked["number"])
                     _answered(store,state["epoch"],key,int(clock()),answered)
                 continue
-            if waits(entry,clock):
+            if waits(entry,clock) or own.get("ownerChoice"):
                 continue
             packet=build(cfg,state,issue,entry,own,entry=True,thread=thread)
             result=decide(cfg,store,state,authority,evaluate,target,packet)
             if result["route"]=="await-evidence":
+                continue
+            from .referral import ask_owner
+            if ask_owner(cfg,store,state,issue,packet,result):
+                # A scope the Governor could not decide is a real choice: the owner is asked, nothing is held in silence.
                 continue
             debt=None
             scope=json.loads(packet["evidence"]).get("scopeRequest")

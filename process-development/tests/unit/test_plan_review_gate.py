@@ -94,6 +94,19 @@ class PlanReviewGateTests(PlanReviewHarness):
         self.assertEqual(len(self.record()["conformance"]), 2)
         self.assertEqual(self.main("gate", "3")[0], 0)
 
+    def test_a_start_counts_carried_files_as_planned_and_leaves_earlier_work_to_the_review_of_its_head(self):
+        self.approve()
+        (self.root / "other.py").write_text("x\n")
+        (self.root / "a.py").write_text("changed\n")
+        self.assertIn("other.py (not in scope)", self.main("gate", "3", "--for-start")[2])
+        self.edit_record(lambda record: record.update(carriedScope=dict(files=["other.py"], receipt="rc", reason="earlier")))
+        code, out, err = self.main("gate", "3", "--for-start")
+        self.assertEqual((code, json.loads(out)["result"]), (0, "approved"), err)
+        self.assertIn("missing step: Codex conformance review of the diff", self.main("gate", "3")[2],
+                      "outside a start the diff still needs its conformance answer")
+        (self.root / "third.py").write_text("x\n")
+        self.assertIn("third.py (not in scope)", self.main("gate", "3", "--for-start")[2])
+
     def test_conform_with_no_changes_or_no_answer_records_nothing_to_judge(self):
         self.approve()
         code, out, _ = self.main("conform", "3")

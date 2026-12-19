@@ -27,6 +27,15 @@ def refused_handoff(state, issue):
                  and (row.get("scopeRefusal") or MARK in (row.get("receiptRefusal") or {}).get("reason", ""))), None)
 
 
+def carried(state, issue):
+    """The files this Task's approved development turns changed beyond the plan they worked to. A correction the
+    process dispatched for a failed delivery gate may reach such files, and conformance ruled on them: they are on
+    the branch, so every later plan of the Task carries them in its scope and an approved successor can start."""
+    return sorted({name for row in state.get("actions", {}).values()
+                   if row.get("issue") == issue and row.get("stage") == "development" and row.get("status") == "settled"
+                   and row.get("disposition") == "approved" for name in row.get("outOfPlan") or []})
+
+
 def refused_files(action):
     if action.get("scopeRefusal"):
         return list(action["scopeRefusal"]["files"])
@@ -75,7 +84,7 @@ def successor_request(state, cfg, issue, handoff, decision, lead, text, *, clock
                       "files, or report the Task to the Director as a blocker")
     if task.get("approvedPlan") != handoff.get("plan") or task.get("active") != handoff["id"]:
         raise Refused("the refused handoff is not the Task's current turn on its approved plan")
-    files = sorted({*extract_scope(text(task["approvedPlan"]), task["criteria"]), *decision["add"]})
+    files = sorted({*extract_scope(text(task["approvedPlan"]), task["criteria"]), *decision["add"], *carried(state, issue)})
     resources = task.get("resources") or {}
     return dict(operation="authorize-successor", schema=1, project=cfg["project"], issue=issue, epoch=state["epoch"],
                 expires=int(clock()) + 300, approved=task["approvedPlan"], criteria=list(task["criteria"]),
@@ -255,7 +264,7 @@ def widen_successor(state, issue, added, reason, source, now, **who):
     if len([row for row in task.get("scopeAmendments", []) if row.get("successor")]) >= SUCCESSOR_LIMIT:
         raise Refused(f"the scope decision of this successor was already widened {SUCCESSOR_LIMIT} times")
     old = task["scopeDecisions"][task["scopeDecision"]]
-    files = sorted({*old["resources"]["files"], *added})
+    files = sorted({*old["resources"]["files"], *added, *carried(state, issue)})
     if files == old["resources"]["files"]:
         raise Refused("these files are already in the recorded scope decision")
     decision = dict(old, resources=resource_scope(dict(old["resources"], files=files)), source=source,

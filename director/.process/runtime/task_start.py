@@ -44,6 +44,11 @@ def start_task(binding,state,issue,source,plans,storage,fence,*,current_status=t
         request["reviewer"]=review.get("assignedAgent",{}).get("harness","codex")
         if task.get("scopeDecision"):
             request["scopeDecision"]=task["scopeDecisions"][task["scopeDecision"]]
+        from .scope_amendment import carried
+        earlier=carried(state,issue)
+        if earlier:
+            # Files approved turns already changed beyond an earlier plan: the start gate counts them as planned.
+            request["carried"]=earlier
         prepared = subprocess.run([sys.executable,"-I","-B",Path(__file__).with_name("native_plan_record.py")],
                                   input=json.dumps(request),text=True,capture_output=True,timeout=300)
         if prepared.returncode:

@@ -47,6 +47,19 @@ def import_approval(native,path,record,request):
                             text="Approval imported from the authenticated plan review receipt."))
 
 
+def record_carried(record,request):
+    """Record the files approved turns of this Task changed beyond an earlier plan: the start gate counts them as
+    planned. True when the request names any."""
+    carried = request.get("carried")
+    if not carried:
+        return False
+    if not isinstance(carried,list) or not all(isinstance(name,str) and name for name in carried):
+        raise ValueError("carried scope must list file paths")
+    record["carriedScope"] = dict(files=sorted(set(carried)),receipt=request["receipt"],
+                                  reason="changed by approved turns of this Task beyond an earlier plan")
+    return True
+
+
 def prepare(request):
     root = Path(request["root"])
     tree = Path(request["tree"])
@@ -68,8 +81,11 @@ def prepare(request):
     if record.get("approved"):
         check_existing_approval(native,request,record,criteria,body)
     native["check_plan"](issue,request["text"],body,record)
+    carried = record_carried(record,request)
     if (record.get("approved") or {}).get("sha256") != request["digest"]:
         import_approval(native,path,record,request)
+    elif carried:
+        native["write_record"](str(path),record)
     return branch
 
 

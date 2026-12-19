@@ -1256,6 +1256,11 @@ def require_scope(record, diff, root=None):
     """Every changed path is a scope path of the approved version, compared as a whole string."""
     version = record["approved"]["version"]
     allowed = set(scope_paths(record["versions"][version - 1]["text"]))
+    # Files that approved turns of this Task changed beyond an earlier plan are on the branch: the process records
+    # them with the approval it imports, and they are no new work of this version.
+    carried = (record.get("carriedScope") or {}).get("files")
+    if isinstance(carried, list):
+        allowed |= {name for name in carried if isinstance(name, str)}
     if root is not None:
         allowed=relocated_scope(root,allowed)
     outside = sorted(diff.paths - allowed)
@@ -1309,7 +1314,10 @@ def command_gate(arguments):
     diff = task_diff(root, record_relative(root, path))
     if not diff.empty():
         require_scope(record, diff, root)
-        require_conformance(number, record, diff)
+        if not for_start:
+            # Work that is already on the branch when a later plan starts was judged under the plan it was written
+            # to. Its conformance to this plan is the review of the head this start leads to, not a condition of it.
+            require_conformance(number, record, diff)
     receipt = {"issue": number, "version": record["approved"]["version"], "result": "approved"}
     if for_start:
         receipt["criteria"] = record["criteria"]
