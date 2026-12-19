@@ -1,5 +1,6 @@
 """A seat whose team does nothing for fifteen minutes is given to the next work, and a second idle turn at the same
 step goes to the Governor."""
+import runtime_loaded  # noqa: F401  (before anything here replaces a runtime name)
 import copy
 import tempfile
 import unittest
